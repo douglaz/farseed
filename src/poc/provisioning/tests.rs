@@ -828,3 +828,26 @@ fn provisioning_match_window_reaches_the_latest_send_of_the_same_order_id() {
     // A latest send earlier than the first never narrows the window.
     assert!(Vendor::Lnvps.matches(&selected, &at("2026-11-06T14:02:00Z"), 7, started, started - 300));
 }
+
+#[test]
+fn provisioning_an_answered_catalogue_offers_exactly_the_approved_offer_before_any_image_read() {
+    let public = |templates: Value| {
+        Vendor::Lnvps
+            .catalogue_public(json!({"templates":templates,"custom_template":[custom()]}), json!([]))
+            .unwrap()
+            .0
+    };
+    let offers = public(json!([offer()]));
+    let approved = offers["templates"][0].clone();
+    let approved_custom = offers["custom_template"][0].clone();
+    assert!(Vendor::Lnvps.offers_exactly(&offers, false, &approved));
+    assert!(Vendor::Lnvps.offers_exactly(&offers, true, &approved_custom));
+    // The list the approval came from decides: a fixed offer is not a custom one.
+    assert!(!Vendor::Lnvps.offers_exactly(&offers, true, &approved));
+    // A changed fixed price, a withdrawn offer or a missing list is no longer the approved offer.
+    let mut repriced = offer();
+    repriced["cost_plan"]["amount"] = json!(2000000);
+    assert!(!Vendor::Lnvps.offers_exactly(&public(json!([repriced])), false, &approved));
+    assert!(!Vendor::Lnvps.offers_exactly(&public(json!([])), false, &approved));
+    assert!(!Vendor::Lnvps.offers_exactly(&json!({}), false, &approved));
+}
