@@ -149,6 +149,11 @@ impl Vendor {
             Self::Lnvps => lnvps::honours_order_id(catalogue),
         }
     }
+    pub(crate) fn offers_exactly(self, offers: &Value, custom: bool, offer: &Value) -> bool {
+        match self {
+            Self::Lnvps => lnvps::offers_exactly(offers, custom, offer),
+        }
+    }
     pub(crate) fn images(self) -> VendorRequest {
         match self {
             Self::Lnvps => lnvps::images(),

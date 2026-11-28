@@ -3,7 +3,7 @@
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
 import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, publish_task_details, publish_delivery_details } from './pkg/tau_web.js';
 import { credit_request, retry_ended_credit } from './pkg/tau_web.js';
-import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request } from './pkg/tau_web.js';
+import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 
 const unlockNow = performance.now.bind(performance);
@@ -264,6 +264,16 @@ const refreshPayments = async (wake = {reads:readinessReads, lifecycle:readiness
   if (readinessReads !== reads) { scheduleReadiness(); return; }
   stopReadiness();
   await readinessRead(true);
+};
+// Once per unlock, the page starts "Check the order again" itself where that press only reads.
+const recoverPurchase = async ({generation}) => {
+  const current = () => generation === publication_generation() && paymentsEligible();
+  if (!current()) return;
+  const floor = provider_action_delay();
+  if (floor > 0) await new Promise(resolve => setTimeout(resolve, floor));
+  if (!current()) return;
+  const report = await provider_recovery_check();
+  if (report) await reportStore(report, generation, '', 'machine');
 };
 const presentationReport = (report, step, marks = null) => {
   const value = unlockJson(marks, JSON.parse, report);
@@ -690,6 +700,7 @@ onmessage = async ({ data: envelope }) => {
     unlockMarksDone = unlockMarks !== null;
     wake_tasks();
     await refreshPayments(wake);
+    if (data.unlock instanceof Uint8Array) await recoverPurchase(wake);
   }
   const display = JSON.parse(await seed_backup_display());
   if (display) postMessage(display);

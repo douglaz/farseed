@@ -1201,6 +1201,14 @@ pub(super) fn honours_order_id(catalogue: &Value) -> bool {
     catalogue.get("honours_order_id") == Some(&Value::Bool(true))
 }
 
+/// Whether an answered catalogue's public offers still hold exactly this offer, before any
+/// image read.
+pub(super) fn offers_exactly(offers: &Value, custom: bool, offer: &Value) -> bool {
+    offers[if custom { "custom_template" } else { "templates" }]
+        .as_array()
+        .is_some_and(|offers| offers.contains(offer))
+}
+
 pub(super) fn selection_inputs(
     catalogue: &Value,
     resources: Option<&Value>,

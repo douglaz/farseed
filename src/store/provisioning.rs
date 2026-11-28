@@ -139,6 +139,15 @@ pub struct Purchase {
     /// When this Uncertain purchase was last sent again under the same Order ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resent_at: Option<u64>,
+    /// The latest re-send's reply arrived.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resend_answered: bool,
+    /// The latest earlier re-send whose reply never arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lost_resent_at: Option<u64>,
+    /// The machine a re-send's reply named; adopted only if it passes every association check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resend_vm: Option<u64>,
     pub vm: Option<Value>,
     pub invoice: Option<Invoice>,
     #[serde(default)]
@@ -222,6 +231,13 @@ fn order_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
         let latest = p.resent_at.unwrap_or(intent.started);
         p.vendor.matches(&p.selected, vm, key, intent.started, latest)
     })
+}
+/// Stop's five minutes count from the latest send of this Approval whose reply has not arrived.
+fn stop_after(p: &Purchase) -> Option<u64> {
+    let latest = if p.resend_answered { p.lost_resent_at } else { p.resent_at };
+    p.create
+        .as_ref()
+        .map(|intent| latest.unwrap_or(intent.started).saturating_add(300))
 }
 fn failing_payments(p: &Purchase, history: &[Value]) -> Result<Vec<Value>, String> {
     let vm = p.vm.as_ref().ok_or(REFUSED)?;
@@ -442,6 +458,14 @@ pub enum Record {
     /// The provider refused the re-send of an Uncertain purchase, or a fresh catalogue read no
     /// longer said it honours Order IDs on the approved terms; later checks only read.
     ResendRefused,
+    /// A reply to the latest re-send arrived: the machine it named, or a refusal that also ends
+    /// re-sending as `ResendRefused` does, in the same record.
+    ResendAnswered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vm_id: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refused: bool,
+    },
     EmailRequired,
     EmailEntered {
         email: String,
@@ -812,6 +836,12 @@ impl<S: Storage> Store<S> {
             _ => self.procurement_selection.as_ref(),
         }
     }
+    /// The current purchase's identity as the view reports it, without building the whole view.
+    pub(crate) fn procurement_identity(&self) -> Value {
+        self.procurement
+            .as_ref()
+            .map_or(Value::Null, |p| json!(p.identity))
+    }
     pub(crate) fn procurement_billing(&self) -> Option<&Billing> {
         self.procurement.as_ref().and_then(|p| p.billing.as_ref())
     }
@@ -893,12 +923,7 @@ impl<S: Storage> Store<S> {
             view["recovered_invoice_deadline_ms"] =
                 json!(deadline.map_or(0, |nanos| nanos.div_ceil(NANOS_PER_MILLI)));
         }
-        view["stop_after"] = json!(
-            p.create
-                .as_ref()
-                .filter(|_| p.vm.is_none())
-                .map(|c| c.started.saturating_add(300))
-        );
+        view["stop_after"] = json!(stop_after(p).filter(|_| p.vm.is_none()));
         view
     }
     pub(crate) async fn procurement_catalogue(
@@ -955,45 +980,92 @@ impl<S: Storage> Store<S> {
         choice: Choice,
     ) -> Result<(Selection, bool), String> {
         let (catalogue, honours_order_id) = self.procurement_offers(api).await?;
-        let (offer, image) = self.procurement_vendor().selection_inputs(
-            &catalogue,
+        let selected = self.offered_selection(api, &catalogue, choice).await??;
+        Ok((selected, honours_order_id))
+    }
+    /// The choice in an answered catalogue: the outer error is a price read with no answer, the
+    /// inner one a choice the catalogue no longer offers on valid terms.
+    async fn offered_selection(
+        &mut self,
+        api: &mut impl Api,
+        catalogue: &Value,
+        choice: Choice,
+    ) -> Result<Result<Selection, String>, String> {
+        let vendor = self.procurement_vendor();
+        let (offer, image) = match vendor.selection_inputs(
+            catalogue,
             choice.resources.as_ref(),
             choice.offer_id,
             choice.image_id,
-        )?;
+        ) {
+            Ok(found) => found,
+            Err(why) => return Ok(Err(why)),
+        };
         let charge = if let Some(r) = &choice.resources {
-            self.procurement_vendor()
-                .validate_custom(&offer, &image, r)?;
-            let price = self
-                .provider_read(api, self.procurement_vendor().custom_price(r.clone()))
-                .await?;
-            self.procurement_vendor().parse_charge(&price)?
+            if let Err(why) = vendor.validate_custom(&offer, &image, r) {
+                return Ok(Err(why));
+            }
+            let price = self.provider_read(api, vendor.custom_price(r.clone())).await?;
+            vendor.parse_charge(&price)
         } else {
-            self.procurement_vendor().offer_charge(&offer)?
+            vendor.offer_charge(&offer)
         };
-        let selected = Selection {
-            offer,
-            image,
-            resources: choice.resources,
-            charge,
-        };
-        self.procurement_vendor().validate_selection(&selected)?;
-        Ok((selected, honours_order_id))
+        Ok(charge.and_then(|charge| {
+            let selected = Selection {
+                offer,
+                image,
+                resources: choice.resources,
+                charge,
+            };
+            vendor.validate_selection(&selected).map(|()| selected)
+        }))
     }
-    /// The fresh read before a re-send, the same one a first send makes: the catalogue must
-    /// say true explicitly and still offer exactly the approved terms. A failed read says no
-    /// this time; any other answer ends re-sending, so later checks keep today's read budget.
+    /// The fresh read before a re-send: the catalogue first, then images and a custom price only
+    /// after its explicit true and the approved offer. A read with no HTTP answer says no this
+    /// time. Any answer that is not an explicit true or no longer offers exactly the approved
+    /// terms ends re-sending, so later checks make none of these reads.
     async fn honouring_now(&mut self, api: &mut impl Api, p: &Purchase) -> Result<bool, String> {
+        fn unanswered(api: &impl Api) -> bool {
+            api.response_status() == 0 || api.current().is_err()
+        }
         let choice = Choice {
             offer_id: id(&p.selected.offer)?,
             image_id: id(&p.selected.image)?,
             resources: p.selected.resources.clone(),
         };
-        let Ok((fresh, honours)) = self.procurement_fetch_selection(api, choice).await else {
+        let catalogue = self.provider_read(api, p.vendor.catalogue()).await;
+        if catalogue.is_err() && unanswered(api) {
             return Ok(false);
-        };
-        if honours && p.vendor.same_terms(&fresh, &p.selected) {
-            return Ok(true);
+        }
+        // The approved offer, its fixed price included, must still be offered exactly before
+        // any image read.
+        let custom = choice.resources.is_some();
+        let catalogue = catalogue.ok().filter(|catalogue| {
+            p.vendor.honours_order_id(catalogue)
+                && p.vendor.catalogue_shape(catalogue).is_ok()
+                && p.vendor
+                    .catalogue_public(catalogue.clone(), json!([]))
+                    .is_ok_and(|(offers, _)| p.vendor.offers_exactly(&offers, custom, &p.selected.offer))
+        });
+        if let Some(catalogue) = catalogue {
+            let images = self.provider_read(api, p.vendor.images()).await;
+            if images.is_err() && unanswered(api) {
+                return Ok(false);
+            }
+            let offered = match images.and_then(|images| p.vendor.catalogue_public(catalogue, images)) {
+                Ok((offers, images)) => {
+                    let catalogue = json!({"offers":offers,"images":images});
+                    match self.offered_selection(api, &catalogue, choice).await {
+                        Err(_) if unanswered(api) => return Ok(false),
+                        Err(why) => Err(why),
+                        Ok(offered) => offered,
+                    }
+                }
+                Err(why) => Err(why),
+            };
+            if offered.is_ok_and(|fresh| p.vendor.same_terms(&fresh, &p.selected)) {
+                return Ok(true);
+            }
         }
         self.procurement_commit(Record::ResendRefused).await?;
         Ok(false)
@@ -1116,6 +1188,9 @@ impl<S: Storage> Store<S> {
             order_id: None,
             honours_order_id: false,
             resent_at: None,
+            resend_answered: false,
+            lost_resent_at: None,
+            resend_vm: None,
             vm: None,
             invoice: None,
             billing: None,
@@ -1191,6 +1266,9 @@ impl<S: Storage> Store<S> {
                 || p.order_id.is_some()
                 || p.honours_order_id
                 || p.resent_at.is_some()
+                || p.resend_answered
+                || p.lost_resent_at.is_some()
+                || p.resend_vm.is_some()
                 || p.vm.is_some()
                 || p.billing.is_some()
                 || p.invoice.is_some()
@@ -1314,6 +1392,8 @@ impl<S: Storage> Store<S> {
                 }
                 match stop.stage {
                     StopStage::BeforeMachine => {
+                        // The first send's bound, so earlier stores replay; both writers wait for
+                        // `stop_after`, which is never earlier.
                         if p.create
                             .as_ref()
                             .is_none_or(|c| stop.checked_at < c.started.saturating_add(300))
@@ -1433,6 +1513,9 @@ impl<S: Storage> Store<S> {
                     p.honours_order_id = false;
                 }
                 p.resent_at = None;
+                p.resend_answered = false;
+                p.lost_resent_at = None;
+                p.resend_vm = None;
                 p.create = Some(intent.clone());
             }
             Record::CreateResent { at } => {
@@ -1445,7 +1528,30 @@ impl<S: Storage> Store<S> {
                 {
                     return Err(REFUSED.into());
                 }
+                if !p.resend_answered && p.resent_at.is_some() {
+                    p.lost_resent_at = p.resent_at;
+                }
+                p.resend_answered = false;
                 p.resent_at = Some(*at);
+            }
+            Record::ResendAnswered { vm_id, refused } => {
+                if p.create.is_none()
+                    || p.vm.is_some()
+                    || p.resent_at.is_none()
+                    || p.resend_answered
+                    || *vm_id == Some(0)
+                    || *refused && (vm_id.is_some() || p.order_id.is_none() || !p.honours_order_id)
+                {
+                    return Err(REFUSED.into());
+                }
+                p.resend_answered = true;
+                if *refused {
+                    p.honours_order_id = false;
+                }
+                // The latest reply that names a machine is the provider's current answer.
+                if vm_id.is_some() {
+                    p.resend_vm = *vm_id;
+                }
             }
             Record::ResendRefused => {
                 if p.create.is_none()
@@ -1488,11 +1594,14 @@ impl<S: Storage> Store<S> {
                 } else {
                     &[]
                 };
+                // Only the machine a re-send's reply named may be chosen over a lower-id spare.
+                let returned = p.resend_vm == Some(vm_id);
                 if p.vm.is_some()
                     || p.unverified_machines
                         .iter()
                         .any(|vm| *vm != vm_id && !spare_ids.contains(vm))
-                    || p.duplicate_orders.first().is_some_and(|spare| vm_id >= *spare)
+                    || p.duplicate_orders.first().is_some_and(|spare| vm_id >= *spare && !returned)
+                    || p.duplicate_orders.contains(&vm_id)
                     || intent.before.iter().any(|old| p.vendor.same_vm_id(old, vm))
                     || !order_matches(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
                 {
@@ -1504,7 +1613,8 @@ impl<S: Storage> Store<S> {
                         || p.duplicate_orders.len() + spare_ids.len() > MAX_RECOVERY_MACHINES
                         || spare_ids.windows(2).any(|ids| ids[0] >= ids[1])
                         || spare_ids.iter().any(|spare| {
-                            *spare <= vm_id
+                            *spare == vm_id
+                                || *spare < vm_id && !returned
                                 || p.duplicate_orders.contains(spare)
                                 || intent.before.iter().any(|old| id(old).ok() == Some(*spare))
                         })
@@ -1749,7 +1859,10 @@ impl<S: Storage> Store<S> {
                 }
             }
             Record::EmailVerified => self.procurement_email.required = false,
-            Record::InvoiceRecoveryBlocked(_) => self.procurement_recovery.stop = None,
+            // A re-send moves Stop's five minutes, so an earlier offer no longer holds.
+            Record::InvoiceRecoveryBlocked(_) | Record::CreateResent { .. } => {
+                self.procurement_recovery.stop = None
+            }
             _ => (),
         }
         if matches!(record, Record::Approved(_) | Record::Reapproved { .. }) {
@@ -1997,7 +2110,12 @@ impl<S: Storage> Store<S> {
         result
             .candidates
             .sort_by_key(|vm| id(vm).expect("validated candidate"));
+        // The machine a re-send's reply named may be adopted over a lower-id spare.
+        let returned = p
+            .resend_vm
+            .is_some_and(|returned| result.candidates.iter().any(|vm| id(vm).ok() == Some(returned)));
         if chosen.is_none()
+            && !returned
             && let (Some(vm), Some(spare)) = (result.candidates.first(), p.duplicate_orders.first())
             && id(vm)? >= *spare
         {
@@ -2029,9 +2147,7 @@ impl<S: Storage> Store<S> {
         if p.vm.is_none()
             && p.invoice.is_none()
             && p.target.is_none()
-            && p.create
-                .as_ref()
-                .is_some_and(|c| result.checked_at >= c.started.saturating_add(300))
+            && stop_after(p).is_some_and(|after| result.checked_at >= after)
             && (result.candidates.is_empty() || !result.failing.is_empty())
         {
             self.procurement_recovery.stop = Some(Stopped {
@@ -2058,7 +2174,16 @@ impl<S: Storage> Store<S> {
         if !result.failing.is_empty() {
             return Err("Create evidence incomplete or conflicting; no order is retried.".into());
         }
-        let mut candidates = result.candidates.into_iter();
+        let mut candidates = result.candidates;
+        // After a re-send, the machine its reply named goes first if it passed every check here.
+        let returned = self.procurement.as_ref().and_then(|p| p.resend_vm);
+        if let Some(index) = returned
+            .and_then(|returned| candidates.iter().position(|vm| id(vm).ok() == Some(returned)))
+        {
+            let vm = candidates.remove(index);
+            candidates.insert(0, vm);
+        }
+        let mut candidates = candidates.into_iter();
         let Some(vm) = candidates.next() else {
             return Err(ORDER_CONFIRMATION_MISSING.into());
         };
@@ -2110,9 +2235,7 @@ impl<S: Storage> Store<S> {
                 if p.vm.is_some()
                     || p.invoice.is_some()
                     || p.target.is_some()
-                    || p.create
-                        .as_ref()
-                        .is_none_or(|c| api.now() < c.started.saturating_add(300))
+                    || stop_after(p).is_none_or(|after| api.now() < after)
                 {
                     return Err(REFUSED.into());
                 }
@@ -2527,6 +2650,37 @@ impl<S: Storage> Store<S> {
             .await
     }
 
+    /// After unlock the page starts "Check the order again" by itself only where that press only
+    /// reads: a sent create with no reply and no re-send possible, an invoice request with no
+    /// saved invoice, or a key registration with no saved key.
+    pub(crate) fn procurement_recovery_eligible(&self) -> bool {
+        self.procurement_ready().is_ok()
+            && !self.procurement_email.required
+            && self.procurement.as_ref().is_some_and(|p| {
+                p.target.is_none()
+                    && p.pending_selection.is_none()
+                    && p.invoice_recovery_block.is_none()
+                    && p.payment.is_none()
+                    && p.stopped.is_none()
+                    && match (&p.create, &p.vm) {
+                        (Some(_), None) => !p.honours_order_id,
+                        (Some(_), Some(_)) => p.invoice.is_some(),
+                        (None, None) => p.registration_sent && p.ssh_key.is_none(),
+                        (None, Some(_)) => false,
+                    }
+            })
+    }
+    /// The press's own bounded check, without invoice issuance, in a state where it only reads.
+    pub(crate) async fn procurement_recovery_check(
+        &mut self,
+        api: &mut impl Api,
+    ) -> Result<(), String> {
+        if !self.procurement_recovery_eligible() {
+            return Ok(());
+        }
+        self.procurement_resume(api, false).await
+    }
+
     pub(crate) async fn procurement_resume(
         &mut self,
         api: &mut impl Api,
@@ -2633,12 +2787,27 @@ impl<S: Storage> Store<S> {
                     id(p.ssh_key.as_ref().ok_or(REFUSED)?)?,
                     p.order_id.as_deref().ok_or(REFUSED)?,
                 );
-                if self.provider_read(api, request).await.is_err() {
-                    // A lost reply stays uncertain; a refusal stops every later re-send.
-                    if (400..500).contains(&api.response_status()) {
-                        self.procurement_commit(Record::ResendRefused).await?;
+                match self.provider_read(api, request).await {
+                    // Keep the machine the reply names; association adopts it only if it passes.
+                    Ok(reply) => {
+                        self.procurement_commit(Record::ResendAnswered {
+                            vm_id: id(&reply).ok(),
+                            refused: false,
+                        })
+                        .await?;
                     }
-                    return Err(ORDER_CONFIRMATION_MISSING.into());
+                    // A lost reply stays uncertain; a refusal stops every later re-send.
+                    Err(_) => {
+                        // The answer and the refusal in one record.
+                        if (400..500).contains(&api.response_status()) {
+                            self.procurement_commit(Record::ResendAnswered {
+                                vm_id: None,
+                                refused: true,
+                            })
+                            .await?;
+                        }
+                        return Err(ORDER_CONFIRMATION_MISSING.into());
+                    }
                 }
             }
             self.associate_create(api, None).await?;
