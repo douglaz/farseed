@@ -660,7 +660,7 @@ const renderProgress = (store) => {
 
 // Fixture wording until the signed bundle supplies it. No message supplies question text.
 const classQuestion = "Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts?";
-const classHelp = "If you are not sure, the machine is treated as serving people you have never met: it never holds spendable keys and is always bound alone.";
+const classHelp = "Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone.";
 const answers = [['yes', 'Yes'], ['no', 'No, only me and people I know'], ['not_sure', 'Not sure']];
 const paragraph = (parent, text) => {
   const p = document.createElement('p');

@@ -30,12 +30,14 @@ thread_local! {
     static WAKE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LAST_PROGRESS: RefCell<BTreeMap<String, Progress>> = const { RefCell::new(BTreeMap::new()) };
     static PAGE_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ONLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGE_CHANGED: Rc<tokio::sync::Notify> = Rc::new(tokio::sync::Notify::new());
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn task_presence(visible: bool, online: bool) {
     PAGE_READY.set(visible && online);
+    ONLINE.set(online);
     PAGE_CHANGED.with(|changed| changed.notify_waiters());
     if visible && online {
         wake();
@@ -83,15 +85,30 @@ async fn wait_for_return(continuation: &crate::lifecycle::Continuation) -> Resul
 pub(crate) fn page_ready() -> bool {
     PAGE_READY.get()
 }
+pub(crate) fn online() -> bool {
+    ONLINE.get()
+}
 
 pub(crate) async fn wait_for_page(
     continuation: &crate::lifecycle::Continuation,
+) -> Result<(), String> {
+    wait_until(continuation, page_ready).await
+}
+/// A request is never started offline; a hidden page still sends.
+pub(crate) async fn wait_for_online(
+    continuation: &crate::lifecycle::Continuation,
+) -> Result<(), String> {
+    wait_until(continuation, online).await
+}
+async fn wait_until(
+    continuation: &crate::lifecycle::Continuation,
+    ready: fn() -> bool,
 ) -> Result<(), String> {
     let changed = PAGE_CHANGED.with(Rc::clone);
     loop {
         let notified = changed.notified();
         continuation.check()?;
-        if PAGE_READY.get() {
+        if ready() {
             return Ok(());
         }
         notified.await;
@@ -1219,6 +1236,8 @@ impl run::Model for Configured {
         self.continuation.check()?;
         if task.request_recoveries > 0 {
             wait_for_return(&self.continuation).await?;
+        } else {
+            wait_for_online(&self.continuation).await?;
         }
         let credit = {
             let local = local();

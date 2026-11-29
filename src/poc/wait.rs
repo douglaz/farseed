@@ -28,6 +28,8 @@ pub(crate) const SESSION_OWNER: &str =
     "session authority belongs to another task; use the task’s original session";
 pub(crate) const BOUND_MACHINE: &str = "fresh authority must bind only the task machine";
 pub(crate) const APPROVAL_PENDING: &str = "proposal approval pending; review the open requirements card and approve explicitly or reject before Resume";
+/// An AI request that may have reached the provider is never sent again without a press.
+pub(crate) const CUT_OFF: &str = "The AI request was cut off before its reply arrived. It may have been charged. Resume sends it again.";
 pub(crate) const ACCEPTANCE: &str =
     "original session requires acceptance of Acting on a goal with no brief";
 pub(crate) const SESSIONS_ENDED: &str = "sessions ended";

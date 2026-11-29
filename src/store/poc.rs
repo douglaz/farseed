@@ -617,30 +617,69 @@ impl<S: Storage> Store<S> {
     }
     /// Recovery retires uncertain requests; it grants no session or dispatch authority.
     /// Failed transitions remain requesting and are reported without blocking other tasks.
+    /// At unlock (a new worker) it also rebuilds saved declaration approval cards in memory.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) async fn poc_recover_interrupted_requests(&mut self) {
+    pub(crate) async fn poc_recover_interrupted_requests(&mut self, unlock: bool) {
+        use crate::poc::{key_renewal::is_renewal, run, wait::CUT_OFF};
         self.poc_reconciliation_failures.clear();
+        let mut cards = Vec::new();
         let interrupted: Vec<_> = self
             .poc
             .values()
-            .filter(|task| {
-                task.requesting
-                    && !task.ended()
-                    && !self.ended_sessions.contains(&task.start_session)
+            .filter(|task| !task.ended() && !self.ended_sessions.contains(&task.start_session))
+            .filter_map(|task| {
+                let change = if task.requesting {
+                    if run::unstarted(&task.id, task.revision) {
+                        // Never sent: the next wake sends this same counted request.
+                        return None;
+                    }
+                    if is_renewal(task) || (!unlock && !run::FREEZE_CUTS_OFF) {
+                        Change::RecoverRequest
+                    } else {
+                        Change::Pause(CUT_OFF.into())
+                    }
+                } else if unlock
+                    && task.status == Status::Running
+                    && task.request_recoveries > 0
+                    && task.pending.is_none()
+                    && task.proposal.is_none()
+                    && !task.verifying
+                    && !is_renewal(task)
+                {
+                    // An older build retired the request; its replacement was never recorded.
+                    Change::Pause(CUT_OFF.into())
+                } else {
+                    if unlock
+                        && task.status == Status::Paused
+                        && task.pending.is_none()
+                        && task.pause_reason.as_deref() == Some(crate::poc::wait::APPROVAL_PENDING)
+                        && let Some(Proposal {
+                            tool: Tool::ProposeDeclaration { machine, declaration },
+                            ..
+                        }) = &task.proposal
+                    {
+                        cards.push((
+                            task.start_session.clone(),
+                            json!({"kind":"declaration", "machine":machine, "declaration":declaration}),
+                        ));
+                    }
+                    return None;
+                };
+                Some((task.id.clone(), task.revision, change))
             })
-            .map(|task| (task.id.clone(), task.revision))
             .collect();
-        if interrupted.is_empty() {
-            return;
-        }
-        for (id, revision) in interrupted {
-            let result = self.poc_change(&id, revision, Change::RecoverRequest).await;
+        for (id, revision, change) in interrupted {
+            let result = self.poc_change(&id, revision, change).await;
             if let Err(why) = result {
                 self.poc_reconciliation_failures.insert(
                     id,
                     (revision, format!("Could not record recovery of the interrupted AI request: {why}. Work is paused so the request cannot be applied twice.")),
                 );
             }
+        }
+        for (session, proposal) in cards {
+            // The same in-memory card Resume would rebuild; a refusal leaves Resume as today.
+            let _ = self.poc_propose_requirements(&session, &proposal);
         }
     }
     #[cfg(any(target_arch = "wasm32", test))]
@@ -651,7 +690,7 @@ impl<S: Storage> Store<S> {
                 matches!(
                     t.status,
                     Status::Running | Status::Verifying | Status::Waiting
-                ) && !t.requesting
+                ) && (!t.requesting || crate::poc::run::unstarted(&t.id, t.revision))
                     && !self.ended_sessions.contains(&t.start_session)
                     && (t.status != Status::Waiting
                         || t.pending.is_some()
@@ -1342,6 +1381,20 @@ impl<S: Storage> Store<S> {
         self.commit(&Event::Poc(record.clone())).await?;
         self.apply_poc_key_class(&record, &task);
         self.poc.insert(id.into(), task.clone());
+        if task.requesting
+            && (crate::poc::run::unstarted(id, expected)
+                || matches!(
+                    &record,
+                    Record::Change {
+                        change: Change::Request,
+                        ..
+                    }
+                ))
+        {
+            // Under the same writer as the commit: a freeze cannot see the request unmarked,
+            // and a change such as Raise keeps an unsent request unsent at its new revision.
+            crate::poc::run::mark_unstarted(id, task.revision);
+        }
         #[cfg(target_arch = "wasm32")]
         {
             drop(timing);
