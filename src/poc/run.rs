@@ -130,6 +130,8 @@ impl Model for Unconfigured {
 pub enum Observation {
     Committed,
     Running,
+    /// The machine or relay could not be reached; nothing was read.
+    Unreachable,
     Unknown(String),
 }
 
@@ -499,6 +501,18 @@ async fn inspect(runtime: &mut impl Runtime, task: &Task, session: &str) -> Resu
                     Change::Wait {
                         why: crate::poc::wait::RUNNING.into(),
                         running: true,
+                    },
+                )
+                .await
+        }
+        // Waits with no press; a later wake reads again. Renewals keep their own pause.
+        Ok(Observation::Unreachable) => {
+            runtime
+                .change(
+                    task,
+                    Change::Wait {
+                        why: crate::poc::wait::UNREACHABLE.into(),
+                        running: !super::key_renewal::is_renewal(task),
                     },
                 )
                 .await

@@ -32,16 +32,118 @@ thread_local! {
     static PAGE_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ONLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGE_CHANGED: Rc<tokio::sync::Notify> = Rc::new(tokio::sync::Notify::new());
+    // Tasks this worker found unable to reach their machine: the unread call, the last attempt's
+    // time and the failed attempts since the last reset (memory only).
+    static UNREACHABLE_AT: RefCell<BTreeMap<String, (u64, f64, u32)>> = const { RefCell::new(BTreeMap::new()) };
+    static REREAD: RefCell<Option<Reread>> = const { RefCell::new(None) };
+    static VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An unreachable machine is read again at most once per interval, whatever wakes it, by one timer
+/// while the page is visible and online: 1, 2, 4 and 8 minutes after failed attempts, then 15.
+const REREAD_MS: f64 = 60_000.0;
+const REREAD_CAP_MS: f64 = 900_000.0;
+fn interval(failures: u32) -> f64 {
+    (REREAD_MS * f64::from(1u32 << failures.saturating_sub(1).min(4))).min(REREAD_CAP_MS)
+}
+struct Reread {
+    worker: web_sys::WorkerGlobalScope,
+    timer: i32,
+    _callback: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+impl Drop for Reread {
+    fn drop(&mut self) {
+        self.worker.clear_timeout_with_handle(self.timer);
+    }
+}
+/// Hidden, frozen and locked pages stop the timer; a visible and online page starts it again.
+pub(crate) fn stop_reread() {
+    REREAD.take();
+}
+fn arm_reread() {
+    stop_reread();
+    let due = UNREACHABLE_AT
+        .with_borrow(|at| at.values().map(|(_, read, f)| read + interval(*f)).reduce(f64::min));
+    let Some(due) = due.filter(|_| page_ready()) else {
+        return;
+    };
+    let worker: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
+    // The callback only schedules: the timer is dropped after it returns, never inside it.
+    let callback = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(|| {
+        wasm_bindgen_futures::spawn_local(async { reread() });
+    });
+    let delay = (due - js_sys::Date::now()).ceil().clamp(1_000.0, REREAD_CAP_MS) as i32;
+    if let Ok(timer) = worker.set_timeout_with_callback_and_timeout_and_arguments_0(
+        callback.as_ref().unchecked_ref(),
+        delay,
+    ) {
+        REREAD.set(Some(Reread {
+            worker,
+            timer,
+            _callback: callback,
+        }));
+    }
+}
+fn reread() {
+    stop_reread();
+    // A locked or suspended page reads nothing and leaves the timer stopped.
+    if !page_ready() || crate::lifecycle::owner().ordinary().is_err() {
+        return;
+    }
+    let now = js_sys::Date::now();
+    // Each due task's attempt starts now, so other wakes during it wait their turn.
+    let due: Vec<String> = UNREACHABLE_AT.with_borrow_mut(|at| {
+        at.iter_mut()
+            .filter(|(_, (_, read, failures))| now - *read >= interval(*failures))
+            .map(|(id, (_, read, _))| {
+                *read = now;
+                id.clone()
+            })
+            .collect()
+    });
+    for id in due {
+        wake_with(&id, true);
+    }
+    arm_reread();
+}
+/// The unread call this worker could not reach, if it is still the task's pending job.
+fn unread(task: &Task) -> bool {
+    let read = UNREACHABLE_AT.with_borrow(|at| at.get(&task.id).copied());
+    task.pending.as_ref().is_some_and(|pending| read.is_some_and(|(call, ..)| call == pending.call))
+}
+/// One attempt per interval for an unreachable job, whatever its recorded reason (a freeze can leave
+/// an Inspect without its Wait). Taking the turn marks the attempt for every other wake.
+fn turn(task: &Task) -> bool {
+    let now = js_sys::Date::now();
+    let Some(call) = task.pending.as_ref().map(|pending| pending.call) else {
+        return true;
+    };
+    UNREACHABLE_AT.with_borrow_mut(|at| {
+        let last = at.get(&task.id).filter(|(c, ..)| *c == call).map(|(_, read, f)| (*read, *f));
+        if last.is_some_and(|(read, failures)| now - read < interval(failures)) {
+            return false;
+        }
+        if last.is_some() || task.pause_reason.as_deref() == Some(crate::poc::wait::UNREACHABLE) {
+            at.insert(task.id.clone(), (call, now, last.map_or(0, |(_, f)| f)));
+        }
+        true
+    })
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn task_presence(visible: bool, online: bool) {
+    // The operator returning to the page starts the spacing again at one minute.
+    if visible && !VISIBLE.replace(visible) {
+        UNREACHABLE_AT.with_borrow_mut(|at| at.values_mut().for_each(|(.., f)| *f = 0));
+    }
+    VISIBLE.set(visible);
     PAGE_READY.set(visible && online);
     ONLINE.set(online);
     PAGE_CHANGED.with(|changed| changed.notify_waiters());
     if visible && online {
         wake();
     }
+    arm_reread();
 }
 
 /// Back off a lost transport, then wait without polling while hidden or offline.
@@ -120,24 +222,34 @@ pub fn wake_tasks() {
     wake();
 }
 
+/// The task by ID, looked up fresh, if this wake may read it now; a timed wake only an unread job.
+async fn fresh(id: &str, timed: bool) -> Option<Task> {
+    let candidate = {
+        let local = local();
+        let mut writer = local.lock().await;
+        // A timed wake that waited for the writer reads nothing once the page hid or went offline.
+        if writer.dispatch_refusal().is_some()
+            || crate::lifecycle::owner().ordinary().is_err()
+            || (timed && !page_ready())
+        {
+            None
+        } else {
+            writer.store().map(|store| store.eligible_task(id).cloned())
+        }
+    };
+    if timed && candidate.as_ref().is_some_and(|task| !task.as_ref().is_some_and(unread)) {
+        UNREACHABLE_AT.with_borrow_mut(|at| at.remove(id));
+    }
+    candidate.flatten().filter(|task| if timed { unread(task) } else { turn(task) })
+}
+
 pub(crate) fn wake_task(id: &str) {
+    wake_with(id, false);
+}
+fn wake_with(id: &str, timed: bool) {
     let id = id.to_owned();
     wasm_bindgen_futures::spawn_local(async move {
-        let candidate = {
-            let local = local();
-            let mut writer = local.lock().await;
-            if writer.dispatch_refusal().is_some() || crate::lifecycle::owner().ordinary().is_err()
-            {
-                None
-            } else {
-                writer.store().and_then(|store| {
-                    store
-                        .eligible_tasks()
-                        .into_iter()
-                        .find(|task| task.id == id)
-                })
-            }
-        };
+        let candidate = fresh(&id, timed).await;
         if let Some(task) = candidate {
             if run::defer_if_active(&task.id) {
                 return;
@@ -178,6 +290,10 @@ pub(crate) fn wake() {
                 }
             };
             for task in candidates {
+                // Looked up again when its turn comes: an earlier task may take minutes.
+                let Some(task) = fresh(&task.id, false).await else {
+                    continue;
+                };
                 if run::defer_if_active(&task.id) {
                     continue;
                 }
@@ -302,6 +418,13 @@ impl<P: PinSource> Runtime for Web<'_, P> {
         }
         let local = local();
         let mut writer = local.lock().await;
+        // No Inspect for a job this worker could not reach while the page is hidden or offline.
+        let gate = matches!(change, Change::Inspect) && unread(task);
+        while gate && !page_ready() {
+            drop(writer);
+            wait_for_page(&self.continuation).await?;
+            writer = local.lock().await;
+        }
         self.continuation.check()?;
         let store = writer.store().ok_or(crate::poc::wait::LOCKED)?;
         store.check_task_session(task, self.session)?;
@@ -528,6 +651,10 @@ impl<P: PinSource> Runtime for Web<'_, P> {
                 return Ok(observation);
             }
             publish_cycle_progress(session, super::timings::active(&task.id)).await;
+            // Hidden or offline during the awaits above: start no read until the page returns.
+            if !PAGE_READY.get() {
+                continue;
+            }
             let collect_timing = super::timings::Timer::new(
                 super::timings::active(&task.id),
                 super::timings::Mark::Collect,
@@ -558,19 +685,21 @@ impl<P: PinSource> Runtime for Web<'_, P> {
                     transport_failures += 1;
                 }
                 if transport_failures >= TRANSPORT_FAILURE_LIMIT {
-                    let why = "The machine or connection could not be reached. Resume will check again without running the command twice.";
-                    return match result {
-                        Ok(_) => Ok(Observation::Unknown(why.into())),
-                        Err(_) => {
-                            Err(crate::poc::wait::COLLECTION_FAILED.render(pending.call, "", why))
-                        }
-                    };
+                    UNREACHABLE_AT.with_borrow_mut(|at| {
+                        let failed = at.get(&task.id).filter(|(c, ..)| *c == pending.call);
+                        let failures = failed.map_or(0, |(.., f)| *f).saturating_add(1);
+                        at.insert(task.id.clone(), (pending.call, js_sys::Date::now(), failures))
+                    });
+                    arm_reread();
+                    return Ok(Observation::Unreachable);
                 }
                 // Inspect is already durable and retains this exact call/job.
                 // A consumed transmission reservation forbids any later resend.
                 wait_for_return(&self.continuation).await?;
                 continue;
             }
+            // The machine answered: the spacing starts again at one minute.
+            UNREACHABLE_AT.with_borrow_mut(|at| at.remove(&task.id));
             let local = local();
             let mut writer = local.lock().await;
             let store = writer.store().ok_or(crate::poc::wait::LOCKED)?;
@@ -619,6 +748,7 @@ async fn committed(
     let Some(observation) = run::committed_observation(&report) else {
         return Ok(None);
     };
+    UNREACHABLE_AT.with_borrow_mut(|at| at.remove(&task.id));
 
     let mut value = if super::key_renewal::is_renewal(task) {
         let call = task
@@ -906,6 +1036,7 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
         machine_class_answer: Option<crate::store::poc_targets::KeyCardAnswer>,
         answer: Option<String>,
     }
+    let mut woken: Option<String> = None;
     let result = async {
         let value: Value = serde_json::from_str(&request).map_err(|_| "task request")?;
         if !value.is_object() {
@@ -929,6 +1060,7 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
         ) {
             let continuation = continuation.as_ref().map_err(Clone::clone)?;
             let id = request.id.as_deref().ok_or("task ID required")?;
+            woken = automatic.then(|| id.to_owned());
             #[cfg(feature = "tracer")]
             if automatic {
                 crate::testonly::session_point(&format!("poc_automatic_resume_{id}")).await;
@@ -967,16 +1099,16 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
                     store.poc_task(id)?
                 };
                 let id = task.id.as_str();
+                // A queued wake may have selected this task before recovery paused or Stop ended it.
+                if automatic && store.eligible_task(id).is_none() {
+                    return Ok(());
+                }
                 store.check_task_session(&task, session)?;
                 if request.action == "dispose-pending" && super::key_renewal::is_renewal(&task) {
                     return Err(
                         "AI key renewal only collects the recorded job; it cannot run it twice."
                             .into(),
                     );
-                }
-                // A queued wake may have selected this task before recovery paused it.
-                if automatic && !store.eligible_tasks().iter().any(|task| task.id == id) {
-                    return Ok(());
                 }
                 if request.action == "dispose-pending" {
                     let confirmation = request
@@ -1116,7 +1248,7 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
             };
             match resolved {
                 Ok((target, pins)) => {
-                    resume_with(
+                    let resumed = resume_with(
                         &task,
                         session,
                         &target,
@@ -1129,7 +1261,12 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
                         response.clone(),
                         continuation.clone(),
                     )
-                    .await?;
+                    .await;
+                    // An automatic wake beaten to the task by another action waits for it.
+                    if automatic && resumed.is_err() && run::defer_if_active(&task.id) {
+                        return Ok(());
+                    }
+                    resumed?;
                 }
                 Err(reason) => return Err(reason),
             }
@@ -1211,11 +1348,11 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
         Ok::<(), String>(())
     }
     .await;
-    local()
-        .lock()
-        .await
-        .report(result.as_ref().err().map(String::as_str))
-        .to_string()
+    let local = local();
+    let mut writer = local.lock().await;
+    let gone = woken.is_some_and(|id| writer.store().is_some_and(|s| s.eligible_task(&id).is_none()));
+    let shown = result.as_ref().err().filter(|w| !gone || *w != "stale task session or revision");
+    writer.report(shown.map(String::as_str)).to_string()
 }
 
 struct Configured {

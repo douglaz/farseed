@@ -686,22 +686,30 @@ impl<S: Storage> Store<S> {
     pub(crate) fn eligible_tasks(&self) -> Vec<Task> {
         self.poc
             .values()
-            .filter(|t| {
-                matches!(
-                    t.status,
-                    Status::Running | Status::Verifying | Status::Waiting
-                ) && (!t.requesting || crate::poc::run::unstarted(&t.id, t.revision))
-                    && !self.ended_sessions.contains(&t.start_session)
-                    && (t.status != Status::Waiting
-                        || t.pending.is_some()
-                            && (t.pause_reason.is_none()
-                                || t.pause_reason.as_deref() == Some(crate::poc::wait::RUNNING)
-                                || t.pause_reason.as_deref().is_some_and(|why| {
-                                    why.starts_with("inspecting the recorded job")
-                                })))
-            })
+            .filter(|t| self.eligible(t))
             .cloned()
             .collect()
+    }
+    /// One task by its ID, with no walk over the other tasks.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn eligible_task(&self, id: &str) -> Option<&Task> {
+        self.poc.get(id).filter(|t| self.eligible(t))
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn eligible(&self, t: &Task) -> bool {
+        matches!(
+            t.status,
+            Status::Running | Status::Verifying | Status::Waiting
+        ) && (!t.requesting || crate::poc::run::unstarted(&t.id, t.revision))
+            && !self.ended_sessions.contains(&t.start_session)
+            && (t.status != Status::Waiting
+                || t.pending.is_some()
+                    && (t.pause_reason.is_none()
+                        || t.pause_reason.as_deref() == Some(crate::poc::wait::RUNNING)
+                        || t.pause_reason.as_deref() == Some(crate::poc::wait::UNREACHABLE)
+                        || t.pause_reason.as_deref().is_some_and(|why| {
+                            why.starts_with("inspecting the recorded job")
+                        })))
     }
     #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
     pub(crate) async fn test_poc_inference_request(
@@ -3054,18 +3062,19 @@ impl<S: Storage> Store<S> {
                         if task.pending.is_none() || why.trim().is_empty() {
                             return Err("waiting requires pending identity and reason".into());
                         }
-                        if task.verifying
-                            && task.proposal.as_ref().is_some_and(|p| p.check.is_some())
-                        {
+                        let check = task.verifying
+                            && task.proposal.as_ref().is_some_and(|p| p.check.is_some());
+                        // An unreachable check waits like a command: nothing was read.
+                        let unreachable = *running && why == crate::poc::wait::UNREACHABLE;
+                        if check {
                             task.verdict = None;
+                        }
+                        if check && !unreachable {
                             task.pause(format!("{}. {why}", crate::poc::completion::UNKNOWN));
                         } else {
                             task.pause(why);
                         }
-                        if *running
-                            && !(task.verifying
-                                && task.proposal.as_ref().is_some_and(|p| p.check.is_some()))
-                        {
+                        if *running && (!check || unreachable) {
                             task.status = Status::Waiting;
                         }
                     }
