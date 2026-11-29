@@ -364,6 +364,10 @@ struct Script {
     seen: Vec<Vec<Step>>,
     hold: bool,
     release: Option<Rc<Cell<bool>>>,
+    /// The request never reaches fetch (an admission wait that ends before the send).
+    unsent: bool,
+    /// How often the runner readied a request (the browser model mints a key there).
+    readied: u32,
 }
 impl Script {
     fn one(id: &str, tool: Tool) -> Self {
@@ -374,6 +378,10 @@ impl Script {
     }
 }
 impl Model for Script {
+    async fn ready(&mut self, _task: &Task, _session: &str) -> Result<(), String> {
+        self.readied += 1;
+        Ok(())
+    }
     async fn next(
         &mut self,
         task: &Task,
@@ -382,6 +390,10 @@ impl Model for Script {
         assert_eq!(task.goal, "install and run a small service");
         assert_eq!(task.machine, "fixture");
         self.seen.push(task.completed.to_vec());
+        // The browser model clears the unsent mark on the line before fetch; a scripted reply is a sent request.
+        if !self.unsent {
+            run::started(&task.id);
+        }
         if self.hold {
             if let Some(release) = &self.release {
                 std::future::poll_fn(|_| {
@@ -478,6 +490,8 @@ impl Fixture {
         )
     }
     fn reload(&mut self) -> String {
+        // A reload is a new worker: no request it recorded is known to be unsent.
+        run::forget_unstarted();
         let mut store = reopen(&self.store.borrow());
         let session = fresh(&mut store);
         *self.store.borrow_mut() = store;

@@ -30,9 +30,14 @@ pub(crate) fn mark_unstarted(id: &str, revision: u64) {
     UNSTARTED.with_borrow_mut(|set| set.insert(id.to_owned(), revision));
 }
 /// Called immediately before the request is handed to fetch.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn started(id: &str) {
     UNSTARTED.with_borrow_mut(|set| set.remove(id));
+}
+/// A reopened store in a host test stands for a new worker, which starts with no unsent marks.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn forget_unstarted() {
+    UNSTARTED.with_borrow_mut(std::collections::BTreeMap::clear);
 }
 struct Active(String);
 impl Drop for Active {

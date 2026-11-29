@@ -284,89 +284,180 @@ fn recovery_records(store: &Store<MemoryStorage>) -> usize {
         .count()
 }
 
+fn report() -> Tool {
+    Tool::OfferFile {
+        machine: "fixture".into(),
+        path: "/tmp/report.txt".into(),
+        label: "report".into(),
+        why: "requested report".into(),
+    }
+}
+
+fn eligible(runtime: &Fixture, id: &str) -> bool {
+    runtime
+        .store
+        .borrow()
+        .eligible_tasks()
+        .iter()
+        .any(|task| task.id == id)
+}
+
 #[test]
-fn poc_interrupted_requests_remain_counted_and_recover_five_times_across_reopen() {
+fn poc_cut_off_request_pauses_and_one_resume_sends_it_once() {
     let (mut runtime, original, session) = Fixture::new();
-    for count in 1..=6 {
-        let mut script = interrupted();
-        let task = block_on(run::resume(
-            &mut runtime,
-            &mut script,
-            &original.id,
-            &session,
-        ))
-        .unwrap();
-        assert_eq!(script.seen.len(), 1);
-        assert_eq!(task.requests, count);
-        assert_eq!(task.request_recoveries, count.min(5));
-        assert!(!task.requesting && task.pending.is_none() && task.proposal.is_none());
-        assert!(task.completed.is_empty());
-        assert_eq!(task.steps, 0);
-        assert!(runtime.remote.borrow().sends.is_empty());
-        assert!(runtime.store.borrow().dispatch.calls.is_empty());
-        assert_eq!(recovery_records(&runtime.store.borrow()), count as usize);
-        if count <= 5 {
-            assert_eq!(task.status, Status::Running);
-            assert!(task.pause_reason.is_none());
-        } else {
-            assert_eq!(task.status, Status::Paused);
-            assert_eq!(
-                task.pause_reason.as_deref(),
-                Some(
-                    "The AI connection was interrupted repeatedly. Check the connection, then Resume to try again."
-                )
-            );
-        }
-        assert_eq!(
-            reopen(&runtime.store.borrow())
-                .poc_task(&original.id)
-                .unwrap(),
-            task
-        );
-        assert_eq!(runtime.reload(), session);
-        assert_eq!(runtime.task(&original.id), task);
-    }
-    let mut held = Script {
-        hold: true,
-        ..Default::default()
-    };
-    {
-        let mut resume =
-            std::pin::pin!(run::resume(&mut runtime, &mut held, &original.id, &session));
-        assert!(
-            resume
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
-    }
-    let requested = runtime.task(&original.id);
-    assert_eq!(requested.request_recoveries, 0);
-    assert_eq!(requested.requests, 7);
-    assert!(requested.requesting);
-    assert_eq!(requested.status, Status::Running);
-    assert!(requested.pending.is_none() && requested.proposal.is_none());
+    let mut script = interrupted();
+    let task = block_on(run::resume(
+        &mut runtime,
+        &mut script,
+        &original.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(script.seen.len(), 1);
+    assert_eq!(task.requests, 1);
+    assert_eq!(task.status, Status::Paused);
+    assert_eq!(task.pause_reason.as_deref(), Some(crate::poc::wait::CUT_OFF));
+    assert!(!task.requesting && task.pending.is_none() && task.proposal.is_none());
+    assert_eq!(task.request_recoveries, 0);
+    assert!(task.completed.is_empty());
+    assert_eq!(recovery_records(&runtime.store.borrow()), 0);
     assert!(runtime.remote.borrow().sends.is_empty());
+    // No wake continues it, before or after a reopen.
+    assert!(!eligible(&runtime, &original.id));
     assert_eq!(
         reopen(&runtime.store.borrow())
             .poc_task(&original.id)
             .unwrap(),
-        requested
+        task
     );
+    assert_eq!(runtime.reload(), session);
+    assert_eq!(runtime.task(&original.id), task);
+    assert!(!eligible(&runtime, &original.id));
+    // One press sends it once.
+    let mut press = Script::one("report", report());
+    let task = block_on(run::resume(
+        &mut runtime,
+        &mut press,
+        &original.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(press.seen.len(), 1);
+    assert_eq!(task.requests, 2);
+    assert_eq!(task.completed.len(), 1);
+    assert_eq!(task.completed[0].0, "report");
+    assert_eq!(recovery_records(&runtime.store.borrow()), 0);
+}
+
+#[test]
+fn poc_unsent_request_keeps_its_count_and_goes_by_itself() {
+    let (mut runtime, original, session) = Fixture::new();
+    let mut script = Script {
+        unsent: true,
+        ..interrupted()
+    };
+    let refused = block_on(run::resume(
+        &mut runtime,
+        &mut script,
+        &original.id,
+        &session,
+    ))
+    .unwrap_err();
+    assert_eq!(refused, TRANSPORT_INTERRUPTED);
+    let task = runtime.task(&original.id);
+    assert_eq!(task.requests, 1);
+    assert!(task.requesting);
+    assert_eq!(task.status, Status::Running);
+    assert!(task.pause_reason.is_none());
+    assert_eq!(recovery_records(&runtime.store.borrow()), 0);
+    assert!(run::unstarted(&task.id, task.revision));
+    assert!(eligible(&runtime, &original.id));
+    // Raise limits keeps it unsent at its new revision.
+    let raised = change(
+        &mut runtime.store.borrow_mut(),
+        &task,
+        Change::Raise(Limits {
+            requests: task.limits.requests + 1,
+            steps: task.limits.steps,
+        }),
+    );
+    assert!(raised.requesting && raised.revision != task.revision);
+    assert!(run::unstarted(&raised.id, raised.revision));
+    assert!(eligible(&runtime, &original.id));
+    // The next wake sends that same counted request, with no second Request record.
+    let mut wake = Script::one("report", report());
+    let task = block_on(run::resume(
+        &mut runtime,
+        &mut wake,
+        &original.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(wake.seen.len(), 1);
+    assert_eq!(wake.readied, 1);
+    assert_eq!(task.requests, 1);
+    assert_eq!(task.completed.len(), 1);
+    assert!(!run::unstarted(&task.id, task.revision));
+    assert_eq!(recovery_records(&runtime.store.borrow()), 0);
+}
+
+#[test]
+fn poc_unsent_mark_does_not_survive_a_new_worker() {
+    let (mut runtime, original, session) = Fixture::new();
+    let mut script = Script {
+        unsent: true,
+        ..interrupted()
+    };
+    assert!(
+        block_on(run::resume(
+            &mut runtime,
+            &mut script,
+            &original.id,
+            &session
+        ))
+        .is_err()
+    );
+    assert!(eligible(&runtime, &original.id));
+    // A new worker cannot prove the request was never sent: no wake sends it again.
+    assert_eq!(runtime.reload(), session);
+    let task = runtime.task(&original.id);
+    assert!(task.requesting);
+    assert!(!run::unstarted(&task.id, task.revision));
+    assert!(!eligible(&runtime, &original.id));
+}
+
+#[test]
+fn poc_machine_work_is_prepared_before_any_request_is_readied() {
+    let (mut runtime, original, session) =
+        Fixture::with_store(ready_without_requirements(), Limits::default());
+    let mut script = Script::default();
+    let _ = block_on(run::resume(
+        &mut runtime,
+        &mut script,
+        &original.id,
+        &session,
+    ));
+    let task = runtime.task(&original.id);
+    // The listener pre-read comes first; nothing readied (no key minted) and nothing asked.
+    assert!(task.before_setup.is_some());
+    assert_eq!(script.readied, 0);
+    assert!(script.seen.is_empty());
+    assert_eq!(task.requests, 0);
 }
 
 #[test]
 fn poc_committed_and_malformed_replies_reset_request_recoveries() {
     for malformed in [false, true] {
         let (mut runtime, original, session) = Fixture::new();
+        // Recoveries now come only from recorded RecoverRequest changes (renewals, Q1 b or c).
+        let mut task = original.clone();
         for count in 1..=2 {
-            let task = block_on(run::resume(
-                &mut runtime,
-                &mut interrupted(),
-                &original.id,
-                &session,
-            ))
-            .unwrap();
+            task = change(&mut runtime.store.borrow_mut(), &task, Change::Request);
+            task = change(
+                &mut runtime.store.borrow_mut(),
+                &task,
+                Change::RecoverRequest,
+            );
             assert_eq!(task.request_recoveries, count);
         }
         let reply = if malformed {
