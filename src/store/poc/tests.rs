@@ -436,6 +436,8 @@ struct Fixture {
     exit: u32,
     hold_observe: bool,
     observe_error: bool,
+    /// Every read fails on the connection, as the browser observer reports after its five attempts.
+    unreachable: bool,
     collection_reports: Option<Vec<Value>>,
     observe_release: Option<Rc<Cell<bool>>>,
     live: Rc<Cell<bool>>,
@@ -476,6 +478,7 @@ impl Fixture {
                 exit: 0,
                 hold_observe: false,
                 observe_error: false,
+                unreachable: false,
                 collection_reports: None,
                 observe_release: None,
                 live: Rc::new(Cell::new(true)),
@@ -631,6 +634,9 @@ impl Runtime for Fixture {
         }
         if self.observe_error {
             return Err("record read failed; pending identity retained".into());
+        }
+        if self.unreachable {
+            return Ok(Observation::Unreachable);
         }
         if self.hold_observe {
             std::future::pending::<()>().await;
@@ -3259,6 +3265,8 @@ mod correction_tests;
 mod interruption_tests;
 
 mod renewal_tests;
+
+mod unreachable_tests;
 
 fn apply_recorded_ai_key_decision(
     store: &mut Store<MemoryStorage>,
