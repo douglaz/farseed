@@ -438,6 +438,8 @@ struct Fixture {
     observe_error: bool,
     /// Every read fails on the connection, as the browser observer reports after its five attempts.
     unreachable: bool,
+    /// A read with no usable result is decided as the browser observer does (its 150 s window is wasm-only).
+    decide_unknown: bool,
     collection_reports: Option<Vec<Value>>,
     observe_release: Option<Rc<Cell<bool>>>,
     live: Rc<Cell<bool>>,
@@ -479,6 +481,7 @@ impl Fixture {
                 hold_observe: false,
                 observe_error: false,
                 unreachable: false,
+                decide_unknown: false,
                 collection_reports: None,
                 observe_release: None,
                 live: Rc::new(Cell::new(true)),
@@ -682,6 +685,16 @@ impl Runtime for Fixture {
         evidence(&mut self.store.borrow_mut(), task, record);
         let store = self.store.borrow();
         let r = store.poc_committed(pending).unwrap();
+        // The collection's own report for the call is the committed one, as the browser collector returns it.
+        if self.decide_unknown
+            && let Some((observation, _)) =
+                store.poc_no_result(task, &[serde_json::to_value(r).unwrap()])
+        {
+            return Ok(Observation::NoResult {
+                why: store.poc_collection_reason(pending, &[serde_json::to_value(r).unwrap()]),
+                observation,
+            });
+        }
         Ok(
             if r.state == crate::jobs::State::Finished
                 && matches!(r.comparison, crate::jobs::Comparison::AdvisoryMatch)
@@ -692,6 +705,17 @@ impl Runtime for Fixture {
                     store.poc_collection_reason(pending, &[serde_json::to_value(r).unwrap()]),
                 )
             },
+        )
+    }
+    async fn dispose_unknown(
+        &mut self,
+        task: &Task,
+        observation: u64,
+    ) -> Result<Option<Task>, String> {
+        block_on(
+            self.store
+                .borrow_mut()
+                .poc_dispose_unknown(task, observation),
         )
     }
 }
@@ -3267,6 +3291,8 @@ mod interruption_tests;
 mod renewal_tests;
 
 mod unreachable_tests;
+
+mod unknown_tests;
 
 fn apply_recorded_ai_key_decision(
     store: &mut Store<MemoryStorage>,
