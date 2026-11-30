@@ -129,15 +129,16 @@ async function resumeProof(c) {
   const after=await journal();
   check(after.records===before.records,'an approval rendered before freeze cannot append after revalidation');
   check(await evaluate(`fixtureReports.at(-1).sessions[0].pending_requirements && fixtureReports.at(-1).tasks[0].requests===${budget}`),'uncommitted approval and genuine pause remain pending without request consumption');
+  const unanswered=await evaluate('JSON.stringify(fixtureReports.at(-1).sessions[0].pending_requirements.proposal)');
   await evaluate(`window.retiredApproval=document.querySelector('[data-requirements-decision="approve"]')`);
   await reopen('lock');
   const retired=await journal();
   await evaluate('retiredApproval.click()');
   check((await journal()).records===retired.records,'an approval rendered by a retired worker cannot append in its replacement');
   check(await evaluate(`fixtureReports.at(-1).tasks[0].status==='paused' && fixtureReports.at(-1).tasks[0].requests===${budget}`),'replacement preserves the genuine approval pause');
-  check(await evaluate('!fixtureReports.at(-1).sessions[0].pending_requirements'),'uncommitted approval is absent after retirement');
+  // ADR-0002: an unanswered declaration card is shown again at unlock without a press, and showing it writes nothing.
+  check(retired.records===after.records && await evaluate(`JSON.stringify(fixtureReports.at(-1).sessions[0].pending_requirements?.proposal)===${JSON.stringify(unanswered)}`),'unlock shows the same unanswered declaration card again without a press or a record');
   await configure(normal);await wait('fixtureReports.at(-1)?.poc_configuration?.key_set');
-  await invoke(()=>[...document.querySelectorAll('[data-task] button')].find(b=>b.textContent==='Resume').click());
   await wait("document.querySelector('[data-requirements-decision=\"approve\"]')");
   const beforeQueued=await journal();
   const paused=await evaluate('fixtureReports.at(-1).tasks[0]');
@@ -285,13 +286,19 @@ async function resumeProof(c) {
  if(name==='resume-freeze') {
   await point('poc_model_return');
   const before=await journal();
+  const sent=(await control({inspect:true})).inference_requests;
   await message({lifecycle:'freeze'});await wait("fixtureReports.at(-1)?.lifecycle_state==='reconciling'");
   await message({lifecycle:'resume'});await wait("fixtureReports.at(-1)?.lifecycle_state==='running'");
   await release('poc_model_return');
   await wait("['complete','paused'].includes(fixtureReports.at(-1)?.tasks?.[0]?.status)");
   const after=await journal();
-  check(after.poc_pauses===before.poc_pauses,'retired invocation cannot append a late semantic Pause');
+  // ADR-0002: a request already handed to the network and cut off by a freeze pauses once and waits for one press.
+  check(after.poc_pauses===before.poc_pauses+1 && await evaluate("fixtureReports.at(-1).tasks[0].status==='paused' && fixtureReports.at(-1).tasks[0].pause_reason==='The AI request was cut off before its reply arrived. It may have been charged. Resume sends it again.'"),'a request cut off by freeze pauses once with the cut-off line');
   check(await evaluate("!fixtureReports.at(-1).tasks[0].completed.some(step=>step[0]==='loopback-call-1')"),'discarded inference result never becomes an actionable proposal');
+  check((await control({inspect:true})).inference_requests===sent,'the cut-off request is not sent again without a press');
+  await invoke(()=>[...document.querySelectorAll('[data-task] button')].find(b=>b.textContent==='Resume').click());
+  await wait("fixtureReports.at(-1)?.tasks?.[0]?.status==='complete'");
+  check((await control({inspect:true})).inference_requests===sent+1 && (await journal()).poc_pauses===after.poc_pauses,'one Resume sends the cut-off request once and the task completes');
  } else {
   if(['resume-lock','resume-reload','resume-loss','resume-configuration'].includes(name)) {
    await wait(`fixtureReports.at(-1)?.tasks?.[0]?.completed?.some(step=>step[0]===${JSON.stringify(original.proposal.call_id)}) && !fixtureReports.at(-1)?.tasks?.[0]?.pending`);

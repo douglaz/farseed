@@ -128,8 +128,7 @@ impl Api for B947Api {
             self.inner.calls.push(format!("{method} {path}"));
             self.inner.urls.push(url.into());
             self.inner.finish_read(method, &path);
-            if self.scripted_reads.front().is_some_and(|step| step.path == path) {
-                let step = self.scripted_reads.pop_front().unwrap();
+            if let Some(step) = self.scripted_reads.pop_front_if(|step| step.path == path) {
                 if let Some(millis) = step.millis {
                     self.set_millis(millis);
                 }

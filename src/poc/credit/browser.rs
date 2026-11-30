@@ -10,6 +10,9 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response, WorkerGlobalScope};
 
+/// The leftover line's keys (issuer id, mint) and the last press's note.
+type Leftover = (Vec<(String, Mint)>, Option<&'static str>);
+
 thread_local! {
     static ACTIVE: std::sync::Arc<Mutex<()>> = std::sync::Arc::new(Mutex::new(()));
     static MINT_FAILURE: RefCell<std::collections::BTreeMap<String, String>> = const { RefCell::new(std::collections::BTreeMap::new()) };
@@ -18,7 +21,7 @@ thread_local! {
     static SESSION_KEY: RefCell<Option<(String, SessionInferenceKey)>> = const { RefCell::new(None) };
     static PENDING: RefCell<Vec<std::rc::Weak<Pending>>> = const { RefCell::new(Vec::new()) };
     // The line's keys (issuer id, mint) and press note; the read: 0 due, 1 under way, 2 done.
-    static LEFTOVER: RefCell<(Vec<(String, Mint)>, Option<&'static str>)> = const { RefCell::new((Vec::new(), None)) };
+    static LEFTOVER: RefCell<Leftover> = const { RefCell::new((Vec::new(), None)) };
     static LEFTOVER_READ: Cell<u8> = const { Cell::new(0) };
     static REVOKING: Cell<bool> = const { Cell::new(false) };
     static LEFTOVER_AGAIN: Cell<bool> = const { Cell::new(false) };
@@ -96,7 +99,11 @@ fn name_leftover(keys: Vec<(String, Mint)>) {
 pub(crate) fn leftover_view() -> Value {
     LEFTOVER.with_borrow(|(keys, note)| {
         let count = keys.iter().filter(|(_, mint)| mint.retry_eligible(cleanup_now())).count();
-        (count > 0).then(|| serde_json::json!({"count":count,"note":note,"line":LEFTOVER_LINE.get()})).unwrap_or_default()
+        if count > 0 {
+            serde_json::json!({"count":count,"note":note,"line":LEFTOVER_LINE.get()})
+        } else {
+            Value::Null
+        }
     })
 }
 pub(crate) fn stop_session(session: &str) {

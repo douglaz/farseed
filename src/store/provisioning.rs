@@ -2401,9 +2401,14 @@ impl<S: Storage> Store<S> {
             let wallet_amount_millisats = wallet_amount.ok_or(REFUSED)?;
             ranked.sort_by(|left, right| left.0.cmp(&right.0));
             let remember_expired = |expired_ids: &mut BTreeSet<String>, checked_at_ms: u64| {
-                expired_ids.extend(ranked.iter().filter_map(|((_, id), _, deadline)| {
-                    (checked_at_ms >= deadline.div_ceil(NANOS_PER_MILLI)).then(|| id.clone())
-                }));
+                expired_ids.extend(
+                    ranked
+                        .iter()
+                        .filter(|(_, _, deadline)| {
+                            checked_at_ms >= deadline.div_ceil(NANOS_PER_MILLI)
+                        })
+                        .map(|((_, id), _, _)| id.clone()),
+                );
             };
             self.remember_invoice_recovery(
                 api, &observed_ids, &mut expired_ids, wallet_amount_millisats, &remember_expired,
