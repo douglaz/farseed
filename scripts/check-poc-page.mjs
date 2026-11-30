@@ -138,6 +138,8 @@ async function resumeProof(c) {
   check(await evaluate(`fixtureReports.at(-1).tasks[0].status==='paused' && fixtureReports.at(-1).tasks[0].requests===${budget}`),'replacement preserves the genuine approval pause');
   // ADR-0002: an unanswered declaration card is shown again at unlock without a press, and showing it writes nothing.
   check(retired.records===after.records && await evaluate(`JSON.stringify(fixtureReports.at(-1).sessions[0].pending_requirements?.proposal)===${JSON.stringify(unanswered)}`),'unlock shows the same unanswered declaration card again without a press or a record');
+  await wait("document.querySelector('[data-requirements-decision=\"approve\"]') && document.querySelector('[data-requirements-decision=\"approve\"]')!==retiredApproval");
+  check(await evaluate('!fixtureReports.at(-1).poc_configuration?.key_set'),'the restored card is on the page before the AI key is entered again');
   await configure(normal);await wait('fixtureReports.at(-1)?.poc_configuration?.key_set');
   await wait("document.querySelector('[data-requirements-decision=\"approve\"]')");
   const beforeQueued=await journal();
@@ -296,6 +298,11 @@ async function resumeProof(c) {
   check(after.poc_pauses===before.poc_pauses+1 && await evaluate("fixtureReports.at(-1).tasks[0].status==='paused' && fixtureReports.at(-1).tasks[0].pause_reason==='The AI request was cut off before its reply arrived. It may have been charged. Resume sends it again.'"),'a request cut off by freeze pauses once with the cut-off line');
   check(await evaluate("!fixtureReports.at(-1).tasks[0].completed.some(step=>step[0]==='loopback-call-1')"),'discarded inference result never becomes an actionable proposal');
   check((await control({inspect:true})).inference_requests===sent,'the cut-off request is not sent again without a press');
+  // A later wake must not send it either: wake the page again and wait past it before the press.
+  await message({lifecycle:'freeze'});await wait("fixtureReports.at(-1)?.lifecycle_state==='reconciling'");
+  await message({lifecycle:'resume'});await wait("fixtureReports.at(-1)?.lifecycle_state==='running'");
+  await evaluate('new Promise(resolve=>setTimeout(resolve,1500))');
+  check((await control({inspect:true})).inference_requests===sent && (await journal()).poc_pauses===after.poc_pauses && await evaluate("fixtureReports.at(-1).tasks[0].status==='paused'"),'a later wake leaves the cut-off request unsent and the task paused');
   await invoke(()=>[...document.querySelectorAll('[data-task] button')].find(b=>b.textContent==='Resume').click());
   await wait("fixtureReports.at(-1)?.tasks?.[0]?.status==='complete'");
   check((await control({inspect:true})).inference_requests===sent+1 && (await journal()).poc_pauses===after.poc_pauses,'one Resume sends the cut-off request once and the task completes');
