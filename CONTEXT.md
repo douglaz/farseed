@@ -25,6 +25,28 @@ _Avoid_: Failed purchase, pending order
 **Honouring provider**:
 A provider that has told the page it holds at most one **Order** per **Order ID**. Only an **Uncertain purchase** made with a **Honouring provider** may be sent again.
 
+### Coming back to a task
+
+**First send**:
+An AI request the page sends for a task's next step, or one it can show never left the page. A **First send** goes by itself, also after an unlock.
+_Avoid_: Retry, re-send
+
+**Cut-off request**:
+An AI request that may have been sent and got no complete reply because of a reload, an app kill, an app switch that froze the page or a network drop. It may have been charged, so it is never sent again by itself: the task is paused, and one Resume sends it again if the key and budget allow it.
+_Avoid_: Failed request, lost request, interrupted request
+
+**Unreachable wait**:
+A task waiting because its machine can't be reached to read a command's result. The task sends nothing to the AI and reads again by itself, less often the longer it lasts. The result is not an **Unknown outcome**.
+_Avoid_: Paused, offline
+
+**Unknown outcome**:
+A machine command whose result the machine no longer has, so the page cannot tell whether it ran. The page never runs it again by itself. Usually the AI is told to check the machine before deciding; where the page can't decide that by itself, the task stays paused for the operator. A task that ends as Delivered without the command being run again says "One command’s outcome was unknown".
+_Avoid_: Failed command, lost result
+
+**Leftover AI key**:
+An AI key of an ended session that may still be usable. The page shows it with a Revoke button and revokes it only when Revoke is pressed.
+_Avoid_: Stale key, orphan key
+
 ## Example dialogue
 
 > **Dev:** The provider refused for a missing email. The operator adds one and approves again. Same **Order ID**?
