@@ -191,7 +191,8 @@ impl<S: Storage> Store<S> {
                 );
                 if let Some(key) = hermes_key {
                     let mint = keys_by_name.get(key.name.as_str()).map(|entry| &entry.mint);
-                    value["hermes_ai_key"] = json!({"cap":mint.map(|mint| mint.requested_cap),"expires":key.expires});
+                    value["hermes_ai_key"] =
+                        json!({"cap":mint.map(|mint| mint.requested_cap),"expires":key.expires});
                     if let Some(period) = mint.and_then(|mint| mint.requested_reset_period) {
                         value["hermes_ai_key"]["reset_period"] = json!(period);
                     }

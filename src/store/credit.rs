@@ -115,17 +115,29 @@ impl<S: Storage> Store<S> {
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn credit_ended_mints(&self, now: u64) -> Vec<Mint> {
         let week = 7 * crate::poc::credit::LIFETIME;
-        let live = |m: &&Mint| m.requested_expiry.is_some_and(|e| e.saturating_add(week) > now);
-        let ended = |m: &&Mint| self.stored_session(&m.session).is_some_and(|s| s.ended.get());
+        let live = |m: &&Mint| {
+            m.requested_expiry
+                .is_some_and(|e| e.saturating_add(week) > now)
+        };
+        let ended = |m: &&Mint| {
+            self.stored_session(&m.session)
+                .is_some_and(|s| s.ended.get())
+        };
         let mints = self.credit.mints.iter().rev().take_while(live);
-        mints.filter(|m| self.credit_session(&m.session) && ended(m)).cloned().collect()
+        mints
+            .filter(|m| self.credit_session(&m.session) && ended(m))
+            .cloned()
+            .collect()
     }
     /// A listed key that is one of the machines' application keys, by name or issuer id.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn application_key(&self, id: &str, name: &str) -> bool {
         let machine = |key: &super::ai_keys::MachineKey| key.record_id == id || key.name == name;
         self.ai_keys.iter().any(|entry| entry.mint.name == name)
-            || self.poc_targets.values().any(|t| t.application_inference_keys.iter().any(machine))
+            || self
+                .poc_targets
+                .values()
+                .any(|t| t.application_inference_keys.iter().any(machine))
     }
     pub(crate) fn credit_balance(&mut self, value: Option<f64>) {
         self.credit.balance = value.filter(|n| n.is_finite() && *n >= 0.0 && *n <= 1e12);

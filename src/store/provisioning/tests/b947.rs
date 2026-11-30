@@ -396,7 +396,10 @@ fn b947_entered_single_and_multiple_require_one_choice() {
         assert!(block_on(s.associate_create(&mut api, None)).is_err());
         assert!(s.procurement.as_ref().unwrap().vm.is_none());
         assert_eq!(s.procurement_view()["candidates"][0]["id"], 11);
-        assert_eq!(s.procurement_view()["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            s.procurement_view()["candidates"].as_array().unwrap().len(),
+            1
+        );
         let spares: Vec<_> = (12..11 + count).collect();
         assert_eq!(s.procurement.as_ref().unwrap().duplicate_orders, spares);
         let mut s = reopen(&s);
@@ -619,10 +622,7 @@ fn b947_payment_conflict_stop_refuses_saved_payment_or_resolved_history() {
 #[test]
 fn b947_lost_invoice_reply_selects_once_before_display() {
     let notice = "The provider issued a second unpaid invoice for the same price and period. This page uses only the invoice shown here and leaves the other unpaid.";
-    for (first, second, winner) in [
-        ("00", "00", 0xab),
-        ("00.900", "00.100", 0xcd),
-    ] {
+    for (first, second, winner) in [("00", "00", 0xab), ("00.900", "00.100", 0xcd)] {
         for reverse in [false, true] {
             let (mut s, mut api) = b947_invoice_intent(false);
             for (hash, seconds) in [(0xab, first), (0xcd, second)] {
@@ -650,7 +650,10 @@ fn b947_lost_invoice_reply_selects_once_before_display() {
             block_on(loaded.procurement_payment_check(&mut api)).unwrap();
             assert_eq!(
                 api.inner.calls,
-                [format!("GET /api/v1/payment/{}", payment["id"].as_str().unwrap())]
+                [format!(
+                    "GET /api/v1/payment/{}",
+                    payment["id"].as_str().unwrap()
+                )]
             );
             assert_eq!(loaded.procurement_view()["payment"], payment);
             let replacement = fixtures::recovered_invoice(0xef, "8000n", None);
@@ -704,7 +707,8 @@ fn b947_lost_invoice_reply_selects_once_before_display() {
     assert!(s.procurement_view()["payment_notice"].is_null());
     assert_eq!(reopen(&s).procurement, s.procurement);
     assert_eq!(
-        api.inner.count("GET /api/v1/vm/11/renew?method=lightning&intervals=1"),
+        api.inner
+            .count("GET /api/v1/vm/11/renew?method=lightning&intervals=1"),
         0
     );
     let (mut s, mut api) = b947_invoice_intent(false);
@@ -939,7 +943,10 @@ fn b947_machine_observation_lands_before_any_detail_or_history_read() {
     assert!(block_on(s.associate_create(&mut api, None)).is_err());
     assert_eq!(api.inner.calls, ["GET /api/v1/vm"]);
     let mut s = reopen(&s);
-    assert_eq!(s.procurement.as_ref().unwrap().unverified_machines, [11, 12]);
+    assert_eq!(
+        s.procurement.as_ref().unwrap().unverified_machines,
+        [11, 12]
+    );
     assert!(matches!(
         purchase_events(&s).last().unwrap(),
         Event::Procurement(Record::MachineEvidenceObserved { vm_ids }) if vm_ids == &[11, 12]
@@ -977,7 +984,10 @@ fn b947_machine_disappearing_or_first_seen_on_closing_inventory_stays_pending() 
         assert!(api.scripted_reads.is_empty());
         assert_eq!(api.inner.count("GET /api/v1/vm"), 2);
         assert_eq!(api.inner.count(&format!("GET {HISTORY}")), 1);
-        assert_eq!(s.procurement.as_ref().unwrap().unverified_machines, observed);
+        assert_eq!(
+            s.procurement.as_ref().unwrap().unverified_machines,
+            observed
+        );
         assert!(s.procurement_view()["vm_id"].is_null());
 
         let mut s = reopen(&s);
@@ -985,7 +995,10 @@ fn b947_machine_disappearing_or_first_seen_on_closing_inventory_stays_pending() 
         api.inner.calls.clear();
         assert!(block_on(s.procurement_resume(&mut api, true)).is_err());
         assert_eq!(api.inner.calls, ["GET /api/v1/vm"]);
-        assert_eq!(s.procurement.as_ref().unwrap().unverified_machines, observed);
+        assert_eq!(
+            s.procurement.as_ref().unwrap().unverified_machines,
+            observed
+        );
         assert!(s.procurement_view()["vm_id"].is_null());
     }
 }
@@ -1047,13 +1060,19 @@ fn b947_six_verified_spares_fit_the_read_budget_and_only_the_lowest_is_invoiced(
         assert!(api.inner.calls.len() <= 16);
         assert_eq!(api.inner.count(ISSUE), usize::from(approve_invoice));
         assert_eq!(
-            api.inner.calls.iter().filter(|call| call.contains("/renew?")).count(),
+            api.inner
+                .calls
+                .iter()
+                .filter(|call| call.contains("/renew?"))
+                .count(),
             usize::from(approve_invoice)
         );
         for spare in 12..=17 {
             assert_eq!(api.inner.count(&format!("GET /api/v1/vm/{spare}")), 0);
             assert_eq!(
-                api.inner.count(&format!("GET /api/v1/vm/{spare}/payments?limit=100&offset=0")),
+                api.inner.count(&format!(
+                    "GET /api/v1/vm/{spare}/payments?limit=100&offset=0"
+                )),
                 1
             );
         }
@@ -1063,19 +1082,31 @@ fn b947_six_verified_spares_fit_the_read_budget_and_only_the_lowest_is_invoiced(
 
 #[test]
 fn b947_late_spare_is_saved_before_billing_and_billed_or_missing_spares_pause() {
-    for mode in ["billed", "expired", "purged", "retained_history", "purged_during_history"] {
+    for mode in [
+        "billed",
+        "expired",
+        "purged",
+        "retained_history",
+        "purged_during_history",
+    ] {
         let (mut s, mut api) = b947_intent(false);
         api.inner.machines = vec![b947_vm(&api.inner.current_selection, 11)];
         block_on(s.associate_create(&mut api, None)).unwrap();
         assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
-        api.inner.machines.push(b947_vm(&api.inner.current_selection, 12));
+        api.inner
+            .machines
+            .push(b947_vm(&api.inner.current_selection, 12));
         assert!(
             block_on(s.procurement_resume(&mut api, true))
                 .unwrap_err()
                 .contains("Review the notice")
         );
         assert_eq!(
-            api.inner.calls.iter().filter(|call| call.contains("/renew?")).count(),
+            api.inner
+                .calls
+                .iter()
+                .filter(|call| call.contains("/renew?"))
+                .count(),
             0
         );
         assert_eq!(s.procurement_view()["duplicate_orders"], json!([12]));
@@ -1107,19 +1138,31 @@ fn b947_late_spare_is_saved_before_billing_and_billed_or_missing_spares_pause() 
         );
         assert!(api.scripted_reads.is_empty(), "{mode}");
         assert_eq!(
-            api.inner.count("GET /api/v1/vm/12/payments?limit=100&offset=0"),
-            usize::from(matches!(mode, "billed" | "retained_history" | "purged_during_history")),
+            api.inner
+                .count("GET /api/v1/vm/12/payments?limit=100&offset=0"),
+            usize::from(matches!(
+                mode,
+                "billed" | "retained_history" | "purged_during_history"
+            )),
             "{mode}"
         );
         assert_eq!(
             api.inner.count("GET /api/v1/vm"),
-            if mode == "purged_during_history" { 2 } else { 1 },
+            if mode == "purged_during_history" {
+                2
+            } else {
+                1
+            },
             "{mode}"
         );
         assert!(loaded.procurement_view()["payment"].is_null());
         assert_eq!(loaded.procurement_view()["duplicate_orders"], json!([12]));
         assert_eq!(
-            api.inner.calls.iter().filter(|call| call.contains("/renew?")).count(),
+            api.inner
+                .calls
+                .iter()
+                .filter(|call| call.contains("/renew?"))
+                .count(),
             0
         );
     }

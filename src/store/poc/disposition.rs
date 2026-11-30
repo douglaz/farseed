@@ -278,13 +278,24 @@ impl<S: Storage> Store<S> {
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn poc_no_result(&self, task: &Task, reports: &[Value]) -> Option<(u64, JobRecord)> {
         let pending = task.pending.as_ref()?;
-        let read = reports.iter().rev().find(|report| report["call"] == pending.call)?;
+        let read = reports
+            .iter()
+            .rev()
+            .find(|report| report["call"] == pending.call)?;
         if read["job"].as_str() != Some(pending.job.as_str())
-            || ["failed", "not_read", "connection_lost", "not_journaled", "historical"]
-                .iter()
-                .any(|flag| read[*flag] == true)
+            || [
+                "failed",
+                "not_read",
+                "connection_lost",
+                "not_journaled",
+                "historical",
+            ]
+            .iter()
+            .any(|flag| read[*flag] == true)
             || !self.page_decides(task)
-            || self.dispatch.unresolved(&crate::dispatch::Resource::Entry(task.machine.clone()))
+            || self
+                .dispatch
+                .unresolved(&crate::dispatch::Resource::Entry(task.machine.clone()))
                 != [pending.call]
         {
             return None;
@@ -318,8 +329,12 @@ impl<S: Storage> Store<S> {
         };
         if current.revision != task.revision
             || confirmation.observation != observation
-            || self.check_task_session(&current, &current.start_session).is_err()
-            || self.poc_authority(&current.id, &current.start_session).is_err()
+            || self
+                .check_task_session(&current, &current.start_session)
+                .is_err()
+            || self
+                .poc_authority(&current.id, &current.start_session)
+                .is_err()
         {
             return Ok(None);
         }

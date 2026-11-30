@@ -144,7 +144,10 @@ pub enum Observation {
     /// The machine or relay could not be reached; nothing was read.
     Unreachable,
     /// This inspection's committed read `observation` shows no usable result.
-    NoResult { why: String, observation: u64 },
+    NoResult {
+        why: String,
+        observation: u64,
+    },
     Unknown(String),
 }
 

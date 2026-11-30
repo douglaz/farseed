@@ -1,5 +1,7 @@
 use super::*;
-use crate::dispatch::{CallState, Continuation, Dispatch, LaunchAttempt, Operation, Reports, Resource};
+use crate::dispatch::{
+    CallState, Continuation, Dispatch, LaunchAttempt, Operation, Reports, Resource,
+};
 use crate::harness::Journal;
 use crate::store::poc::disposition::LOOK_FIRST;
 
@@ -74,9 +76,13 @@ fn unresolved_set_and_evidence_index_equal_the_old_walks_live_and_after_replay()
     };
     same_as_walks(&s.dispatch);
     // A typed reset holds the machine until its observation confirms it.
-    let reset = block_on(s.operation(&crate::dispatch::typed_tests::request(Operation::Reset))).unwrap();
+    let reset =
+        block_on(s.operation(&crate::dispatch::typed_tests::request(Operation::Reset))).unwrap();
     same_as_walks(&s.dispatch);
-    assert_eq!(s.dispatch.unresolved(&Resource::Entry("fixture".into())), [reset.call]);
+    assert_eq!(
+        s.dispatch.unresolved(&Resource::Entry("fixture".into())),
+        [reset.call]
+    );
     let read = s.dispatch.observation(
         Resource::Entry("fixture".into()),
         Operation::Reset,
@@ -113,13 +119,24 @@ fn unresolved_set_and_evidence_index_equal_the_old_walks_live_and_after_replay()
     same_as_walks(&s.dispatch);
     let third = block_on(s.append(&command, &pin)).unwrap();
     same_as_walks(&s.dispatch);
-    assert_eq!(s.dispatch.unresolved(&Resource::Entry("fixture".into())), [third]);
+    assert_eq!(
+        s.dispatch.unresolved(&Resource::Entry("fixture".into())),
+        [third]
+    );
 
     let replayed = crate::dispatch::typed_tests::reopen(&storage, extra);
     same_as_walks(&replayed.dispatch);
-    assert_eq!(replayed.dispatch.unresolved(&Resource::Entry("fixture".into())), [third]);
+    assert_eq!(
+        replayed
+            .dispatch
+            .unresolved(&Resource::Entry("fixture".into())),
+        [third]
+    );
     for call in [first, second, third] {
-        assert_eq!(replayed.dispatch.latest_job(call), s.dispatch.latest_job(call));
+        assert_eq!(
+            replayed.dispatch.latest_job(call),
+            s.dispatch.latest_job(call)
+        );
     }
 }
 
@@ -145,22 +162,41 @@ fn poc_missing_record_tells_the_agent_unknown_once_runs_nothing_and_replays() {
     assert!(model.seen.is_empty());
     {
         let store = f.store.borrow();
-        assert!(matches!(store.dispatch.calls[&call].state, CallState::Disposed { .. }));
-        assert!(store.dispatch.unresolved(&Resource::Entry("fixture".into())).is_empty());
+        assert!(matches!(
+            store.dispatch.calls[&call].state,
+            CallState::Disposed { .. }
+        ));
+        assert!(
+            store
+                .dispatch
+                .unresolved(&Resource::Entry("fixture".into()))
+                .is_empty()
+        );
         assert_eq!(store.dispatch.dispositions.len(), 1);
     }
 
     // The next request is the agent's, with the unknown result in its history; nothing was sent again.
     let after = block_on(run::drive(&mut f, &mut model, &task.id, &session)).unwrap();
     assert_eq!(model.seen.len(), 2);
-    assert_eq!(model.seen[0].last().unwrap().2["content"]["outcome"], "unknown");
+    assert_eq!(
+        model.seen[0].last().unwrap().2["content"]["outcome"],
+        "unknown"
+    );
     assert_eq!(f.remote.borrow().sends[&job], 1);
-    assert!(after.completed.iter().all(|(id, _, _)| !id.starts_with("$rerun:")));
+    assert!(
+        after
+            .completed
+            .iter()
+            .all(|(id, _, _)| !id.starts_with("$rerun:"))
+    );
 
     // Replay rebuilds the same task from the record.
     let replayed = reopen(&f.store.borrow());
     assert_eq!(replayed.poc_task(&task.id).unwrap(), f.task(&task.id));
-    assert!(matches!(replayed.dispatch.calls[&call].state, CallState::Disposed { .. }));
+    assert!(matches!(
+        replayed.dispatch.calls[&call].state,
+        CallState::Disposed { .. }
+    ));
 }
 
 #[test]
@@ -188,10 +224,12 @@ fn poc_unknown_outcome_request_carries_the_whole_result_and_the_look_first_line(
     assert!(tool.contains(r#""outcome":"unknown""#), "{tool}");
     assert!(tool.contains(r#""automatic":true"#), "{tool}");
     assert!(tool.contains(LOOK_FIRST), "{tool}");
-    assert!(messages.iter().any(|m| m["role"] == "user"
-        && m["content"]
-            .as_str()
-            .is_some_and(|c| c.starts_with("Your last command's outcome is unknown") && c.contains(LOOK_FIRST))));
+    assert!(messages.iter().any(|m| {
+        m["role"] == "user"
+            && m["content"].as_str().is_some_and(|c| {
+                c.starts_with("Your last command's outcome is unknown") && c.contains(LOOK_FIRST)
+            })
+    }));
 }
 
 #[test]
@@ -225,7 +263,13 @@ fn poc_no_result_needs_this_collections_own_clean_read() {
         Some((number, crate::jobs::Record::Missing))
     );
     // A read that failed, was not journaled, lost its connection or is historical does not count.
-    for flag in ["failed", "not_read", "connection_lost", "not_journaled", "historical"] {
+    for flag in [
+        "failed",
+        "not_read",
+        "connection_lost",
+        "not_journaled",
+        "historical",
+    ] {
         let mut flagged = report.clone();
         flagged[flag] = true.into();
         assert_eq!(s.poc_no_result(&inspecting, &[flagged]), None, "{flag}");

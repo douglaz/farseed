@@ -86,7 +86,10 @@ pub(crate) fn recovered_invoice(hash_byte: u8, hrp_amount: &str, expiry: Option<
         .map(|bit| (hash_byte >> (7 - bit % 8)) & 1)
         .chain([0; 4]);
     words.extend((0..52).map(|_| {
-        hash_bits.by_ref().take(5).fold(0, |word, bit| (word << 1) | bit)
+        hash_bits
+            .by_ref()
+            .take(5)
+            .fold(0, |word, bit| (word << 1) | bit)
     }));
     if let Some(expiry) = expiry {
         let fields: Vec<u8> = (0..13)
@@ -105,7 +108,13 @@ pub(crate) fn recovered_invoice(hash_byte: u8, hrp_amount: &str, expiry: Option<
         .chain(prefix.bytes().map(|byte| byte & 31))
         .chain(words.iter().copied())
         .chain([0; 6]);
-    let generators = [0x3b6a_57b2, 0x2650_8e6d, 0x1ea1_19fa, 0x3d42_33dd, 0x2a14_62b3];
+    let generators = [
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
+    ];
     let checksum = expanded.fold(1_u32, |sum, word| {
         let mut next = ((sum & 0x01ff_ffff) << 5) ^ u32::from(word);
         for (bit, generator) in generators.into_iter().enumerate() {
@@ -826,14 +835,23 @@ fn provisioning_match_window_reaches_the_latest_send_of_the_same_order_id() {
     assert!(!Vendor::Lnvps.matches(&selected, &at("2026-11-06T14:12:01Z"), 7, started, resent));
     assert!(!Vendor::Lnvps.matches(&selected, &at("2026-11-06T13:58:59Z"), 7, started, resent));
     // A latest send earlier than the first never narrows the window.
-    assert!(Vendor::Lnvps.matches(&selected, &at("2026-11-06T14:02:00Z"), 7, started, started - 300));
+    assert!(Vendor::Lnvps.matches(
+        &selected,
+        &at("2026-11-06T14:02:00Z"),
+        7,
+        started,
+        started - 300
+    ));
 }
 
 #[test]
 fn provisioning_an_answered_catalogue_offers_exactly_the_approved_offer_before_any_image_read() {
     let public = |templates: Value| {
         Vendor::Lnvps
-            .catalogue_public(json!({"templates":templates,"custom_template":[custom()]}), json!([]))
+            .catalogue_public(
+                json!({"templates":templates,"custom_template":[custom()]}),
+                json!([]),
+            )
             .unwrap()
             .0
     };

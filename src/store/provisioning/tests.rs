@@ -212,7 +212,11 @@ impl Api for Fixture {
             self.status = 0;
             return Err("no answer".into());
         }
-        if let Some(index) = self.answer_errors.iter().position(|(answered, _)| *answered == path) {
+        if let Some(index) = self
+            .answer_errors
+            .iter()
+            .position(|(answered, _)| *answered == path)
+        {
             let (_, status) = self.answer_errors.remove(index);
             self.restore_status = Some(self.status);
             self.status = status;
@@ -278,16 +282,18 @@ impl Api for Fixture {
                     let sent_id = body.as_ref().map_or(Value::Null, |b| b["order_id"].clone());
                     let repeat = self.create_order_ids.contains(&sent_id);
                     self.create_order_ids.push(sent_id.clone());
-                    let sends = self.create_order_ids.iter().filter(|id| **id == sent_id).count();
-                    self.create_bytes.push(body.as_ref().map(Value::to_string).unwrap_or_default());
+                    let sends = self
+                        .create_order_ids
+                        .iter()
+                        .filter(|id| **id == sent_id)
+                        .count();
+                    self.create_bytes
+                        .push(body.as_ref().map(Value::to_string).unwrap_or_default());
                     if let Some(storage) = &self.create_journal {
-                        let store = unlock(
-                            MemoryStorage::with_files(storage.files()),
-                            &Fixed,
-                            pass(),
-                        )
-                        .await
-                        .unwrap();
+                        let store =
+                            unlock(MemoryStorage::with_files(storage.files()), &Fixed, pass())
+                                .await
+                                .unwrap();
                         let events = purchase_events(&store);
                         // Each send has its own durable intent, except a re-send of the same Order ID.
                         let intents = events
@@ -299,11 +305,16 @@ impl Api for Fixture {
                                 record @ Record::CreateSentWithOrderId { order_id, .. },
                             )) if intents == sends => {
                                 let encoded = serde_json::to_value(record).unwrap();
-                                assert_eq!(encoded["create_sent_with_order_id"]["order_id"], *order_id);
+                                assert_eq!(
+                                    encoded["create_sent_with_order_id"]["order_id"],
+                                    *order_id
+                                );
                                 order_id.clone()
                             }
                             // A re-send of a seen Order ID follows its own durable record.
-                            Some(Event::Procurement(Record::CreateResent { .. })) if repeat && intents < sends => {
+                            Some(Event::Procurement(Record::CreateResent { .. }))
+                                if repeat && intents < sends =>
+                            {
                                 let saved = store.procurement.as_ref().unwrap();
                                 assert!(saved.resent_at.is_some());
                                 saved.order_id.clone().unwrap()
@@ -775,10 +786,7 @@ fn provisioning_history_empty_array_saves_quote_without_issuance() {
 fn provisioning_history_exactly_100_rows_is_incomplete() {
     let mut api = Fixture::new(false);
     api.payments = history_rows(100);
-    assert_history_refused(
-        &mut api,
-        INVOICE_HISTORY_INCOMPLETE,
-    );
+    assert_history_refused(&mut api, INVOICE_HISTORY_INCOMPLETE);
 }
 
 #[test]
@@ -786,10 +794,7 @@ fn provisioning_history_101_through_128_rows_is_incomplete() {
     for count in [101, 127, 128] {
         let mut api = Fixture::new(false);
         api.payments = history_rows(count);
-        assert_history_refused(
-            &mut api,
-            INVOICE_HISTORY_INCOMPLETE,
-        );
+        assert_history_refused(&mut api, INVOICE_HISTORY_INCOMPLETE);
     }
 }
 
@@ -913,7 +918,10 @@ fn provisioning_fixed_and_custom_encrypted_same_identity_handoff_and_replay() {
                 .unwrap_err()
                 .contains("initial Lightning")
         );
-        let order_id = api.create_bodies[0]["order_id"].as_str().unwrap().to_owned();
+        let order_id = api.create_bodies[0]["order_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let groups: Vec<_> = order_id.split('-').collect();
         assert_eq!(
             groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
@@ -1004,9 +1012,15 @@ fn provisioning_lost_create_and_invoice_reconcile_without_resend() {
     assert!(s.procurement_view()["payment"].is_null());
     assert!(s.procurement_view()["confirmation_message"].is_null());
     api.lose_invoice = true;
-    assert_eq!(issue_invoice(&mut s, &mut api).unwrap_err(), invoice_message);
+    assert_eq!(
+        issue_invoice(&mut s, &mut api).unwrap_err(),
+        invoice_message
+    );
     let mut s = reopen(&s);
-    assert_eq!(s.procurement_view()["confirmation_message"], invoice_message);
+    assert_eq!(
+        s.procurement_view()["confirmation_message"],
+        invoice_message
+    );
     assert!(
         issue_invoice(&mut s, &mut api)
             .unwrap_err()
@@ -1524,7 +1538,10 @@ fn provisioning_multiple_incomplete_and_conflicting_invoice_evidence_never_reiss
             assert!(p.payment.is_none());
             assert_eq!(
                 p.invoice_history_ids,
-                api.payments.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect()
+                api.payments
+                    .iter()
+                    .map(|row| row["id"].as_str().unwrap().to_owned())
+                    .collect()
             );
             s = loaded;
         }
@@ -3243,7 +3260,10 @@ fn provisioning_order_id_survives_email_refusal_and_changes_with_new_approval() 
         approve(&mut s, &mut api);
         block_on(s.procurement_resume(&mut api, false)).unwrap();
         assert_eq!(api.create_bodies.len(), 1);
-        let order_id = api.create_bodies[0]["order_id"].as_str().unwrap().to_owned();
+        let order_id = api.create_bodies[0]["order_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert!(s.procurement.as_ref().unwrap().create.is_none());
         assert_eq!(i49_email_records(&s), [json!("create_email_refused")]);
 
@@ -4388,7 +4408,9 @@ fn provisioning_resend_needs_a_fresh_explicit_true_on_the_approved_terms() {
         let result = block_on(s.procurement_resume(&mut api, false));
         assert_eq!(api.count("POST /api/v1/vm"), 1, "{case}");
         assert!(
-            api.calls[before..].iter().all(|call| call.starts_with("GET ")),
+            api.calls[before..]
+                .iter()
+                .all(|call| call.starts_with("GET ")),
             "{case}"
         );
         // Today's read-only check still attaches the recorded machine.
@@ -4547,9 +4569,7 @@ fn provisioning_new_capability_members_cannot_be_prefilled_and_a_new_first_send_
     let order_id = s.procurement.as_ref().unwrap().order_id.clone().unwrap();
     assert!(s.procurement.as_ref().unwrap().honours_order_id);
     block_on(s.procurement_commit(Record::CreateResent { at: api.now() })).unwrap();
-    assert!(
-        block_on(s.procurement_commit(Record::CreateResent { at: api.now() - 1 })).is_err()
-    );
+    assert!(block_on(s.procurement_commit(Record::CreateResent { at: api.now() - 1 })).is_err());
     block_on(s.procurement_commit(Record::CreateEmailRefused)).unwrap();
     assert!(block_on(s.procurement_commit(Record::ResendRefused)).is_err());
     block_on(s.procurement_commit(Record::EmailVerified)).unwrap();
@@ -4624,9 +4644,17 @@ fn provisioning_resend_keeps_the_machine_its_reply_names_over_a_lower_matching_m
                 .contains("initial Lightning"),
             "{case}"
         );
-        let (used, spare) = if case == "returned" { (11, 10) } else { (10, 11) };
+        let (used, spare) = if case == "returned" {
+            (11, 10)
+        } else {
+            (10, 11)
+        };
         assert_eq!(s.procurement_view()["vm_id"], used, "{case}");
-        assert_eq!(s.procurement_view()["duplicate_orders"], json!([spare]), "{case}");
+        assert_eq!(
+            s.procurement_view()["duplicate_orders"],
+            json!([spare]),
+            "{case}"
+        );
         let named = honour_events(&s)
             .into_iter()
             .find_map(|event| event.get("resend_answered").cloned());
@@ -4650,12 +4678,21 @@ fn provisioning_resend_answer_needs_a_resend_and_is_recorded_once_per_send() {
     let (mut s, api) = lost_first_send(false);
     let now = api.now();
     let answer = |vm_id: Option<u64>, refused: bool| Record::ResendAnswered { vm_id, refused };
-    assert!(commit(&mut s, answer(Some(11), false)).is_err(), "no re-send yet");
+    assert!(
+        commit(&mut s, answer(Some(11), false)).is_err(),
+        "no re-send yet"
+    );
     commit(&mut s, Record::CreateResent { at: now }).unwrap();
     assert!(commit(&mut s, answer(Some(0), false)).is_err());
-    assert!(commit(&mut s, answer(Some(11), true)).is_err(), "a refusal names no machine");
+    assert!(
+        commit(&mut s, answer(Some(11), true)).is_err(),
+        "a refusal names no machine"
+    );
     commit(&mut s, answer(Some(11), false)).unwrap();
-    assert!(commit(&mut s, answer(Some(12), false)).is_err(), "one answer per re-send");
+    assert!(
+        commit(&mut s, answer(Some(12), false)).is_err(),
+        "one answer per re-send"
+    );
     let saved = s.procurement.as_ref().unwrap();
     assert!(saved.resend_answered && saved.honours_order_id);
     assert_eq!(saved.resend_vm, Some(11));
@@ -4681,20 +4718,38 @@ fn provisioning_resend_answer_needs_a_resend_and_is_recorded_once_per_send() {
 #[test]
 fn provisioning_stop_counts_five_minutes_from_the_latest_unanswered_send() {
     let (mut s, mut api) = lost_first_send(false);
-    let started = s.procurement.as_ref().unwrap().create.as_ref().unwrap().started;
+    let started = s
+        .procurement
+        .as_ref()
+        .unwrap()
+        .create
+        .as_ref()
+        .unwrap()
+        .started;
     let after = |s: &Store<MemoryStorage>| stop_after(s.procurement.as_ref().unwrap());
     assert_eq!(after(&s), Some(started + 300));
     assert_eq!(s.procurement_view()["stop_after"], started + 300);
     commit(&mut s, Record::CreateResent { at: started + 100 }).unwrap();
     assert_eq!(after(&s), Some(started + 400), "a lost re-send moves Stop");
-    let none = Record::ResendAnswered { vm_id: None, refused: false };
+    let none = Record::ResendAnswered {
+        vm_id: None,
+        refused: false,
+    };
     commit(&mut s, none.clone()).unwrap();
-    assert_eq!(after(&s), Some(started + 300), "an answered re-send leaves the first send");
+    assert_eq!(
+        after(&s),
+        Some(started + 300),
+        "an answered re-send leaves the first send"
+    );
     commit(&mut s, Record::CreateResent { at: started + 200 }).unwrap();
     commit(&mut s, Record::CreateResent { at: started + 260 }).unwrap();
     assert_eq!(after(&s), Some(started + 560));
     commit(&mut s, none).unwrap();
-    assert_eq!(after(&s), Some(started + 500), "the latest earlier lost re-send");
+    assert_eq!(
+        after(&s),
+        Some(started + 500),
+        "the latest earlier lost re-send"
+    );
     assert_eq!(s.procurement_view()["stop_after"], started + 500);
     let mut s = reopen(&s);
     assert_eq!(after(&s), Some(started + 500));
@@ -4731,15 +4786,20 @@ fn provisioning_stop_counts_five_minutes_from_the_latest_unanswered_send() {
     api.clock = started + 570;
     block_on(s.procurement_stop(&mut api, StopStage::BeforeMachine)).unwrap();
     assert!(s.procurement.is_none());
-    assert!(
-        closed_message(s.closed_purchases.last().unwrap(), false).starts_with("Stopped:")
-    );
+    assert!(closed_message(s.closed_purchases.last().unwrap(), false).starts_with("Stopped:"));
 }
 
 #[test]
 fn provisioning_stop_saved_by_the_build_on_main_after_a_lost_resend_still_replays() {
     let (mut s, _api) = lost_first_send(false);
-    let started = s.procurement.as_ref().unwrap().create.as_ref().unwrap().started;
+    let started = s
+        .procurement
+        .as_ref()
+        .unwrap()
+        .create
+        .as_ref()
+        .unwrap()
+        .started;
     commit(&mut s, Record::CreateResent { at: started + 100 }).unwrap();
     // The build on main stopped at the first send's five minutes, before the re-send's.
     commit(
@@ -4765,21 +4825,49 @@ fn provisioning_refusal_before_resend_comes_from_the_first_answer_without_the_te
         ("false", false, true, &["GET /api/v1/vm/templates"]),
         ("withdrawn", false, true, &["GET /api/v1/vm/templates"]),
         ("price", false, true, &["GET /api/v1/vm/templates"]),
-        ("image_gone", false, true, &["GET /api/v1/vm/templates", "GET /api/v1/image"]),
-        ("image_error", false, true, &["GET /api/v1/vm/templates", "GET /api/v1/image"]),
-        ("catalogue_silent", false, false, &["GET /api/v1/vm/templates"]),
-        ("image_silent", false, false, &["GET /api/v1/vm/templates", "GET /api/v1/image"]),
+        (
+            "image_gone",
+            false,
+            true,
+            &["GET /api/v1/vm/templates", "GET /api/v1/image"],
+        ),
+        (
+            "image_error",
+            false,
+            true,
+            &["GET /api/v1/vm/templates", "GET /api/v1/image"],
+        ),
+        (
+            "catalogue_silent",
+            false,
+            false,
+            &["GET /api/v1/vm/templates"],
+        ),
+        (
+            "image_silent",
+            false,
+            false,
+            &["GET /api/v1/vm/templates", "GET /api/v1/image"],
+        ),
         (
             "price_bad",
             true,
             true,
-            &["GET /api/v1/vm/templates", "GET /api/v1/image", "POST /api/v1/vm/custom-template/price"],
+            &[
+                "GET /api/v1/vm/templates",
+                "GET /api/v1/image",
+                "POST /api/v1/vm/custom-template/price",
+            ],
         ),
         (
             "price_silent",
             true,
             false,
-            &["GET /api/v1/vm/templates", "GET /api/v1/image", "POST /api/v1/vm/custom-template/price"],
+            &[
+                "GET /api/v1/vm/templates",
+                "GET /api/v1/image",
+                "POST /api/v1/vm/custom-template/price",
+            ],
         ),
     ];
     for (case, custom, refused, reads) in cases {
@@ -4793,10 +4881,14 @@ fn provisioning_refusal_before_resend_comes_from_the_first_answer_without_the_te
             "catalogue_silent" => api.no_answer.push("/api/v1/vm/templates".into()),
             "image_silent" => api.no_answer.push("/api/v1/image".into()),
             "price_bad" => {
-                api.read_values
-                    .insert("/api/v1/vm/custom-template/price".into(), json!({"unexpected": 1}));
+                api.read_values.insert(
+                    "/api/v1/vm/custom-template/price".into(),
+                    json!({"unexpected": 1}),
+                );
             }
-            _ => api.no_answer.push("/api/v1/vm/custom-template/price".into()),
+            _ => api
+                .no_answer
+                .push("/api/v1/vm/custom-template/price".into()),
         }
         let mut s = reopen(&s);
         let before = api.calls.len();
@@ -4810,7 +4902,11 @@ fn provisioning_refusal_before_resend_comes_from_the_first_answer_without_the_te
         assert_eq!(&api.calls[before..], expected.as_slice(), "{case}");
         let saved = s.procurement.as_ref().unwrap();
         assert_eq!(saved.honours_order_id, !refused, "{case}");
-        assert_eq!(has_event(&honour_events(&s), "resend_refused"), refused, "{case}");
+        assert_eq!(
+            has_event(&honour_events(&s), "resend_refused"),
+            refused,
+            "{case}"
+        );
         assert!(!has_event(&honour_events(&s), "create_resent"), "{case}");
         let mut s = reopen(&s);
         let before = api.calls.len();
@@ -4820,7 +4916,9 @@ fn provisioning_refusal_before_resend_comes_from_the_first_answer_without_the_te
                 let _ = block_on(s.procurement_resume(&mut api, false));
             }
             assert!(
-                api.calls[before..].iter().all(|call| call == "GET /api/v1/vm"),
+                api.calls[before..]
+                    .iter()
+                    .all(|call| call == "GET /api/v1/vm"),
                 "{case}: {:?}",
                 &api.calls[before..]
             );
@@ -4834,11 +4932,17 @@ fn provisioning_refusal_before_resend_comes_from_the_first_answer_without_the_te
 }
 
 /// The calls a check after unlock made, which must all be reads.
-fn recovery_check(s: &mut Store<MemoryStorage>, api: &mut Fixture) -> (Result<(), String>, Vec<String>) {
+fn recovery_check(
+    s: &mut Store<MemoryStorage>,
+    api: &mut Fixture,
+) -> (Result<(), String>, Vec<String>) {
     let before = api.calls.len();
     let result = block_on(s.procurement_recovery_check(api));
     let calls = api.calls[before..].to_vec();
-    assert!(calls.iter().all(|call| call.starts_with("GET ")), "{calls:?}");
+    assert!(
+        calls.iter().all(|call| call.starts_with("GET ")),
+        "{calls:?}"
+    );
     (result, calls)
 }
 
@@ -4851,10 +4955,16 @@ fn provisioning_check_after_unlock_runs_only_where_the_press_only_reads() {
     assert!(!s.procurement_recovery_eligible());
     assert_eq!(recovery_check(&mut s, &mut api), (Ok(()), Vec::new()));
     commit(&mut s, Record::RegistrationSent).unwrap();
-    assert!(s.procurement_recovery_eligible(), "registration sent, no key saved");
+    assert!(
+        s.procurement_recovery_eligible(),
+        "registration sent, no key saved"
+    );
     let (result, calls) = recovery_check(&mut reopen(&s), &mut api);
     assert!(result.unwrap_err().contains("no public-key material"));
-    assert_eq!(calls.last().map(String::as_str), Some("GET /api/v1/ssh-key"));
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("GET /api/v1/ssh-key")
+    );
     commit(
         &mut s,
         Record::Registered(json!({"id":7,"name":"tau-0","created":"2026-11-06T14:00:00Z"})),
@@ -4879,7 +4989,13 @@ fn provisioning_check_after_unlock_runs_only_where_the_press_only_reads() {
     assert!(s.procurement_recovery_eligible());
     let (result, calls) = recovery_check(&mut s, &mut api);
     assert!(result.unwrap_err().contains("initial Lightning"));
-    assert_eq!(calls.iter().filter(|call| *call == "GET /api/v1/vm").count(), 2);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| *call == "GET /api/v1/vm")
+            .count(),
+        2
+    );
     assert_eq!(s.procurement_view()["phase"], "initial_invoice");
     assert_eq!(s.procurement_identity(), s.procurement_view()["identity"]);
     // Once a machine is saved before any invoice request, nothing starts again.

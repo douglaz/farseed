@@ -1034,7 +1034,11 @@ pub(super) fn lightning_invoice_terms(payment: &Value) -> Option<LightningInvoic
     }
     const ALPHABET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
     const GENERATORS: [u32; 5] = [
-        0x3b6a_57b2, 0x2650_8e6d, 0x1ea1_19fa, 0x3d42_33dd, 0x2a14_62b3,
+        0x3b6a_57b2,
+        0x2650_8e6d,
+        0x1ea1_19fa,
+        0x3d42_33dd,
+        0x2a14_62b3,
     ];
     let prefix_words = prefix
         .bytes()
@@ -1043,7 +1047,12 @@ pub(super) fn lightning_invoice_terms(payment: &Value) -> Option<LightningInvoic
         .chain(prefix.bytes().map(|byte| Some(u32::from(byte & 31))));
     let data_words = data
         .bytes()
-        .map(|byte| ALPHABET.iter().position(|&symbol| symbol == byte).map(|word| word as u8))
+        .map(|byte| {
+            ALPHABET
+                .iter()
+                .position(|&symbol| symbol == byte)
+                .map(|word| word as u8)
+        })
         .collect::<Option<Vec<_>>>()?;
     // BOLT11 uses the Bech32 checksum. The wallet still validates the invoice signature.
     let mut checksum = 1_u32;
@@ -1201,9 +1210,13 @@ pub(super) fn honours_order_id(catalogue: &Value) -> bool {
 /// Whether an answered catalogue's public offers still hold exactly this offer, before any
 /// image read.
 pub(super) fn offers_exactly(offers: &Value, custom: bool, offer: &Value) -> bool {
-    offers[if custom { "custom_template" } else { "templates" }]
-        .as_array()
-        .is_some_and(|offers| offers.contains(offer))
+    offers[if custom {
+        "custom_template"
+    } else {
+        "templates"
+    }]
+    .as_array()
+    .is_some_and(|offers| offers.contains(offer))
 }
 
 pub(super) fn selection_inputs(

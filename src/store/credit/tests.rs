@@ -188,16 +188,28 @@ fn leftover_candidates_are_ended_credit_sessions_keys_walked_newest_first() {
         s.credit.mints.push(leftover_mint(&ended, name, expiry));
     }
     let names = |s: &Store<MemoryStorage>, now| {
-        s.credit_ended_mints(now).into_iter().map(|m| m.name).collect::<Vec<_>>()
+        s.credit_ended_mints(now)
+            .into_iter()
+            .map(|m| m.name)
+            .collect::<Vec<_>>()
     };
-    assert!(names(&s, NOW).is_empty(), "a live session's keys are never candidates");
+    assert!(
+        names(&s, NOW).is_empty(),
+        "a live session's keys are never candidates"
+    );
     block_on(s.end_session(&ended)).unwrap();
     block_on(s.admit_fixture("fixture")).unwrap();
     let live = s.sessions.last().unwrap().identity.clone();
     assert_ne!(live, ended);
     s.credit.sessions.insert(live.clone());
-    s.credit.mints.push(leftover_mint(&live, "k-live", NOW + day));
-    s.credit.mints.push(leftover_mint("not-a-credit-session", "k-foreign", NOW + day));
+    s.credit
+        .mints
+        .push(leftover_mint(&live, "k-live", NOW + day));
+    s.credit.mints.push(leftover_mint(
+        "not-a-credit-session",
+        "k-foreign",
+        NOW + day,
+    ));
     // Newest first; the live session's and an unknown session's keys are skipped; the walk ends at the key that
     // expired more than a week ago. The caller drops the expired ones itself.
     assert_eq!(names(&s, NOW), ["k-ended-live", "k-ended-expired"]);
@@ -224,6 +236,12 @@ fn leftover_never_names_an_application_key() {
         key: None,
         configuration: None,
     });
-    assert!(s.application_key("any-id", "k-application"), "an application key's name is never a leftover");
-    assert!(!s.application_key("issued-1", "k-session"), "a session key's name and id stay candidates");
+    assert!(
+        s.application_key("any-id", "k-application"),
+        "an application key's name is never a leftover"
+    );
+    assert!(
+        !s.application_key("issued-1", "k-session"),
+        "a session key's name and id stay candidates"
+    );
 }

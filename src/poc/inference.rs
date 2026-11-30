@@ -1156,9 +1156,10 @@ fn request_context<S: Storage>(
         let details = match steps.last() {
             Some((id, _, outcome)) if outcome["content"]["automatic"] == true => {
                 let last = steps.len() - 1;
-                let whole = step_messages(id, &history[last], outcome, HistoryExcerpt::Full, |text| {
-                    Ok(text.into())
-                })?;
+                let whole =
+                    step_messages(id, &history[last], outcome, HistoryExcerpt::Full, |text| {
+                        Ok(text.into())
+                    })?;
                 let reserve = serde_json::to_vec(&whole)
                     .map_err(|_| "inference request encoding")?
                     .len();

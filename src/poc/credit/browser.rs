@@ -98,7 +98,10 @@ fn name_leftover(keys: Vec<(String, Mint)>) {
 /// The line: how many listed leftover keys have not expired, and the last press's note.
 pub(crate) fn leftover_view() -> Value {
     LEFTOVER.with_borrow(|(keys, note)| {
-        let count = keys.iter().filter(|(_, mint)| mint.retry_eligible(cleanup_now())).count();
+        let count = keys
+            .iter()
+            .filter(|(_, mint)| mint.retry_eligible(cleanup_now()))
+            .count();
         if count > 0 {
             serde_json::json!({"count":count,"note":note,"line":LEFTOVER_LINE.get()})
         } else {
@@ -741,18 +744,24 @@ pub async fn leftover_read() -> String {
         LEFTOVER_READ.set(1);
         LEFTOVER_AGAIN.set(false);
         let read = match Fence::new(None) {
-            Ok(fence) => find_leftover(&fence).await.ok().filter(|_| fence.check().is_ok()),
+            Ok(fence) => find_leftover(&fence)
+                .await
+                .ok()
+                .filter(|_| fence.check().is_ok()),
             Err(_) => None,
         };
         if let Some((keys, _)) = read {
             let (found, view) = (!keys.is_empty(), (name_leftover(keys), leftover_view()).1);
-            if !found || !view.is_null() { // found keys that expired since show nothing: retried like a failed read
+            if !found || !view.is_null() {
+                // found keys that expired since show nothing: retried like a failed read
                 LEFTOVER_READ.set(2);
                 return view.to_string();
             }
         }
         LEFTOVER_READ.set(0);
-        if !LEFTOVER_AGAIN.get() { return String::new(); }
+        if !LEFTOVER_AGAIN.get() {
+            return String::new();
+        }
     }
 }
 
@@ -772,10 +781,18 @@ async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, bool), Str
     };
     let (mut listed, mut cursors) = (Vec::new(), Vec::<String>::new());
     let complete = loop {
-        let list = format!("/keys?include_disabled=true{}", cursors.last().map(|c| format!("&cursor={c}")).unwrap_or_default());
+        let list = format!(
+            "/keys?include_disabled=true{}",
+            cursors
+                .last()
+                .map(|c| format!("&cursor={c}"))
+                .unwrap_or_default()
+        );
         let answer = exchange(fence, "GET", &list, Auth::Account, None).await;
         let (keys, value) = match answer.as_ref().ok().and_then(|(status, value)| {
-            let keys = value.0["data"].as_array().filter(|keys| keys.len() <= 128)?;
+            let keys = value.0["data"]
+                .as_array()
+                .filter(|keys| keys.len() <= 128)?;
             (*status == 200 && value.0["status"] == "success").then_some((keys, value))
         }) {
             Some(page) => page,
@@ -784,10 +801,17 @@ async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, bool), Str
         };
         for key in keys {
             if let (Some(id), Some(name)) = (key["_id"].as_str(), key["name"].as_str()) {
-                listed.push((id.to_owned(), name.to_owned(), key.get("deleted_at").is_some_and(|at| !at.is_null())));
+                listed.push((
+                    id.to_owned(),
+                    name.to_owned(),
+                    key.get("deleted_at").is_some_and(|at| !at.is_null()),
+                ));
             }
         }
-        let more = value.0.get("has_more").is_some_and(|v| !v.is_null() && v != false);
+        let more = value
+            .0
+            .get("has_more")
+            .is_some_and(|v| !v.is_null() && v != false);
         match value.0.get("next_cursor").filter(|next| !next.is_null()) {
             None => break Some(!more),
             Some(next) => match next.as_str().filter(|next| identifier(next)) {
@@ -835,7 +859,11 @@ async fn revoke_leftover(fence: &Fence, line: u32) -> Result<(), String> {
     };
     fence.check()?;
     let shown = |id: &String, keys: &[(String, Mint)]| keys.iter().any(|(key, _)| key == id);
-    let delete: Vec<_> = found.iter().filter(|(id, _)| shown(id, &named)).cloned().collect();
+    let delete: Vec<_> = found
+        .iter()
+        .filter(|(id, _)| shown(id, &named))
+        .cloned()
+        .collect();
     let mut line = found.clone();
     if !complete {
         line.extend(named.into_iter().filter(|(id, _)| !shown(id, &found)));
@@ -1244,7 +1272,9 @@ pub(crate) async fn prepare_ai_key(
     drop(value);
     if let Err(reason) = accepted {
         // Keep the durable request open: an unusable answer cannot authorize another mint.
-        return Err(format!("{reason}. The recorded key request will not be sent again; check the credit account and Stop task before starting another request."));
+        return Err(format!(
+            "{reason}. The recorded key request will not be sent again; check the credit account and Stop task before starting another request."
+        ));
     }
     Ok(true)
 }

@@ -438,7 +438,10 @@ pub fn returned_mint(value: &Value, mint: &Mint) -> Result<(String, Option<Strin
         || data["name"] != mint.name
         || data["usage_limit_usd"].as_f64() != Some(mint.requested_cap)
         || data.get("reset_period") != Some(&serde_json::json!(mint.requested_reset_period))
-        || mint.issuer_id.as_ref().is_some_and(|expected| expected != id)
+        || mint
+            .issuer_id
+            .as_ref()
+            .is_some_and(|expected| expected != id)
         || !mint.expiry_matches(expiry)
     {
         return Err(MINT_FAILED.into());

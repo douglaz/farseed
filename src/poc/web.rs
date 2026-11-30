@@ -62,8 +62,11 @@ pub(crate) fn stop_reread() {
 }
 fn arm_reread() {
     stop_reread();
-    let due = UNREACHABLE_AT
-        .with_borrow(|at| at.values().map(|(_, read, f)| read + interval(*f)).reduce(f64::min));
+    let due = UNREACHABLE_AT.with_borrow(|at| {
+        at.values()
+            .map(|(_, read, f)| read + interval(*f))
+            .reduce(f64::min)
+    });
     let Some(due) = due.filter(|_| page_ready()) else {
         return;
     };
@@ -72,7 +75,9 @@ fn arm_reread() {
     let callback = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(|| {
         wasm_bindgen_futures::spawn_local(async { reread() });
     });
-    let delay = (due - js_sys::Date::now()).ceil().clamp(1_000.0, REREAD_CAP_MS) as i32;
+    let delay = (due - js_sys::Date::now())
+        .ceil()
+        .clamp(1_000.0, REREAD_CAP_MS) as i32;
     if let Ok(timer) = worker.set_timeout_with_callback_and_timeout_and_arguments_0(
         callback.as_ref().unchecked_ref(),
         delay,
@@ -109,7 +114,9 @@ fn reread() {
 /// The unread call this worker could not reach, if it is still the task's pending job.
 fn unread(task: &Task) -> bool {
     let read = UNREACHABLE_AT.with_borrow(|at| at.get(&task.id).copied());
-    task.pending.as_ref().is_some_and(|pending| read.is_some_and(|(call, ..)| call == pending.call))
+    task.pending
+        .as_ref()
+        .is_some_and(|pending| read.is_some_and(|(call, ..)| call == pending.call))
 }
 /// One attempt per interval for an unreachable job, whatever its recorded reason (a freeze can leave
 /// an Inspect without its Wait). Taking the turn marks the attempt for every other wake.
@@ -119,7 +126,10 @@ fn turn(task: &Task) -> bool {
         return true;
     };
     UNREACHABLE_AT.with_borrow_mut(|at| {
-        let last = at.get(&task.id).filter(|(c, ..)| *c == call).map(|(_, read, f)| (*read, *f));
+        let last = at
+            .get(&task.id)
+            .filter(|(c, ..)| *c == call)
+            .map(|(_, read, f)| (*read, *f));
         if last.is_some_and(|(read, failures)| now - read < interval(failures)) {
             return false;
         }
@@ -245,10 +255,16 @@ async fn fresh(id: &str, timed: bool) -> Option<Task> {
             writer.store().map(|store| store.eligible_task(id).cloned())
         }
     };
-    if timed && candidate.as_ref().is_some_and(|task| !task.as_ref().is_some_and(unread)) {
+    if timed
+        && candidate
+            .as_ref()
+            .is_some_and(|task| !task.as_ref().is_some_and(unread))
+    {
         UNREACHABLE_AT.with_borrow_mut(|at| at.remove(id));
     }
-    candidate.flatten().filter(|task| if timed { unread(task) } else { turn(task) })
+    candidate
+        .flatten()
+        .filter(|task| if timed { unread(task) } else { turn(task) })
 }
 
 pub(crate) fn wake_task(id: &str) {
@@ -697,7 +713,10 @@ impl<P: PinSource> Runtime for Web<'_, P> {
                     UNREACHABLE_AT.with_borrow_mut(|at| {
                         let failed = at.get(&task.id).filter(|(c, ..)| *c == pending.call);
                         let failures = failed.map_or(0, |(.., f)| *f).saturating_add(1);
-                        at.insert(task.id.clone(), (pending.call, js_sys::Date::now(), failures))
+                        at.insert(
+                            task.id.clone(),
+                            (pending.call, js_sys::Date::now(), failures),
+                        )
                     });
                     arm_reread();
                     return Ok(Observation::Unreachable);
@@ -1390,8 +1409,15 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
     .await;
     let local = local();
     let mut writer = local.lock().await;
-    let gone = woken.is_some_and(|id| writer.store().is_some_and(|s| s.eligible_task(&id).is_none()));
-    let shown = result.as_ref().err().filter(|w| !gone || *w != "stale task session or revision");
+    let gone = woken.is_some_and(|id| {
+        writer
+            .store()
+            .is_some_and(|s| s.eligible_task(&id).is_none())
+    });
+    let shown = result
+        .as_ref()
+        .err()
+        .filter(|w| !gone || *w != "stale task session or revision");
     writer.report(shown.map(String::as_str)).to_string()
 }
 

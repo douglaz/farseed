@@ -487,7 +487,10 @@ impl Dispatch {
 
     /// The same rule for one call, looked up by number.
     pub fn collectable_call(&self, number: u64, machine: &str) -> Option<Intent> {
-        let call = self.calls.get(&number).filter(|call| self.collects(call, machine))?;
+        let call = self
+            .calls
+            .get(&number)
+            .filter(|call| self.collects(call, machine))?;
         Some(call.intent.clone())
     }
 
@@ -500,7 +503,9 @@ impl Dispatch {
     }
 
     pub fn latest_job(&self, call: u64) -> Option<&crate::jobs::Report> {
-        self.latest_jobs.get(&call).and_then(|index| self.jobs.get(*index))
+        self.latest_jobs
+            .get(&call)
+            .and_then(|index| self.jobs.get(*index))
     }
 
     pub fn job_evidence(

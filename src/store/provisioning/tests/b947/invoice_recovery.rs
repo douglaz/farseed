@@ -39,7 +39,10 @@ fn recovered_invoice_uses_one_dispatch_one_saved_id_and_the_earlier_deadline() {
     let mut loaded = reopen(&s);
     block_on(loaded.procurement_resume(&mut api, false)).unwrap();
     assert_eq!(loaded.procurement_view()["payment"], first);
-    assert_eq!(loaded.procurement_view()["recovered_invoice_deadline_ms"], fractional_deadline);
+    assert_eq!(
+        loaded.procurement_view()["recovered_invoice_deadline_ms"],
+        fractional_deadline
+    );
     assert_eq!(loaded.procurement.as_ref().unwrap().invoice, issued);
     assert_eq!(api.inner.count(ISSUE), 1);
     assert_eq!(api.inner.count(&payment_request(&first)), 1);
@@ -59,8 +62,14 @@ fn recovered_invoice_uses_one_dispatch_one_saved_id_and_the_earlier_deadline() {
     api.inner.calls.clear();
     block_on(second_tab.procurement_payment_check(&mut api)).unwrap();
     assert_eq!(api.inner.calls, [payment_request(&first)]);
-    assert_eq!(reopen(&second_tab).procurement_view()["payment"]["id"], first["id"]);
-    assert_eq!(reopen(&second_tab).procurement_view()["payment"]["is_paid"], true);
+    assert_eq!(
+        reopen(&second_tab).procurement_view()["payment"]["id"],
+        first["id"]
+    );
+    assert_eq!(
+        reopen(&second_tab).procurement_view()["payment"]["is_paid"],
+        true
+    );
 }
 
 #[test]
@@ -73,15 +82,30 @@ fn recovered_invoice_uses_encoded_deadline_and_excludes_expired_older_rows() {
     let view = reopen(&s).procurement_view();
     assert_eq!(view["payment"], api.inner.payments[1]);
     assert_eq!(view["recovered_invoice_deadline_ms"], start + 120_000);
-    let recovery = s.procurement.as_ref().unwrap().invoice_recovery.as_ref().unwrap();
-    assert_eq!(recovery.expired_unshown_ids, BTreeSet::from([hex::encode([0xab; 32])]));
+    let recovery = s
+        .procurement
+        .as_ref()
+        .unwrap()
+        .invoice_recovery
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        recovery.expired_unshown_ids,
+        BTreeSet::from([hex::encode([0xab; 32])])
+    );
     assert_eq!(api.inner.count(&payment_request(&api.inner.payments[0])), 0);
     assert_eq!(api.inner.count(ISSUE), 0);
 }
 
 #[test]
 fn recovered_invoice_refuses_insufficient_evidence_for_the_wallet_amount() {
-    for mode in ["different", "over approved", "hash", "unparseable", "upgrade"] {
+    for mode in [
+        "different",
+        "over approved",
+        "hash",
+        "unparseable",
+        "upgrade",
+    ] {
         let (mut s, mut api) = b947_invoice_intent(false);
         api.inner.payments = duplicate_invoices();
         match mode {
@@ -129,15 +153,22 @@ fn recovered_invoice_rounds_approved_amount_up_to_the_next_whole_sat() {
         })
         .to_vec();
     block_on(quoted.procurement_resume(&mut quote_api, false)).unwrap();
-    assert_eq!(quoted.procurement_view()["payment"], quote_api.inner.payments[0]);
+    assert_eq!(
+        quoted.procurement_view()["payment"],
+        quote_api.inner.payments[0]
+    );
     assert_eq!(quote_api.inner.count(ISSUE), 1);
 }
 
 #[test]
 fn recovered_invoice_checks_selected_detail_and_the_closing_history() {
     for mode in [
-        "reordered", "fraction changed", "detail changed", "detail missing",
-        "detail paid", "sibling paid",
+        "reordered",
+        "fraction changed",
+        "detail changed",
+        "detail missing",
+        "detail paid",
+        "sibling paid",
     ] {
         let (mut s, mut api) = b947_invoice_intent(false);
         api.inner.payments = duplicate_invoices();
@@ -158,7 +189,9 @@ fn recovered_invoice_checks_selected_detail_and_the_closing_history() {
                 api.inner.read_values.insert(selected_path.into(), detail);
             }
             "detail missing" => {
-                api.inner.read_errors.insert(selected_path.into(), protocol::ReadError::NotFound);
+                api.inner
+                    .read_errors
+                    .insert(selected_path.into(), protocol::ReadError::NotFound);
             }
             "detail paid" => {
                 let mut detail = first.clone();
@@ -218,16 +251,25 @@ fn invoice_history_paid_and_bound_blocks_survive_a_later_smaller_history() {
         let (reason, block) = if count == 3 {
             (INVOICE_ALREADY_PAID, InvoiceRecoveryBlock::AlreadyPaid)
         } else {
-            (INVOICE_HISTORY_INCOMPLETE, InvoiceRecoveryBlock::HistoryLimit)
+            (
+                INVOICE_HISTORY_INCOMPLETE,
+                InvoiceRecoveryBlock::HistoryLimit,
+            )
         };
-        assert_eq!(block_on(s.procurement_resume(&mut api, true)).unwrap_err(), reason);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, true)).unwrap_err(),
+            reason
+        );
         assert_eq!(api.inner.calls, [format!("GET {HISTORY}")]);
         assert!(matches!(purchase_events(&s).last().unwrap(),
             Event::Procurement(Record::InvoiceRecoveryBlocked(saved)) if *saved == block));
         let mut loaded = reopen(&s);
         api.inner.history_response = Some(json!([fixtures::payment(11)]));
         api.inner.calls.clear();
-        assert_eq!(block_on(loaded.procurement_resume(&mut api, false)).unwrap_err(), reason);
+        assert_eq!(
+            block_on(loaded.procurement_resume(&mut api, false)).unwrap_err(),
+            reason
+        );
         assert_eq!(
             block_on(loaded.procurement_stop(&mut api, StopStage::PaymentConflict)).unwrap_err(),
             reason
@@ -238,10 +280,17 @@ fn invoice_history_paid_and_bound_blocks_survive_a_later_smaller_history() {
         assert_eq!(loaded.procurement_view()["confirmation_message"], reason);
         assert!(loaded.procurement_view()["stop"].is_null());
         assert!(loaded.closed_purchases.is_empty());
-        assert!(loaded.procurement_projection(&Record::Closed {
-            vm_id: 11, inventory_status: 200, detail_status: 404, history_status: 404,
-            checked_at: api.now() + 86_400,
-        }).is_err());
+        assert!(
+            loaded
+                .procurement_projection(&Record::Closed {
+                    vm_id: 11,
+                    inventory_status: 200,
+                    detail_status: 404,
+                    history_status: 404,
+                    checked_at: api.now() + 86_400,
+                })
+                .is_err()
+        );
     }
 }
 
@@ -309,7 +358,10 @@ fn saved_invoice_for_close(source: SavedInvoice) -> (Store<MemoryStorage>, B947A
     assert_eq!(purchase.invoice.is_some(), !adopted);
     assert_eq!(api.inner.count(ISSUE), usize::from(!adopted));
     if lost_reply {
-        assert_eq!(purchase.invoice_history_ids, BTreeSet::from(["aabb".into()]));
+        assert_eq!(
+            purchase.invoice_history_ids,
+            BTreeSet::from(["aabb".into()])
+        );
         assert!(purchase.invoice_history_at_ms.is_some());
     } else {
         assert!(purchase.invoice_history_ids.is_empty());
@@ -321,7 +373,11 @@ fn saved_invoice_for_close(source: SavedInvoice) -> (Store<MemoryStorage>, B947A
 
 #[test]
 fn invoice_close_cannot_discard_a_paid_history_for_a_saved_invoice() {
-    for source in [SavedInvoice::Adopted, SavedInvoice::Issued, SavedInvoice::LostReply] {
+    for source in [
+        SavedInvoice::Adopted,
+        SavedInvoice::Issued,
+        SavedInvoice::LostReply,
+    ] {
         let (mut s, mut api) = saved_invoice_for_close(source);
         let original = s.procurement_view()["payment"].clone();
         api.inner.clock += 86_400;
@@ -334,13 +390,25 @@ fn invoice_close_cannot_discard_a_paid_history_for_a_saved_invoice() {
         );
         assert_eq!(
             api.inner.calls,
-            ["GET /api/v1/vm", "GET /api/v1/vm/11", &format!("GET {HISTORY}")]
+            [
+                "GET /api/v1/vm",
+                "GET /api/v1/vm/11",
+                &format!("GET {HISTORY}")
+            ]
         );
         let mut loaded = reopen(&s);
         assert_invoice_pause(&loaded);
-        assert_eq!(loaded.procurement.as_ref().unwrap().payment.as_ref(), Some(&original));
-        assert_eq!(loaded.procurement_view()["confirmation_message"], INVOICE_ALREADY_PAID);
-        api.inner.read_errors.insert(HISTORY.into(), protocol::ReadError::NotFound);
+        assert_eq!(
+            loaded.procurement.as_ref().unwrap().payment.as_ref(),
+            Some(&original)
+        );
+        assert_eq!(
+            loaded.procurement_view()["confirmation_message"],
+            INVOICE_ALREADY_PAID
+        );
+        api.inner
+            .read_errors
+            .insert(HISTORY.into(), protocol::ReadError::NotFound);
         api.inner.calls.clear();
         assert!(block_on(loaded.procurement_close(&mut api)).is_err());
         assert!(loaded.closed_purchases.is_empty());
@@ -366,7 +434,10 @@ fn invoice_close_counts_the_saved_id_and_the_union_across_repeated_reads() {
             assert!(block_on(s.procurement_close(&mut api)).is_err());
             s = reopen(&s);
             assert!(s.procurement_view()["invoice_recovery_blocked"].is_null());
-            assert_eq!(s.procurement.as_ref().unwrap().invoice_history_ids.len(), 98);
+            assert_eq!(
+                s.procurement.as_ref().unwrap().invoice_history_ids.len(),
+                98
+            );
             rows = vec![later];
         }
         api.inner.history_response = Some(json!(rows));
@@ -377,9 +448,14 @@ fn invoice_close_counts_the_saved_id_and_the_union_across_repeated_reads() {
         let mut loaded = reopen(&s);
         assert_invoice_pause(&loaded);
         api.inner.calls.clear();
-        api.inner.read_errors.insert(HISTORY.into(), protocol::ReadError::NotFound);
+        api.inner
+            .read_errors
+            .insert(HISTORY.into(), protocol::ReadError::NotFound);
         assert!(block_on(loaded.procurement_close(&mut api)).is_err());
-        assert_eq!(loaded.procurement_view()["confirmation_message"], INVOICE_HISTORY_INCOMPLETE);
+        assert_eq!(
+            loaded.procurement_view()["confirmation_message"],
+            INVOICE_HISTORY_INCOMPLETE
+        );
         assert!(loaded.closed_purchases.is_empty());
         assert!(api.inner.calls.is_empty());
     }
@@ -397,7 +473,8 @@ fn invoice_recovery_replay_keeps_unverified_siblings_and_the_latest_receipt_cloc
         let step = api.queue_read(HISTORY, json!(rows));
         step.millis = Some(if known_ids { start } else { observed });
         step.fault = Some((s.storage.clone(), Fault::LandThenFail(3)));
-        api.clock_after_append.push((s.storage.clone(), record_no, start));
+        api.clock_after_append
+            .push((s.storage.clone(), record_no, start));
         api.inner.calls.clear();
         assert_eq!(
             block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
@@ -412,7 +489,14 @@ fn invoice_recovery_replay_keeps_unverified_siblings_and_the_latest_receipt_cloc
             loaded.procurement.as_ref().unwrap().invoice_history_at_ms,
             Some(if known_ids { start } else { observed })
         );
-        assert!(loaded.procurement.as_ref().unwrap().invoice_recovery.is_none());
+        assert!(
+            loaded
+                .procurement
+                .as_ref()
+                .unwrap()
+                .invoice_recovery
+                .is_none()
+        );
         if known_ids {
             api.set_millis(observed);
             api.inner.payments.truncate(1);
@@ -459,21 +543,36 @@ fn invoice_recovery_saves_sibling_expiry_after_a_failed_detail_or_a_late_closing
         rows[1] = fixtures::recovered_invoice(0xcd, "8000n", Some(60));
         api.inner.payments = rows.clone();
         if detail_failed {
-            let detail = payment_request(&rows[0]).strip_prefix("GET ").unwrap().to_owned();
+            let detail = payment_request(&rows[0])
+                .strip_prefix("GET ")
+                .unwrap()
+                .to_owned();
             api.inner.after_read_clock = Some((detail.clone(), (start + 60_000) / 1000));
-            api.inner.read_errors.insert(detail, protocol::ReadError::NotFound);
+            api.inner
+                .read_errors
+                .insert(detail, protocol::ReadError::NotFound);
         } else {
             api.queue_read(HISTORY, json!(rows));
             api.queue_read(HISTORY, json!(rows)).millis = Some(start + 60_000);
         }
         assert_eq!(
             block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
-            if detail_failed { INVOICE_DETAIL_UNVERIFIED } else { INVOICE_EXPIRED_BEFORE_DISPLAY }
+            if detail_failed {
+                INVOICE_DETAIL_UNVERIFIED
+            } else {
+                INVOICE_EXPIRED_BEFORE_DISPLAY
+            }
         );
         assert!(api.scripted_reads.is_empty());
         assert_invoice_pause(&s);
         let mut loaded = reopen(&s);
-        let proof = loaded.procurement.as_ref().unwrap().invoice_recovery.as_ref().unwrap();
+        let proof = loaded
+            .procurement
+            .as_ref()
+            .unwrap()
+            .invoice_recovery
+            .as_ref()
+            .unwrap();
         assert_eq!(proof.expired_unshown_ids, proof.observed_ids);
         assert_eq!(proof.expired_unshown_ids.len(), 2);
         api.set_millis(start);
@@ -485,7 +584,10 @@ fn invoice_recovery_saves_sibling_expiry_after_a_failed_detail_or_a_late_closing
         );
         assert_eq!(api.inner.calls, [format!("GET {HISTORY}")]);
         assert_invoice_pause(&loaded);
-        assert_eq!(loaded.procurement_view()["confirmation_message"], INVOICES_EXPIRED);
+        assert_eq!(
+            loaded.procurement_view()["confirmation_message"],
+            INVOICES_EXPIRED
+        );
     }
 
     let (mut s, mut api) = b947_invoice_intent(false);
@@ -498,7 +600,8 @@ fn invoice_recovery_saves_sibling_expiry_after_a_failed_detail_or_a_late_closing
     api.queue_read(HISTORY, json!(changed)).millis = Some(start + 60_000);
     // The third append stores the newly seen ID from the changed closing
     // history. Force rollback before recovery can sample the clock again.
-    api.clock_after_append.push((s.storage.clone(), s.next + 2, start));
+    api.clock_after_append
+        .push((s.storage.clone(), s.next + 2, start));
     assert_eq!(
         block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
         INVOICE_TERMS_UNVERIFIED
@@ -510,7 +613,11 @@ fn invoice_recovery_saves_sibling_expiry_after_a_failed_detail_or_a_late_closing
     let purchase = loaded.procurement.as_ref().unwrap();
     assert_eq!(purchase.invoice_history_at_ms, Some(start + 60_000));
     assert_eq!(
-        purchase.invoice_recovery.as_ref().unwrap().expired_unshown_ids,
+        purchase
+            .invoice_recovery
+            .as_ref()
+            .unwrap()
+            .expired_unshown_ids,
         BTreeSet::from([rows[0]["id"].as_str().unwrap().into()])
     );
     api.clock_after_append.clear();
@@ -530,7 +637,15 @@ fn invoice_recovery_accumulates_unverified_ids_before_validation_and_blocks_the_
         INVOICE_TERMS_UNVERIFIED
     );
     let mut loaded = reopen(&s);
-    assert_eq!(loaded.procurement.as_ref().unwrap().invoice_history_ids.len(), 99);
+    assert_eq!(
+        loaded
+            .procurement
+            .as_ref()
+            .unwrap()
+            .invoice_history_ids
+            .len(),
+        99
+    );
     let mut bad = fixtures::payment(11);
     bad["is_upgrade"] = json!(true);
     api.inner.history_response = Some(json!([history_rows(1)[0], bad]));
@@ -564,7 +679,8 @@ fn invoice_expiry_during_the_selection_append_never_exposes_that_invoice() {
         // At a fixed receipt time the opening history writes raw IDs and their
         // verification. The next journal move is the provisional selection.
         let selection_number = s.next + 2;
-        api.clock_after_append.push((s.storage.clone(), selection_number, start + 60_000));
+        api.clock_after_append
+            .push((s.storage.clone(), selection_number, start + 60_000));
         api.queue_read(HISTORY, json!(rows));
         api.queue_read(HISTORY, json!(rows)).fault = fault.map(|fault| (s.storage.clone(), fault));
         if reject_before_write {
@@ -578,13 +694,20 @@ fn invoice_expiry_during_the_selection_append_never_exposes_that_invoice() {
         let failed = reject_before_write || fault.is_some();
         assert_eq!(
             result.unwrap_err(),
-            if failed { INVOICE_REOPEN_TO_CHECK } else { INVOICE_EXPIRED_BEFORE_DISPLAY }
+            if failed {
+                INVOICE_REOPEN_TO_CHECK
+            } else {
+                INVOICE_EXPIRED_BEFORE_DISPLAY
+            }
         );
         assert_invoice_pause(&s);
         assert_eq!(api.now_millis(), start + 60_000);
         if reject_before_write {
             assert_eq!(s.failed.as_deref(), Some(crate::poc::wait::JOURNAL_REFUSED));
-            assert_eq!(s.storage.memory().log, ["create", "close", "move"].repeat(3));
+            assert_eq!(
+                s.storage.memory().log,
+                ["create", "close", "move"].repeat(3)
+            );
         }
         if failed {
             assert!(s.failed.is_some());
@@ -602,8 +725,10 @@ fn invoice_expiry_during_the_selection_append_never_exposes_that_invoice() {
         });
         assert_eq!(selected, Some(&rows[0]));
         assert_eq!(
-            matches!(events.last().unwrap(),
-                Event::Procurement(Record::RecoveredPaymentExpiredBeforeDisplay { .. })),
+            matches!(
+                events.last().unwrap(),
+                Event::Procurement(Record::RecoveredPaymentExpiredBeforeDisplay { .. })
+            ),
             expiry_landed
         );
 
@@ -642,7 +767,8 @@ fn invoice_recovery_remembers_multiple_unshown_expiries_amount_and_notice() {
     api.inner.payments = rows.clone();
 
     // Raw IDs and verified terms precede the provisional selection of A.
-    api.clock_after_append.push((s.storage.clone(), s.next + 2, start + 60_000));
+    api.clock_after_append
+        .push((s.storage.clone(), s.next + 2, start + 60_000));
     assert_eq!(
         block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
         INVOICE_EXPIRED_BEFORE_DISPLAY
@@ -655,7 +781,8 @@ fn invoice_recovery_remembers_multiple_unshown_expiries_amount_and_notice() {
     api.clock_after_append.clear();
     api.set_millis(start);
     api.inner.payments.remove(0);
-    api.clock_after_append.push((loaded.storage.clone(), loaded.next, start + 120_000));
+    api.clock_after_append
+        .push((loaded.storage.clone(), loaded.next, start + 120_000));
     assert_eq!(
         block_on(loaded.procurement_resume(&mut api, false)).unwrap_err(),
         INVOICE_EXPIRED_BEFORE_DISPLAY
@@ -663,11 +790,18 @@ fn invoice_recovery_remembers_multiple_unshown_expiries_amount_and_notice() {
     assert_invoice_pause(&loaded);
     let mut loaded = reopen(&loaded);
     let events = purchase_events(&loaded);
-    let selections_and_expiries: Vec<_> = events.iter().filter(|event| {
-        matches!(event, Event::Procurement(
-            Record::RecoveredPayment { .. } | Record::RecoveredPaymentExpiredBeforeDisplay { .. }
-        ))
-    }).collect();
+    let selections_and_expiries: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Procurement(
+                    Record::RecoveredPayment { .. }
+                        | Record::RecoveredPaymentExpiredBeforeDisplay { .. }
+                )
+            )
+        })
+        .collect();
     assert!(matches!(
         selections_and_expiries.as_slice(),
         [
@@ -679,8 +813,17 @@ fn invoice_recovery_remembers_multiple_unshown_expiries_amount_and_notice() {
             && first_expiry.contains(first["id"].as_str().unwrap())
             && second_expiry.contains(second["id"].as_str().unwrap())
     ));
-    let proof = loaded.procurement.as_ref().unwrap().invoice_recovery.as_ref().unwrap();
-    assert_eq!(proof.expired_unshown_ids, [0xab, 0xcd].map(|id| hex::encode([id; 32])).into());
+    let proof = loaded
+        .procurement
+        .as_ref()
+        .unwrap()
+        .invoice_recovery
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        proof.expired_unshown_ids,
+        [0xab, 0xcd].map(|id| hex::encode([id; 32])).into()
+    );
     assert_eq!(proof.observed_ids.len(), 3);
     assert_eq!(proof.wallet_amount_millisats, 800_000);
 
@@ -718,15 +861,22 @@ fn invoice_recovery_records_a_sibling_expiring_during_an_evidence_append() {
         if during_selection_expiry {
             // Raw IDs, verified set, provisional selection, then expiry of A.
             for (offset, delay) in [(2, 60_000), (3, 120_000)] {
-                api.clock_after_append.push((s.storage.clone(), s.next + offset, start + delay));
+                api.clock_after_append
+                    .push((s.storage.clone(), s.next + offset, start + delay));
             }
         } else {
             // The failed detail arrives just as A expires. The first expiry
             // evidence append lands when the next invoice expires.
-            let path = payment_request(&rows[0]).strip_prefix("GET ").unwrap().to_owned();
+            let path = payment_request(&rows[0])
+                .strip_prefix("GET ")
+                .unwrap()
+                .to_owned();
             api.inner.after_read_clock = Some((path.clone(), (start + 60_000) / 1000));
-            api.inner.read_errors.insert(path, protocol::ReadError::NotFound);
-            api.clock_after_append.push((s.storage.clone(), s.next + 2, start + 120_000));
+            api.inner
+                .read_errors
+                .insert(path, protocol::ReadError::NotFound);
+            api.clock_after_append
+                .push((s.storage.clone(), s.next + 2, start + 120_000));
         }
         assert_eq!(
             block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
@@ -738,7 +888,13 @@ fn invoice_recovery_records_a_sibling_expiring_during_an_evidence_append() {
         );
         let mut loaded = reopen(&s);
         assert_invoice_pause(&loaded);
-        let proof = loaded.procurement.as_ref().unwrap().invoice_recovery.as_ref().unwrap();
+        let proof = loaded
+            .procurement
+            .as_ref()
+            .unwrap()
+            .invoice_recovery
+            .as_ref()
+            .unwrap();
         assert_eq!(proof.expired_unshown_ids.len(), 2);
         api.clock_after_append.clear();
         api.set_millis(start);
@@ -756,9 +912,7 @@ fn invoice_recovery_blocks_a_new_id_beyond_the_verified_history_bound() {
     let (mut s, mut api) = b947_invoice_intent(false);
     let start = api.now_millis();
     api.inner.payments = (128..=226)
-        .map(|id| {
-            fixtures::recovered_invoice(id, "8000n", Some(if id == 128 { 60 } else { 120 }))
-        })
+        .map(|id| fixtures::recovered_invoice(id, "8000n", Some(if id == 128 { 60 } else { 120 })))
         .collect();
     api.queue_read(HISTORY, json!(api.inner.payments));
     api.queue_read(HISTORY, json!(api.inner.payments)).millis = Some(start + 60_000);
@@ -768,9 +922,18 @@ fn invoice_recovery_blocks_a_new_id_beyond_the_verified_history_bound() {
     );
     assert!(api.scripted_reads.is_empty());
     let mut loaded = reopen(&s);
-    let proof = loaded.procurement.as_ref().unwrap().invoice_recovery.as_ref().unwrap();
+    let proof = loaded
+        .procurement
+        .as_ref()
+        .unwrap()
+        .invoice_recovery
+        .as_ref()
+        .unwrap();
     assert_eq!(proof.observed_ids.len(), 99);
-    assert_eq!(proof.expired_unshown_ids, BTreeSet::from([hex::encode([128; 32])]));
+    assert_eq!(
+        proof.expired_unshown_ids,
+        BTreeSet::from([hex::encode([128; 32])])
+    );
     let still_payable = api.inner.payments[1].clone();
     let mut new = fixtures::recovered_invoice(227, "8000n", None);
     new["is_upgrade"] = json!(true);

@@ -316,7 +316,10 @@ fn poc_cut_off_request_pauses_and_one_resume_sends_it_once() {
     assert_eq!(script.seen.len(), 1);
     assert_eq!(task.requests, 1);
     assert_eq!(task.status, Status::Paused);
-    assert_eq!(task.pause_reason.as_deref(), Some(crate::poc::wait::CUT_OFF));
+    assert_eq!(
+        task.pause_reason.as_deref(),
+        Some(crate::poc::wait::CUT_OFF)
+    );
     assert!(!task.requesting && task.pending.is_none() && task.proposal.is_none());
     assert_eq!(task.request_recoveries, 0);
     assert!(task.completed.is_empty());
@@ -386,13 +389,7 @@ fn poc_unsent_request_keeps_its_count_and_goes_by_itself() {
     assert!(eligible(&runtime, &original.id));
     // The next wake sends that same counted request, with no second Request record.
     let mut wake = Script::one("report", report());
-    let task = block_on(run::resume(
-        &mut runtime,
-        &mut wake,
-        &original.id,
-        &session,
-    ))
-    .unwrap();
+    let task = block_on(run::resume(&mut runtime, &mut wake, &original.id, &session)).unwrap();
     assert_eq!(wake.seen.len(), 1);
     assert_eq!(wake.readied, 1);
     assert_eq!(task.requests, 1);
