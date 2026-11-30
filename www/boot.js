@@ -1685,8 +1685,15 @@ const taskCardButton = (card, task, choices, field, label, store) => {
   button.addEventListener('click', () => { choices[field] = !choices[field]; render(store, true); });
   card.append(button);
 };
+// Commands whose outcome the page recorded as unknown by itself, and later runs of the same bytes.
+const unknownByPage = outcome => outcome?.content?.outcome === 'unknown' && outcome.content.automatic === true;
+const ranAgain = (task, index) => task.completed.slice(index + 1).some(([id, later]) => !id.startsWith('$') && later.name === 'exec' &&
+  later.arguments.machine === task.completed[index][1].arguments.machine && later.arguments.command === task.completed[index][1].arguments.command);
 const renderTaskCommands = (card, task, store) => {
+  const unknown = new Set();
   for (const [id, tool, outcome] of task.completed.filter(([id]) => !id.startsWith('$report:'))) {
+    const repeat = tool.name === 'exec' && !id.startsWith('$') && unknown.has(`${tool.arguments.machine}\n${tool.arguments.command}`);
+    if (unknownByPage(outcome)) unknown.add(`${tool.arguments.machine}\n${tool.arguments.command}`);
     if (id.startsWith('$verify-batch') && typeof outcome?.content?.refused === 'string') {
       paragraph(card, `The machine setup check could not start: ${outcome.content.refused}`);
       rawDetails(card, {outcome}, ['task', task.id, 'completed', id]);
@@ -1704,7 +1711,7 @@ const renderTaskCommands = (card, task, store) => {
       const declined = outcome?.content?.status === 'declined';
       const application = shortLine(tool.arguments.application, 64);
       paragraph(card, created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`);
-    } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : tool.name === 'exec' ? `Ran: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
+    } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : tool.name === 'exec' ? `${repeat ? 'Ran again after an unknown outcome' : 'Ran'}: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
     const machineKey = tool.name === 'request_ai_key' ? (store.poc_targets ?? []).find(target => target.machine === task.machine)?.application_inference_keys?.find(key => key.path === outcome?.content?.path) : undefined;
     rawDetails(card, {tool: tool.name === 'done' ? {name: tool.name, arguments: {machine: tool.arguments.machine}} : tool, outcome, ...(machineKey ? {application_inference_key: machineKey} : {})}, ['task', task.id, 'completed', id]);
   }
@@ -1991,6 +1998,14 @@ const renderTasks = (store) => {
       if (result.content?.outcome === 'unknown' && result.content?.disposition) {
         const outcome = result.content;
         const parent = id.startsWith('$report:') && reports ? reports : card;
+        if (unknownByPage(result)) {
+          const summary = commandSummary(task.completed[index][1].arguments.command);
+          paragraph(parent, ranAgain(task, index) ? `The machine no longer had the result of ${summary}. The AI checked and ran it again.`
+            : task.status === 'complete' ? `One command’s outcome was unknown: ${summary}. The AI checked the machine and went on without running it again.`
+            : `The machine no longer has the result of ${summary}. Farseed didn’t run it again; the AI was told to check the machine first.`);
+          rawDetails(parent, outcome, ['task', task.id, 'unknown', id]);
+          continue;
+        }
         paragraph(parent, `The earlier command’s result is unknown. You chose to carry on as if it ${outcome.continuation === 'as_if_done' ? 'ran' : 'did not run'}.`);
         if (outcome.machine_held) paragraph(parent, 'Other commands still have unknown results. The machine stays paused for them.');
         paragraph(parent, 'The earlier command may arrive or run late and overlap later commands. The page will never show that late result.');

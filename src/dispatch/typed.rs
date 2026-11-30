@@ -353,6 +353,9 @@ impl Dispatch {
                 settled.push(call_id);
             }
         }
+        for id in &settled {
+            self.resolved(*id);
+        }
         settled
     }
 
@@ -420,14 +423,14 @@ impl Dispatch {
         self.intent_order.clone()
     }
 
+    /// In intent order: record numbers only grow. Bounded by the calls still unresolved.
     pub fn unresolved(&self, resource: &Resource) -> Vec<u64> {
-        self.intent_order
-            .iter()
+        self.unresolved_calls
+            .get(resource)
+            .into_iter()
+            .flatten()
             .copied()
-            .filter(|id| {
-                self.call_resource(*id).as_ref() == Some(resource)
-                    && self.call_state(*id) == Some(&CallState::Unresolved)
-            })
+            .filter(|id| self.call_state(*id) == Some(&CallState::Unresolved))
             .collect()
     }
 
@@ -637,6 +640,12 @@ impl Dispatch {
         } else {
             CallState::Unresolved
         };
+        if state == CallState::Unresolved {
+            self.unresolved_calls
+                .entry(intent.resource.clone())
+                .or_default()
+                .insert(number);
+        }
         self.typed_calls
             .insert(number, OperationCall { intent, state });
         self.intent_order.push(number);
@@ -675,6 +684,7 @@ impl Dispatch {
                     *self.call_state_mut(*id).expect("checked call") = CallState::Confirmed {
                         observation: number,
                     };
+                    self.resolved(*id);
                     settled.push(*id);
                 }
             }

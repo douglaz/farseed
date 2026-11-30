@@ -500,6 +500,11 @@ pub(crate) enum Record {
         #[serde(default)]
         track_command: bool,
     },
+    // The page's own unknown outcome after a fresh read; older builds refuse it.
+    DisposeUnknown {
+        confirmation: disposition::Confirmation,
+        disposition: Disposition,
+    },
     Command {
         binding: Binding,
         intent: Intent,
@@ -663,6 +668,19 @@ impl<S: Storage> Store<S> {
                             json!({"kind":"declaration", "machine":machine, "declaration":declaration}),
                         ));
                     }
+                    use crate::poc::wait::{ENDED, INCOMPLETE, MISSING};
+                    if unlock
+                        && task.status == Status::Paused
+                        && task.pending.is_some()
+                        // Only a no-result pause; others never pay the evidence search.
+                        && task.pause_reason.as_deref().is_some_and(|why| {
+                            [MISSING, ENDED, INCOMPLETE].iter().any(|cause| why.contains(cause))
+                        })
+                        && self.unknown_confirmation(task).is_ok()
+                    {
+                        // A card left before the outcome was recorded: read it once more first.
+                        run::mark_reinspect(&task.id, task.revision);
+                    }
                     return None;
                 };
                 Some((task.id.clone(), task.revision, change))
@@ -697,7 +715,7 @@ impl<S: Storage> Store<S> {
     }
     #[cfg(any(target_arch = "wasm32", test))]
     fn eligible(&self, t: &Task) -> bool {
-        matches!(
+        (matches!(
             t.status,
             Status::Running | Status::Verifying | Status::Waiting
         ) && (!t.requesting || crate::poc::run::unstarted(&t.id, t.revision))
@@ -709,7 +727,12 @@ impl<S: Storage> Store<S> {
                         || t.pause_reason.as_deref() == Some(crate::poc::wait::UNREACHABLE)
                         || t.pause_reason.as_deref().is_some_and(|why| {
                             why.starts_with("inspecting the recorded job")
-                        })))
+                        }))))
+            // A card marked at unlock is read once more, at that revision only.
+            || (t.status == Status::Paused
+                && t.pending.is_some()
+                && !self.ended_sessions.contains(&t.start_session)
+                && crate::poc::run::reinspect(&t.id, t.revision))
     }
     #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
     pub(crate) async fn test_poc_inference_request(
@@ -810,6 +833,10 @@ impl<S: Storage> Store<S> {
         if !task.requesting || task.pending.is_some() || task.proposal.is_some() {
             return Err("no current task request".into());
         }
+        self.check_request_hold(task)
+    }
+    /// Admission's machine conditions; also checked before a key is minted for a request.
+    pub fn check_request_hold(&self, task: &Task) -> Result<(), String> {
         if self.poc_needs_declaration(&task.machine) {
             if !task.before_setup.as_ref().is_some_and(|r| r.settled) {
                 return Err("listeners observation has not settled".into());
@@ -1448,10 +1475,8 @@ impl<S: Storage> Store<S> {
     }
     pub fn poc_committed(&self, pending: &Pending) -> Option<&crate::jobs::Report> {
         self.dispatch
-            .jobs
-            .iter()
-            .rev()
-            .find(|r| r.evidence.call == pending.call && r.evidence.job == pending.job)
+            .latest_job(pending.call)
+            .filter(|r| r.evidence.job == pending.job)
     }
     pub fn poc_binding_current(&self, binding: &Binding) -> Result<(), String> {
         self.poc_authority(&binding.task, &binding.session)?;
@@ -1691,7 +1716,8 @@ impl<S: Storage> Store<S> {
             | Record::Start { .. }
             | Record::RenewAiKey { .. }
             | Record::TakeOverRenewal { .. }
-            | Record::Rerun { .. } => self.project_poc(number, record)?,
+            | Record::Rerun { .. }
+            | Record::DisposeUnknown { .. } => self.project_poc(number, record)?,
             Record::Change { id, .. }
             | Record::Command {
                 binding: Binding { task: id, .. },
@@ -1704,8 +1730,10 @@ impl<S: Storage> Store<S> {
             }
         };
         self.apply_poc_key_class(record, &task);
-        if let Record::Rerun { disposition, .. } = record {
-            // project_rerun has checked this exact prefix, including duplicate refusal.
+        if let Record::Rerun { disposition, .. } | Record::DisposeUnknown { disposition, .. } =
+            record
+        {
+            // The projection has checked this exact prefix, including duplicate refusal.
             let report = self.dispatch.disposition(number, disposition.clone());
             if !matches!(report, DispositionReport::Accepted { .. }) {
                 return Err("rerun disposition refused".into());
@@ -1804,6 +1832,13 @@ impl<S: Storage> Store<S> {
         } = record
         {
             return self.project_rerun(number, confirmation, disposition, *track_command);
+        }
+        if let Record::DisposeUnknown {
+            confirmation,
+            disposition,
+        } = record
+        {
+            return self.project_dispose_unknown(number, confirmation, disposition);
         }
         if let Record::Create {
             id,

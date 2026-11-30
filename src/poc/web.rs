@@ -149,6 +149,14 @@ pub fn task_presence(visible: bool, online: bool) {
 /// Back off a lost transport, then wait without polling while hidden or offline.
 /// The wait holds no store writer and grants no transmission authority.
 async fn wait_for_return(continuation: &crate::lifecycle::Continuation) -> Result<(), String> {
+    wait_ms(continuation, 1_000.0).await?;
+    wait_for_page(continuation).await
+}
+/// A no-result read counts only once it still shows so this long after this inspection first
+/// saw it: a launcher gives up its start within 120 s (jobs/runner.sh), and a supervisor
+/// still publishing an exit has finished by then.
+const LAUNCH_START_MS: f64 = 150_000.0;
+async fn wait_ms(continuation: &crate::lifecycle::Continuation, ms: f64) -> Result<(), String> {
     use wasm_bindgen::closure::Closure;
     struct Delay {
         worker: web_sys::WorkerGlobalScope,
@@ -172,7 +180,7 @@ async fn wait_for_return(continuation: &crate::lifecycle::Continuation) -> Resul
     let timer = worker
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             callback.as_ref().unchecked_ref(),
-            1_000,
+            ms.ceil() as i32,
         )
         .map_err(|_| "could not wait for the connection to return")?;
     let _delay = Delay {
@@ -181,7 +189,7 @@ async fn wait_for_return(continuation: &crate::lifecycle::Continuation) -> Resul
         _callback: callback,
     };
     receive.await.map_err(|_| "connection wait interrupted")?;
-    wait_for_page(continuation).await
+    continuation.check()
 }
 
 pub(crate) fn page_ready() -> bool {
@@ -641,6 +649,7 @@ impl<P: PinSource> Runtime for Web<'_, P> {
             .as_ref()
             .ok_or(crate::poc::wait::MISSING_PENDING_JOB)?;
         let mut transport_failures = 0;
+        let mut no_result_since = None;
         loop {
             if !PAGE_READY.get() {
                 wait_for_return(&self.continuation).await?;
@@ -720,6 +729,23 @@ impl<P: PinSource> Runtime for Web<'_, P> {
                             "Checked the machine at {checked_at}: it has no record of this command. {why}"
                         );
                     }
+                    if let Some((observation, record)) = store.poc_no_result(task, &reports) {
+                        // A launch still starting, or an exit still being written: read again after.
+                        // A record that changes at all (Missing, then a directory, then its files)
+                        // starts the window again.
+                        let now = js_sys::Date::now();
+                        let since = match &no_result_since {
+                            Some((since, seen)) if *seen == record => *since,
+                            _ => no_result_since.insert((now, record)).0,
+                        };
+                        let left = since + LAUNCH_START_MS - now;
+                        if left > 0.0 {
+                            drop(writer);
+                            wait_ms(&self.continuation, left).await?;
+                            continue;
+                        }
+                        return Ok(Observation::NoResult { why, observation });
+                    }
                     Ok(Observation::Unknown(why))
                 }
                 Err(why) => Err(crate::poc::wait::COLLECTION_FAILED.render(
@@ -729,6 +755,21 @@ impl<P: PinSource> Runtime for Web<'_, P> {
                 )),
             };
         }
+    }
+    async fn dispose_unknown(
+        &mut self,
+        task: &Task,
+        observation: u64,
+    ) -> Result<Option<Task>, String> {
+        let local = local();
+        let mut writer = local.lock().await;
+        self.continuation.check()?;
+        if writer.dispatch_refusal().is_some() {
+            return Ok(None);
+        }
+        let store = writer.store().ok_or(crate::poc::wait::LOCKED)?;
+        store.check_task_session(task, self.session)?;
+        store.poc_dispose_unknown(task, observation).await
     }
 }
 async fn committed(
@@ -851,20 +892,19 @@ impl Journal for ScopedJournal {
         self.base.intent(call).await
     }
     async fn collectable(&self, machine: &str) -> Result<Vec<Intent>, String> {
-        let pending = local()
-            .lock()
-            .await
-            .store()
-            .ok_or(crate::poc::wait::LOCKED)?
+        let local = local();
+        let mut writer = local.lock().await;
+        let store = writer.store().ok_or(crate::poc::wait::LOCKED)?;
+        let pending = store
             .poc_task(&self.binding.task)?
             .pending
             .ok_or("no pending task job")?;
-        Ok(self
-            .base
-            .collectable(machine)
-            .await?
+        // The pending call by number: no walk over the machine's calls or job history.
+        Ok(store
+            .dispatch()
+            .collectable_call(pending.call, machine)
+            .filter(|i| i.job.as_ref() == Some(&pending.job))
             .into_iter()
-            .filter(|i| i.call == pending.call && i.job.as_ref() == Some(&pending.job))
             .collect())
     }
     async fn job_evidence(
@@ -1383,6 +1423,13 @@ impl run::Model for Configured {
             let store = writer.store().ok_or("locked")?;
             store.check_task_session(task, session)?;
             store.poc_authority(&task.id, session)?;
+            // Fetch admission would refuse this request: pause before any key is minted for it.
+            if let Err(why) = store.check_request_hold(task) {
+                store
+                    .poc_change(&task.id, task.revision, Change::Pause(why.clone()))
+                    .await?;
+                return Err(why);
+            }
             store.credit_session(session)
         };
         if credit && (task.steps >= task.limits.steps || task.requests >= task.limits.requests) {

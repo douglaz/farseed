@@ -1119,6 +1119,12 @@ fn request_context<S: Storage>(
                     .map_err(|_| "owner command assumption encoding")?,
             )}));
         }
+        if task
+            .and_then(|task| task.completed.last())
+            .is_some_and(|(_, _, outcome)| outcome["content"]["automatic"] == true)
+        {
+            messages.push(json!({"role":"user","content":format!("Your last command's outcome is unknown: the machine has no usable result for it, and Farseed did not run it again. {}", crate::store::poc::disposition::LOOK_FIRST)}));
+        }
         if let Some(task) = task.filter(|task| !task.unmet_commands.is_empty()) {
             let commands: Vec<_> = task
                 .unmet_commands
@@ -1146,7 +1152,26 @@ fn request_context<S: Storage>(
             REQUEST_BYTES
         };
         let budget = HISTORY_BYTES.min(limit.saturating_sub(fixed));
-        let details = history_excerpts(steps, &history, budget)?;
+        // The page's own unknown outcome, when it is the newest step, stays whole (D4).
+        let details = match steps.last() {
+            Some((id, _, outcome)) if outcome["content"]["automatic"] == true => {
+                let last = steps.len() - 1;
+                let whole = step_messages(id, &history[last], outcome, HistoryExcerpt::Full, |text| {
+                    Ok(text.into())
+                })?;
+                let reserve = serde_json::to_vec(&whole)
+                    .map_err(|_| "inference request encoding")?
+                    .len();
+                let mut details = history_excerpts(
+                    &steps[..last],
+                    &history[..last],
+                    budget.saturating_sub(reserve),
+                )?;
+                details.push(HistoryExcerpt::Full);
+                details
+            }
+            _ => history_excerpts(steps, &history, budget)?,
+        };
         let mut history_messages = Vec::new();
         let mut ids = std::collections::BTreeSet::new();
         for (((id, tool, outcome), value), detail) in steps.iter().zip(&history).zip(&details) {

@@ -11,6 +11,8 @@ thread_local! {
     static WAKE_PENDING: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     // Recorded requests this worker has not yet handed to fetch, by task and revision.
     static UNSTARTED: RefCell<std::collections::BTreeMap<String, u64>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+    // Card-paused tasks this worker reads once more after unlock, by task and revision.
+    static REINSPECT: RefCell<std::collections::BTreeMap<String, u64>> = const { RefCell::new(std::collections::BTreeMap::new()) };
 }
 
 /// Owner question Q1 (a): an app switch (freeze) cuts off an AI request like a reload or a
@@ -28,6 +30,15 @@ pub(crate) fn unstarted(id: &str, revision: u64) -> bool {
 /// Called by the store in the same writer section that commits the Request.
 pub(crate) fn mark_unstarted(id: &str, revision: u64) {
     UNSTARTED.with_borrow_mut(|set| set.insert(id.to_owned(), revision));
+}
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn mark_reinspect(id: &str, revision: u64) {
+    REINSPECT.with_borrow_mut(|set| set.insert(id.to_owned(), revision));
+}
+/// True only at the marked revision: the read's own Inspect ends it.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn reinspect(id: &str, revision: u64) -> bool {
+    REINSPECT.with_borrow(|set| set.get(id) == Some(&revision))
 }
 /// Called immediately before the request is handed to fetch.
 #[cfg(any(target_arch = "wasm32", test))]
@@ -132,6 +143,8 @@ pub enum Observation {
     Running,
     /// The machine or relay could not be reached; nothing was read.
     Unreachable,
+    /// This inspection's committed read `observation` shows no usable result.
+    NoResult { why: String, observation: u64 },
     Unknown(String),
 }
 
@@ -174,6 +187,14 @@ pub trait Runtime {
     ) -> Result<Task, String>;
     async fn execute(&mut self, binding: Binding, task: &Task) -> Result<(), String>;
     async fn observe(&mut self, task: &Task, session: &str) -> Result<Observation, String>;
+    /// Record the unknown outcome, running nothing; None keeps today's card.
+    async fn dispose_unknown(
+        &mut self,
+        _task: &Task,
+        _observation: u64,
+    ) -> Result<Option<Task>, String> {
+        Ok(None)
+    }
 }
 
 async fn publish_on_pending<T>(
@@ -513,6 +534,21 @@ async fn inspect(runtime: &mut impl Runtime, task: &Task, session: &str) -> Resu
                     Change::Wait {
                         why: crate::poc::wait::UNREACHABLE.into(),
                         running: !super::key_renewal::is_renewal(task),
+                    },
+                )
+                .await
+        }
+        // One record from the inspection: nothing lands between a pause and the outcome.
+        Ok(Observation::NoResult { why, observation }) => {
+            if let Some(disposed) = runtime.dispose_unknown(task, observation).await? {
+                return Ok(disposed);
+            }
+            runtime
+                .change(
+                    task,
+                    Change::Wait {
+                        why,
+                        running: false,
                     },
                 )
                 .await
