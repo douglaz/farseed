@@ -183,6 +183,101 @@ fn evidence(s: &mut Store<MemoryStorage>, task: &Task, record: crate::jobs::Reco
 }
 
 #[test]
+fn download_path_refuses_current_credentials_without_transmission_or_echo() {
+    let mut store = ready();
+    let email = "private-file-owner@example.invalid";
+    store.hold_test_credential(email.as_bytes());
+    for credential in ["fixture-account-private-value", email] {
+        for directory in ["/tmp", crate::poc::files::DIRECTORY] {
+            let path = format!("{directory}/{credential}.txt");
+            assert!(crate::poc::files::allowed_path(&path));
+            let mut sent = Vec::new();
+            let result = store
+                .check_transmitted_path(&path)
+                .map(|()| sent.push(path.clone()));
+            assert_eq!(result.unwrap_err(), "This file path cannot be downloaded.");
+            assert!(sent.is_empty());
+        }
+    }
+}
+
+#[test]
+fn download_path_rechecks_an_offer_admitted_before_credential_custody() {
+    let mut store = ready();
+    let task = create_task(&mut store);
+    let task = change(&mut store, &task, Change::Request);
+    let credential = "later-held-owner@example.invalid";
+    let path = format!("/tmp/{credential}.txt");
+    let task = change(
+        &mut store,
+        &task,
+        Change::Propose {
+            call_id: "file".into(),
+            tool: Tool::OfferFile {
+                machine: task.machine.clone(),
+                path: path.clone(),
+                label: "Requested file".into(),
+                why: "Save the requested file".into(),
+            },
+        },
+    );
+    let mut store = reopen(&store);
+    let offer = store.poc_task(&task.id).unwrap().file_offers().remove(0);
+    assert_eq!(offer.path, path);
+    assert!(store.check_transmitted_path(&offer.path).is_ok());
+
+    store.hold_test_credential(credential.as_bytes());
+    let mut sent = Vec::new();
+    let result = store
+        .check_transmitted_path(&offer.path)
+        .map(|()| sent.push(offer.path.clone()));
+    assert_eq!(result.unwrap_err(), "This file path cannot be downloaded.");
+    assert!(sent.is_empty());
+    assert_eq!(
+        store.poc_task(&task.id).unwrap().file_offers()[0].path,
+        path
+    );
+}
+
+#[test]
+fn download_path_rechecks_credentials_admitted_during_connection_setup() {
+    for path in [
+        "/tmp/later-download-key.txt",
+        "/var/lib/farseed-files/later-download-key.txt",
+    ] {
+        let mut store = ready();
+        store.check_transmitted_path(path).unwrap();
+
+        // Connection setup can yield after the entry-point check. New credential
+        // custody need not end the session (as with browser inference configuration).
+        let session = store.sessions[0].identity.clone();
+        store.hold_test_credential(b"later-download-key");
+        assert!(store.check_connection_session_for("fixture", None).is_ok());
+        assert_eq!(store.sessions[0].identity, session);
+        assert_eq!(
+            store.check_transmitted_path(path).unwrap_err(),
+            "This file path cannot be downloaded."
+        );
+    }
+}
+
+#[test]
+fn download_path_passes_clean_bytes_unchanged() {
+    let store = ready();
+    for path in [
+        "/tmp/requested file.txt",
+        "/var/lib/farseed-files/archive.tar",
+    ] {
+        let mut sent = Vec::new();
+        store
+            .check_transmitted_path(path)
+            .map(|()| sent.push(path.to_owned()))
+            .unwrap();
+        assert_eq!(sent, [path]);
+    }
+}
+
+#[test]
 fn poc_request_restores_useful_facts_without_seed_allocation_associations() {
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -269,6 +364,10 @@ struct Script {
     seen: Vec<Vec<Step>>,
     hold: bool,
     release: Option<Rc<Cell<bool>>>,
+    /// The request never reaches fetch (an admission wait that ends before the send).
+    unsent: bool,
+    /// How often the runner readied a request (the browser model mints a key there).
+    readied: u32,
 }
 impl Script {
     fn one(id: &str, tool: Tool) -> Self {
@@ -279,6 +378,10 @@ impl Script {
     }
 }
 impl Model for Script {
+    async fn ready(&mut self, _task: &Task, _session: &str) -> Result<(), String> {
+        self.readied += 1;
+        Ok(())
+    }
     async fn next(
         &mut self,
         task: &Task,
@@ -287,6 +390,10 @@ impl Model for Script {
         assert_eq!(task.goal, "install and run a small service");
         assert_eq!(task.machine, "fixture");
         self.seen.push(task.completed.to_vec());
+        // The browser model clears the unsent mark on the line before fetch; a scripted reply is a sent request.
+        if !self.unsent {
+            run::started(&task.id);
+        }
         if self.hold {
             if let Some(release) = &self.release {
                 std::future::poll_fn(|_| {
@@ -329,6 +436,10 @@ struct Fixture {
     exit: u32,
     hold_observe: bool,
     observe_error: bool,
+    /// Every read fails on the connection, as the browser observer reports after its five attempts.
+    unreachable: bool,
+    /// A read with no usable result is decided as the browser observer does (its 150 s window is wasm-only).
+    decide_unknown: bool,
     collection_reports: Option<Vec<Value>>,
     observe_release: Option<Rc<Cell<bool>>>,
     live: Rc<Cell<bool>>,
@@ -369,6 +480,8 @@ impl Fixture {
                 exit: 0,
                 hold_observe: false,
                 observe_error: false,
+                unreachable: false,
+                decide_unknown: false,
                 collection_reports: None,
                 observe_release: None,
                 live: Rc::new(Cell::new(true)),
@@ -383,6 +496,8 @@ impl Fixture {
         )
     }
     fn reload(&mut self) -> String {
+        // A reload is a new worker: no request it recorded is known to be unsent.
+        run::forget_unstarted();
         let mut store = reopen(&self.store.borrow());
         let session = fresh(&mut store);
         *self.store.borrow_mut() = store;
@@ -521,6 +636,9 @@ impl Runtime for Fixture {
         if self.observe_error {
             return Err("record read failed; pending identity retained".into());
         }
+        if self.unreachable {
+            return Ok(Observation::Unreachable);
+        }
         if self.hold_observe {
             std::future::pending::<()>().await;
         }
@@ -565,6 +683,16 @@ impl Runtime for Fixture {
         evidence(&mut self.store.borrow_mut(), task, record);
         let store = self.store.borrow();
         let r = store.poc_committed(pending).unwrap();
+        // The collection's own report for the call is the committed one, as the browser collector returns it.
+        if self.decide_unknown
+            && let Some((observation, _)) =
+                store.poc_no_result(task, &[serde_json::to_value(r).unwrap()])
+        {
+            return Ok(Observation::NoResult {
+                why: store.poc_collection_reason(pending, &[serde_json::to_value(r).unwrap()]),
+                observation,
+            });
+        }
         Ok(
             if r.state == crate::jobs::State::Finished
                 && matches!(r.comparison, crate::jobs::Comparison::AdvisoryMatch)
@@ -575,6 +703,17 @@ impl Runtime for Fixture {
                     store.poc_collection_reason(pending, &[serde_json::to_value(r).unwrap()]),
                 )
             },
+        )
+    }
+    async fn dispose_unknown(
+        &mut self,
+        task: &Task,
+        observation: u64,
+    ) -> Result<Option<Task>, String> {
+        block_on(
+            self.store
+                .borrow_mut()
+                .poc_dispose_unknown(task, observation),
         )
     }
 }
@@ -3149,12 +3288,50 @@ mod interruption_tests;
 
 mod renewal_tests;
 
+mod unreachable_tests;
+
+mod unknown_tests;
+
+fn apply_recorded_ai_key_decision(
+    store: &mut Store<MemoryStorage>,
+    task: &Task,
+    decision: Change,
+) -> Task {
+    let record = Record::Change {
+        id: task.id.clone(),
+        expected: task.revision,
+        change: decision,
+    };
+    let number = block_on(store.commit(&Event::Poc(record.clone()))).unwrap();
+    store.apply_poc(number, &record).unwrap();
+    store.poc_task(&task.id).unwrap()
+}
+
+fn finite_ai_key_mint(task: &Task, name: &str, cap: f64, expiry: &str) -> crate::poc::credit::Mint {
+    crate::poc::credit::Mint {
+        session: task.start_session.clone(),
+        name: name.into(),
+        requested_cap: cap,
+        requested_expiry: Some(crate::poc::provisioning::timestamp(expiry).unwrap()),
+        requested_reset_period: None,
+        issuer_id: None,
+        returned_cap: None,
+        returned_expiry: None,
+    }
+}
+
 #[test]
 fn poc_ai_key_replay_preserves_legacy_and_new_outcome_caps_and_refuses_other_caps() {
-    use crate::poc::credit::{Mint, SecretText};
+    use crate::poc::credit::{Mint, ResetPeriod, SecretText};
     use crate::store::ai_keys::Record;
 
-    for cap in [0.25, 1.0, 5.0, 2.0] {
+    for (cap, monthly) in [
+        (0.25, false),
+        (1.0, false),
+        (5.0, false),
+        (2.0, false),
+        (5.0, true),
+    ] {
         let mut s = ready();
         let task = create_task(&mut s);
         let task = change(&mut s, &task, Change::Request);
@@ -3171,29 +3348,28 @@ fn poc_ai_key_replay_preserves_legacy_and_new_outcome_caps_and_refuses_other_cap
             },
         );
         assert_eq!(s.poc_task_view(&task)["ai_key_limit_usd"], 5.0);
-        let task = change(
-            &mut s,
-            &task,
-            Change::AiKeyDecision {
-                create: true,
-                approved_cap: None,
-            },
-        );
+        let decision = Change::AiKeyDecision {
+            create: true,
+            approved_cap: (!monthly).then_some(5.0),
+            approved_policy: None,
+        };
+        let task = if monthly {
+            change(&mut s, &task, decision)
+        } else {
+            apply_recorded_ai_key_decision(&mut s, &task, decision)
+        };
         let expiry = "2026-11-11T00:00:00Z";
         let name = "k0123456789abcdef01234567";
+        let mint = if monthly {
+            Mint::ai_key(&task, name.into()).unwrap()
+        } else {
+            finite_ai_key_mint(&task, name, cap, expiry)
+        };
         let record = Record::Request {
             task: task.id.clone(),
             call: "application-key".into(),
             path: crate::store::ai_keys::path(&task),
-            mint: Mint {
-                session: task.start_session.clone(),
-                name: name.into(),
-                requested_cap: cap,
-                requested_expiry: crate::poc::provisioning::timestamp(expiry).unwrap(),
-                issuer_id: None,
-                returned_cap: None,
-                returned_expiry: None,
-            },
+            mint,
             configuration: Some(
                 crate::poc::inference::Configuration::new(
                     "https://inference.invalid/v1/chat/completions".into(),
@@ -3219,23 +3395,28 @@ fn poc_ai_key_replay_preserves_legacy_and_new_outcome_caps_and_refuses_other_cap
             machine: task.machine.clone(),
             name: name.into(),
             issuer_id: "application-key-id".into(),
-            expires: expiry.into(),
+            expires: (!monthly).then(|| expiry.into()),
             key: SecretText(Zeroizing::new("synthetic-application-key-value".into())),
         }))
         .unwrap();
         let replayed = reopen(&s);
+        let mint = &replayed.ai_key(&task.id, "application-key").unwrap().mint;
+        assert_eq!(mint.requested_cap, cap);
         assert_eq!(
-            replayed
-                .ai_key(&task.id, "application-key")
-                .unwrap()
-                .mint
-                .requested_cap,
-            cap
+            mint.requested_reset_period,
+            monthly.then_some(ResetPeriod::Monthly)
         );
         let task = replayed.poc_task(&task.id).unwrap();
         let outcome = replayed.ai_key_outcome(&task, Some(0)).unwrap();
         assert_eq!(outcome["status"], "created");
         assert_eq!(outcome["limit_usd"], cap);
+        if monthly {
+            assert_eq!(outcome.get("expires"), Some(&Value::Null));
+            assert_eq!(outcome["reset_period"], "monthly");
+        } else {
+            assert_eq!(outcome["expires"], expiry);
+            assert!(outcome.get("reset_period").is_none());
+        }
         assert_eq!(
             replayed.ai_key_outcome(&task, Some(1)).unwrap()["limit_usd"],
             cap
@@ -3263,6 +3444,18 @@ fn poc_ai_key_non_renewal_summary_omits_renewal_flag() {
     );
 }
 
+#[test]
+fn poc_ai_key_negative_decisions_omit_ungranted_policy() {
+    for wire in [
+        json!({"ai_key_decision":{"create":false}}),
+        json!({"ai_key_class_decision":{"answer":"others-too","at":1}}),
+        json!({"ai_key_class_decision":{"answer":"not-sure","at":1}}),
+    ] {
+        let decision: Change = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decision).unwrap(), wire);
+    }
+}
+
 fn ai_key_proposal(store: &mut Store<MemoryStorage>) -> Task {
     let task = create_task(store);
     let task = change(store, &task, Change::Request);
@@ -3282,10 +3475,12 @@ fn ai_key_proposal(store: &mut Store<MemoryStorage>) -> Task {
 
 #[test]
 fn poc_ai_key_resumed_approval_mints_its_cap_including_class_answer_and_renewal() {
-    use crate::poc::credit::{Mint, SecretText, ai_key_request};
+    use crate::poc::credit::{
+        AI_KEY_APPROVAL_REQUIRED, Mint, ResetPeriod, SecretText, ai_key_request,
+    };
     use crate::store::ai_keys::Record as KeyRecord;
 
-    for legacy in [true, false] {
+    for (legacy, approved_cap) in [(true, None), (true, Some(5.0)), (false, Some(5.0))] {
         for class_answer in [false, true] {
             let mut store = if class_answer {
                 let mut store = goal_ready(enrolled_with_class_answer(
@@ -3310,69 +3505,83 @@ fn poc_ai_key_resumed_approval_mints_its_cap_including_class_answer_and_renewal(
                     task = store.poc_task(&"a".repeat(48)).unwrap();
                 }
                 assert_eq!(task.view()["ai_key_limit_usd"], 5.0);
-                // These are the exact old wire shapes, with no approved_cap field.
-                let decision: Change = serde_json::from_value(if class_answer && !renewal {
-                    json!({"ai_key_class_decision":{"answer":"only-me","at":1}})
+                let (kind, mut fields) = if class_answer && !renewal {
+                    ("ai_key_class_decision", json!({"answer":"only-me","at":1}))
                 } else {
-                    json!({"ai_key_decision":{"create":true}})
-                })
-                .unwrap();
+                    ("ai_key_decision", json!({"create":true}))
+                };
+                // Historical records had no policy, even after the 5 USD cap was recorded.
+                if let (true, Some(cap)) = (legacy, approved_cap) {
+                    fields["approved_cap"] = json!(cap);
+                }
+                let wire = json!({(kind):fields});
+                let decision: Change = serde_json::from_value(wire.clone()).unwrap();
+                assert_eq!(serde_json::to_value(&decision).unwrap(), wire);
                 if legacy {
-                    let record = Record::Change {
-                        id: task.id.clone(),
-                        expected: task.revision,
-                        change: decision,
-                    };
-                    let number = block_on(store.commit(&Event::Poc(record.clone()))).unwrap();
-                    store.apply_poc(number, &record).unwrap();
+                    apply_recorded_ai_key_decision(&mut store, &task, decision);
                 } else {
-                    // Live admission fills the cap before committing either approval path.
+                    // Live admission records the cap and policy before any mint request.
                     change(&mut store, &task, decision);
                 }
                 // Simulate losing the browser after approval, before recording a mint.
                 store = reopen(&store);
                 task = store.poc_task(&task.id).unwrap();
-                let cap = if legacy { 1.0 } else { 5.0 };
+                let cap = approved_cap.unwrap_or(1.0);
                 assert!(task.ai_key_approved);
-                assert_eq!(task.ai_key_approved_cap, (!legacy).then_some(5.0));
+                assert_eq!(task.ai_key_approved_cap, approved_cap);
+                assert_eq!(task.ai_key_cap(), cap);
+                assert_eq!(
+                    task.ai_key_approved_policy,
+                    (!legacy).then_some(AiKeyPolicy::MonthlyNoExpiry)
+                );
+                let saved_task = serde_json::to_value(&task).unwrap();
+                let monthly_policy = json!("monthly_no_expiry");
+                assert_eq!(
+                    saved_task.get("ai_key_approved_policy"),
+                    (!legacy).then_some(&monthly_policy)
+                );
                 let expiry = "2026-11-11T00:00:00Z";
                 let name = if renewal {
                     "k1123456789abcdef01234567"
                 } else {
                     "k0123456789abcdef01234567"
                 };
-                // The browser uses these same mint and HTTP-body constructors on Resume.
-                let mint = Mint::ai_key(
-                    &task,
-                    name.into(),
-                    crate::poc::provisioning::timestamp(expiry).unwrap(),
-                );
-                assert_eq!(mint.requested_cap, cap);
-                assert_eq!(ai_key_request(&mint, expiry)["usage_limit_usd"], cap);
+                let mint = if legacy {
+                    assert_eq!(
+                        Mint::ai_key(&task, name.into()).unwrap_err(),
+                        AI_KEY_APPROVAL_REQUIRED
+                    );
+                    // Replay a request that was recorded while finite requests were supported.
+                    finite_ai_key_mint(&task, name, cap, expiry)
+                } else {
+                    // Resume uses the same constructors after reloading the approval.
+                    let mint = Mint::ai_key(&task, name.into()).unwrap();
+                    assert_eq!(mint.requested_cap, cap);
+                    assert_eq!(mint.requested_reset_period, Some(ResetPeriod::Monthly));
+                    assert_eq!(mint.requested_expiry, None);
+                    let request = ai_key_request(&mint);
+                    assert_eq!(request["usage_limit_usd"], cap);
+                    assert_eq!(request["reset_period"], "monthly");
+                    assert_eq!(request.get("expire_at"), Some(&Value::Null));
+                    mint
+                };
                 let call = task.proposal.as_ref().unwrap().call_id.clone();
                 block_on(store.ai_key_commit(KeyRecord::Request {
                     task: task.id.clone(),
                     call: call.clone(),
                     path: crate::store::ai_keys::path(&task),
-                    mint,
+                    mint: mint.clone(),
                     configuration: None,
                 }))
                 .unwrap();
-                assert_eq!(
-                    reopen(&store)
-                        .ai_key(&task.id, &call)
-                        .unwrap()
-                        .mint
-                        .requested_cap,
-                    cap
-                );
+                assert_eq!(reopen(&store).ai_key(&task.id, &call).unwrap().mint, mint);
                 if !renewal {
                     // A held Hermes key makes the real renewal record eligible.
                     block_on(store.ai_key_commit(KeyRecord::Held {
                         machine: task.machine.clone(),
                         name: name.into(),
                         issuer_id: "application-key-id".into(),
-                        expires: expiry.into(),
+                        expires: legacy.then(|| expiry.into()),
                         key: SecretText(Zeroizing::new("synthetic-application-key-value".into())),
                     }))
                     .unwrap();
@@ -3384,7 +3593,6 @@ fn poc_ai_key_resumed_approval_mints_its_cap_including_class_answer_and_renewal(
 
 #[test]
 fn poc_ai_key_failed_uses_requested_then_approved_then_current_cap() {
-    use crate::poc::credit::Mint;
     use crate::store::ai_keys::Record as KeyRecord;
 
     for (approved_cap, request_cap, expected) in [
@@ -3396,16 +3604,16 @@ fn poc_ai_key_failed_uses_requested_then_approved_then_current_cap() {
         let mut store = ready();
         let mut task = ai_key_proposal(&mut store);
         if let Some(cap) = approved_cap {
-            if cap == 1.0 {
-                let record = Record::Change {
-                    id: task.id.clone(),
-                    expected: task.revision,
-                    change: serde_json::from_value(json!({"ai_key_decision":{"create":true}}))
-                        .unwrap(),
-                };
-                let number = block_on(store.commit(&Event::Poc(record.clone()))).unwrap();
-                store.apply_poc(number, &record).unwrap();
-                task = store.poc_task(&task.id).unwrap();
+            if cap == 1.0 || request_cap.is_some() {
+                task = apply_recorded_ai_key_decision(
+                    &mut store,
+                    &task,
+                    Change::AiKeyDecision {
+                        create: true,
+                        approved_cap: (cap != 1.0).then_some(cap),
+                        approved_policy: None,
+                    },
+                );
             } else {
                 task = change(
                     &mut store,
@@ -3413,18 +3621,22 @@ fn poc_ai_key_failed_uses_requested_then_approved_then_current_cap() {
                     Change::AiKeyDecision {
                         create: true,
                         approved_cap: None,
+                        approved_policy: None,
                     },
                 );
             }
         }
         if let Some(cap) = request_cap {
-            let mut mint = Mint::ai_key(&task, "k0123456789abcdef01234567".into(), 1_794_355_200);
-            mint.requested_cap = cap;
             block_on(store.ai_key_commit(KeyRecord::Request {
                 task: task.id.clone(),
                 call: task.proposal.as_ref().unwrap().call_id.clone(),
                 path: crate::store::ai_keys::path(&task),
-                mint,
+                mint: finite_ai_key_mint(
+                    &task,
+                    "k0123456789abcdef01234567",
+                    cap,
+                    "2026-11-11T00:00:00Z",
+                ),
                 configuration: None,
             }))
             .unwrap();

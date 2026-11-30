@@ -1080,7 +1080,7 @@ fn request_context<S: Storage>(
                 }
                 messages.push(json!({"role":"user", "content":handover}));
             }
-            messages.push(json!({"role":"user", "content":format!("For an application the operator asked for that needs its own AI access, call request_ai_key with a short plain application name and purpose, never for your own use and never with a secret; after the operator presses Create key on its card, Farseed creates an application inference key capped at {} USD, expiring in 30 days, and saves it on the machine at the path in the reply, which also gives the chat-completions API base URL to configure the application with. The key outlives this session; use the file, never print the key, and never ask the operator for keys.", super::credit::AI_KEY_CAP)}));
+            messages.push(json!({"role":"user", "content":format!("For an application the operator asked for that needs its own AI access, call request_ai_key with a short plain application name and purpose, never for your own use and never with a secret; after the operator presses Create key on its card, Farseed creates an application inference key with a {} USD calendar-month limit that resets at UTC month boundaries and no expiry, and saves it on the machine at the path in the reply, which also gives the chat-completions API base URL to configure the application with. Resetting the limit adds no credit, pays no rent and charges no wallet. The key outlives this session; use the file, never print the key, and never ask the operator for keys.", super::credit::AI_KEY_CAP)}));
             let mut offered: Vec<_> = definitions.as_array().expect("tool definitions").iter()
                 .filter(|d| matches!(d["name"].as_str(), Some("exec" | "done")))
                 .map(|d| {
@@ -1098,7 +1098,7 @@ fn request_context<S: Storage>(
             if control_center {
                 offered.push(json!({"type":"function","function":{"name":"run_step_block","description":"Run one published Control center shell block by reference. Only the current step's blocks are admitted; step 0 names a Recovery block when Recovery has been sent. The product fills its own facts and records the full command as exec.","parameters":{"type":"object","properties":{"machine":{"type":"string"},"step":{"type":"integer","minimum":0,"maximum":super::template::CONTROL_CENTER.steps.len()},"block":{"type":"string","description":"Exact label in the supplied step: Recipes, Do, Wait, Check, Later; Recovery: R2."}},"required":["machine","step","block"],"additionalProperties":false}}}));
             }
-            offered.push(json!({"type":"function","function":{"name":"request_ai_key","description":format!("Request an application inference key for an application the operator asked for that needs its own AI access, never for your own use. The operator must approve on a card before creation; the key outlives the session, with a {} USD cap and 30-day expiry.", super::credit::AI_KEY_CAP),"parameters":{"type":"object","properties":{"machine":{"type":"string"},"application":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[ -~]+$","description":"Short plain name of the operator's application; no secret."},"purpose":{"type":"string","minLength":1,"maxLength":160,"pattern":"^[ -~]+$","description":"One plain line describing why the operator's application needs its own AI access; no secret."}},"required":["machine","application","purpose"],"additionalProperties":false}}}));
+            offered.push(json!({"type":"function","function":{"name":"request_ai_key","description":format!("Request an application inference key for an application the operator asked for that needs its own AI access, never for your own use. The operator must approve on a card before creation; the key outlives the session, with a {} USD calendar-month limit and no expiry. Resetting the limit adds no credit.", super::credit::AI_KEY_CAP),"parameters":{"type":"object","properties":{"machine":{"type":"string"},"application":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[ -~]+$","description":"Short plain name of the operator's application; no secret."},"purpose":{"type":"string","minLength":1,"maxLength":160,"pattern":"^[ -~]+$","description":"One plain line describing why the operator's application needs its own AI access; no secret."}},"required":["machine","application","purpose"],"additionalProperties":false}}}));
             let file = definitions
                 .as_array()
                 .expect("tool definitions")
@@ -1118,6 +1118,12 @@ fn request_context<S: Storage>(
                     .collect::<Result<Vec<_>, _>>()?)
                     .map_err(|_| "owner command assumption encoding")?,
             )}));
+        }
+        if task
+            .and_then(|task| task.completed.last())
+            .is_some_and(|(_, _, outcome)| outcome["content"]["automatic"] == true)
+        {
+            messages.push(json!({"role":"user","content":format!("Your last command's outcome is unknown: the machine has no usable result for it, and Farseed did not run it again. {}", crate::store::poc::disposition::LOOK_FIRST)}));
         }
         if let Some(task) = task.filter(|task| !task.unmet_commands.is_empty()) {
             let commands: Vec<_> = task
@@ -1146,7 +1152,27 @@ fn request_context<S: Storage>(
             REQUEST_BYTES
         };
         let budget = HISTORY_BYTES.min(limit.saturating_sub(fixed));
-        let details = history_excerpts(steps, &history, budget)?;
+        // The page's own unknown outcome, when it is the newest step, stays whole (D4).
+        let details = match steps.last() {
+            Some((id, _, outcome)) if outcome["content"]["automatic"] == true => {
+                let last = steps.len() - 1;
+                let whole =
+                    step_messages(id, &history[last], outcome, HistoryExcerpt::Full, |text| {
+                        Ok(text.into())
+                    })?;
+                let reserve = serde_json::to_vec(&whole)
+                    .map_err(|_| "inference request encoding")?
+                    .len();
+                let mut details = history_excerpts(
+                    &steps[..last],
+                    &history[..last],
+                    budget.saturating_sub(reserve),
+                )?;
+                details.push(HistoryExcerpt::Full);
+                details
+            }
+            _ => history_excerpts(steps, &history, budget)?,
+        };
         let mut history_messages = Vec::new();
         let mut ids = std::collections::BTreeSet::new();
         for (((id, tool, outcome), value), detail) in steps.iter().zip(&history).zip(&details) {

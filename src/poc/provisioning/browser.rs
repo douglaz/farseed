@@ -165,6 +165,7 @@ enum Action {
         selection: Selection,
     },
     Resume,
+    RecoveryCheck,
     PaymentCheck,
     ReadinessCheck,
     EmailCheck,
@@ -217,9 +218,12 @@ pub async fn provider_request(request: String) -> String {
             return Err("Unlock before provisioning.".into());
         }
         let store = local.store().ok_or("Unlock before provisioning.")?;
-        let automatic = matches!(action, Action::ReadinessCheck | Action::EmailCheck);
+        let automatic = matches!(action, Action::ReadinessCheck | Action::EmailCheck | Action::RecoveryCheck);
+        let read_only = matches!(action, Action::RecoveryCheck);
         let eligible = if matches!(action, Action::EmailCheck) {
             store.procurement_email_eligible()
+        } else if read_only {
+            store.procurement_recovery_eligible()
         } else {
             store.procurement_readiness_eligible()
         };
@@ -235,13 +239,14 @@ pub async fn provider_request(request: String) -> String {
             account: store.provider_account().ok_or("Provider account unavailable.")?.copy(),
             continuation,
             automatic_visibility: automatic.then(|| VISIBILITY.get()),
+            read_only,
             started: now,
             requests: 0,
             response_status: 0,
         };
         api.current()?;
-        let observe_readiness = matches!(action, Action::ReadinessCheck | Action::Resume | Action::InitialInvoice { .. });
-        let identity = store.procurement_view()["identity"].clone();
+        let observe_readiness = matches!(action, Action::ReadinessCheck | Action::Resume | Action::RecoveryCheck | Action::InitialInvoice { .. });
+        let identity = store.procurement_identity();
         let result = match action {
             Action::Catalogue => store.procurement_catalogue(&mut api).await.map(Some),
             Action::Select { choice } => store
@@ -276,6 +281,7 @@ pub async fn provider_request(request: String) -> String {
                 .procurement_resume(&mut api, false)
                 .await
                 .map(|_| None),
+            Action::RecoveryCheck => store.procurement_recovery_check(&mut api).await.map(|_| None),
             Action::InitialInvoice { billing } => {
                 if store.procurement_billing() != Some(&billing) {
                     return Err("The displayed initial quote is stale or missing; review the saved quote and approve it again.".into());
@@ -286,7 +292,7 @@ pub async fn provider_request(request: String) -> String {
         if api.vendor != store.procurement_vendor() {
             return Err(REFUSED.into());
         }
-        if observe_readiness && api.requests > 0 && api.current().is_ok() && store.procurement_readiness_eligible() && store.procurement_view()["identity"] == identity {
+        if observe_readiness && api.requests > 0 && api.current().is_ok() && store.procurement_readiness_eligible() && store.procurement_identity() == identity {
             let outcome = result.as_ref().map(|_| ()).map_err(Clone::clone);
             READINESS_CHECKED.with_borrow_mut(|saved| *saved = Some((identity, api.now(), api.vendor.readiness_kind(&outcome))));
         }
@@ -300,6 +306,32 @@ pub async fn provider_request(request: String) -> String {
         report["provider_catalogue"] = catalogue;
     }
     local.encode_report(report)
+}
+
+/// After unlock, "Check the order again" started by the page where that press only reads. An
+/// empty answer means nothing started: no read, no report and no action floor.
+#[wasm_bindgen]
+pub async fn provider_recovery_check() -> String {
+    if !VISIBLE.get()
+        || !key_is_set()
+        || ACTIVE.get()
+        || crate::poc::inference::response_pending()
+        || provider_action_delay() > 0
+    {
+        return String::new();
+    }
+    let eligible = {
+        let local = crate::worker::local();
+        let mut local = local.lock().await;
+        local.dispatch_refusal().is_none()
+            && local
+                .store()
+                .is_some_and(|store| store.procurement_recovery_eligible())
+    };
+    if !eligible {
+        return String::new();
+    }
+    provider_request(r#"{"action":"recovery_check"}"#.into()).await
 }
 
 struct Pending {
@@ -332,6 +364,8 @@ struct Browser {
     vendor: Vendor,
     origin: String,
     automatic_visibility: Option<u64>,
+    /// The check started after unlock: any provider write is refused before it is sent.
+    read_only: bool,
     account: Account,
     continuation: crate::lifecycle::Continuation,
     started: f64,
@@ -368,6 +402,9 @@ impl Api for Browser {
     fn now(&self) -> u64 {
         (js_sys::Date::now() / 1000.0) as u64
     }
+    fn now_millis(&self) -> u64 {
+        js_sys::Date::now() as u64
+    }
     fn current(&self) -> Result<(), String> {
         self.continuation.check()?;
         if self
@@ -391,8 +428,12 @@ impl Api for Browser {
         url: &str,
         body: Option<Value>,
     ) -> Result<Value, ReadError> {
-        self.current()?;
+        // A request that never starts carries no answer.
         self.response_status = 0;
+        self.current()?;
+        if self.read_only && method != "GET" {
+            return Err(REFUSED.into());
+        }
         self.requests += 1;
         if self.requests > 16 {
             return Err("Provider work paused at the local read bound; Refresh later.".into());

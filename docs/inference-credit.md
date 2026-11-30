@@ -52,6 +52,8 @@ Enter the goal before **Start session <machine>**. Start confirms this disclosur
 
 > Inference uses a key capped at 1 USD of your credit and valid 24 hours (requested limits, per key). A new key with the same limits is made after each Unlock or New key press, so a session can use more than 1 USD in total; your credit balance is the overall limit.
 
+After an Unlock the key is made only when a task next needs inference, not at the Unlock itself.
+
 The credit-backed Exposure records the original session and public endpoint/model atomically.
 The worker commits a mint name before requesting a key, checks the returned 1 USD cap, null reset
 period and expiry within 60 seconds, then commits the issuer id and limits. Names are `k` followed
@@ -59,18 +61,22 @@ by 24 lowercase hexadecimal characters drawn from 96 random bits: exactly 25 cha
 new mint uses fresh randomness and the store refuses a repeated name. Before a new mint it lists
 keys including disabled ones, matches earlier committed names for that session and best-effort
 deletes their issuer ids, including keys whose mint answers were lost. Returned unusable and late
-keys are deleted best effort. End cannot be undone by cleanup failure. Each successful Unlock
-retries best-effort cleanup for ended credit-backed sessions, using only recorded mint metadata
-and the account credential. A recorded returned expiry is the retry cutoff; otherwise the cutoff
-is the requested expiry plus 60 seconds. Cleanup answers are not recorded, so another Unlock
-can repeat a deletion before its cutoff. Passing a cutoff establishes neither successful
-cancellation nor expiry at the service.
+keys are deleted best effort. End cannot be undone by cleanup failure. Unlock deletes no key of an
+ended session by itself; a mint for a waiting task still cleans up its own session's earlier keys as
+above. Once per Unlock the page reads the key list, following its pages, only while an ended
+credit-backed session has a key before its cutoff; a failed read is tried again when the page comes
+back from a freeze, when the operator returns to it, or when it comes back online. It shows the listed keys that match those sessions' recorded names
+on one line with a Revoke button. A recorded returned expiry is the cutoff; otherwise the cutoff
+is the requested expiry plus 60 seconds. The line returns at every Unlock until a press revokes
+the keys or they pass their cutoff. A press reads the list again and deletes each key the line
+named once; when an answer is lost it says the result is unknown and deletes nothing more by
+itself. Passing a cutoff establishes neither successful cancellation nor expiry at the service.
 
 Lock, reload and worker loss clear session keys. Eligible interrupted work or Resume restores the
 account automatically and mints when inference is next needed, retaining the same session,
 binding, approvals, task budgets and job ids. Recorded work is collected first; no missing key
-permits another launch of a possibly sent command. Ordinary hide/return preserves a held key and
-never mints. Genuine approval and verification pauses remain explicit. **New key** requests fresh
+permits another launch of a possibly sent command. Ordinary hide/return preserves a held key; a
+return mints only when resumed work next needs inference. Genuine approval and verification pauses remain explicit. **New key** requests fresh
 limits after earlier-name cleanup. **Use your own inference endpoint instead** keeps the separate
 memory-only typed-key path and its key re-entry behavior.
 A failed mint withholds future inference with a retryable reason. It leaves recorded-job

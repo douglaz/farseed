@@ -203,7 +203,8 @@ const renderSteps = store => {
       statusLine.dataset.taskHeading = store.tasks.map(task => `${task.machine}: ${routineTask(task) ? 'waiting for the machine' : taskStatus(task.status, task)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ');
       const text = document.createElement('span'); text.textContent = messages[name]; statusLine.replaceChildren(text);
     } else delete statusLine.dataset.taskHeading;
-    const errors = [name === (store.page_error_step ?? 'store') ? store.error : '', name === 'task' ? pocKeyRefusal : ''];
+    const actionError = name === 'machine' && messages.machine === store.error ? '' : store.error;
+    const errors = [name === (store.page_error_step ?? 'store') ? actionError : '', name === 'task' ? pocKeyRefusal : ''];
     $(`step-${name}-error`).textContent = [...new Set(errors.filter(Boolean))].join(' ');
     $(`step-${name}-fold`).open = foldChoices.get(name) ?? false;
     step.querySelectorAll('.main-action').forEach(button => { button.classList.remove('main-action'); if (!button.className) button.removeAttribute('class'); });
@@ -232,13 +233,14 @@ const renderSteps = store => {
   emphasize('store', [$('create'), $('unlock'), $('seed-backup-answer'), $('seed-backup-check'), $('redisplay')]);
   emphasize('credit', [$('credit-invoice'), $('credit-check'), $('credit-configure'), $('poc-inference-form').querySelector('button')]);
   const purchase = store.procurement;
+  const catalogue = $('provider-catalogue');
   const machineAction = purchase?.stop ? $('provider-stop')
-    : !store.provider_configuration?.key_set ? $('provider-catalogue')
+    : !store.provider_configuration?.key_set ? catalogue
     : purchase?.phase === 'email_verification' ? (purchase.email_entered ? $('provider-email-check') : $('provider-email-form').querySelector('button'))
     : purchase?.phase === 'initial_invoice' ? $('provider-invoice')
     : purchase?.phase && !['terms_changed', 'handed_off'].includes(purchase.phase) ? $('provider-resume')
     : purchase?.selection ? $('provider-approval-form').querySelector('button')
-    : providerCatalogue ? $('provider-selection-form').querySelector('button') : $('provider-catalogue');
+    : providerCatalogue ? $('provider-selection-form').querySelector('button') : catalogue;
   emphasize('machine', [machineAction, $('setup-approve')]);
   const taskControls = selector => [...document.querySelector('[data-step="task"]').querySelectorAll(selector)];
   const needsDeclaration = (store.setup ?? []).some(machine => !machine.declaration);
@@ -259,6 +261,14 @@ const renderSteps = store => {
     ...(!workingTasks.size ? taskControls('[data-poc-propose], [data-end-session], [data-delivery-check], [data-task] button, #tau-poc-targets button') : []),
   ]);
   restoreMainActions(retained);
+  const catalogueGroup = catalogue.parentElement;
+  const machineSlot = $('step-machine-action');
+  const earlierPurchase = purchase?.phase === 'handed_off'
+    || (!purchase?.phase && purchase?.completed?.length && !purchase.closed?.startsWith('Stopped:'));
+  const promoteCatalogue = earlierPurchase && !purchase.selection
+    && !providerCatalogue && !catalogue.disabled && catalogue.classList.contains('main-action');
+  if (promoteCatalogue && catalogueGroup.parentElement !== machineSlot) machineSlot.append(catalogueGroup);
+  if (!promoteCatalogue && catalogueGroup.parentElement === machineSlot) $('step-machine-fold').before(catalogueGroup);
 };
 let renderedReport;
 let renderedReportJson;
@@ -499,7 +509,7 @@ const renderProgress = (store) => {
     } else if (current === 3) {
       line = purchase.stop ? 'Waiting for you: decide below whether to stop this purchase.'
         : purchase.candidates?.length ? 'Waiting for you: choose below which machine this purchase uses.'
-        : purchase.payment?.is_paid === false && Date.parse(purchase.payment.expires) <= Date.now()
+        : purchase.payment?.is_paid === false && invoiceDeadline(purchase) <= Date.now()
           ? "The machine's invoice has expired. See the machine step below."
         : ({
           approved: 'Waiting for you: order the machine below.',
@@ -650,7 +660,7 @@ const renderProgress = (store) => {
 
 // Fixture wording until the signed bundle supplies it. No message supplies question text.
 const classQuestion = "Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts?";
-const classHelp = "If you are not sure, the machine is treated as serving people you have never met: it never holds spendable keys and is always bound alone.";
+const classHelp = "Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone.";
 const answers = [['yes', 'Yes'], ['no', 'No, only me and people I know'], ['not_sure', 'Not sure']];
 const paragraph = (parent, text) => {
   const p = document.createElement('p');
@@ -721,15 +731,19 @@ const operatorLink = link => {
 };
 const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
 const routineTask = task => ['running', 'waiting', 'verifying'].includes(task.status) && !awaitingAiKey(task) && !awaitingOperator(task);
+const invoiceDeadline = purchase => purchase.recovered_invoice_deadline_ms ?? Date.parse(purchase.payment?.expires);
+const recoveredInvoiceExpired = purchase => purchase.recovered_invoice_deadline_ms !== undefined && invoiceDeadline(purchase) <= Date.now();
 const purchaseStatus = purchase => ({
   approved: "Purchase approved; the machine hasn't been ordered yet. Press Create the server to order it.",
   registration_uncertain: 'Waiting to confirm that the provider saved the access key. The page will check before continuing.',
   registered: 'Access key saved; preparing the machine order.',
-  create_uncertain: 'Waiting to confirm the machine order. The page will check before continuing.',
+  create_uncertain: purchase.confirmation_message,
   email_verification: 'Waiting for your email to be verified by the machine provider.',
-  initial_invoice: 'Machine ordered; review the invoice before paying.',
-  invoice_uncertain: 'Waiting to confirm the invoice. The page will check before continuing.',
-  payment_readiness: purchase.payment?.is_paid ? 'Payment received; the provider is starting the machine.' : 'Waiting for payment of the machine invoice.',
+  initial_invoice: 'Machine ordered. Review the price for the first period.',
+  invoice_uncertain: purchase.confirmation_message,
+  payment_readiness: purchase.payment?.is_paid ? 'Payment received; the provider is starting the machine.'
+    : recoveredInvoiceExpired(purchase) ? 'This invoice has expired. Press “Check now” if you already paid.'
+    : 'Waiting for payment of the machine invoice.',
   handed_off: 'Machine ready.',
   terms_changed: 'The price or setup changed. Review the updated plan before approving it.'
 })[purchase.phase] ?? 'Purchase status is unavailable. Open Details for the saved information.';
@@ -954,7 +968,39 @@ const renderEndedSessions = (section, machine, store) => {
   details.addEventListener('toggle', () => { if (details.open && details.isConnected) populate(); });
   section.append(details);
 };
+// Reuse unpressed decision controls until their proposal or session authority changes.
+const requirementsCardInputs = new WeakMap();
+const renderRequirementsCard = (session, store, previous) => {
+  const pending = session.pending_requirements;
+  const inputs = JSON.stringify([pending, session.bound_set, session.session_state,
+    store.lifecycle_generation, store.lifecycle_state]);
+  const cached = requirementsCardInputs.get(previous);
+  if (cached?.inputs === inputs && cached.worker === worker && cached.generation === worker?.generation
+      && !previous.querySelector('button:disabled')) return previous;
+  const sender = snapshotWorker();
+  const approval = document.createElement('section');
+  approval.dataset.requirementsCard = session.identity;
+  paragraph(approval, `Approve intended requirements for ${pending.proposal.machine}. These are proposed requirements, not measured results.`);
+  if (pending.proposal.kind === 'declaration') installationPreview(approval, pending.proposal.declaration);
+  else paragraph(approval, 'Tighten this machine from single-purpose to multi-tenant. It must remain bound alone and cannot hold spendable or private tenant material.');
+  for (const [decision, text] of [['approve', 'Approve these requirements'], ['reject', 'Reject these requirements']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.requirementsDecision = decision;
+    button.textContent = text;
+    button.addEventListener('click', () => {
+      if (button.disabled || !approval.isConnected) return;
+      for (const b of approval.querySelectorAll('button')) b.disabled = true;
+      sender.postMessage({ requirements_answer: { session: session.identity, machine: pending.proposal.machine, candidate: pending.candidate, decision } });
+    });
+    approval.append(button);
+  }
+  requirementsCardInputs.set(approval, {inputs, worker, generation: worker?.generation});
+  return approval;
+};
 const renderSetup = (store) => {
+  const previousRequirements = new Map([...document.querySelectorAll('[data-requirements-card]')]
+    .map(card => [card.dataset.requirementsCard, card]));
   const worker = snapshotWorker();
   const slot = $('setup');
   const facts = $('setup-facts');
@@ -1159,26 +1205,7 @@ const renderSetup = (store) => {
           card.append(choice);
         }
       }
-      const pending = session.pending_requirements;
-      if (pending) {
-        const approval = document.createElement('section');
-        approval.dataset.requirementsCard = session.identity;
-        paragraph(approval, `Approve intended requirements for ${pending.proposal.machine}. These are proposed requirements, not measured results.`);
-        if (pending.proposal.kind === 'declaration') installationPreview(approval, pending.proposal.declaration);
-        else paragraph(approval, 'Tighten this machine from single-purpose to multi-tenant. It must remain bound alone and cannot hold spendable or private tenant material.');
-        for (const [decision, text] of [['approve', 'Approve these requirements'], ['reject', 'Reject these requirements']]) {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.dataset.requirementsDecision = decision;
-          button.textContent = text;
-          button.addEventListener('click', () => {
-            for (const b of approval.querySelectorAll('button')) b.disabled = true;
-            worker.postMessage({ requirements_answer: { session: session.identity, machine: pending.proposal.machine, candidate: pending.candidate, decision } });
-          });
-          approval.append(button);
-        }
-        card.append(approval);
-      }
+      if (session.pending_requirements) card.append(renderRequirementsCard(session, store, previousRequirements.get(session.identity)));
       const outcome = goalOutcomes.get(session.identity);
       if (outcome) {
         const status = document.createElement('p');
@@ -1429,6 +1456,7 @@ const renderDeliveredUrls = (parent, entries) => {
     anchor.href = url.href; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer';
     anchor.textContent = text;
     row.append(host, document.createElement('br'), anchor); section.append(row);
+    if (label === 'T3 Code') paragraph(section, "If the machine isn't listed in T3 Code yet, pull down to refresh the list.");
   }
   parent.append(section);
 };
@@ -1557,11 +1585,14 @@ const playbookCommand = origin => {
   if (name && suffix !== undefined) return `step ${origin.step}, ${suffix || name}`;
 };
 const renewalDrafts = new Map();
+const aiKeyTerms = (cap, resetPeriod, expires) => resetPeriod === 'monthly'
+  ? `limit ${cap} USD per calendar month, resets monthly at UTC month boundaries, no expiry`
+  : `limit ${cap} USD, ${typeof expires === 'string' ? `expires ${expires}` : 'expires in 30 days'}`;
 const renderAiKeyApproval = (card, task, session, store, worker, draftDecision) => {
   const requestCard = document.createElement('section');
   requestCard.dataset.aiKeyRequest = '';
-  paragraph(requestCard, `Create an AI key for ${shortLine(task.proposal.tool.arguments.application, 64)} on this machine (limit ${task.ai_key_limit_usd} USD, expires in 30 days)?`);
-  paragraph(requestCard, "Paid from your inference balance. It can read the account's usage history. It ends when the machine is destroyed, it expires, or it is revoked.");
+  paragraph(requestCard, `Create an AI key for ${shortLine(task.proposal.tool.arguments.application, 64)} on this machine (${aiKeyTerms(task.ai_key_limit_usd, task.ai_key_reset_period, null)})?`);
+  paragraph(requestCard, "Usage is paid from your inference balance. Resetting the limit adds no credit, pays no rent and charges no wallet. The key can read the account's usage history. It has no expiry and ends when the machine is destroyed or it is revoked.");
   paragraph(requestCard, "This key is for the operator's application and outlives this session. Lock, Stop task and End session do not revoke it.");
   const needsClass = (store.poc_targets ?? []).find(target => target.machine === task.machine)?.ai_key_needs_class_answer !== false;
   const unavailable = !session || ['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state);
@@ -1643,7 +1674,7 @@ const taskKeyNote = (parent, tool, outcome) => {
   const declined = outcome?.content?.status === 'declined';
   const application = shortLine(tool.arguments.application, 64);
   const note = document.createElement('span');
-  note.textContent = created ? `Created an AI key for ${application} on this machine (limit ${outcome.content.limit_usd} USD, expires in 30 days)` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`;
+  note.textContent = created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`;
   parent.append(note);
 };
 const taskCardButton = (card, task, choices, field, label, store) => {
@@ -1654,8 +1685,15 @@ const taskCardButton = (card, task, choices, field, label, store) => {
   button.addEventListener('click', () => { choices[field] = !choices[field]; render(store, true); });
   card.append(button);
 };
+// Commands whose outcome the page recorded as unknown by itself, and later runs of the same bytes.
+const unknownByPage = outcome => outcome?.content?.outcome === 'unknown' && outcome.content.automatic === true;
+const ranAgain = (task, index) => task.completed.slice(index + 1).some(([id, later]) => !id.startsWith('$') && later.name === 'exec' &&
+  later.arguments.machine === task.completed[index][1].arguments.machine && later.arguments.command === task.completed[index][1].arguments.command);
 const renderTaskCommands = (card, task, store) => {
+  const unknown = new Set();
   for (const [id, tool, outcome] of task.completed.filter(([id]) => !id.startsWith('$report:'))) {
+    const repeat = tool.name === 'exec' && !id.startsWith('$') && unknown.has(`${tool.arguments.machine}\n${tool.arguments.command}`);
+    if (unknownByPage(outcome)) unknown.add(`${tool.arguments.machine}\n${tool.arguments.command}`);
     if (id.startsWith('$verify-batch') && typeof outcome?.content?.refused === 'string') {
       paragraph(card, `The machine setup check could not start: ${outcome.content.refused}`);
       rawDetails(card, {outcome}, ['task', task.id, 'completed', id]);
@@ -1672,8 +1710,8 @@ const renderTaskCommands = (card, task, store) => {
       const created = outcome?.content?.status === 'created';
       const declined = outcome?.content?.status === 'declined';
       const application = shortLine(tool.arguments.application, 64);
-      paragraph(card, created ? `Created an AI key for ${application} on this machine (limit ${outcome.content.limit_usd} USD, expires in 30 days)` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`);
-    } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : tool.name === 'exec' ? `Ran: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
+      paragraph(card, created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`);
+    } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : tool.name === 'exec' ? `${repeat ? 'Ran again after an unknown outcome' : 'Ran'}: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
     const machineKey = tool.name === 'request_ai_key' ? (store.poc_targets ?? []).find(target => target.machine === task.machine)?.application_inference_keys?.find(key => key.path === outcome?.content?.path) : undefined;
     rawDetails(card, {tool: tool.name === 'done' ? {name: tool.name, arguments: {machine: tool.arguments.machine}} : tool, outcome, ...(machineKey ? {application_inference_key: machineKey} : {})}, ['task', task.id, 'completed', id]);
   }
@@ -1718,7 +1756,8 @@ const renderTasks = (store) => {
     if (!session || existing) { renewalDrafts.delete(machine); continue; }
     const card = document.createElement('section');
     paragraph(card, `Renewing Hermes's AI key on ${machine}: waiting for you.`);
-    const draft = {machine, ai_key_limit_usd: (store.poc_targets ?? []).find(target => target.machine === machine)?.ai_key_limit_usd, proposal: {tool: {arguments: {application: 'Hermes Agent'}}}};
+    const target = (store.poc_targets ?? []).find(target => target.machine === machine);
+    const draft = {machine, ai_key_limit_usd: target?.ai_key_limit_usd, ai_key_reset_period: target?.ai_key_reset_period, proposal: {tool: {arguments: {application: 'Hermes Agent'}}}};
     renderAiKeyApproval(card, draft, session, store, worker, (decision, answer) => {
       renewalDrafts.delete(machine);
       if (decision === 'create') worker.postMessage({task: {action: 'renew-ai-key', id, machine, session: identity, ...(answer ? {machine_class_answer: answer} : {})}});
@@ -1959,6 +1998,14 @@ const renderTasks = (store) => {
       if (result.content?.outcome === 'unknown' && result.content?.disposition) {
         const outcome = result.content;
         const parent = id.startsWith('$report:') && reports ? reports : card;
+        if (unknownByPage(result)) {
+          const summary = commandSummary(task.completed[index][1].arguments.command);
+          paragraph(parent, ranAgain(task, index) ? `The machine no longer had the result of ${summary}. The AI checked and ran it again.`
+            : task.status === 'complete' ? `One command’s outcome was unknown: ${summary}. The AI checked the machine and went on without running it again.`
+            : `The machine no longer has the result of ${summary}. Farseed didn’t run it again; the AI was told to check the machine first.`);
+          rawDetails(parent, outcome, ['task', task.id, 'unknown', id]);
+          continue;
+        }
         paragraph(parent, `The earlier command’s result is unknown. You chose to carry on as if it ${outcome.continuation === 'as_if_done' ? 'ran' : 'did not run'}.`);
         if (outcome.machine_held) paragraph(parent, 'Other commands still have unknown results. The machine stays paused for them.');
         paragraph(parent, 'The earlier command may arrive or run late and overlap later commands. The page will never show that late result.');
@@ -1969,7 +2016,7 @@ const renderTasks = (store) => {
       paragraph(card, "Finished? End session stops Farseed's AI and cancels its session key. Your machine keeps running, and billing, until you delete it.");
       for (const {index} of progress.keys) {
         const [, tool, outcome] = task.completed[index];
-        if (tool.name === 'request_ai_key' && outcome?.content?.status === 'created') paragraph(card, `The AI key made for ${shortLine(tool.arguments.application, 64)} keeps working, up to its limit, until it expires or is revoked.`);
+        if (tool.name === 'request_ai_key' && outcome?.content?.status === 'created') paragraph(card, `The AI key made for ${shortLine(tool.arguments.application, 64)} keeps working with available credit, up to its limit, ${outcome.content.reset_period === 'monthly' ? 'with no expiry, until it is revoked' : 'until it expires or is revoked'}.`);
       }
       const identity = session.identity;
       const end = document.createElement('button');
@@ -2373,8 +2420,15 @@ const lightningMillisats = invoice => {
   if (invoice.currency !== 'BTC' || ![invoice.amount, invoice.tax].every(part => Number.isSafeInteger(part) && part >= 0)) return null;
   return {millisats: BigInt(invoice.amount) + BigInt(invoice.tax), currency: invoice.currency};
 };
-const invoiceControls = (parent, savedInvoice, expires, total) => {
+const invoiceControls = (parent, savedInvoice, expires, total, recoveredDeadline) => {
   const wallet = document.createElement('a'); wallet.textContent = 'Open in wallet'; wallet.href = `lightning:${savedInvoice}`;
+  if (recoveredDeadline !== undefined) {
+    wallet.dataset.recoveredInvoiceDeadline = String(recoveredDeadline);
+    const guardExpired = event => {
+      if (Date.now() >= recoveredDeadline) event.preventDefault();
+    };
+    for (const event of ['click', 'auxclick', 'contextmenu', 'dragstart']) wallet.addEventListener(event, guardExpired);
+  }
   const bound = total?.currency === 'BTC' && typeof total.millisats === 'bigint' && total.millisats >= 0n ? total.millisats : null;
   const requested = bolt11AmountTenths(savedInvoice);
   let guidance = null;
@@ -2398,6 +2452,7 @@ const invoiceControls = (parent, savedInvoice, expires, total) => {
   }
   const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Copy';
   copy.addEventListener('click', async () => {
+    if (Date.now() >= recoveredDeadline) return;
     try { await navigator.clipboard.writeText(savedInvoice); copy.textContent = 'Copied'; }
     catch { copy.textContent = 'Copy unavailable'; }
   });
@@ -2409,13 +2464,18 @@ const invoiceControls = (parent, savedInvoice, expires, total) => {
 let providerCloseState = {purchase: {}, enabled: false};
 const updateProviderClose = () => {
   const {purchase, enabled} = providerCloseState;
-  const closeEligible = Boolean(purchase.vm_id) && !purchase.target && (!purchase.payment || (purchase.payment.is_paid === false && Math.floor(Date.parse(purchase.payment.expires) / 1000) <= Math.floor(Date.now() / 1000)));
+  const closeEligible = Boolean(purchase.vm_id) && !purchase.target && !purchase.invoice_recovery_blocked && (!purchase.payment || (purchase.payment.is_paid === false && Math.floor(Date.parse(purchase.payment.expires) / 1000) <= Math.floor(Date.now() / 1000)));
   $('provider-close').hidden = !closeEligible;
   $('provider-close').disabled = !enabled || !closeEligible;
   $('provider-stop').hidden = !purchase.stop;
   $('provider-stop').disabled = !enabled || !purchase.stop;
 };
 setInterval(() => {
+  const recoveredWallet = document.querySelector('[data-recovered-invoice-deadline]');
+  if (recoveredWallet && Date.now() >= Number(recoveredWallet.dataset.recoveredInvoiceDeadline)) {
+    render(renderedReport, true);
+    return;
+  }
   for (const node of document.querySelectorAll('[data-invoice-expires]')) node.textContent = `${Math.max(0, Math.ceil((Number(node.dataset.invoiceExpires) - Date.now() / 1000) / 60))} minutes left`;
   updateProviderClose();
   // Unchanged payment-timer reports skip render, so time-based progress lines (an invoice expiring) refresh here.
@@ -2461,6 +2521,17 @@ const renderCredit = (store, enabled) => {
   $('credit-configure').disabled = !enabled || !credit?.can_start;
   $('credit-details').textContent = latest ? `Last saved status: ${latest.last_status}` : '';
   const slot = $('credit-invoices'); slot.replaceChildren();
+  const leftover = credit?.leftover;
+  if (leftover?.count > 0) {
+    const row = document.createElement('section'); row.dataset.creditLeftover = leftover.note ?? '';
+    const keys = leftover.count === 1 ? 'An AI key left over from an ended session is' : `${leftover.count} AI keys left over from ended sessions are`;
+    paragraph(row, `${keys} still active. Revoke stops ${leftover.count === 1 ? 'it' : 'them'} from being used.`);
+    const note = ({unknown: "Farseed couldn't confirm the revoke. Press Revoke to check again.", not_revoked: 'Nothing was revoked. Try again.', unread: "Couldn't reach the AI credit service, so nothing was revoked. Try again."})[leftover.note];
+    if (note) paragraph(row, note);
+    const send = snapshotWorker(); const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Revoke'; button.disabled = !enabled;
+    button.addEventListener('click', () => { button.disabled = true; send.postMessage({credit_request: {action: 'revoke_leftover', line: leftover.line}}); });
+    row.append(button); slot.append(row);
+  }
   for (const invoice of invoices) {
     const row = document.createElement('section'); row.dataset.creditInvoice = invoice.id;
     paragraph(row, `${invoice.amount_sat} sat. ${({abandoned:'Invoice marked abandoned.',pending:'Waiting for external payment.',paid:'Payment seen; inference credit read.',expired_unpaid:'This invoice expired unpaid, according to the credit service.',unknown:'Payment status unknown.',seen:'Payment seen; balance not read yet.'})[invoice.outcome]}`);
@@ -2663,7 +2734,13 @@ const renderProvider = (store, enabled) => {
   if (purchase.stop) paragraph(stopNotice, purchase.stop.message);
   $('provider-stop').onclick = () => providerRequest({action: 'stop', stage: purchase.stop.stage});
   if (purchase.phase) {
-    if (purchase.duplicate_orders?.length) paragraph(progress, `The provider received this order twice. The extra machine (${purchase.duplicate_orders.join(', ')}) is unpaid; the provider deletes it within about an hour. Nothing is charged for it.`);
+    if (purchase.duplicate_orders?.length) {
+      const ids = purchase.duplicate_orders.join(', ');
+      const single = purchase.duplicate_orders.length === 1;
+      const extra = single ? 'an extra machine' : 'extra machines';
+      const used = purchase.vm_id ? ` This page will only use machine ${purchase.vm_id}.` : '';
+      paragraph(progress, `The provider created ${extra} (${ids}) for this order.${used} This page leaves the ${single ? 'spare' : 'spares'} unpaid. The provider normally removes unpaid orders after about an hour.`);
+    }
     if (purchase.payment_notice) paragraph(progress, purchase.payment_notice);
     if (purchase.stop_after && !purchase.stop) paragraph(progress, `If no machine appears by ${new Date(purchase.stop_after * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}, you can stop this purchase.`);
     if (purchase.candidates?.length) {
@@ -2687,11 +2764,19 @@ const renderProvider = (store, enabled) => {
     }
     if (purchase.payment) {
       const pay = purchase.payment;
+      const recovered = purchase.recovered_invoice_deadline_ms !== undefined;
+      const expired = recoveredInvoiceExpired(purchase);
+      const deadline = invoiceDeadline(purchase);
       paragraph(progress, `Price, before any account credit: ${readableMoney(boundInvoiceTotal(pay), pay.currency)} (amount ${readableMoney(pay.amount, pay.currency)}, tax ${readableMoney(pay.tax, pay.currency)}).`);
       if (pay.processing_fee !== 0) paragraph(progress, `Its processing fee of ${readableMoney(pay.processing_fee, pay.currency)} is not part of the Lightning invoice.`);
-      paragraph(progress, `Invoice ${pay.is_paid ? 'paid' : 'awaiting payment'}; expires ${pay.expires}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`);
+      const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'awaiting payment';
+      const expiry = recovered ? (deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '') : `; expires ${pay.expires}`;
+      paragraph(progress, `Invoice ${invoiceStatus}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`);
       if (!pay.is_paid) {
-        invoiceControls(progress, pay.data.lightning, Math.floor(Date.parse(pay.expires) / 1000), lightningMillisats(pay));
+        if (!expired) {
+          const expires = recovered ? deadline / 1000 : Math.floor(deadline / 1000);
+          invoiceControls(progress, pay.data.lightning, expires, lightningMillisats(pay), purchase.recovered_invoice_deadline_ms);
+        }
         const check = document.createElement('button'); check.type = 'button'; check.textContent = 'Check now'; check.disabled = !enabled;
         check.addEventListener('click', () => providerRequest({action:'payment_check'})); progress.append(check);
       }
@@ -2908,7 +2993,7 @@ const renderPoc = (store) => {
     else if (target.file_access_unavailable_message) paragraph(row, target.file_access_unavailable_message);
     const liveSession = (store.sessions ?? []).find(session => session.session_state !== 'ended' && (session.bound_set ?? []).includes(target.machine));
     if (liveSession) creditTemplateDrafts.delete(target.machine);
-    if (target.hermes_ai_key) paragraph(row, `Hermes's AI key: cap ${target.hermes_ai_key.cap} USD, expires ${target.hermes_ai_key.expires}. When Hermes answers 'HTTP 402 … usage limit exceeded', the key is used up: press Renew AI key.`);
+    if (target.hermes_ai_key) paragraph(row, `Hermes's AI key: ${aiKeyTerms(target.hermes_ai_key.cap, target.hermes_ai_key.reset_period, target.hermes_ai_key.expires)}. ${target.hermes_ai_key.reset_period === 'monthly' ? 'At the limit, wait for the next calendar month or explicitly press Renew AI key. A reset adds no credit, pays no rent and charges no wallet.' : "When Hermes answers 'HTTP 402 … usage limit exceeded', the key is used up: press Renew AI key."}`);
     if (target.hermes_ai_key_not_installed) paragraph(row, 'A newer key was created but not installed; press Renew AI key to try again.');
     if (target.ai_key_renewal_available) {
       const button = document.createElement('button');
@@ -3117,6 +3202,13 @@ const start = () => {
       data = { store: { store_state: state, ...(error ? { store_error: error } : {}), ...(reason ? { store_reason: reason } : {}), ...rest } };
     }
     if (worker !== current) return;
+    if ('credit_leftover' in data) {
+      // The unlock's leftover-key line, found after the unlock's report: only the credit step is drawn again.
+      if (renderedReport?.state !== 'unlocked' || !renderedReport.credit) return;
+      renderedReport.credit.leftover = data.credit_leftover;
+      renderCredit(renderedReport, !ceremony && !['suspended', 'reconciling', 'ended'].includes(renderedReport.lifecycle_state));
+      return;
+    }
     if (typeof data.store?.lifecycle_generation === 'string') current.generation = data.store.lifecycle_generation;
     if (data.harness_ready) {
       $('loading').hidden = true;

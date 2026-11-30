@@ -144,6 +144,16 @@ impl Vendor {
             Self::Lnvps => lnvps::catalogue(),
         }
     }
+    pub(crate) fn honours_order_id(self, catalogue: &Value) -> bool {
+        match self {
+            Self::Lnvps => lnvps::honours_order_id(catalogue),
+        }
+    }
+    pub(crate) fn offers_exactly(self, offers: &Value, custom: bool, offer: &Value) -> bool {
+        match self {
+            Self::Lnvps => lnvps::offers_exactly(offers, custom, offer),
+        }
+    }
     pub(crate) fn images(self) -> VendorRequest {
         match self {
             Self::Lnvps => lnvps::images(),
@@ -194,10 +204,11 @@ impl Vendor {
             Self::Lnvps => lnvps::payment(payment_id),
         }
     }
-    pub(crate) fn create(self, selected: &Selection, key: u64) -> VendorRequest {
+    pub(crate) fn create(self, selected: &Selection, key: u64, order_id: &str) -> VendorRequest {
         match self {
             Self::Lnvps => {
-                let (path, body) = selected.lnvps_create(key);
+                let (path, mut body) = selected.lnvps_create(key);
+                body["order_id"] = order_id.into();
                 VendorRequest {
                     method: "POST",
                     path: path.into(),
@@ -236,9 +247,10 @@ impl Vendor {
         vm: &Value,
         key: u64,
         not_before: u64,
+        latest: u64,
     ) -> bool {
         match self {
-            Self::Lnvps => selection.lnvps_matches(vm, key, not_before),
+            Self::Lnvps => selection.lnvps_matches(vm, key, not_before, latest),
         }
     }
     pub(crate) fn validate_vm(self, vm: &Value) -> Result<(), String> {
@@ -270,6 +282,11 @@ impl Vendor {
     ) -> bool {
         match self {
             Self::Lnvps => lnvps::suitable_payment(payment, vm, expected, created),
+        }
+    }
+    pub(crate) fn lightning_invoice_terms(self, payment: &Value) -> Option<LightningInvoiceTerms> {
+        match self {
+            Self::Lnvps => lnvps::lightning_invoice_terms(payment),
         }
     }
     pub(crate) fn published_pin(self, vm: &Value) -> Result<(Value, String), String> {
@@ -565,6 +582,9 @@ pub(crate) trait Api {
     }
     fn account(&self) -> String;
     fn now(&self) -> u64;
+    fn now_millis(&self) -> u64 {
+        self.now().saturating_mul(1_000)
+    }
     fn current(&self) -> Result<(), String>;
 }
 
@@ -692,6 +712,11 @@ pub struct BillingTerms {
     pub time: u64,
 }
 
+pub(crate) struct LightningInvoiceTerms {
+    pub amount_millisats: u64,
+    pub expires: u64,
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser;
 #[cfg(test)]
@@ -751,7 +776,7 @@ impl Selection {
         }
     }
     pub fn matches(&self, vm: &Value, key: u64, not_before: u64) -> bool {
-        Vendor::Lnvps.matches(self, vm, key, not_before)
+        Vendor::Lnvps.matches(self, vm, key, not_before, not_before)
     }
 }
 

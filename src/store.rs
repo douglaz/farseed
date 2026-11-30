@@ -2713,7 +2713,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 // A new worker has no live request future. Retire it durably before
                 // exposing the task to the page's automatic, counted continuation.
                 #[cfg(target_arch = "wasm32")]
-                store.poc_recover_interrupted_requests().await;
+                store.poc_recover_interrupted_requests(true).await;
                 if store.allocation().seed_backup_owed() {
                     self.seed_backup = BackupStage::Display;
                 }

@@ -448,12 +448,18 @@ async fn exchange(task: &crate::store::poc::Task, session: &str) -> Result<Model
                 pending
                     .until(crate::poc::web::wait_for_page(&continuation))
                     .await??;
+            } else {
+                pending
+                    .until(crate::poc::web::wait_for_online(&continuation))
+                    .await??;
             }
             let mut local = pending.until(local.lock()).await?;
             continuation.check()?;
             // Recheck under the writer: acquiring it can yield to a hide/offline
             // event. Drop it before waiting, then admit the same counted Request.
-            if task.request_recoveries > 0 && !crate::poc::web::page_ready() {
+            if !crate::poc::web::online()
+                || (task.request_recoveries > 0 && !crate::poc::web::page_ready())
+            {
                 continue;
             }
             if revision != REVISION.get() {
@@ -502,6 +508,8 @@ async fn exchange(task: &crate::store::poc::Task, session: &str) -> Result<Model
                 if sent_at >= total_deadline {
                     return Err(INCOMPLETE.into());
                 }
+                // From here the request may reach the provider: a cut-off now pauses it.
+                crate::poc::run::started(&task.id);
                 Ok::<_, String>((
                     worker.fetch_with_request(&request),
                     store.credit_session(session),

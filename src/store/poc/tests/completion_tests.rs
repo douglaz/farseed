@@ -792,3 +792,48 @@ fn completion_pending_disposed_read_stays_unknown_until_full_recheck() {
         assert_eq!(task.status, Status::Complete);
     }
 }
+
+#[test]
+fn poc_unreachable_check_waits_unprefixed_and_other_reasons_still_pause() {
+    for unreachable in [true, false] {
+        let mut store = declared(declaration(true));
+        let task = begin(&mut store, vec![]);
+        let task = change(&mut store, &task, Change::PrepareCheck);
+        assert!(task.proposal.as_ref().unwrap().check.is_some());
+        append(&mut store, &task, &task.start_session);
+        let task = store.poc_task(&task.id).unwrap();
+        let why = if unreachable {
+            crate::poc::wait::UNREACHABLE
+        } else {
+            crate::poc::wait::RUNNING
+        };
+        let waited = change(
+            &mut store,
+            &task,
+            Change::Wait {
+                why: why.into(),
+                running: true,
+            },
+        );
+        assert!(waited.verdict.is_none());
+        assert_eq!(waited.pending, task.pending);
+        if unreachable {
+            // Nothing was read: the check waits for the next read, with no verdict prefix.
+            assert_eq!(waited.status, Status::Waiting);
+            assert_eq!(waited.pause_reason.as_deref(), Some(why));
+            assert!(store.eligible_tasks().iter().any(|t| t.id == task.id));
+        } else {
+            // Any other reason keeps the check pause with its prefix, as before.
+            assert_eq!(waited.status, Status::Paused);
+            assert!(
+                waited
+                    .pause_reason
+                    .as_ref()
+                    .unwrap()
+                    .starts_with(completion::UNKNOWN)
+            );
+            assert!(!store.eligible_tasks().iter().any(|t| t.id == task.id));
+        }
+        assert_eq!(reopen(&store).poc_task(&task.id).unwrap(), waited);
+    }
+}

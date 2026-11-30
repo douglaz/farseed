@@ -246,6 +246,10 @@ pub struct Dispatch {
     command_jobs: std::rc::Rc<std::collections::BTreeSet<String>>,
     command_sessions: std::rc::Rc<std::collections::BTreeSet<String>>,
     terminal_calls: std::rc::Rc<std::collections::BTreeSet<u64>>,
+    // Unresolved calls by resource, so holds never walk the whole intent order.
+    unresolved_calls: BTreeMap<Resource, std::collections::BTreeSet<u64>>,
+    // Each call's latest job report, by its index in `jobs`.
+    latest_jobs: BTreeMap<u64, usize>,
 }
 
 impl Dispatch {
@@ -406,6 +410,12 @@ impl Dispatch {
         if let Some(session) = intent.provenance.as_ref().and_then(|p| p.session.as_ref()) {
             std::rc::Rc::make_mut(&mut self.command_sessions).insert(session.clone());
         }
+        if state == CallState::Unresolved {
+            self.unresolved_calls
+                .entry(Resource::Entry(intent.machine.clone()))
+                .or_default()
+                .insert(number);
+        }
         self.calls.insert(number, Call { intent, state });
         self.intent_order.push(number);
         self.current_installations
@@ -443,6 +453,7 @@ impl Dispatch {
                 exit_status: terminal.exit_status,
             };
         }
+        self.resolved(terminal.call);
         // Later evidence is shown but cannot reopen a disposed call or remove its disposition.
         std::rc::Rc::make_mut(&mut self.terminal_calls).insert(terminal.call);
         self.terminals.push(TerminalRecord { number, terminal });
@@ -469,18 +480,32 @@ impl Dispatch {
     pub fn collectable(&self, machine: &str) -> Vec<Intent> {
         self.calls
             .values()
-            .filter(|call| {
-                call.intent.machine == machine
-                    && call.intent.job.is_some()
-                    && (matches!(call.state, CallState::Unresolved)
-                        || (matches!(call.state, CallState::Disposed { .. })
-                            && !self
-                                .jobs
-                                .iter()
-                                .any(|r| r.evidence.call == call.intent.call)))
-            })
+            .filter(|call| self.collects(call, machine))
             .map(|call| call.intent.clone())
             .collect()
+    }
+
+    /// The same rule for one call, looked up by number.
+    pub fn collectable_call(&self, number: u64, machine: &str) -> Option<Intent> {
+        let call = self
+            .calls
+            .get(&number)
+            .filter(|call| self.collects(call, machine))?;
+        Some(call.intent.clone())
+    }
+
+    fn collects(&self, call: &Call, machine: &str) -> bool {
+        call.intent.machine == machine
+            && call.intent.job.is_some()
+            && (matches!(call.state, CallState::Unresolved)
+                || (matches!(call.state, CallState::Disposed { .. })
+                    && !self.latest_jobs.contains_key(&call.intent.call)))
+    }
+
+    pub fn latest_job(&self, call: u64) -> Option<&crate::jobs::Report> {
+        self.latest_jobs
+            .get(&call)
+            .and_then(|index| self.jobs.get(*index))
     }
 
     pub fn job_evidence(
@@ -504,7 +529,9 @@ impl Dispatch {
             *self.call_state_mut(evidence.call).expect("recorded call") = CallState::Background {
                 observation: number,
             };
+            self.resolved(evidence.call);
         }
+        self.latest_jobs.insert(evidence.call, self.jobs.len());
         self.jobs.push(report.clone());
         Ok(report)
     }
@@ -703,6 +730,7 @@ impl Dispatch {
                     disposition: number,
                     outcome: Unknown::Unknown,
                 };
+                self.resolved(*id);
             }
             match resource {
                 Resource::Entry(entry) => {
@@ -713,6 +741,15 @@ impl Dispatch {
         }
         self.dispositions.push(record);
         report
+    }
+
+    /// Every move off Unresolved calls this; readers still check call state.
+    fn resolved(&mut self, id: u64) {
+        if let Some(resource) = self.call_resource(id)
+            && let Some(calls) = self.unresolved_calls.get_mut(&resource)
+        {
+            calls.remove(&id);
+        }
     }
 }
 

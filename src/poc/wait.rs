@@ -28,6 +28,8 @@ pub(crate) const SESSION_OWNER: &str =
     "session authority belongs to another task; use the task’s original session";
 pub(crate) const BOUND_MACHINE: &str = "fresh authority must bind only the task machine";
 pub(crate) const APPROVAL_PENDING: &str = "proposal approval pending; review the open requirements card and approve explicitly or reject before Resume";
+/// An AI request that may have reached the provider is never sent again without a press.
+pub(crate) const CUT_OFF: &str = "The AI request was cut off before its reply arrived. It may have been charged. Resume sends it again.";
 pub(crate) const ACCEPTANCE: &str =
     "original session requires acceptance of Acting on a goal with no brief";
 pub(crate) const SESSIONS_ENDED: &str = "sessions ended";
@@ -47,6 +49,8 @@ pub(crate) const NONNEGATIVE_SPEND: &str = "invalid nonnegative spend";
 pub(crate) const SPEND_SCALE: &str = "spend scale";
 pub(crate) const SPEND_PRECISION: &str = "unsupported spend precision";
 pub(crate) const RUNNING: &str = "recorded job is running; Resume inspects it again";
+/// An unread command result: the task waits and reads again, with no AI request and no rerun.
+pub(crate) const UNREACHABLE: &str = "Can't reach the machine. Farseed keeps checking while this page is open and online, less often the longer it lasts, and again when you return to it; nothing is run again.";
 pub(crate) const FALLBACK: &str =
     "task paused: diagnostic protection failed; inspect authority and configuration before Resume";
 pub(crate) const STALE_TASK: &str = "stale or ended task";
