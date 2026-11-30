@@ -2,7 +2,7 @@
 // carries words to the page; re-entry and passphrase buffers are zero-filled by the module.
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
 import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, publish_task_details, publish_delivery_details } from './pkg/tau_web.js';
-import { credit_request, retry_ended_credit } from './pkg/tau_web.js';
+import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 
@@ -280,6 +280,8 @@ const presentationReport = (report, step, marks = null) => {
   if (value.error) value.page_error_step = step;
   return unlockJson(marks, JSON.stringify, value);
 };
+// The unlock's one key-list read (tried again after a failed read on a return or coming online); a found line is posted alone.
+const leftoverLine = async () => { const line = await leftover_read(); if (line && line !== 'null') postMessage({credit_leftover: JSON.parse(line)}); };
 const reportStore = (report, generation = publication_generation(), session = '', step = 'store', paymentTimerReport = false, marks = null) => {
   report = presentationReport(report, step, marks);
   const value = unlockJson(marks, JSON.parse, report);
@@ -474,12 +476,14 @@ onmessage = async ({ data: envelope }) => {
       pocConfigurationRevalidating = false;
       if (pendingPocConfiguration) void configurePoc(null, pendingPocConfiguration.generation, pendingPocConfiguration);
     }
+    if ((data.lifecycle === 'visible' || data.lifecycle === 'resume') && lastReport?.state === 'unlocked' && !retirementRequested) void leftoverLine(); // revalidated now; presence came first
     if (data.lifecycle === 'visible' || data.lifecycle === 'resume') await refreshPayments(wake);
     return;
   }
   if (data.task_presence && exactMembers(data.task_presence, ['visible', 'online']) &&
       typeof data.task_presence.visible === 'boolean' && typeof data.task_presence.online === 'boolean') {
     task_presence(data.task_presence.visible, data.task_presence.online);
+    if (data.task_presence.visible && data.task_presence.online && lastReport?.state === 'unlocked') void leftoverLine();
     return;
   }
   if (data.task_details) {
@@ -696,7 +700,7 @@ onmessage = async ({ data: envelope }) => {
   }
   if (data.unlock instanceof Uint8Array || data.seed_backup_redisplay instanceof Uint8Array) {
     setTimeout(() => sweep_inference(), 0);
-    if (data.unlock instanceof Uint8Array && unlockJson(unlockMarks, JSON.parse, report).state === 'unlocked' && !unlockJson(unlockMarks, JSON.parse, report).error) setTimeout(() => retry_ended_credit(), 0);
+    if (data.unlock instanceof Uint8Array && unlockJson(unlockMarks, JSON.parse, report).state === 'unlocked' && !unlockJson(unlockMarks, JSON.parse, report).error) setTimeout(leftoverLine, 0);
     unlockMarksDone = unlockMarks !== null;
     wake_tasks();
     await refreshPayments(wake);
@@ -706,7 +710,7 @@ onmessage = async ({ data: envelope }) => {
   if (display) postMessage(display);
   } finally {
     // Prerequisite changes wake interrupted work; task controls retain their explicit workflow.
-    if (data && (data.unlock instanceof Uint8Array || (data.poc_configure && !emptyPocSubmission) || data.credit_request || data.lifecycle === 'resume' ||
+    if (data && (data.unlock instanceof Uint8Array || (data.poc_configure && !emptyPocSubmission) || (data.credit_request && data.credit_request.action !== 'revoke_leftover') || data.lifecycle === 'resume' ||
         Object.keys(data).some(name => name.startsWith('seed_backup_')))) wake_tasks();
     // Posted last and not awaited, so it orders after every original step of this request.
     if (unlockMarksDone) publish_unlock_worker_timings(unlockMarks.unlock_call_ms, unlockMarks.worker_json_ms).catch(() => {});

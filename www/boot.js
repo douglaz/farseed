@@ -2521,6 +2521,17 @@ const renderCredit = (store, enabled) => {
   $('credit-configure').disabled = !enabled || !credit?.can_start;
   $('credit-details').textContent = latest ? `Last saved status: ${latest.last_status}` : '';
   const slot = $('credit-invoices'); slot.replaceChildren();
+  const leftover = credit?.leftover;
+  if (leftover?.count > 0) {
+    const row = document.createElement('section'); row.dataset.creditLeftover = leftover.note ?? '';
+    const keys = leftover.count === 1 ? 'An AI key left over from an ended session is' : `${leftover.count} AI keys left over from ended sessions are`;
+    paragraph(row, `${keys} still active. Revoke stops ${leftover.count === 1 ? 'it' : 'them'} from being used.`);
+    const note = ({unknown: "Farseed couldn't confirm the revoke. Press Revoke to check again.", not_revoked: 'Nothing was revoked. Try again.', unread: "Couldn't reach the AI credit service, so nothing was revoked. Try again."})[leftover.note];
+    if (note) paragraph(row, note);
+    const send = snapshotWorker(); const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Revoke'; button.disabled = !enabled;
+    button.addEventListener('click', () => { button.disabled = true; send.postMessage({credit_request: {action: 'revoke_leftover', line: leftover.line}}); });
+    row.append(button); slot.append(row);
+  }
   for (const invoice of invoices) {
     const row = document.createElement('section'); row.dataset.creditInvoice = invoice.id;
     paragraph(row, `${invoice.amount_sat} sat. ${({abandoned:'Invoice marked abandoned.',pending:'Waiting for external payment.',paid:'Payment seen; inference credit read.',expired_unpaid:'This invoice expired unpaid, according to the credit service.',unknown:'Payment status unknown.',seen:'Payment seen; balance not read yet.'})[invoice.outcome]}`);
@@ -3191,6 +3202,13 @@ const start = () => {
       data = { store: { store_state: state, ...(error ? { store_error: error } : {}), ...(reason ? { store_reason: reason } : {}), ...rest } };
     }
     if (worker !== current) return;
+    if ('credit_leftover' in data) {
+      // The unlock's leftover-key line, found after the unlock's report: only the credit step is drawn again.
+      if (renderedReport?.state !== 'unlocked' || !renderedReport.credit) return;
+      renderedReport.credit.leftover = data.credit_leftover;
+      renderCredit(renderedReport, !ceremony && !['suspended', 'reconciling', 'ended'].includes(renderedReport.lifecycle_state));
+      return;
+    }
     if (typeof data.store?.lifecycle_generation === 'string') current.generation = data.store.lifecycle_generation;
     if (data.harness_ready) {
       $('loading').hidden = true;
