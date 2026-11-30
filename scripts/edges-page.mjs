@@ -158,35 +158,67 @@ async function startWording(c, {request, report, session}) {
   c.check(true,'Lock and reload balance holds, failed and zero reads, configuration choices and ended-session boundary retain the correct Start path');
 }
 
+const leftoverLine = "document.querySelector('[data-credit-leftover]')?.textContent??''";
+const leftoverOne = 'An AI key left over from an ended session is still active. Revoke stops it from being used.';
+const settle = n => new Promise(resolve => setTimeout(resolve, n));
+
 async function endedCleanup(c, {request, report, session}) {
   const kind = c.name.slice('edge-end-cancel-'.length);
   const state = c.credit.state;
   if(kind==='cutoffs')return cleanupCutoffs(c,{request,report,session});
   const before = state.deletes.length;
-  if (kind !== 'answered' && kind !== 'cutoffs') state.onDelete = () => new Promise(()=>{});
+  if (kind !== 'answered') state.onDelete = () => new Promise(()=>{});
   await c.click('[data-end-session]');
   await c.wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
-  for(let n=0;n<200&&state.deletes.length===before;n++)await new Promise(resolve=>setTimeout(resolve,25));
+  for(let n=0;n<200&&state.deletes.length===before;n++)await settle(25);
   assert.ok(state.deletes.length>before,'End attempts immediate cleanup');
   const id = state.deletes.at(-1), mints = state.mintCalls;
+  // After a reload the unlock's read meets a list the page refuses (over 128 entries): no line until a later presence.
+  const padding = kind==='reload' ? Array.from({length:129},(_,n)=>({_id:'padding-'+n,name:'padding-'+n,deleted_at:'2026-11-10T00:00:00Z'})) : [];
+  state.keys.push(...padding);
+  const listsBefore=state.listCalls;
   if(kind==='failed') {
     await c.click('#tau-lock');
     await c.wait("document.querySelector('#tau-store')?.dataset.state==='locked'");
+    const lists=state.listCalls;
     await c.invoke(()=>{document.querySelector('#tau-passphrase').value='incorrect fixture passphrase';document.querySelector('#tau-unlock').click();});
     await c.wait("fixtureReports.at(-1)?.store_state==='refused'");
-    assert.equal(state.deletes.length,before+1,'failed Unlock grants no cleanup attempt');
+    assert.equal(state.deletes.length,before+1,'failed Unlock deletes nothing');
+    assert.equal(state.listCalls,lists,'failed Unlock reads no key list');
     await c.call('Page.reload',{},c.sessionId);
     await c.wait("document.querySelector('#tau-store')?.dataset.state==='locked'");
     await c.invoke(()=>{document.querySelector('#tau-passphrase').value='durable fixture passphrase';document.querySelector('#tau-unlock').click();});
     await c.wait("fixtureReports.at(-1)?.store_state==='unlocked'");
   } else await reopen(c,['lock','loss'].includes(kind)?kind:'reload');
   await c.wait('fixtureEvents.some(e=>e.fixture_unlock_complete)');
-  for(let n=0;n<200&&state.deletes.filter(value=>value===id).length<2;n++)await new Promise(resolve=>setTimeout(resolve,25));
-  assert.equal(state.deletes.filter(value=>value===id).length,2,'Unlock retries the same journaled DELETE id');
+  for(let n=0;n<200&&state.listCalls===listsBefore;n++)await settle(25);
+  await c.workerEvaluate('new Promise(resolve=>setTimeout(resolve,250))');
+  assert.equal(state.listCalls-listsBefore,1,'the unlock reads the key list once');
+  assert.equal(state.deletes.filter(value=>value===id).length,1,'the unlock deletes nothing by itself');
+  if(padding.length){
+    assert.equal(await c.evaluate(leftoverLine),'','a list the page refuses shows no line');
+    state.keys.splice(state.keys.length-padding.length);
+    const again=state.listCalls;
+    await c.message({task_presence:{visible:true,online:true}});
+    for(let n=0;n<200&&state.listCalls===again;n++)await settle(25);
+    assert.ok(state.listCalls>again,'a presence change retries the failed read');
+  }
+  if(kind==='answered') {
+    assert.equal(await c.evaluate(leftoverLine),'','a key End session revoked shows no line');
+  } else {
+    await c.wait(`(${leftoverLine}).startsWith(${JSON.stringify(leftoverOne)})`);
+    const lists=state.listCalls;
+    state.onDelete=null;
+    await c.click('[data-credit-leftover] button');
+    for(let n=0;n<200&&state.deletes.filter(value=>value===id).length<2;n++)await settle(25);
+    assert.equal(state.deletes.filter(value=>value===id).length,2,'Revoke deletes the leftover key once');
+    assert.ok(state.listCalls>lists,'Revoke reads the key list before its delete');
+    await c.wait(`!(${leftoverLine})`);
+  }
   assert.equal(state.mintCalls,mints,'ended session cleanup never mints');
   assert.equal(await c.workerEvaluate("(async()=>{const m=await import(new URL('./pkg/tau_web.js',location.href));return m.poc_key_is_set();})()"),false,'cleanup never restores a session key');
   assert.equal((await report()).sessions.find(s=>s.identity===session).session_state,'ended');
-  c.check(true,'Unlock retries ended-session cleanup from durable metadata without minting or reviving authority');
+  c.check(true,'Unlock shows a leftover key with Revoke instead of deleting it; the press deletes it once');
 }
 
 async function cleanupCutoffs(c, {request, report, session}) {
@@ -202,25 +234,32 @@ async function cleanupCutoffs(c, {request, report, session}) {
   assert.equal(state.keys.length,3);
   await c.click('[data-end-session]');
   await c.wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
-  for(let n=0;n<200&&!state.deletes.includes('key-3');n++)await new Promise(resolve=>setTimeout(resolve,25));
+  for(let n=0;n<200&&!state.deletes.includes('key-3');n++)await settle(25);
+  await settle(200);
+  // End session's revokes are taken back, as if lost: the three keys stay listed and undeleted.
+  for(const key of state.keys)key.deleted_at=null;
   const mints=state.mintCalls;
   for(const [clock,expected] of [
-    [firstExpiry+30000,['key-2','key-3']],
-    [Date.parse(state.keys[1].expire_at)+60000,['key-3']],
-    [Date.parse(state.keys[2].expire_at),[]],
+    [firstExpiry+30000,2],
+    [Date.parse(state.keys[1].expire_at)+60000,1],
+    [Date.parse(state.keys[2].expire_at),0],
   ]) {
     state.clockMs=clock;
     const before=state.deletes.length, lists=state.listCalls;
     await reopen(c);
     await c.wait('fixtureEvents.some(e=>e.fixture_unlock_complete)');
-    // Await the one scheduled retry, including all its bounded exchanges.
+    // Await the one scheduled read, including all its bounded exchanges.
     await c.workerEvaluate('new Promise(resolve=>setTimeout(resolve,250))');
-    assert.deepEqual(state.deletes.slice(before).sort(),expected,'only eligible ids or name matches enter the delete set');
-    assert.equal(state.listCalls-lists,expected.length?1:0,'no key listing once all retry cutoffs pass');
+    assert.equal(state.deletes.length,before,'the unlock deletes nothing by itself');
+    assert.equal(state.listCalls-lists,expected?1:0,'no key listing once all cutoffs pass');
+    const line=await c.evaluate(leftoverLine);
+    if(expected===2)assert.ok(line.startsWith('2 AI keys left over from ended sessions are still active.'),line);
+    else if(expected===1)assert.ok(line.startsWith(leftoverOne),line);
+    else assert.equal(line,'','no line once every key has passed its cutoff');
     assert.equal(state.mintCalls,mints,'cutoff handling never mints');
     assert.equal((await report()).sessions.find(s=>s.identity===session).session_state,'ended');
   }
-  c.check(true,'returned expiry wins; name-only tolerance stops exactly at its cutoff; expired ids and expired names stay out of mixed-session cleanup');
+  c.check(true,'returned expiry wins; name-only tolerance stops exactly at its cutoff; expired ids and names never reach the line');
 }
 
 export async function edgeSession(c, helpers) {

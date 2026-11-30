@@ -76,7 +76,7 @@ const makeReady = ({now=100000, paidAt=100, handoff=false, boundary=false}={}) =
    provider_recovery_check:async()=>{recoveryChecks++;return '';},
    lifecycle_transition:async()=>vm.runInContext('JSON.stringify(lastReport)',context),
    unlock:async()=>vm.runInContext('JSON.stringify({...lastReport,state:"unlocked"})',context),
-   seed_backup_display:async()=>null, sweep_inference:()=>{}, retry_ended_credit:()=>{}, wake_tasks:()=>{},
+   seed_backup_display:async()=>null, sweep_inference:()=>{}, leftover_read:async()=>'', wake_tasks:()=>{},
   });
   delete context.reportStore;
   const boundarySource=worker.slice(worker.indexOf('let paymentTimer ='),worker.lastIndexOf('await reportStore(await open());'));

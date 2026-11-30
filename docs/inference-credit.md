@@ -59,12 +59,14 @@ by 24 lowercase hexadecimal characters drawn from 96 random bits: exactly 25 cha
 new mint uses fresh randomness and the store refuses a repeated name. Before a new mint it lists
 keys including disabled ones, matches earlier committed names for that session and best-effort
 deletes their issuer ids, including keys whose mint answers were lost. Returned unusable and late
-keys are deleted best effort. End cannot be undone by cleanup failure. Each successful Unlock
-retries best-effort cleanup for ended credit-backed sessions, using only recorded mint metadata
-and the account credential. A recorded returned expiry is the retry cutoff; otherwise the cutoff
-is the requested expiry plus 60 seconds. Cleanup answers are not recorded, so another Unlock
-can repeat a deletion before its cutoff. Passing a cutoff establishes neither successful
-cancellation nor expiry at the service.
+keys are deleted best effort. End cannot be undone by cleanup failure. Unlock deletes nothing by
+itself. Once per Unlock the page reads the key list, only while an ended credit-backed session
+has a key before its cutoff, and shows the listed keys that match those sessions' recorded names
+on one line with a Revoke button. A recorded returned expiry is the cutoff; otherwise the cutoff
+is the requested expiry plus 60 seconds. The line returns at every Unlock until a press revokes
+the keys or they pass their cutoff. A press reads the list again and deletes each key the line
+named once; when an answer is lost it says the result is unknown and deletes nothing more by
+itself. Passing a cutoff establishes neither successful cancellation nor expiry at the service.
 
 Lock, reload and worker loss clear session keys. Eligible interrupted work or Resume restores the
 account automatically and mints when inference is next needed, retaining the same session,

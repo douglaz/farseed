@@ -112,7 +112,7 @@ impl<S: Storage> Store<S> {
     }
     /// Session keys of this page's own ended credit sessions, newest first. Mints are kept in request
     /// order, so the walk stops at the first that expired a week ago: a clock set back by less hides none.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn credit_ended_mints(&self, now: u64) -> Vec<Mint> {
         let week = 7 * crate::poc::credit::LIFETIME;
         let live = |m: &&Mint| m.requested_expiry.is_some_and(|e| e.saturating_add(week) > now);
@@ -121,7 +121,7 @@ impl<S: Storage> Store<S> {
         mints.filter(|m| self.credit_session(&m.session) && ended(m)).cloned().collect()
     }
     /// A listed key that is one of the machines' application keys, by name or issuer id.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn application_key(&self, id: &str, name: &str) -> bool {
         let machine = |key: &super::ai_keys::MachineKey| key.record_id == id || key.name == name;
         self.ai_keys.iter().any(|entry| entry.mint.name == name)
