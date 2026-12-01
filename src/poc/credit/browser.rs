@@ -10,6 +10,9 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response, WorkerGlobalScope};
 
+/// The leftover line's keys (issuer id, mint) and the last press's note.
+type Leftover = (Vec<(String, Mint)>, Option<&'static str>);
+
 thread_local! {
     static ACTIVE: std::sync::Arc<Mutex<()>> = std::sync::Arc::new(Mutex::new(()));
     static MINT_FAILURE: RefCell<std::collections::BTreeMap<String, String>> = const { RefCell::new(std::collections::BTreeMap::new()) };
@@ -17,6 +20,12 @@ thread_local! {
     static SELECTED: Cell<bool> = const { Cell::new(false) };
     static SESSION_KEY: RefCell<Option<(String, SessionInferenceKey)>> = const { RefCell::new(None) };
     static PENDING: RefCell<Vec<std::rc::Weak<Pending>>> = const { RefCell::new(Vec::new()) };
+    // The line's keys (issuer id, mint) and press note; the read: 0 due, 1 under way, 2 done.
+    static LEFTOVER: RefCell<Leftover> = const { RefCell::new((Vec::new(), None)) };
+    static LEFTOVER_READ: Cell<u8> = const { Cell::new(0) };
+    static REVOKING: Cell<bool> = const { Cell::new(false) };
+    static LEFTOVER_AGAIN: Cell<bool> = const { Cell::new(false) };
+    static LEFTOVER_LINE: Cell<u32> = const { Cell::new(0) };
     #[cfg(feature = "tracer")]
     static ORIGIN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -79,6 +88,26 @@ pub(crate) fn retire() {
     SELECTED.set(false);
     SESSION_KEY.with_borrow_mut(|key| *key = None);
     MINT_FAILURE.with_borrow_mut(|failures| failures.clear());
+    name_leftover(Vec::new());
+}
+/// The keys the line names; a new number, so a press from a line drawn before does nothing.
+fn name_leftover(keys: Vec<(String, Mint)>) {
+    LEFTOVER.with_borrow_mut(|leftover| *leftover = (keys, None));
+    LEFTOVER_LINE.set(LEFTOVER_LINE.get().wrapping_add(1));
+}
+/// The line: how many listed leftover keys have not expired, and the last press's note.
+pub(crate) fn leftover_view() -> Value {
+    LEFTOVER.with_borrow(|(keys, note)| {
+        let count = keys
+            .iter()
+            .filter(|(_, mint)| mint.retry_eligible(cleanup_now()))
+            .count();
+        if count > 0 {
+            serde_json::json!({"count":count,"note":note,"line":LEFTOVER_LINE.get()})
+        } else {
+            Value::Null
+        }
+    })
 }
 pub(crate) fn stop_session(session: &str) {
     freeze();
@@ -537,6 +566,9 @@ enum Action {
         endpoint: String,
         model: String,
     },
+    RevokeLeftover {
+        line: u32,
+    },
 }
 #[wasm_bindgen]
 pub async fn credit_request(request: String) -> String {
@@ -545,11 +577,13 @@ pub async fn credit_request(request: String) -> String {
         let action: Action =
             serde_json::from_str(&request).map_err(|_| "Invalid credit request.")?;
         let fence = Fence::new(None)?;
-        // Mandatory reads wait for the current mutation rather than dropping the refresh.
+        // Mandatory reads wait for the current mutation rather than dropping the refresh; a press, only on ended keys, holds none.
         let _active = if matches!(action, Action::Check | Action::Refresh | Action::Poll) {
-            Active::wait().await
+            Some(Active::wait().await)
+        } else if matches!(action, Action::RevokeLeftover { .. }) {
+            None
         } else {
-            Active::acquire()?
+            Some(Active::acquire()?)
         };
         fence.check()?;
         match action {
@@ -587,6 +621,12 @@ pub async fn credit_request(request: String) -> String {
             Action::Check | Action::Refresh => check_invoice(&fence, false).await,
             Action::Poll => check_invoice(&fence, true).await,
             Action::NewKey { session } => mint(&session, true, &fence).await,
+            Action::RevokeLeftover { line } if !REVOKING.replace(true) => {
+                let result = revoke_leftover(&fence, line).await;
+                REVOKING.set(false);
+                result
+            }
+            Action::RevokeLeftover { .. } => Ok(()),
             Action::Configure { endpoint, model } => {
                 let config = Configuration::new(endpoint, model)?;
                 let local = crate::worker::local();
@@ -656,12 +696,14 @@ impl Cleanup {
                 .is_some_and(|key| !crate::redaction::contains(id.as_bytes(), key.as_bytes()))
     }
     async fn revoke(&self, id: &str) {
+        let _ = self.delete(id).await;
+    }
+    /// Err(true): sent with no answer, so the outcome is unknown; Err(false): nothing was sent.
+    async fn delete(&self, id: &str) -> Result<u16, bool> {
         if !self.safe_id(id) {
-            return;
+            return Err(false);
         }
-        let Ok(exchange) = Exchange::new() else {
-            return;
-        };
+        let exchange = Exchange::new().map_err(|_| false)?;
         let init = RequestInit::new();
         init.set_method("DELETE");
         init.set_headers(&self.headers);
@@ -670,11 +712,10 @@ impl Cleanup {
         init.set_cache(web_sys::RequestCache::NoStore);
         init.set_redirect(web_sys::RequestRedirect::Error);
         init.set_signal(Some(&exchange.pending.controller.signal()));
-        if let Ok(request) =
-            Request::new_with_str_and_init(&format!("{}/keys/{id}", self.origin), &init)
-        {
-            let _ = exchange.finish(&request).await;
-        }
+        let url = format!("{}/keys/{id}", self.origin);
+        let request = Request::new_with_str_and_init(&url, &init).map_err(|_| false)?;
+        let result = exchange.finish(&request).await;
+        result.map(|(status, _)| status).map_err(|_| true)
     }
 }
 impl Drop for Cleanup {
@@ -691,32 +732,163 @@ fn cleanup_now() -> u128 {
     (js_sys::Date::now() as u64) as u128 * 1_000_000
 }
 
+/// The unlock's one key-list read, beside its other steps; after a failed read a resume, a return or coming
+/// online tries again, also one asked for while a read was under way. Returns the line; revokes nothing.
 #[wasm_bindgen]
-pub async fn retry_ended_credit() {
-    let Ok(fence) = Fence::new(None) else {
-        return;
-    };
-    let sessions = {
+pub async fn leftover_read() -> String {
+    if LEFTOVER_READ.get() != 0 {
+        LEFTOVER_AGAIN.set(LEFTOVER_READ.get() == 1);
+        return String::new();
+    }
+    loop {
+        LEFTOVER_READ.set(1);
+        LEFTOVER_AGAIN.set(false);
+        let read = match Fence::new(None) {
+            Ok(fence) => find_leftover(&fence)
+                .await
+                .ok()
+                .filter(|_| fence.check().is_ok()),
+            Err(_) => None,
+        };
+        if let Some((keys, _)) = read {
+            let (found, view) = (!keys.is_empty(), (name_leftover(keys), leftover_view()).1);
+            if !found || !view.is_null() {
+                // found keys that expired since show nothing: retried like a failed read
+                LEFTOVER_READ.set(2);
+                return view.to_string();
+            }
+        }
+        LEFTOVER_READ.set(0);
+        if !LEFTOVER_AGAIN.get() {
+            return String::new();
+        }
+    }
+}
+
+/// Listed, undeleted keys tied by name (and issuer id) to an unexpired session key of the page's own ended credit
+/// sessions, and whether the list was complete (named next pages followed, up to eight); no read if there is none.
+async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, bool), String> {
+    let (mints, cleanup) = {
         let local = crate::worker::local();
         let mut local = local.lock().await;
-        let Ok(store) = fence.store(&mut local) else {
-            return;
-        };
-        store
-            .sessions()
-            .into_iter()
-            .filter(|session| {
-                session["session_state"] == "ended" && session["credit_backed"] == true
-            })
-            .filter_map(|session| session["identity"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>()
-    };
-    for session in sessions {
-        if fence.check().is_err() {
-            return;
+        let store = fence.store(&mut local)?;
+        let mut mints = store.credit_ended_mints(now());
+        mints.retain(|mint| mint.retry_eligible(cleanup_now()));
+        if mints.is_empty() {
+            return Ok((Vec::new(), true));
         }
-        let _ = cleanup_mints(&session, true, true).await;
+        (mints, Cleanup::new(store)?)
+    };
+    let (mut listed, mut cursors) = (Vec::new(), Vec::<String>::new());
+    let complete = loop {
+        let list = format!(
+            "/keys?include_disabled=true{}",
+            cursors
+                .last()
+                .map(|c| format!("&cursor={c}"))
+                .unwrap_or_default()
+        );
+        let answer = exchange(fence, "GET", &list, Auth::Account, None).await;
+        let (keys, value) = match answer.as_ref().ok().and_then(|(status, value)| {
+            let keys = value.0["data"]
+                .as_array()
+                .filter(|keys| keys.len() <= 128)?;
+            (*status == 200 && value.0["status"] == "success").then_some((keys, value))
+        }) {
+            Some(page) => page,
+            None if cursors.is_empty() => return Err(REFUSED.into()),
+            None => break None, // a failed later page keeps what the earlier pages listed
+        };
+        for key in keys {
+            if let (Some(id), Some(name)) = (key["_id"].as_str(), key["name"].as_str()) {
+                listed.push((
+                    id.to_owned(),
+                    name.to_owned(),
+                    key.get("deleted_at").is_some_and(|at| !at.is_null()),
+                ));
+            }
+        }
+        let more = value
+            .0
+            .get("has_more")
+            .is_some_and(|v| !v.is_null() && v != false);
+        match value.0.get("next_cursor").filter(|next| !next.is_null()) {
+            None => break Some(!more),
+            Some(next) => match next.as_str().filter(|next| identifier(next)) {
+                Some(next) if cursors.len() < 7 && !cursors.iter().any(|c| c == next) => {
+                    cursors.push(next.into())
+                }
+                _ => break Some(false),
+            },
+        }
+    };
+    let local = crate::worker::local();
+    let mut local = local.lock().await;
+    let store = fence.store(&mut local)?;
+    let mut found: Vec<(String, Mint)> = Vec::new();
+    for (id, name, deleted) in &listed {
+        let mint = mints.iter().find(|mint| {
+            mint.name == *name && mint.issuer_id.as_ref().is_none_or(|issued| issued == id)
+        });
+        if let Some(mint) = mint
+            && cleanup.safe_id(id)
+            && !deleted
+            && !store.application_key(id, name)
+            && !found.iter().any(|(listed, _)| listed == id)
+        {
+            found.push((id.clone(), mint.clone()));
+        }
     }
+    found.retain(|(_, mint)| mint.retry_eligible(cleanup_now())); // a key may expire while pages are read
+    if complete.is_none() && found.is_empty() {
+        return Err(REFUSED.into()); // nothing found before a failed page: the read stays due
+    }
+    Ok((found, complete.unwrap_or(false)))
+}
+
+/// The press of line number `line` (an older line's does nothing): a fresh read, then one DELETE per key
+/// that line named and the read still lists, never repeated by itself; a partial list keeps the rest named.
+async fn revoke_leftover(fence: &Fence, line: u32) -> Result<(), String> {
+    if line != LEFTOVER_LINE.get() {
+        return Ok(());
+    }
+    let named = LEFTOVER.with_borrow(|leftover| leftover.0.clone());
+    let Ok((found, complete)) = find_leftover(fence).await else {
+        LEFTOVER.with_borrow_mut(|leftover| leftover.1 = Some("unread"));
+        return Ok(());
+    };
+    fence.check()?;
+    let shown = |id: &String, keys: &[(String, Mint)]| keys.iter().any(|(key, _)| key == id);
+    let delete: Vec<_> = found
+        .iter()
+        .filter(|(id, _)| shown(id, &named))
+        .cloned()
+        .collect();
+    let mut line = found.clone();
+    if !complete {
+        line.extend(named.into_iter().filter(|(id, _)| !shown(id, &found)));
+    }
+    name_leftover(line);
+    if delete.is_empty() {
+        return Ok(());
+    }
+    let cleanup = Cleanup::new(fence.store(&mut *crate::worker::local().lock().await)?)?;
+    for (id, _) in &delete {
+        fence.check()?;
+        let note = match cleanup.delete(id).await {
+            Ok(200) => None,
+            Ok(_) | Err(false) => Some("not_revoked"),
+            Err(true) => Some("unknown"),
+        };
+        LEFTOVER.with_borrow_mut(|(keys, kept)| match note {
+            None => {
+                keys.retain(|(key, _)| key != id);
+                LEFTOVER_LINE.set(LEFTOVER_LINE.get().wrapping_add(1));
+            }
+            Some(note) => *kept = kept.filter(|kept| *kept == "unknown").or(Some(note)),
+        });
+    }
+    Ok(())
 }
 
 async fn cleanup_mints(session: &str, ended: bool, retry: bool) -> Result<(), String> {
@@ -866,16 +1038,19 @@ async fn mint_inner(session: &str, replace: bool, parent: &Fence) -> Result<(), 
         session: session.into(),
         name: mint_name()?,
         requested_cap: CAP,
-        requested_expiry: now().checked_add(LIFETIME).ok_or(MINT_FAILED)?,
+        requested_expiry: Some(now().checked_add(LIFETIME).ok_or(MINT_FAILED)?),
+        requested_reset_period: None,
         issuer_id: None,
         returned_cap: None,
         returned_expiry: None,
     };
     append(&fence, Record::MintName(mint.clone())).await?;
-    let expiry = js_sys::Date::new(&JsValue::from_f64(mint.requested_expiry as f64 * 1000.0))
-        .to_iso_string()
-        .as_string()
-        .ok_or(MINT_FAILED)?;
+    let expiry = js_sys::Date::new(&JsValue::from_f64(
+        mint.requested_expiry.ok_or(MINT_FAILED)? as f64 * 1000.0,
+    ))
+    .to_iso_string()
+    .as_string()
+    .ok_or(MINT_FAILED)?;
     let cleanup = {
         let local = crate::worker::local();
         let mut local = local.lock().await;
@@ -925,7 +1100,7 @@ async fn mint_inner(session: &str, replace: bool, parent: &Fence) -> Result<(), 
                 name: mint.name.clone(),
                 issuer_id: id,
                 returned_cap: CAP,
-                returned_expiry: expiry,
+                returned_expiry: expiry.ok_or(MINT_FAILED)?,
             })
             .await?;
         fence.check()?;
@@ -994,6 +1169,12 @@ pub(crate) async fn prepare_ai_key(
             if crate::poc::key_renewal::is_renewal(task) {
                 return Err(crate::poc::key_renewal::UNKNOWN_KEY.into());
             }
+            if store
+                .ai_key(&task.id, &proposal.call_id)
+                .is_some_and(|entry| entry.mint.requested_reset_period.is_some())
+            {
+                return Err(UNKNOWN.into());
+            }
             store
                 .poc_change(
                     &task.id,
@@ -1020,11 +1201,7 @@ pub(crate) async fn prepare_ai_key(
                 .await?;
             return Ok(false);
         }
-        let mint = Mint::ai_key(
-            task,
-            mint_name()?,
-            now().checked_add(AI_KEY_LIFETIME).ok_or(MINT_FAILED)?,
-        );
+        let mint = Mint::ai_key(task, mint_name()?)?;
         store
             .ai_key_commit(KeyRecord::Request {
                 task: task.id.clone(),
@@ -1038,16 +1215,12 @@ pub(crate) async fn prepare_ai_key(
             .await?;
         mint
     };
-    let expiry = js_sys::Date::new(&JsValue::from_f64(mint.requested_expiry as f64 * 1000.0))
-        .to_iso_string()
-        .as_string()
-        .ok_or(MINT_FAILED)?;
     let (status, mut value) = exchange(
         &fence,
         "POST",
         "/keys",
         Auth::Account,
-        Some(ai_key_request(&mint, &expiry)),
+        Some(ai_key_request(&mint)),
     )
     .await
     .map_err(|_| UNKNOWN)?;
@@ -1098,19 +1271,10 @@ pub(crate) async fn prepare_ai_key(
     drop(raw_key);
     drop(value);
     if let Err(reason) = accepted {
-        let mut local = local.lock().await;
-        // A lock can discard a validated response before custody was committed. Leave
-        // the request unresolved now; the next continuation records its failure once.
-        let store = fence.store(&mut local).map_err(|_| UNKNOWN)?;
-        store.check_task_session(task, &task.start_session)?;
-        store
-            .poc_change(
-                &task.id,
-                task.revision,
-                crate::store::poc::Change::AiKeyFailed(reason),
-            )
-            .await?;
-        return Ok(false);
+        // Keep the durable request open: an unusable answer cannot authorize another mint.
+        return Err(format!(
+            "{reason}. The recorded key request will not be sent again; check the credit account and Stop task before starting another request."
+        ));
     }
     Ok(true)
 }

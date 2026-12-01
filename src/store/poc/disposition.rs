@@ -4,6 +4,8 @@ use crate::dispatch::{CallState, Continuation, DispositionRecord};
 use crate::jobs::{Record as JobRecord, State};
 
 pub(crate) const UNSENT_RERUN: &str = "Farseed has not sent this command yet, so It already ran is not available; Resume sends it once.";
+pub(crate) const LOOK_FIRST: &str = "The page could not establish whether this command ran. Check the machine before deciding whether to run it again.";
+const RECORDED: &str = "The machine has no usable result for this command, so Farseed recorded its outcome as unknown by itself and did not run it again. It may have run, run in part, or not run.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +189,10 @@ impl<S: Storage> Store<S> {
         if task.status != Status::Paused {
             return Err("disposition requires a paused task".into());
         }
+        self.confirmation(task)
+    }
+
+    fn confirmation(&self, task: &Task) -> Result<Confirmation, String> {
         let standing = self
             .dispatch
             .standing
@@ -253,6 +259,130 @@ impl<S: Storage> Store<S> {
             return Err("disposition refused; pending call remains held".into());
         }
         self.poc_task(&confirmation.task)
+    }
+
+    /// Only a free-form AI exec whose launch was sent; everything else keeps today's card.
+    fn page_decides(&self, task: &Task) -> bool {
+        task.template.is_none()
+            && task.ai_command().is_some()
+            && task.pending.as_ref().is_some_and(|pending| {
+                self.dispatch
+                    .launches
+                    .get(&pending.call)
+                    .is_none_or(|fence| fence.attempted || fence.resent)
+            })
+    }
+
+    /// The committed read and its record when the last collection read the pending job itself
+    /// and found no usable result, with nothing else holding the machine.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn poc_no_result(&self, task: &Task, reports: &[Value]) -> Option<(u64, JobRecord)> {
+        let pending = task.pending.as_ref()?;
+        let read = reports
+            .iter()
+            .rev()
+            .find(|report| report["call"] == pending.call)?;
+        if read["job"].as_str() != Some(pending.job.as_str())
+            || [
+                "failed",
+                "not_read",
+                "connection_lost",
+                "not_journaled",
+                "historical",
+            ]
+            .iter()
+            .any(|flag| read[*flag] == true)
+            || !self.page_decides(task)
+            || self
+                .dispatch
+                .unresolved(&crate::dispatch::Resource::Entry(task.machine.clone()))
+                != [pending.call]
+        {
+            return None;
+        }
+        let report = self.disposition_read(task).ok()?;
+        let number = report.number?;
+        (read["number"].as_u64() == Some(number)).then(|| (number, report.evidence.record.clone()))
+    }
+
+    /// The card a page-made disposition would replace; also what unlock reads again first.
+    pub(super) fn unknown_confirmation(&self, task: &Task) -> Result<Confirmation, String> {
+        if !self.page_decides(task) {
+            return Err("the operator decides this outcome".into());
+        }
+        let confirmation = self.confirmation(task)?;
+        if !confirmation.remaining.is_empty() {
+            return Err("other unresolved commands hold the machine".into());
+        }
+        Ok(confirmation)
+    }
+
+    /// Under the card's own checks; Ok(None) keeps the card. Nothing is sent to the machine.
+    pub async fn poc_dispose_unknown(
+        &mut self,
+        task: &Task,
+        observation: u64,
+    ) -> Result<Option<Task>, String> {
+        let current = self.poc_task(&task.id)?;
+        let Ok(confirmation) = self.unknown_confirmation(&current) else {
+            return Ok(None);
+        };
+        if current.revision != task.revision
+            || confirmation.observation != observation
+            || self
+                .check_task_session(&current, &current.start_session)
+                .is_err()
+            || self
+                .poc_authority(&current.id, &current.start_session)
+                .is_err()
+        {
+            return Ok(None);
+        }
+        let record = Record::DisposeUnknown {
+            disposition: Disposition {
+                machine: confirmation.machine.clone(),
+                calls: vec![confirmation.pending.call],
+                continuation: Continuation::AsIfNotDone,
+                uncertainty: RECORDED.into(),
+            },
+            confirmation,
+        };
+        self.project_poc(self.next, &record)?;
+        self.poc_record_safe(&record)?;
+        let number = self.commit(&Event::Poc(record.clone())).await?;
+        self.apply_poc(number, &record)
+            .expect("validated unknown outcome applies after commit");
+        self.poc_task(&task.id).map(Some)
+    }
+
+    /// Replay checks the confirmation against the prior state, as the rerun does.
+    pub(super) fn project_dispose_unknown(
+        &self,
+        number: u64,
+        confirmation: &Confirmation,
+        disposition: &Disposition,
+    ) -> Result<Task, String> {
+        let original = self.poc_task(&confirmation.task)?;
+        if self.unknown_confirmation(&original)? != *confirmation
+            || disposition.machine != original.machine
+            || disposition.calls != [confirmation.pending.call]
+            || disposition.continuation != Continuation::AsIfNotDone
+            || !matches!(
+                self.dispatch.check_disposition(number, disposition),
+                DispositionReport::Accepted { .. }
+            )
+        {
+            return Err("stale or duplicate unknown outcome".into());
+        }
+        let mut tasks = self.project_disposition_of(number, disposition, Some(&original.id))?;
+        if tasks.len() != 1 || tasks[0].id != original.id {
+            return Err("unknown outcome must settle exactly its pending task".into());
+        }
+        let mut task = tasks.pop().expect("one task");
+        let outcome = &mut task.completed.last_mut().expect("disposed step").2["content"];
+        outcome["automatic"] = true.into();
+        outcome["look_first"] = LOOK_FIRST.into();
+        Ok(task)
     }
 
     /// The view and writer use the same refusal checks; a stale card grants nothing.
@@ -697,11 +827,24 @@ impl<S: Storage> Store<S> {
         number: u64,
         disposition: &Disposition,
     ) -> Result<Vec<Task>, String> {
+        self.project_disposition_of(number, disposition, None)
+    }
+
+    fn project_disposition_of(
+        &self,
+        number: u64,
+        disposition: &Disposition,
+        only: Option<&str>,
+    ) -> Result<Vec<Task>, String> {
         if disposition.continuation.destructive() {
             return Ok(Vec::new());
         }
         let mut projected = Vec::new();
-        for original in self.poc.values().filter(|task| {
+        let tasks: Vec<&Task> = match only {
+            Some(id) => self.poc.get(id).into_iter().collect(),
+            None => self.poc.values().collect(),
+        };
+        for original in tasks.into_iter().filter(|task| {
             !task.ended()
                 && !self.ended_sessions.contains(&task.start_session)
                 && task.machine == disposition.machine

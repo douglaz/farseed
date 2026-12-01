@@ -39,6 +39,8 @@ struct Fixture {
     urls: Vec<String>,
     signed_requests: Vec<Value>,
     record_signatures: bool,
+    create_journal: Option<MemoryStorage>,
+    create_bodies: Vec<Value>,
     machines: Vec<Value>,
     payments: Vec<Value>,
     history_response: Option<Value>,
@@ -59,6 +61,20 @@ struct Fixture {
     account: String,
     clock: u64,
     fault_after: Option<(String, MemoryStorage, Fault)>,
+    // The catalogue's `honours_order_id` member on every templates reply, when set.
+    catalogue_claim: Option<Value>,
+    // A Honouring provider: a create repeating a seen Order ID returns the original machine.
+    honours: bool,
+    create_order_ids: Vec<Value>,
+    create_bytes: Vec<String>,
+    // Paths whose next request gets no HTTP answer at all (status 0), as a lost connection.
+    no_answer: Vec<String>,
+    // Paths whose next request is answered with this error status.
+    answer_errors: Vec<(String, u16)>,
+    // A one-request status from either of the above; the browser sets the status per request.
+    restore_status: Option<u16>,
+    // Answer detail, empty history and the quote for any machine in `machines`, not only 11 and 12.
+    any_vm_reads: bool,
 }
 impl Fixture {
     fn new(custom: bool) -> Self {
@@ -78,6 +94,8 @@ impl Fixture {
             urls: Vec::new(),
             signed_requests: Vec::new(),
             record_signatures: false,
+            create_journal: None,
+            create_bodies: Vec::new(),
             machines: Vec::new(),
             payments: Vec::new(),
             history_response: None,
@@ -96,10 +114,39 @@ impl Fixture {
             account: "a".repeat(64),
             clock: timestamp("2026-11-06T14:00:00Z").unwrap(),
             fault_after: None,
+            catalogue_claim: None,
+            honours: false,
+            create_order_ids: Vec::new(),
+            create_bytes: Vec::new(),
+            no_answer: Vec::new(),
+            answer_errors: Vec::new(),
+            restore_status: None,
+            any_vm_reads: false,
         }
     }
     fn count(&self, request: &str) -> usize {
         self.calls.iter().filter(|c| c.as_str() == request).count()
+    }
+    fn refuse_create_for_email(&mut self) {
+        let body = serde_json::to_vec(&json!({"error":protocol::EMAIL_REQUIRED})).unwrap();
+        self.order_response = Some((403, body));
+    }
+    fn finish_read(&mut self, method: &str, path: &str) {
+        if self
+            .fault_after
+            .as_ref()
+            .is_some_and(|(route, _, _)| route == &format!("{method} {path}"))
+        {
+            let (_, storage, fault) = self.fault_after.take().unwrap();
+            storage.fault(fault);
+        }
+        if self
+            .after_read_clock
+            .as_ref()
+            .is_some_and(|(route, _)| route == path)
+        {
+            self.clock = self.after_read_clock.take().unwrap().1;
+        }
     }
 }
 impl Api for Fixture {
@@ -156,6 +203,25 @@ impl Api for Fixture {
             .map(|(_, p)| format!("/api/v1/{p}"))
             .ok_or(REFUSED)?;
         self.calls.push(format!("{method} {path}"));
+        if let Some(status) = self.restore_status.take() {
+            self.status = status;
+        }
+        if let Some(index) = self.no_answer.iter().position(|silent| *silent == path) {
+            self.no_answer.remove(index);
+            self.restore_status = Some(self.status);
+            self.status = 0;
+            return Err("no answer".into());
+        }
+        if let Some(index) = self
+            .answer_errors
+            .iter()
+            .position(|(answered, _)| *answered == path)
+        {
+            let (_, status) = self.answer_errors.remove(index);
+            self.restore_status = Some(self.status);
+            self.status = status;
+            return Err(protocol::READ_REFUSED.into());
+        }
         let result = if let Some(error) = self.read_errors.remove(&path) {
             Err(error)
         } else if let Some(value) = self.read_values.remove(&path) {
@@ -178,6 +244,9 @@ impl Api for Fixture {
                     .ok_or_else(|| "channels unavailable".into()),
                 ("GET", "/api/v1/vm/templates") => {
                     if self.fail_catalogue {
+                        // An unavailable catalogue gives no HTTP answer.
+                        self.restore_status = Some(self.status);
+                        self.status = 0;
                         return Err("catalogue unavailable".into());
                     }
                     let mut fixed = if self.custom {
@@ -188,9 +257,11 @@ impl Api for Fixture {
                     if let Some(echo) = &self.response_echo {
                         fixed["name"] = echo.clone().into();
                     }
-                    Ok(
-                        json!({"templates":[fixed],"custom_template":[if self.custom { self.current_selection.offer.clone() } else { fixtures::custom() }]}),
-                    )
+                    let mut reply = json!({"templates":[fixed],"custom_template":[if self.custom { self.current_selection.offer.clone() } else { fixtures::custom() }]});
+                    if let Some(claim) = &self.catalogue_claim {
+                        reply["honours_order_id"] = claim.clone();
+                    }
+                    Ok(reply)
                 }
                 ("GET", "/api/v1/image") => Ok(json!([self.current_selection.image])),
                 ("POST", "/api/v1/vm/custom-template/price") => {
@@ -208,6 +279,52 @@ impl Api for Fixture {
                 }
                 ("GET", "/api/v1/vm") => Ok(json!(self.machines)),
                 ("POST", "/api/v1/vm" | "/api/v1/vm/custom-template") => {
+                    let sent_id = body.as_ref().map_or(Value::Null, |b| b["order_id"].clone());
+                    let repeat = self.create_order_ids.contains(&sent_id);
+                    self.create_order_ids.push(sent_id.clone());
+                    let sends = self
+                        .create_order_ids
+                        .iter()
+                        .filter(|id| **id == sent_id)
+                        .count();
+                    self.create_bytes
+                        .push(body.as_ref().map(Value::to_string).unwrap_or_default());
+                    if let Some(storage) = &self.create_journal {
+                        let store =
+                            unlock(MemoryStorage::with_files(storage.files()), &Fixed, pass())
+                                .await
+                                .unwrap();
+                        let events = purchase_events(&store);
+                        // Each send has its own durable intent, except a re-send of the same Order ID.
+                        let intents = events
+                            .iter()
+                            .filter(|event| matches!(event, Event::Procurement(Record::CreateSentWithOrderId { order_id, .. }) if json!(order_id) == sent_id))
+                            .count();
+                        let order_id = match events.last() {
+                            Some(Event::Procurement(
+                                record @ Record::CreateSentWithOrderId { order_id, .. },
+                            )) if intents == sends => {
+                                let encoded = serde_json::to_value(record).unwrap();
+                                assert_eq!(
+                                    encoded["create_sent_with_order_id"]["order_id"],
+                                    *order_id
+                                );
+                                order_id.clone()
+                            }
+                            // A re-send of a seen Order ID follows its own durable record.
+                            Some(Event::Procurement(Record::CreateResent { .. }))
+                                if repeat && intents < sends =>
+                            {
+                                let saved = store.procurement.as_ref().unwrap();
+                                assert!(saved.resent_at.is_some());
+                                saved.order_id.clone().unwrap()
+                            }
+                            _ => panic!("the create intent must be durable before the request"),
+                        };
+                        let body = body.unwrap();
+                        assert_eq!(body["order_id"], order_id);
+                        self.create_bodies.push(body);
+                    }
                     if let Some((status, body)) = self.order_response.take() {
                         self.status = status;
                         return Err(
@@ -217,6 +334,10 @@ impl Api for Fixture {
                                 protocol::ReadError::Refused("Provider mutation outcome unknown or browser access unavailable; the saved intent is retained. Use read-only Refresh/Resume to reconcile or remain paused; never retry the mutation.".into())
                             },
                         );
+                    }
+                    if self.honours && repeat && !self.machines.is_empty() {
+                        self.status = 200;
+                        return Ok(self.machines[0].clone());
                     }
                     self.clock += self.advance_before_create;
                     self.advance_before_create = 0;
@@ -277,25 +398,30 @@ impl Api for Fixture {
                 ("GET", "/api/v1/vm/11") => Ok(self.machines[0].clone()),
                 ("GET", "/api/v1/vm/12") => Ok(self.machines[1].clone()),
                 ("GET", "/api/v1/payment/aabb") => Ok(self.payments[0].clone()),
+                ("GET", other) if self.any_vm_reads => {
+                    let read = other.strip_prefix("/api/v1/vm/").and_then(|rest| {
+                        let (vm, tail) = rest.split_once('/').unwrap_or((rest, ""));
+                        Some((vm.parse::<u64>().ok()?, tail))
+                    });
+                    match read {
+                        Some((vm, "")) => self
+                            .machines
+                            .iter()
+                            .find(|machine| machine["id"] == vm)
+                            .cloned()
+                            .ok_or_else(|| "unexpected fixture route".into()),
+                        Some((_, "payments?limit=100&offset=0")) => Ok(json!([])),
+                        Some((_, "renew/quote?method=lightning&intervals=1")) => {
+                            Ok(serde_json::to_value(&self.billing_terms).unwrap())
+                        }
+                        _ => Err("unexpected fixture route".into()),
+                    }
+                }
                 _ => Err("unexpected fixture route".into()),
             };
             result.map_err(Into::into)
         };
-        if self
-            .fault_after
-            .as_ref()
-            .is_some_and(|(route, _, _)| route == &format!("{method} {path}"))
-        {
-            let (_, storage, fault) = self.fault_after.take().unwrap();
-            storage.fault(fault);
-        }
-        if self
-            .after_read_clock
-            .as_ref()
-            .is_some_and(|(route, _)| route == &path)
-        {
-            self.clock = self.after_read_clock.take().unwrap().1;
-        }
+        self.finish_read(method, &path);
         result
     }
 }
@@ -660,10 +786,7 @@ fn provisioning_history_empty_array_saves_quote_without_issuance() {
 fn provisioning_history_exactly_100_rows_is_incomplete() {
     let mut api = Fixture::new(false);
     api.payments = history_rows(100);
-    assert_history_refused(
-        &mut api,
-        "Payment history incomplete; Refresh without issuing another invoice.",
-    );
+    assert_history_refused(&mut api, INVOICE_HISTORY_INCOMPLETE);
 }
 
 #[test]
@@ -671,10 +794,7 @@ fn provisioning_history_101_through_128_rows_is_incomplete() {
     for count in [101, 127, 128] {
         let mut api = Fixture::new(false);
         api.payments = history_rows(count);
-        assert_history_refused(
-            &mut api,
-            "Payment history incomplete; Refresh without issuing another invoice.",
-        );
+        assert_history_refused(&mut api, INVOICE_HISTORY_INCOMPLETE);
     }
 }
 
@@ -682,14 +802,14 @@ fn provisioning_history_101_through_128_rows_is_incomplete() {
 fn provisioning_history_129_rows_exceeds_array_bound() {
     let mut api = Fixture::new(false);
     api.payments = history_rows(129);
-    assert_history_refused(&mut api, REFUSED);
+    assert_history_refused(&mut api, INVOICE_HISTORY_INCOMPLETE);
 }
 
 #[test]
 fn provisioning_history_nested_pagination_is_refused() {
     let mut api = Fixture::new(false);
     api.history_response = Some(json!({"data":[],"total":0,"limit":100,"offset":0}));
-    assert_history_refused(&mut api, REFUSED);
+    assert_history_refused(&mut api, INVOICE_HISTORY_INCOMPLETE);
 }
 
 #[test]
@@ -697,7 +817,7 @@ fn provisioning_history_other_nonarrays_are_refused() {
     for value in [Value::Null, json!(true), json!(0), json!(""), json!({})] {
         let mut api = Fixture::new(false);
         api.history_response = Some(value);
-        assert_history_refused(&mut api, REFUSED);
+        assert_history_refused(&mut api, INVOICE_HISTORY_INCOMPLETE);
     }
 }
 
@@ -708,7 +828,7 @@ fn provisioning_history_complete_multiple_rows_remain_ambiguous() {
         api.payments = history_rows(count);
         assert_history_refused(
             &mut api,
-            "Initial payment evidence conflicts or is ambiguous; no invoice issued.",
+            "The provider shows more than one invoice for this machine. This purchase is paused.",
         );
     }
 }
@@ -733,7 +853,7 @@ fn provisioning_history_duplicate_wrong_vm_and_missing_identity_are_refused() {
             // accepted, the row is unusable, and no payment or invoice results.
             assert_history_conflict(&mut api);
         } else {
-            assert_history_refused(&mut api, REFUSED);
+            assert_history_refused(&mut api, INVOICE_HISTORY_INCOMPLETE);
         }
     }
 }
@@ -744,7 +864,7 @@ fn assert_history_conflict(api: &mut Fixture) {
     api.empty_history_reads = 1;
     assert_eq!(
         block_on(s.procurement_resume(api, true)).unwrap_err(),
-        "Initial payment evidence conflicts or cannot be established from the saved one-period quote; no invoice issued."
+        INVOICE_TERMS_UNVERIFIED
     );
     assert_eq!(api.empty_history_reads, 0, "the adoption read happened");
     let p = s.procurement.as_ref().unwrap();
@@ -769,7 +889,7 @@ fn provisioning_history_missing_payment_terms_cannot_issue_invoice() {
     api.empty_history_reads = 1;
     assert_eq!(
         block_on(s.procurement_resume(&mut api, true)).unwrap_err(),
-        "Initial payment evidence conflicts or cannot be established from the saved one-period quote; no invoice issued."
+        INVOICE_TERMS_UNVERIFIED
     );
     assert_eq!(api.empty_history_reads, 0, "the adoption read happened");
     let p = s.procurement.as_ref().unwrap();
@@ -788,6 +908,7 @@ fn provisioning_fixed_and_custom_encrypted_same_identity_handoff_and_replay() {
     for custom in [false, true] {
         let mut s = ready();
         let mut api = Fixture::new(custom);
+        api.create_journal = Some(s.storage.clone());
         approve(&mut s, &mut api);
         let identity = s.procurement.as_ref().unwrap().identity.clone();
         let before = s.poc_identity_public_keys("machine-a", &identity).unwrap();
@@ -797,6 +918,23 @@ fn provisioning_fixed_and_custom_encrypted_same_identity_handoff_and_replay() {
                 .unwrap_err()
                 .contains("initial Lightning")
         );
+        let order_id = api.create_bodies[0]["order_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let groups: Vec<_> = order_id.split('-').collect();
+        assert_eq!(
+            groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
+            [8, 4, 4, 4, 12]
+        );
+        assert!(
+            groups
+                .iter()
+                .flat_map(|group| group.bytes())
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+        assert!(groups[2].starts_with('4'));
+        assert!(matches!(groups[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'));
         assert!(
             issue_invoice(&mut s, &mut api)
                 .unwrap_err()
@@ -805,6 +943,11 @@ fn provisioning_fixed_and_custom_encrypted_same_identity_handoff_and_replay() {
         api.payments[0]["is_paid"] = true.into();
         block_on(s.procurement_resume(&mut api, false)).unwrap();
         let mut loaded = reopen(&s);
+        assert_eq!(loaded.procurement, s.procurement);
+        assert_eq!(
+            loaded.procurement.as_ref().unwrap().order_id.as_deref(),
+            Some(order_id.as_str())
+        );
         block_on(loaded.procurement_resume(&mut api, false)).unwrap();
         assert_eq!(loaded.poc_target("machine-a"), s.poc_target("machine-a"));
         assert_eq!(loaded.poc_target("machine-a").unwrap().host, "192.0.2.10");
@@ -852,16 +995,32 @@ fn provisioning_lost_create_and_invoice_reconcile_without_resend() {
     let mut api = Fixture::new(false);
     api.lose_create = true;
     approve(&mut s, &mut api);
-    assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+    let order_message = "The provider hasn’t confirmed your machine order. The page hasn’t sent another order. Press “Check the order again” to see if your order went through.";
+    let invoice_message = "The provider hasn’t confirmed your invoice request. The page hasn’t requested another invoice. Press “Check the order again” to see if your invoice is ready.";
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        order_message
+    );
     let mut s = reopen(&s);
+    assert_eq!(s.procurement_view()["confirmation_message"], order_message);
     assert!(
         block_on(s.procurement_resume(&mut api, false))
             .unwrap_err()
             .contains("initial Lightning")
     );
+    assert_eq!(s.procurement_view()["phase"], "initial_invoice");
+    assert!(s.procurement_view()["payment"].is_null());
+    assert!(s.procurement_view()["confirmation_message"].is_null());
     api.lose_invoice = true;
-    assert!(issue_invoice(&mut s, &mut api).is_err());
+    assert_eq!(
+        issue_invoice(&mut s, &mut api).unwrap_err(),
+        invoice_message
+    );
     let mut s = reopen(&s);
+    assert_eq!(
+        s.procurement_view()["confirmation_message"],
+        invoice_message
+    );
     assert!(
         issue_invoice(&mut s, &mut api)
             .unwrap_err()
@@ -884,22 +1043,54 @@ fn provisioning_unknown_create_stays_read_only_across_reload_and_empty_conflicti
         api.lose_create = true;
         approve(&mut s, &mut api);
         assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+        let order_id = s.procurement.as_ref().unwrap().order_id.clone().unwrap();
         match mode {
             "empty" => api.machines.clear(),
             "incomplete" => {
                 api.machines[0].as_object_mut().unwrap().remove("ssh_key");
             }
             "conflicting" => api.machines[0]["image"]["id"] = 999.into(),
-            _ => api
-                .machines
-                .push(fixtures::vm(&fixtures::selection(false), 12)),
+            _ => {
+                let mut spare = fixtures::vm(&fixtures::selection(false), 12);
+                spare["expires"] = json!("2026-12-06T14:00:00Z");
+                api.machines.push(spare);
+            }
         }
         let mut s = reopen(&s);
+        let before = api.calls.len();
+        // Resume and checking the order again use the same read-only path here.
         for _ in 0..2 {
             assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
         }
+        assert_eq!(
+            api.calls[before..]
+                .iter()
+                .filter(|call| *call == "GET /api/v1/vm")
+                .count(),
+            2
+        );
+        assert!(api.calls[before..].iter().all(|call| matches!(
+            call.as_str(),
+            "GET /api/v1/vm"
+                | "GET /api/v1/vm/11"
+                | "GET /api/v1/vm/12"
+                | "GET /api/v1/vm/11/payments?limit=100&offset=0"
+                | "GET /api/v1/vm/12/payments?limit=100&offset=0"
+        )));
         assert_eq!(api.count("POST /api/v1/vm"), 1);
+        assert_eq!(
+            s.procurement.as_ref().unwrap().order_id.as_deref(),
+            Some(order_id.as_str())
+        );
         assert!(s.procurement.as_ref().unwrap().vm.is_none());
+        assert_eq!(
+            s.procurement.as_ref().unwrap().unverified_machines,
+            match mode {
+                "empty" | "incomplete" => vec![],
+                "multiple" => vec![11, 12],
+                _ => vec![11],
+            }
+        );
         assert!(
             block_on(s.procurement_select(
                 &mut api,
@@ -964,13 +1155,34 @@ fn provisioning_pre_send_gap_and_uncertain_identity_appends_never_create_twice()
         json!({"id":7,"name":"tau-0","created":"2026-11-06T14:00:00Z"}),
     )))
     .unwrap();
-    block_on(s.procurement_commit(Record::CreateSent(Create {
-        before: Vec::new(),
-        started: api.now(),
-    })))
+    let legacy: Record = serde_json::from_value(json!({
+        "create_sent": {"before": [], "started": api.now()}
+    }))
     .unwrap();
+    block_on(s.procurement_commit(legacy)).unwrap();
     let mut loaded = reopen(&s);
-    assert!(block_on(loaded.procurement_resume(&mut api, false)).is_err());
+    let purchase = loaded.procurement.as_ref().unwrap();
+    assert!(purchase.create.is_some());
+    assert!(purchase.order_id.is_none());
+    assert_eq!(loaded.procurement_view()["phase"], "create_uncertain");
+    assert_eq!(loaded.procurement, s.procurement);
+    let before = api.calls.len();
+    for _ in 0..2 {
+        assert_eq!(
+            block_on(loaded.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+    }
+    assert_eq!(&api.calls[before..], ["GET /api/v1/vm", "GET /api/v1/vm"]);
+    api.machines.push(fixtures::vm(&api.current_selection, 11));
+    assert!(
+        block_on(loaded.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    let reconciled = reopen(&loaded);
+    assert_eq!(reconciled.procurement_view()["vm_id"], 11);
+    assert!(reconciled.procurement.as_ref().unwrap().order_id.is_none());
     assert_eq!(api.count("POST /api/v1/vm"), 0);
     for fault in [Fault::Fail(1), Fault::LandThenFail(3)] {
         let mut s = ready();
@@ -1295,39 +1507,43 @@ fn provisioning_multiple_incomplete_and_conflicting_invoice_evidence_never_reiss
         api.lose_invoice = true;
         assert!(issue_invoice(&mut s, &mut api).is_err());
         let original = s.procurement.clone().unwrap();
-        match mode {
+        let reason = match mode {
             "multiple" => {
                 let mut second = api.payments[0].clone();
                 second["id"] = json!("aabc");
                 api.payments.push(second);
+                // Matching row fields alone cannot use two opaque wallet strings safely.
+                INVOICE_TERMS_UNVERIFIED
             }
             "incomplete" => {
                 api.payments[0].as_object_mut().unwrap().remove("time");
+                INVOICE_TERMS_UNVERIFIED
             }
             "conflicting" => {
                 api.payments[0]["amount"] = json!(2);
+                INVOICE_TERMS_UNVERIFIED
             }
-            _ => api.payments.clear(),
-        }
-        if mode == "multiple" {
-            // B947: a lost invoice reply is recovered from the provider's history by choosing one payment (the
-            // earliest by creation time, then id), so two unpaid invoices adopt "aabb" once and never reissue.
-            for _ in 0..2 {
-                let mut loaded = reopen(&s);
-                let _ = issue_invoice(&mut loaded, &mut api);
-                let p = loaded.procurement.as_ref().unwrap();
-                assert_eq!(p.payment.as_ref().unwrap()["id"], json!("aabb"));
-                assert_eq!(p.invoice, original.invoice);
-                assert_eq!(p.vm, original.vm);
-                s = loaded;
+            _ => {
+                api.payments.clear();
+                INVOICE_CONFIRMATION_MISSING
             }
-        } else {
-            for _ in 0..2 {
-                let mut loaded = reopen(&s);
-                assert!(issue_invoice(&mut loaded, &mut api).is_err());
-                assert_eq!(loaded.procurement, Some(original.clone()));
-                s = loaded;
-            }
+        };
+        for _ in 0..2 {
+            let mut loaded = reopen(&s);
+            assert_eq!(issue_invoice(&mut loaded, &mut api).unwrap_err(), reason);
+            let p = loaded.procurement.as_ref().unwrap();
+            assert_eq!(p.invoice, original.invoice);
+            assert_eq!(p.vm, original.vm);
+            assert_eq!(p.billing, original.billing);
+            assert!(p.payment.is_none());
+            assert_eq!(
+                p.invoice_history_ids,
+                api.payments
+                    .iter()
+                    .map(|row| row["id"].as_str().unwrap().to_owned())
+                    .collect()
+            );
+            s = loaded;
         }
         assert_eq!(
             api.count("GET /api/v1/vm/11/renew?method=lightning&intervals=1"),
@@ -1423,16 +1639,17 @@ fn provisioning_invoice_pre_send_gap_replays_without_issuance() {
         started: api.clock,
     })))
     .unwrap();
-    let original = s.procurement.clone();
+    let mut expected = s.procurement.clone().unwrap();
+    expected.invoice_history_at_ms = Some(api.now_millis());
     let mut loaded = reopen(&s);
     for _ in 0..2 {
-        assert!(
-            issue_invoice(&mut loaded, &mut api)
-                .unwrap_err()
-                .contains("never be reissued")
+        assert_eq!(
+            issue_invoice(&mut loaded, &mut api).unwrap_err(),
+            INVOICE_CONFIRMATION_MISSING
         );
     }
-    assert_eq!(loaded.procurement, original);
+    assert_eq!(loaded.procurement.as_ref(), Some(&expected));
+    assert_eq!(reopen(&loaded).procurement.as_ref(), Some(&expected));
     assert_eq!(
         api.count("GET /api/v1/vm/11/renew?method=lightning&intervals=1"),
         0
@@ -1707,12 +1924,14 @@ fn provisioning_outside_clock_evidence_preserves_uncertain_intent_without_resend
             approve(&mut s, &mut api);
             api.lose_create = lost;
             assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
-            let original = s.procurement.clone();
+            let mut expected = s.procurement.clone().unwrap();
             let mut loaded = reopen(&s);
             for _ in 0..2 {
                 assert!(block_on(loaded.procurement_resume(&mut api, false)).is_err());
             }
-            assert_eq!(loaded.procurement, original);
+            expected.unverified_machines = vec![11];
+            assert_eq!(loaded.procurement.as_ref(), Some(&expected));
+            assert_eq!(reopen(&loaded).procurement.as_ref(), Some(&expected));
             assert!(loaded.procurement.as_ref().unwrap().vm.is_none());
             assert_eq!(api.count("POST /api/v1/vm"), 1);
         }
@@ -1849,12 +2068,14 @@ fn provisioning_existing_paid_or_unpaid_initial_history_reuses_authoritative_quo
         let mut api = Fixture::new(false);
         approve(&mut s, &mut api);
         api.fault_after = Some((
-            "POST /api/v1/vm".into(),
+            "GET /api/v1/vm/11/payments?limit=100&offset=0".into(),
             s.storage.clone(),
             Fault::LandThenFail(3),
         ));
         assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
         let mut loaded = reopen(&s);
+        assert_eq!(loaded.procurement_view()["vm_id"], 11);
+        assert!(loaded.procurement_view()["billing"].is_null());
         let mut payment = fixtures::payment(11);
         payment["is_paid"] = json!(paid);
         api.payments.push(payment);
@@ -1883,7 +2104,7 @@ fn provisioning_billing_intent_requires_saved_terms_and_failed_quote_append_send
     let mut api = Fixture::new(false);
     approve(&mut s, &mut api);
     api.fault_after = Some((
-        "POST /api/v1/vm".into(),
+        "GET /api/v1/vm/11/payments?limit=100&offset=0".into(),
         s.storage.clone(),
         Fault::LandThenFail(3),
     ));
@@ -2977,11 +3198,7 @@ fn provisioning_i49_order_403_exact_refusal_clears_intent_other_text_stays_uncer
                 assert_eq!(s.procurement_view()["phase"], "email_verification");
                 assert_eq!(i49_email_records(&s), vec![json!("create_email_refused")]);
             } else {
-                assert!(
-                    result
-                        .unwrap_err()
-                        .contains("Provider mutation outcome unknown")
-                );
+                assert_eq!(result.unwrap_err(), ORDER_CONFIRMATION_MISSING);
                 assert!(s.procurement.as_ref().unwrap().create.is_some());
                 assert!(!s.procurement_email_eligible());
                 assert_eq!(s.procurement_view()["phase"], "create_uncertain");
@@ -2998,7 +3215,7 @@ fn provisioning_i49_order_403_exact_refusal_clears_intent_other_text_stays_uncer
                 result.unwrap();
                 assert!(loaded.procurement_email_eligible());
             } else {
-                assert!(result.unwrap_err().contains("Create outcome unknown"));
+                assert_eq!(result.unwrap_err(), ORDER_CONFIRMATION_MISSING);
                 assert_eq!(loaded.procurement, s.procurement);
             }
             assert_eq!(
@@ -3030,6 +3247,107 @@ fn provisioning_i49_order_403_exact_refusal_clears_intent_other_text_stays_uncer
         assert!(!protocol::decoded_email_required(
             method, path, status, body
         ));
+    }
+}
+
+#[test]
+fn provisioning_order_id_survives_email_refusal_and_changes_with_new_approval() {
+    for custom in [false, true] {
+        let mut s = ready();
+        let mut api = Fixture::new(custom);
+        api.create_journal = Some(s.storage.clone());
+        api.refuse_create_for_email();
+        approve(&mut s, &mut api);
+        block_on(s.procurement_resume(&mut api, false)).unwrap();
+        assert_eq!(api.create_bodies.len(), 1);
+        let order_id = api.create_bodies[0]["order_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(s.procurement.as_ref().unwrap().create.is_none());
+        assert_eq!(i49_email_records(&s), [json!("create_email_refused")]);
+
+        let mut s = i49_assert_replay(&s);
+        assert_eq!(
+            s.procurement.as_ref().unwrap().order_id.as_deref(),
+            Some(order_id.as_str())
+        );
+        api.create_journal = Some(s.storage.clone());
+        api.status = 200;
+        api.email_account = Some(i49_account(true, I49_EMAIL));
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning")
+        );
+        assert_eq!(api.create_bodies.len(), 2);
+        assert_eq!(api.create_bodies[0], api.create_bodies[1]);
+        assert_eq!(s.procurement_view()["vm_id"], 11);
+
+        disappear(&mut api);
+        block_on(s.procurement_close(&mut api)).unwrap();
+        let mut s = i49_assert_replay(&s);
+        assert_eq!(
+            s.closed_purchases.last().unwrap().order_id.as_deref(),
+            Some(order_id.as_str())
+        );
+        api.create_journal = Some(s.storage.clone());
+        approve(&mut s, &mut api);
+        // Refuse the new order before creating a machine so the fixture can keep using VM 11.
+        api.refuse_create_for_email();
+        block_on(s.procurement_resume(&mut api, false)).unwrap();
+        assert_eq!(api.create_bodies.len(), 3);
+        assert_ne!(api.create_bodies[2]["order_id"], order_id);
+        i49_assert_replay(&s);
+    }
+}
+
+#[test]
+fn provisioning_order_id_changes_when_terms_are_reapproved_after_email_refusal() {
+    for custom in [false, true] {
+        let mut s = ready();
+        let mut api = Fixture::new(custom);
+        api.create_journal = Some(s.storage.clone());
+        api.refuse_create_for_email();
+        approve(&mut s, &mut api);
+        block_on(s.procurement_resume(&mut api, false)).unwrap();
+        assert_eq!(api.create_bodies.len(), 1);
+        let refused_id = api.create_bodies[0]["order_id"].clone();
+        let identity = s.procurement.as_ref().unwrap().identity.clone();
+        assert_eq!(i49_email_records(&s), [json!("create_email_refused")]);
+
+        let mut s = i49_assert_replay(&s);
+        api.status = 200;
+        api.email_account = Some(i49_account(true, I49_EMAIL));
+        api.current_selection.charge.amount *= 2;
+        if !custom {
+            api.current_selection.offer["cost_plan"]["amount"] =
+                api.current_selection.charge.amount.into();
+        }
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("review and approve")
+        );
+        assert_eq!(s.procurement_view()["phase"], "terms_changed");
+        assert_eq!(api.create_bodies.len(), 1);
+        assert_eq!(
+            s.procurement.as_ref().unwrap().order_id.as_deref(),
+            refused_id.as_str()
+        );
+
+        block_on(s.procurement_approve(&mut api, approval())).unwrap();
+        let mut s = i49_assert_replay(&s);
+        api.create_journal = Some(s.storage.clone());
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning")
+        );
+        assert_eq!(api.create_bodies.len(), 2);
+        assert_ne!(api.create_bodies[1]["order_id"], refused_id);
+        assert_eq!(s.procurement.as_ref().unwrap().identity, identity);
+        assert_eq!(s.procurement_view()["vm_id"], 11);
     }
 }
 
@@ -3348,11 +3666,22 @@ fn provisioning_close_provider_refusals_keep_only_dispatched_protections() {
         let before = s.next;
         assert!(block_on(s.procurement_close(&mut api)).is_err(), "{case}");
         assert_eq!(api.calls.len(), expected, "{case}");
-        assert_eq!(s.next, before);
-        assert_eq!(s.procurement, p);
+        let mut p = p.unwrap();
+        if case == "inventory-over-bound" {
+            assert_eq!(s.next, before + 1);
+            p.unverified_machines = (101..=108).collect();
+            assert!(matches!(
+                purchase_events(&s).last().unwrap(),
+                Event::Procurement(Record::MachineEvidenceObserved { vm_ids })
+                    if *vm_ids == p.unverified_machines
+            ));
+        } else {
+            assert_eq!(s.next, before);
+        }
+        assert_eq!(s.procurement.as_ref(), Some(&p));
         assert_eq!(s.dispatch.setup_view(), setup);
         assert_eq!(s.allocation(), &allocation);
-        assert_eq!(reopen(&s).procurement, p);
+        assert_eq!(reopen(&s).procurement, Some(p));
     }
 }
 
@@ -3870,6 +4199,824 @@ fn provisioning_legacy_request_fingerprints_replay_without_changing_purchase() {
         serde_json::to_value(purchase_events(&restored).last().unwrap()).unwrap(),
         serde_json::to_value(&event).unwrap()
     );
+}
+
+fn honour_events(s: &Store<MemoryStorage>) -> Vec<Value> {
+    purchase_events(s)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Procurement(
+                ref record @ (Record::CreateSentWithOrderId { .. }
+                | Record::CreateResent { .. }
+                | Record::ResendRefused
+                | Record::ResendAnswered { .. }),
+            ) => Some(serde_json::to_value(record).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+fn has_event(events: &[Value], name: &str) -> bool {
+    events
+        .iter()
+        .any(|record| record == &json!(name) || record.get(name).is_some())
+}
+const MAIN_ORDER_ID: &str = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+
+#[test]
+fn provisioning_honours_order_id_is_saved_only_from_an_explicit_true_before_the_first_send() {
+    for claim in [
+        None,
+        Some(json!(false)),
+        Some(json!(null)),
+        Some(json!("true")),
+        Some(json!(1)),
+        Some(json!(true)),
+    ] {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.catalogue_claim = claim.clone();
+        api.create_journal = Some(s.storage.clone());
+        approve(&mut s, &mut api);
+        let reads = api.count("GET /api/v1/vm/templates");
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning")
+        );
+        // The first send uses the catalogue read it always made: no extra request.
+        assert_eq!(api.count("GET /api/v1/vm/templates"), reads + 1);
+        assert_eq!(api.count("POST /api/v1/vm"), 1);
+        let honours = claim == Some(json!(true));
+        let saved = honour_events(&s);
+        assert_eq!(saved.len(), 1, "{claim:?}");
+        assert_eq!(
+            saved[0]["create_sent_with_order_id"].get("honours_order_id"),
+            honours.then_some(&json!(true)),
+            "{claim:?}"
+        );
+        assert_eq!(s.procurement.as_ref().unwrap().honours_order_id, honours);
+        assert_eq!(reopen(&s).procurement, s.procurement);
+    }
+    // Selection and approval see one claim, the first send's own read another: the latter is saved.
+    for (approval_claim, send_claim) in [(json!(true), json!(false)), (json!(false), json!(true))] {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.catalogue_claim = Some(approval_claim);
+        approve(&mut s, &mut api);
+        api.catalogue_claim = Some(send_claim.clone());
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning")
+        );
+        assert_eq!(
+            s.procurement.as_ref().unwrap().honours_order_id,
+            send_claim == json!(true)
+        );
+    }
+}
+
+#[test]
+fn provisioning_uncertain_purchase_saved_without_the_capability_recovers_read_only() {
+    for (mut shape, started) in [
+        (
+            json!({"create_sent_with_order_id": {"intent": {"before": [], "started": 0}, "order_id": MAIN_ORDER_ID}}),
+            "/create_sent_with_order_id/intent/started",
+        ),
+        (
+            json!({"create_sent": {"before": [], "started": 0}}),
+            "/create_sent/started",
+        ),
+    ] {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.catalogue_claim = Some(json!(true));
+        api.honours = true;
+        approve(&mut s, &mut api);
+        block_on(s.procurement_commit(Record::RegistrationSent)).unwrap();
+        block_on(s.procurement_commit(Record::Registered(
+            json!({"id":7,"name":"tau-0","created":"2026-11-06T14:00:00Z"}),
+        )))
+        .unwrap();
+        // The shapes the build on main writes: no capability member.
+        *shape.pointer_mut(started).unwrap() = json!(api.now());
+        let record: Record = serde_json::from_value(shape).unwrap();
+        block_on(s.procurement_commit(record)).unwrap();
+        let mut loaded = reopen(&s);
+        assert!(!loaded.procurement.as_ref().unwrap().honours_order_id);
+        let before = api.calls.len();
+        for _ in 0..2 {
+            assert_eq!(
+                block_on(loaded.procurement_resume(&mut api, false)).unwrap_err(),
+                ORDER_CONFIRMATION_MISSING
+            );
+        }
+        assert_eq!(&api.calls[before..], ["GET /api/v1/vm", "GET /api/v1/vm"]);
+        assert_eq!(api.count("POST /api/v1/vm"), 0);
+        assert!(honour_events(&loaded).len() <= 1);
+    }
+}
+
+#[test]
+fn provisioning_honouring_provider_gets_one_resend_with_the_saved_order_id_and_bytes() {
+    for (custom, recorded) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut s = ready();
+        let mut api = Fixture::new(custom);
+        api.catalogue_claim = Some(json!(true));
+        api.honours = true;
+        if recorded {
+            api.lose_create = true;
+        } else {
+            api.order_response = Some((0, Vec::new()));
+        }
+        approve(&mut s, &mut api);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+        api.lose_create = false;
+        api.status = 200;
+        assert_eq!(api.machines.len(), usize::from(recorded));
+        let route = if custom {
+            "POST /api/v1/vm/custom-template"
+        } else {
+            "POST /api/v1/vm"
+        };
+        let mut s = reopen(&s);
+        api.create_journal = Some(s.storage.clone());
+        let before = api.calls.len();
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning")
+        );
+        // The fixture found `create_resent` durable when the re-send arrived.
+        assert_eq!(api.create_bodies.len(), 1);
+        let after: Vec<_> = api.calls[before..].iter().map(String::as_str).collect();
+        // The fresh catalogue read comes first; the one create follows the first send's reads.
+        assert_eq!(after[0], "GET /api/v1/vm/templates");
+        assert_eq!(after.iter().filter(|call| **call == route).count(), 1);
+        let create_at = after.iter().position(|call| *call == route).unwrap();
+        assert!(
+            after[..create_at]
+                .iter()
+                .all(|call| call.starts_with("GET ") || call.ends_with("/price"))
+        );
+        assert_eq!(api.count(route), 2);
+        assert_eq!(api.create_bytes[0], api.create_bytes[1]);
+        assert_eq!(api.create_order_ids[0], api.create_order_ids[1]);
+        assert_eq!(
+            api.create_order_ids[0],
+            json!(s.procurement.as_ref().unwrap().order_id.clone().unwrap())
+        );
+        assert_eq!(api.machines.len(), 1);
+        assert_eq!(s.procurement_view()["vm_id"], 11);
+        assert_eq!(s.procurement_view()["phase"], "initial_invoice");
+        assert!(s.procurement.as_ref().unwrap().resent_at.is_some());
+        assert!(has_event(&honour_events(&s), "create_resent"));
+        let mut s = reopen(&s);
+        assert_eq!(s.procurement_view()["vm_id"], 11);
+        let _ = block_on(s.procurement_resume(&mut api, false));
+        assert_eq!(api.count(route), 2, "a later check never sends again");
+    }
+}
+
+#[test]
+fn provisioning_resend_needs_a_fresh_explicit_true_on_the_approved_terms() {
+    for case in ["false", "null", "string", "absent", "failed", "price"] {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.catalogue_claim = Some(json!(true));
+        api.honours = true;
+        api.lose_create = true;
+        approve(&mut s, &mut api);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+        api.lose_create = false;
+        match case {
+            "false" => api.catalogue_claim = Some(json!(false)),
+            "null" => api.catalogue_claim = Some(json!(null)),
+            "string" => api.catalogue_claim = Some(json!("true")),
+            "absent" => api.catalogue_claim = None,
+            "failed" => api.fail_catalogue = true,
+            _ => api.current_selection.offer["cost_plan"]["amount"] = json!(2000000),
+        }
+        let mut s = reopen(&s);
+        let before = api.calls.len();
+        let result = block_on(s.procurement_resume(&mut api, false));
+        assert_eq!(api.count("POST /api/v1/vm"), 1, "{case}");
+        assert!(
+            api.calls[before..]
+                .iter()
+                .all(|call| call.starts_with("GET ")),
+            "{case}"
+        );
+        // Today's read-only check still attaches the recorded machine.
+        assert!(result.unwrap_err().contains("initial Lightning"), "{case}");
+        assert_eq!(s.procurement_view()["vm_id"], 11, "{case}");
+        // An answered read ends re-sending; a failed read only skips it this time.
+        assert_eq!(
+            s.procurement.as_ref().unwrap().honours_order_id,
+            case == "failed",
+            "{case}"
+        );
+        assert_eq!(
+            has_event(&honour_events(&s), "resend_refused"),
+            case != "failed",
+            "{case}"
+        );
+        assert!(!has_event(&honour_events(&s), "create_resent"), "{case}");
+    }
+}
+
+#[test]
+fn provisioning_refused_resend_pauses_with_the_same_order_id_and_never_creates_again() {
+    for status in [409u16, 404, 403] {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.catalogue_claim = Some(json!(true));
+        api.honours = true;
+        api.order_response = Some((0, Vec::new()));
+        approve(&mut s, &mut api);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+        api.status = 200;
+        let order_id = s.procurement.as_ref().unwrap().order_id.clone().unwrap();
+        let body = if status == 403 {
+            serde_json::to_vec(&json!({"error":protocol::EMAIL_REQUIRED})).unwrap()
+        } else {
+            serde_json::to_vec(&json!({"error":"order_id has already been used"})).unwrap()
+        };
+        api.order_response = Some((status, body));
+        let mut s = reopen(&s);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING,
+            "{status}"
+        );
+        api.status = 200;
+        assert_eq!(api.count("POST /api/v1/vm"), 2);
+        let saved = s.procurement.as_ref().unwrap();
+        assert!(!saved.honours_order_id);
+        assert_eq!(saved.order_id.as_deref(), Some(order_id.as_str()));
+        // One record carries the answer and the refusal, so no interruption can split them.
+        let events = honour_events(&s);
+        assert_eq!(
+            events.last().unwrap(),
+            &json!({"resend_answered": {"refused": true}}),
+            "{status}"
+        );
+        assert!(!has_event(&events, "resend_refused"), "{status}");
+        assert!(saved.resend_answered);
+        assert_eq!(saved.resend_vm, None);
+        assert_eq!(s.procurement_view()["phase"], "create_uncertain");
+        assert_eq!(
+            s.procurement_view()["confirmation_message"],
+            ORDER_CONFIRMATION_MISSING
+        );
+        let mut s = reopen(&s);
+        let before = api.calls.len();
+        for _ in 0..2 {
+            assert_eq!(
+                block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+                ORDER_CONFIRMATION_MISSING
+            );
+        }
+        // Later checks only read: no fresh catalogue read, no create.
+        assert_eq!(&api.calls[before..], ["GET /api/v1/vm", "GET /api/v1/vm"]);
+        assert!(block_on(s.procurement_approve(&mut api, approval())).is_err());
+        assert_eq!(api.count("POST /api/v1/vm"), 2);
+        assert_eq!(
+            s.procurement.as_ref().unwrap().order_id.as_deref(),
+            Some(order_id.as_str())
+        );
+    }
+}
+
+#[test]
+fn provisioning_machine_made_by_a_late_resend_attaches_and_replays() {
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    api.catalogue_claim = Some(json!(true));
+    api.honours = true;
+    api.order_response = Some((0, Vec::new()));
+    approve(&mut s, &mut api);
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        ORDER_CONFIRMATION_MISSING
+    );
+    api.status = 200;
+    // Ten minutes later the first Order never reached the provider; the re-send makes it.
+    api.clock += 600;
+    api.created = Some("2026-11-06T14:10:00Z".into());
+    let mut s = reopen(&s);
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    assert_eq!(s.procurement.as_ref().unwrap().resent_at, Some(api.clock));
+    assert_eq!(s.procurement_view()["vm_id"], 11);
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, s.procurement);
+    assert_eq!(api.count("POST /api/v1/vm"), 2);
+}
+
+#[test]
+fn provisioning_new_capability_members_cannot_be_prefilled_and_a_new_first_send_resets_them() {
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    approve(&mut s, &mut api);
+    let last = s.records().last().unwrap();
+    let event = purchase_events(&s).pop();
+    let Some(Event::Procurement(Record::Approved(approved))) = &event else {
+        panic!("the approval is the last event");
+    };
+    let mut files = s.storage.files();
+    files.remove(&last.to_string());
+    let before = block_on(unlock(MemoryStorage::with_files(files), &Fixed, pass())).unwrap();
+    assert!(
+        before
+            .procurement_projection(&Record::Approved(approved.clone()))
+            .is_ok()
+    );
+    for (member, value) in [
+        ("honours_order_id", json!(true)),
+        ("resent_at", json!(api.now())),
+        ("resend_answered", json!(true)),
+        ("lost_resent_at", json!(api.now())),
+        ("resend_vm", json!(11)),
+    ] {
+        let mut prefilled = serde_json::to_value(&**approved).unwrap();
+        prefilled[member] = value;
+        let prefilled: Purchase = serde_json::from_value(prefilled).unwrap();
+        assert!(
+            before
+                .procurement_projection(&Record::Approved(Box::new(prefilled)))
+                .is_err(),
+            "{member}"
+        );
+    }
+    // A re-send record needs a saved true; after an email refusal the next first send starts afresh.
+    api.catalogue_claim = Some(json!(true));
+    api.order_response = Some((0, Vec::new()));
+    assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+    api.status = 200;
+    let order_id = s.procurement.as_ref().unwrap().order_id.clone().unwrap();
+    assert!(s.procurement.as_ref().unwrap().honours_order_id);
+    block_on(s.procurement_commit(Record::CreateResent { at: api.now() })).unwrap();
+    assert!(block_on(s.procurement_commit(Record::CreateResent { at: api.now() - 1 })).is_err());
+    block_on(s.procurement_commit(Record::CreateEmailRefused)).unwrap();
+    assert!(block_on(s.procurement_commit(Record::ResendRefused)).is_err());
+    block_on(s.procurement_commit(Record::EmailVerified)).unwrap();
+    block_on(s.procurement_commit(Record::CreateSentWithOrderId {
+        intent: Create {
+            before: Vec::new(),
+            started: api.now(),
+        },
+        order_id: order_id.clone(),
+        honours_order_id: false,
+    }))
+    .unwrap();
+    let saved = s.procurement.as_ref().unwrap();
+    assert_eq!(saved.resent_at, None);
+    assert!(!saved.honours_order_id);
+    assert_eq!(saved.order_id.as_deref(), Some(order_id.as_str()));
+    assert!(block_on(s.procurement_commit(Record::CreateResent { at: api.now() })).is_err());
+    assert_eq!(reopen(&s).procurement, s.procurement);
+}
+
+/// A purchase whose first send to a Honouring provider got no reply and made no machine.
+fn lost_first_send(custom: bool) -> (Store<MemoryStorage>, Fixture) {
+    let mut s = ready();
+    let mut api = Fixture::new(custom);
+    api.catalogue_claim = Some(json!(true));
+    api.honours = true;
+    api.order_response = Some((0, Vec::new()));
+    approve(&mut s, &mut api);
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        ORDER_CONFIRMATION_MISSING
+    );
+    api.status = 200;
+    assert!(api.machines.is_empty());
+    (s, api)
+}
+
+fn commit(s: &mut Store<MemoryStorage>, record: Record) -> Result<(), String> {
+    block_on(s.procurement_commit(record))
+}
+
+#[test]
+fn provisioning_resend_keeps_the_machine_its_reply_names_over_a_lower_matching_machine() {
+    for case in ["returned", "no_resend", "foreign"] {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.catalogue_claim = Some(json!(case != "no_resend"));
+        api.honours = true;
+        api.lose_create = true;
+        approve(&mut s, &mut api);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+        api.lose_create = false;
+        // Beside the Order's machine 11, a second matching unpaid machine with the lower id 10.
+        let mut twin = api.machines[0].clone();
+        twin["id"] = json!(10);
+        api.machines.push(twin);
+        api.any_vm_reads = true;
+        if case == "foreign" {
+            // The re-send's reply names machine 9 under another key, which no check can verify.
+            let mut foreign = api.machines[0].clone();
+            foreign["id"] = json!(9);
+            foreign["ssh_key"]["id"] = json!(8);
+            api.read_values.insert("/api/v1/vm".into(), foreign);
+        }
+        let mut s = reopen(&s);
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning"),
+            "{case}"
+        );
+        let (used, spare) = if case == "returned" {
+            (11, 10)
+        } else {
+            (10, 11)
+        };
+        assert_eq!(s.procurement_view()["vm_id"], used, "{case}");
+        assert_eq!(
+            s.procurement_view()["duplicate_orders"],
+            json!([spare]),
+            "{case}"
+        );
+        let named = honour_events(&s)
+            .into_iter()
+            .find_map(|event| event.get("resend_answered").cloned());
+        let expected = match case {
+            "returned" => Some(json!({"vm_id": 11})),
+            "foreign" => Some(json!({"vm_id": 9})),
+            _ => None,
+        };
+        assert_eq!(named, expected, "{case}");
+        assert_eq!(
+            api.count("POST /api/v1/vm"),
+            if case == "no_resend" { 1 } else { 2 },
+            "{case}"
+        );
+        assert_eq!(reopen(&s).procurement, s.procurement, "{case}");
+    }
+}
+
+#[test]
+fn provisioning_resend_answer_needs_a_resend_and_is_recorded_once_per_send() {
+    let (mut s, api) = lost_first_send(false);
+    let now = api.now();
+    let answer = |vm_id: Option<u64>, refused: bool| Record::ResendAnswered { vm_id, refused };
+    assert!(
+        commit(&mut s, answer(Some(11), false)).is_err(),
+        "no re-send yet"
+    );
+    commit(&mut s, Record::CreateResent { at: now }).unwrap();
+    assert!(commit(&mut s, answer(Some(0), false)).is_err());
+    assert!(
+        commit(&mut s, answer(Some(11), true)).is_err(),
+        "a refusal names no machine"
+    );
+    commit(&mut s, answer(Some(11), false)).unwrap();
+    assert!(
+        commit(&mut s, answer(Some(12), false)).is_err(),
+        "one answer per re-send"
+    );
+    let saved = s.procurement.as_ref().unwrap();
+    assert!(saved.resend_answered && saved.honours_order_id);
+    assert_eq!(saved.resend_vm, Some(11));
+    // The latest reply that names a machine wins; a reply naming none keeps it.
+    commit(&mut s, Record::CreateResent { at: now + 10 }).unwrap();
+    assert!(!s.procurement.as_ref().unwrap().resend_answered);
+    commit(&mut s, answer(None, false)).unwrap();
+    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(11));
+    commit(&mut s, Record::CreateResent { at: now + 20 }).unwrap();
+    commit(&mut s, answer(Some(12), false)).unwrap();
+    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(12));
+    // A refusal answers the re-send and ends re-sending in the same record.
+    commit(&mut s, Record::CreateResent { at: now + 30 }).unwrap();
+    commit(&mut s, answer(None, true)).unwrap();
+    let saved = s.procurement.as_ref().unwrap();
+    assert!(saved.resend_answered && !saved.honours_order_id);
+    assert_eq!(saved.resend_vm, Some(12));
+    assert!(commit(&mut s, Record::ResendRefused).is_err());
+    assert!(commit(&mut s, Record::CreateResent { at: now + 40 }).is_err());
+    assert_eq!(reopen(&s).procurement, s.procurement);
+}
+
+#[test]
+fn provisioning_stop_counts_five_minutes_from_the_latest_unanswered_send() {
+    let (mut s, mut api) = lost_first_send(false);
+    let started = s
+        .procurement
+        .as_ref()
+        .unwrap()
+        .create
+        .as_ref()
+        .unwrap()
+        .started;
+    let after = |s: &Store<MemoryStorage>| stop_after(s.procurement.as_ref().unwrap());
+    assert_eq!(after(&s), Some(started + 300));
+    assert_eq!(s.procurement_view()["stop_after"], started + 300);
+    commit(&mut s, Record::CreateResent { at: started + 100 }).unwrap();
+    assert_eq!(after(&s), Some(started + 400), "a lost re-send moves Stop");
+    let none = Record::ResendAnswered {
+        vm_id: None,
+        refused: false,
+    };
+    commit(&mut s, none.clone()).unwrap();
+    assert_eq!(
+        after(&s),
+        Some(started + 300),
+        "an answered re-send leaves the first send"
+    );
+    commit(&mut s, Record::CreateResent { at: started + 200 }).unwrap();
+    commit(&mut s, Record::CreateResent { at: started + 260 }).unwrap();
+    assert_eq!(after(&s), Some(started + 560));
+    commit(&mut s, none).unwrap();
+    assert_eq!(
+        after(&s),
+        Some(started + 500),
+        "the latest earlier lost re-send"
+    );
+    assert_eq!(s.procurement_view()["stop_after"], started + 500);
+    let mut s = reopen(&s);
+    assert_eq!(after(&s), Some(started + 500));
+    // A re-send withdraws an earlier Stop offer.
+    s.procurement_recovery.stop = Some(Stopped {
+        checked_at: started + 300,
+        stage: StopStage::BeforeMachine,
+        read_status: 200,
+        failing_ids: Vec::new(),
+        history: Vec::new(),
+    });
+    commit(&mut s, Record::CreateResent { at: started + 270 }).unwrap();
+    assert!(s.procurement_recovery.stop.is_none());
+    assert!(s.procurement_view()["stop"].is_null());
+    // A check inside the latest unanswered send's five minutes offers no Stop, though the first send's have passed;
+    // the catalogue gives no answer, so the check sends nothing and reads as today.
+    api.fail_catalogue = true;
+    for (at, offered) in [(started + 569, false), (started + 570, true)] {
+        api.clock = at;
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+        assert_eq!(!s.procurement_view()["stop"].is_null(), offered, "{at}");
+    }
+    assert_eq!(s.procurement_view()["stop"]["stage"], "before_machine");
+    assert!(!has_event(&honour_events(&s), "resend_refused"));
+    api.fail_catalogue = false;
+    // Stop itself is refused before the latest unanswered send's five minutes.
+    api.clock = started + 569;
+    let reads = api.calls.len();
+    assert!(block_on(s.procurement_stop(&mut api, StopStage::BeforeMachine)).is_err());
+    assert_eq!(api.calls.len(), reads, "refused before any read");
+    api.clock = started + 570;
+    block_on(s.procurement_stop(&mut api, StopStage::BeforeMachine)).unwrap();
+    assert!(s.procurement.is_none());
+    assert!(closed_message(s.closed_purchases.last().unwrap(), false).starts_with("Stopped:"));
+}
+
+#[test]
+fn provisioning_stop_saved_by_the_build_on_main_after_a_lost_resend_still_replays() {
+    let (mut s, _api) = lost_first_send(false);
+    let started = s
+        .procurement
+        .as_ref()
+        .unwrap()
+        .create
+        .as_ref()
+        .unwrap()
+        .started;
+    commit(&mut s, Record::CreateResent { at: started + 100 }).unwrap();
+    // The build on main stopped at the first send's five minutes, before the re-send's.
+    commit(
+        &mut s,
+        Record::PurchaseStopped(Stopped {
+            checked_at: started + 300,
+            stage: StopStage::BeforeMachine,
+            read_status: 200,
+            failing_ids: Vec::new(),
+            history: Vec::new(),
+        }),
+    )
+    .unwrap();
+    let loaded = reopen(&s);
+    assert!(loaded.procurement.is_none());
+    assert_eq!(loaded.closed_purchases, s.closed_purchases);
+}
+
+#[test]
+fn provisioning_refusal_before_resend_comes_from_the_first_answer_without_the_terms() {
+    // (case, custom, refused, the fresh reads of the first check before its inventory read)
+    let cases: [(&str, bool, bool, &[&str]); 9] = [
+        ("false", false, true, &["GET /api/v1/vm/templates"]),
+        ("withdrawn", false, true, &["GET /api/v1/vm/templates"]),
+        ("price", false, true, &["GET /api/v1/vm/templates"]),
+        (
+            "image_gone",
+            false,
+            true,
+            &["GET /api/v1/vm/templates", "GET /api/v1/image"],
+        ),
+        (
+            "image_error",
+            false,
+            true,
+            &["GET /api/v1/vm/templates", "GET /api/v1/image"],
+        ),
+        (
+            "catalogue_silent",
+            false,
+            false,
+            &["GET /api/v1/vm/templates"],
+        ),
+        (
+            "image_silent",
+            false,
+            false,
+            &["GET /api/v1/vm/templates", "GET /api/v1/image"],
+        ),
+        (
+            "price_bad",
+            true,
+            true,
+            &[
+                "GET /api/v1/vm/templates",
+                "GET /api/v1/image",
+                "POST /api/v1/vm/custom-template/price",
+            ],
+        ),
+        (
+            "price_silent",
+            true,
+            false,
+            &[
+                "GET /api/v1/vm/templates",
+                "GET /api/v1/image",
+                "POST /api/v1/vm/custom-template/price",
+            ],
+        ),
+    ];
+    for (case, custom, refused, reads) in cases {
+        let (s, mut api) = lost_first_send(custom);
+        match case {
+            "false" => api.catalogue_claim = Some(json!(false)),
+            "withdrawn" => api.current_selection.offer["id"] = json!(99),
+            "price" => api.current_selection.offer["cost_plan"]["amount"] = json!(2000000),
+            "image_gone" => api.current_selection.image["id"] = json!(98),
+            "image_error" => api.answer_errors.push(("/api/v1/image".into(), 500)),
+            "catalogue_silent" => api.no_answer.push("/api/v1/vm/templates".into()),
+            "image_silent" => api.no_answer.push("/api/v1/image".into()),
+            "price_bad" => {
+                api.read_values.insert(
+                    "/api/v1/vm/custom-template/price".into(),
+                    json!({"unexpected": 1}),
+                );
+            }
+            _ => api
+                .no_answer
+                .push("/api/v1/vm/custom-template/price".into()),
+        }
+        let mut s = reopen(&s);
+        let before = api.calls.len();
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING,
+            "{case}"
+        );
+        let mut expected: Vec<&str> = reads.to_vec();
+        expected.push("GET /api/v1/vm");
+        assert_eq!(&api.calls[before..], expected.as_slice(), "{case}");
+        let saved = s.procurement.as_ref().unwrap();
+        assert_eq!(saved.honours_order_id, !refused, "{case}");
+        assert_eq!(
+            has_event(&honour_events(&s), "resend_refused"),
+            refused,
+            "{case}"
+        );
+        assert!(!has_event(&honour_events(&s), "create_resent"), "{case}");
+        let mut s = reopen(&s);
+        let before = api.calls.len();
+        if refused {
+            // Three more checks make no catalogue, image or price read: only the inventory.
+            for _ in 0..3 {
+                let _ = block_on(s.procurement_resume(&mut api, false));
+            }
+            assert!(
+                api.calls[before..]
+                    .iter()
+                    .all(|call| call == "GET /api/v1/vm"),
+                "{case}: {:?}",
+                &api.calls[before..]
+            );
+        } else {
+            // A read with no answer is tried again at the next check, which then sends again.
+            let _ = block_on(s.procurement_resume(&mut api, false));
+            assert_eq!(api.calls[before], "GET /api/v1/vm/templates", "{case}");
+            assert!(has_event(&honour_events(&s), "create_resent"), "{case}");
+        }
+    }
+}
+
+/// The calls a check after unlock made, which must all be reads.
+fn recovery_check(
+    s: &mut Store<MemoryStorage>,
+    api: &mut Fixture,
+) -> (Result<(), String>, Vec<String>) {
+    let before = api.calls.len();
+    let result = block_on(s.procurement_recovery_check(api));
+    let calls = api.calls[before..].to_vec();
+    assert!(
+        calls.iter().all(|call| call.starts_with("GET ")),
+        "{calls:?}"
+    );
+    (result, calls)
+}
+
+#[test]
+fn provisioning_check_after_unlock_runs_only_where_the_press_only_reads() {
+    // Approved, then registered: the press would register or create, so nothing starts.
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    approve(&mut s, &mut api);
+    assert!(!s.procurement_recovery_eligible());
+    assert_eq!(recovery_check(&mut s, &mut api), (Ok(()), Vec::new()));
+    commit(&mut s, Record::RegistrationSent).unwrap();
+    assert!(
+        s.procurement_recovery_eligible(),
+        "registration sent, no key saved"
+    );
+    let (result, calls) = recovery_check(&mut reopen(&s), &mut api);
+    assert!(result.unwrap_err().contains("no public-key material"));
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("GET /api/v1/ssh-key")
+    );
+    commit(
+        &mut s,
+        Record::Registered(json!({"id":7,"name":"tau-0","created":"2026-11-06T14:00:00Z"})),
+    )
+    .unwrap();
+    assert!(!s.procurement_recovery_eligible());
+    assert_eq!(recovery_check(&mut s, &mut api), (Ok(()), Vec::new()));
+
+    // An Uncertain purchase the press may send again is left to the press.
+    let (s, mut api) = lost_first_send(false);
+    let mut s = reopen(&s);
+    assert!(!s.procurement_recovery_eligible());
+    assert_eq!(recovery_check(&mut s, &mut api), (Ok(()), Vec::new()));
+
+    // A create sent with no reply saved and no re-send possible: the press's own read-only check.
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    api.lose_create = true;
+    approve(&mut s, &mut api);
+    assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+    let mut s = reopen(&s);
+    assert!(s.procurement_recovery_eligible());
+    let (result, calls) = recovery_check(&mut s, &mut api);
+    assert!(result.unwrap_err().contains("initial Lightning"));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| *call == "GET /api/v1/vm")
+            .count(),
+        2
+    );
+    assert_eq!(s.procurement_view()["phase"], "initial_invoice");
+    assert_eq!(s.procurement_identity(), s.procurement_view()["identity"]);
+    // Once a machine is saved before any invoice request, nothing starts again.
+    assert!(!s.procurement_recovery_eligible());
+    assert_eq!(recovery_check(&mut s, &mut api), (Ok(()), Vec::new()));
+
+    // An invoice requested with no payment saved: the history is read; no second invoice request.
+    api.lose_invoice = true;
+    assert!(issue_invoice(&mut s, &mut api).is_err());
+    let mut s = reopen(&s);
+    assert!(s.procurement_recovery_eligible());
+    let (result, calls) = recovery_check(&mut s, &mut api);
+    assert!(result.unwrap_err().contains("external payment"));
+    assert_eq!(calls[0], "GET /api/v1/vm/11/payments?limit=100&offset=0");
+    assert_eq!(s.procurement_view()["payment"]["id"], "aabb");
+    assert_eq!(
+        api.count("GET /api/v1/vm/11/renew?method=lightning&intervals=1"),
+        1
+    );
+    assert!(!s.procurement_recovery_eligible());
+    assert_eq!(api.count("POST /api/v1/vm"), 1);
 }
 
 mod b947;

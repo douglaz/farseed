@@ -71,6 +71,7 @@ Propose exactly this declaration. It lists every listener and service the finish
       { "proto": "tcp", "port": 22, "from": "any" },
       { "proto": "udp", "port": 51820, "from": "any" },
       { "proto": "tcp", "port": 9119, "from": "peers" },
+      { "proto": "tcp", "port": 9121, "from": "peers" },
       { "proto": "tcp", "port": 9120, "from": "none" },
       { "proto": "tcp", "port": 3773, "from": "none" },
       { "proto": "tcp", "port": 20241, "from": "none" },
@@ -86,6 +87,7 @@ Propose exactly this declaration. It lists every listener and service the finish
     { "name": "systemd-networkd", "scope": { "kind": "system" }, "lifecycle": "enabled-survives-reboot" },
     { "name": "hermes-agent", "scope": { "kind": "system" }, "lifecycle": "enabled-survives-reboot" },
     { "name": "hermes-backend", "scope": { "kind": "system" }, "lifecycle": "enabled-survives-reboot" },
+    { "name": "nginx", "scope": { "kind": "system" }, "lifecycle": "enabled-survives-reboot" },
     { "name": "t3code", "scope": { "kind": "system" }, "lifecycle": "enabled-survives-reboot" },
     { "name": "tor", "scope": { "kind": "system" }, "lifecycle": "enabled-survives-reboot" }
   ],
@@ -109,6 +111,7 @@ What each entry is:
 - UDP 51820: WireGuard.
 - 9119: the Hermes dashboard. It listens on all addresses, but the firewall opens it on the WireGuard interface
   only.
+- 9121: the credit and rent status page (nginx), with basic auth using the dashboard password; wg0 only.
 - 9120: Hermes' internal listener.
 - 3773: T3 Code.
 - 20241: T3 Connect's tunnel client status port.
@@ -525,11 +528,23 @@ cat > /etc/nixos/cc-hermes.nix <<'FILE'
     # Secrets (AI key, dashboard sign-in) live in this root-only file, never in /etc/nixos.
     environmentFiles = [ "/var/lib/control-center/hermes.env" ];
     settings.model = {
-      provider = "custom";
+      provider = "custom:farseed-credit";
       base_url = "@ai_base_url@";
       default = "@ai_model@";
       key_env = "CONTROL_CENTER_AI_KEY";
     };
+    settings.custom_providers = [ {
+      name = "farseed-credit";
+      base_url = "@ai_base_url@";
+      key_env = "CONTROL_CENTER_AI_KEY";
+      discover_models = false;
+      models = [
+        "@ai_model@"
+        "anthropic/claude-opus-5.5"
+        "anthropic/claude-sonnet-5.5"
+      ];
+      extra_body = { provider = { zdr = true; }; };
+    } ];
     # Hermes' internal listener gets a fixed loopback port (otherwise a random one at every start).
     settings.webapp = { enabled = true; host = "127.0.0.1"; port = 9120; };
     # The web dashboard. A non-loopback bind turns on its sign-in gate; the firewall keeps the port
@@ -542,6 +557,264 @@ cat > /etc/nixos/cc-hermes.nix <<'FILE'
   };
 }
 FILE
+# Timer and page are base configuration, independent of Hermes's model and its credit.
+cat > /etc/nixos/extra/credit-status.nix <<'FILE'
+{ pkgs, ... }:
+{
+  systemd.tmpfiles.rules = [
+    "d /var/lib/hermes/workspace 0750 hermes hermes - -"
+    "d /var/lib/hermes/credit-monitor 0700 hermes hermes - -"
+    "d /var/lib/credit-status 0755 hermes hermes - -"
+  ];
+  # Hash at runtime, before nginx starts and whenever the dashboard password changes.
+  # Neither the password nor its hash enters the Nix store or a process argument.
+  systemd.services.credit-status-auth = {
+    description = "Credit status page credentials";
+    requiredBy = [ "nginx.service" ];
+    before = [ "nginx.service" ];
+    path = [ pkgs.coreutils ];
+    serviceConfig = { Type = "oneshot"; User = "root"; Group = "root"; UMask = "0077"; };
+    script = ''
+      set -eu
+      install -d -m 0750 -o root -g nginx /var/lib/credit-status-auth
+      auth=/var/lib/credit-status-auth
+      trap 'rm -f "$auth/htpasswd.new"' EXIT
+      { printf 'owner:'; ${pkgs.openssl}/bin/openssl passwd -6 -stdin < /var/lib/control-center/dashboard-password; } > "$auth/htpasswd.new"
+      chown root:nginx "$auth/htpasswd.new"
+      chmod 0440 "$auth/htpasswd.new"
+      mv "$auth/htpasswd.new" "$auth/htpasswd"
+    '';
+  };
+  systemd.paths.credit-status-auth = {
+    wantedBy = [ "multi-user.target" ];
+    pathConfig.PathChanged = "/var/lib/control-center/dashboard-password";
+  };
+  services.nginx = {
+    enable = true;
+    virtualHosts.credit-status = {
+      listen = [ { addr = "0.0.0.0"; port = 9121; } ];
+      root = "/var/lib/credit-status";
+      basicAuthFile = "/var/lib/credit-status-auth/htpasswd";
+      extraConfig = "add_header Cache-Control 'no-store' always;";
+    };
+  };
+  systemd.services.credit-status = {
+    description = "Credit and rent status (no model calls)";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" "hermes-agent.service" ];
+    path = [ pkgs.curl pkgs.jq pkgs.coreutils pkgs.gnugrep pkgs.gawk pkgs.util-linux ];
+    # Only this small pre-start runs as root: hermes cannot traverse the secrets directory.
+    # Always remove the previous snapshot first, so a missing rent date cannot look current.
+    serviceConfig.ExecStartPre = "+${pkgs.writeShellScript "credit-rent-snapshot" ''
+      rm -f /var/lib/hermes/credit-monitor/paid-through
+      if [ -f /var/lib/control-center/paid-through ]; then
+        install -m 0440 -o hermes -g hermes /var/lib/control-center/paid-through /var/lib/hermes/credit-monitor/paid-through
+      fi
+    ''}";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "hermes";
+      Group = "hermes";
+      UMask = "0027";
+      TimeoutStartSec = 240;
+      ExecStart = "/run/current-system/sw/bin/sh /etc/nixos/credit-status.sh";
+    };
+  };
+  systemd.timers.credit-status = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = { OnBootSec = "1min"; OnUnitActiveSec = "5min"; AccuracySec = "1s"; };
+  };
+}
+FILE
+cat > /etc/nixos/credit-status.sh <<'FILE'
+#!/bin/sh
+# Account JSON: credit_id, default_key; optional key_id disambiguates the one monthly $5 Hermes key.
+# Rent is copied from /var/lib/control-center/paid-through by the root pre-start (its parent is 0700).
+set -eu
+umask 027
+A=/var/lib/hermes/credit-account
+D=/var/lib/hermes/credit-monitor
+W=/var/lib/hermes/workspace
+P=/var/lib/credit-status
+API=https://api.ppq.ai
+exec 9>"$D/lock"
+flock -n 9 || exit 0
+T=$(mktemp -d "$D/run.XXXXXX")
+S=$D/state.json
+now=$(date -u +%s); day=$(date -u +%F)
+balance=unknown; usage=unknown; rent='rent date unknown'; account='machine credit account: not set up yet'
+: > "$T/alerts"
+alert() { printf 'ALERT: %s\n' "$1" >> "$T/alerts"; }
+# Flush each journal replacement before a dispatch, and before publishing an invoice.
+save() { sync -f "$T/state"; mv "$T/state" "$S"; sync -f "$D"; }
+finish() {
+  rc=$?; trap - EXIT
+  [ "$rc" = 0 ] || alert 'Credit monitor failed; saved invoice remains authoritative. Check the timer.'
+  {
+    printf 'Updated: %s UTC\n%s\nBalance: %s USD\nThis period usage: %s USD (5 USD/month)\nRent paid through: %s\n' \
+      "$(date -u +%FT%TZ)" "$account" "$balance" "$usage" "$rent"
+    if [ -s "$S" ]; then
+      jq -r --argjson now "$now" 'select(.invoice != null) | .invoice |
+        "Invoice: \(.amount_sat // 2000) sat\nState: \(.state)\nMinutes left: \(if .expires_at then ([0, ((.expires_at-$now)/60|floor)]|max) else "unknown" end)\nBolt11: \(.bolt11 // "unavailable; creation outcome unknown")"' "$S" 2>/dev/null || true
+    fi
+    cat "$T/alerts"
+  } > "$W/credit-status.txt.new"
+  mv "$W/credit-status.txt.new" "$W/credit-status.txt"
+  {
+    printf '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="60"><title>Machine credit and rent</title><h1>Machine credit and rent</h1><p>Checks every five minutes. Check the update time.</p><pre>'
+    jq -Rrs '@html' "$W/credit-status.txt"
+    printf '</pre>'
+    if [ -s "$S" ]; then
+      jq -r 'select(.invoice.state == "pending") | select(.invoice.bolt11? | strings | test("^lnbc[a-z0-9]+$")) |
+        "<p><a href=\"lightning:\(.invoice.bolt11)\">Pay invoice</a></p>"' "$S" 2>/dev/null || true
+    fi
+  } > "$P/index.html.new"
+  chmod 0644 "$P/index.html.new"; mv "$P/index.html.new" "$P/index.html"
+  rm -rf "$T"
+  exit "$rc"
+}
+trap finish EXIT
+# Lightning is optional. Missing units can have counters; monitor only loaded units.
+load=
+if systemctl show lnd -p LoadState,ActiveState,SubState,NRestarts > "$T/lnd" 2>/dev/null; then
+  active=; sub=; restarts=
+  while IFS='=' read -r key value; do
+    case "$key" in LoadState) load=$value ;; ActiveState) active=$value ;; SubState) sub=$value ;; NRestarts) restarts=$value ;; esac
+  done < "$T/lnd"
+  if [ "$load" = loaded ] && printf '%s\n' "$active:$sub:$restarts" | grep -qxE '[a-z-]+:[a-z-]+:[0-9]+'; then
+    previous=$restarts; since=0
+    if [ -r "$D/lnd-state" ]; then
+      read -r previous since < "$D/lnd-state" || true
+      if ! printf '%s\n' "$previous $since" | grep -qxE '[0-9]+ [0-9]+'; then previous=$restarts; since=0; fi
+    fi
+    if [ "$restarts" -gt "$previous" ]; then
+      alert "lnd restarted on its own $((restarts-previous)) time(s) since the last check"
+    fi
+    if [ "$active" = active ]; then since=0
+    else
+      [ "$since" -ne 0 ] || since=$now
+      if [ $((now-since)) -gt 900 ]; then
+        alert "lnd is not running (state $active/$sub) since $(date -u -d "@$since" +%FT%TZ)"
+      fi
+    fi
+    printf '%s %s\n' "$restarts" "$since" > "$T/lnd-state"
+    mv "$T/lnd-state" "$D/lnd-state"
+  fi
+fi
+[ "$load" = loaded ] || rm -f "$D/lnd-state"
+# Missing or malformed rent never suppresses credit alerts.
+if [ -r "$D/paid-through" ]; then
+  rent=$(cat "$D/paid-through")
+  if printf '%s\n' "$rent" | grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}' && due=$(date -u -d "$rent" +%s 2>/dev/null); then
+    left=$((due-now))
+    if [ "$left" -le 259200 ]; then alert "Rent due within 3 days or overdue: $rent"
+    elif [ "$left" -le 1209600 ]; then alert "Rent due within 14 days: $rent"; fi
+  else rent='rent date unknown'; fi
+fi
+[ "$rent" != 'rent date unknown' ] || alert 'rent date unknown'
+[ -e "$A" ] || exit 0
+account='machine credit account: configured'
+if ! jq -e 'def token: type == "string" and length <= 8192 and test("^[!-~]+$");
+  (.credit_id|token) and (.default_key|token)' "$A" >/dev/null 2>&1; then
+  alert 'Machine credit account unreadable; no vendor request made'; exit 0
+fi
+if [ ! -e "$S" ]; then
+  jq '{credit_id, last_create:0, day:"", count:0, invoice:null}' "$A" > "$T/state"; save
+fi
+# Corrupt or replaced-account state is never treated as permission to create again.
+if ! jq -e --slurpfile a "$A" '
+  .credit_id == $a[0].credit_id and (.last_create|type == "number" and . >= 0) and
+  (.day|type == "string") and (.count|type == "number" and . >= 0 and floor == .) and
+  (.invoice == null or (.invoice | (.state|IN("unknown","pending","paid","expired_unpaid")) and
+    (.baseline|type == "number" and . >= 0) and
+    (.id == null or ((.id|type == "string" and test("^[A-Za-z0-9_-]{1,128}$")) and
+      (.bolt11|type == "string" and length <= 8192 and test("^lnbc[a-z0-9]+$")) and
+      .amount_sat == 2000 and (.expires_at|type == "number" and . > 0)))))' "$S" >/dev/null 2>&1; then
+  alert 'Credit journal invalid or account changed; reconcile it before any new invoice'; exit 0
+fi
+# Secrets go through stdin/config files, never curl arguments. No HTTP retries or redirects.
+request() {
+  method=$1; path=$2; auth=$3; body=$4
+  jq -r --arg auth "$auth" 'if $auth == "default" then
+    "header = " + ("Authorization: Bearer " + .default_key | tojson)
+    elif $auth == "account" then "header = " + ("x-credit-id: " + .credit_id | tojson)
+    else empty end' "$A" > "$T/curl"
+  if [ "$body" = none ]; then
+    HTTP=$(curl -q --config "$T/curl" -sf --connect-timeout 10 --max-time 30 -X "$method" \
+      -o "$T/reply" -w '%{http_code}' "$API$path")
+  else
+    HTTP=$(curl -q --config "$T/curl" -sf --connect-timeout 10 --max-time 30 -X "$method" \
+      -H 'Content-Type: application/json' --data-binary "@$body" -o "$T/reply" -w '%{http_code}' "$API$path")
+  fi
+}
+jq '{credit_id}' "$A" > "$T/balance"
+if request POST /credits/balance none "$T/balance" &&
+  jq -e '.balance|type == "number" and . >= 0 and . <= 1e12' "$T/reply" >/dev/null 2>&1; then
+  balance=$(jq -r .balance "$T/reply")
+else alert 'Credit balance unreadable; no new invoice'; fi
+if request GET '/keys?include_disabled=true' account none &&
+  jq -e --slurpfile a "$A" '[.data[] | select(.reset_period == "monthly" and .usage_limit_usd == 5 and
+    .expire_at == null and .disabled != true and .deleted != true and
+    ($a[0].key_id == null or ._id == $a[0].key_id))] |
+    length == 1 and (.[0].current_period_usage_usd|type == "number" and . >= 0 and . <= 1e12)' "$T/reply" >/dev/null 2>&1; then
+  usage=$(jq -r --slurpfile a "$A" '.data[] | select(.reset_period == "monthly" and .usage_limit_usd == 5 and
+    .expire_at == null and .disabled != true and .deleted != true and
+    ($a[0].key_id == null or ._id == $a[0].key_id)) | .current_period_usage_usd' "$T/reply")
+else alert 'Hermes monthly key usage unreadable or ambiguous'; fi
+[ "$usage" = unknown ] || { if awk "BEGIN {exit !($usage >= 5)}"; then alert 'Hermes monthly 5 USD limit reached'; fi; }
+state=$(jq -r '.invoice.state // "none"' "$S")
+case "$state" in
+  pending|unknown)
+    id=$(jq -r '.invoice.id // empty' "$S")
+    next=unknown
+    if [ -n "$id" ] && request GET "/topup/status/$id" default none &&
+      jq -e --arg id "$id" '.invoice_id == $id' "$T/reply" >/dev/null 2>&1; then
+      # The balance above was read before polling. Expiry needs a fresh read AFTER status.
+      cp "$T/reply" "$T/status"
+      if request POST /credits/balance none "$T/balance" &&
+        jq -e '.balance|type == "number" and . >= 0 and . <= 1e12' "$T/reply" >/dev/null 2>&1; then
+        balance=$(jq -r .balance "$T/reply")
+        next=$(jq -r --slurpfile s "$S" --argjson b "$balance" --argjson now "$now" '
+          if .status == "Settled" then "paid"
+          elif .status == "Expired" and $b > $s[0].invoice.baseline then "paid"
+          elif .status == "Expired" and .amount_paid == 0 and $b <= $s[0].invoice.baseline then "expired_unpaid"
+          elif .status == "New" and $now < $s[0].invoice.expires_at then "pending"
+          else "unknown" end' "$T/status")
+      else balance=unknown; alert 'Fresh balance unreadable; invoice outcome unknown'; fi
+    fi
+    jq --arg next "$next" '.invoice.state=$next' "$S" > "$T/state"; save
+    state=$next ;;
+esac
+[ "$state" != unknown ] || alert 'Invoice outcome unknown; no new invoice. Reconcile the saved request, never recreate it blindly'
+if [ "$balance" != unknown ] && awk "BEGIN {exit !($balance < 35)}"; then
+  now=$(date -u +%s); day=$(date -u +%F)
+  alert 'Credit below seven monthly periods (35 USD); see the saved 2000 sat invoice and its state'
+  case "$state" in
+    none|paid|expired_unpaid)
+      last=$(jq -r .last_create "$S")
+      count=$(jq -r --arg day "$day" 'if .day == $day then .count else 0 end' "$S")
+      if [ "$((now-last))" -lt 300 ] || [ "$count" -ge 100 ]; then
+        alert 'Invoice creation rate limit reached (one per 5 minutes, 100 per UTC day)'
+      else
+        # Persist unknown intent AND rate reservation before POST; a lost response cannot cause a second POST.
+        jq --arg day "$day" --argjson now "$now" --argjson b "$balance" --argjson count "$count" \
+          '.history=((.history // []) + (if .invoice then [.invoice] else [] end)) |
+          .last_create=$now | .day=$day | .count=($count+1) |
+          .invoice={state:"unknown",id:null,amount_sat:2000,baseline:$b}' "$S" > "$T/state"; save
+        printf '{"amount":2000,"currency":"SATS"}' > "$T/create"
+        if request POST /topup/create/btc-lightning default "$T/create" && [ "$HTTP" = 201 ] &&
+          now=$(date -u +%s) && jq -e --argjson now "$now" '(.invoice_id|type == "string" and test("^[A-Za-z0-9_-]{1,128}$")) and
+            .amount == 2000 and .currency == "SATS" and
+            (.lightning_invoice|type == "string" and length <= 8192 and test("^lnbc[a-z0-9]+$")) and
+            (.expires_at|type == "number" and floor == . and . > $now)' "$T/reply" >/dev/null 2>&1; then
+          jq --slurpfile r "$T/reply" '.invoice += {state:"pending",id:$r[0].invoice_id,
+            bolt11:$r[0].lightning_invoice,expires_at:$r[0].expires_at}' "$S" > "$T/state"; save
+        else alert 'Invoice creation outcome unknown; no retry until reconciled'; fi
+      fi ;;
+  esac
+fi
+FILE
+chmod 0644 /etc/nixos/credit-status.sh
 sed -i -e "s|@ai_base_url@|$URL|" -e "s|@ai_model@|$MODEL|" /etc/nixos/cc-hermes.nix
 grep -E 'base_url|default =' /etc/nixos/cc-hermes.nix
 sh /etc/nixos/cc-rebuild.sh
@@ -593,7 +866,7 @@ Use it when the user asks for a Bitcoin node (this disk only fits a pruned one) 
 2. The Tailscale sign-in link comes first. Don't wait for the rebuild: every 15 seconds, for up to 3 minutes, run
    `timeout 20 tailscale up --operator=hermes` (keep the flag: a bare `tailscale up` drops you as operator). As
    soon as it prints a https://login.tailscale.com/... link, your next message, before any other command, must
-   contain the full link as plain text (for example "Sign in to Tailscale: https://login.tailscale.com/a/..."): do
+   contain the full link alone in a code block: do
    not save it for your final reply, and do not send it through a message tool, which hides it in a collapsed
    card. Then carry on in the same turn. Don't wait for them to sign in; `tailscale status` shows the link again.
 3. Wait for the rebuild: `tail -n 5 /var/log/cc-rebuild.log` about once a minute, until it ends with RESULT. If it
@@ -642,7 +915,7 @@ Install nothing else: no QR tools or other extras. The plain-text link is the re
    Bitcoin Core's configuration; ZMQ is already on. Then `tail -n 5 /var/log/cc-rebuild.log` about once a minute,
    until it ends with RESULT. If lnd does not start because the wallet is missing (a machine set up before
    wallets were made at set-up), stop and tell the user: don't create a wallet yourself. If you ever need to
-   restart lnd, you may: `systemctl restart lnd` (no edit or rebuild needed).
+   restart lnd, ask the user and wait first, then run `systemctl restart lnd` (no rebuild needed).
 2. lnd's state, read-only:
    `lncli --tlscertpath=/var/lib/lnd/tls.cert --macaroonpath=/var/lib/lnd-pub/readonly.macaroon getinfo`
    Repeat until synced_to_chain is true (usually under a minute once Core is at the tip). Tell the user the
@@ -667,19 +940,36 @@ Only after the seed file is deleted (the user said "saved"); the module refuses 
    `lncli --tlscertpath=/var/lib/lnd/tls.cert --macaroonpath=/var/lib/lnd-pub/pay.macaroon <command>`, with these
    commands: getinfo, newaddress, connect, listpeers, openchannel, closechannel, pendingchannels, listchannels,
    decodepayreq, payinvoice, trackpayment, addinvoice, lookupinvoice, listpayments, listinvoices, walletbalance,
-   listchaintxns, sendcoins and estimatefee. Use no other command. lnd checks calls, not commands: it refuses
-   calls outside that set, but another command made of the same calls still works. Never use closeallchannels,
+   listchaintxns, sendcoins and estimatefee. Use no other command except the read-only lookup below.
+   lnd checks calls, not commands: it refuses calls outside that set, but another command made of the same calls
+   still works. Never use closeallchannels,
    which closes every channel at once.
+   To receive, always use `lncli ... addinvoice --private`, even for "give me an invoice": private channels need
+   route hints. Put the invoice alone in a code block.
    To reach a peer: `lncli ... connect <pubkey>@<host>:<port>` (outbound only).
+   After connect, look up its alias with the read-only key:
+   `lncli --tlscertpath=/var/lib/lnd/tls.cert --macaroonpath=/var/lib/lnd-pub/readonly.macaroon getnodeinfo <pubkey>`.
+   A node with no peers has no network map yet. If the lookup gives no alias, say so and ask the user.
+   Before proposing a channel, show the peer's alias and public key. It must be able to route to the user's phone
+   wallet. Say why in one sentence, including what you checked and what you couldn't check. If you can't establish
+   that it can route there, pause and ask the user. For a user-supplied peer, show its alias and ask for confirmation.
 3. Before every spend (opening or closing a channel, paying an invoice, sending on-chain), tell the user the exact
    command, the amount in sat and the fee (rate or limit), and wait for their yes. One yes is for one command.
    Channels are private (`--private`). If an open is refused, tell the user why and wait.
+   Default payment fee limit: 1% of the amount, rounded up to whole sat, at least 10 sat and at most 50 sat.
+   For a channel open, use the node's fee estimate, never above 10 sat/vB or 2,000 sat total fee. If the total
+   fee can't be bounded, stop and ask. Anything outside these defaults needs the user to state the number;
+   a general yes isn't enough. Still ask before every spend, showing the exact amount and fee rate or limit.
 4. If a payment's result is unclear, never pay again: check it with
    `lncli ... listpayments --include_incomplete` and tell the user. After an unclear sendcoins, openchannel or
    closechannel, first check `lncli ... listchaintxns` and `lncli ... pendingchannels`, and never send again until
    that result is known.
-5. After a channel opens or closes, copy the channel backup for the user: `systemctl start lnd-backup-copy`.
-   It lands in /var/lib/farseed-files; tell the user its name and size, never its contents.
+5. After a channel opens or closes, record `date -Ins`, then copy the channel backup for the user:
+   `systemctl start lnd-backup-copy`. Check `stat -c %y /var/lib/farseed-files-receipt/latest`, then read
+   `cat /var/lib/farseed-files-receipt/latest`: the real name, then the size in bytes. If the receipt is missing
+   or older than the copy you just started, say so and stop. Never compose a name. Tell the user, without waiting
+   to be asked, that the backup is ready under "Get a file from this machine". Give its real name alone in a code
+   block and its size, never its contents.
 6. To end payment access: delete /etc/nixos/extra/lightning-pay.nix and apply. That removes the macaroon and, while
    lnd answers, revokes every copy of it. If lnd isn't answering at that moment, copies stay valid until they
    expire (at most 2 days), unless payment access is turned on again, which revokes them first.
@@ -799,6 +1089,42 @@ cat > /etc/nixos/recipes/tailscale.nix <<'RECIPE'
   };
 }
 RECIPE
+cat > /etc/nixos/recipes/stronger-agent-model.md <<'RECIPE'
+# Recipe: a stronger model for this agent
+
+To use a stronger model for this agent, follow these steps only when the user asks.
+
+1. Before applying, tell the user plainly:
+   - New application AI keys have a 5 USD calendar-month limit and no expiry. At the limit, the agent stops
+     answering until the next UTC month boundary or an explicit renewal from the page. A reset adds no credit,
+     pays no rent and charges no wallet; inference still needs available credit. Older keys keep their recorded limits.
+   - The credit service lists this model on its weaker 'anon' tier. This agent still asks for zero retention on
+     every request, and the service accepted that for this model in a test on 2026-11-22. Whether the upstream
+     provider keeps nothing is the service's promise; Farseed can't check it.
+   Ask the user whether to apply this change, including undo if the read-back fails, and wait for their approval.
+2. Write /etc/nixos/extra/agent-model.nix with the shell (`cat >`), using this module. The model id is on its
+   own line so it is easy to change:
+
+       { lib, ... }:
+       {
+         services.hermes-agent.settings = lib.mkAfter { model.default =
+           "anthropic/claude-sonnet-5.5";
+         };
+       }
+
+   Change only the model default. Leave the connection settings and AI key alone; keep zero retention on every
+   request.
+3. Run `systemctl start control-center-apply`. Read `tail -n 5 /var/log/cc-rebuild.log` about once a minute until
+   it ends with RESULT. Continue only on `RESULT 0`. If it fails or the result is unclear, stop and tell the user.
+4. Run the read-only command `HERMES_HOME=/var/lib/hermes/.hermes hermes config get model.default`. It
+   reads `model.default` from /var/lib/hermes/.hermes/config.yaml. Confirm the printed value equals the model id in step 2.
+   If the command fails or the value differs, tell the user and undo the change they approved:
+   delete /etc/nixos/extra/agent-model.nix, then apply again and wait for `RESULT 0` as in step 3. Do not report success.
+5. The new model applies to conversations started after the change: start a new T3 thread.
+
+To undo: ask the user and wait before applying, delete /etc/nixos/extra/agent-model.nix, then apply and wait for
+`RESULT 0` as in step 3. In a new T3 thread, the agent returns to the set-up model.
+RECIPE
 STEP
 ```
 **Do**
@@ -862,6 +1188,7 @@ in
   # can read.
   systemd.tmpfiles.rules = [ "d /var/lib/lnd-pub 0750 lnd hermes - -" ];
 
+  # Restart after any exit except an explicit stop, so a clean exit cannot leave the node off.
   systemd.services.lnd = {
     description = "Lightning Network Daemon";
     wantedBy = [ "multi-user.target" ];
@@ -870,6 +1197,7 @@ in
     # lnd stops and restarts with Core.
     partOf = [ "bitcoind-main.service" ];
     restartTriggers = [ config.environment.etc."lnd/lnd.conf".source ];
+    unitConfig.StartLimitIntervalSec = 0;
     serviceConfig = {
       User = "lnd";
       Group = "lnd";
@@ -892,7 +1220,7 @@ in
       ];
       ExecStart = "${lnd}/bin/lnd --lnddir=/var/lib/lnd --configfile=/etc/lnd/lnd.conf";
       TimeoutStartSec = "infinity";
-      Restart = "on-failure";
+      Restart = "always";
       RestartSec = 30;
     };
   };
@@ -1027,6 +1355,15 @@ in
       name="channel-backup-$(date -u +%Y%m%dT%H%M%SZ).backup"
       install -m 0600 /var/lib/lnd/data/chain/bitcoin/mainnet/channel.backup "/var/lib/farseed-files/$name"
       echo "copied: /var/lib/farseed-files/$name ($(stat -c %s "/var/lib/farseed-files/$name") bytes)"
+      (
+        receipt=/var/lib/farseed-files-receipt
+        install -d -o root -g hermes -m 0750 "$receipt" &&
+          size=$(stat -c %s "/var/lib/farseed-files/$name") &&
+          printf '%s\n%s\n' "$name" "$size" > "$receipt/latest.tmp" &&
+          chown root:hermes "$receipt/latest.tmp" &&
+          chmod 0440 "$receipt/latest.tmp" &&
+          mv -f "$receipt/latest.tmp" "$receipt/latest"
+      ) || echo "backup copied; receipt not updated"
     '';
   };
 
@@ -1043,6 +1380,7 @@ in
 }
 RECIPE
 chmod 0644 /etc/nixos/recipes/bitcoin-node.md /etc/nixos/recipes/bitcoin-wallet.md /etc/nixos/recipes/lightning-node.md /etc/nixos/recipes/bitcoin-node.nix /etc/nixos/recipes/tailscale.nix /etc/nixos/recipes/lightning-node.nix /etc/nixos/recipes/lightning-pay.nix
+chmod 0644 /etc/nixos/recipes/stronger-agent-model.md
 cat > /etc/nixos/cc-agent.nix <<'FILE'
 { config, lib, ... }:
 {
@@ -1061,9 +1399,15 @@ cat > /etc/nixos/cc-agent.nix <<'FILE'
     To undo: delete your file and start control-center-apply again.
     Write files under /etc/nixos with the shell (cp, cat >): the file tool refuses paths under /etc.
     Give the user links and results as plain text in your reply, not through a message tool.
+    Put anything the user must copy (an address, an invoice, a file name, a link) alone in a code block.
+    Before stopping or restarting a service, applying a rebuild, a large download, a new recurring automation or
+    any spend, ask the user and wait, in every access mode.
+    If /var/lib/hermes/workspace/credit-status.txt has a line starting with `ALERT:`, tell the user at the start of your next reply, with the status page address <http://10.88.0.1:9121/>.
+    When the user asks for a credit invoice, read it from that file; never make one yourself.
     Recipes for common requests are in recipes/ next to this file: bitcoin-node.md (a pruned Bitcoin node and
-    Tailscale), bitcoin-wallet.md (a watch-only wallet's balance) and lightning-node.md (lnd, a read-only
-    Zeus link, and payment access when the user wants the node to pay or be paid). Read the matching recipe
+    Tailscale), bitcoin-wallet.md (a watch-only wallet's balance), lightning-node.md (lnd, a read-only
+    Zeus link, and payment access when the user wants the node to pay or be paid), and stronger-agent-model.md
+    (a stronger model for this agent, only when asked). Read the matching recipe
     first and follow it. The Lightning node's seed was handed to the user
     at set-up: before anyone funds the node, make sure they saved it (lightning-node.md).
   '';
@@ -1071,8 +1415,12 @@ cat > /etc/nixos/cc-agent.nix <<'FILE'
   services.hermes-agent.documents."recipes/bitcoin-node.md" = ./recipes/bitcoin-node.md;
   services.hermes-agent.documents."recipes/bitcoin-wallet.md" = ./recipes/bitcoin-wallet.md;
   services.hermes-agent.documents."recipes/lightning-node.md" = ./recipes/lightning-node.md;
+  services.hermes-agent.documents."recipes/stronger-agent-model.md" = ./recipes/stronger-agent-model.md;
   # Read in every session, whatever folder T3 starts it in (a "No project" thread starts outside the workspace).
   services.hermes-agent.hermesHomeFiles."SOUL.md" = ''
+    Before stopping or restarting a service, applying a rebuild, a large download, a new recurring automation or
+    any spend, ask the user and wait, in every access mode.
+
     You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler ("Great question," "I'd be happy to"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default.
 
     You are the agent of this NixOS machine. Your instructions for it are in /var/lib/hermes/workspace/AGENTS.md, and
@@ -1334,10 +1682,10 @@ cat > /etc/nixos/cc-wireguard.nix <<'FILE'
 { ... }:
 {
   # The second way in: a WireGuard VPN. UDP 51820 is its one public port; the dashboard port 9119 is open on the
-  # WireGuard interface only, never on the public one.
+  # WireGuard interface only, never on the public one. The status page on 9121 follows the same rule.
   networking.firewall.enable = true;
   networking.firewall.allowedUDPPorts = [ 51820 ];
-  networking.firewall.interfaces.wg0.allowedTCPPorts = [ 9119 ];
+  networking.firewall.interfaces.wg0.allowedTCPPorts = [ 9119 9121 ];
 
   networking.wireguard.interfaces.wg0 = {
     ips = [ "10.88.0.1/24" ];
@@ -1385,6 +1733,7 @@ cat > /etc/nixos/cc-tor.nix <<'FILE'
     client.enable = true;
     relay.onionServices.control-center.map = [
       { port = 80; target = { addr = "127.0.0.1"; port = 9119; }; }
+      { port = 9121; target = { addr = "127.0.0.1"; port = 9121; }; }
     ];
   };
 }
@@ -1445,9 +1794,10 @@ umask 077
   fi
   echo ""
   echo "Hermes dashboard over WireGuard: import wireguard.conf from this folder, then open http://10.88.0.1:9119/"
+  echo "Credit and rent status over WireGuard: http://10.88.0.1:9121/ (same user and password)"
   echo "user: owner"
   echo "password: $(cat $S/dashboard-password)"
-  [ -n "$ONION" ] && echo "Over Tor (Tor Browser): http://$ONION/ with the same user and password"
+  [ -n "$ONION" ] && echo "Over Tor (Tor Browser): http://$ONION/ and credit status http://$ONION:9121/ with the same user and password"
 } > "$H/control-center-login.txt"
 { echo "http://10.88.0.1:9119/"; [ -n "$ONION" ] && echo "http://$ONION/"; } > "$H/app-url.txt"
 chmod 600 "$H/wireguard.conf" "$H/control-center-login.txt"; chmod 644 "$H/app-url.txt"

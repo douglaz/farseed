@@ -139,7 +139,8 @@ loopback listeners. Inbound entries are permissions, so an unused allowed port i
 Only a complete read set without findings completes a task as
 `Delivered (service and TCP checks only)`. This is narrower than ARC-17 Delivered.
 Settled differences pause as `Handed over with findings`; incomplete reads pause as
-`Findings unknown until a complete re-check`. Only a complete explicit re-check can clear findings;
+`Findings unknown until a complete re-check`, except a check that can't reach the machine, which
+waits and reads again by itself. Only a complete explicit re-check can clear findings;
 it does not rerun optional reports. Reads, outcomes and verdict survive reload in the task journal.
 
 This PoC makes no conformance claim. The bundle is not signed here, and its fixed lockdown checks

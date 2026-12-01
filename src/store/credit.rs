@@ -110,6 +110,35 @@ impl<S: Storage> Store<S> {
             .cloned()
             .collect()
     }
+    /// Session keys of this page's own ended credit sessions, newest first. Mints are kept in request
+    /// order, so the walk stops at the first that expired a week ago: a clock set back by less hides none.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn credit_ended_mints(&self, now: u64) -> Vec<Mint> {
+        let week = 7 * crate::poc::credit::LIFETIME;
+        let live = |m: &&Mint| {
+            m.requested_expiry
+                .is_some_and(|e| e.saturating_add(week) > now)
+        };
+        let ended = |m: &&Mint| {
+            self.stored_session(&m.session)
+                .is_some_and(|s| s.ended.get())
+        };
+        let mints = self.credit.mints.iter().rev().take_while(live);
+        mints
+            .filter(|m| self.credit_session(&m.session) && ended(m))
+            .cloned()
+            .collect()
+    }
+    /// A listed key that is one of the machines' application keys, by name or issuer id.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn application_key(&self, id: &str, name: &str) -> bool {
+        let machine = |key: &super::ai_keys::MachineKey| key.record_id == id || key.name == name;
+        self.ai_keys.iter().any(|entry| entry.mint.name == name)
+            || self
+                .poc_targets
+                .values()
+                .any(|t| t.application_inference_keys.iter().any(machine))
+    }
     pub(crate) fn credit_balance(&mut self, value: Option<f64>) {
         self.credit.balance = value.filter(|n| n.is_finite() && *n >= 0.0 && *n <= 1e12);
     }
@@ -121,7 +150,11 @@ impl<S: Storage> Store<S> {
         let selected = crate::poc::credit::browser::selected();
         #[cfg(not(target_arch = "wasm32"))]
         let selected = false;
-        json!({"selected":selected,"account":self.credit.account.is_some(), "balance":self.credit.balance,
+        #[cfg(target_arch = "wasm32")]
+        let leftover = crate::poc::credit::browser::leftover_view();
+        #[cfg(not(target_arch = "wasm32"))]
+        let leftover = Value::Null;
+        json!({"selected":selected,"leftover":leftover,"account":self.credit.account.is_some(), "balance":self.credit.balance,
             "balance_text":self.credit.balance.map(crate::poc::credit::display_balance),
             "last_topup":self.credit.last_topup.map(|(sat, usd)| json!({"sat":sat,"usd":usd})),
             "can_start":self.credit_can_start(), "invoices":self.credit.invoices,
@@ -229,7 +262,8 @@ impl<S: Storage> Store<S> {
                     || !identifier(&mint.name)
                     || self.credit.mints.iter().any(|m| m.name == mint.name)
                     || mint.requested_cap != CAP
-                    || mint.requested_expiry == 0
+                    || !mint.requested_expiry.is_some_and(|expiry| expiry > 0)
+                    || mint.requested_reset_period.is_some()
                     || mint.issuer_id.is_some()
                     || mint.returned_cap.is_some()
                     || mint.returned_expiry.is_some()
@@ -252,7 +286,7 @@ impl<S: Storage> Store<S> {
                 if mint.issuer_id.is_some()
                     || !identifier(issuer_id)
                     || *returned_cap != CAP
-                    || !crate::poc::credit::expiry_matches(mint.requested_expiry, returned_expiry)
+                    || !mint.expiry_matches(Some(returned_expiry))
                 {
                     return Err(crate::poc::credit::MINT_FAILED.into());
                 }

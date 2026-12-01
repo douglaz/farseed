@@ -53,7 +53,7 @@ console.log('payment scheduler: cutoff, current identity, lifecycle and post-cre
 // The paid scheduler and return/Unlock refresh execute the same worker source.
 const readinessSource = worker.slice(worker.indexOf('let paymentTimer ='), worker.indexOf('const presentationReport ='));
 const makeReady = ({now=100000, paidAt=100, handoff=false, boundary=false}={}) => {
- let clock=now, serial=0, key=true, generation=1n, dispatches=[], timers=new Map(), response, floorUntil=0, held;
+ let clock=now, serial=0, key=true, generation=1n, dispatches=[], timers=new Map(), response, floorUntil=0, held, recoveryChecks=0;
  const p={identity:{index:1},phase:'payment_readiness',payment:{id:'paid',is_paid:true},paid_at:paidAt,readiness_poll_seconds:60,readiness_wait_seconds:10800,target:handoff?{}:null};
  const report={state:'unlocked',lifecycle_state:'running',procurement:p};
  const context=vm.createContext({Date:{now:()=>clock,parse:Date.parse},retirementRequested:false,provider_key_is_set:()=>key,provider_action_delay:()=>Math.max(0,floorUntil-clock),publication_generation:()=>generation,
@@ -64,15 +64,17 @@ const makeReady = ({now=100000, paidAt=100, handoff=false, boundary=false}={}) =
  if (boundary) {
   Object.assign(context, {Uint8Array, incarnation:'fixture', poc_key_is_set:()=>true,
    publish_report:async()=>{}, provider_visibility:()=>{},
+   // The check after unlock: nothing is eligible for a paid purchase, so it publishes nothing.
+   provider_recovery_check:async()=>{recoveryChecks++;return '';},
    lifecycle_transition:async()=>vm.runInContext('JSON.stringify(lastReport)',context),
    unlock:async()=>vm.runInContext('JSON.stringify({...lastReport,state:"unlocked"})',context),
-   seed_backup_display:async()=>null, sweep_inference:()=>{}, retry_ended_credit:()=>{}, wake_tasks:()=>{},
+   seed_backup_display:async()=>null, sweep_inference:()=>{}, leftover_read:async()=>'', wake_tasks:()=>{},
   });
   delete context.reportStore;
   const boundarySource=worker.slice(worker.indexOf('let paymentTimer ='),worker.lastIndexOf('await reportStore(await open());'));
   vm.runInContext(boundarySource+';lastReport='+JSON.stringify(report),context);
  } else vm.runInContext(readinessSource+';lastReport='+JSON.stringify(report),context);
- return {context,report,p,dispatches,timers,setClock:value=>clock=value,setGeneration:value=>generation=value,setKey:value=>key=value,setResponse:value=>response=value,setFloor:value=>floorUntil=value,hold:()=>{let release;held=new Promise(resolve=>release=resolve);return release;},
+ return {context,report,p,dispatches,timers,recoveryChecks:()=>recoveryChecks,setClock:value=>clock=value,setGeneration:value=>generation=value,setKey:value=>key=value,setResponse:value=>response=value,setFloor:value=>floorUntil=value,hold:()=>{let release;held=new Promise(resolve=>release=resolve);return release;},
   message:data=>context.onmessage({data:{incarnation:'fixture',generation:String(generation),request:data}}),run:code=>vm.runInContext(code,context),fire:async()=>{assert.equal(timers.size,1,'one readiness timer');const [id,timer]=timers.entries().next().value;timers.delete(id);clock+=timer.delay;await timer.callback();return timer.delay;}};
 };
 {
@@ -139,7 +141,8 @@ for (const wake of ['visible','unlock']) {
   f.report.credit={account:true};f.run("lastReport.credit={account:true}");
   // Unlock also schedules unrelated zero-delay maintenance; retain the readiness timer only.
   const timeout=f.context.setTimeout;
-  f.context.setTimeout=(callback,delay)=>delay===0 ? 0 : timeout(callback,delay);
+  // The check after unlock first waits out the action floor; resolve that wait at once (a bare promise resolver).
+  f.context.setTimeout=(callback,delay)=>delay===0 ? 0 : /\[native code\]/.test(String(callback)) ? (callback(),0) : timeout(callback,delay);
   let release, entered;
   const creditEntered=new Promise(resolve=>entered=resolve);
   f.context.credit_request=async request=>{
@@ -156,6 +159,7 @@ for (const wake of ['visible','unlock']) {
   assert.equal(f.dispatches.length,1);
   f.setFloor(102000);release();await pending;
   assert.equal(f.dispatches.length,1,wake+' credit completion does not duplicate the satisfied wake');
+  assert.equal(f.recoveryChecks(),wake==='unlock'?1:0,wake+': the check after unlock starts once per unlock and never on a visibility return');
   assert.equal(await f.fire(),60000,wake+' next ordinary read keeps the sixty-second cadence');
   assert.equal(f.dispatches.length,2);
   assert.equal(f.dispatches[1].at-f.dispatches[0].at,60000);

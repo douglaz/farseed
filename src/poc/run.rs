@@ -9,6 +9,46 @@ use std::future::Future;
 thread_local! {
     static ACTIVE: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static WAKE_PENDING: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    // Recorded requests this worker has not yet handed to fetch, by task and revision.
+    static UNSTARTED: RefCell<std::collections::BTreeMap<String, u64>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+    // Card-paused tasks this worker reads once more after unlock, by task and revision.
+    static REINSPECT: RefCell<std::collections::BTreeMap<String, u64>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Owner question Q1 (a): an app switch (freeze) cuts off an AI request like a reload or a
+/// kill. Answer (c) sets this to false, and a freeze then retires it with RecoverRequest again.
+#[cfg(target_arch = "wasm32")]
+pub(crate) const FREEZE_CUTS_OFF: bool = true;
+/// Owner question Q1 (a): a connection lost while the page stays open cuts it off too.
+/// Answers (b) and (c) set this to false, and the runner then retries it by itself again.
+pub(crate) const NETWORK_DROP_CUTS_OFF: bool = true;
+
+/// True while the recorded request at this revision has provably not been sent.
+pub(crate) fn unstarted(id: &str, revision: u64) -> bool {
+    UNSTARTED.with_borrow(|set| set.get(id) == Some(&revision))
+}
+/// Called by the store in the same writer section that commits the Request.
+pub(crate) fn mark_unstarted(id: &str, revision: u64) {
+    UNSTARTED.with_borrow_mut(|set| set.insert(id.to_owned(), revision));
+}
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn mark_reinspect(id: &str, revision: u64) {
+    REINSPECT.with_borrow_mut(|set| set.insert(id.to_owned(), revision));
+}
+/// True only at the marked revision: the read's own Inspect ends it.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn reinspect(id: &str, revision: u64) -> bool {
+    REINSPECT.with_borrow(|set| set.get(id) == Some(&revision))
+}
+/// Called immediately before the request is handed to fetch.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn started(id: &str) {
+    UNSTARTED.with_borrow_mut(|set| set.remove(id));
+}
+/// A reopened store in a host test stands for a new worker, which starts with no unsent marks.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn forget_unstarted() {
+    UNSTARTED.with_borrow_mut(std::collections::BTreeMap::clear);
 }
 struct Active(String);
 impl Drop for Active {
@@ -101,6 +141,13 @@ impl Model for Unconfigured {
 pub enum Observation {
     Committed,
     Running,
+    /// The machine or relay could not be reached; nothing was read.
+    Unreachable,
+    /// This inspection's committed read `observation` shows no usable result.
+    NoResult {
+        why: String,
+        observation: u64,
+    },
     Unknown(String),
 }
 
@@ -143,6 +190,14 @@ pub trait Runtime {
     ) -> Result<Task, String>;
     async fn execute(&mut self, binding: Binding, task: &Task) -> Result<(), String>;
     async fn observe(&mut self, task: &Task, session: &str) -> Result<Observation, String>;
+    /// Record the unknown outcome, running nothing; None keeps today's card.
+    async fn dispose_unknown(
+        &mut self,
+        _task: &Task,
+        _observation: u64,
+    ) -> Result<Option<Task>, String> {
+        Ok(None)
+    }
 }
 
 async fn publish_on_pending<T>(
@@ -263,26 +318,35 @@ async fn resume_with_progress(
         if task.verifying {
             task = runtime.change(&task, Change::PrepareCheckJobs).await?;
         } else {
+            // A request recorded by a runner that stopped before fetch was never sent:
+            // send that same counted request, with no new Request record.
+            let resend = task.requesting && unstarted(id, task.revision);
             let mut deferred = !publish_initial;
-            if deferred {
-                let (ready, published) =
-                    publish_on_pending(model.ready(&task, session), runtime.progress(&task)).await;
-                deferred = !published;
-                ready?;
-            } else {
-                model.ready(&task, session).await?;
-            }
-            if deferred && runtime.prepare_may_wait(&task) {
-                runtime.progress(&task).await;
-            }
-            task = runtime.prepare(&task, session).await?;
-            if !publish_initial && task.proposal.is_some() {
-                runtime.progress(&task).await;
+            if !resend {
+                if deferred && runtime.prepare_may_wait(&task) {
+                    runtime.progress(&task).await;
+                    deferred = false;
+                }
+                // Prepare first: machine work needs no AI key, so none is created for it.
+                task = runtime.prepare(&task, session).await?;
+                if !publish_initial && task.proposal.is_some() {
+                    runtime.progress(&task).await;
+                }
             }
             if task.proposal.is_none() {
-                task = runtime.change(&task, Change::Request).await?;
-                if !task.requesting {
-                    return Ok(task);
+                if deferred {
+                    let (ready, _) =
+                        publish_on_pending(model.ready(&task, session), runtime.progress(&task))
+                            .await;
+                    ready?;
+                } else {
+                    model.ready(&task, session).await?;
+                }
+                if !resend {
+                    task = runtime.change(&task, Change::Request).await?;
+                    if !task.requesting {
+                        return Ok(task);
+                    }
                 }
                 // Show the recorded request (running, one more reply used) while the reply is awaited; otherwise a
                 // resumed task keeps showing its old pause until the reply lands.
@@ -334,7 +398,17 @@ async fn resume_with_progress(
                     Err(super::inference::ReplyError::Pause(why))
                         if why == super::inference::TRANSPORT_INTERRUPTED =>
                     {
-                        return runtime.change(&task, Change::RecoverRequest).await;
+                        // One that expired before fetch was never sent: keep its counted request
+                        // for the next wake. One that may have left is never sent again by itself.
+                        if unstarted(id, task.revision) {
+                            return Err(why);
+                        }
+                        let change = if NETWORK_DROP_CUTS_OFF {
+                            Change::Pause(super::wait::CUT_OFF.into())
+                        } else {
+                            Change::RecoverRequest
+                        };
+                        return runtime.change(&task, change).await;
                     }
                     Err(super::inference::ReplyError::Pause(why)) => {
                         return runtime
@@ -451,6 +525,33 @@ async fn inspect(runtime: &mut impl Runtime, task: &Task, session: &str) -> Resu
                     Change::Wait {
                         why: crate::poc::wait::RUNNING.into(),
                         running: true,
+                    },
+                )
+                .await
+        }
+        // Waits with no press; a later wake reads again. Renewals keep their own pause.
+        Ok(Observation::Unreachable) => {
+            runtime
+                .change(
+                    task,
+                    Change::Wait {
+                        why: crate::poc::wait::UNREACHABLE.into(),
+                        running: !super::key_renewal::is_renewal(task),
+                    },
+                )
+                .await
+        }
+        // One record from the inspection: nothing lands between a pause and the outcome.
+        Ok(Observation::NoResult { why, observation }) => {
+            if let Some(disposed) = runtime.dispose_unknown(task, observation).await? {
+                return Ok(disposed);
+            }
+            runtime
+                .change(
+                    task,
+                    Change::Wait {
+                        why,
+                        running: false,
                     },
                 )
                 .await

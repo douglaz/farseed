@@ -265,7 +265,7 @@ export async function purchaseSnapshot(c, report, state) {
   for(const [id,text] of Object.entries(baseline.checkboxTerms).filter(([id])=>id.startsWith('tau-provider-'))){
    assert.equal(await c.evaluate(`document.getElementById(${JSON.stringify(id)}).closest('label').innerText.trim()`),text,'exact visible approval checkbox terms');
   }
-  const question='Will this machine serve people you have never met? If unsure, choose Not sure.';
+  const question='Will this machine serve people you have never met?';
   c.check(await c.evaluate(`document.querySelector('#tau-provider-approval-form').innerText.includes(${JSON.stringify(question)})`),'class question stays visible at approval');
   assert.deepEqual(await c.evaluate("[...document.querySelector('#tau-provider-class').options].map(n=>[n.value,n.textContent])"),[['','Choose an answer'],['yes','Yes'],['no','No, only me and people I know'],['not_sure','Not sure']],'all class answers remain available');
   if(!report.procurement.phase)assert.equal(await c.evaluate("document.querySelector('#tau-provider-class').value"),'','nothing preselected at first approval');
@@ -322,11 +322,11 @@ export async function fixtureLayout(c) {
  c.check(await c.evaluate("[...document.querySelectorAll('[data-class-answers]')].every(group=>group.querySelectorAll('button[data-answer]').length===3)"),'all class answers stay available');
  const classes=await c.evaluate(`(() => {
   const visible=${visibleSource};return [...document.querySelectorAll('[data-class-answers]')].map(group=>{
-   const card=group.closest('[data-machine]');return {question:[...card.querySelectorAll('p')].filter(n=>n.textContent.startsWith('Machine class for ')||n.textContent.startsWith('Will this machine serve')||n.textContent.startsWith('If you are not sure')).map(n=>({text:n.textContent,visible:visible(n)})),answers:[...group.querySelectorAll('button')].map(n=>({value:n.dataset.answer,text:n.textContent,visible:visible(n),disabled:n.disabled,selected:n.hasAttribute('aria-pressed')||n.hasAttribute('checked')}))};
+   const card=group.closest('[data-machine]');return {question:[...card.querySelectorAll('p')].filter(n=>n.textContent.startsWith('Machine class for ')||n.textContent.startsWith('Will this machine serve')||n.textContent.startsWith('Not sure is treated like Yes')).map(n=>({text:n.textContent,visible:visible(n)})),answers:[...group.querySelectorAll('button')].map(n=>({value:n.dataset.answer,text:n.textContent,visible:visible(n),disabled:n.disabled,selected:n.hasAttribute('aria-pressed')||n.hasAttribute('checked')}))};
   });
  })()`);
  for(const [index,card] of classes.entries()) {
-  assert.deepEqual(card.question,[`Machine class for ${index===0?'fixture':'fixture-other'}.`,"Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts?","If you are not sure, the machine is treated as serving people you have never met: it never holds spendable keys and is always bound alone."].map(text=>({text,visible:true})),'unanswered class question and help are rendered outside closed folds');
+  assert.deepEqual(card.question,[`Machine class for ${index===0?'fixture':'fixture-other'}.`,"Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts?","Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone."].map(text=>({text,visible:true})),'unanswered class question and help are rendered outside closed folds');
   assert.deepEqual(card.answers,[['yes','Yes'],['no','No, only me and people I know'],['not_sure','Not sure']].map(([value,text])=>({value,text,visible:true,disabled:false,selected:false})),'all exact class answers are visible with nothing preselected');
  }
  await phonePair(c,'fixture-unanswered-class');

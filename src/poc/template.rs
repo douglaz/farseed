@@ -360,6 +360,247 @@ mod tests {
     }
 
     #[test]
+    fn template_configured_endpoint_preserves_identity_catalog_and_zero_retention() {
+        let step = &CONTROL_CENTER.steps[4];
+        let source = step.blocks.get("Do").unwrap();
+        let module = source
+            .split("cat > /etc/nixos/cc-hermes.nix <<'FILE'\n")
+            .nth(1)
+            .unwrap()
+            .split("\nFILE\n")
+            .next()
+            .unwrap();
+        let model = module
+            .split("settings.model = {")
+            .nth(1)
+            .unwrap()
+            .split("};")
+            .next()
+            .unwrap();
+        // Start with the same named identity that a completed turn publishes.
+        assert!(model.contains("provider = \"custom:farseed-credit\";"));
+        assert!(model.contains("base_url = \"@ai_base_url@\";"));
+        assert!(model.contains("default = \"@ai_model@\";"));
+        assert!(model.contains("key_env = \"CONTROL_CENTER_AI_KEY\";"));
+        let custom = module
+            .split("settings.custom_providers = [ {")
+            .nth(1)
+            .unwrap();
+        let entry = custom.split("} ];").next().unwrap();
+        assert!(entry.contains("name = \"farseed-credit\";"));
+        assert!(entry.contains("base_url = \"@ai_base_url@\";"));
+        // Sessions saved or resumed under the named entry take their key from it.
+        assert!(entry.contains("key_env = \"CONTROL_CENTER_AI_KEY\";"));
+        assert!(entry.contains("discover_models = false;"));
+        // The setup default and both recipe choices remain selectable without discovery.
+        let models = entry.split("models = [\n").nth(1).unwrap();
+        assert_eq!(
+            models.split("      ];").next().unwrap(),
+            "        \"@ai_model@\"\n        \"anthropic/claude-opus-5.5\"\n        \"anthropic/claude-sonnet-5.5\"\n"
+        );
+        assert!(entry.contains("extra_body = { provider = { zdr = true; }; };"));
+    }
+
+    #[test]
+    fn template_stronger_agent_model_is_opt_in_and_changes_only_the_model() {
+        let step = &CONTROL_CENTER.steps[5];
+        let source = step.blocks.get("Do").unwrap();
+        let recipe = step.blocks["Recipes"]
+            .split("cat > /etc/nixos/recipes/stronger-agent-model.md <<'RECIPE'\n")
+            .nth(1)
+            .unwrap()
+            .split("\nRECIPE\n")
+            .next()
+            .unwrap();
+        assert!(source.contains("chmod 0644 /etc/nixos/recipes/stronger-agent-model.md"));
+        assert!(source.contains("services.hermes-agent.documents.\"recipes/stronger-agent-model.md\" = ./recipes/stronger-agent-model.md;"));
+        let agents = source
+            .split("documents.\"AGENTS.md\" = ''\n")
+            .nth(1)
+            .unwrap()
+            .split("\n  '';")
+            .next()
+            .unwrap();
+        assert!(agents.contains(
+            "stronger-agent-model.md\n    (a stronger model for this agent, only when asked)"
+        ));
+        let module = recipe
+            .split("own line so it is easy to change:\n\n")
+            .nth(1)
+            .unwrap()
+            .split("\n\n")
+            .next()
+            .unwrap();
+        assert_eq!(
+            module,
+            // mkAfter on the whole settings definition orders it after Step 5's, so the deep merge's last
+            // definition (this one) wins; a plain assignment loses (Nix merges imported modules in reverse).
+            "       { lib, ... }:\n       {\n         services.hermes-agent.settings = lib.mkAfter { model.default =\n           \"anthropic/claude-sonnet-5.5\";\n         };\n       }"
+        );
+        for forbidden in [
+            "custom_providers",
+            "extra_body",
+            "key_env",
+            "mkForce",
+            "mkOverride",
+            "mkDefault",
+            "systemctl restart",
+        ] {
+            assert!(!recipe.contains(forbidden), "recipe contains {forbidden}");
+        }
+        let key_warning = recipe
+            .split_once("1. Before applying, tell the user plainly:\n")
+            .unwrap()
+            .1
+            .split_once("\n   - The credit service")
+            .unwrap()
+            .0;
+        assert_eq!(
+            key_warning,
+            concat!(
+                "   - New application AI keys have a 5 USD calendar-month limit and no expiry. At the limit, the agent stops\n",
+                "     answering until the next UTC month boundary or an explicit renewal from the page. A reset adds no credit,\n",
+                "     pays no rent and charges no wallet; inference still needs available credit. Older keys keep their recorded limits.",
+            )
+        );
+        for required in [
+            "only when the user asks",
+            "Before applying, tell the user plainly",
+            "weaker 'anon' tier",
+            "still asks for zero retention on\n     every request",
+            "accepted that for this model in a test on 2026-11-22",
+            "Whether the upstream\n     provider keeps nothing is the service's promise; Farseed can't check it",
+            "Ask the user whether to apply this change, including undo if the read-back fails, and wait for their approval",
+            "Write /etc/nixos/extra/agent-model.nix with the shell",
+            "Leave the connection settings and AI key alone",
+            "systemctl start control-center-apply",
+            "tail -n 5 /var/log/cc-rebuild.log",
+            "Continue only on `RESULT 0`",
+            "If it fails or the result is unclear, stop and tell the user",
+            "HERMES_HOME=/var/lib/hermes/.hermes hermes config get model.default",
+            "reads `model.default` from /var/lib/hermes/.hermes/config.yaml",
+            "Confirm the printed value equals the model id in step 2",
+            "If the command fails or the value differs, tell the user",
+            "delete /etc/nixos/extra/agent-model.nix, then apply again and wait for `RESULT 0` as in step 3",
+            "The new model applies to conversations started after the change: start a new T3 thread",
+            "To undo: ask the user and wait before applying, delete /etc/nixos/extra/agent-model.nix",
+            "the agent returns to the set-up model",
+        ] {
+            assert!(
+                recipe.contains(required),
+                "missing model switch rule: {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn template_recipes_preserve_payment_and_copy_rules() {
+        let step = &CONTROL_CENTER.steps[5];
+        let recipes = step.blocks.get("Recipes").unwrap();
+        let payment = recipes
+            .split("**Payment access**")
+            .nth(1)
+            .unwrap()
+            .split("\nRECIPE\n")
+            .next()
+            .unwrap();
+        for required in [
+            "addinvoice --private",
+            "even for \"give me an invoice\"",
+            "peer's alias and public key",
+            "what you checked and what you couldn't check",
+            "For a user-supplied peer, show its alias and ask for confirmation",
+            "1% of the amount, rounded up to whole sat, at least 10 sat and at most 50 sat",
+            "node's fee estimate, never above 10 sat/vB or 2,000 sat total fee",
+            "Anything outside these defaults needs the user to state the number",
+            "One yes is for one command",
+            "cat /var/lib/farseed-files-receipt/latest",
+            "stat -c %y /var/lib/farseed-files-receipt/latest",
+            "record `date -Ins`, then copy",
+            "If the receipt is missing\n   or older than the copy you just started, say so and stop",
+            "Never compose a name",
+            "without waiting\n   to be asked",
+            "Get a file from this machine",
+        ] {
+            assert!(
+                payment.contains(required),
+                "missing payment rule: {required}"
+            );
+        }
+        let source = step.blocks.get("Do").unwrap();
+        let approval = "Before stopping or restarting a service, applying a rebuild, a large download, a new recurring automation or\n    any spend, ask the user and wait, in every access mode.";
+        for document in ["documents.\"AGENTS.md\"", "hermesHomeFiles.\"SOUL.md\""] {
+            let body = source
+                .split(&format!("{document} = ''\n"))
+                .nth(1)
+                .unwrap()
+                .split("\n  '';")
+                .next()
+                .unwrap();
+            assert!(
+                body.contains(approval),
+                "missing approval rule in {document}"
+            );
+            if document.starts_with("documents.") {
+                assert!(body.contains("Put anything the user must copy (an address, an invoice, a file name, a link) alone in a code block."));
+            }
+        }
+        assert!(recipes.contains("contain the full link alone in a code block"));
+        assert!(recipes.contains("restart lnd, ask the user and wait first"));
+    }
+
+    #[test]
+    fn template_backup_receipt_keeps_files_private_and_copy_successful() {
+        let step = &CONTROL_CENTER.steps[5];
+        let source = step.blocks.get("Do").unwrap();
+        let copy = source
+            .split("systemd.services.lnd-backup-copy = {")
+            .nth(1)
+            .unwrap()
+            .split("\n  };\n")
+            .next()
+            .unwrap();
+        for required in [
+            "UMask = \"0077\"",
+            "install -d -m 0700 /var/lib/farseed-files",
+            "install -m 0600 /var/lib/lnd/data/chain/bitcoin/mainnet/channel.backup",
+            "echo \"copied: /var/lib/farseed-files/$name",
+            "receipt=/var/lib/farseed-files-receipt",
+            "install -d -o root -g hermes -m 0750 \"$receipt\" &&",
+            "size=$(stat -c %s \"/var/lib/farseed-files/$name\") &&",
+            "printf '%s\\n%s\\n' \"$name\" \"$size\" > \"$receipt/latest.tmp\" &&",
+            "chown root:hermes \"$receipt/latest.tmp\" &&",
+            "chmod 0440 \"$receipt/latest.tmp\" &&",
+            "mv -f \"$receipt/latest.tmp\" \"$receipt/latest\"",
+            ") || echo \"backup copied; receipt not updated\"",
+        ] {
+            assert!(copy.contains(required), "missing copy rule: {required}");
+        }
+        let recipes = step.blocks.get("Recipes").unwrap();
+        let payment = recipes.split("**Payment access**").nth(1).unwrap();
+        let payment = payment.split("\nRECIPE\n").next().unwrap();
+        assert!(!payment.contains("journalctl"));
+        assert!(!payment.contains("ls -t /var/lib/farseed-files"));
+    }
+
+    #[test]
+    fn template_peer_alias_uses_readonly_key_after_connect() {
+        let recipes = CONTROL_CENTER.steps[5].blocks.get("Recipes").unwrap();
+        let payment = recipes.split("**Payment access**").nth(1).unwrap();
+        let payment = payment.split("\nRECIPE\n").next().unwrap();
+        let connect = payment.find("connect <pubkey>@<host>:<port>").unwrap();
+        let lookup = payment.find("lncli --tlscertpath=/var/lib/lnd/tls.cert --macaroonpath=/var/lib/lnd-pub/readonly.macaroon getnodeinfo <pubkey>").unwrap();
+        let proposal = payment.find("Before proposing a channel").unwrap();
+        assert!(connect < lookup && lookup < proposal);
+        assert!(payment.contains("After connect, look up its alias with the read-only key"));
+        assert!(payment.contains("Use no other command except the read-only lookup below"));
+        assert!(payment.contains("If the lookup gives no alias, say so and ask the user"));
+        let source = CONTROL_CENTER.steps[5].blocks.get("Do").unwrap();
+        let calls = source.split("calls = [").nth(1).unwrap();
+        assert!(!calls.split("];").next().unwrap().contains("GetNodeInfo"));
+    }
+
+    #[test]
     fn vendored_template_blocks_have_launch_headroom() {
         // TargetRecord::validate accepts at most 64 machine-name bytes. Test both
         // supported target privilege routes, including the larger sudo wrapper.

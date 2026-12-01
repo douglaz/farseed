@@ -28,8 +28,9 @@ Eligible running, waiting and verifying tasks wake after unlock, revalidation an
 resupply on the BYO path, or automatic credit-key restoration on the credit path. A pending job is collected by its original identity first. Committed terminal evidence
 settles without another launch. Possibly sent effects retain existing reconciliation holds.
 Missing inference credentials consume no new Request and need not prevent permitted collection
-or evidence settlement. An interrupted model response remains uncertain and counted; a later
-eligible turn consumes another Request. Genuine approval, budget, evidence and verification
+or evidence settlement. An interrupted model response remains uncertain and counted. Its task
+pauses, and one Resume sends it again, under the usual key and budget checks; a request the page
+can prove it never handed to the network goes by itself. Genuine approval, budget, evidence and verification
 pauses retain their explicit controls. Completed and stopped tasks remain history.
 
 Ordinary visibility-only hide preserves eligible authority. Switching apps or device-screen lock
@@ -117,5 +118,5 @@ checks every credential form and requires an authenticated result with no matche
 
 New PoC tasks record a 250-request / 500-step brake. This is a PoC task limit rather
 than ARC-31a's session spend/lifetime limit. At key exhaustion the task pauses rather
-than ending the session. Unlock / New key mints another $1 key. These are named
+than ending the session. Unlock, when a task needs inference, or New key mints another $1 key. These are named
 PoC departures; no specification-conformance claim is made.

@@ -117,6 +117,15 @@ pub struct UnmetCommand {
     /// Exact UTF-8 command bytes, without normalization.
     pub command: String,
 }
+/// Absent policy means legacy consent, never approval of monthly/no-expiry terms.
+/// Fresh AiKeyDecision and OnlyMe AiKeyClassDecision records write approved_policy
+/// on Create key (initial or renewal). That approval append precedes Request and
+/// is incompatible with older closed-schema approval readers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiKeyPolicy {
+    MonthlyNoExpiry,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -136,6 +145,8 @@ pub struct Task {
     pub ai_key_approved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_key_approved_cap: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_key_approved_policy: Option<AiKeyPolicy>,
     pub pending: Option<Pending>,
     pub status: Status,
     pub pause_reason: Option<String>,
@@ -170,6 +181,12 @@ pub struct Task {
     pub commands_recorded_as_run: Vec<UnmetCommand>,
 }
 impl Task {
+    pub(crate) fn ai_key_monthly_approved(&self) -> bool {
+        !self.ended()
+            && self.ai_key_approved
+            && self.ai_key_approved_cap == Some(crate::poc::credit::AI_KEY_CAP)
+            && self.ai_key_approved_policy == Some(AiKeyPolicy::MonthlyNoExpiry)
+    }
     pub(crate) fn ai_key_cap(&self) -> f64 {
         self.ai_key_approved_cap.unwrap_or(if self.ai_key_approved {
             // Approvals recorded before the cap was persisted authorized 1 USD.
@@ -221,6 +238,7 @@ impl Task {
         }
         if self.awaiting_ai_key() {
             value["ai_key_limit_usd"] = json!(self.ai_key_cap());
+            value["ai_key_reset_period"] = json!(crate::poc::credit::ResetPeriod::Monthly);
         }
         value
     }
@@ -416,6 +434,8 @@ pub enum Change {
         create: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approved_cap: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_policy: Option<AiKeyPolicy>,
     },
     OperatorAnswer {
         call_id: String,
@@ -426,6 +446,8 @@ pub enum Change {
         at: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approved_cap: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_policy: Option<AiKeyPolicy>,
     },
     Settle,
     Inspect,
@@ -477,6 +499,11 @@ pub(crate) enum Record {
         // Absent in old journals: those replay without command obligations.
         #[serde(default)]
         track_command: bool,
+    },
+    // The page's own unknown outcome after a fresh read; older builds refuse it.
+    DisposeUnknown {
+        confirmation: disposition::Confirmation,
+        disposition: Disposition,
     },
     Command {
         binding: Binding,
@@ -595,24 +622,72 @@ impl<S: Storage> Store<S> {
     }
     /// Recovery retires uncertain requests; it grants no session or dispatch authority.
     /// Failed transitions remain requesting and are reported without blocking other tasks.
+    /// At unlock (a new worker) it also rebuilds saved declaration approval cards in memory.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) async fn poc_recover_interrupted_requests(&mut self) {
+    pub(crate) async fn poc_recover_interrupted_requests(&mut self, unlock: bool) {
+        use crate::poc::{key_renewal::is_renewal, run, wait::CUT_OFF};
         self.poc_reconciliation_failures.clear();
+        let mut cards = Vec::new();
         let interrupted: Vec<_> = self
             .poc
             .values()
-            .filter(|task| {
-                task.requesting
-                    && !task.ended()
-                    && !self.ended_sessions.contains(&task.start_session)
+            .filter(|task| !task.ended() && !self.ended_sessions.contains(&task.start_session))
+            .filter_map(|task| {
+                let change = if task.requesting {
+                    if run::unstarted(&task.id, task.revision) {
+                        // Never sent: the next wake sends this same counted request.
+                        return None;
+                    }
+                    if is_renewal(task) || (!unlock && !run::FREEZE_CUTS_OFF) {
+                        Change::RecoverRequest
+                    } else {
+                        Change::Pause(CUT_OFF.into())
+                    }
+                } else if unlock
+                    && task.status == Status::Running
+                    && task.request_recoveries > 0
+                    && task.pending.is_none()
+                    && task.proposal.is_none()
+                    && !task.verifying
+                    && !is_renewal(task)
+                {
+                    // An older build retired the request; its replacement was never recorded.
+                    Change::Pause(CUT_OFF.into())
+                } else {
+                    if unlock
+                        && task.status == Status::Paused
+                        && task.pending.is_none()
+                        && task.pause_reason.as_deref() == Some(crate::poc::wait::APPROVAL_PENDING)
+                        && let Some(Proposal {
+                            tool: Tool::ProposeDeclaration { machine, declaration },
+                            ..
+                        }) = &task.proposal
+                    {
+                        cards.push((
+                            task.start_session.clone(),
+                            json!({"kind":"declaration", "machine":machine, "declaration":declaration}),
+                        ));
+                    }
+                    use crate::poc::wait::{ENDED, INCOMPLETE, MISSING};
+                    if unlock
+                        && task.status == Status::Paused
+                        && task.pending.is_some()
+                        // Only a no-result pause; others never pay the evidence search.
+                        && task.pause_reason.as_deref().is_some_and(|why| {
+                            [MISSING, ENDED, INCOMPLETE].iter().any(|cause| why.contains(cause))
+                        })
+                        && self.unknown_confirmation(task).is_ok()
+                    {
+                        // A card left before the outcome was recorded: read it once more first.
+                        run::mark_reinspect(&task.id, task.revision);
+                    }
+                    return None;
+                };
+                Some((task.id.clone(), task.revision, change))
             })
-            .map(|task| (task.id.clone(), task.revision))
             .collect();
-        if interrupted.is_empty() {
-            return;
-        }
-        for (id, revision) in interrupted {
-            let result = self.poc_change(&id, revision, Change::RecoverRequest).await;
+        for (id, revision, change) in interrupted {
+            let result = self.poc_change(&id, revision, change).await;
             if let Err(why) = result {
                 self.poc_reconciliation_failures.insert(
                     id,
@@ -620,27 +695,44 @@ impl<S: Storage> Store<S> {
                 );
             }
         }
+        for (session, proposal) in cards {
+            // The same in-memory card Resume would rebuild; a refusal leaves Resume as today.
+            let _ = self.poc_propose_requirements(&session, &proposal);
+        }
     }
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn eligible_tasks(&self) -> Vec<Task> {
         self.poc
             .values()
-            .filter(|t| {
-                matches!(
-                    t.status,
-                    Status::Running | Status::Verifying | Status::Waiting
-                ) && !t.requesting
-                    && !self.ended_sessions.contains(&t.start_session)
-                    && (t.status != Status::Waiting
-                        || t.pending.is_some()
-                            && (t.pause_reason.is_none()
-                                || t.pause_reason.as_deref() == Some(crate::poc::wait::RUNNING)
-                                || t.pause_reason.as_deref().is_some_and(|why| {
-                                    why.starts_with("inspecting the recorded job")
-                                })))
-            })
+            .filter(|t| self.eligible(t))
             .cloned()
             .collect()
+    }
+    /// One task by its ID, with no walk over the other tasks.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn eligible_task(&self, id: &str) -> Option<&Task> {
+        self.poc.get(id).filter(|t| self.eligible(t))
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn eligible(&self, t: &Task) -> bool {
+        (matches!(
+            t.status,
+            Status::Running | Status::Verifying | Status::Waiting
+        ) && (!t.requesting || crate::poc::run::unstarted(&t.id, t.revision))
+            && !self.ended_sessions.contains(&t.start_session)
+            && (t.status != Status::Waiting
+                || t.pending.is_some()
+                    && (t.pause_reason.is_none()
+                        || t.pause_reason.as_deref() == Some(crate::poc::wait::RUNNING)
+                        || t.pause_reason.as_deref() == Some(crate::poc::wait::UNREACHABLE)
+                        || t.pause_reason.as_deref().is_some_and(|why| {
+                            why.starts_with("inspecting the recorded job")
+                        }))))
+            // A card marked at unlock is read once more, at that revision only.
+            || (t.status == Status::Paused
+                && t.pending.is_some()
+                && !self.ended_sessions.contains(&t.start_session)
+                && crate::poc::run::reinspect(&t.id, t.revision))
     }
     #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
     pub(crate) async fn test_poc_inference_request(
@@ -741,6 +833,10 @@ impl<S: Storage> Store<S> {
         if !task.requesting || task.pending.is_some() || task.proposal.is_some() {
             return Err("no current task request".into());
         }
+        self.check_request_hold(task)
+    }
+    /// Admission's machine conditions; also checked before a key is minted for a request.
+    pub fn check_request_hold(&self, task: &Task) -> Result<(), String> {
         if self.poc_needs_declaration(&task.machine) {
             if !task.before_setup.as_ref().is_some_and(|r| r.settled) {
                 return Err("listeners observation has not settled".into());
@@ -1272,19 +1368,23 @@ impl<S: Storage> Store<S> {
             Change::AiKeyDecision {
                 create: true,
                 approved_cap,
+                approved_policy,
             } => {
                 // New approvals require the class answer; recorded approvals retain their meaning.
                 if self.ai_key_needs_class_answer(&self.poc_task(id)?.machine) {
                     return Err("answer the machine question on the key card first".into());
                 }
                 *approved_cap = Some(crate::poc::credit::AI_KEY_CAP);
+                *approved_policy = Some(AiKeyPolicy::MonthlyNoExpiry);
             }
             Change::AiKeyClassDecision {
                 answer: super::poc_targets::KeyCardAnswer::OnlyMe,
                 approved_cap,
+                approved_policy,
                 ..
             } => {
                 *approved_cap = Some(crate::poc::credit::AI_KEY_CAP);
+                *approved_policy = Some(AiKeyPolicy::MonthlyNoExpiry);
             }
             Change::Pause(why) | Change::Wait { why, .. } | Change::SkipRead(why) => {
                 *why = self
@@ -1316,6 +1416,20 @@ impl<S: Storage> Store<S> {
         self.commit(&Event::Poc(record.clone())).await?;
         self.apply_poc_key_class(&record, &task);
         self.poc.insert(id.into(), task.clone());
+        if task.requesting
+            && (crate::poc::run::unstarted(id, expected)
+                || matches!(
+                    &record,
+                    Record::Change {
+                        change: Change::Request,
+                        ..
+                    }
+                ))
+        {
+            // Under the same writer as the commit: a freeze cannot see the request unmarked,
+            // and a change such as Raise keeps an unsent request unsent at its new revision.
+            crate::poc::run::mark_unstarted(id, task.revision);
+        }
         #[cfg(target_arch = "wasm32")]
         {
             drop(timing);
@@ -1361,10 +1475,8 @@ impl<S: Storage> Store<S> {
     }
     pub fn poc_committed(&self, pending: &Pending) -> Option<&crate::jobs::Report> {
         self.dispatch
-            .jobs
-            .iter()
-            .rev()
-            .find(|r| r.evidence.call == pending.call && r.evidence.job == pending.job)
+            .latest_job(pending.call)
+            .filter(|r| r.evidence.job == pending.job)
     }
     pub fn poc_binding_current(&self, binding: &Binding) -> Result<(), String> {
         self.poc_authority(&binding.task, &binding.session)?;
@@ -1604,7 +1716,8 @@ impl<S: Storage> Store<S> {
             | Record::Start { .. }
             | Record::RenewAiKey { .. }
             | Record::TakeOverRenewal { .. }
-            | Record::Rerun { .. } => self.project_poc(number, record)?,
+            | Record::Rerun { .. }
+            | Record::DisposeUnknown { .. } => self.project_poc(number, record)?,
             Record::Change { id, .. }
             | Record::Command {
                 binding: Binding { task: id, .. },
@@ -1617,8 +1730,10 @@ impl<S: Storage> Store<S> {
             }
         };
         self.apply_poc_key_class(record, &task);
-        if let Record::Rerun { disposition, .. } = record {
-            // project_rerun has checked this exact prefix, including duplicate refusal.
+        if let Record::Rerun { disposition, .. } | Record::DisposeUnknown { disposition, .. } =
+            record
+        {
+            // The projection has checked this exact prefix, including duplicate refusal.
             let report = self.dispatch.disposition(number, disposition.clone());
             if !matches!(report, DispositionReport::Accepted { .. }) {
                 return Err("rerun disposition refused".into());
@@ -1717,6 +1832,13 @@ impl<S: Storage> Store<S> {
         } = record
         {
             return self.project_rerun(number, confirmation, disposition, *track_command);
+        }
+        if let Record::DisposeUnknown {
+            confirmation,
+            disposition,
+        } = record
+        {
+            return self.project_dispose_unknown(number, confirmation, disposition);
         }
         if let Record::Create {
             id,
@@ -1834,6 +1956,7 @@ impl<S: Storage> Store<S> {
                 }),
                 ai_key_approved: false,
                 ai_key_approved_cap: None,
+                ai_key_approved_policy: None,
                 pending: None,
                 status: if renewal {
                     Status::Waiting
@@ -2054,6 +2177,7 @@ impl<S: Storage> Store<S> {
                     }
                     Change::Abandon => {
                         task.status = Status::Abandoned;
+                        task.ai_key_approved_policy = None;
                         task.pause_reason = Some(
                         "local orchestration abandoned; remote effects and command holds remain"
                             .into(),
@@ -2232,6 +2356,7 @@ impl<S: Storage> Store<S> {
                         task.completion_tokens = initial_completion_tokens();
                         task.ai_key_approved = false;
                         task.ai_key_approved_cap = None;
+                        task.ai_key_approved_policy = None;
                         let wire = serde_json::to_value(tool).map_err(|_| "tool encoding")?;
                         Tool::parse(&wire)?;
                         if call_id.is_empty()
@@ -2450,8 +2575,12 @@ impl<S: Storage> Store<S> {
                     Change::AiKeyDecision {
                         create,
                         approved_cap,
+                        approved_policy,
                     } => {
                         if !task.awaiting_ai_key()
+                            || (approved_policy.is_some()
+                                && (!*create
+                                    || *approved_cap != Some(crate::poc::credit::AI_KEY_CAP)))
                             || self
                                 .ai_key(&task.id, &task.proposal.as_ref().expect("request").call_id)
                                 .is_some()
@@ -2461,7 +2590,9 @@ impl<S: Storage> Store<S> {
                         if *create {
                             task.ai_key_approved = true;
                             task.ai_key_approved_cap = *approved_cap;
+                            task.ai_key_approved_policy = *approved_policy;
                         } else {
+                            task.ai_key_approved_policy = None;
                             let proposal = task.proposal.take().expect("request");
                             task.completed.push((
                                 proposal.call_id,
@@ -2481,8 +2612,12 @@ impl<S: Storage> Store<S> {
                         answer,
                         at,
                         approved_cap,
+                        approved_policy,
                     } => {
                         if !task.awaiting_ai_key()
+                            || (approved_policy.is_some()
+                                && (*answer != super::poc_targets::KeyCardAnswer::OnlyMe
+                                    || *approved_cap != Some(crate::poc::credit::AI_KEY_CAP)))
                             || !self.ai_key_needs_class_answer(&task.machine)
                             || !self.poc_targets.contains_key(&task.machine)
                             || !self.dispatch.approved_entries.contains_key(&task.machine)
@@ -2496,7 +2631,9 @@ impl<S: Storage> Store<S> {
                         if *answer == super::poc_targets::KeyCardAnswer::OnlyMe {
                             task.ai_key_approved = true;
                             task.ai_key_approved_cap = *approved_cap;
+                            task.ai_key_approved_policy = *approved_policy;
                         } else {
+                            task.ai_key_approved_policy = None;
                             let proposal = task.proposal.take().expect("request");
                             let reason = if *answer == super::poc_targets::KeyCardAnswer::OthersToo
                             {
@@ -2960,18 +3097,19 @@ impl<S: Storage> Store<S> {
                         if task.pending.is_none() || why.trim().is_empty() {
                             return Err("waiting requires pending identity and reason".into());
                         }
-                        if task.verifying
-                            && task.proposal.as_ref().is_some_and(|p| p.check.is_some())
-                        {
+                        let check = task.verifying
+                            && task.proposal.as_ref().is_some_and(|p| p.check.is_some());
+                        // An unreachable check waits like a command: nothing was read.
+                        let unreachable = *running && why == crate::poc::wait::UNREACHABLE;
+                        if check {
                             task.verdict = None;
+                        }
+                        if check && !unreachable {
                             task.pause(format!("{}. {why}", crate::poc::completion::UNKNOWN));
                         } else {
                             task.pause(why);
                         }
-                        if *running
-                            && !(task.verifying
-                                && task.proposal.as_ref().is_some_and(|p| p.check.is_some()))
-                        {
+                        if *running && (!check || unreachable) {
                             task.status = Status::Waiting;
                         }
                     }

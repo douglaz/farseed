@@ -359,6 +359,7 @@ pub async fn lifecycle_transition(event: String) -> String {
         "hidden" | "visible" => {}
         "freeze" => {
             owner.suspend();
+            crate::poc::web::stop_reread();
             crate::poc::inference::freeze();
             crate::poc::provisioning::browser::freeze();
             super::wait::stop_all();
@@ -381,7 +382,7 @@ pub async fn lifecycle_transition(event: String) -> String {
         // The old runner cannot append through its fenced continuation. Close its
         // uncertain request before revalidation permits any automatic wake.
         if matches!(event.as_str(), "freeze" | "resume") && owner.state() == "reconciling" {
-            store.poc_recover_interrupted_requests().await;
+            store.poc_recover_interrupted_requests(false).await;
         }
     }
     if event == "resume"
@@ -879,6 +880,7 @@ pub async fn sweep_inference() {
 pub async fn retire_runtime() {
     ENDING.set(true);
     crate::lifecycle::owner().end();
+    crate::poc::web::stop_reread();
     crate::poc::inference::end();
     crate::poc::provisioning::browser::end();
     authority_changed();
