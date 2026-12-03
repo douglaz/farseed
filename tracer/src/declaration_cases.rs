@@ -365,20 +365,22 @@ pub(super) async fn run(
         )
         .await?;
     let text = preview["text"].as_str().unwrap_or("");
+    // The preview's plain-words sentences (www/boot.js, installationPreview) for this declaration:
+    // the pinned minimum plus TCP 443 from anyone, outbound api.example TCP 443, and hermes
+    // running for user operator at handover.
     let expected = [
-        "Installation preview. When handed over, the harness checks declared system services and TCP listeners only.",
-        "Departures from the ad-hoc minimum: service hermes; TCP port 443 (any); outgoing api.example TCP port 443.",
-        "It may answer on TCP port 22, for anyone on the internet.",
-        "It may answer on TCP port 443, for anyone on the internet.",
-        "hermes (a service of user operator) is running when handed over. A restart may stop it.",
-        "It may connect out to api.example on TCP port 443; this restriction is not measured.",
-        "Spendable key material is forbidden; no post-setup search runs here.",
-        "No keys of its own are expected.",
+        "Installation preview. At handover, the page checks the promised services and TCP ports only.",
+        "What this setup adds beyond the basic machine: runs the hermes service for user operator; answers on TCP port 443 for anyone; may connect out to api.example on TCP port 443.",
+        "The basic machine also allows SSH connections on TCP port 22 from anyone.",
+        "All open TCP ports count, including ports used only inside the machine and ports that came with it. An unexpected port is a finding. An allowed port need not be in use. UDP ports are listed but not judged.",
+        "hermes must be running at handover. A restart may stop it.",
+        "Keys that can spend money are not allowed.",
+        "No other keys are expected. SSH access keys and application keys are counted separately.",
         "No extra checks on later visits.",
         "No extra checks at handover.",
-        "No default credential is listed to be changed.",
-        "Fixed lockdown checks, SSH password posture, local password entries, key-material searches, drift checks, outbound restrictions and default credentials are not checked in this PoC. No reboot is demonstrated.",
-        "Completion means Delivered (service and TCP checks only).",
+        "No default passwords are listed to be changed.",
+        "This proof of concept does not check security hardening, SSH or local passwords, stored keys, later changes, outgoing restrictions or default password changes. It does not test a reboot.",
+        "Completion checks services and TCP listeners and visits each handed-over address once to see that it asks for sign-in. Differences leave the task paused as Handed over with findings. Incomplete reads leave Findings unknown until a complete re-check.",
     ];
     let missing: Vec<_> = expected
         .iter()
@@ -505,9 +507,10 @@ pub(super) async fn run(
         "companion keeps its truthful unavailable boundary",
         context["history"][0]["result"]["content"]["refused"] == "job unavailable"
             && context["approved_requirements"][0]["value"] == proposal
+            // Five harness tools since offer_file joined them (84dc595).
             && bodies
                 .iter()
-                .all(|b| b["tools"].as_array().unwrap().len() == 4),
+                .all(|b| b["tools"].as_array().unwrap().len() == 5),
     );
     let context: Value =
         serde_json::from_str(bodies[0]["messages"][0]["content"].as_str().unwrap()).unwrap();
