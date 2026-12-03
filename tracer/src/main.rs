@@ -2242,16 +2242,30 @@ async fn run_cases(
 
     // Cases 6–8 (twr-ggw.3): the relay refusals a correct client meets. Each is refused at its
     // check of WIR-6 (paid-tcp-relay 844e834) with one frame and close 1008, before any dial.
+    // A `pace` refusal comes before any TCP byte, SSH or command intent, and the page retries it
+    // three times, 1.25, 2.5 and 5 s apart, before reporting it (src/harness/run.rs, the
+    // `reason == "pace" && retries < 3` branch). The fixture's pace stays armed for a whole window,
+    // so a pace refusal is four refused connections, each closed exactly like the single refusal
+    // of the other two reasons. Every other reason is still exactly one connection.
     let refused = |case: &mut Case, report: &Value, observed: &Seen, reason: &str, host: &str| {
+        let attempts: usize = if reason == "pace" { 4 } else { 1 };
         case.check("main.a074",
             &format!("the harness reported {{\"refused\": \"relay\", \"reason\": \"{reason}\", \"close_code\": 1008}}"),
             report["outcome"] == json!({ "refused": "relay", "reason": reason, "close_code": 1008 }),
         );
         case.check(
             "main.a075",
-            "the relay fixture accepted exactly one connection",
-            observed.relay_accepted == 1
-                && observed.relay_connections == [format!("/v1/tcp/{host}/{}", sshd.port)],
+            &format!(
+                "the relay fixture accepted exactly {attempts} connection{}",
+                if attempts == 1 {
+                    ""
+                } else {
+                    "s: the first and the page's three pace retries"
+                }
+            ),
+            usize::try_from(observed.relay_accepted) == Ok(attempts)
+                && observed.relay_connections
+                    == vec![format!("/v1/tcp/{host}/{}", sshd.port); attempts],
         );
         case.check(
             "main.a076",
@@ -2261,15 +2275,16 @@ async fn run_cases(
         let logs = observed.relay_logs();
         case.check("main.a077",
             "the relay fixture's log shows no frame from the client after its refusal, but the close",
-            logs.len() == 1
-                && logs[0]
-                    .iter()
-                    .position(|e| matches!(e, Event::Refused(r, _) if *r == reason))
-                    .is_some_and(|at| {
-                        logs[0][at + 1..].iter().all(|e| {
-                            matches!(e, Event::CloseSent(1008) | Event::Frame("close"))
+            logs.len() == attempts
+                && logs.iter().all(|log| {
+                    log.iter()
+                        .position(|e| matches!(e, Event::Refused(r, _) if *r == reason))
+                        .is_some_and(|at| {
+                            log[at + 1..].iter().all(|e| {
+                                matches!(e, Event::CloseSent(1008) | Event::Frame("close"))
+                            })
                         })
-                    }),
+                }),
         );
     };
 
