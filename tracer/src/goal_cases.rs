@@ -200,7 +200,9 @@ fn document_count(run: &Run<'_>) -> usize {
 fn definitions(case: &mut Case, bodies: &[Value]) {
     case.check(
         "goal_cases.a002",
-        "every completion has exactly four harness tools requiring a machine string",
+        // offer_file joined the harness tools in 84dc595 (the operator downloads files the agent
+        // offers); it names its machine like the others.
+        "every completion has exactly five harness tools requiring a machine string",
         !bodies.is_empty()
             && bodies.iter().all(|b| {
                 b["tools"].as_array().is_some_and(|ts| {
@@ -209,6 +211,7 @@ fn definitions(case: &mut Case, bodies: &[Value]) {
                         .collect::<Vec<_>>()
                         == [
                             "exec",
+                            "offer_file",
                             "request_harness_job",
                             "request_typed_operation",
                             "done",
@@ -587,19 +590,24 @@ pub(super) async fn run(
             state["mode_acceptances"] == json!([])
         ),
     );
+    // Since 8aaa786 the raw-data Details boxes are hidden: the goal's provenance stays in the
+    // card's hidden goal-source Details, and the visible card text carries the no-brief label.
     let page = run
         .browser
         .evaluate(
             &tab.session,
-            "document.querySelector('[data-machine=fixture]').innerText",
+            "(()=>{const card=document.querySelector('[data-machine=fixture]');return {visible:card.innerText,provenance:Array.from(card.querySelectorAll('[data-goal-card] details[data-fold-key] [data-raw-json]'),n=>n.textContent).join('\\n')};})()",
         )
         .await?;
     case.check(
         "goal_cases.a019",
         "goal card shows no-brief label and provenance",
-        page.as_str().is_some_and(|p| {
-            p.contains("Acting on a goal with no brief") && p.contains("operator_session_goal_card")
-        }),
+        page["visible"]
+            .as_str()
+            .is_some_and(|p| p.contains("Acting on a goal with no brief"))
+            && page["provenance"]
+                .as_str()
+                .is_some_and(|p| p.contains("operator_session_goal_card")),
     );
     case.finish(cases);
     if focused("card") {
