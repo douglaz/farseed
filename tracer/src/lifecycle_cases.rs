@@ -20,25 +20,44 @@ async fn event(run: &Run<'_>, tab: &Tab, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Remove every regular file under the fixture machine's root that holds `value` in any of the
-/// encodings the leakage checks look for.
-fn scrub_machine(root: &std::path::Path, value: &[u8]) -> Result<(), String> {
-    fn walk(path: &std::path::Path, needles: &[(String, Vec<u8>)]) -> Result<(), String> {
+/// Every regular file under the fixture machine's root that holds `value` in any of the encodings
+/// the leakage checks look for. Read only.
+fn machine_files_holding(
+    root: &std::path::Path,
+    value: &[u8],
+) -> Result<Vec<std::path::PathBuf>, String> {
+    fn walk(
+        path: &std::path::Path,
+        needles: &[(String, Vec<u8>)],
+        out: &mut Vec<std::path::PathBuf>,
+    ) -> Result<(), String> {
         for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
             let path = entry.map_err(|e| e.to_string())?.path();
             let kind = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
             if kind.is_dir() {
-                walk(&path, needles)?;
+                walk(&path, needles, out)?;
             } else if kind.is_file()
                 && !reader::found(needles, &std::fs::read(&path).map_err(|e| e.to_string())?)
                     .is_empty()
             {
-                std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                out.push(path);
             }
         }
         Ok(())
     }
-    walk(root, &reader::encodings("lifecycle input", value))
+    let mut out = Vec::new();
+    walk(root, &reader::encodings("lifecycle input", value), &mut out)?;
+    Ok(out)
+}
+
+/// The job identities of every call the page has recorded, from its replayed state.
+fn call_jobs(state: &Value) -> std::collections::BTreeSet<String> {
+    state["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|call| call["job"].as_str().map(str::to_owned))
+        .collect()
 }
 
 async fn reset(run: &Run<'_>, tab: &Tab, worker: &mut Worker, saved: &Files) -> Result<(), String> {
@@ -99,14 +118,25 @@ pub(super) async fn run(
     // check that read the placed secret back now reads this held credential back.
     let secret = account.as_str();
     let marker = tau_web::redaction::MARKER;
-    // The isolated machine owns these fixture bytes; the ordinary exec only reads them.
-    let secret_path = run.sshd.machine.root.join("lifecycle-value");
-    std::fs::write(&secret_path, secret).map_err(|e| e.to_string())?;
-    let session = run.inspect(worker).await?["sessions"][0]["identity"]
+    let prior_state = run.inspect(worker).await?;
+    let session = prior_state["sessions"][0]["identity"]
         .as_str()
         .ok_or("missing session")
         .checked("lifecycle.initial.session")?
         .to_string();
+    // Calls already recorded before this case; only this case's own dispatches are removed later.
+    let c001_prior = call_jobs(&prior_state);
+    // A copy of the credential on the machine before it is put there is an earlier leak: report
+    // it and stop, so that nothing below can remove it before goal_cases a005 reads the machine.
+    let earlier = machine_files_holding(&run.sshd.machine.root, secret.as_bytes())?;
+    if !earlier.is_empty() {
+        return Err(format!(
+            "the fixture machine already holds the store's inference account credential before c001 puts it there: {earlier:?}"
+        ));
+    }
+    // The isolated machine owns these fixture bytes; the ordinary exec only reads them.
+    let secret_path = run.sshd.machine.root.join("lifecycle-value");
+    std::fs::write(&secret_path, secret).map_err(|e| e.to_string())?;
     module(run,worker,&format!("return m.test_model_target({});",json!(json!({"machine":"fixture","relay":run.relay.url,"host":"127.0.0.1","port":run.sshd.port,"user":SSH_USER}).to_string()))).await?;
     module(
         run,
@@ -393,6 +423,12 @@ pub(super) async fn run(
     );
     drop(command_input);
     case.finish(cases);
+    // This case's own dispatches, by the job identities in the page's own call records, read
+    // before the next reset replaces the store.
+    let mut input_jobs: std::collections::BTreeSet<String> = call_jobs(&run.inspect(worker).await?)
+        .difference(&c001_prior)
+        .cloned()
+        .collect();
 
     expiry_case(run, tab, worker, &saved, cases).await?;
 
@@ -401,7 +437,9 @@ pub(super) async fn run(
         "lifecycle_cases.c002",
         "page-started goal keeps scheduled hidden context and scans actual model input (CNF-82/95/102)",
     );
-    let session = session_operands::state("lifecycle.hidden_goal.done",run,worker).await?["sessions"][0]["identity"]
+    let c002_state = session_operands::state("lifecycle.hidden_goal.done", run, worker).await?;
+    let c002_prior = call_jobs(&c002_state);
+    let session = c002_state["sessions"][0]["identity"]
         .as_str()
         .ok_or("session")?
         .to_string();
@@ -538,9 +576,30 @@ pub(super) async fn run(
         .await?;
     case.finish(cases);
     // The held credential went onto the shared fixture machine only as input for c001 and c002.
-    // Later cases (goal_cases a005) require the machine's job files to hold no held credential,
-    // so remove the input file and every machine file that now holds a copy of it.
-    scrub_machine(&run.sshd.machine.root, secret.as_bytes())?;
+    // Later cases (goal_cases a005) require the machine's job files to hold no held credential, so
+    // remove exactly the input file and the job directories of c001's and c002's own dispatches,
+    // named by the page's call records. Any other copy stays on the machine for a005 to report.
+    input_jobs.extend(
+        call_jobs(&run.inspect(worker).await?)
+            .difference(&c002_prior)
+            .cloned(),
+    );
+    std::fs::remove_file(&secret_path).map_err(|e| e.to_string())?;
+    for job in &input_jobs {
+        if !tau_web::jobs::valid_id(job) {
+            return Err(format!(
+                "lifecycle input job identity is not a job id: {job:?}"
+            ));
+        }
+        let directory = run.sshd.machine.root.join("jobs").join(job);
+        if directory.exists() {
+            std::fs::remove_dir_all(&directory).map_err(|e| e.to_string())?;
+        }
+    }
+    println!(
+        "   removed the lifecycle input file and {} input job directories",
+        input_jobs.len()
+    );
 
     for begun in [false, true] {
         reset(run, tab, worker, &saved).await?;
