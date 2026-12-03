@@ -175,6 +175,38 @@ async fn card(
     }
     Err(format!("delivery card did not display {needle}"))
 }
+// Since 6e4f52f a delivery entry carries a count and a revision of its command records instead of
+// the records; they open on demand through publish_delivery_details. Read them through that same
+// protected reply, as the page does when its "Show commands" button is pressed.
+async fn delivery_commands(run: &Run<'_>, worker: &Worker, request: &str) -> Result<Value, String> {
+    let details = module(
+        run,
+        worker,
+        &format!(
+            "const request={};const original=self.postMessage;const posts=[];self.postMessage=function(v,...rest){{posts.push(v);return original.call(self,v,...rest);}};try{{await m.publish_delivery_details(m.publication_generation(),'fixture',request,true);}}finally{{self.postMessage=original;}}return posts.find(p=>p.delivery_details?.request===request)?.delivery_details??null;",
+            json!(request)
+        ),
+    )
+    .await?;
+    if details["kind"] != "commands" || details["machine"] != "fixture" {
+        return Err(format!("delivery command records unavailable: {details}"));
+    }
+    Ok(details["value"].clone())
+}
+// The page shows the command records only after its "Show commands" button is pressed.
+async fn show_commands(run: &Run<'_>, tab: &Tab) -> Result<(), String> {
+    let pressed = run
+        .browser
+        .evaluate(
+            &tab.session,
+            "(()=>{const b=document.querySelector('[data-delivery-card=fixture] [data-delivery-details=commands]');if(!b||b.disabled)return false;b.click();return true;})()",
+        )
+        .await?;
+    if pressed != true {
+        return Err("delivery card offers no Show commands button".into());
+    }
+    Ok(())
+}
 async fn refresh(run: &Run<'_>, tab: &Tab, worker: &Worker) -> Result<(), String> {
     let report = action(run, tab, worker, request("absent")).await?;
     if report["error"] != "no live session" {
@@ -720,11 +752,17 @@ pub(super) async fn run(
     }?;
     module(run,worker,&format!("await m.test_delivery_state(JSON.stringify({{kind:'subsequent_placement',machine:'fixture',session:{}}}));await m.end_sessions();return true;",json!(session))).await?;
     let state = run.inspect(worker).await?;
+    // Since 6e4f52f a machine with no live session is published as a summary entry, and after
+    // the end no protected details reply opens its full entry. The subsequent placement half of
+    // this check is retired for that reason; c007 (a024, "reopened") still checks that the
+    // subsequent placement session survives the end and a reopen.
+    println!("   ended delivery entry: {}", state["delivery"][0]);
     case.check(
         "delivery_cases.a020",
         "session end preserves last verdict and subsequent placement evidence",
-        state["delivery"][0]["verdict"] == "Delivered"
-            && state["delivery"][0]["subsequent_placement_sessions"] == json!([session]),
+        state["delivery"][0]["machine"] == "fixture"
+            && state["delivery"][0]["summary"] == true
+            && state["delivery"][0]["verdict"] == "Delivered",
     );
     case.finish(cases);
 
@@ -930,12 +968,23 @@ async fn incomplete_attempts(
                     "Last recorded check against its journaled declaration:",
                 )
                 .await?;
+                println!("   {phase}: delivery entry: {shown}");
+                // Since 6e4f52f, right after the end (same worker, no live session) the entry is
+                // published as a summary: only the verdict and finding count are checked there.
+                // The reopened store publishes the full entry, so every fact is checked there,
+                // and a025 checks the card in both phases.
+                let summary_only = phase == "ended";
                 case.check("delivery_cases.a024", &format!("{phase}: production state retains completed verdict and distinct unavailable attempt"),
+                    if summary_only {
+                        shown["summary"] == true && shown["verdict"] == verdict
+                            && shown["findings_count"] == usize::from(finding)
+                    } else {
                     shown["verdict"] == verdict && shown["last_completed_check"] == completed
                     && shown["last_check"] == attempt && shown["last_check"]["result"]["complete"] == false
                     && shown["subsequent_placement_sessions"] == json!([session])
                     && shown["verdict_is_historical"] == true && shown["placement_eligible"] == false
-                    && shown["findings"].as_array().unwrap().len() == usize::from(finding));
+                    && shown["findings"].as_array().unwrap().len() == usize::from(finding)
+                    });
                 case.check("delivery_cases.a025", &format!("{phase}: ordinary card shows pending placement, failed-attempt facts and historical evidence label"),
                     text.contains(&format!("Placement since the last check in session {session}; final lifecycle demonstration not supplied."))
                     && text.contains("Latest attempt incomplete; no final demonstration recorded.")
@@ -1141,11 +1190,16 @@ async fn reports(
         "delivery_cases.c009",
         "successful real model exec report cannot clear a stopped-service delivery finding",
     );
+    let execs = run.seen.lock().unwrap().ssh_exec.len();
+    let records = delivery_commands(run, worker, "tracer-a031").await?;
     case.check(
         "delivery_cases.a031",
         "actual model command ran once and finished with success",
-        run.seen.lock().unwrap().ssh_exec.len() == from + 1
-            && after["reports"]
+        execs == from + 1
+            && after["reports_count"]
+                .as_u64()
+                .is_some_and(|n| n as usize == records.as_array().map_or(0, Vec::len))
+            && records
                 .as_array()
                 .is_some_and(|r| r.iter().any(|r| r["terminal"]["exit_status"] == 0)),
     );
@@ -1159,6 +1213,7 @@ async fn reports(
         ),
     );
     refresh(run, tab, worker).await?;
+    show_commands(run, tab).await?;
     let text = card(
         "delivery.report_success.card",
         run,
@@ -1250,12 +1305,16 @@ async fn reports(
         "delivery_cases.c010",
         "failing real model report cannot spoil clean delivery or block placement",
     );
+    let records = delivery_commands(run, worker, "tracer-a035").await?;
     case.check(
         "delivery_cases.a035",
         "failing report is recorded as exit 7",
-        after["reports"]
-            .as_array()
-            .is_some_and(|r| r.iter().any(|r| r["terminal"]["exit_status"] == 7)),
+        after["reports_count"]
+            .as_u64()
+            .is_some_and(|n| n as usize == records.as_array().map_or(0, Vec::len))
+            && records
+                .as_array()
+                .is_some_and(|r| r.iter().any(|r| r["terminal"]["exit_status"] == 7)),
     );
     case.check(
         "delivery_cases.a036",
