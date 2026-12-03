@@ -20,6 +20,27 @@ async fn event(run: &Run<'_>, tab: &Tab, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove every regular file under the fixture machine's root that holds `value` in any of the
+/// encodings the leakage checks look for.
+fn scrub_machine(root: &std::path::Path, value: &[u8]) -> Result<(), String> {
+    fn walk(path: &std::path::Path, needles: &[(String, Vec<u8>)]) -> Result<(), String> {
+        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let kind = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                walk(&path, needles)?;
+            } else if kind.is_file()
+                && !reader::found(needles, &std::fs::read(&path).map_err(|e| e.to_string())?)
+                    .is_empty()
+            {
+                std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    walk(root, &reader::encodings("lifecycle input", value))
+}
+
 async fn reset(run: &Run<'_>, tab: &Tab, worker: &mut Worker, saved: &Files) -> Result<(), String> {
     run.aggregator.state.lock().unwrap().hold_completion = false;
     run.aggregator.state.lock().unwrap().hold_revoke = false;
@@ -516,6 +537,10 @@ pub(super) async fn run(
         )
         .await?;
     case.finish(cases);
+    // The held credential went onto the shared fixture machine only as input for c001 and c002.
+    // Later cases (goal_cases a005) require the machine's job files to hold no held credential,
+    // so remove the input file and every machine file that now holds a copy of it.
+    scrub_machine(&run.sshd.machine.root, secret.as_bytes())?;
 
     for begun in [false, true] {
         reset(run, tab, worker, &saved).await?;
