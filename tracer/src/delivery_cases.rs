@@ -395,7 +395,7 @@ pub(super) async fn run(
         && text.contains(tau_web::delivery::FIXTURE_LIMIT)
         && text.contains("Delivered covers the declared machine state and the fixed lockdown checks.")
         && text.contains("It does not mean Hermes works")
-            && text.contains("Hermes is an AI that acts on this server by itself. tau-web's promises cover what tau-web's AI does, not what Hermes does.")
+            && text.contains("Hermes is an AI that acts on this server by itself. Farseed's promises cover what Farseed's AI does, not what Hermes does.")
         && text.contains("<b data-delivery-injected>application</b> is an AI") && text.contains("It does not mean <b data-delivery-injected>application</b> works"));
     case.check(
         "delivery_cases.a007",
