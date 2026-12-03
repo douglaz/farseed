@@ -692,7 +692,10 @@ pub fn validate(report: &Value) -> Result<(), String> {
 // No case registers a scan reference since 4b2bd48 removed it, in a full run or a targeted one.
 fn validate_blob_sources(report: &Value) -> Result<(), String> {
     let error = "original scan reference query/name provenance mismatch";
-    if report["blob_sources"].as_array().is_none_or(|sources| !sources.is_empty()) {
+    if report["blob_sources"]
+        .as_array()
+        .is_none_or(|sources| !sources.is_empty())
+    {
         return Err(error.into());
     }
     Ok(())
