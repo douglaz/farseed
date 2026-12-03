@@ -439,17 +439,9 @@ def validate_file_inputs(report, inventory):
 
 
 def validate_blob_sources(report, inventory):
+    # The scan reference (test_scan_fixture) was removed from the build in 4b2bd48: no case registers one.
     error='original scan reference query/name provenance mismatch'
-    required=report['mode']=='full' or 'lifecycle_cases.c001.p001' in report['plan']['expected_execution']
-    sources=report.get('blob_sources')
-    if type(sources) is not list or len(sources)!=int(required):raise ValueError(error)
-    states,pages,workers=_observer_sources(report,inventory)
-    for row in sources:
-        if type(row) is not dict or set(row)!={'source','page','worker','start_ns','end_ns','history_cursor','case','ok','named'} or any(type(row[k]) is not int for k in ('source','page','worker','start_ns','end_ns','history_cursor','named')):raise ValueError(error)
-        cursor=row['history_cursor']
-        if not 0<=cursor<len(states):raise ValueError(error)
-        page=pages[cursor].get('tracer')
-        if row['source']!=1 or row['named']!=1 or row['ok'] is not True or page is None or row['page']!=page or row['worker']!=workers[cursor].get(page) or row['case']!='lifecycle_cases.c001.p001' or states[cursor][0]!=('lifecycle_cases.run','inside','lifecycle_cases.c001.p001') or not 0<=row['start_ns']<=row['end_ns']<=report['duration_ns']:raise ValueError(error)
+    if report.get('blob_sources')!=[]:raise ValueError(error)
 
 
 def validate_file_controls(report):

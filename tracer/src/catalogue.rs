@@ -631,7 +631,7 @@ const CASES: &[(&str, &str)] = &[
     ),
     (
         "lifecycle_cases.c001.p001",
-        "hidden scheduled work retains original session limits and scan reference (CNF-7/69/82/95/102)",
+        "hidden scheduled work retains original session limits and held-credential output protection (CNF-7/69/82/95/102)",
     ),
     (
         "lifecycle_cases.c010.p001",
@@ -664,10 +664,6 @@ const CASES: &[(&str, &str)] = &[
     (
         "lifecycle_cases.c006.p001",
         "actual transport refuses carried bytes introduced after request protection (CNF-69/95)",
-    ),
-    (
-        "lifecycle_cases.c011.p001",
-        "actual send rejects a reference revision changed after earlier request protection (CNF-95)",
     ),
     (
         "lifecycle_repairs.c008.p001",
@@ -1289,7 +1285,6 @@ fn shape(cases: &Value, selection: &BTreeMap<String, String>) -> Result<Value, S
                                 "lifecycle_cases.c004"
                                     | "lifecycle_cases.c005"
                                     | "lifecycle_cases.c006"
-                                    | "lifecycle_cases.c011"
                             )
                     }
                     "lifecycle-expiry" => site == "lifecycle_cases.c010",

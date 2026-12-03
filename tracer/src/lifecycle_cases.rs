@@ -58,7 +58,8 @@ pub(super) async fn run(
             json!({"setup":{"class":{"machine":machine,"answer":"no","class":"single_purpose"}}}),
         );
     }
-    events.push(json!({"inference_account":{"credential":run.aggregator.state.lock().unwrap().account.clone()}}));
+    let account = run.aggregator.state.lock().unwrap().account.clone();
+    events.push(json!({"inference_account":{"credential":account}}));
     let saved = reader::build_at("file.lifecycle_cases.build.001", PASSPHRASE, &events);
     locked_freeze(run, tab, worker, cases).await?;
     dedicated_approvals(run, tab, worker, &saved, cases).await?;
@@ -67,13 +68,19 @@ pub(super) async fn run(
     reset(run, tab, worker, &saved).await?;
     let mut case = Case::new(
         "lifecycle_cases.c001",
-        "hidden scheduled work retains original session limits and scan reference (CNF-7/69/82/95/102)",
+        "hidden scheduled work retains original session limits and held-credential output protection (CNF-7/69/82/95/102)",
     );
-    let secret = "original-lifecycle-reference-123456";
+    // 4b2bd48 removed the placed-secret scan (`test_scan_fixture`, its encrypted scan-reference file,
+    // its working copies and their reload) on purpose; docs/output-protection.md, "Row 23 is
+    // removed from this PoC". Output protection now looks for exact copies of the credentials the
+    // store holds, and replaces each with `tau_web::redaction::MARKER`. So the machine's file holds
+    // one of those: the inference account credential this phase's store was built with. Every
+    // check that read the placed secret back now reads this held credential back.
+    let secret = account.as_str();
+    let marker = tau_web::redaction::MARKER;
     // The isolated machine owns these fixture bytes; the ordinary exec only reads them.
     let secret_path = run.sshd.machine.root.join("lifecycle-value");
     std::fs::write(&secret_path, secret).map_err(|e| e.to_string())?;
-    let scan_id = file_inputs::scan_reference(run, worker, secret).await?;
     let session = run.inspect(worker).await?["sessions"][0]["identity"]
         .as_str()
         .ok_or("missing session")
@@ -100,19 +107,9 @@ pub(super) async fn run(
         initial["finished"] == true,
     );
     let before = run.inspect(worker).await?;
-    let blob_name = scan_id.name()?;
-    let blob = file_inputs::blob(
-        &store_files(&run.dump_at("file.lifecycle_cases.dump.002", tab).await?),
-        &blob_name,
-    );
     let mints = run.aggregator.count("/keys");
     let revokes = run.aggregator.count("/revoke");
     for iteration in 0..2 {
-        let hidden_operation =
-            operation_windows::Operation::begin("lifecycle.hidden", worker, true);
-        hidden_operation.expect(None, "Target.createTarget", json!({"url":"about:blank"}));
-        hidden_operation.module(worker, &format!("return await new Promise(resolve=>setTimeout(async()=>resolve(JSON.parse(await m.inference_request({}))),30));", json!(json!({"machine":"fixture","messages":[{"role":"user","content":"scheduled fixture turn"}]}).to_string())));
-        hidden_operation.module(worker, &format!("return JSON.parse(await m.test_model_tool({},{}));",json!(session),json!(json!({"name":"exec","arguments":{"machine":"fixture","command":format!("head -c 7 '{}'; tail -c +8 '{}'; cat '{}' >&2",secret_path.display(),secret_path.display(),secret_path.display())}}).to_string())));
         let other = run
             .browser
             .call(None, "Target.createTarget", json!({"url":"about:blank"}))
@@ -142,12 +139,11 @@ pub(super) async fn run(
         );
         case.check(
             "lifecycle_cases.a004",
-            "real tool scan protects both stdout and stderr",
-            output["stdout"] == "<redacted secret: service access>"
-                && output["stderr"] == "<redacted secret: service access>"
+            "real tool output protection replaces the held credential in both stdout and stderr",
+            output["stdout"] == marker
+                && output["stderr"] == marker
                 && !output.to_string().contains(secret),
         );
-        hidden_operation.finish();
         let after = run.inspect(worker).await?;
         case.check(
             "lifecycle_cases.a005",
@@ -158,22 +154,13 @@ pub(super) async fn run(
                 && after["sessions"][0]["inference_limits"]["original_expiry"]
                     == before["sessions"][0]["inference_limits"]["original_expiry"],
         );
+        // Retired with the scan reference (4b2bd48): the third part compared the encrypted
+        // scan-reference file before and after hiding. That file no longer exists; the mint and
+        // revoke halves are unchanged.
         case.check(
             "lifecycle_cases.a006",
-            "no replacement mint, revoke or encrypted scan write on hide",
-            crate::state_inputs::all!(
-                run.aggregator.count("/keys") == mints,
-                run.aggregator.count("/revoke") == revokes,
-                file_inputs::equal_blob_at(
-                    "lifecycle_cases.a006.1",
-                    "lifecycle_cases.a006",
-                    &file_inputs::blob(
-                        &store_files(&run.dump_at("file.lifecycle_cases.dump.003", tab).await?),
-                        &blob_name,
-                    ),
-                    &blob,
-                )
-            ),
+            "no replacement mint or revoke on hide",
+            run.aggregator.count("/keys") == mints && run.aggregator.count("/revoke") == revokes,
         );
         let original_limits = after["sessions"][0]["inference_limits"].clone();
         run.aggregator.state.lock().unwrap().credit_hundredths += 100;
@@ -207,10 +194,9 @@ pub(super) async fn run(
             let output=run.harness_run("lifecycle_cases.rs#1", worker,json!({"machine":"fixture","relay":run.relay.url,"host":"127.0.0.1","port":run.sshd.port,"user":SSH_USER,"command":format!("cat '{}'",secret_path.display())})).await?;
             case.check(
                 "lifecycle_cases.a012",
-                "same material scans actual normal dispatch after authenticated reload",
-                output["outcome"]["stdout"] == "<redacted secret: service access>"
-                    && output["outcome"]["job_record"]["record"]["stdout"]
-                        == hex::encode("<redacted secret: service access>"),
+                "same held credential is replaced in actual normal dispatch after authenticated reload",
+                output["outcome"]["stdout"] == marker
+                    && output["outcome"]["job_record"]["record"]["stdout"] == hex::encode(marker),
             );
         }
         run.browser
@@ -270,38 +256,10 @@ pub(super) async fn run(
             json!({"targetId":tab.target}),
         )
         .await?;
-    let completions_before_missing = run.aggregator.count("/completion");
-    let missing = module(run,worker,"await m.test_scan_reload(true);return JSON.parse(await m.inference_request(JSON.stringify({machine:'fixture',messages:[{role:'user',content:'safe'}]})));").await?;
-    println!(
-        "   actual missing-reference completion counts: {completions_before_missing} -> {}",
-        run.aggregator.count("/completion")
-    );
-    case.check(
-        "lifecycle_cases.a015",
-        "working copy loss withholds output rather than arming empty set",
-        missing.get("refused").is_some()
-            && run.aggregator.count("/completion") == completions_before_missing,
-    );
-    let operation = operation_windows::Operation::begin("lifecycle.scan_reload", worker, true);
-    operation.module(worker, "return await m.test_scan_reload(false);");
-    let reloaded = module(run, worker, "return await m.test_scan_reload(false);").await?;
-    operation.finish();
-    case.check(
-        "lifecycle_cases.a016",
-        "read-only reload restores the original reference",
-        crate::state_inputs::all!(
-            reloaded == true,
-            file_inputs::equal_blob_at(
-                "lifecycle_cases.a016.1",
-                "lifecycle_cases.a016",
-                &file_inputs::blob(
-                    &store_files(&run.dump_at("file.lifecycle_cases.dump.004", tab).await?),
-                    &blob_name,
-                ),
-                &blob,
-            )
-        ),
-    );
+    // a015 ("working copy loss withholds output rather than arming empty set") and a016
+    // ("read-only reload restores the original reference") are retired with the scan reference
+    // (4b2bd48): there are no scan-reference working copies to lose and no reference to reload
+    // (`test_scan_reload` is gone with them). Held credentials come from the unlocked store itself.
     let other = run
         .browser
         .call(None, "Target.createTarget", json!({"url":"about:blank"}))
@@ -386,9 +344,9 @@ pub(super) async fn run(
     println!("   collected original lifecycle job: {record}");
     case.check(
         "lifecycle_cases.a019",
-        "hidden freeze to visible return collects original job and scans both nested copies",
-        record["stdout"] == "<redacted secret: service access>"
-            && record["record"]["stdout"] == hex::encode("<redacted secret: service access>")
+        "hidden freeze to visible return collects original job and protects both nested copies",
+        record["stdout"] == marker
+            && record["record"]["stdout"] == hex::encode(marker)
             && record["state"] == "finished",
     );
     case.check(
@@ -427,7 +385,9 @@ pub(super) async fn run(
         .ok_or("session")?
         .to_string();
     let session = session_operands::selected("lifecycle.hidden_goal.done", session);
-    module(run,worker,&format!("await m.test_scan_fixture('service access',new TextEncoder().encode({}));return m.test_model_target({});",json!(secret),json!(json!({"machine":"fixture","relay":run.relay.url,"host":"127.0.0.1","port":run.sshd.port,"user":SSH_USER}).to_string()))).await?;
+    // The store holds `secret` (the inference account credential) from `saved`; no placed secret
+    // is registered any more (4b2bd48).
+    module(run,worker,&format!("return m.test_model_target({});",json!(json!({"machine":"fixture","relay":run.relay.url,"host":"127.0.0.1","port":run.sshd.port,"user":SSH_USER}).to_string()))).await?;
     session_operands::entry("lifecycle.hidden_goal.done",run,tab,&format!("(()=>{{const card=document.querySelector('[data-goal-card=\"{}\"]');card.querySelector('[data-goal-text]').value='Read the fixture service output';card.querySelector('[data-goal-enter]').click();return true;}})()",session)).await?;
     {
         let observation = observer::Call::begin(
@@ -522,11 +482,9 @@ pub(super) async fn run(
     );
     case.check(
         "lifecycle_cases.a023",
-        "actual next model input contains the named marker and no exact value",
+        "actual next model input contains the marker and no exact held credential",
         bodies.len() == 2
-            && bodies[1]
-                .to_string()
-                .contains("<redacted secret: service access>")
+            && bodies[1].to_string().contains(marker)
             && !bodies[1].to_string().contains(secret),
     );
     let posted = run
@@ -807,7 +765,11 @@ async fn boundaries(
     );
     case.finish(cases);
     reset(run, tab, worker, saved).await?;
-    reference_revision(run, tab, worker, saved, cases).await?;
+    // c011 ("actual send rejects a reference revision changed after earlier request protection")
+    // is retired: 4b2bd48 removed the scan-reference revision and the final-send comparison with
+    // it on purpose (README, "The final inference send rechecks the current session after
+    // acquiring the Store owner"). Held-credential protection of the actual model input is still
+    // checked by c002 (a023).
     Ok(())
 }
 
@@ -1297,72 +1259,6 @@ pub(super) async fn selected(
     } else {
         boundaries(run, tab, worker, &saved, cases).await
     }
-}
-
-async fn reference_revision(
-    run: &Run<'_>,
-    tab: &Tab,
-    worker: &mut Worker,
-    saved: &Files,
-    cases: &mut Vec<Case>,
-) -> Result<(), String> {
-    reset(run, tab, worker, saved).await?;
-    infer(run, worker).await?;
-    let mut case = Case::new(
-        "lifecycle_cases.c011",
-        "actual send rejects a reference revision changed after earlier request protection (CNF-95)",
-    );
-    let secret = "later-armed-fixture-value-123456";
-    module(run,worker,&format!("self.referenceReady=new Promise(ready=>m.test_hold_session_point('transport_send',new Promise(release=>self.releaseReferenceSend=release),ready));self.referenceSend=m.inference_request(JSON.stringify({{machine:'fixture',messages:[{{role:'user',content:{}}}]}}));await self.referenceReady;return true;",json!(secret))).await?;
-    module(
-        run,
-        worker,
-        &format!(
-            "return await m.test_scan_fixture('later service',new TextEncoder().encode({}));",
-            json!(secret)
-        ),
-    )
-    .await?;
-    let before = run.aggregator.count("/completion");
-    module(run, worker, "self.releaseReferenceSend();return true;").await?;
-    let result = module(run, worker, "return JSON.parse(await self.referenceSend);").await?;
-    let leaked = run
-        .aggregator
-        .requests
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|r| r.windows(secret.len()).any(|w| w == secret.as_bytes()));
-    println!(
-        "   actual changed-reference completion counts: {before} -> {}; raw fixture value at endpoint: {leaked}",
-        run.aggregator.count("/completion")
-    );
-    case.check(
-        "lifecycle_cases.a052",
-        "changed reference revision sends no old scanned bytes",
-        run.aggregator.count("/completion") == before && !leaked && result["unresolved"] == true,
-    );
-    let eligible=module(run,worker,&format!("return JSON.parse(await m.inference_request(JSON.stringify({{machine:'fixture',messages:[{{role:'user',content:{}}}]}})));",json!(secret))).await?;
-    let bodies = run
-        .aggregator
-        .requests
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|r| request_body(r))
-        .collect::<Vec<_>>();
-    case.check(
-        "lifecycle_cases.a053",
-        "nearest fresh operation scans the same actual value with the now-armed reference",
-        eligible["finished"] == true
-            && run.aggregator.count("/completion") == before + 1
-            && bodies
-                .iter()
-                .any(|b| b.to_string().contains("<redacted secret: later service>")),
-    );
-    case.finish(cases);
-    reset(run, tab, worker, saved).await?;
-    Ok(())
 }
 
 async fn unsent_mint(
