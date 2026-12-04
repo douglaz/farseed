@@ -3465,10 +3465,8 @@ fn binaries(value: &Value, payloads: &mut Vec<Vec<u8>>, opaque: &mut Vec<String>
     }
 }
 
-/// What a recorded message carries: every needle in its text and in each binary payload's bytes,
-/// every one of `passphrases` in either, and every object the hook could not read. The one
-/// current request envelope for create, unlock or re-display may carry the exact passphrase.
-/// Its transport metadata is still checked for secrets.
+/// [`findings_indexed`] over `needles`, prepared for one message.
+#[cfg(test)]
 fn findings(
     message: &Value,
     needles: &[(String, Vec<u8>)],
@@ -3483,7 +3481,11 @@ fn findings(
     )
 }
 
-/// [`findings`] with its needles prepared once for many messages.
+/// What a recorded message carries: every needle in its text and in each binary payload's bytes,
+/// every one of `passphrases` in either, and every object the hook could not read. The one
+/// current request envelope for create, unlock or re-display may carry the exact passphrase.
+/// Its transport metadata is still checked for secrets. The needles are prepared once for many
+/// messages.
 fn findings_indexed(
     message: &Value,
     index: &reader::NeedleIndex<'_>,
