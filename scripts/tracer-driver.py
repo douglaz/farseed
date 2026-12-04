@@ -335,8 +335,14 @@ def observed_child(command, diagnostic, outcome, **kwargs):
                     diagnostic.collect()
 
 
+# The independent reader derives every store key with ring's PBKDF2 (600,000 rounds). Unoptimized,
+# ring's Rust around its SHA-256 blocks costs about a second per derivation, most of a run.
+# Optimizing that one dependency changes no source, check or result of the native tracer.
+NATIVE_PROFILE = ["--config", "profile.dev.package.ring.opt-level=3"]
+
+
 def native_build(diagnostic):
-    with observed_child(["cargo", "build", "--locked", "-p", "tracer"], diagnostic,
+    with observed_child(["cargo", "build", "--locked", *NATIVE_PROFILE, "-p", "tracer"], diagnostic,
                         "native_build", cwd=ROOT, stdin=subprocess.DEVNULL) as child:
         return child.wait()
 
@@ -554,7 +560,7 @@ def run(diagnostic):
     arguments = sys.argv[1:]
     mode = arguments.pop(0) if arguments else "full"
     if mode == "list" and not arguments:
-        return subprocess.run(["cargo", "run", "--locked", "-p", "tracer", "--", "list"], cwd=ROOT, check=False).returncode
+        return subprocess.run(["cargo", "run", "--locked", *NATIVE_PROFILE, "-p", "tracer", "--", "list"], cwd=ROOT, check=False).returncode
     try:
         selected = admit(mode, arguments, os.environ)
     except ValueError as error:

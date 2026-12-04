@@ -507,7 +507,8 @@ os._exit(19)
         real_popen = subprocess.Popen
         children, timers = [], []
         def launch(command, **_kwargs):
-            self.assertEqual(command, ['cargo', 'build', '--locked', '-p', 'tracer'])
+            self.assertEqual(command, ['cargo', 'build', '--locked', '--config',
+                                       'profile.dev.package.ring.opt-level=3', '-p', 'tracer'])
             child = real_popen([sys.executable, '-c',
                 'import signal,time; signal.signal(signal.SIGTERM,lambda *_:None); print("ready",flush=True); time.sleep(0.7); raise SystemExit(23)'],
                 stdout=subprocess.PIPE, text=True)
