@@ -1806,28 +1806,163 @@ fn word_array(value: &Value, words: &[Value]) -> bool {
 
 /// Which needles occur in `bytes`, including consecutive mnemonic elements in parsed arrays.
 pub fn found<'a>(needles: &'a [(String, Vec<u8>)], bytes: &[u8]) -> Vec<&'a str> {
-    let parsed = serde_json::from_slice::<Value>(bytes).ok();
-    let text = std::str::from_utf8(bytes).ok();
-    needles
-        .iter()
-        .filter(|(what, needle)| {
+    NeedleIndex::new(needles).found(bytes)
+}
+
+/// Bytes of a needle that key the index: a needle this long or longer is found where its
+/// first `GRAM` bytes are, and is then compared whole there.
+const GRAM: usize = 8;
+
+/// A fast hash for the 8-byte keys of [`NeedleIndex`].
+#[derive(Default)]
+struct GramHasher(u64);
+
+impl std::hash::Hasher for GramHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+    fn write_u64(&mut self, value: u64) {
+        let product = u128::from(self.0 ^ value) * 0x9e37_79b9_7f4a_7c15;
+        self.0 = (product as u64) ^ ((product >> 64) as u64);
+    }
+}
+
+type Grams = std::collections::HashMap<u64, Vec<usize>, std::hash::BuildHasherDefault<GramHasher>>;
+
+/// `needles` prepared once for many searches, with the result of [`found`]: the same needles,
+/// in the same order. A needle of at least `GRAM` bytes occurs in the bytes exactly when, at
+/// some offset, its first `GRAM` bytes and then all of it are there; one pass over the bytes
+/// finds every such needle. Shorter needles and mnemonic word arrays are searched as before.
+pub struct NeedleIndex<'a> {
+    needles: &'a [(String, Vec<u8>)],
+    grams: Grams,
+    short: Vec<usize>,
+    word_arrays: Vec<(usize, Vec<Value>)>,
+}
+
+impl<'a> NeedleIndex<'a> {
+    pub fn new(needles: &'a [(String, Vec<u8>)]) -> Self {
+        let mut grams = Grams::default();
+        let mut short = Vec::new();
+        let mut word_arrays = Vec::new();
+        for (index, (what, needle)) in needles.iter().enumerate() {
             if what == "the mnemonic word array" {
                 let words: Vec<Value> = serde_json::from_slice(needle).expect("mnemonic array");
-                parsed.as_ref().is_some_and(|v| word_array(v, &words))
-            } else if let (Some(text), Ok(needle)) = (text, std::str::from_utf8(needle)) {
-                text.contains(needle)
+                word_arrays.push((index, words));
+            } else if needle.len() >= GRAM {
+                grams.entry(gram(needle, 0)).or_default().push(index);
             } else {
-                bytes.windows(needle.len()).any(|w| w == needle.as_slice())
+                short.push(index);
             }
-        })
-        .map(|(what, _)| what.as_str())
-        .collect()
+        }
+        Self {
+            needles,
+            grams,
+            short,
+            word_arrays,
+        }
+    }
+
+    pub fn needles(&self) -> &'a [(String, Vec<u8>)] {
+        self.needles
+    }
+
+    pub fn found(&self, bytes: &[u8]) -> Vec<&'a str> {
+        let mut hit = vec![false; self.needles.len()];
+        if bytes.len() >= GRAM && !self.grams.is_empty() {
+            for offset in 0..=bytes.len() - GRAM {
+                if let Some(candidates) = self.grams.get(&gram(bytes, offset)) {
+                    for &index in candidates {
+                        if !hit[index] && bytes[offset..].starts_with(&self.needles[index].1) {
+                            hit[index] = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !self.short.is_empty() {
+            let text = std::str::from_utf8(bytes).ok();
+            for &index in &self.short {
+                let needle = &self.needles[index].1;
+                hit[index] = if let (Some(text), Ok(needle)) = (text, std::str::from_utf8(needle)) {
+                    text.contains(needle)
+                } else {
+                    bytes.windows(needle.len()).any(|w| w == needle.as_slice())
+                };
+            }
+        }
+        if !self.word_arrays.is_empty()
+            && let Ok(parsed) = serde_json::from_slice::<Value>(bytes)
+        {
+            let mut pairs = BTreeSet::new();
+            string_pairs(&parsed, &mut pairs);
+            for (index, words) in &self.word_arrays {
+                hit[*index] = if words.iter().all(Value::is_string) {
+                    words.windows(2).any(|w| {
+                        pairs.contains(&(w[0].as_str().unwrap_or(""), w[1].as_str().unwrap_or("")))
+                    })
+                } else {
+                    word_array(&parsed, words)
+                };
+            }
+        }
+        self.needles
+            .iter()
+            .zip(hit)
+            .filter(|(_, hit)| *hit)
+            .map(|((what, _), _)| what.as_str())
+            .collect()
+    }
+}
+
+fn gram(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(
+        bytes[offset..offset + GRAM]
+            .try_into()
+            .expect("an 8-byte window"),
+    )
+}
+
+/// Every pair of consecutive string elements of an actual array anywhere in `value`.
+fn string_pairs<'v>(value: &'v Value, pairs: &mut BTreeSet<(&'v str, &'v str)>) {
+    match value {
+        Value::Array(items) => {
+            for pair in items.windows(2) {
+                if let (Value::String(first), Value::String(second)) = (&pair[0], &pair[1]) {
+                    pairs.insert((first.as_str(), second.as_str()));
+                }
+            }
+            for item in items {
+                string_pairs(item, pairs);
+            }
+        }
+        Value::Object(fields) => {
+            for item in fields.values() {
+                string_pairs(item, pairs);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Allocation records carry their own seed association inside encryption. Search all other
 /// fields with every needle, including seed identifiers outside those exact positions.
 pub fn record_findings<'a>(
     needles: &'a [(String, Vec<u8>)],
+    bytes: &[u8],
+    seed_id: &str,
+) -> Vec<&'a str> {
+    record_findings_indexed(&NeedleIndex::new(needles), bytes, seed_id)
+}
+
+/// [`record_findings`] with its needles prepared once for many records.
+pub fn record_findings_indexed<'a>(
+    needles: &NeedleIndex<'a>,
     bytes: &[u8],
     seed_id: &str,
 ) -> Vec<&'a str> {
@@ -1841,7 +1976,8 @@ pub fn record_findings<'a>(
     {
         if let Some(value) = account["credential"].as_str() {
             credential_findings.extend(
-                found(needles, value.as_bytes())
+                needles
+                    .found(value.as_bytes())
                     .into_iter()
                     .filter(|name| !name.starts_with("inference account credential, ")),
             );
@@ -1899,10 +2035,7 @@ pub fn record_findings<'a>(
             }
         }
     }
-    credential_findings.extend(found(
-        needles,
-        crate::journal::wrap(&event).to_string().as_bytes(),
-    ));
+    credential_findings.extend(needles.found(crate::journal::wrap(&event).to_string().as_bytes()));
     credential_findings.sort_unstable();
     credential_findings.dedup();
     credential_findings
@@ -1954,6 +2087,76 @@ mod tests {
     use super::*;
     use tau_web::harness::{Entry, Journal};
     use tau_web::store::{MemoryStorage, Pbkdf2, block_on, create, unlock};
+
+    /// The search before the index: each needle on its own over the whole input.
+    fn found_one_by_one<'a>(needles: &'a [(String, Vec<u8>)], bytes: &[u8]) -> Vec<&'a str> {
+        let parsed = serde_json::from_slice::<Value>(bytes).ok();
+        let text = std::str::from_utf8(bytes).ok();
+        needles
+            .iter()
+            .filter(|(what, needle)| {
+                if what == "the mnemonic word array" {
+                    let words: Vec<Value> = serde_json::from_slice(needle).expect("mnemonic array");
+                    parsed.as_ref().is_some_and(|v| word_array(v, &words))
+                } else if let (Some(text), Ok(needle)) = (text, std::str::from_utf8(needle)) {
+                    text.contains(needle)
+                } else {
+                    bytes.windows(needle.len()).any(|w| w == needle.as_slice())
+                }
+            })
+            .map(|(what, _)| what.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn needle_index_finds_what_the_one_by_one_search_finds() {
+        let mnemonic =
+            "abandon ability able about above absent absorb abstract absurd abuse access accident";
+        let mut needles = encodings("the secret", b"\x00\x01secret bytes\xff\xfe");
+        needles.extend(encodings("short", b"ab"));
+        needles.extend(encodings("the key", &[7; 32]));
+        needles.push(("duplicate".into(), b"secret bytes".to_vec()));
+        needles.push(("duplicate".into(), b"secret bytes".to_vec()));
+        needles.push(("prefix twin".into(), b"secret bytes and more".to_vec()));
+        needles.extend(mnemonic_needles(mnemonic));
+        needles.extend(mnemonic_needles("zoo zone"));
+        let index = NeedleIndex::new(&needles);
+        let words: Vec<&str> = mnemonic.split(' ').collect();
+        let mut inputs: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"ab".to_vec(),
+            b"secret byte".to_vec(),
+            b"xxsecret bytesxx".to_vec(),
+            b"secret bytes and more".to_vec(),
+            b"\x00\x01secret bytes\xff\xfe".to_vec(),
+            [b"\xff".as_slice(), &hex::encode([7; 32]).into_bytes()].concat(),
+            hex::encode_upper([7; 32]).into_bytes(),
+            mnemonic.as_bytes().to_vec(),
+            json!({"a": [words[3], words[4]]}).to_string().into_bytes(),
+            json!({"a": [words[3], 1, words[4]]})
+                .to_string()
+                .into_bytes(),
+            json!([[["zoo", "zone"]]]).to_string().into_bytes(),
+            json!({"zoo": "zone"}).to_string().into_bytes(),
+            json!(["zone", "zoo"]).to_string().into_bytes(),
+        ];
+        for (_, needle) in needles.clone() {
+            inputs.push(needle.clone());
+            inputs.push([b"[\"".as_slice(), &needle, b"\"]"].concat());
+            if needle.len() > 1 {
+                inputs.push(needle[1..].to_vec());
+                inputs.push(needle[..needle.len() - 1].to_vec());
+            }
+        }
+        for input in &inputs {
+            assert_eq!(
+                index.found(input),
+                found_one_by_one(&needles, input),
+                "{input:?}"
+            );
+            assert_eq!(found(&needles, input), found_one_by_one(&needles, input));
+        }
+    }
 
     #[test]
     fn empty_completion_text_commits_as_absent_and_independent_reader_accepts() {

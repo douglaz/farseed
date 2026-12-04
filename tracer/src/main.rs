@@ -3025,6 +3025,7 @@ async fn run_cases(
         }
         needles.sort();
         needles.dedup();
+        let needle_index = reader::NeedleIndex::new(&needles);
 
         println!(
             "   {} files in OPFS, {} needles",
@@ -3034,7 +3035,8 @@ async fn run_cases(
         let in_files: Vec<String> = dumped
             .iter()
             .flat_map(|(path, bytes)| {
-                reader::found(&needles, bytes)
+                needle_index
+                    .found(bytes)
                     .into_iter()
                     .map(move |w| format!("{path}: {w}"))
             })
@@ -3051,8 +3053,8 @@ async fn run_cases(
             .enumerate()
             .flat_map(|(source_index, (n, bytes))| {
                 let _source_slot = semantic::Slot::new("reader.aux.main_record", source_index);
-                reader::record_findings(
-                    &needles,
+                reader::record_findings_indexed(
+                    &needle_index,
                     bytes,
                     &opened
                         .seed_id_at("reader.aux.call.main.leakage.record_seed_id")
@@ -3203,7 +3205,9 @@ async fn run_cases(
             for (i, (control, expected)) in controls.iter().enumerate() {
                 let reported = planted
                     .get(i)
-                    .map(|m| findings(m, &needles, &passphrases, &displayed_mnemonics).1)
+                    .map(|m| {
+                        findings_indexed(m, &needle_index, &passphrases, &displayed_mnemonics).1
+                    })
                     .unwrap_or_default();
                 println!("   {control}: reported {reported:?}");
                 case.check(
@@ -3253,7 +3257,7 @@ async fn run_cases(
                 case.check(
                     "main.a107",
                     &format!("seed custody negative control {index}: {expected}"),
-                    findings(message, &needles, &passphrases, &displayed_mnemonics)
+                    findings_indexed(message, &needle_index, &passphrases, &displayed_mnemonics)
                         .1
                         .iter()
                         .any(|s| s == expected),
@@ -3315,7 +3319,7 @@ async fn run_cases(
             case.check(
                 "main.a108",
                 &format!("negative control: {name} is reported"),
-                findings(&planted, &needles, &passphrases, &displayed_mnemonics)
+                findings_indexed(&planted, &needle_index, &passphrases, &displayed_mnemonics)
                     .1
                     .iter()
                     .any(|s| s == expected),
@@ -3339,7 +3343,7 @@ async fn run_cases(
             let reported = events[start..]
                 .iter()
                 .filter_map(console_params)
-                .any(|p| !reader::found(&needles, p.to_string().as_bytes()).is_empty());
+                .any(|p| !needle_index.found(p.to_string().as_bytes()).is_empty());
             case.check(
                 "main.a109",
                 &format!(
@@ -3351,7 +3355,7 @@ async fn run_cases(
         let mut carrying = Vec::new();
         let mut leaking = Vec::new();
         for message in &all_messages {
-            match findings(message, &needles, &passphrases, &displayed_mnemonics) {
+            match findings_indexed(message, &needle_index, &passphrases, &displayed_mnemonics) {
                 (Some(carried), _) => carrying.push(carried),
                 (None, found) if !found.is_empty() => {
                     leaking.push(format!("{message}: {found:?}"));
@@ -3373,7 +3377,7 @@ async fn run_cases(
                 .iter()
                 .filter(|m| m.get("from").is_some())
                 .all(|m| {
-                    findings(m, &needles, &passphrases, &displayed_mnemonics)
+                    findings_indexed(m, &needle_index, &passphrases, &displayed_mnemonics)
                         .1
                         .is_empty()
                 }),
@@ -3388,7 +3392,7 @@ async fn run_cases(
         );
         let in_requests: Vec<_> = requests
             .iter()
-            .flat_map(|r| reader::found(&needles, r))
+            .flat_map(|r| needle_index.found(r))
             .collect();
         case.check("main.a113",
             &format!("the HTTPS fixtures' request lines and bodies hold none ({} requests): {in_requests:?}", requests.len()),
@@ -3396,7 +3400,7 @@ async fn run_cases(
         );
         let in_console: Vec<_> = console
             .iter()
-            .flat_map(|c| reader::found(&needles, c.as_bytes()))
+            .flat_map(|c| needle_index.found(c.as_bytes()))
             .collect();
         case.check(
             "main.a114",
@@ -3471,6 +3475,22 @@ fn findings(
     passphrases: &[&str],
     displayed_mnemonics: &[(String, Vec<u8>)],
 ) -> (Option<String>, Vec<String>) {
+    findings_indexed(
+        message,
+        &reader::NeedleIndex::new(needles),
+        passphrases,
+        displayed_mnemonics,
+    )
+}
+
+/// [`findings`] with its needles prepared once for many messages.
+fn findings_indexed(
+    message: &Value,
+    index: &reader::NeedleIndex<'_>,
+    passphrases: &[&str],
+    displayed_mnemonics: &[(String, Vec<u8>)],
+) -> (Option<String>, Vec<String>) {
+    let needles = index.needles();
     let mut payloads = Vec::new();
     let mut opaque = Vec::new();
     let rest = binaries(message, &mut payloads, &mut opaque);
@@ -3489,7 +3509,7 @@ fn findings(
     let text = rest.to_string();
     let metadata_clear = || {
         opaque.is_empty()
-            && reader::found(needles, text.as_bytes()).is_empty()
+            && index.found(text.as_bytes()).is_empty()
             && !passphrases.iter().any(|p| has(text.as_bytes(), p))
     };
     if let [bytes] = payloads.as_slice()
@@ -3521,17 +3541,20 @@ fn findings(
         && request == Some(&json!({"seed_backup_reentry":null}))
         && metadata_clear();
     let filtered;
-    let needles = if display || reentry {
+    let filtered_index;
+    let index = if display || reentry {
         filtered = needles
             .iter()
             .filter(|n| !(n.0.starts_with("the mnemonic") && displayed_mnemonics.contains(n)))
             .cloned()
             .collect::<Vec<_>>();
-        &filtered
+        filtered_index = reader::NeedleIndex::new(&filtered);
+        &filtered_index
     } else {
-        needles
+        index
     };
-    let mut found: Vec<String> = reader::found(needles, text.as_bytes())
+    let mut found: Vec<String> = index
+        .found(text.as_bytes())
         .into_iter()
         .map(|w| format!("text: {w}"))
         .chain(opaque.iter().map(|kind| format!("unreadable: {kind}")))
@@ -3544,7 +3567,8 @@ fn findings(
     );
     for bytes in &payloads {
         found.extend(
-            reader::found(needles, bytes)
+            index
+                .found(bytes)
                 .into_iter()
                 .map(|w| format!("binary: {w}")),
         );
