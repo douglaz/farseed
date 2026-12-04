@@ -50,6 +50,11 @@ fn machine_files_holding(
     Ok(out)
 }
 
+/// The files a job's command writes its own output to: src/jobs/command.sh runs
+/// `sh "$d/command" > "$d/stdout" 2> "$d/stderr"`, and src/jobs/read.sh returns exactly these two
+/// as the record's stdout and stderr.
+const COMMAND_OUTPUT_FILES: [&str; 2] = ["stdout", "stderr"];
+
 /// The job identities of every call the page has recorded, from its replayed state.
 fn call_jobs(state: &Value) -> std::collections::BTreeSet<String> {
     state["calls"]
@@ -577,8 +582,9 @@ pub(super) async fn run(
     case.finish(cases);
     // The held credential went onto the shared fixture machine only as input for c001 and c002.
     // Later cases (goal_cases a005) require the machine's job files to hold no held credential, so
-    // remove exactly the input file and the job directories of c001's and c002's own dispatches,
-    // named by the page's call records. Any other copy stays on the machine for a005 to report.
+    // remove exactly the input file and, in the job directories of c001's and c002's own
+    // dispatches (named by the page's call records), only the command's own captured output.
+    // Any other copy, in those directories or elsewhere, stays on the machine for a005 to report.
     input_jobs.extend(
         call_jobs(&run.inspect(worker).await?)
             .difference(&c002_prior)
@@ -591,13 +597,22 @@ pub(super) async fn run(
                 "lifecycle input job identity is not a job id: {job:?}"
             ));
         }
-        let directory = run.sshd.machine.root.join("jobs").join(job);
-        if directory.exists() {
-            std::fs::remove_dir_all(&directory).map_err(|e| e.to_string())?;
+        for name in COMMAND_OUTPUT_FILES {
+            let path = run.sshd.machine.path(job, name);
+            // Only the command's own captured output may go; never another file of the job.
+            if !COMMAND_OUTPUT_FILES
+                .contains(&path.file_name().and_then(|n| n.to_str()).unwrap_or(""))
+                || path.parent() != Some(run.sshd.machine.root.join("jobs").join(job).as_path())
+            {
+                return Err(format!("not a command output file of job {job}: {path:?}"));
+            }
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+            }
         }
     }
     println!(
-        "   removed the lifecycle input file and {} input job directories",
+        "   removed the lifecycle input file and the command output of {} input jobs",
         input_jobs.len()
     );
 
