@@ -226,7 +226,7 @@ fn definitions(case: &mut Case, bodies: &[Value]) {
             }),
     );
 }
-fn command_needles(needles: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn command_needles(needles: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
     let mut wire = needles.to_vec();
     // Job launch transports every command byte in a printf octal operand.
     wire.extend(needles.iter().map(|(name, bytes)| {

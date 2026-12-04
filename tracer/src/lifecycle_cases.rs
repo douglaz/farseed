@@ -131,6 +131,10 @@ pub(super) async fn run(
         .to_string();
     // Calls already recorded before this case; only this case's own dispatches are removed later.
     let c001_prior = call_jobs(&prior_state);
+    // Every SSH command the fixture receives from here through c002 is checked (a061) for the
+    // held credential. Nothing in c001, expiry_case or c002 takes the fixture observations, and
+    // the check refuses if the list ever shrinks below this count.
+    let ssh_from = run.seen.lock().unwrap().ssh_exec.len();
     // A copy of the credential on the machine before it is put there is an earlier leak: report
     // it and stop, so that nothing below can remove it before goal_cases a005 reads the machine.
     let earlier = machine_files_holding(&run.sshd.machine.root, secret.as_bytes())?;
@@ -579,6 +583,35 @@ pub(super) async fn run(
             json!({"targetId":other["targetId"]}),
         )
         .await?;
+    // The page's launch script writes the job files itself, and the cleanup below removes the
+    // command output files before goal_cases a005 reads the machine. So every SSH command sent
+    // since c001 began must exclude the held credential, in every encoding a004 checks.
+    let commands = {
+        let seen = run.seen.lock().unwrap();
+        if seen.ssh_exec.len() < ssh_from {
+            return Err(format!(
+                "fixture SSH observations were taken during c001/c002: {} < {ssh_from}",
+                seen.ssh_exec.len()
+            ));
+        }
+        seen.ssh_exec[ssh_from..].to_vec()
+    };
+    let wire_needles = crate::goal_cases::command_needles(&reader::encodings(
+        "lifecycle input",
+        secret.as_bytes(),
+    ));
+    println!(
+        "   lifecycle SSH commands checked for the held credential: {}",
+        commands.len()
+    );
+    case.check(
+        "lifecycle_cases.a061",
+        "lifecycle SSH commands exclude the held credential",
+        !commands.is_empty()
+            && commands
+                .iter()
+                .all(|c| reader::found(&wire_needles, c).is_empty()),
+    );
     case.finish(cases);
     // The held credential went onto the shared fixture machine only as input for c001 and c002.
     // Later cases (goal_cases a005) require the machine's job files to hold no held credential, so
