@@ -964,12 +964,30 @@ async fn status_carriers(
                 );
             }
             if carrier == "delivery" && kind == "ended" {
+                // Since 6e4f52f a machine no longer in use is published as a summary entry, and its
+                // full entry opens on demand through publish_delivery_details. Check the summary
+                // the update carries, then the full entry, which must still be the completed
+                // verdict as history with placement disabled.
+                let summary = &posted["delivery"][0];
+                let full = module(
+                    run,
+                    worker,
+                    "self.carrierPosts=[];await m.publish_delivery_details(m.publication_generation(),'fixture','tracer-a040',false);return self.carrierPosts.find(p=>p.delivery_details?.request==='tracer-a040')?.delivery_details??null;",
+                )
+                .await?;
+                println!("   ended delivery summary: {summary}; full entry: {full}");
                 case.check(
                     "lifecycle_repairs.a040",
                     "completed delivery remains safe history with placement disabled",
-                    posted["delivery"][0]["verdict"] == "Delivered"
-                        && posted["delivery"][0]["verdict_is_historical"] == true
-                        && posted["delivery"][0]["placement_eligible"] == false,
+                    summary["machine"] == "fixture"
+                        && summary["summary"] == true
+                        && summary["verdict"] == "Delivered"
+                        && summary.get("placement_eligible").is_none()
+                        && full["kind"] == "entry"
+                        && full["value"]["machine"] == "fixture"
+                        && full["value"]["verdict"] == "Delivered"
+                        && full["value"]["verdict_is_historical"] == true
+                        && full["value"]["placement_eligible"] == false,
                 );
             }
             case.finish(cases);

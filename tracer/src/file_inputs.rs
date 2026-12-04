@@ -291,7 +291,6 @@ static COMPARISONS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 static CONTROLS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 static CONTROL_USES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 static PRIMARY: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-static SCAN_VALUES: Mutex<Vec<Arc<crate::cdp::OriginalEvaluation>>> = Mutex::new(Vec::new());
 pub fn snapshot() -> Value {
     json!(*CAPTURES.lock().unwrap())
 }
@@ -607,109 +606,12 @@ fn comparison(
     index
 }
 
-pub struct Blob {
-    bytes: Vec<u8>,
-    name: usize,
-    input: Value,
-    name_ok: bool,
-}
-pub struct ScanReference {
-    value: Arc<crate::cdp::OriginalEvaluation>,
-    source: usize,
-}
-pub struct BlobName {
-    raw: String,
-    source: usize,
-}
-static BLOB_SOURCES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-
-pub async fn scan_reference(
-    run: &crate::Run<'_>,
-    worker: &crate::Worker,
-    secret: &str,
-) -> Result<ScanReference, String> {
-    let start = completion::now();
-    let cursor = history::cursor();
-    let body = format!(
-        "return await m.test_scan_fixture('service access',new TextEncoder().encode({}));",
-        json!(secret)
-    );
-    let expression = format!(
-        "(async()=>{{const m=await import(new URL('./pkg/tau_web.js',self.location.href).href);{body}}})()"
-    );
-    let value = Arc::new(
-        run.browser
-            .evaluate_original(&worker.session, &expression)
-            .await?,
-    );
-    let query_ok = value.within(start, cursor) && value.matches(&worker.session, &expression);
-    let (identity, page) = history::worker_identity(&worker.session);
-    let mut sources = BLOB_SOURCES.lock().unwrap();
-    let source = sources.len() + 1;
-    SCAN_VALUES.lock().unwrap().push(value.clone());
-    sources.push(json!({"source":source,"page":page,"worker":identity,"start_ns":start,"end_ns":completion::now(),"history_cursor":cursor,"case":history::active_case_id(),"ok":query_ok&&history::selected_worker_matches(page,worker),"named":0}));
-    Ok(ScanReference { value, source })
-}
-impl ScanReference {
-    pub fn name(&self) -> Result<BlobName, String> {
-        use crate::logical_checks::Observe as _;
-        let raw = format!(
-            "scan-{}",
-            self.value
-                .as_str()
-                .ok_or("scan identity")
-                .checked("lifecycle.initial.scan_identity")?
-        );
-        let mut sources = BLOB_SOURCES.lock().unwrap();
-        let row = &mut sources[self.source - 1];
-        row["named"] = json!(row["named"].as_u64().unwrap() + 1);
-        Ok(BlobName {
-            raw,
-            source: self.source,
-        })
-    }
-}
+// The scan reference (a placed secret registered through `test_scan_fixture`, stored as an
+// encrypted `scan-<id>` file) was removed from the build on purpose in 4b2bd48; see
+// docs/output-protection.md, "Row 23 is removed from this PoC". No case registers one, so the
+// report's `blob_sources` is always empty and the validators require exactly that.
 pub fn blob_sources() -> Value {
-    json!(*BLOB_SOURCES.lock().unwrap())
-}
-
-pub fn blob(files: &Files, name: &BlobName) -> Blob {
-    let name_ok = SCAN_VALUES
-        .lock()
-        .unwrap()
-        .get(name.source - 1)
-        .and_then(|value| value.as_str())
-        .is_some_and(|value| name.raw == format!("scan-{value}"));
-    Blob {
-        bytes: files[&name.raw].clone(),
-        name: name.source,
-        input: files.input(),
-        name_ok,
-    }
-}
-pub fn equal_blob_at(
-    site: &'static str,
-    predicate: &'static str,
-    left: &Blob,
-    right: &Blob,
-) -> Predicate {
-    let result = left.bytes == right.bytes;
-    let index = comparison(
-        site,
-        predicate,
-        result,
-        ComparisonInput {
-            left: left.input.clone(),
-            right: right.input.clone(),
-            name_ok: left.name_ok && right.name_ok && left.name == right.name,
-            controls: [None, None],
-            control_ok: true,
-        },
-    );
-    Predicate {
-        holds: result,
-        index,
-    }
+    json!([])
 }
 
 pub fn checked(predicate: &str, instance: usize) -> (u64, usize) {
@@ -787,50 +689,14 @@ pub fn validate(report: &Value) -> Result<(), String> {
     crate::file_domains::validate(report)
 }
 
+// No case registers a scan reference since 4b2bd48 removed it, in a full run or a targeted one.
 fn validate_blob_sources(report: &Value) -> Result<(), String> {
     let error = "original scan reference query/name provenance mismatch";
-    let required = report["mode"] == "full"
-        || report["plan"]["expected_execution"]
-            .as_array()
-            .ok_or(error)?
-            .iter()
-            .any(|c| c == "lifecycle_cases.c001.p001");
-    let sources = report["blob_sources"].as_array().ok_or(error)?;
-    if sources.len() != usize::from(required) {
+    if report["blob_sources"]
+        .as_array()
+        .is_none_or(|sources| !sources.is_empty())
+    {
         return Err(error.into());
-    }
-    let states = crate::reader_checks::caller_states(report);
-    let pages = history::source_page_states(report)?;
-    let workers = history::worker_states(report);
-    for row in sources {
-        let cursor = row["history_cursor"].as_u64().ok_or(error)? as usize;
-        let state = states.get(cursor).ok_or(error)?;
-        let page = *pages
-            .get(cursor)
-            .and_then(|p| p.get("tracer"))
-            .ok_or(error)?;
-        let start = row["start_ns"].as_u64().ok_or(error)?;
-        let end = row["end_ns"].as_u64().ok_or(error)?;
-        if row.as_object().is_none_or(|o| o.len() != 9)
-            || row["source"] != 1
-            || row["named"] != 1
-            || row["ok"] != true
-            || row["page"] != page
-            || workers[cursor]
-                .get(&page)
-                .is_none_or(|w| row["worker"] != *w)
-            || row["case"] != "lifecycle_cases.c001.p001"
-            || state.invocation != 1
-            || state.owner.as_ref().is_none_or(|o| {
-                o.0 != "lifecycle_cases.run"
-                    || o.1 != "inside"
-                    || o.2 != "lifecycle_cases.c001.p001"
-            })
-            || end < start
-            || end > report["duration_ns"].as_u64().ok_or(error)?
-        {
-            return Err(error.into());
-        }
     }
     Ok(())
 }

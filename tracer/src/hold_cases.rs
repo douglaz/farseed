@@ -206,6 +206,10 @@ pub(super) async fn run(
                 .await?;
             let observed = take(run.seen);
             let after = run.inspect(&worker).await?;
+            println!(
+                "   {command}: both requests reported: {reports}; execs seen: {}",
+                observed.ssh_exec.len()
+            );
             let results: Vec<_> = reports
                 .as_array()
                 .ok_or("no simultaneous reports")?

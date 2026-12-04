@@ -435,7 +435,10 @@ impl server::Handler for SshSession {
             }
             if close_without_status {
                 // Keep this dispatch awaiting its record while concurrent requests reach admission.
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                // A concurrent request to the same host connects only after the page's relay
+                // spacing gate, 1.25 s after this dispatch's AUTH (src/harness/run.rs, relay_slot),
+                // so the window has to outlast that gate.
+                tokio::time::sleep(Duration::from_millis(3000)).await;
             }
             let _ = handle.eof(channel).await;
             let _ = handle.close(channel).await;
