@@ -253,6 +253,25 @@ fn machine_matches(p: &Purchase, vm: &Value, key: u64, addresses: bool) -> bool 
             .matches(&p.selected, vm, key, intent.started, latest, addresses)
     })
 }
+/// Replay only: `order_matches` as builds before the template counts checked it, for the
+/// Associated and Observation records of purchases those builds approved (no `sole_unnamed`).
+fn earlier_rule_order_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
+    p.create.as_ref().is_some_and(|intent| {
+        let latest = p.resent_at.unwrap_or(intent.started);
+        p.vendor
+            .matches_earlier_address_rule(&p.selected, vm, key, intent.started, latest)
+    })
+}
+/// Which address rules a procurement projection applies to a custom order's machine.
+#[derive(Clone, Copy)]
+enum AddressRules {
+    /// The current rules: live commits, and every replayed record of a marked purchase.
+    Current,
+    /// Replay only, for a purchase approved before `sole_unnamed`: the rules that wrote its
+    /// records. Association and Observation use `earlier_rule_order_matches`; a Handoff requires
+    /// its machine to pass it too, and its host is the single allocated IPv4.
+    Earlier,
+}
 /// The machine a reply named: the first send's, which alone may be adopted, else the re-send's.
 fn named_vm(p: &Purchase) -> Option<u64> {
     p.create_vm.or(p.resend_vm)
@@ -1282,6 +1301,13 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
     fn procurement_projection(&self, record: &Record) -> Result<Purchase, String> {
+        self.procurement_projection_under(record, AddressRules::Current)
+    }
+    fn procurement_projection_under(
+        &self,
+        record: &Record,
+        rules: AddressRules,
+    ) -> Result<Purchase, String> {
         if let Record::Approved(p) = record {
             if !self.procurement_can_start()
                 || self.dispatch.approved_entries.contains_key(&p.machine)
@@ -1706,7 +1732,10 @@ impl<S: Storage> Store<S> {
                         .is_some_and(|spare| vm_id >= *spare && !returned)
                     || p.duplicate_orders.contains(&vm_id)
                     || intent.before.iter().any(|old| p.vendor.same_vm_id(old, vm))
-                    || !order_matches(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                    || !match rules {
+                        AddressRules::Current => order_matches,
+                        AddressRules::Earlier => earlier_rule_order_matches,
+                    }(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
                 {
                     return Err(REFUSED.into());
                 }
@@ -1898,7 +1927,10 @@ impl<S: Storage> Store<S> {
             Record::Observation(vm) => {
                 let old = p.vm.as_ref().ok_or(REFUSED)?;
                 if !p.vendor.same_vm_identity(old, vm)
-                    || !observation_matches(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                    || !match rules {
+                        AddressRules::Current => observation_matches,
+                        AddressRules::Earlier => earlier_rule_order_matches,
+                    }(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
                 {
                     return Err(REFUSED.into());
                 }
@@ -1917,12 +1949,22 @@ impl<S: Storage> Store<S> {
                 publication,
             } => {
                 let vm = p.vm.as_ref().ok_or(REFUSED)?;
+                // The earlier rules handed off only a machine their own check accepted, so the
+                // machine must still satisfy it: a custom order's exact address counts included.
+                if let AddressRules::Earlier = rules
+                    && !earlier_rule_order_matches(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                {
+                    return Err(REFUSED.into());
+                }
                 let (key, pin) = p.vendor.published_pin(vm)?;
                 let expected = TargetRecord {
                     machine: p.machine.clone(),
                     relay: p.relay.clone(),
                     profile: "v1".into(),
-                    host: p.vendor.handoff_host(&p.selected, vm)?,
+                    host: match rules {
+                        AddressRules::Current => p.vendor.handoff_host(&p.selected, vm)?,
+                        AddressRules::Earlier => p.vendor.allocated_ipv4(vm)?,
+                    },
                     port: 22,
                     user: p.user.clone(),
                     elevation: crate::jobs::Elevation::SudoNoninteractive,
@@ -2071,7 +2113,18 @@ impl<S: Storage> Store<S> {
         number: u64,
         record: &Record,
     ) -> Result<(), String> {
-        let next = self.procurement_projection(record)?;
+        // A purchase approved before `sole_unnamed` replays a record that passes either the
+        // address rules that wrote it or the current ones; a marked purchase, only the current.
+        let next = self.procurement_projection(record).or_else(|current| {
+            if self.procurement.as_ref().is_some_and(|p| !p.sole_unnamed)
+                && !matches!(record, Record::Approved(_))
+            {
+                self.procurement_projection_under(record, AddressRules::Earlier)
+                    .map_err(|_| current)
+            } else {
+                Err(current)
+            }
+        })?;
         self.apply_procurement(number, record, next)
     }
     async fn procurement_commit(&mut self, record: Record) -> Result<(), String> {

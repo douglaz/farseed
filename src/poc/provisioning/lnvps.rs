@@ -878,6 +878,34 @@ impl Selection {
         latest: u64,
         addresses: bool,
     ) -> bool {
+        let rule = if addresses {
+            CustomAddresses::Association
+        } else {
+            CustomAddresses::Observation
+        };
+        self.lnvps_check(vm, key, not_before, latest, rule)
+    }
+    /// Replay only: `lnvps_matches` under the address rule of builds before the template counts,
+    /// for records of purchases those builds approved. A custom order's live list then held exactly
+    /// the ordered counts, by family, and the template's counts were not read. Never used to choose
+    /// or read a machine live.
+    pub(super) fn lnvps_matches_earlier_address_rule(
+        &self,
+        vm: &Value,
+        key: u64,
+        not_before: u64,
+        latest: u64,
+    ) -> bool {
+        self.lnvps_check(vm, key, not_before, latest, CustomAddresses::EarlierRule)
+    }
+    fn lnvps_check(
+        &self,
+        vm: &Value,
+        key: u64,
+        not_before: u64,
+        latest: u64,
+        rule: CustomAddresses,
+    ) -> bool {
         let check = || -> Result<bool, String> {
             validate_vm(vm)?;
             if !self.offer["limits"].is_object() {
@@ -945,6 +973,9 @@ impl Selection {
                 {
                     return Ok(false);
                 }
+                if let CustomAddresses::EarlierRule = rule {
+                    return earlier_address_counts_match(r, vm);
+                }
                 // The template carries the ordered address counts. The provider assigns addresses
                 // only after payment, so the live list may be empty or still partial, but every
                 // entry is a usable address and it never holds more of either family than the
@@ -957,7 +988,7 @@ impl Selection {
                 {
                     return Ok(false);
                 }
-                if addresses {
+                if let CustomAddresses::Association = rule {
                     let Some((v4, v6)) = address_counts(vm)? else {
                         return Ok(false);
                     };
@@ -981,6 +1012,31 @@ impl Selection {
         }
         allocated_ipv4(vm)
     }
+}
+/// The address rule a custom order's machine check applies.
+enum CustomAddresses {
+    /// Choosing the machine: the template's counts, and a live list of usable addresses never
+    /// above them.
+    Association,
+    /// A later reading of the chosen machine: the template's counts; the handoff decides addresses.
+    Observation,
+    /// Replay only, for purchases approved before the template counts: the earlier rule.
+    EarlierRule,
+}
+/// Replay only: the custom address rule of builds before the template counts, unchanged. The live
+/// list holds exactly the ordered counts, an entry counted as IPv4 if it contains '.' and as IPv6
+/// if it contains ':'.
+fn earlier_address_counts_match(resources: &Value, vm: &Value) -> Result<bool, String> {
+    let ips = array(&vm["ip_assignments"])?;
+    let v4 = ips
+        .iter()
+        .filter(|ip| ip["ip"].as_str().is_some_and(|s| s.contains('.')))
+        .count() as u64;
+    let v6 = ips
+        .iter()
+        .filter(|ip| ip["ip"].as_str().is_some_and(|s| s.contains(':')))
+        .count() as u64;
+    Ok(v4 == number(resources, "ip4_count")? && v6 == number(resources, "ip6_count")?)
 }
 fn ordered_addresses(resources: &Value) -> Result<(u64, u64), String> {
     Ok((

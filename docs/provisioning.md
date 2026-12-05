@@ -45,7 +45,10 @@ image, template/resources, region, charge and creation time. Zero, multiple, inc
 conflicting candidates preserve uncertainty: without a response naming the machine, a machine is
 adopted only as the sole one passing every check. A create response that arrives and names a machine ties
 the purchase to that machine alone: other matching machines are spares, if it fails a check
-the purchase stays uncertain, and the create is never sent again. Image association compares stable identity and
+the purchase stays uncertain, and the create is never sent again. On journal replay, a purchase approved
+before these rules (saved without their marker) accepts each saved association, machine reading and handoff that
+passes either the earlier address rule that wrote it (live counts exactly as ordered, no template counts, handoff on
+the single allocated IPv4) or the current one, while a purchase approved since replays under the current rules only. Image association compares stable identity and
 configuration, excluding the provider's changing popularity statistic. Refresh can discover
 delayed evidence. Advertised CPU architecture/manufacturer constraints and required feature sets
 must be evidenced by the returned template; a reported host architecture must also agree with the

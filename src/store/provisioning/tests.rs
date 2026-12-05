@@ -5899,4 +5899,254 @@ fn provisioning_check_after_unlock_runs_only_where_the_press_only_reads() {
     assert_eq!(api.count("POST /api/v1/vm"), 1);
 }
 
+/// A custom purchase whose one create's reply was lost, approved by a build before the
+/// sole-candidate rule (`earlier`) or by this one. The provider made machine 11, with `addresses`
+/// in place of the fixture's single IPv4 when given.
+fn lost_custom_create(
+    earlier: bool,
+    dual_stack: bool,
+    addresses: Option<Value>,
+) -> (Store<MemoryStorage>, Fixture) {
+    let mut s = ready();
+    let mut api = Fixture::new(true);
+    if dual_stack {
+        api.current_selection = fixtures::dual_stack_selection();
+    }
+    api.vm_change = addresses.map(|list| ("/ip_assignments".into(), list));
+    api.lose_create = true;
+    approve(&mut s, &mut api);
+    let mut s = if earlier {
+        approved_before_sole_rule(&s)
+    } else {
+        s
+    };
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        ORDER_CONFIRMATION_MISSING
+    );
+    api.lose_create = false;
+    assert_eq!(api.machines.len(), 1);
+    assert_eq!(s.procurement.as_ref().unwrap().sole_unnamed, !earlier);
+    (s, api)
+}
+/// A record as a build before the template counts saved it, written without this build's checks.
+fn saved_by_earlier_build(s: &mut Store<MemoryStorage>, record: Record) {
+    block_on(s.commit(&Event::Procurement(record))).unwrap();
+}
+fn unlocks(s: &Store<MemoryStorage>) -> bool {
+    block_on(unlock(
+        MemoryStorage::with_files(s.storage.files()),
+        &Fixed,
+        pass(),
+    ))
+    .is_ok()
+}
+/// A custom machine whose template carries no address counts, associated and
+/// then read on its live address list alone, as the earlier build did. Returns the purchase the
+/// two records make.
+fn templateless_association(earlier: bool) -> (Store<MemoryStorage>, Purchase) {
+    let (mut s, api) = lost_custom_create(earlier, false, None);
+    let mut vm = api.machines[0].clone();
+    let template = vm["template"].as_object_mut().unwrap();
+    template.remove("ip4_count");
+    template.remove("ip6_count");
+    // This build never chooses or reads such a machine live.
+    assert!(
+        s.procurement_projection(&Record::Associated(vm.clone()))
+            .is_err()
+    );
+    let mut expected = s.procurement.clone().unwrap();
+    expected.unverified_machines.clear();
+    expected.vm = Some(vm.clone());
+    saved_by_earlier_build(&mut s, Record::Associated(vm.clone()));
+    saved_by_earlier_build(&mut s, Record::Observation(vm));
+    (s, expected)
+}
+/// A journal up to the handoff: the earlier build associated a dual-stack machine listing
+/// one usable IPv4 and an IPv6 entry this build does not count, then it was invoiced, paid and read
+/// running. Returns the store, with the Associated record replayed, and the fixture.
+fn loopback_ipv6_association(earlier: bool) -> (Store<MemoryStorage>, Fixture) {
+    let listed = ips(&["192.0.2.10/24", "::1/128"]);
+    let (mut s, mut api) = lost_custom_create(earlier, true, Some(listed.clone()));
+    let vm = api.machines[0].clone();
+    assert!(
+        s.procurement_projection(&Record::Associated(vm.clone()))
+            .is_err()
+    );
+    saved_by_earlier_build(&mut s, Record::Associated(vm));
+    if !earlier {
+        return (s, api);
+    }
+    let mut s = reopen(&s);
+    assert_eq!(s.procurement_view()["vm_id"], 11);
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    // This build's readiness waits on the unusable entry and hands off nothing.
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+        "address"
+    );
+    assert!(s.procurement.as_ref().unwrap().target.is_none());
+    assert_eq!(
+        s.procurement.as_ref().unwrap().vm.as_ref().unwrap()["ip_assignments"],
+        listed
+    );
+    (s, api)
+}
+
+#[test]
+fn provisioning_earlier_purchase_associated_without_template_counts_unlocks() {
+    let (s, expected) = templateless_association(true);
+    assert!(unlocks(&s));
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, Some(expected));
+    assert_eq!(loaded.procurement_view()["vm_id"], 11);
+    assert_eq!(reopen(&loaded).procurement, loaded.procurement);
+}
+
+#[test]
+fn provisioning_earlier_purchase_handoff_beside_an_unusable_ipv6_unlocks() {
+    let (mut s, _) = loopback_ipv6_association(true);
+    // The earlier build handed off on the single allocated IPv4.
+    let record = handoff(s.procurement.as_ref().unwrap());
+    assert!(s.procurement_projection(&record).is_err());
+    saved_by_earlier_build(&mut s, record);
+    assert!(unlocks(&s));
+    let loaded = reopen(&s);
+    assert_eq!(loaded.poc_target("machine-a").unwrap().host, "192.0.2.10");
+    let target = loaded
+        .procurement
+        .as_ref()
+        .unwrap()
+        .target
+        .as_ref()
+        .unwrap();
+    assert_eq!(target.host, "192.0.2.10");
+    assert_eq!(reopen(&loaded).procurement, loaded.procurement);
+    assert_eq!(
+        reopen(&loaded).poc_target("machine-a"),
+        loaded.poc_target("machine-a")
+    );
+}
+
+#[test]
+fn provisioning_earlier_purchase_associated_and_handed_off_under_the_current_rule_replays() {
+    let (mut s, mut api) = lost_custom_create(true, true, Some(json!([])));
+    // After the upgrade, this build adopts the sole machine on its template counts with no address.
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    let p = s.procurement.clone().unwrap();
+    let vm = p.vm.clone().unwrap();
+    assert_eq!(vm["ip_assignments"], json!([]));
+    // The earlier rule would refuse this association; only the current one accepts it.
+    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    assert!(!earlier_rule_order_matches(&p, &vm, key));
+    assert_eq!(reopen(&s).procurement, s.procurement);
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    // A partial list, then the ordered one: readings the earlier rule would refuse, and the handoff.
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24"]);
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_resume(&mut api, false))),
+        "address"
+    );
+    assert_eq!(reopen(&s).procurement, s.procurement);
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24", "2001:db8::10/64"]);
+    api.clock += 60;
+    block_on(s.procurement_readiness_check(&mut api)).unwrap();
+    assert_eq!(s.poc_target("machine-a").unwrap().host, "192.0.2.10");
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, s.procurement);
+    assert_eq!(loaded.poc_target("machine-a"), s.poc_target("machine-a"));
+    assert_eq!(api.count("POST /api/v1/vm/custom-template"), 1);
+}
+
+#[test]
+fn provisioning_earlier_purchase_refuses_a_handoff_of_a_machine_short_of_its_ordered_addresses() {
+    let (mut s, mut api) = lost_custom_create(true, true, Some(json!([])));
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    // The paid, running dual-stack machine is read with its IPv4 alone; readiness waits.
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24"]);
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+        "address"
+    );
+    let p = s.procurement.clone().unwrap();
+    let vm = p.vm.clone().unwrap();
+    assert_eq!(vm["ip_assignments"], ips(&["192.0.2.10/24"]));
+    assert!(p.target.is_none());
+    assert!(unlocks(&s));
+    // Neither rule hands that machine off: the current one waits for the IPv6, and the earlier one
+    // required the ordered counts.
+    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    assert!(!earlier_rule_order_matches(&p, &vm, key));
+    let record = handoff(&p);
+    assert!(s.procurement_projection(&record).is_err());
+    saved_by_earlier_build(&mut s, record);
+    assert!(!unlocks(&s));
+}
+
+#[test]
+fn provisioning_purchase_approved_under_the_marker_still_refuses_earlier_rule_records() {
+    // The association and reading of a machine whose template carries no address counts.
+    let (s, _) = templateless_association(false);
+    assert!(!unlocks(&s));
+    // The association of a machine listing an unusable IPv6 entry.
+    let (s, _) = loopback_ipv6_association(false);
+    assert!(!unlocks(&s));
+    // The handoff beside that entry, on a machine this build associated with its IPv4 and later
+    // read with the unusable IPv6 entry.
+    let (mut s, mut api) = lost_custom_create(false, true, Some(ips(&["192.0.2.10/24"])));
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24", "::1/128"]);
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+        "address"
+    );
+    assert!(unlocks(&s));
+    let record = handoff(s.procurement.as_ref().unwrap());
+    assert!(s.procurement_projection(&record).is_err());
+    saved_by_earlier_build(&mut s, record);
+    assert!(!unlocks(&s));
+}
+
 mod b947;
