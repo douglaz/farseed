@@ -474,6 +474,10 @@ pub struct Store<S> {
     connection_refusals: Vec<ConnectionRefusal>,
     /// Set by a failed append, whose move may have landed: no append follows in this worker.
     failed: Option<String>,
+    /// Set when a purchase record or a successful order reply is refused before anything is
+    /// written: no purchase step follows in this worker, while other appends still do. Never
+    /// saved; only a reopened store clears it.
+    procurement_failed: Option<String>,
     uncommitted_evidence: Option<crate::dispatch::EvidenceDiagnostic>,
 }
 
@@ -652,6 +656,7 @@ impl<S: Storage> Store<S> {
             signature_refusals: Vec::new(),
             connection_refusals: Vec::new(),
             failed: None,
+            procurement_failed: None,
             uncommitted_evidence: None,
         }
     }

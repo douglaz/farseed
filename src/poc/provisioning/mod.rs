@@ -248,9 +248,25 @@ impl Vendor {
         key: u64,
         not_before: u64,
         latest: u64,
+        addresses: bool,
     ) -> bool {
         match self {
-            Self::Lnvps => selection.lnvps_matches(vm, key, not_before, latest),
+            Self::Lnvps => selection.lnvps_matches(vm, key, not_before, latest, addresses),
+        }
+    }
+    /// `matches` under the earlier address rule, for purchases approved before it.
+    pub(crate) fn matches_earlier_address_rule(
+        self,
+        selection: &Selection,
+        vm: &Value,
+        key: u64,
+        not_before: u64,
+        latest: u64,
+    ) -> bool {
+        match self {
+            Self::Lnvps => {
+                selection.lnvps_matches_earlier_address_rule(vm, key, not_before, latest)
+            }
         }
     }
     pub(crate) fn validate_vm(self, vm: &Value) -> Result<(), String> {
@@ -297,6 +313,11 @@ impl Vendor {
     pub(crate) fn allocated_ipv4(self, vm: &Value) -> Result<String, String> {
         match self {
             Self::Lnvps => lnvps::allocated_ipv4(vm),
+        }
+    }
+    pub(crate) fn handoff_host(self, selection: &Selection, vm: &Value) -> Result<String, String> {
+        match self {
+            Self::Lnvps => selection.lnvps_handoff_host(vm),
         }
     }
     pub(crate) fn same_readiness(self, old: &Value, fresh: &Value) -> Result<bool, String> {
@@ -776,7 +797,7 @@ impl Selection {
         }
     }
     pub fn matches(&self, vm: &Value, key: u64, not_before: u64) -> bool {
-        Vendor::Lnvps.matches(self, vm, key, not_before, not_before)
+        Vendor::Lnvps.matches(self, vm, key, not_before, not_before, true)
     }
 }
 
