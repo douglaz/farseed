@@ -33,6 +33,8 @@ struct Fixture {
     after_read_clock: Option<(String, u64)>,
     response_echo: Option<String>,
     vm_change: Option<(String, Value)>,
+    // A change to the create reply only, not to the machine the provider made.
+    reply_change: Option<(String, Value)>,
     created: Option<String>,
     advance_before_create: u64,
     calls: Vec<String>,
@@ -88,6 +90,7 @@ impl Fixture {
             after_read_clock: None,
             response_echo: None,
             vm_change: None,
+            reply_change: None,
             created: None,
             advance_before_create: 0,
             calls: Vec::new(),
@@ -352,6 +355,9 @@ impl Api for Fixture {
                         *vm.pointer_mut(pointer).unwrap() = value.clone();
                     }
                     self.machines.push(vm.clone());
+                    if let Some((pointer, value)) = &self.reply_change {
+                        *vm.pointer_mut(pointer).unwrap() = value.clone();
+                    }
                     if self.lose_create {
                         Err("lost".into())
                     } else {
@@ -3777,6 +3783,8 @@ fn provisioning_close_replay_checks_recorded_time_statuses_and_finality() {
     );
     api.account = "b".repeat(64);
     approve(&mut duplicate, &mut api);
+    // The reply is lost, so no machine is named and the hand-built association below decides.
+    api.lose_create = true;
     assert!(block_on(duplicate.procurement_resume(&mut api, false)).is_err());
     let p = duplicate.procurement.as_ref().unwrap().clone();
     let old_vm = fixtures::vm(&p.selected, 11);
@@ -4180,6 +4188,566 @@ fn provisioning_readiness_skips_reordered_keys_and_handoff_uses_recorded_publica
             .target
             .is_some()
     );
+}
+
+/// A custom order for one IPv4 and one IPv6 address whose machine the provider creates without
+/// addresses, as public LNVPS does until payment.
+fn addressless_custom() -> Fixture {
+    let mut api = Fixture::new(true);
+    api.current_selection = fixtures::dual_stack_selection();
+    api.vm_change = Some(("/ip_assignments".into(), json!([])));
+    api
+}
+fn ips(list: &[&str]) -> Value {
+    json!(list.iter().map(|ip| json!({"ip":ip})).collect::<Vec<_>>())
+}
+fn readiness_kind(result: Result<(), String>) -> &'static str {
+    Vendor::Lnvps.readiness_kind(&result)
+}
+
+#[test]
+fn provisioning_custom_machine_without_addresses_associates_and_hands_off_on_ordered_addresses() {
+    let mut s = ready();
+    let mut api = addressless_custom();
+    approve(&mut s, &mut api);
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    assert_eq!(s.procurement_view()["vm_id"], 11);
+    assert_eq!(
+        s.procurement.as_ref().unwrap().vm.as_ref().unwrap()["ip_assignments"],
+        json!([])
+    );
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    // After payment the purchase waits in the address state until exactly the ordered counts appear.
+    for list in [&[][..], &["2001:db8::10/64"][..], &["192.0.2.10/24"][..]] {
+        api.machines[0]["ip_assignments"] = ips(list);
+        api.clock += 60;
+        assert_eq!(
+            readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+            "address",
+            "{list:?}"
+        );
+        assert!(s.procurement.as_ref().unwrap().target.is_none());
+        assert!(s.poc_target("machine-a").is_none());
+    }
+    // The recorded machine has its IPv4 only, so no Handoff can be recorded on any path.
+    assert_eq!(
+        s.procurement.as_ref().unwrap().vm.as_ref().unwrap()["ip_assignments"],
+        ips(&["192.0.2.10/24"])
+    );
+    assert_eq!(
+        readiness_kind(
+            s.procurement_projection(&handoff(s.procurement.as_ref().unwrap()))
+                .map(drop)
+        ),
+        "address"
+    );
+    // More addresses than ordered, or an unusable entry, wait on automatic readiness and on
+    // Resume: the reading is recorded as usual and never hands off.
+    for list in [
+        &["192.0.2.10/24", "2001:db8::10/64", "2001:db8::11/64"][..],
+        &["192.0.2.10/24", "192.0.2.11/24", "2001:db8::10/64"][..],
+        &["192.0.2.10/24", "invalid:ipv6"][..],
+    ] {
+        api.machines[0]["ip_assignments"] = ips(list);
+        api.clock += 60;
+        let before = observations(&s);
+        assert_eq!(
+            readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+            "address",
+            "{list:?}"
+        );
+        assert_eq!(
+            readiness_kind(block_on(s.procurement_resume(&mut api, false))),
+            "address",
+            "{list:?}"
+        );
+        assert!(s.procurement.as_ref().unwrap().target.is_none());
+        assert!(s.poc_target("machine-a").is_none());
+        // Resume always records its reading.
+        assert!(observations(&s) > before, "{list:?}");
+        assert_eq!(
+            s.procurement.as_ref().unwrap().vm.as_ref().unwrap()["ip_assignments"],
+            ips(list)
+        );
+        assert_eq!(reopen(&s).procurement, s.procurement, "{list:?}");
+    }
+    // State, key set and IPv4 are unchanged from the recorded reading; the new IPv6 alone is
+    // recorded and the purchase hands off.
+    let before = observations(&s);
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24", "2001:db8::10/64"]);
+    api.clock += 60;
+    block_on(s.procurement_readiness_check(&mut api)).unwrap();
+    assert_eq!(observations(&s), before + 1);
+    assert_eq!(s.poc_target("machine-a").unwrap().host, "192.0.2.10");
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, s.procurement);
+    assert_eq!(loaded.poc_target("machine-a"), s.poc_target("machine-a"));
+    assert_eq!(api.count("POST /api/v1/vm/custom-template"), 1);
+}
+
+#[test]
+fn provisioning_custom_handoff_waits_on_explicit_resume_as_on_automatic_readiness() {
+    let mut s = ready();
+    let mut api = addressless_custom();
+    approve(&mut s, &mut api);
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24"]);
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_resume(&mut api, false))),
+        "address"
+    );
+    assert!(s.poc_target("machine-a").is_none());
+    api.machines[0]["ip_assignments"] = ips(&["2001:db8::10/64", "192.0.2.10/24"]);
+    block_on(s.procurement_resume(&mut api, false)).unwrap();
+    assert_eq!(s.poc_target("machine-a").unwrap().host, "192.0.2.10");
+}
+
+#[test]
+fn provisioning_addressless_custom_machines_keep_the_one_create_tie() {
+    for case in ["twin", "late", "other_key"] {
+        let mut s = ready();
+        let mut api = addressless_custom();
+        api.lose_create = true;
+        approve(&mut s, &mut api);
+        assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+        api.lose_create = false;
+        assert!(s.procurement.as_ref().unwrap().vm.is_none());
+        // Beside the order's machine 11, another unpaid machine without addresses.
+        let mut other = api.machines[0].clone();
+        other["id"] = json!(10);
+        match case {
+            "twin" => {}
+            "late" => other["created"] = json!("2026-11-06T14:10:00Z"),
+            _ => other["ssh_key"]["id"] = json!(8),
+        }
+        api.machines.push(other);
+        api.any_vm_reads = true;
+        let mut s = reopen(&s);
+        let result = block_on(s.procurement_resume(&mut api, false));
+        match case {
+            // Two matching machines and no reply naming one: neither is adopted, nothing is
+            // recorded as a spare, and the purchase can be stopped after the stop window.
+            "twin" => assert_uncertain_with_stop(&mut s, &mut api, result, case),
+            // A machine outside the creation window keeps the order uncertain.
+            "late" => {
+                assert!(
+                    result.unwrap_err().contains("Create evidence incomplete"),
+                    "{case}"
+                );
+                assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{case}");
+            }
+            // A machine under another key is never a candidate.
+            _ => {
+                assert!(result.unwrap_err().contains("initial Lightning"), "{case}");
+                assert_eq!(s.procurement_view()["vm_id"], 11, "{case}");
+                assert_eq!(s.procurement_view()["duplicate_orders"], json!([]));
+            }
+        }
+        assert_eq!(api.count("POST /api/v1/vm/custom-template"), 1, "{case}");
+        assert_eq!(reopen(&s).procurement, s.procurement, "{case}");
+    }
+}
+
+fn create_answers(s: &Store<MemoryStorage>) -> Vec<u64> {
+    purchase_events(s)
+        .iter()
+        .filter_map(|event| match event {
+            Event::Procurement(Record::CreateAnswered { vm_id }) => Some(*vm_id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn provisioning_create_reply_ties_the_purchase_to_the_machine_it_names() {
+    for custom in [false, true] {
+        for case in ["named", "other_key", "absent", "text_id", "no_id"] {
+            let label = format!("{case} custom={custom}");
+            let mut s = ready();
+            let mut api = Fixture::new(custom);
+            match case {
+                "named" => {}
+                // The reply names machine 11, which the provider made under another key.
+                "other_key" => api.vm_change = Some(("/ssh_key/id".into(), json!(8))),
+                // The reply names machine 13, which never shows up; the machine made is 11.
+                "absent" => api.reply_change = Some(("/id".into(), json!(13))),
+                // A reply whose machine id can't be read counts as lost.
+                "text_id" => api.reply_change = Some(("/id".into(), json!("11"))),
+                _ => api.reply_change = Some(("/id".into(), Value::Null)),
+            }
+            approve(&mut s, &mut api);
+            // The first check cannot finish (its detail read fails or nothing matches), so a
+            // second matching machine can appear before association.
+            api.read_errors
+                .insert("/api/v1/vm/11".into(), "lost".into());
+            assert!(
+                block_on(s.procurement_resume(&mut api, false)).is_err(),
+                "{label}"
+            );
+            assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{label}");
+            let named = match case {
+                "named" | "other_key" => Some(11),
+                "absent" => Some(13),
+                _ => None,
+            };
+            assert_eq!(s.procurement.as_ref().unwrap().create_vm, named, "{label}");
+            assert_eq!(create_answers(&s), Vec::from_iter(named), "{label}");
+            // Beside it, a matching unpaid machine 10 from the same create window and key.
+            api.machines.push(fixtures::vm(&api.current_selection, 10));
+            api.any_vm_reads = true;
+            api.read_errors.clear();
+            // Replay restores the named machine.
+            let mut s = reopen(&s);
+            assert_eq!(s.procurement.as_ref().unwrap().create_vm, named, "{label}");
+            let result = block_on(s.procurement_resume(&mut api, false));
+            match case {
+                // The named machine is adopted; the lower matching one is a spare.
+                "named" => {
+                    assert!(result.unwrap_err().contains("initial Lightning"), "{label}");
+                    assert_eq!(s.procurement_view()["vm_id"], 11, "{label}");
+                    assert_eq!(s.procurement_view()["duplicate_orders"], json!([10]));
+                }
+                // The named machine failed a check or never appeared: no other machine stands
+                // in for it, though machine 10 (and in "absent" also 11) matches.
+                "other_key" | "absent" => {
+                    assert_eq!(
+                        result.unwrap_err(),
+                        "Create evidence incomplete or conflicting; no order is retried.",
+                        "{label}"
+                    );
+                    assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{label}");
+                    assert!(
+                        s.procurement.as_ref().unwrap().duplicate_orders.is_empty(),
+                        "{label}"
+                    );
+                    // Five minutes after the send the purchase can be stopped instead.
+                    api.clock += 300;
+                    assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+                    assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{label}");
+                    assert_eq!(
+                        s.procurement_view()["stop"]["stage"],
+                        "before_machine",
+                        "{label}"
+                    );
+                }
+                // Without a readable name it is as for a lost reply: two machines pass, so
+                // neither is adopted.
+                _ => assert_uncertain_with_stop(&mut s, &mut api, result, &label),
+            }
+            let create = if custom {
+                "POST /api/v1/vm/custom-template"
+            } else {
+                "POST /api/v1/vm"
+            };
+            assert_eq!(api.count(create), 1, "{label}");
+            assert_eq!(reopen(&s).procurement, s.procurement, "{label}");
+        }
+    }
+}
+
+#[test]
+fn provisioning_create_answer_is_saved_once_and_binds_association() {
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    api.lose_create = true;
+    approve(&mut s, &mut api);
+    let event = purchase_events(&s).pop();
+    let Some(Event::Procurement(Record::Approved(approved))) = &event else {
+        panic!("the approval is the last event");
+    };
+    let approved = approved.clone();
+    let answer = |vm_id| Record::CreateAnswered { vm_id };
+    assert!(commit(&mut s, answer(11)).is_err(), "no send yet");
+    // An approval cannot arrive with a named machine.
+    let mut prefilled = serde_json::to_value(&*approved).unwrap();
+    prefilled["create_vm"] = json!(11);
+    let prefilled: Purchase = serde_json::from_value(prefilled).unwrap();
+    let mut files = s.storage.files();
+    files.remove(&s.records().last().unwrap().to_string());
+    let before = block_on(unlock(MemoryStorage::with_files(files), &Fixed, pass())).unwrap();
+    assert!(
+        before
+            .procurement_projection(&Record::Approved(approved))
+            .is_ok()
+    );
+    assert!(
+        before
+            .procurement_projection(&Record::Approved(Box::new(prefilled)))
+            .is_err()
+    );
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        ORDER_CONFIRMATION_MISSING
+    );
+    let mut twin = api.machines[0].clone();
+    twin["id"] = json!(10);
+    api.machines.push(twin.clone());
+    // Without a named machine the lower one could be chosen.
+    assert!(
+        s.procurement_projection(&Record::Associated(twin.clone()))
+            .is_ok()
+    );
+    assert!(commit(&mut s, answer(0)).is_err());
+    commit(&mut s, answer(11)).unwrap();
+    assert!(commit(&mut s, answer(11)).is_err(), "saved once");
+    assert!(commit(&mut s, answer(12)).is_err(), "saved once");
+    // Machine 10 passes every other check but is not the machine the reply named.
+    assert!(
+        s.procurement_projection(&Record::Associated(twin.clone()))
+            .is_err()
+    );
+    assert!(
+        s.procurement_projection(&Record::AssociatedWithSpares {
+            vm: twin,
+            spare_ids: vec![11],
+        })
+        .is_err()
+    );
+    // The named machine may be chosen over the lower spare, and nothing is saved after it.
+    commit(
+        &mut s,
+        Record::AssociatedWithSpares {
+            vm: api.machines[0].clone(),
+            spare_ids: vec![10],
+        },
+    )
+    .unwrap();
+    assert!(commit(&mut s, answer(11)).is_err(), "after association");
+    let saved = reopen(&s);
+    assert_eq!(saved.procurement, s.procurement);
+    assert_eq!(saved.procurement.as_ref().unwrap().create_vm, Some(11));
+    // The record is the documented shape.
+    assert_eq!(
+        serde_json::to_value(answer(11)).unwrap(),
+        json!({"create_answered": {"vm_id": 11}})
+    );
+}
+
+#[test]
+fn provisioning_lost_reply_still_adopts_the_sole_passing_machine() {
+    for custom in [false, true] {
+        let mut s = ready();
+        let mut api = Fixture::new(custom);
+        api.lose_create = true;
+        approve(&mut s, &mut api);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+        api.lose_create = false;
+        assert_eq!(s.procurement.as_ref().unwrap().create_vm, None);
+        // Beside it, a machine under another key: never a candidate.
+        let mut other = api.machines[0].clone();
+        other["id"] = json!(10);
+        other["ssh_key"]["id"] = json!(8);
+        api.machines.push(other);
+        api.any_vm_reads = true;
+        let mut s = reopen(&s);
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning"),
+            "{custom}"
+        );
+        assert_eq!(s.procurement_view()["vm_id"], 11, "{custom}");
+        assert_eq!(
+            s.procurement_view()["duplicate_orders"],
+            json!([]),
+            "{custom}"
+        );
+        let associations: Vec<_> = purchase_events(&s)
+            .iter()
+            .filter_map(|event| match event {
+                Event::Procurement(Record::Associated(vm)) => Some(vm["id"].clone()),
+                Event::Procurement(Record::AssociatedWithSpares { vm, .. }) => {
+                    Some(json!({"with_spares": vm["id"]}))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(associations, [json!(11)], "{custom}");
+        let create = if custom {
+            "POST /api/v1/vm/custom-template"
+        } else {
+            "POST /api/v1/vm"
+        };
+        assert_eq!(api.count(create), 1, "{custom}");
+        assert_eq!(reopen(&s).procurement, s.procurement, "{custom}");
+    }
+}
+
+#[test]
+fn provisioning_unnamed_association_records_no_spare_but_older_journals_replay() {
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    api.lose_create = true;
+    approve(&mut s, &mut api);
+    // New approvals carry the rule; an approval saved before it does not.
+    let event = purchase_events(&s).pop();
+    let Some(Event::Procurement(Record::Approved(approved))) = &event else {
+        panic!("the approval is the last event");
+    };
+    assert_eq!(
+        serde_json::to_value(&**approved).unwrap()["sole_unnamed"],
+        json!(true)
+    );
+    let mut legacy = approved_before_sole_rule(&s);
+    assert!(
+        serde_json::to_value(legacy.procurement.as_ref().unwrap())
+            .unwrap()
+            .get("sole_unnamed")
+            .is_none()
+    );
+    let mut legacy_api = Fixture::new(false);
+    legacy_api.lose_create = true;
+    for (store, api) in [(&mut s, &mut api), (&mut legacy, &mut legacy_api)] {
+        assert_eq!(
+            block_on(store.procurement_resume(api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+        assert_eq!(api.machines.len(), 1);
+    }
+    let eleven = api.machines[0].clone();
+    let mut ten = eleven.clone();
+    ten["id"] = json!(10);
+    let mut twelve = eleven.clone();
+    twelve["id"] = json!(12);
+    let with_spares = |vm: &Value, spare_ids: Vec<u64>| Record::AssociatedWithSpares {
+        vm: vm.clone(),
+        spare_ids,
+    };
+    // No reply named a machine: an association may record no spare with it or before it.
+    assert!(
+        s.procurement_projection(&with_spares(&ten, vec![11]))
+            .is_err()
+    );
+    assert!(
+        s.procurement_projection(&with_spares(&eleven, vec![12]))
+            .is_err()
+    );
+    let mut spared = reopen(&s);
+    commit(
+        &mut spared,
+        Record::SpareOrdersObserved { vm_ids: vec![12] },
+    )
+    .unwrap();
+    assert!(
+        spared
+            .procurement_projection(&Record::Associated(eleven.clone()))
+            .is_err()
+    );
+    // Written directly, such a record refuses replay.
+    block_on(spared.commit(&Event::Procurement(Record::Associated(eleven.clone())))).unwrap();
+    assert!(
+        block_on(unlock(
+            MemoryStorage::with_files(spared.storage.files()),
+            &Fixed,
+            pass(),
+        ))
+        .is_err()
+    );
+    let mut forged = reopen(&s);
+    block_on(forged.commit(&Event::Procurement(with_spares(&ten, vec![11])))).unwrap();
+    assert!(
+        block_on(unlock(
+            MemoryStorage::with_files(forged.storage.files()),
+            &Fixed,
+            pass(),
+        ))
+        .is_err()
+    );
+    // The sole machine alone is accepted and replays.
+    commit(&mut s, Record::Associated(eleven.clone())).unwrap();
+    assert_eq!(reopen(&s).procurement, s.procurement);
+    // A journal saved before the rule keeps its lowest-id association with a spare.
+    commit(&mut legacy, with_spares(&ten, vec![11])).unwrap();
+    let loaded = reopen(&legacy);
+    assert_eq!(loaded.procurement, legacy.procurement);
+    assert_eq!(loaded.procurement_view()["vm_id"], 10);
+    assert_eq!(loaded.procurement_view()["duplicate_orders"], json!([11]));
+}
+
+#[test]
+fn provisioning_named_first_reply_is_never_sent_again_to_a_honouring_provider() {
+    for custom in [false, true] {
+        let mut s = ready();
+        let mut api = Fixture::new(custom);
+        api.catalogue_claim = Some(json!(true));
+        api.honours = true;
+        approve(&mut s, &mut api);
+        // The reply names 11, but its detail read is lost, so reconciliation pauses.
+        api.read_errors
+            .insert("/api/v1/vm/11".into(), "lost".into());
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            "Create evidence incomplete or conflicting; no order is retried.",
+            "{custom}"
+        );
+        let saved = s.procurement.as_ref().unwrap();
+        assert!(saved.honours_order_id, "{custom}");
+        assert_eq!(saved.create_vm, Some(11), "{custom}");
+        assert!(saved.vm.is_none(), "{custom}");
+        let create = if custom {
+            "POST /api/v1/vm/custom-template"
+        } else {
+            "POST /api/v1/vm"
+        };
+        assert_eq!(api.count(create), 1, "{custom}");
+        // A re-send record is refused once the first reply named the machine.
+        assert!(
+            s.procurement_projection(&Record::CreateResent { at: api.now() })
+                .is_err(),
+            "{custom}"
+        );
+        // Resume, still with the detail read lost, only reads: no catalogue read, no create.
+        let mut s = reopen(&s);
+        api.read_errors
+            .insert("/api/v1/vm/11".into(), "lost".into());
+        let before = api.calls.len();
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            "Create evidence incomplete or conflicting; no order is retried.",
+            "{custom}"
+        );
+        assert!(
+            api.calls[before..].iter().all(
+                |call| call.starts_with("GET /api/v1/vm") && call != "GET /api/v1/vm/templates"
+            ),
+            "{custom}: {:?}",
+            &api.calls[before..]
+        );
+        assert_eq!(api.count(create), 1, "{custom}");
+        // Once the named machine passes, it is adopted, still with one create sent.
+        let mut s = reopen(&s);
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning"),
+            "{custom}"
+        );
+        assert_eq!(s.procurement_view()["vm_id"], 11, "{custom}");
+        assert_eq!(api.count(create), 1, "{custom}");
+        assert_eq!(api.create_order_ids.len(), 1, "{custom}");
+        assert!(!has_event(&honour_events(&s), "create_resent"), "{custom}");
+        assert_eq!(s.procurement.as_ref().unwrap().resent_at, None, "{custom}");
+        assert_eq!(reopen(&s).procurement, s.procurement, "{custom}");
+    }
 }
 
 #[test]
@@ -4607,8 +5175,87 @@ fn lost_first_send(custom: bool) -> (Store<MemoryStorage>, Fixture) {
     (s, api)
 }
 
+/// `lost_first_send`, on a purchase approved before the sole-candidate rule.
+fn lost_first_send_before_sole_rule(custom: bool) -> (Store<MemoryStorage>, Fixture) {
+    let mut s = ready();
+    let mut api = Fixture::new(custom);
+    api.catalogue_claim = Some(json!(true));
+    api.honours = true;
+    approve(&mut s, &mut api);
+    let mut s = approved_before_sole_rule(&s);
+    api.order_response = Some((0, Vec::new()));
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        ORDER_CONFIRMATION_MISSING
+    );
+    api.status = 200;
+    assert!(api.machines.is_empty());
+    assert!(!s.procurement.as_ref().unwrap().sole_unnamed);
+    (s, api)
+}
+
 fn commit(s: &mut Store<MemoryStorage>, record: Record) -> Result<(), String> {
     block_on(s.procurement_commit(record))
+}
+
+/// The same store with its last record, an approval, saved as a build before the sole-candidate
+/// rule saved it: without `sole_unnamed`.
+fn approved_before_sole_rule(s: &Store<MemoryStorage>) -> Store<MemoryStorage> {
+    let event = purchase_events(s).pop();
+    let Some(Event::Procurement(Record::Approved(approved))) = &event else {
+        panic!("the approval is the last event");
+    };
+    let mut legacy = serde_json::to_value(&**approved).unwrap();
+    assert_eq!(legacy["sole_unnamed"], json!(true));
+    legacy.as_object_mut().unwrap().remove("sole_unnamed");
+    let legacy: Purchase = serde_json::from_value(legacy).unwrap();
+    let mut files = s.storage.files();
+    files.remove(&s.records().last().unwrap().to_string());
+    let mut before = block_on(unlock(MemoryStorage::with_files(files), &Fixed, pass())).unwrap();
+    before.provider_account_source = s.provider_account_source;
+    commit(&mut before, Record::Approved(Box::new(legacy))).unwrap();
+    assert!(!before.procurement.as_ref().unwrap().sole_unnamed);
+    before
+}
+
+/// A fixture whose clock a test can move forward.
+trait Advance: Api {
+    fn advance(&mut self, seconds: u64);
+}
+impl Advance for Fixture {
+    fn advance(&mut self, seconds: u64) {
+        self.clock += seconds;
+    }
+}
+
+/// The purchase paused with no machine, offering Stop once five minutes have passed.
+fn assert_uncertain_with_stop(
+    s: &mut Store<MemoryStorage>,
+    api: &mut impl Advance,
+    result: Result<(), String>,
+    label: &str,
+) {
+    assert_eq!(
+        result.unwrap_err(),
+        "Create evidence incomplete or conflicting; no order is retried.",
+        "{label}"
+    );
+    let p = s.procurement.as_ref().unwrap();
+    assert!(p.vm.is_none(), "{label}");
+    assert!(p.duplicate_orders.is_empty(), "{label}");
+    assert!(s.procurement_view()["vm_id"].is_null(), "{label}");
+    api.advance(300);
+    assert_eq!(
+        block_on(s.procurement_resume(api, false)).unwrap_err(),
+        "Create evidence incomplete or conflicting; no order is retried.",
+        "{label}"
+    );
+    assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{label}");
+    assert_eq!(
+        s.procurement_view()["stop"]["stage"],
+        "before_machine",
+        "{label}"
+    );
 }
 
 #[test]
@@ -4638,23 +5285,30 @@ fn provisioning_resend_keeps_the_machine_its_reply_names_over_a_lower_matching_m
             api.read_values.insert("/api/v1/vm".into(), foreign);
         }
         let mut s = reopen(&s);
-        assert!(
-            block_on(s.procurement_resume(&mut api, false))
-                .unwrap_err()
-                .contains("initial Lightning"),
-            "{case}"
-        );
-        let (used, spare) = if case == "returned" {
-            (11, 10)
+        let result = block_on(s.procurement_resume(&mut api, false));
+        if case == "returned" {
+            // The re-send's reply named 11, which passes: it is adopted, 10 is a spare.
+            assert!(result.unwrap_err().contains("initial Lightning"), "{case}");
+            assert_eq!(s.procurement_view()["vm_id"], 11, "{case}");
+            assert_eq!(
+                s.procurement_view()["duplicate_orders"],
+                json!([10]),
+                "{case}"
+            );
         } else {
-            (10, 11)
-        };
-        assert_eq!(s.procurement_view()["vm_id"], used, "{case}");
-        assert_eq!(
-            s.procurement_view()["duplicate_orders"],
-            json!([spare]),
-            "{case}"
-        );
+            // No reply named a passing machine and two pass: neither is adopted.
+            assert_eq!(
+                result.unwrap_err(),
+                "Create evidence incomplete or conflicting; no order is retried.",
+                "{case}"
+            );
+            assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{case}");
+            assert_eq!(
+                s.procurement_view()["duplicate_orders"],
+                json!([]),
+                "{case}"
+            );
+        }
         let named = honour_events(&s)
             .into_iter()
             .find_map(|event| event.get("resend_answered").cloned());
@@ -4670,6 +5324,223 @@ fn provisioning_resend_keeps_the_machine_its_reply_names_over_a_lower_matching_m
             "{case}"
         );
         assert_eq!(reopen(&s).procurement, s.procurement, "{case}");
+    }
+}
+
+/// The first send's reply is lost after the provider made machine 11; a Honouring catalogue.
+fn lost_reply_to_a_honouring_provider(
+    custom: bool,
+) -> (Store<MemoryStorage>, Fixture, &'static str) {
+    let mut s = ready();
+    let mut api = Fixture::new(custom);
+    api.catalogue_claim = Some(json!(true));
+    api.honours = true;
+    api.lose_create = true;
+    approve(&mut s, &mut api);
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        ORDER_CONFIRMATION_MISSING
+    );
+    api.lose_create = false;
+    assert_eq!(api.machines.len(), 1);
+    assert_eq!(s.procurement.as_ref().unwrap().create_vm, None);
+    let route = if custom {
+        "/api/v1/vm/custom-template"
+    } else {
+        "/api/v1/vm"
+    };
+    (s, api, route)
+}
+
+#[test]
+fn provisioning_resend_reply_naming_a_machine_that_never_passes_adopts_no_other() {
+    for custom in [false, true] {
+        let (s, mut api, route) = lost_reply_to_a_honouring_provider(custom);
+        let create = format!("POST {route}");
+        // The re-send's reply names 13, which never appears; 11 is the one machine that passes.
+        let mut absent = api.machines[0].clone();
+        absent["id"] = json!(13);
+        api.read_values.insert(route.into(), absent);
+        let mut s = reopen(&s);
+        let result = block_on(s.procurement_resume(&mut api, false));
+        assert_eq!(api.count(&create), 2, "{custom}");
+        let saved = s.procurement.as_ref().unwrap();
+        assert_eq!(saved.resend_vm, Some(13), "{custom}");
+        assert!(saved.honours_order_id, "{custom}");
+        assert!(
+            s.procurement_projection(&Record::CreateResent { at: api.now() })
+                .is_err(),
+            "{custom}"
+        );
+        assert!(
+            s.procurement_projection(&Record::Associated(api.machines[0].clone()))
+                .is_err(),
+            "{custom}"
+        );
+        let before = api.calls.len();
+        assert_uncertain_with_stop(&mut s, &mut api, result, &format!("{custom}"));
+        // Resume only read the inventory and the passing machine: no catalogue read, no create.
+        assert!(
+            api.calls[before..].iter().all(
+                |call| call.starts_with("GET /api/v1/vm") && call != "GET /api/v1/vm/templates"
+            ),
+            "{custom}: {:?}",
+            &api.calls[before..]
+        );
+        let mut s = reopen(&s);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            "Create evidence incomplete or conflicting; no order is retried.",
+            "{custom}"
+        );
+        assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{custom}");
+        assert_eq!(api.count(&create), 2, "{custom}");
+        assert_eq!(
+            honour_events(&s)
+                .iter()
+                .filter(|event| event.get("create_resent").is_some())
+                .count(),
+            1,
+            "{custom}"
+        );
+        assert_eq!(reopen(&s).procurement, s.procurement, "{custom}");
+    }
+}
+
+#[test]
+fn provisioning_resend_reply_naming_a_machine_that_later_passes_adopts_it() {
+    for custom in [false, true] {
+        let (s, mut api, route) = lost_reply_to_a_honouring_provider(custom);
+        let create = format!("POST {route}");
+        // A lower matching twin 10 passes throughout; the re-send's reply names 11, whose
+        // detail read is lost at first.
+        let mut twin = api.machines[0].clone();
+        twin["id"] = json!(10);
+        api.machines.push(twin);
+        api.any_vm_reads = true;
+        api.read_errors
+            .insert("/api/v1/vm/11".into(), "lost".into());
+        let mut s = reopen(&s);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            "Create evidence incomplete or conflicting; no order is retried.",
+            "{custom}"
+        );
+        let saved = s.procurement.as_ref().unwrap();
+        assert_eq!(saved.resend_vm, Some(11), "{custom}");
+        assert!(saved.vm.is_none(), "{custom}");
+        assert!(saved.duplicate_orders.is_empty(), "{custom}");
+        assert_eq!(api.count(&create), 2, "{custom}");
+        // Still lost: 10 does not stand in, and Resume sends nothing.
+        let mut s = reopen(&s);
+        api.read_errors
+            .insert("/api/v1/vm/11".into(), "lost".into());
+        let before = api.calls.len();
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            "Create evidence incomplete or conflicting; no order is retried.",
+            "{custom}"
+        );
+        assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{custom}");
+        assert!(
+            api.calls[before..].iter().all(
+                |call| call.starts_with("GET /api/v1/vm") && call != "GET /api/v1/vm/templates"
+            ),
+            "{custom}: {:?}",
+            &api.calls[before..]
+        );
+        // Once 11 passes, it is adopted and 10 is its spare.
+        let mut s = reopen(&s);
+        assert!(
+            block_on(s.procurement_resume(&mut api, false))
+                .unwrap_err()
+                .contains("initial Lightning"),
+            "{custom}"
+        );
+        assert_eq!(s.procurement_view()["vm_id"], 11, "{custom}");
+        assert_eq!(
+            s.procurement_view()["duplicate_orders"],
+            json!([10]),
+            "{custom}"
+        );
+        assert_eq!(api.count(&create), 2, "{custom}");
+        assert_eq!(api.create_order_ids.len(), 2, "{custom}");
+        assert_eq!(reopen(&s).procurement, s.procurement, "{custom}");
+    }
+}
+
+#[test]
+fn provisioning_stop_names_each_failing_machine_once_when_the_inventory_reads_disagree() {
+    for custom in [false, true] {
+        let mut s = ready();
+        let mut api = Fixture::new(custom);
+        api.lose_create = true;
+        approve(&mut s, &mut api);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            ORDER_CONFIRMATION_MISSING
+        );
+        api.lose_create = false;
+        api.clock += 300;
+        let eleven = api.machines[0].clone();
+        let mut twelve = eleven.clone();
+        twelve["id"] = json!(12);
+        // 11 and 12 pass the opening inventory, detail and history reads; the closing
+        // inventory read lists only 11. Twelve fails the closing read and both fail as
+        // ambiguous.
+        let disagree = |api: &mut Fixture| {
+            api.read_values
+                .insert("/api/v1/vm".into(), json!([eleven, twelve]));
+            api.read_values
+                .insert("/api/v1/vm/12".into(), twelve.clone());
+            api.read_values.insert(
+                "/api/v1/vm/12/payments?limit=100&offset=0".into(),
+                json!([]),
+            );
+        };
+        let mut s = reopen(&s);
+        disagree(&mut api);
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            "Create evidence incomplete or conflicting; no order is retried.",
+            "{custom}"
+        );
+        assert!(api.read_values.is_empty(), "{custom}");
+        assert_eq!(
+            s.procurement_view()["stop"]["failing_ids"],
+            json!([11, 12]),
+            "{custom}"
+        );
+        // Stop reads the same disagreement again and saves each machine once.
+        let mut s = reopen(&s);
+        disagree(&mut api);
+        let reads = api.count("GET /api/v1/vm");
+        block_on(s.procurement_stop(&mut api, StopStage::BeforeMachine)).unwrap();
+        assert!(api.read_values.is_empty(), "{custom}");
+        assert_eq!(api.count("GET /api/v1/vm"), reads + 2, "{custom}");
+        assert!(s.procurement.is_none(), "{custom}");
+        assert!(s.procurement_can_start(), "{custom}");
+        let closed = s.closed_purchases.last().unwrap();
+        assert!(closed.vm.is_none(), "{custom}");
+        assert_eq!(
+            closed.stopped.as_ref().unwrap().failing_ids,
+            [json!(11), json!(12)],
+            "{custom}"
+        );
+        assert_eq!(
+            s.procurement_view()["closed"],
+            "Stopped: order abandoned; no machine adopted. Any late order will be ignored.",
+            "{custom}"
+        );
+        let loaded = reopen(&s);
+        assert!(loaded.procurement.is_none(), "{custom}");
+        assert_eq!(loaded.closed_purchases, s.closed_purchases, "{custom}");
+        let create = if custom {
+            "POST /api/v1/vm/custom-template"
+        } else {
+            "POST /api/v1/vm"
+        };
+        assert_eq!(api.count(create), 1, "{custom}");
     }
 }
 
@@ -4696,7 +5567,16 @@ fn provisioning_resend_answer_needs_a_resend_and_is_recorded_once_per_send() {
     let saved = s.procurement.as_ref().unwrap();
     assert!(saved.resend_answered && saved.honours_order_id);
     assert_eq!(saved.resend_vm, Some(11));
-    // The latest reply that names a machine wins; a reply naming none keeps it.
+    // A reply named the machine: nothing may be sent again.
+    assert!(commit(&mut s, Record::CreateResent { at: now + 10 }).is_err());
+    assert_eq!(reopen(&s).procurement, s.procurement);
+    // A journal saved before the sole-candidate rule keeps re-sending after a named reply: the
+    // latest reply that names a machine wins; a reply naming none keeps it.
+    let (mut s, api) = lost_first_send_before_sole_rule(false);
+    let now = api.now();
+    commit(&mut s, Record::CreateResent { at: now }).unwrap();
+    commit(&mut s, answer(Some(11), false)).unwrap();
+    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(11));
     commit(&mut s, Record::CreateResent { at: now + 10 }).unwrap();
     assert!(!s.procurement.as_ref().unwrap().resend_answered);
     commit(&mut s, answer(None, false)).unwrap();
@@ -5017,6 +5897,256 @@ fn provisioning_check_after_unlock_runs_only_where_the_press_only_reads() {
     );
     assert!(!s.procurement_recovery_eligible());
     assert_eq!(api.count("POST /api/v1/vm"), 1);
+}
+
+/// A custom purchase whose one create's reply was lost, approved by a build before the
+/// sole-candidate rule (`earlier`) or by this one. The provider made machine 11, with `addresses`
+/// in place of the fixture's single IPv4 when given.
+fn lost_custom_create(
+    earlier: bool,
+    dual_stack: bool,
+    addresses: Option<Value>,
+) -> (Store<MemoryStorage>, Fixture) {
+    let mut s = ready();
+    let mut api = Fixture::new(true);
+    if dual_stack {
+        api.current_selection = fixtures::dual_stack_selection();
+    }
+    api.vm_change = addresses.map(|list| ("/ip_assignments".into(), list));
+    api.lose_create = true;
+    approve(&mut s, &mut api);
+    let mut s = if earlier {
+        approved_before_sole_rule(&s)
+    } else {
+        s
+    };
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        ORDER_CONFIRMATION_MISSING
+    );
+    api.lose_create = false;
+    assert_eq!(api.machines.len(), 1);
+    assert_eq!(s.procurement.as_ref().unwrap().sole_unnamed, !earlier);
+    (s, api)
+}
+/// A record as a build before the template counts saved it, written without this build's checks.
+fn saved_by_earlier_build(s: &mut Store<MemoryStorage>, record: Record) {
+    block_on(s.commit(&Event::Procurement(record))).unwrap();
+}
+fn unlocks(s: &Store<MemoryStorage>) -> bool {
+    block_on(unlock(
+        MemoryStorage::with_files(s.storage.files()),
+        &Fixed,
+        pass(),
+    ))
+    .is_ok()
+}
+/// A custom machine whose template carries no address counts, associated and
+/// then read on its live address list alone, as the earlier build did. Returns the purchase the
+/// two records make.
+fn templateless_association(earlier: bool) -> (Store<MemoryStorage>, Purchase) {
+    let (mut s, api) = lost_custom_create(earlier, false, None);
+    let mut vm = api.machines[0].clone();
+    let template = vm["template"].as_object_mut().unwrap();
+    template.remove("ip4_count");
+    template.remove("ip6_count");
+    // This build never chooses or reads such a machine live.
+    assert!(
+        s.procurement_projection(&Record::Associated(vm.clone()))
+            .is_err()
+    );
+    let mut expected = s.procurement.clone().unwrap();
+    expected.unverified_machines.clear();
+    expected.vm = Some(vm.clone());
+    saved_by_earlier_build(&mut s, Record::Associated(vm.clone()));
+    saved_by_earlier_build(&mut s, Record::Observation(vm));
+    (s, expected)
+}
+/// A journal up to the handoff: the earlier build associated a dual-stack machine listing
+/// one usable IPv4 and an IPv6 entry this build does not count, then it was invoiced, paid and read
+/// running. Returns the store, with the Associated record replayed, and the fixture.
+fn loopback_ipv6_association(earlier: bool) -> (Store<MemoryStorage>, Fixture) {
+    let listed = ips(&["192.0.2.10/24", "::1/128"]);
+    let (mut s, mut api) = lost_custom_create(earlier, true, Some(listed.clone()));
+    let vm = api.machines[0].clone();
+    assert!(
+        s.procurement_projection(&Record::Associated(vm.clone()))
+            .is_err()
+    );
+    saved_by_earlier_build(&mut s, Record::Associated(vm));
+    if !earlier {
+        return (s, api);
+    }
+    let mut s = reopen(&s);
+    assert_eq!(s.procurement_view()["vm_id"], 11);
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    // This build's readiness waits on the unusable entry and hands off nothing.
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+        "address"
+    );
+    assert!(s.procurement.as_ref().unwrap().target.is_none());
+    assert_eq!(
+        s.procurement.as_ref().unwrap().vm.as_ref().unwrap()["ip_assignments"],
+        listed
+    );
+    (s, api)
+}
+
+#[test]
+fn provisioning_earlier_purchase_associated_without_template_counts_unlocks() {
+    let (s, expected) = templateless_association(true);
+    assert!(unlocks(&s));
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, Some(expected));
+    assert_eq!(loaded.procurement_view()["vm_id"], 11);
+    assert_eq!(reopen(&loaded).procurement, loaded.procurement);
+}
+
+#[test]
+fn provisioning_earlier_purchase_handoff_beside_an_unusable_ipv6_unlocks() {
+    let (mut s, _) = loopback_ipv6_association(true);
+    // The earlier build handed off on the single allocated IPv4.
+    let record = handoff(s.procurement.as_ref().unwrap());
+    assert!(s.procurement_projection(&record).is_err());
+    saved_by_earlier_build(&mut s, record);
+    assert!(unlocks(&s));
+    let loaded = reopen(&s);
+    assert_eq!(loaded.poc_target("machine-a").unwrap().host, "192.0.2.10");
+    let target = loaded
+        .procurement
+        .as_ref()
+        .unwrap()
+        .target
+        .as_ref()
+        .unwrap();
+    assert_eq!(target.host, "192.0.2.10");
+    assert_eq!(reopen(&loaded).procurement, loaded.procurement);
+    assert_eq!(
+        reopen(&loaded).poc_target("machine-a"),
+        loaded.poc_target("machine-a")
+    );
+}
+
+#[test]
+fn provisioning_earlier_purchase_associated_and_handed_off_under_the_current_rule_replays() {
+    let (mut s, mut api) = lost_custom_create(true, true, Some(json!([])));
+    // After the upgrade, this build adopts the sole machine on its template counts with no address.
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    let p = s.procurement.clone().unwrap();
+    let vm = p.vm.clone().unwrap();
+    assert_eq!(vm["ip_assignments"], json!([]));
+    // The earlier rule would refuse this association; only the current one accepts it.
+    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    assert!(!earlier_rule_order_matches(&p, &vm, key));
+    assert_eq!(reopen(&s).procurement, s.procurement);
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    // A partial list, then the ordered one: readings the earlier rule would refuse, and the handoff.
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24"]);
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_resume(&mut api, false))),
+        "address"
+    );
+    assert_eq!(reopen(&s).procurement, s.procurement);
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24", "2001:db8::10/64"]);
+    api.clock += 60;
+    block_on(s.procurement_readiness_check(&mut api)).unwrap();
+    assert_eq!(s.poc_target("machine-a").unwrap().host, "192.0.2.10");
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, s.procurement);
+    assert_eq!(loaded.poc_target("machine-a"), s.poc_target("machine-a"));
+    assert_eq!(api.count("POST /api/v1/vm/custom-template"), 1);
+}
+
+#[test]
+fn provisioning_earlier_purchase_refuses_a_handoff_of_a_machine_short_of_its_ordered_addresses() {
+    let (mut s, mut api) = lost_custom_create(true, true, Some(json!([])));
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    // The paid, running dual-stack machine is read with its IPv4 alone; readiness waits.
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24"]);
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+        "address"
+    );
+    let p = s.procurement.clone().unwrap();
+    let vm = p.vm.clone().unwrap();
+    assert_eq!(vm["ip_assignments"], ips(&["192.0.2.10/24"]));
+    assert!(p.target.is_none());
+    assert!(unlocks(&s));
+    // Neither rule hands that machine off: the current one waits for the IPv6, and the earlier one
+    // required the ordered counts.
+    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    assert!(!earlier_rule_order_matches(&p, &vm, key));
+    let record = handoff(&p);
+    assert!(s.procurement_projection(&record).is_err());
+    saved_by_earlier_build(&mut s, record);
+    assert!(!unlocks(&s));
+}
+
+#[test]
+fn provisioning_purchase_approved_under_the_marker_still_refuses_earlier_rule_records() {
+    // The association and reading of a machine whose template carries no address counts.
+    let (s, _) = templateless_association(false);
+    assert!(!unlocks(&s));
+    // The association of a machine listing an unusable IPv6 entry.
+    let (s, _) = loopback_ipv6_association(false);
+    assert!(!unlocks(&s));
+    // The handoff beside that entry, on a machine this build associated with its IPv4 and later
+    // read with the unusable IPv6 entry.
+    let (mut s, mut api) = lost_custom_create(false, true, Some(ips(&["192.0.2.10/24"])));
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    api.machines[0]["ip_assignments"] = ips(&["192.0.2.10/24", "::1/128"]);
+    assert_eq!(
+        readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+        "address"
+    );
+    assert!(unlocks(&s));
+    let record = handoff(s.procurement.as_ref().unwrap());
+    assert!(s.procurement_projection(&record).is_err());
+    saved_by_earlier_build(&mut s, record);
+    assert!(!unlocks(&s));
 }
 
 mod b947;

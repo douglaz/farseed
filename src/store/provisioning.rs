@@ -152,6 +152,14 @@ pub struct Purchase {
     /// The machine a re-send's reply named; adopted only if it passes every association check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resend_vm: Option<u64>,
+    /// The machine the first send's reply named: the only machine association may adopt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    create_vm: Option<u64>,
+    /// Approved under the rule that, unless a reply named the machine, a machine is associated
+    /// only as the sole one passing every check. Purchases approved before the rule omit it, so
+    /// their recorded associations with spares still replay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sole_unnamed: bool,
     pub vm: Option<Value>,
     pub invoice: Option<Invoice>,
     #[serde(default)]
@@ -231,11 +239,42 @@ fn unpaid_machine(vm: &Value) -> bool {
 }
 /// A machine made for this Approval: created around its first send or its latest re-send.
 fn order_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
+    machine_matches(p, vm, key, true)
+}
+/// A later reading of the associated machine: `order_matches` without the live address list,
+/// which only the handoff decides once the machine is chosen.
+fn observation_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
+    machine_matches(p, vm, key, false)
+}
+fn machine_matches(p: &Purchase, vm: &Value, key: u64, addresses: bool) -> bool {
     p.create.as_ref().is_some_and(|intent| {
         let latest = p.resent_at.unwrap_or(intent.started);
         p.vendor
-            .matches(&p.selected, vm, key, intent.started, latest)
+            .matches(&p.selected, vm, key, intent.started, latest, addresses)
     })
+}
+/// Replay only: `order_matches` as builds before the template counts checked it, for the
+/// Associated and Observation records of purchases those builds approved (no `sole_unnamed`).
+fn earlier_rule_order_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
+    p.create.as_ref().is_some_and(|intent| {
+        let latest = p.resent_at.unwrap_or(intent.started);
+        p.vendor
+            .matches_earlier_address_rule(&p.selected, vm, key, intent.started, latest)
+    })
+}
+/// Which address rules a procurement projection applies to a custom order's machine.
+#[derive(Clone, Copy)]
+enum AddressRules {
+    /// The current rules: live commits, and every replayed record of a marked purchase.
+    Current,
+    /// Replay only, for a purchase approved before `sole_unnamed`: the rules that wrote its
+    /// records. Association and Observation use `earlier_rule_order_matches`; a Handoff requires
+    /// its machine to pass it too, and its host is the single allocated IPv4.
+    Earlier,
+}
+/// The machine a reply named: the first send's, which alone may be adopted, else the re-send's.
+fn named_vm(p: &Purchase) -> Option<u64> {
+    p.create_vm.or(p.resend_vm)
 }
 /// Stop's five minutes count from the latest send of this Approval whose reply has not arrived.
 fn stop_after(p: &Purchase) -> Option<u64> {
@@ -483,6 +522,10 @@ pub enum Record {
         vm_id: Option<u64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         refused: bool,
+    },
+    /// The first send's reply arrived and named this machine; association adopts no other.
+    CreateAnswered {
+        vm_id: u64,
     },
     EmailRequired,
     EmailEntered {
@@ -1235,6 +1278,8 @@ impl<S: Storage> Store<S> {
             resend_answered: false,
             lost_resent_at: None,
             resend_vm: None,
+            create_vm: None,
+            sole_unnamed: true,
             vm: None,
             invoice: None,
             billing: None,
@@ -1256,6 +1301,13 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
     fn procurement_projection(&self, record: &Record) -> Result<Purchase, String> {
+        self.procurement_projection_under(record, AddressRules::Current)
+    }
+    fn procurement_projection_under(
+        &self,
+        record: &Record,
+        rules: AddressRules,
+    ) -> Result<Purchase, String> {
         if let Record::Approved(p) = record {
             if !self.procurement_can_start()
                 || self.dispatch.approved_entries.contains_key(&p.machine)
@@ -1313,6 +1365,7 @@ impl<S: Storage> Store<S> {
                 || p.resend_answered
                 || p.lost_resent_at.is_some()
                 || p.resend_vm.is_some()
+                || p.create_vm.is_some()
                 || p.vm.is_some()
                 || p.billing.is_some()
                 || p.invoice.is_some()
@@ -1564,11 +1617,16 @@ impl<S: Storage> Store<S> {
                 p.resend_answered = false;
                 p.lost_resent_at = None;
                 p.resend_vm = None;
+                p.create_vm = None;
                 p.create = Some(intent.clone());
             }
             Record::CreateResent { at } => {
                 let intent = p.create.as_ref().ok_or(REFUSED)?;
+                // A reply named the machine: nothing is ever sent again. A re-send's named reply
+                // binds purchases approved under the sole-candidate rule; older journals replay.
                 if p.vm.is_some()
+                    || p.create_vm.is_some()
+                    || p.sole_unnamed && p.resend_vm.is_some()
                     || p.order_id.is_none()
                     || !p.honours_order_id
                     || *at < intent.started
@@ -1600,6 +1658,18 @@ impl<S: Storage> Store<S> {
                 if vm_id.is_some() {
                     p.resend_vm = *vm_id;
                 }
+            }
+            Record::CreateAnswered { vm_id } => {
+                // Saved once, straight after the first send and before any re-send or association.
+                if p.create.is_none()
+                    || p.vm.is_some()
+                    || p.resent_at.is_some()
+                    || p.create_vm.is_some()
+                    || *vm_id == 0
+                {
+                    return Err(REFUSED.into());
+                }
+                p.create_vm = Some(*vm_id);
             }
             Record::ResendRefused => {
                 if p.create.is_none()
@@ -1642,9 +1712,18 @@ impl<S: Storage> Store<S> {
                 } else {
                     &[]
                 };
-                // Only the machine a re-send's reply named may be chosen over a lower-id spare.
-                let returned = p.resend_vm == Some(vm_id);
+                // Only the machine a reply named may be chosen over a lower-id spare, and once a
+                // reply named one, no other machine may be chosen (a re-send's reply, for purchases
+                // approved under the sole-candidate rule).
+                let returned = named_vm(&p) == Some(vm_id);
+                // Without a reply naming it, a machine is associated only as the sole one: no spare
+                // may be recorded with it or before it.
+                let ambiguous =
+                    !returned && (!spare_ids.is_empty() || !p.duplicate_orders.is_empty());
                 if p.vm.is_some()
+                    || p.sole_unnamed && ambiguous
+                    || p.create_vm.is_some_and(|named| named != vm_id)
+                    || p.sole_unnamed && p.resend_vm.is_some_and(|named| named != vm_id)
                     || p.unverified_machines
                         .iter()
                         .any(|vm| *vm != vm_id && !spare_ids.contains(vm))
@@ -1653,7 +1732,10 @@ impl<S: Storage> Store<S> {
                         .is_some_and(|spare| vm_id >= *spare && !returned)
                     || p.duplicate_orders.contains(&vm_id)
                     || intent.before.iter().any(|old| p.vendor.same_vm_id(old, vm))
-                    || !order_matches(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                    || !match rules {
+                        AddressRules::Current => order_matches,
+                        AddressRules::Earlier => earlier_rule_order_matches,
+                    }(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
                 {
                     return Err(REFUSED.into());
                 }
@@ -1845,7 +1927,10 @@ impl<S: Storage> Store<S> {
             Record::Observation(vm) => {
                 let old = p.vm.as_ref().ok_or(REFUSED)?;
                 if !p.vendor.same_vm_identity(old, vm)
-                    || !order_matches(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                    || !match rules {
+                        AddressRules::Current => observation_matches,
+                        AddressRules::Earlier => earlier_rule_order_matches,
+                    }(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
                 {
                     return Err(REFUSED.into());
                 }
@@ -1864,12 +1949,22 @@ impl<S: Storage> Store<S> {
                 publication,
             } => {
                 let vm = p.vm.as_ref().ok_or(REFUSED)?;
+                // The earlier rules handed off only a machine their own check accepted, so the
+                // machine must still satisfy it: a custom order's exact address counts included.
+                if let AddressRules::Earlier = rules
+                    && !earlier_rule_order_matches(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                {
+                    return Err(REFUSED.into());
+                }
                 let (key, pin) = p.vendor.published_pin(vm)?;
                 let expected = TargetRecord {
                     machine: p.machine.clone(),
                     relay: p.relay.clone(),
                     profile: "v1".into(),
-                    host: p.vendor.allocated_ipv4(vm)?,
+                    host: match rules {
+                        AddressRules::Current => p.vendor.handoff_host(&p.selected, vm)?,
+                        AddressRules::Earlier => p.vendor.allocated_ipv4(vm)?,
+                    },
                     port: 22,
                     user: p.user.clone(),
                     elevation: crate::jobs::Elevation::SudoNoninteractive,
@@ -2018,7 +2113,18 @@ impl<S: Storage> Store<S> {
         number: u64,
         record: &Record,
     ) -> Result<(), String> {
-        let next = self.procurement_projection(record)?;
+        // A purchase approved before `sole_unnamed` replays a record that passes either the
+        // address rules that wrote it or the current ones; a marked purchase, only the current.
+        let next = self.procurement_projection(record).or_else(|current| {
+            if self.procurement.as_ref().is_some_and(|p| !p.sole_unnamed)
+                && !matches!(record, Record::Approved(_))
+            {
+                self.procurement_projection_under(record, AddressRules::Earlier)
+                    .map_err(|_| current)
+            } else {
+                Err(current)
+            }
+        })?;
         self.apply_procurement(number, record, next)
     }
     async fn procurement_commit(&mut self, record: Record) -> Result<(), String> {
@@ -2190,14 +2296,30 @@ impl<S: Storage> Store<S> {
         result
             .candidates
             .sort_by_key(|vm| id(vm).expect("validated candidate"));
-        // The machine a re-send's reply named may be adopted over a lower-id spare.
-        let returned = p.resend_vm.is_some_and(|returned| {
+        // The machine a reply named may be adopted over a lower-id spare.
+        let returned = named_vm(&p).is_some_and(|returned| {
             result
                 .candidates
                 .iter()
                 .any(|vm| id(vm).ok() == Some(returned))
         });
-        if chosen.is_none()
+        if chosen.is_none() && named_vm(&p).is_some() && !returned {
+            // A reply, to the first send or to a re-send, named a machine that did not pass here;
+            // no other machine stands in for it.
+            for vm in &result.candidates {
+                result.failing.push(id(vm)?);
+            }
+        } else if chosen.is_none()
+            && !returned
+            && result.candidates.len() + result.ignored.len() > 1
+        {
+            // No reply named a machine and more than one passed every check, counting a spare
+            // recorded earlier: nothing tells which one this purchase's create made, so none is
+            // adopted.
+            for vm in &result.candidates {
+                result.failing.push(id(vm)?);
+            }
+        } else if chosen.is_none()
             && !returned
             && let (Some(vm), Some(spare)) = (result.candidates.first(), p.duplicate_orders.first())
             && id(vm)? >= *spare
@@ -2207,7 +2329,9 @@ impl<S: Storage> Store<S> {
                 result.failing.push(id(vm)?);
             }
         }
+        // A machine can fail more than one check; a Stop record names each machine once.
         result.failing.sort_unstable();
+        result.failing.dedup();
         Ok(result)
     }
     async fn check_attached_spares(&mut self, api: &mut impl Api) -> Result<bool, String> {
@@ -2241,10 +2365,16 @@ impl<S: Storage> Store<S> {
                 checked_at: result.checked_at,
                 stage: StopStage::BeforeMachine,
                 read_status: result.status,
+                // A recorded spare can pass and then be missing from the closing read.
                 failing_ids: result
                     .failing
                     .iter()
-                    .chain(&result.ignored)
+                    .chain(
+                        result
+                            .ignored
+                            .iter()
+                            .filter(|id| !result.failing.contains(id)),
+                    )
                     .map(|id| json!(id))
                     .collect(),
                 history: Vec::new(),
@@ -2262,8 +2392,11 @@ impl<S: Storage> Store<S> {
             return Err("Create evidence incomplete or conflicting; no order is retried.".into());
         }
         let mut candidates = result.candidates;
-        // After a re-send, the machine its reply named goes first if it passed every check here.
-        let returned = self.procurement.as_ref().and_then(|p| p.resend_vm);
+        // The machine a reply named goes first if it passed every check here; `reconcile_create`
+        // already refused every other machine when a reply named one, and every
+        // machine when none was named and more than one passed. Other candidates here are spares
+        // beside a named machine.
+        let returned = self.procurement.as_ref().and_then(named_vm);
         if let Some(index) = returned.and_then(|returned| {
             candidates
                 .iter()
@@ -2949,11 +3082,23 @@ impl<S: Storage> Store<S> {
                         return Ok(());
                     }
                     Err(_) => return Err(ORDER_CONFIRMATION_MISSING.into()),
-                    Ok(_) => (),
+                    // Tie the purchase to the machine the reply names. A reply without a readable
+                    // machine id is treated as lost: the inventory alone decides, as without one.
+                    Ok(reply) => {
+                        if let Ok(vm_id) = id(&reply) {
+                            self.procurement_commit(Record::CreateAnswered { vm_id })
+                                .await?;
+                        }
+                    }
                 }
-            } else if p.honours_order_id && self.honouring_now(api, &p).await? {
+            } else if named_vm(&p).is_none()
+                && p.honours_order_id
+                && self.honouring_now(api, &p).await?
+            {
                 // A Honouring provider said so with the Order ID and again just now, on the
-                // approved terms: send the Uncertain purchase once more, byte for byte.
+                // approved terms: send the Uncertain purchase once more, byte for byte. Once a
+                // reply, to the first send or to a re-send, named a machine, nothing is sent
+                // again: only reconciliation.
                 self.procurement_commit(Record::CreateResent { at: api.now() })
                     .await?;
                 self.check_api(api)?;
@@ -3095,10 +3240,12 @@ impl<S: Storage> Store<S> {
         let observation = Record::Observation(fresh.clone());
         // Validate the complete fresh response before considering suppression.
         self.procurement_projection(&observation)?;
+        let old = p.vm.as_ref().ok_or(REFUSED)?;
+        // A custom order's handoff also waits on the ordered address counts, so a change there is
+        // recorded too; for a fixed offer this is the IPv4 comparison `same_readiness` makes.
         if !automatic
-            || !p
-                .vendor
-                .same_readiness(p.vm.as_ref().ok_or(REFUSED)?, &fresh)?
+            || !p.vendor.same_readiness(old, &fresh)?
+            || p.vendor.handoff_host(&p.selected, old) != p.vendor.handoff_host(&p.selected, &fresh)
         {
             self.procurement_commit(observation).await?;
             self.readiness_current(api, &p)?;
@@ -3117,7 +3264,7 @@ impl<S: Storage> Store<S> {
             machine: p.machine.clone(),
             relay: p.relay.clone(),
             profile: "v1".into(),
-            host: p.vendor.allocated_ipv4(vm)?,
+            host: p.vendor.handoff_host(&p.selected, vm)?,
             port: 22,
             user: p.user.clone(),
             elevation: crate::jobs::Elevation::SudoNoninteractive,

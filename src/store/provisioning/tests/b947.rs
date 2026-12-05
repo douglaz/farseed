@@ -156,6 +156,11 @@ impl Api for B947Api {
         result
     }
 }
+impl Advance for B947Api {
+    fn advance(&mut self, seconds: u64) {
+        self.inner.clock += seconds;
+    }
+}
 fn b947_vm(selected: &Selection, vm_id: u64) -> Value {
     let mut vm = fixtures::vm(selected, vm_id);
     vm["deleting_on"] = Value::Null;
@@ -187,6 +192,11 @@ fn b947_approved(entered: bool) -> (Store<MemoryStorage>, B947Api) {
 }
 fn b947_intent(entered: bool) -> (Store<MemoryStorage>, B947Api) {
     let (mut s, mut api) = b947_approved(entered);
+    b947_send(&mut s, &mut api);
+    (s, api)
+}
+/// Registers the key and saves a sent create with no reply.
+fn b947_send(s: &mut Store<MemoryStorage>, api: &mut B947Api) {
     block_on(s.procurement_commit(Record::RegistrationSent)).unwrap();
     block_on(s.procurement_commit(Record::Registered(
         json!({"id":7,"name":"tau-0","created":"2026-11-06T14:00:00Z"}),
@@ -198,7 +208,6 @@ fn b947_intent(entered: bool) -> (Store<MemoryStorage>, B947Api) {
     })))
     .unwrap();
     api.inner.calls.clear();
-    (s, api)
 }
 fn b947_invoice_intent(entered: bool) -> (Store<MemoryStorage>, B947Api) {
     let (mut s, mut api) = b947_intent(entered);
@@ -321,6 +330,15 @@ fn b947_lowest_id_duplicates_replay_and_immutable_association() {
         b947_vm(&api.inner.current_selection, 12),
         b947_vm(&api.inner.current_selection, 11),
     ];
+    // No reply named a machine and two pass: neither is adopted and no spare is recorded.
+    assert_eq!(
+        block_on(s.associate_create(&mut api, None)).unwrap_err(),
+        "Create evidence incomplete or conflicting; no order is retried."
+    );
+    assert!(s.procurement.as_ref().unwrap().vm.is_none());
+    assert!(s.procurement.as_ref().unwrap().duplicate_orders.is_empty());
+    // A reply named 11: it is adopted and the other machine is a spare.
+    block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11 })).unwrap();
     block_on(s.associate_create(&mut api, None)).unwrap();
     let p = s.procurement.as_ref().unwrap();
     assert_eq!(p.vm.as_ref().unwrap()["id"], 11);
@@ -349,6 +367,20 @@ fn b947_lowest_id_duplicates_replay_and_immutable_association() {
     api.inner.machines = vec![b947_vm(&api.inner.current_selection, 12)];
     assert!(block_on(s.associate_create(&mut api, None)).is_err());
     assert!(s.procurement.as_ref().unwrap().vm.is_none());
+    // A journal saved before the sole-candidate rule keeps its lowest-id association with a
+    // spare, which still replays.
+    let (s, mut api) = b947_approved(false);
+    let mut s = approved_before_sole_rule(&s);
+    b947_send(&mut s, &mut api);
+    let vm = b947_vm(&api.inner.current_selection, 11);
+    block_on(s.procurement_commit(Record::AssociatedWithSpares {
+        vm,
+        spare_ids: vec![12],
+    }))
+    .unwrap();
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, s.procurement);
+    assert_eq!(loaded.procurement.as_ref().unwrap().duplicate_orders, [12]);
 }
 
 #[test]
@@ -369,31 +401,52 @@ fn b947_successful_create_reconciles_before_adoption() {
             assert_eq!(result.unwrap_err(), ORDER_CONFIRMATION_MISSING);
             assert!(s.procurement_view()["vm_id"].is_null());
             s = reopen(&s);
-            assert!(
-                block_on(s.procurement_resume(&mut api, false))
-                    .unwrap_err()
-                    .contains("initial Lightning")
-            );
+            // Without a reply naming one, two passing machines leave the purchase uncertain:
+            // neither is adopted or recorded as a spare, and Stop is offered after its window.
+            let result = block_on(s.procurement_resume(&mut api, false));
+            assert_uncertain_with_stop(&mut s, &mut api, result, &skew.to_string());
         } else {
             assert!(result.unwrap_err().contains("initial Lightning"));
+            // The create reply names machine 11, which alone may be adopted; the other machine
+            // is a spare.
+            let p = s.procurement.as_ref().unwrap();
+            assert_eq!(p.vm.as_ref().unwrap()["id"], 11, "{skew}");
+            assert_eq!(p.duplicate_orders, vec![10], "{skew}");
+            assert_eq!(api.inner.count("GET /api/v1/vm"), 3);
         }
-        let p = s.procurement.as_ref().unwrap();
-        assert_eq!(p.vm.as_ref().unwrap()["id"], 10, "{skew}");
-        assert_eq!(p.duplicate_orders, vec![11], "{skew}");
         assert_eq!(api.inner.count("POST /api/v1/vm"), 1);
-        assert_eq!(api.inner.count("GET /api/v1/vm"), 3);
         assert_eq!(reopen(&s).procurement, s.procurement);
     }
 }
 
 #[test]
 fn b947_entered_single_and_multiple_require_one_choice() {
+    // Two passing machines and no reply naming one: the operator is not asked to pick one.
+    let (mut s, mut api) = b947_intent(true);
+    api.inner.machines = (11..13)
+        .map(|id| b947_vm(&api.inner.current_selection, id))
+        .collect();
+    let result = block_on(s.associate_create(&mut api, None));
+    assert_uncertain_with_stop(&mut s, &mut api, result, "entered, unnamed");
+    assert_eq!(s.procurement_view()["candidates"], json!([]));
+    for choice in [11, 12] {
+        assert!(block_on(s.procurement_choose(&mut api, choice)).is_err());
+        assert!(s.procurement.as_ref().unwrap().vm.is_none());
+    }
+    assert_eq!(api.inner.count("POST /api/v1/vm"), 0);
+    // One passing machine, or a reply naming 11 beside a second one: the operator confirms 11.
     for count in [1, 2] {
         let (mut s, mut api) = b947_intent(true);
         api.inner.machines = (11..11 + count)
             .map(|id| b947_vm(&api.inner.current_selection, id))
             .collect();
-        assert!(block_on(s.associate_create(&mut api, None)).is_err());
+        if count == 2 {
+            block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11 })).unwrap();
+        }
+        assert_eq!(
+            block_on(s.associate_create(&mut api, None)).unwrap_err(),
+            "Confirm the machine this purchase uses."
+        );
         assert!(s.procurement.as_ref().unwrap().vm.is_none());
         assert_eq!(s.procurement_view()["candidates"][0]["id"], 11);
         assert_eq!(
@@ -839,9 +892,29 @@ fn b947_absent_deleting_on_is_unpaid_for_older_providers() {
 
 #[test]
 fn b947_lowest_id_is_enforced_on_append_and_replay_in_both_orders() {
+    // A purchase approved under the sole-candidate rule: a spare recorded before an association
+    // that no reply named is refused on append and on replay.
+    let (mut s, api) = b947_intent(false);
+    block_on(s.procurement_commit(Record::DuplicateOrders { vm_ids: vec![13] })).unwrap();
+    let associated = Record::Associated(b947_vm(&api.inner.current_selection, 12));
+    let before = s.storage.files();
+    assert!(block_on(s.procurement_commit(associated.clone())).is_err());
+    assert_eq!(s.storage.files(), before);
+    block_on(s.commit(&Event::Procurement(associated))).unwrap();
+    assert!(
+        block_on(unlock(
+            MemoryStorage::with_files(s.storage.files()),
+            &Fixed,
+            pass(),
+        ))
+        .is_err()
+    );
+    // The legacy lowest-id rule, on journals saved before the sole-candidate rule.
     for duplicates_first in [false, true] {
         for duplicate_id in [11, 12, 13] {
-            let (mut s, api) = b947_intent(false);
+            let (s, mut api) = b947_approved(false);
+            let mut s = approved_before_sole_rule(&s);
+            b947_send(&mut s, &mut api);
             let associated = Record::Associated(b947_vm(&api.inner.current_selection, 12));
             let duplicates = Record::DuplicateOrders {
                 vm_ids: vec![duplicate_id],
@@ -1038,6 +1111,8 @@ fn b947_six_verified_spares_fit_the_read_budget_and_only_the_lowest_is_invoiced(
         .rev()
         .map(|id| b947_vm(&api.inner.current_selection, id))
         .collect();
+    // The create reply named 11; without it none of the seven would be adopted.
+    block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11 })).unwrap();
     block_on(s.associate_create(&mut api, None)).unwrap();
     assert_eq!(api.inner.calls.len(), 16);
     let events = purchase_events(&s);

@@ -43,7 +43,15 @@ pub(crate) fn vm(selected: &Selection, vm_id: u64) -> Value {
             }
         }
         template["region"] = selected.offer["region"].clone();
-        for field in ["cpu", "memory", "disk_type", "disk_interface"] {
+        // The provider's custom template repeats the ordered address counts.
+        for field in [
+            "cpu",
+            "memory",
+            "disk_type",
+            "disk_interface",
+            "ip4_count",
+            "ip6_count",
+        ] {
             template[field] = r[field].clone();
         }
         template["disk_size"] = r["disk"].clone();
@@ -787,6 +795,290 @@ fn provisioning_readiness_comparison_uses_state_key_set_and_ipv4_only() {
     assert!(!same_readiness(&old, &fresh).unwrap());
 }
 
+/// A custom order for one IPv4 and one IPv6 address, as the public provider's custom offer sells it.
+pub(crate) fn dual_stack_selection() -> Selection {
+    let mut selected = selection(true);
+    selected.resources.as_mut().unwrap()["ip6_count"] = 1.into();
+    selected
+}
+/// An unpaid custom machine in the shape the public provider lists it: the template repeats the
+/// ordered address counts and no address is assigned until payment.
+fn unpaid_custom_vm(selected: &Selection) -> Value {
+    let mut machine = vm(selected, 11);
+    machine["ip_assignments"] = json!([]);
+    machine["status"] = json!({"timestamp":0,"state":"unknown"});
+    machine["host_ssh_keys"] = json!([]);
+    machine
+}
+const V4: &str = "192.0.2.10/24";
+const V6: &str = "2001:db8::10/64";
+fn assigned(ips: &[&str]) -> Value {
+    json!(
+        ips.iter()
+            .enumerate()
+            .map(|(i, ip)| json!({"id":i + 1,"ip":ip}))
+            .collect::<Vec<_>>()
+    )
+}
+
+#[test]
+fn provisioning_custom_unpaid_machine_associates_on_template_address_counts() {
+    let started = timestamp("2026-11-06T14:00:00Z").unwrap();
+    let selected = dual_stack_selection();
+    selected.validate().unwrap();
+    let unpaid = unpaid_custom_vm(&selected);
+    assert_eq!(unpaid["template"]["ip4_count"], 1);
+    assert_eq!(unpaid["template"]["ip6_count"], 1);
+    assert!(
+        selected.matches(&unpaid, 7, started),
+        "empty address list before payment"
+    );
+    // The template's counts must be present numbers equal to the order's.
+    for (field, value) in [
+        ("ip4_count", Some(json!(2))),
+        ("ip4_count", Some(json!(0))),
+        ("ip6_count", Some(json!(0))),
+        ("ip6_count", Some(json!(2))),
+        ("ip4_count", Some(json!(null))),
+        ("ip6_count", Some(json!("1"))),
+        ("ip4_count", None),
+        ("ip6_count", None),
+    ] {
+        let mut changed = unpaid.clone();
+        match &value {
+            Some(value) => changed["template"][field] = value.clone(),
+            None => {
+                changed["template"].as_object_mut().unwrap().remove(field);
+            }
+        }
+        assert!(!selected.matches(&changed, 7, started), "{field} {value:?}");
+    }
+    // A list that is not empty never holds more of either family than the order. A partial list
+    // associates: readiness, not association, waits for the exact counts.
+    for (ips, matches) in [
+        (&[V4, V6][..], true),
+        (&[V6, V4][..], true),
+        (&[V4][..], true),
+        (&[V6][..], true),
+        (&[V4, "192.0.2.11/24"][..], false),
+        (&[V4, V6, "2001:db8::11/64"][..], false),
+        (&[V4, V6, "192.0.2.11/24"][..], false),
+        (&[V6, "2001:db8::11/64"][..], false),
+    ] {
+        let mut changed = unpaid.clone();
+        changed["ip_assignments"] = assigned(ips);
+        assert_eq!(selected.matches(&changed, 7, started), matches, "{ips:?}");
+    }
+    // An order without IPv6 refuses any IPv6 address.
+    let v4_only = selection(true);
+    let mut changed = unpaid_custom_vm(&v4_only);
+    assert!(v4_only.matches(&changed, 7, started));
+    changed["ip_assignments"] = assigned(&[V6]);
+    assert!(!v4_only.matches(&changed, 7, started));
+    // Every other comparison still applies to a machine without addresses.
+    for pointer in [
+        "/ssh_key/id",
+        "/image/id",
+        "/template/cpu",
+        "/template/memory",
+        "/template/disk_size",
+        "/template/region/id",
+        "/template/cost_plan/amount",
+        "/template/transfer_gb",
+        "/template/limits/network_mbps",
+    ] {
+        let mut changed = unpaid.clone();
+        *changed.pointer_mut(pointer).unwrap() = 999.into();
+        assert!(!selected.matches(&changed, 7, started), "{pointer}");
+    }
+    for created in ["2026-11-06T13:58:59Z", "2026-11-06T14:02:01Z"] {
+        let mut changed = unpaid.clone();
+        changed["created"] = json!(created);
+        assert!(!selected.matches(&changed, 7, started), "{created}");
+    }
+}
+
+#[test]
+fn provisioning_fixed_offer_association_ignores_address_counts_as_before() {
+    let started = timestamp("2026-11-06T14:00:00Z").unwrap();
+    let fixed = selection(false);
+    let mut machine = vm(&fixed, 11);
+    for ips in [
+        &[][..],
+        &[V4][..],
+        &[V4, V6][..],
+        &[V4, "192.0.2.11/24", V6, V6][..],
+    ] {
+        machine["ip_assignments"] = assigned(ips);
+        assert!(fixed.matches(&machine, 7, started), "{ips:?}");
+    }
+    machine["template"]["ip4_count"] = json!(5);
+    machine["template"]["ip6_count"] = json!(5);
+    assert!(fixed.matches(&machine, 7, started));
+}
+
+#[test]
+fn provisioning_custom_handoff_waits_for_exactly_the_ordered_addresses() {
+    let selected = dual_stack_selection();
+    let mut machine = vm(&selected, 11);
+    let host = |machine: &Value| Vendor::Lnvps.handoff_host(&selected, machine);
+    for ips in [
+        &[][..],
+        &[V4][..],
+        &[V6][..],
+        &[V4, V6, "2001:db8::11/64"][..],
+        &[V4, "192.0.2.11/24", V6][..],
+    ] {
+        machine["ip_assignments"] = assigned(ips);
+        let wait = host(&machine).map(drop);
+        assert_eq!(Vendor::Lnvps.readiness_kind(&wait), "address", "{ips:?}");
+    }
+    for ips in [&[V4, V6][..], &[V6, V4][..]] {
+        machine["ip_assignments"] = assigned(ips);
+        assert_eq!(host(&machine).unwrap(), "192.0.2.10", "{ips:?}");
+    }
+    // An unusable IPv4 is not counted, so the purchase waits for a usable one.
+    machine["ip_assignments"] = assigned(&["127.0.0.1/8", V6]);
+    assert_eq!(
+        Vendor::Lnvps.readiness_kind(&host(&machine).map(drop)),
+        "address"
+    );
+    // A fixed offer keeps the single allocated IPv4 rule.
+    let fixed = selection(false);
+    let mut machine = vm(&fixed, 11);
+    for ips in [&[V4][..], &[V4, V6][..], &[V6, V4, "2001:db8::11/64"][..]] {
+        machine["ip_assignments"] = assigned(ips);
+        assert_eq!(
+            Vendor::Lnvps.handoff_host(&fixed, &machine).unwrap(),
+            "192.0.2.10"
+        );
+        assert_eq!(
+            Vendor::Lnvps.handoff_host(&fixed, &machine),
+            allocated_ipv4(&machine)
+        );
+    }
+    machine["ip_assignments"] = assigned(&[V6]);
+    assert_eq!(
+        Vendor::Lnvps.handoff_host(&fixed, &machine),
+        allocated_ipv4(&machine)
+    );
+    assert_eq!(
+        Vendor::Lnvps.readiness_kind(&allocated_ipv4(&machine).map(drop)),
+        "address"
+    );
+}
+
+#[test]
+fn provisioning_custom_handoff_counts_only_usable_addresses() {
+    let started = timestamp("2026-11-06T14:00:00Z").unwrap();
+    let selected = dual_stack_selection();
+    let mut machine = vm(&selected, 11);
+    let host = |machine: &Value| Vendor::Lnvps.handoff_host(&selected, machine);
+    // Each entry must be a usable address of its family; anything else waits, never hands off.
+    for unusable in [
+        "invalid:ipv6",
+        "2001:db8::10/129",
+        "2001:db8::10/x",
+        "2001:db8::10/",
+        "::1",
+        "::1/128",
+        "::",
+        "ff02::1",
+        "ff02::1/64",
+        "2001:db8::10%eth0",
+    ] {
+        machine["ip_assignments"] = assigned(&[V4, unusable]);
+        assert_eq!(
+            Vendor::Lnvps.readiness_kind(&host(&machine).map(drop)),
+            "address",
+            "{unusable}"
+        );
+    }
+    for unusable in [
+        "192.0.2.300/24",
+        "192.0.2.10",
+        "192.0.2.10/33",
+        "0.0.0.0/0",
+        "224.0.0.1/24",
+        "169.254.0.1/16",
+        "not-an-address",
+    ] {
+        machine["ip_assignments"] = assigned(&[unusable, V6]);
+        assert_eq!(
+            Vendor::Lnvps.readiness_kind(&host(&machine).map(drop)),
+            "address",
+            "{unusable}"
+        );
+    }
+    for entry in [
+        json!({"id":1}),
+        json!({"id":1,"ip":null}),
+        json!({"id":1,"ip":7}),
+    ] {
+        machine["ip_assignments"] = json!([{"id":2,"ip":V4}, {"id":3,"ip":V6}, entry]);
+        assert_eq!(
+            Vendor::Lnvps.readiness_kind(&host(&machine).map(drop)),
+            "address",
+            "{entry}"
+        );
+    }
+    // A valid entry at the exact count must not be hidden by an unusable extra one.
+    machine["ip_assignments"] = assigned(&[V4, V6, "invalid:ipv6"]);
+    assert_eq!(
+        Vendor::Lnvps.readiness_kind(&host(&machine).map(drop)),
+        "address"
+    );
+    // An IPv6 counts with or without its prefix.
+    for v6 in [
+        "2001:db8::1/64",
+        "2001:db8::1",
+        "2001:db8::1/128",
+        "2001:db8::1/0",
+    ] {
+        machine["ip_assignments"] = assigned(&[V4, v6]);
+        assert_eq!(host(&machine).unwrap(), "192.0.2.10", "{v6}");
+    }
+    // At association an entry of neither family means no match, whatever the counts.
+    let unpaid = unpaid_custom_vm(&selected);
+    for ips in [
+        &["invalid:ipv6"][..],
+        &["192.0.2.10"][..],
+        &[V4, "2001:db8::10/129"][..],
+        &["ff02::1"][..],
+        &["not-an-address"][..],
+    ] {
+        let mut changed = unpaid.clone();
+        changed["ip_assignments"] = assigned(ips);
+        assert!(!selected.matches(&changed, 7, started), "{ips:?}");
+    }
+    let mut changed = unpaid.clone();
+    changed["ip_assignments"] = json!([{"id":1}]);
+    assert!(!selected.matches(&changed, 7, started));
+    for ips in [&["2001:db8::1"][..], &[V4, "2001:db8::1/64"][..]] {
+        changed["ip_assignments"] = assigned(ips);
+        assert!(selected.matches(&changed, 7, started), "{ips:?}");
+    }
+    // A reading of the associated machine leaves its addresses to the handoff: excess or
+    // unusable lists still match, while every other comparison applies.
+    for ips in [
+        &[V4, V6, "2001:db8::11/64"][..],
+        &[V4, "192.0.2.11/24", V6][..],
+        &[V4, "invalid:ipv6"][..],
+    ] {
+        changed["ip_assignments"] = assigned(ips);
+        assert!(!selected.matches(&changed, 7, started), "{ips:?}");
+        assert!(
+            Vendor::Lnvps.matches(&selected, &changed, 7, started, started, false),
+            "{ips:?}"
+        );
+    }
+    changed["template"]["cpu"] = json!(999);
+    assert!(!Vendor::Lnvps.matches(&selected, &changed, 7, started, started, false));
+    changed = unpaid.clone();
+    changed["template"]["ip6_count"] = json!(2);
+    assert!(!Vendor::Lnvps.matches(&selected, &changed, 7, started, started, false));
+}
+
 #[test]
 fn provisioning_only_an_explicit_true_catalogue_flag_names_a_honouring_provider() {
     let catalogue = |flag: Option<Value>| {
@@ -827,20 +1119,42 @@ fn provisioning_match_window_reaches_the_latest_send_of_the_same_order_id() {
     // Without a re-send the window is the first send's, as before.
     assert!(selected.matches(&at("2026-11-06T14:02:00Z"), 7, started));
     assert!(!selected.matches(&late, 7, started));
-    assert!(!Vendor::Lnvps.matches(&selected, &late, 7, started, started));
+    assert!(!Vendor::Lnvps.matches(&selected, &late, 7, started, started, true));
     // A re-send at 14:10 admits the machine it created and still the original Order's.
     let resent = started + 600;
-    assert!(Vendor::Lnvps.matches(&selected, &late, 7, started, resent));
-    assert!(Vendor::Lnvps.matches(&selected, &at("2026-11-06T14:00:00Z"), 7, started, resent));
-    assert!(!Vendor::Lnvps.matches(&selected, &at("2026-11-06T14:12:01Z"), 7, started, resent));
-    assert!(!Vendor::Lnvps.matches(&selected, &at("2026-11-06T13:58:59Z"), 7, started, resent));
+    assert!(Vendor::Lnvps.matches(&selected, &late, 7, started, resent, true));
+    assert!(Vendor::Lnvps.matches(
+        &selected,
+        &at("2026-11-06T14:00:00Z"),
+        7,
+        started,
+        resent,
+        true
+    ));
+    assert!(!Vendor::Lnvps.matches(
+        &selected,
+        &at("2026-11-06T14:12:01Z"),
+        7,
+        started,
+        resent,
+        true
+    ));
+    assert!(!Vendor::Lnvps.matches(
+        &selected,
+        &at("2026-11-06T13:58:59Z"),
+        7,
+        started,
+        resent,
+        true
+    ));
     // A latest send earlier than the first never narrows the window.
     assert!(Vendor::Lnvps.matches(
         &selected,
         &at("2026-11-06T14:02:00Z"),
         7,
         started,
-        started - 300
+        started - 300,
+        true
     ));
 }
 
