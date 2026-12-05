@@ -182,13 +182,14 @@ readiness_message!(
     "; Refresh later."
 );
 const ADDRESS_WAIT: &str = "Waiting for one allocated IPv4 address.";
+const ORDERED_ADDRESS_WAIT: &str = "Waiting for the ordered IPv4 and IPv6 addresses.";
 
 pub(super) fn readiness_kind(result: &Result<(), String>) -> &'static str {
     match result {
         Ok(()) => "ready",
         Err(why) if why.starts_with(BOOT_PREFIX) => "starting",
         Err(why) if why.starts_with(KEY_PREFIX) => "published_key",
-        Err(why) if why == ADDRESS_WAIT => "address",
+        Err(why) if why == ADDRESS_WAIT || why == ORDERED_ADDRESS_WAIT => "address",
         Err(_) => "refused",
     }
 }
@@ -867,7 +868,16 @@ impl Selection {
     }
     /// Sufficient association requires creation, key, image, region, price and every resource.
     /// `latest` is the last send of the same Order ID, the first send unless it was sent again.
-    pub(super) fn lnvps_matches(&self, vm: &Value, key: u64, not_before: u64, latest: u64) -> bool {
+    /// `addresses` also checks a custom order's live address list; it is false only for readings
+    /// of the machine already associated, whose addresses the handoff alone decides.
+    pub(super) fn lnvps_matches(
+        &self,
+        vm: &Value,
+        key: u64,
+        not_before: u64,
+        latest: u64,
+        addresses: bool,
+    ) -> bool {
         let check = || -> Result<bool, String> {
             validate_vm(vm)?;
             if !self.offer["limits"].is_object() {
@@ -935,24 +945,90 @@ impl Selection {
                 {
                     return Ok(false);
                 }
-                // The published address counts must agree, including pending allocation.
-                let ips = array(&vm["ip_assignments"])?;
-                let v4 = ips
-                    .iter()
-                    .filter(|ip| ip["ip"].as_str().is_some_and(|s| s.contains('.')))
-                    .count() as u64;
-                let v6 = ips
-                    .iter()
-                    .filter(|ip| ip["ip"].as_str().is_some_and(|s| s.contains(':')))
-                    .count() as u64;
-                if v4 != number(r, "ip4_count")? || v6 != number(r, "ip6_count")? {
+                // The template carries the ordered address counts. The provider assigns addresses
+                // only after payment, so the live list may be empty or still partial, but every
+                // entry is a usable address and it never holds more of either family than the
+                // order. Readiness requires the exact counts.
+                let ordered = ordered_addresses(r)?;
+                if (
+                    number(template, "ip4_count")?,
+                    number(template, "ip6_count")?,
+                ) != ordered
+                {
                     return Ok(false);
+                }
+                if addresses {
+                    let Some((v4, v6)) = address_counts(vm)? else {
+                        return Ok(false);
+                    };
+                    if v4 > ordered.0 || v6 > ordered.1 {
+                        return Ok(false);
+                    }
                 }
             }
             Ok(true)
         };
         check().unwrap_or(false)
     }
+    /// The handoff address. A custom order also waits until every listed entry is a usable address
+    /// and the list holds exactly the ordered IPv4 and IPv6 counts; a fixed offer keeps the single
+    /// allocated IPv4 rule.
+    pub(super) fn lnvps_handoff_host(&self, vm: &Value) -> Result<String, String> {
+        if let Some(r) = &self.resources
+            && address_counts(vm)? != Some(ordered_addresses(r)?)
+        {
+            return Err(ORDERED_ADDRESS_WAIT.into());
+        }
+        allocated_ipv4(vm)
+    }
+}
+fn ordered_addresses(resources: &Value) -> Result<(u64, u64), String> {
+    Ok((
+        number(resources, "ip4_count")?,
+        number(resources, "ip6_count")?,
+    ))
+}
+/// Usable IPv4 and IPv6 entries in the provider's address list, or `None` if any entry is neither.
+fn address_counts(vm: &Value) -> Result<Option<(u64, u64)>, String> {
+    let mut counts = (0, 0);
+    for ip in array(&vm["ip_assignments"])? {
+        let Some(text) = ip["ip"].as_str() else {
+            return Ok(None);
+        };
+        if usable_ipv4(text).is_some() {
+            counts.0 += 1;
+        } else if usable_ipv6(text) {
+            counts.1 += 1;
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(Some(counts))
+}
+/// An IPv4 entry as `allocated_ipv4` accepts it: `address/prefix` with a public-usable address.
+fn usable_ipv4(text: &str) -> Option<std::net::Ipv4Addr> {
+    let (address, prefix) = text.split_once('/')?;
+    prefix.parse::<u8>().ok().filter(|p| *p <= 32)?;
+    let address = address.parse::<std::net::Ipv4Addr>().ok()?;
+    (!(address.is_unspecified()
+        || address.is_loopback()
+        || address.is_multicast()
+        || address.is_broadcast()
+        || address.is_link_local()))
+    .then_some(address)
+}
+/// An IPv6 entry: `address` or `address/prefix` with a prefix of at most 128, neither
+/// unspecified, loopback nor multicast.
+fn usable_ipv6(text: &str) -> bool {
+    let (address, prefix) = text
+        .split_once('/')
+        .map_or((text, None), |(a, p)| (a, Some(p)));
+    if prefix.is_some_and(|p| p.parse::<u8>().ok().is_none_or(|p| p > 128)) {
+        return false;
+    }
+    address
+        .parse::<std::net::Ipv6Addr>()
+        .is_ok_and(|a| !(a.is_unspecified() || a.is_loopback() || a.is_multicast()))
 }
 fn transfer_allowance(value: &Value) -> Result<Option<u64>, String> {
     value
@@ -1153,20 +1229,7 @@ pub fn allocated_ipv4(vm: &Value) -> Result<String, String> {
         if text.contains(':') {
             continue;
         }
-        let (address, prefix) = text.split_once('/').ok_or(REFUSED)?;
-        if prefix.parse::<u8>().ok().is_none_or(|p| p > 32) {
-            return Err(REFUSED.into());
-        }
-        let address = address.parse::<std::net::Ipv4Addr>().map_err(|_| REFUSED)?;
-        if address.is_unspecified()
-            || address.is_loopback()
-            || address.is_multicast()
-            || address.is_broadcast()
-            || address.is_link_local()
-        {
-            return Err(REFUSED.into());
-        }
-        found.insert(address.to_string());
+        found.insert(usable_ipv4(text).ok_or(REFUSED)?.to_string());
     }
     if found.len() != 1 {
         return Err(ADDRESS_WAIT.into());
