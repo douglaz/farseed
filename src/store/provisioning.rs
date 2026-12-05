@@ -640,11 +640,12 @@ impl<S: Storage> Store<S> {
         api.check_vendor(self.procurement_vendor())?;
         self.procurement_account(&api.account())
     }
-    async fn provider_response(
+    // One exchange, before the credential check every reply must pass.
+    async fn provider_exchange(
         &mut self,
         api: &mut impl Api,
         request: VendorRequest,
-    ) -> Result<(u16, Value), protocol::ReadError> {
+    ) -> Result<Value, protocol::ReadError> {
         self.check_api(api)?;
         let url = self
             .procurement_vendor()
@@ -652,11 +653,37 @@ impl<S: Storage> Store<S> {
         self.check_api(api)?;
         let result = api.request(request.method, &url, request.body).await;
         self.check_api(api)?;
-        let value = result?;
+        result
+    }
+    async fn provider_response(
+        &mut self,
+        api: &mut impl Api,
+        request: VendorRequest,
+    ) -> Result<(u16, Value), protocol::ReadError> {
+        let value = self.provider_exchange(api, request).await?;
         if !crate::poc::inference::safe(self, &value, &[]) {
             return Err(REFUSED.into());
         }
         Ok((api.response_status(), value))
+    }
+    // A create or a re-send. A successful reply that the credential check rejects may name the
+    // machine this purchase made, so it is never treated as lost: nothing of it is kept, and
+    // this open store stops as after a failed write (the outer error). Every other outcome is
+    // `provider_read`'s (the inner result).
+    async fn provider_order(
+        &mut self,
+        api: &mut impl Api,
+        request: VendorRequest,
+    ) -> Result<Result<Value, String>, String> {
+        match self.provider_exchange(api, request).await {
+            Ok(value) if crate::poc::inference::safe(self, &value, &[]) => Ok(Ok(value)),
+            Ok(_) if (200..300).contains(&api.response_status()) => {
+                self.failed.get_or_insert_with(|| REFUSED.into());
+                Err(REFUSED.into())
+            }
+            Ok(_) => Ok(Err(REFUSED.into())),
+            Err(error) => Ok(Err(error.message())),
+        }
     }
     async fn provider_read(
         &mut self,
@@ -2198,8 +2225,16 @@ impl<S: Storage> Store<S> {
         }
         if !vm_ids.is_empty() {
             vm_ids.sort_unstable();
-            self.procurement_commit(Record::MachineEvidenceObserved { vm_ids })
-                .await?;
+            // Unsaved evidence of a machine could let a later reconciliation adopt another one.
+            // If it cannot be saved, for any reason, this open store stops as after a failed
+            // write: no create, re-send or association follows until it is reopened.
+            if let Err(why) = self
+                .procurement_commit(Record::MachineEvidenceObserved { vm_ids })
+                .await
+            {
+                self.failed.get_or_insert_with(|| why.clone());
+                return Err(why);
+            }
         }
         Ok((rows, known))
     }
@@ -3076,7 +3111,7 @@ impl<S: Storage> Store<S> {
                     id(p.ssh_key.as_ref().ok_or(REFUSED)?)?,
                     order_id,
                 );
-                match self.provider_read(api, request).await {
+                match self.provider_order(api, request).await? {
                     Err(why) if why == protocol::EMAIL_REQUIRED => {
                         self.procurement_commit(Record::CreateEmailRefused).await?;
                         return Ok(());
@@ -3084,10 +3119,17 @@ impl<S: Storage> Store<S> {
                     Err(_) => return Err(ORDER_CONFIRMATION_MISSING.into()),
                     // Tie the purchase to the machine the reply names. A reply without a readable
                     // machine id is treated as lost: the inventory alone decides, as without one.
+                    // If the named machine cannot be saved, for any reason (the journal's
+                    // output guard included), this open store stops as after a failed write: no
+                    // create, re-send or association follows until it is reopened.
                     Ok(reply) => {
-                        if let Ok(vm_id) = id(&reply) {
-                            self.procurement_commit(Record::CreateAnswered { vm_id })
-                                .await?;
+                        if let Ok(vm_id) = id(&reply)
+                            && let Err(why) = self
+                                .procurement_commit(Record::CreateAnswered { vm_id })
+                                .await
+                        {
+                            self.failed.get_or_insert_with(|| why.clone());
+                            return Err(why);
                         }
                     }
                 }
@@ -3107,24 +3149,35 @@ impl<S: Storage> Store<S> {
                     id(p.ssh_key.as_ref().ok_or(REFUSED)?)?,
                     p.order_id.as_deref().ok_or(REFUSED)?,
                 );
-                match self.provider_read(api, request).await {
+                match self.provider_order(api, request).await? {
                     // Keep the machine the reply names; association adopts it only if it passes.
+                    // If the answer cannot be saved, for any reason, this open store stops as
+                    // after a failed write, as for the first reply above.
                     Ok(reply) => {
-                        self.procurement_commit(Record::ResendAnswered {
-                            vm_id: id(&reply).ok(),
-                            refused: false,
-                        })
-                        .await?;
+                        if let Err(why) = self
+                            .procurement_commit(Record::ResendAnswered {
+                                vm_id: id(&reply).ok(),
+                                refused: false,
+                            })
+                            .await
+                        {
+                            self.failed.get_or_insert_with(|| why.clone());
+                            return Err(why);
+                        }
                     }
                     // A lost reply stays uncertain; a refusal stops every later re-send.
                     Err(_) => {
                         // The answer and the refusal in one record.
-                        if (400..500).contains(&api.response_status()) {
-                            self.procurement_commit(Record::ResendAnswered {
-                                vm_id: None,
-                                refused: true,
-                            })
-                            .await?;
+                        if (400..500).contains(&api.response_status())
+                            && let Err(why) = self
+                                .procurement_commit(Record::ResendAnswered {
+                                    vm_id: None,
+                                    refused: true,
+                                })
+                                .await
+                        {
+                            self.failed.get_or_insert_with(|| why.clone());
+                            return Err(why);
                         }
                         return Err(ORDER_CONFIRMATION_MISSING.into());
                     }

@@ -4751,6 +4751,329 @@ fn provisioning_named_first_reply_is_never_sent_again_to_a_honouring_provider() 
 }
 
 #[test]
+fn provisioning_refused_create_answer_stops_procurement_in_the_open_store() {
+    for custom in [false, true] {
+        for honours in [false, true] {
+            let label = format!("custom={custom} honours={honours}");
+            let mut s = ready();
+            let mut api = Fixture::new(custom);
+            if honours {
+                api.catalogue_claim = Some(json!(true));
+                api.honours = true;
+            }
+            approve(&mut s, &mut api);
+            // These bytes appear only in the record that saves the reply's machine, so the
+            // journal's output guard refuses that record before anything is written.
+            s.hold_test_credential(b"create_answered");
+            assert_eq!(
+                block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+                crate::poc::wait::JOURNAL_REFUSED,
+                "{label}"
+            );
+            let saved = s.procurement.as_ref().unwrap();
+            assert_eq!(saved.honours_order_id, honours, "{label}");
+            assert_eq!(saved.create_vm, None, "{label}");
+            assert!(saved.vm.is_none(), "{label}");
+            assert!(create_answers(&s).is_empty(), "{label}");
+            let create = if custom {
+                "POST /api/v1/vm/custom-template"
+            } else {
+                "POST /api/v1/vm"
+            };
+            assert_eq!(api.count(create), 1, "{label}");
+            // A further Resume in the same open store sends no create or re-send and does not
+            // adopt machine 11, the sole match; it reads nothing and writes nothing.
+            let files = s.storage.files();
+            let before = api.calls.len();
+            let result = block_on(s.procurement_resume(&mut api, false));
+            assert_eq!(api.count(create), 1, "{label}");
+            assert_eq!(api.create_order_ids.len(), 1, "{label}");
+            assert_eq!(s.procurement.as_ref().unwrap().resent_at, None, "{label}");
+            assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{label}");
+            assert!(
+                api.calls[before..].is_empty(),
+                "{label}: {:?}",
+                &api.calls[before..]
+            );
+            assert_eq!(s.storage.files(), files, "{label}");
+            // Procurement reports blocked, as after a failed write, until the store is reopened.
+            assert_eq!(
+                result.unwrap_err(),
+                "Complete unlock and seed backup before procurement.",
+                "{label}"
+            );
+            assert!(s.procurement_ready().is_err(), "{label}");
+            assert_eq!(
+                s.failed.as_deref(),
+                Some(crate::poc::wait::JOURNAL_REFUSED),
+                "{label}"
+            );
+            assert_eq!(reopen(&s).procurement, s.procurement, "{label}");
+        }
+    }
+}
+
+#[test]
+fn provisioning_refused_resend_answer_stops_procurement_in_the_open_store() {
+    for custom in [false, true] {
+        for refused in [false, true] {
+            for withdrawn in [false, true] {
+                let label = format!("custom={custom} refused={refused} withdrawn={withdrawn}");
+                let (s, mut api, route) = lost_reply_to_a_honouring_provider(custom);
+                let create = format!("POST {route}");
+                if refused {
+                    // The re-send is refused with a 4xx: the answer and the refusal in one record.
+                    api.order_response = Some((
+                        409,
+                        serde_json::to_vec(&json!({"error":"order_id has already been used"}))
+                            .unwrap(),
+                    ));
+                } else {
+                    // The re-send's reply names 13, which never appears; 11 is the one machine
+                    // that passes, so only the saved name keeps 11 from standing in.
+                    let mut absent = api.machines[0].clone();
+                    absent["id"] = json!(13);
+                    api.read_values.insert(route.into(), absent);
+                }
+                let mut s = reopen(&s);
+                // These bytes appear only in the record that saves the re-send's answer, so the
+                // journal's output guard refuses that record before anything is written.
+                s.hold_test_credential(b"resend_answered\"");
+                assert_eq!(
+                    block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+                    crate::poc::wait::JOURNAL_REFUSED,
+                    "{label}"
+                );
+                api.status = 200;
+                assert_eq!(api.count(&create), 2, "{label}");
+                let saved = s.procurement.as_ref().unwrap();
+                assert!(saved.resent_at.is_some(), "{label}");
+                assert!(!saved.resend_answered, "{label}");
+                assert_eq!(saved.resend_vm, None, "{label}");
+                assert_eq!(saved.create_vm, None, "{label}");
+                assert!(saved.honours_order_id, "{label}");
+                assert!(saved.vm.is_none(), "{label}");
+                assert!(!has_event(&honour_events(&s), "resend_answered"), "{label}");
+                if withdrawn {
+                    // Without the saved name, a withdrawn claim would lead to the lone match 11.
+                    api.catalogue_claim = Some(json!(false));
+                }
+                // A further Resume in the same open store sends no re-send and does not adopt a
+                // machine; it reads nothing and writes nothing.
+                let files = s.storage.files();
+                let before = api.calls.len();
+                let result = block_on(s.procurement_resume(&mut api, false));
+                assert_eq!(api.count(&create), 2, "{label}");
+                assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{label}");
+                assert!(
+                    api.calls[before..].is_empty(),
+                    "{label}: {:?}",
+                    &api.calls[before..]
+                );
+                assert_eq!(s.storage.files(), files, "{label}");
+                // Procurement reports blocked, as after a failed write, until the store is
+                // reopened.
+                assert_eq!(
+                    result.unwrap_err(),
+                    "Complete unlock and seed backup before procurement.",
+                    "{label}"
+                );
+                assert!(s.procurement_ready().is_err(), "{label}");
+                assert_eq!(
+                    s.failed.as_deref(),
+                    Some(crate::poc::wait::JOURNAL_REFUSED),
+                    "{label}"
+                );
+                assert_eq!(reopen(&s).procurement, s.procurement, "{label}");
+            }
+        }
+    }
+}
+
+/// A further Resume in the same open store makes no provider call, so it sends no create or
+/// re-send and adopts no machine; it writes nothing and reports blocked, as after a failed write.
+fn assert_blocked_in_the_open_store(
+    s: &mut Store<MemoryStorage>,
+    api: &mut Fixture,
+    create: &str,
+    failed: &str,
+    label: &str,
+) {
+    let creates = api.count(create);
+    let order_ids = api.create_order_ids.len();
+    let saved = s.procurement.clone();
+    let files = s.storage.files();
+    let before = api.calls.len();
+    let result = block_on(s.procurement_resume(api, false));
+    assert_eq!(api.count(create), creates, "{label}");
+    assert_eq!(api.create_order_ids.len(), order_ids, "{label}");
+    assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{label}");
+    assert!(
+        api.calls[before..].is_empty(),
+        "{label}: {:?}",
+        &api.calls[before..]
+    );
+    assert_eq!(s.procurement, saved, "{label}");
+    assert_eq!(s.storage.files(), files, "{label}");
+    assert_eq!(
+        result.unwrap_err(),
+        "Complete unlock and seed backup before procurement.",
+        "{label}"
+    );
+    assert!(s.procurement_ready().is_err(), "{label}");
+    assert_eq!(s.failed.as_deref(), Some(failed), "{label}");
+    assert_eq!(reopen(s).procurement, s.procurement, "{label}");
+}
+
+fn machine_evidence(s: &Store<MemoryStorage>) -> Vec<Vec<u64>> {
+    purchase_events(s)
+        .into_iter()
+        .filter_map(|event| match &event {
+            Event::Procurement(Record::MachineEvidenceObserved { vm_ids }) => Some(vm_ids.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn provisioning_refused_machine_evidence_stops_procurement_in_the_open_store() {
+    for custom in [false, true] {
+        for honours in [false, true] {
+            let label = format!("custom={custom} honours={honours}");
+            // The first send's reply is lost after the provider made machine 11.
+            let (mut s, mut api, route) = if honours {
+                lost_reply_to_a_honouring_provider(custom)
+            } else {
+                let mut s = ready();
+                let mut api = Fixture::new(custom);
+                api.lose_create = true;
+                approve(&mut s, &mut api);
+                assert_eq!(
+                    block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+                    ORDER_CONFIRMATION_MISSING,
+                    "{label}"
+                );
+                api.lose_create = false;
+                let route = if custom {
+                    "/api/v1/vm/custom-template"
+                } else {
+                    "/api/v1/vm"
+                };
+                (s, api, route)
+            };
+            let create = format!("POST {route}");
+            assert_eq!(api.machines.len(), 1, "{label}");
+            assert!(machine_evidence(&s).is_empty(), "{label}");
+            // These bytes appear only in the record that saves the recovery inventory's machine
+            // evidence, so the journal's output guard refuses that record before any write.
+            s.hold_test_credential(b"machine_evidence_observed");
+            assert_eq!(
+                block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+                crate::poc::wait::JOURNAL_REFUSED,
+                "{label}"
+            );
+            // A Honouring provider got its one re-send, whose reply named 11; nothing more.
+            assert_eq!(api.count(&create), if honours { 2 } else { 1 }, "{label}");
+            let saved = s.procurement.as_ref().unwrap();
+            assert_eq!(saved.resend_vm, honours.then_some(11), "{label}");
+            assert!(saved.vm.is_none(), "{label}");
+            assert!(machine_evidence(&s).is_empty(), "{label}");
+            assert_blocked_in_the_open_store(
+                &mut s,
+                &mut api,
+                &create,
+                crate::poc::wait::JOURNAL_REFUSED,
+                &label,
+            );
+        }
+    }
+}
+
+// Bytes of a held credential that the provider's reply carries in a field the page never uses.
+const HELD_IN_REPLY: &str = "held-reply-credential-5517";
+
+fn reply_events_hold_nothing_of_the_reply(s: &Store<MemoryStorage>, label: &str) {
+    let events = serde_json::to_string(&purchase_events(s)).unwrap();
+    assert!(!events.contains(HELD_IN_REPLY), "{label}");
+}
+
+#[test]
+fn provisioning_rejected_create_reply_stops_procurement_in_the_open_store() {
+    for custom in [false, true] {
+        for honours in [false, true] {
+            let label = format!("custom={custom} honours={honours}");
+            let mut s = ready();
+            let mut api = Fixture::new(custom);
+            if honours {
+                api.catalogue_claim = Some(json!(true));
+                api.honours = true;
+            }
+            // The successful reply names machine 11, the sole match, and also carries held bytes.
+            api.reply_change = Some(("/ip_assignments/0/gateway".into(), json!(HELD_IN_REPLY)));
+            approve(&mut s, &mut api);
+            s.hold_test_credential(HELD_IN_REPLY.as_bytes());
+            assert_eq!(
+                block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+                REFUSED,
+                "{label}"
+            );
+            let create = if custom {
+                "POST /api/v1/vm/custom-template"
+            } else {
+                "POST /api/v1/vm"
+            };
+            assert_eq!(api.count(create), 1, "{label}");
+            assert_eq!(api.machines.len(), 1, "{label}");
+            let saved = s.procurement.as_ref().unwrap();
+            assert_eq!(saved.honours_order_id, honours, "{label}");
+            assert_eq!(saved.create_vm, None, "{label}");
+            assert!(saved.vm.is_none(), "{label}");
+            assert!(create_answers(&s).is_empty(), "{label}");
+            reply_events_hold_nothing_of_the_reply(&s, &label);
+            assert_blocked_in_the_open_store(&mut s, &mut api, create, REFUSED, &label);
+        }
+    }
+}
+
+#[test]
+fn provisioning_rejected_resend_reply_stops_procurement_in_the_open_store() {
+    for custom in [false, true] {
+        for withdrawn in [false, true] {
+            let label = format!("custom={custom} withdrawn={withdrawn}");
+            let (mut s, mut api, route) = lost_reply_to_a_honouring_provider(custom);
+            let create = format!("POST {route}");
+            // The re-send's successful reply names 13, which never appears, and also carries held
+            // bytes; 11 is the one machine that passes.
+            let mut absent = api.machines[0].clone();
+            absent["id"] = json!(13);
+            absent["ip_assignments"][0]["gateway"] = json!(HELD_IN_REPLY);
+            api.read_values.insert(route.into(), absent);
+            s.hold_test_credential(HELD_IN_REPLY.as_bytes());
+            assert_eq!(
+                block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+                REFUSED,
+                "{label}"
+            );
+            assert_eq!(api.count(&create), 2, "{label}");
+            let saved = s.procurement.as_ref().unwrap();
+            assert!(saved.resent_at.is_some(), "{label}");
+            assert!(!saved.resend_answered, "{label}");
+            assert_eq!(saved.resend_vm, None, "{label}");
+            assert_eq!(saved.create_vm, None, "{label}");
+            assert!(saved.honours_order_id, "{label}");
+            assert!(saved.vm.is_none(), "{label}");
+            assert!(!has_event(&honour_events(&s), "resend_answered"), "{label}");
+            reply_events_hold_nothing_of_the_reply(&s, &label);
+            if withdrawn {
+                // Without the stop, a withdrawn claim would lead to the lone match 11.
+                api.catalogue_claim = Some(json!(false));
+            }
+            assert_blocked_in_the_open_store(&mut s, &mut api, &create, REFUSED, &label);
+        }
+    }
+}
+
+#[test]
 fn provisioning_legacy_request_fingerprints_replay_without_changing_purchase() {
     let (mut store, _) = associated_purchase();
     let before = store.procurement.clone();
