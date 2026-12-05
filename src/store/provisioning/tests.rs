@@ -4796,15 +4796,17 @@ fn provisioning_refused_create_answer_stops_procurement_in_the_open_store() {
                 &api.calls[before..]
             );
             assert_eq!(s.storage.files(), files, "{label}");
-            // Procurement reports blocked, as after a failed write, until the store is reopened.
+            // Purchasing reports blocked until the store is reopened; the store itself is not
+            // stopped, as nothing was written.
             assert_eq!(
                 result.unwrap_err(),
-                "Complete unlock and seed backup before procurement.",
+                crate::poc::wait::JOURNAL_REFUSED,
                 "{label}"
             );
             assert!(s.procurement_ready().is_err(), "{label}");
+            assert_eq!(s.failed, None, "{label}");
             assert_eq!(
-                s.failed.as_deref(),
+                s.procurement_failed.as_deref(),
                 Some(crate::poc::wait::JOURNAL_REFUSED),
                 "{label}"
             );
@@ -4871,16 +4873,17 @@ fn provisioning_refused_resend_answer_stops_procurement_in_the_open_store() {
                     &api.calls[before..]
                 );
                 assert_eq!(s.storage.files(), files, "{label}");
-                // Procurement reports blocked, as after a failed write, until the store is
-                // reopened.
+                // Purchasing reports blocked until the store is reopened; the store itself is
+                // not stopped, as nothing was written.
                 assert_eq!(
                     result.unwrap_err(),
-                    "Complete unlock and seed backup before procurement.",
+                    crate::poc::wait::JOURNAL_REFUSED,
                     "{label}"
                 );
                 assert!(s.procurement_ready().is_err(), "{label}");
+                assert_eq!(s.failed, None, "{label}");
                 assert_eq!(
-                    s.failed.as_deref(),
+                    s.procurement_failed.as_deref(),
                     Some(crate::poc::wait::JOURNAL_REFUSED),
                     "{label}"
                 );
@@ -4891,7 +4894,8 @@ fn provisioning_refused_resend_answer_stops_procurement_in_the_open_store() {
 }
 
 /// A further Resume in the same open store makes no provider call, so it sends no create or
-/// re-send and adopts no machine; it writes nothing and reports blocked, as after a failed write.
+/// re-send and adopts no machine; it writes nothing and reports the purchase stop's reason. The
+/// store itself is not stopped, as nothing was written.
 fn assert_blocked_in_the_open_store(
     s: &mut Store<MemoryStorage>,
     api: &mut Fixture,
@@ -4915,13 +4919,10 @@ fn assert_blocked_in_the_open_store(
     );
     assert_eq!(s.procurement, saved, "{label}");
     assert_eq!(s.storage.files(), files, "{label}");
-    assert_eq!(
-        result.unwrap_err(),
-        "Complete unlock and seed backup before procurement.",
-        "{label}"
-    );
+    assert_eq!(result.unwrap_err(), failed, "{label}");
     assert!(s.procurement_ready().is_err(), "{label}");
-    assert_eq!(s.failed.as_deref(), Some(failed), "{label}");
+    assert_eq!(s.failed, None, "{label}");
+    assert_eq!(s.procurement_failed.as_deref(), Some(failed), "{label}");
     assert_eq!(reopen(s).procurement, s.procurement, "{label}");
 }
 
@@ -5070,6 +5071,62 @@ fn provisioning_rejected_resend_reply_stops_procurement_in_the_open_store() {
             }
             assert_blocked_in_the_open_store(&mut s, &mut api, &create, REFUSED, &label);
         }
+    }
+}
+
+#[test]
+fn provisioning_purchase_stop_leaves_end_session_available_in_the_open_store() {
+    for custom in [false, true] {
+        let label = format!("custom={custom}");
+        let mut s = ready();
+        let mut api = Fixture::new(custom);
+        // The successful create reply carries held bytes, so purchasing stops.
+        api.reply_change = Some(("/ip_assignments/0/gateway".into(), json!(HELD_IN_REPLY)));
+        approve(&mut s, &mut api);
+        // A session bound to a machine while the purchase is open.
+        let session = block_on(s.admit_fixture("machine-a")).unwrap();
+        s.hold_test_credential(HELD_IN_REPLY.as_bytes());
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            REFUSED,
+            "{label}"
+        );
+        assert_eq!(s.procurement_failed.as_deref(), Some(REFUSED), "{label}");
+        assert_eq!(s.failed, None, "{label}");
+        assert_eq!(
+            block_on(s.admit_fixture("machine-a")),
+            Err("already bound".into()),
+            "{label}"
+        );
+        // End commits in the same open store and releases the session's binding.
+        let next = s.next;
+        block_on(s.end_session(&session)).unwrap();
+        assert_eq!(s.next, next + 1, "{label}");
+        assert!(s.ended_sessions.contains(&session), "{label}");
+        assert!(s.sessions[0].ended.get(), "{label}");
+        assert!(s.sessions[0].client_key("machine-a").is_none(), "{label}");
+        // Purchasing stays blocked: no provider call, nothing written.
+        let files = s.storage.files();
+        let before = api.calls.len();
+        assert_eq!(
+            block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+            REFUSED,
+            "{label}"
+        );
+        assert!(api.calls[before..].is_empty(), "{label}");
+        assert_eq!(s.storage.files(), files, "{label}");
+        assert!(s.procurement.as_ref().unwrap().vm.is_none(), "{label}");
+        // Replay keeps the End and the released binding; the reopened store has no purchase stop.
+        let mut r = reopen(&s);
+        assert_eq!(r.sessions[0].identity, session, "{label}");
+        assert!(r.sessions[0].ended.get(), "{label}");
+        assert!(r.ended_sessions.contains(&session), "{label}");
+        assert!(r.sessions[0].client_key("machine-a").is_none(), "{label}");
+        assert_eq!(r.procurement, s.procurement, "{label}");
+        assert_eq!(r.procurement_failed, None, "{label}");
+        assert_eq!(r.failed, None, "{label}");
+        let successor = block_on(r.admit_fixture("machine-a")).unwrap();
+        assert_ne!(successor, session, "{label}");
     }
 }
 

@@ -603,6 +603,9 @@ impl<S: Storage> Store<S> {
         if self.inference.ended || self.failed.is_some() || self.allocation().seed_backup_owed() {
             return Err("Complete unlock and seed backup before procurement.".into());
         }
+        if let Some(why) = &self.procurement_failed {
+            return Err(why.clone());
+        }
         Ok(())
     }
     pub(crate) fn procurement_account(&self, account: &str) -> Result<(), String> {
@@ -668,7 +671,7 @@ impl<S: Storage> Store<S> {
     }
     // A create or a re-send. A successful reply that the credential check rejects may name the
     // machine this purchase made, so it is never treated as lost: nothing of it is kept, and
-    // this open store stops as after a failed write (the outer error). Every other outcome is
+    // purchasing stops in this open store (the outer error). Every other outcome is
     // `provider_read`'s (the inner result).
     async fn provider_order(
         &mut self,
@@ -678,7 +681,8 @@ impl<S: Storage> Store<S> {
         match self.provider_exchange(api, request).await {
             Ok(value) if crate::poc::inference::safe(self, &value, &[]) => Ok(Ok(value)),
             Ok(_) if (200..300).contains(&api.response_status()) => {
-                self.failed.get_or_insert_with(|| REFUSED.into());
+                self.procurement_failed
+                    .get_or_insert_with(|| REFUSED.into());
                 Err(REFUSED.into())
             }
             Ok(_) => Ok(Err(REFUSED.into())),
@@ -2226,13 +2230,13 @@ impl<S: Storage> Store<S> {
         if !vm_ids.is_empty() {
             vm_ids.sort_unstable();
             // Unsaved evidence of a machine could let a later reconciliation adopt another one.
-            // If it cannot be saved, for any reason, this open store stops as after a failed
-            // write: no create, re-send or association follows until it is reopened.
+            // If it cannot be saved, for any reason, purchasing stops in this open store: no
+            // create, re-send or association follows until it is reopened.
             if let Err(why) = self
                 .procurement_commit(Record::MachineEvidenceObserved { vm_ids })
                 .await
             {
-                self.failed.get_or_insert_with(|| why.clone());
+                self.procurement_failed.get_or_insert_with(|| why.clone());
                 return Err(why);
             }
         }
@@ -3120,15 +3124,15 @@ impl<S: Storage> Store<S> {
                     // Tie the purchase to the machine the reply names. A reply without a readable
                     // machine id is treated as lost: the inventory alone decides, as without one.
                     // If the named machine cannot be saved, for any reason (the journal's
-                    // output guard included), this open store stops as after a failed write: no
-                    // create, re-send or association follows until it is reopened.
+                    // output guard included), purchasing stops in this open store: no create,
+                    // re-send or association follows until it is reopened.
                     Ok(reply) => {
                         if let Ok(vm_id) = id(&reply)
                             && let Err(why) = self
                                 .procurement_commit(Record::CreateAnswered { vm_id })
                                 .await
                         {
-                            self.failed.get_or_insert_with(|| why.clone());
+                            self.procurement_failed.get_or_insert_with(|| why.clone());
                             return Err(why);
                         }
                     }
@@ -3151,8 +3155,8 @@ impl<S: Storage> Store<S> {
                 );
                 match self.provider_order(api, request).await? {
                     // Keep the machine the reply names; association adopts it only if it passes.
-                    // If the answer cannot be saved, for any reason, this open store stops as
-                    // after a failed write, as for the first reply above.
+                    // If the answer cannot be saved, for any reason, purchasing stops in this
+                    // open store, as for the first reply above.
                     Ok(reply) => {
                         if let Err(why) = self
                             .procurement_commit(Record::ResendAnswered {
@@ -3161,7 +3165,7 @@ impl<S: Storage> Store<S> {
                             })
                             .await
                         {
-                            self.failed.get_or_insert_with(|| why.clone());
+                            self.procurement_failed.get_or_insert_with(|| why.clone());
                             return Err(why);
                         }
                     }
@@ -3176,7 +3180,7 @@ impl<S: Storage> Store<S> {
                                 })
                                 .await
                         {
-                            self.failed.get_or_insert_with(|| why.clone());
+                            self.procurement_failed.get_or_insert_with(|| why.clone());
                             return Err(why);
                         }
                         return Err(ORDER_CONFIRMATION_MISSING.into());
