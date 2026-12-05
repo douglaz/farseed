@@ -48,7 +48,9 @@ the purchase to that machine alone: other matching machines are spares, if it fa
 the purchase stays uncertain, and the create is never sent again. On journal replay, a purchase approved
 before these rules (saved without their marker) accepts each saved association, machine reading and handoff that
 passes either the earlier address rule that wrote it (live counts exactly as ordered, no template counts, handoff on
-the single allocated IPv4) or the current one, while a purchase approved since replays under the current rules only. Image association compares stable identity and
+the single allocated IPv4) or the current one, while a purchase approved since replays under the current rules only.
+Such an earlier purchase still open takes the same fallback for its live machine readings and handoff (never for
+association). Image association compares stable identity and
 configuration, excluding the provider's changing popularity statistic. Refresh can discover
 delayed evidence. Advertised CPU architecture/manufacturer constraints and required feature sets
 must be evidenced by the returned template; a reported host architecture must also agree with the

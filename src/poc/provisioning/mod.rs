@@ -254,7 +254,7 @@ impl Vendor {
             Self::Lnvps => selection.lnvps_matches(vm, key, not_before, latest, addresses),
         }
     }
-    /// Replay only: `matches` under the earlier address rule, for purchases approved before it.
+    /// `matches` under the earlier address rule, for purchases approved before it.
     pub(crate) fn matches_earlier_address_rule(
         self,
         selection: &Selection,

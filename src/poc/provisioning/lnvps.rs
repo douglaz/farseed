@@ -885,10 +885,10 @@ impl Selection {
         };
         self.lnvps_check(vm, key, not_before, latest, rule)
     }
-    /// Replay only: `lnvps_matches` under the address rule of builds before the template counts,
-    /// for records of purchases those builds approved. A custom order's live list then held exactly
-    /// the ordered counts, by family, and the template's counts were not read. Never used to choose
-    /// or read a machine live.
+    /// `lnvps_matches` under the address rule of builds before the template counts, for records of
+    /// purchases those builds approved. A custom order's live list then held exactly the ordered
+    /// counts, by family, and the template's counts were not read. Never used to choose a machine
+    /// live; a later live reading of such a purchase's machine falls back to it.
     pub(super) fn lnvps_matches_earlier_address_rule(
         &self,
         vm: &Value,
@@ -1020,12 +1020,12 @@ enum CustomAddresses {
     Association,
     /// A later reading of the chosen machine: the template's counts; the handoff decides addresses.
     Observation,
-    /// Replay only, for purchases approved before the template counts: the earlier rule.
+    /// For purchases approved before the template counts: the earlier rule.
     EarlierRule,
 }
-/// Replay only: the custom address rule of builds before the template counts, unchanged. The live
-/// list holds exactly the ordered counts, an entry counted as IPv4 if it contains '.' and as IPv6
-/// if it contains ':'.
+/// The custom address rule of builds before the template counts, unchanged, for purchases they
+/// approved. The live list holds exactly the ordered counts, an entry counted as IPv4 if it
+/// contains '.' and as IPv6 if it contains ':'.
 fn earlier_address_counts_match(resources: &Value, vm: &Value) -> Result<bool, String> {
     let ips = array(&vm["ip_assignments"])?;
     let v4 = ips

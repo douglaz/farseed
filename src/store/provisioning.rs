@@ -253,8 +253,9 @@ fn machine_matches(p: &Purchase, vm: &Value, key: u64, addresses: bool) -> bool 
             .matches(&p.selected, vm, key, intent.started, latest, addresses)
     })
 }
-/// Replay only: `order_matches` as builds before the template counts checked it, for the
-/// Associated and Observation records of purchases those builds approved (no `sole_unnamed`).
+/// `order_matches` as builds before the template counts checked it, for purchases those builds
+/// approved (no `sole_unnamed`): their replayed Associated, Observation and Handoff records, and
+/// their live Observation and Handoff records.
 fn earlier_rule_order_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
     p.create.as_ref().is_some_and(|intent| {
         let latest = p.resent_at.unwrap_or(intent.started);
@@ -262,14 +263,32 @@ fn earlier_rule_order_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
             .matches_earlier_address_rule(&p.selected, vm, key, intent.started, latest)
     })
 }
+/// The host a purchase's machine is handed off on: the current rule's, or, for a purchase
+/// approved before `sole_unnamed` whose machine the current rule cannot hand off but the earlier
+/// rule accepts, the single allocated IPv4 the earlier rule handed off on.
+fn handoff_host(p: &Purchase, vm: &Value) -> Result<String, String> {
+    p.vendor.handoff_host(&p.selected, vm).or_else(|current| {
+        if !p.sole_unnamed
+            && p.ssh_key
+                .as_ref()
+                .and_then(|key| id(key).ok())
+                .is_some_and(|key| earlier_rule_order_matches(p, vm, key))
+        {
+            p.vendor.allocated_ipv4(vm).map_err(|_| current)
+        } else {
+            Err(current)
+        }
+    })
+}
 /// Which address rules a procurement projection applies to a custom order's machine.
 #[derive(Clone, Copy)]
 enum AddressRules {
-    /// The current rules: live commits, and every replayed record of a marked purchase.
+    /// The current rules: every record of a marked purchase, and the first try for every record.
     Current,
-    /// Replay only, for a purchase approved before `sole_unnamed`: the rules that wrote its
-    /// records. Association and Observation use `earlier_rule_order_matches`; a Handoff requires
-    /// its machine to pass it too, and its host is the single allocated IPv4.
+    /// For a purchase approved before `sole_unnamed`, once the current rules refuse a record:
+    /// the rules that wrote its records (replay), or that it was open under (live Observation and
+    /// Handoff only). Association and Observation use `earlier_rule_order_matches`; a Handoff
+    /// requires its machine to pass it too, and its host is the single allocated IPv4.
     Earlier,
 }
 /// The machine a reply named: the first send's, which alone may be adopted, else the re-send's.
@@ -2146,21 +2165,37 @@ impl<S: Storage> Store<S> {
     ) -> Result<(), String> {
         // A purchase approved before `sole_unnamed` replays a record that passes either the
         // address rules that wrote it or the current ones; a marked purchase, only the current.
-        let next = self.procurement_projection(record).or_else(|current| {
-            if self.procurement.as_ref().is_some_and(|p| !p.sole_unnamed)
-                && !matches!(record, Record::Approved(_))
-            {
+        let next =
+            self.procurement_projection_or_earlier(record, !matches!(record, Record::Approved(_)))?;
+        self.apply_procurement(number, record, next)
+    }
+    /// The current projection of `record`; when it refuses, a purchase approved before
+    /// `sole_unnamed` may take the earlier address rules instead, if `earlier` allows the record.
+    fn procurement_projection_or_earlier(
+        &self,
+        record: &Record,
+        earlier: bool,
+    ) -> Result<Purchase, String> {
+        self.procurement_projection(record).or_else(|current| {
+            if earlier && self.procurement.as_ref().is_some_and(|p| !p.sole_unnamed) {
                 self.procurement_projection_under(record, AddressRules::Earlier)
                     .map_err(|_| current)
             } else {
                 Err(current)
             }
-        })?;
-        self.apply_procurement(number, record, next)
+        })
+    }
+    /// A live record's projection: replay's fallback, for Observation and Handoff records only,
+    /// so a purchase open across the upgrade keeps going; association stays under the current rule.
+    fn procurement_projection_live(&self, record: &Record) -> Result<Purchase, String> {
+        self.procurement_projection_or_earlier(
+            record,
+            matches!(record, Record::Observation(_) | Record::Handoff { .. }),
+        )
     }
     async fn procurement_commit(&mut self, record: Record) -> Result<(), String> {
         self.procurement_ready()?;
-        let next = self.procurement_projection(&record)?;
+        let next = self.procurement_projection_live(&record)?;
         let number = self.commit(&Event::Procurement(record.clone())).await?;
         self.apply_procurement(number, &record, next)
     }
@@ -2271,9 +2306,20 @@ impl<S: Storage> Store<S> {
             // A missing VM may have lost its billing evidence in a purge.
             return Ok(result);
         }
+        // An inventory row of a spare recorded beside the machine a purchase approved before
+        // `sole_unnamed` already uses may also pass the address rule that recorded it. Association,
+        // other machines and marked purchases stay on the current rule; a recorded spare is only
+        // ever ignored, never chosen.
+        let row_matches = |vm: &Value, vm_id: u64| {
+            order_matches(&p, vm, key)
+                || chosen.is_some()
+                    && !p.sole_unnamed
+                    && p.duplicate_orders.contains(&vm_id)
+                    && earlier_rule_order_matches(&p, vm, key)
+        };
         for &vm in &rows {
             let vm_id = id(vm)?;
-            if !order_matches(&p, vm, key) || !unpaid_machine(vm) {
+            if !row_matches(vm, vm_id) || !unpaid_machine(vm) {
                 result.failing.push(vm_id);
                 continue;
             }
@@ -2320,7 +2366,7 @@ impl<S: Storage> Store<S> {
                     .is_none_or(|index| {
                         let latest = current[index];
                         !p.vendor.same_vm_identity(vm, latest)
-                            || !order_matches(&p, latest, key)
+                            || !row_matches(latest, *vm_id)
                             || !unpaid_machine(latest)
                     })
                 {
@@ -3295,14 +3341,14 @@ impl<S: Storage> Store<S> {
             .await?;
         self.readiness_current(api, &p)?;
         let observation = Record::Observation(fresh.clone());
-        // Validate the complete fresh response before considering suppression.
-        self.procurement_projection(&observation)?;
+        // Validate the complete fresh response before considering suppression, as the commit would.
+        self.procurement_projection_live(&observation)?;
         let old = p.vm.as_ref().ok_or(REFUSED)?;
         // A custom order's handoff also waits on the ordered address counts, so a change there is
         // recorded too; for a fixed offer this is the IPv4 comparison `same_readiness` makes.
         if !automatic
             || !p.vendor.same_readiness(old, &fresh)?
-            || p.vendor.handoff_host(&p.selected, old) != p.vendor.handoff_host(&p.selected, &fresh)
+            || handoff_host(&p, old) != handoff_host(&p, &fresh)
         {
             self.procurement_commit(observation).await?;
             self.readiness_current(api, &p)?;
@@ -3321,7 +3367,7 @@ impl<S: Storage> Store<S> {
             machine: p.machine.clone(),
             relay: p.relay.clone(),
             profile: "v1".into(),
-            host: p.vendor.handoff_host(&p.selected, vm)?,
+            host: handoff_host(&saved, vm)?,
             port: 22,
             user: p.user.clone(),
             elevation: crate::jobs::Elevation::SudoNoninteractive,

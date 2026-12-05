@@ -6322,17 +6322,17 @@ fn unlocks(s: &Store<MemoryStorage>) -> bool {
     .is_ok()
 }
 /// A custom machine whose template carries no address counts, associated and
-/// then read on its live address list alone, as the earlier build did. Returns the purchase the
-/// two records make.
-fn templateless_association(earlier: bool) -> (Store<MemoryStorage>, Purchase) {
-    let (mut s, api) = lost_custom_create(earlier, false, None);
-    let mut vm = api.machines[0].clone();
-    let template = vm["template"].as_object_mut().unwrap();
+/// then read on its live address list alone, as the earlier build did. Returns the store, the
+/// fixture (whose provider keeps answering with that machine) and the purchase the two records make.
+fn templateless_association(earlier: bool) -> (Store<MemoryStorage>, Fixture, Purchase) {
+    let (mut s, mut api) = lost_custom_create(earlier, false, None);
+    let template = api.machines[0]["template"].as_object_mut().unwrap();
     template.remove("ip4_count");
     template.remove("ip6_count");
-    // This build never chooses or reads such a machine live.
+    let vm = api.machines[0].clone();
+    // This build never chooses such a machine live.
     assert!(
-        s.procurement_projection(&Record::Associated(vm.clone()))
+        s.procurement_projection_live(&Record::Associated(vm.clone()))
             .is_err()
     );
     let mut expected = s.procurement.clone().unwrap();
@@ -6340,7 +6340,7 @@ fn templateless_association(earlier: bool) -> (Store<MemoryStorage>, Purchase) {
     expected.vm = Some(vm.clone());
     saved_by_earlier_build(&mut s, Record::Associated(vm.clone()));
     saved_by_earlier_build(&mut s, Record::Observation(vm));
-    (s, expected)
+    (s, api, expected)
 }
 /// A journal up to the handoff: the earlier build associated a dual-stack machine listing
 /// one usable IPv4 and an IPv6 entry this build does not count, then it was invoiced, paid and read
@@ -6367,27 +6367,117 @@ fn loopback_ipv6_association(earlier: bool) -> (Store<MemoryStorage>, Fixture) {
     api.payments[0]["is_paid"] = true.into();
     api.clock += 3600;
     block_on(s.procurement_payment_check(&mut api)).unwrap();
-    // This build's readiness waits on the unusable entry and hands off nothing.
+    // The paid machine is read running, beside the unusable entry, and not yet handed off.
+    commit(&mut s, Record::Observation(api.machines[0].clone())).unwrap();
+    let p = s.procurement.as_ref().unwrap();
+    assert!(p.target.is_none());
+    let vm = p.vm.as_ref().unwrap();
+    assert_eq!(vm["ip_assignments"], listed);
+    // The current rule alone waits on the unusable entry; the earlier rule's single IPv4 does not.
     assert_eq!(
-        readiness_kind(block_on(s.procurement_readiness_check(&mut api))),
+        readiness_kind(p.vendor.handoff_host(&p.selected, vm).map(drop)),
         "address"
     );
-    assert!(s.procurement.as_ref().unwrap().target.is_none());
-    assert_eq!(
-        s.procurement.as_ref().unwrap().vm.as_ref().unwrap()["ip_assignments"],
-        listed
-    );
+    assert_eq!(handoff_host(p, vm).unwrap(), "192.0.2.10");
     (s, api)
 }
 
 #[test]
 fn provisioning_earlier_purchase_associated_without_template_counts_unlocks() {
-    let (s, expected) = templateless_association(true);
+    let (s, _, expected) = templateless_association(true);
     assert!(unlocks(&s));
     let loaded = reopen(&s);
     assert_eq!(loaded.procurement, Some(expected));
     assert_eq!(loaded.procurement_view()["vm_id"], 11);
     assert_eq!(reopen(&loaded).procurement, loaded.procurement);
+}
+
+#[test]
+fn provisioning_earlier_purchase_without_template_counts_is_quoted_paid_and_handed_off_live() {
+    let (s, mut api, _) = templateless_association(true);
+    // Open across the upgrade: the reopened purchase continues live on the same machine.
+    let mut s = reopen(&s);
+    let p = s.procurement.clone().unwrap();
+    assert!(!p.sole_unnamed);
+    // The current rule alone refuses a reading of the machine.
+    let reading = Record::Observation(api.machines[0].clone());
+    assert!(s.procurement_projection(&reading).is_err());
+    // The quote's live reading of the machine is recorded, and the invoice follows.
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    assert_eq!(
+        s.procurement.as_ref().unwrap().payment,
+        Some(api.payments[0].clone())
+    );
+    assert_eq!(reopen(&s).procurement, s.procurement);
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    // Resume records a fresh reading, through the readiness preflight and commit, then hands off.
+    block_on(s.procurement_resume(&mut api, false)).unwrap();
+    let p = s.procurement.as_ref().unwrap();
+    assert_eq!(p.vm.as_ref().unwrap(), &api.machines[0]);
+    assert_eq!(p.target.as_ref().unwrap().host, "192.0.2.10");
+    assert_eq!(s.poc_target("machine-a").unwrap().host, "192.0.2.10");
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, s.procurement);
+    assert_eq!(loaded.poc_target("machine-a"), s.poc_target("machine-a"));
+    assert_eq!(reopen(&loaded).procurement, loaded.procurement);
+    assert_eq!(api.count("POST /api/v1/vm/custom-template"), 1);
+}
+
+#[test]
+fn provisioning_marked_purchase_still_refuses_a_live_reading_without_template_counts() {
+    let (mut s, mut api) = lost_custom_create(false, false, None);
+    // This build adopts the machine on its template counts.
+    assert!(
+        block_on(s.procurement_resume(&mut api, false))
+            .unwrap_err()
+            .contains("initial Lightning")
+    );
+    let counted = api.machines[0].clone();
+    let strip = |api: &mut Fixture| {
+        let template = api.machines[0]["template"].as_object_mut().unwrap();
+        template.remove("ip4_count");
+        template.remove("ip6_count");
+    };
+    let p = s.procurement.clone().unwrap();
+    assert!(p.sole_unnamed);
+    // The same machine read without the counts: the earlier rule would accept it, the purchase may not.
+    strip(&mut api);
+    let reading = Record::Observation(api.machines[0].clone());
+    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    assert!(earlier_rule_order_matches(&p, &api.machines[0], key));
+    assert!(s.procurement_projection_live(&reading).is_err());
+    assert_eq!(commit(&mut s, reading).unwrap_err(), REFUSED);
+    // The quote's reading is refused, so no invoice is issued.
+    assert_eq!(issue_invoice(&mut s, &mut api).unwrap_err(), REFUSED);
+    assert!(s.procurement.as_ref().unwrap().payment.is_none());
+    // With the counts the invoice is issued and paid; readiness then refuses the reading without them.
+    api.machines[0] = counted;
+    assert!(
+        issue_invoice(&mut s, &mut api)
+            .unwrap_err()
+            .contains("Waiting for external payment")
+    );
+    api.payments[0]["is_paid"] = true.into();
+    api.clock += 3600;
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    strip(&mut api);
+    assert_eq!(
+        block_on(s.procurement_readiness_check(&mut api)).unwrap_err(),
+        REFUSED
+    );
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        REFUSED
+    );
+    assert!(s.procurement.as_ref().unwrap().target.is_none());
+    assert!(s.poc_target("machine-a").is_none());
+    assert_eq!(reopen(&s).procurement, s.procurement);
 }
 
 #[test]
@@ -6413,6 +6503,19 @@ fn provisioning_earlier_purchase_handoff_beside_an_unusable_ipv6_unlocks() {
         reopen(&loaded).poc_target("machine-a"),
         loaded.poc_target("machine-a")
     );
+}
+
+#[test]
+fn provisioning_earlier_purchase_hands_off_live_on_its_ipv4_beside_an_unusable_ipv6() {
+    let (mut s, mut api) = loopback_ipv6_association(true);
+    block_on(s.procurement_readiness_check(&mut api)).unwrap();
+    let target = s.procurement.as_ref().unwrap().target.clone().unwrap();
+    assert_eq!(target.host, "192.0.2.10");
+    assert_eq!(s.poc_target("machine-a").unwrap().host, "192.0.2.10");
+    let loaded = reopen(&s);
+    assert_eq!(loaded.procurement, s.procurement);
+    assert_eq!(loaded.poc_target("machine-a"), s.poc_target("machine-a"));
+    assert_eq!(api.count("POST /api/v1/vm/custom-template"), 1);
 }
 
 #[test]
@@ -6496,7 +6599,7 @@ fn provisioning_earlier_purchase_refuses_a_handoff_of_a_machine_short_of_its_ord
 #[test]
 fn provisioning_purchase_approved_under_the_marker_still_refuses_earlier_rule_records() {
     // The association and reading of a machine whose template carries no address counts.
-    let (s, _) = templateless_association(false);
+    let (s, _, _) = templateless_association(false);
     assert!(!unlocks(&s));
     // The association of a machine listing an unusable IPv6 entry.
     let (s, _) = loopback_ipv6_association(false);
@@ -6527,6 +6630,243 @@ fn provisioning_purchase_approved_under_the_marker_still_refuses_earlier_rule_re
     assert!(s.procurement_projection(&record).is_err());
     saved_by_earlier_build(&mut s, record);
     assert!(!unlocks(&s));
+}
+
+const SPARES_PAUSED: &str = "The page could not verify the other machines for this order are unpaid. Invoice issuance is paused.";
+fn without_template_counts(vm: &mut Value) {
+    let template = vm["template"].as_object_mut().unwrap();
+    template.remove("ip4_count");
+    template.remove("ip6_count");
+}
+fn spare_records(s: &Store<MemoryStorage>) -> usize {
+    purchase_events(s)
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Procurement(Record::SpareOrdersObserved { .. })
+            )
+        })
+        .count()
+}
+/// Machine 12, a copy of the machine the purchase's one create made, with `counted` template
+/// address counts or none.
+fn second_machine(api: &mut Fixture, counted: bool) {
+    let mut twelve = api.machines[0].clone();
+    twelve["id"] = json!(12);
+    if !counted {
+        without_template_counts(&mut twelve);
+    }
+    api.machines.push(twelve);
+    // Detail and empty history for every listed machine, 12 and later ones included.
+    api.any_vm_reads = true;
+}
+/// The current rule refuses machine 12's inventory row; the earlier rule accepts it.
+fn spare_needs_the_earlier_rule(s: &Store<MemoryStorage>, api: &Fixture) {
+    let p = s.procurement.as_ref().unwrap();
+    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    assert!(!order_matches(p, &api.machines[1], key));
+    assert!(earlier_rule_order_matches(p, &api.machines[1], key));
+}
+/// A purchase the earlier build approved and associated with machine 11, recording 12 as its
+/// spare, in one record (`together`) or as the association and then the spare. Neither machine's
+/// template carries the address counts. Returns the reopened store and a fixture that keeps
+/// listing both machines that way.
+fn templateless_spare(together: bool) -> (Store<MemoryStorage>, Fixture) {
+    let (mut s, mut api) = lost_custom_create(true, false, None);
+    without_template_counts(&mut api.machines[0]);
+    second_machine(&mut api, false);
+    let eleven = api.machines[0].clone();
+    if together {
+        saved_by_earlier_build(
+            &mut s,
+            Record::AssociatedWithSpares {
+                vm: eleven,
+                spare_ids: vec![12],
+            },
+        );
+    } else {
+        saved_by_earlier_build(&mut s, Record::Associated(eleven));
+        saved_by_earlier_build(&mut s, Record::SpareOrdersObserved { vm_ids: vec![12] });
+    }
+    let s = reopen(&s);
+    let p = s.procurement.as_ref().unwrap();
+    assert!(!p.sole_unnamed);
+    assert_eq!(p.vm.as_ref().unwrap()["id"], 11);
+    assert_eq!(p.duplicate_orders, [12]);
+    spare_needs_the_earlier_rule(&s, &api);
+    (s, api)
+}
+/// Resume pauses before the quote on the spare check, with nothing billed and no machine made.
+fn assert_spare_check_paused(s: &mut Store<MemoryStorage>, api: &mut Fixture, label: &str) {
+    assert_eq!(issue_invoice(s, api).unwrap_err(), SPARES_PAUSED, "{label}");
+    let p = s.procurement.as_ref().unwrap();
+    assert!(p.billing.is_none(), "{label}");
+    assert!(p.invoice.is_none(), "{label}");
+    assert!(p.payment.is_none(), "{label}");
+    assert_eq!(p.vm.as_ref().unwrap()["id"], 11, "{label}");
+    assert_eq!(p.duplicate_orders, [12], "{label}");
+    assert_eq!(api.count("POST /api/v1/vm/custom-template"), 1, "{label}");
+    assert_eq!(reopen(s).procurement, s.procurement, "{label}");
+}
+
+#[test]
+fn provisioning_earlier_purchase_with_a_templateless_recorded_spare_reaches_its_invoice() {
+    for together in [true, false] {
+        let (mut s, mut api) = templateless_spare(together);
+        let spares = spare_records(&s);
+        let lists = api.count("GET /api/v1/vm");
+        assert!(
+            issue_invoice(&mut s, &mut api)
+                .unwrap_err()
+                .contains("Waiting for external payment"),
+            "{together}"
+        );
+        let p = s.procurement.as_ref().unwrap();
+        assert_eq!(p.vm.as_ref().unwrap()["id"], 11, "{together}");
+        assert_eq!(p.duplicate_orders, [12], "{together}");
+        assert_eq!(p.payment, Some(api.payments[0].clone()), "{together}");
+        assert_eq!(spare_records(&s), spares, "{together}");
+        // Both Resumes read the inventory twice, the spare without its counts each time, and
+        // checked the spare on its inventory row and its empty history.
+        assert!(
+            api.machines
+                .iter()
+                .all(|vm| vm["template"].get("ip4_count").is_none()
+                    && vm["template"].get("ip6_count").is_none())
+        );
+        assert_eq!(api.count("GET /api/v1/vm"), lists + 4, "{together}");
+        assert_eq!(api.count("GET /api/v1/vm/12"), 0, "{together}");
+        assert_eq!(
+            api.count("GET /api/v1/vm/12/payments?limit=100&offset=0"),
+            2,
+            "{together}"
+        );
+        assert_eq!(
+            api.count("POST /api/v1/vm/custom-template"),
+            1,
+            "{together}"
+        );
+        let loaded = reopen(&s);
+        assert_eq!(loaded.procurement, s.procurement, "{together}");
+        assert_eq!(
+            reopen(&loaded).procurement,
+            loaded.procurement,
+            "{together}"
+        );
+    }
+}
+
+#[test]
+fn provisioning_earlier_purchase_still_pauses_on_a_recorded_spare_failing_another_check() {
+    // The spare was paid.
+    let (mut s, mut api) = templateless_spare(true);
+    api.machines[1]["expires"] = json!("2026-12-06T14:00:00Z");
+    assert_spare_check_paused(&mut s, &mut api, "paid spare");
+    // The spare has a payment history.
+    let (mut s, mut api) = templateless_spare(true);
+    api.read_values.insert(
+        "/api/v1/vm/12/payments?limit=100&offset=0".into(),
+        json!([fixtures::payment(12)]),
+    );
+    assert_spare_check_paused(&mut s, &mut api, "spare with history");
+    assert_eq!(
+        api.count("GET /api/v1/vm/12/payments?limit=100&offset=0"),
+        1
+    );
+    // The closing read lists a different machine under the spare's id.
+    let (mut s, mut api) = templateless_spare(true);
+    api.read_values
+        .insert("/api/v1/vm".into(), json!(api.machines.clone()));
+    api.machines[1]["created"] = json!("2026-11-06T14:00:01Z");
+    spare_needs_the_earlier_rule(&s, &api);
+    assert_spare_check_paused(&mut s, &mut api, "spare changing identity");
+    assert_eq!(api.count("GET /api/v1/vm"), 2 + 1);
+}
+
+#[test]
+fn provisioning_earlier_purchase_still_pauses_on_an_unrecorded_templateless_machine() {
+    for counted_detail in [false, true] {
+        let (mut s, mut api) = templateless_spare(true);
+        // Machine 13 has the purchase's key and was never recorded as a spare.
+        let mut thirteen = api.machines[1].clone();
+        thirteen["id"] = json!(13);
+        api.machines.push(thirteen);
+        if counted_detail {
+            // Only its inventory rows lack the counts.
+            api.read_values.insert(
+                "/api/v1/vm/13".into(),
+                fixtures::vm(&api.current_selection, 13),
+            );
+        }
+        assert_spare_check_paused(&mut s, &mut api, "unrecorded machine");
+        assert_eq!(
+            s.procurement.as_ref().unwrap().unverified_machines,
+            [13],
+            "{counted_detail}"
+        );
+    }
+}
+
+#[test]
+fn provisioning_marked_purchase_still_pauses_on_a_templateless_recorded_spare() {
+    for together in [true, false] {
+        let (mut s, mut api) = lost_custom_create(false, false, None);
+        // A marked purchase holds only a machine with its counts (an association without them
+        // refuses replay), and records a spare beside it only when a reply named it.
+        second_machine(&mut api, false);
+        let eleven = api.machines[0].clone();
+        commit(&mut s, Record::CreateAnswered { vm_id: 11 }).unwrap();
+        if together {
+            commit(
+                &mut s,
+                Record::AssociatedWithSpares {
+                    vm: eleven,
+                    spare_ids: vec![12],
+                },
+            )
+            .unwrap();
+        } else {
+            commit(&mut s, Record::Associated(eleven)).unwrap();
+            commit(&mut s, Record::SpareOrdersObserved { vm_ids: vec![12] }).unwrap();
+        }
+        let mut s = reopen(&s);
+        assert!(s.procurement.as_ref().unwrap().sole_unnamed);
+        spare_needs_the_earlier_rule(&s, &api);
+        assert_spare_check_paused(&mut s, &mut api, "marked purchase");
+    }
+}
+
+#[test]
+fn provisioning_templateless_recorded_spare_never_lets_an_association_pass() {
+    let (mut s, mut api) = lost_custom_create(true, false, None);
+    second_machine(&mut api, false);
+    // The spare's detail carries the counts: only its inventory rows lack them.
+    api.read_values.insert(
+        "/api/v1/vm/12".into(),
+        fixtures::vm(&api.current_selection, 12),
+    );
+    // A reply named 11; the earlier build recorded 12 as a spare before any association.
+    commit(&mut s, Record::CreateAnswered { vm_id: 11 }).unwrap();
+    saved_by_earlier_build(&mut s, Record::SpareOrdersObserved { vm_ids: vec![12] });
+    let mut s = reopen(&s);
+    let p = s.procurement.as_ref().unwrap();
+    assert!(!p.sole_unnamed);
+    assert!(p.vm.is_none());
+    assert_eq!(p.create_vm, Some(11));
+    assert_eq!(p.duplicate_orders, [12]);
+    spare_needs_the_earlier_rule(&s, &api);
+    assert_eq!(
+        block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
+        "Create evidence incomplete or conflicting; no order is retried."
+    );
+    let p = s.procurement.as_ref().unwrap();
+    assert!(p.vm.is_none());
+    assert!(p.billing.is_none());
+    assert_eq!(p.duplicate_orders, [12]);
+    assert_eq!(spare_records(&s), 1);
+    assert_eq!(api.count("POST /api/v1/vm/custom-template"), 1);
+    assert_eq!(reopen(&s).procurement, s.procurement);
 }
 
 mod b947;
