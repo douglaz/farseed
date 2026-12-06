@@ -6716,8 +6716,45 @@ fn provisioning_earlier_purchase_with_a_templateless_recorded_spare_reaches_its_
         let (mut s, mut api) = templateless_spare(together);
         let spares = spare_records(&s);
         let lists = api.count("GET /api/v1/vm");
+
+        let quote_route = "GET /api/v1/vm/11/renew/quote?method=lightning&intervals=1";
+        let approval = block_on(s.procurement_resume(&mut api, false));
+        let quotes = api.count(quote_route);
+        assert_eq!(
+            quotes, 1,
+            "initial renew quote for machine 11, together={together}"
+        );
         assert!(
-            issue_invoice(&mut s, &mut api)
+            approval
+                .unwrap_err()
+                .contains("Review the current initial Lightning quote"),
+            "{together}"
+        );
+
+        // Issuance rechecks the approved quote before requesting the invoice.
+        let issuance = block_on(s.procurement_resume(&mut api, true));
+        assert_eq!(
+            api.count(quote_route) - quotes,
+            1,
+            "fresh renew quote for machine 11, together={together}"
+        );
+        assert_eq!(
+            api.count("GET /api/v1/vm/12/renew/quote?method=lightning&intervals=1"),
+            0,
+            "renew quote for spare 12, together={together}"
+        );
+        assert_eq!(
+            api.count("GET /api/v1/vm/11/renew?method=lightning&intervals=1"),
+            1,
+            "invoice for machine 11, together={together}"
+        );
+        assert_eq!(
+            api.count("GET /api/v1/vm/12/renew?method=lightning&intervals=1"),
+            0,
+            "invoice for spare 12, together={together}"
+        );
+        assert!(
+            issuance
                 .unwrap_err()
                 .contains("Waiting for external payment"),
             "{together}"
