@@ -2541,6 +2541,31 @@ fn poc_reload_original_session_cannot_start_another_task_pending_or_settled() {
 }
 
 #[test]
+fn poc_start_can_be_retried_after_reopen_with_only_the_goal_committed() {
+    let mut store = enrolled();
+    let session = store.sessions[0].identity.clone();
+    let goal = "install and run a small service";
+    block_on(store.enter_goal(&session, goal.into(), None)).unwrap();
+    let before_start = store.storage.files();
+
+    let mut reopened = reopen(&store);
+    assert_eq!(reopened.sessions()[0]["goal"]["text"], goal);
+    assert!(!reopened.accepted_no_brief(&session));
+    assert!(reopened.poc.is_empty());
+    assert!(reopened.eligible_tasks().is_empty());
+    assert_eq!(reopened.storage.files(), before_start);
+
+    let task = block_on(reopened.poc_start(&session)).unwrap();
+    assert_eq!(task.start_session, session);
+    assert_eq!(task.goal, goal);
+    assert!(reopened.accepted_no_brief(&session));
+    let after_start = reopened.storage.files();
+    assert_eq!(block_on(reopened.poc_start(&session)).unwrap().id, task.id);
+    assert_eq!(reopened.storage.files(), after_start);
+    assert!(reopened.dispatch.calls.is_empty());
+}
+
+#[test]
 fn poc_start_acceptance_and_inputs_replay_atomically_even_when_append_reply_is_lost() {
     for fault in [
         Some(Fault::Fail(1)),
