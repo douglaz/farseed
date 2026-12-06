@@ -988,6 +988,11 @@ impl<S: Storage> Store<S> {
             .map(String::as_str)
     }
 
+    fn page_task_has_live_session(&self, task: &poc::Task) -> bool {
+        self.stored_session(&task.start_session)
+            .is_some_and(|session| !session.ended.get())
+    }
+
     fn page_in_use_machines(&self, latest_ended: Option<&str>) -> std::collections::BTreeSet<&str> {
         // Seed the rule with live bindings and tasks that are full independently of
         // machine use. Old unfinished tasks cannot keep each other full in a cycle.
@@ -996,9 +1001,8 @@ impl<S: Storage> Store<S> {
             .filter(|session| !session.ended.get())
             .flat_map(|session| session.bound_set.iter().map(String::as_str))
             .chain(self.poc.values().filter_map(|task| {
-                (!self.ended_sessions.contains(&task.start_session)
-                    || latest_ended == Some(task.id.as_str()))
-                .then_some(task.machine.as_str())
+                (self.page_task_has_live_session(task) || latest_ended == Some(task.id.as_str()))
+                    .then_some(task.machine.as_str())
             }))
             .collect()
     }
@@ -1006,11 +1010,11 @@ impl<S: Storage> Store<S> {
     fn page_task_is_full(
         &self,
         task: &poc::Task,
-        in_use: &std::collections::BTreeSet<&str>,
+        latest_on_machine: Option<&str>,
         latest_ended: Option<&str>,
     ) -> bool {
-        (!task.ended() && in_use.contains(task.machine.as_str()))
-            || !self.ended_sessions.contains(&task.start_session)
+        self.page_task_has_live_session(task)
+            || latest_on_machine == Some(task.id.as_str())
             || latest_ended == Some(task.id.as_str())
     }
 
@@ -3030,22 +3034,30 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 // Session authority checks above can retire bindings during this report.
                 let in_use = store.page_in_use_machines(latest_ended);
                 // Task ids are random; the page orders finished tasks by when they were created.
-                let ranks: std::collections::BTreeMap<&str, usize> = store
-                    .poc_creation_order
-                    .iter()
-                    .enumerate()
-                    .map(|(rank, id)| (id.as_str(), rank))
-                    .collect();
+                let mut ranks = std::collections::BTreeMap::new();
+                let mut latest_on_in_use_machines = std::collections::BTreeMap::new();
+                for (rank, id) in store.poc_creation_order.iter().enumerate() {
+                    ranks.insert(id.as_str(), rank);
+                    if let Some(task) = store.poc.get(id)
+                        && in_use.contains(task.machine.as_str())
+                    {
+                        latest_on_in_use_machines.insert(task.machine.as_str(), id.as_str());
+                    }
+                }
                 report["tasks"] = serde_json::to_value(
                     store
                         .poc
                         .values()
                         .map(|task| {
-                            let mut view = if store.page_task_is_full(task, &in_use, latest_ended) {
-                                store.poc_task_view(task)
-                            } else {
-                                task.summary_view()
-                            };
+                            let latest_on_machine = latest_on_in_use_machines
+                                .get(task.machine.as_str())
+                                .copied();
+                            let mut view =
+                                if store.page_task_is_full(task, latest_on_machine, latest_ended) {
+                                    store.poc_task_view(task)
+                                } else {
+                                    store.poc_task_summary_view(task)
+                                };
                             view["creation_rank"] = json!(ranks.get(task.id.as_str()));
                             view
                         })
@@ -3606,7 +3618,7 @@ mod tests {
             ("z-old-ended", "fixture", Abandoned, true, false),
             ("old-unused-ended", "fixture-3", Complete, true, false),
             ("latest-ended", "fixture", Complete, true, true),
-            ("never-ended-session", "fixture-2", Paused, false, true),
+            ("never-ended-session", "fixture-2", Paused, false, false),
             ("unfinished-on-latest", "fixture", Paused, true, true),
             ("unfinished-on-binding", "other", Paused, true, true),
             ("unfinished-unused", "fixture-3", Paused, true, false),
@@ -3648,7 +3660,7 @@ mod tests {
             .filter(|card| card["summary"] != true)
             .map(|card| card["machine"].as_str().unwrap())
             .collect();
-        assert_eq!(in_use, ["fixture", "fixture-2", "other"]);
+        assert_eq!(in_use, ["fixture", "other"]);
 
         // A binding exhausted by delivery's authority check still selects the full
         // delivery card, but no longer keeps an old unfinished task full.
@@ -3678,6 +3690,100 @@ mod tests {
         assert_eq!(card["summary"], true);
         assert_eq!(first_lookups, 1);
         PAGE_LATEST_ENDED_LOOKUPS.with(|lookups| assert_eq!(lookups.get() - first_lookups, 1));
+    }
+
+    #[test]
+    fn page_report_compacts_unfinished_tasks_from_retired_sessions() {
+        const OLD_TASKS: usize = 24;
+        let (storage, mut store) = store(PASS, 0);
+        block_on(store.seed_backup(allocation::Completion::Skipped)).unwrap();
+        let machines: Vec<_> = (0..=OLD_TASKS).map(|n| format!("fixture-{n}")).collect();
+        let template = crate::dispatch::fixture_setup().remove(0);
+        let entries = machines
+            .iter()
+            .map(|machine| crate::dispatch::MachineEntry {
+                machine: machine.clone(),
+                ..template.clone()
+            })
+            .collect();
+        block_on(store.approve_setup(entries)).unwrap();
+        block_on(
+            store.set_inference_account(crate::credential::InferenceAccountCredential::new(
+                b"fixture-account-private-value".to_vec(),
+            )),
+        )
+        .unwrap();
+
+        let mut current = None;
+        for (n, machine) in machines.iter().enumerate() {
+            store.fixture_requirements(machine);
+            let session = block_on(store.admit_fixture(machine)).unwrap();
+            store.synthetic_confirm_limits(100).unwrap();
+            block_on(store.enter_goal(&session, "check the service".into(), None)).unwrap();
+            block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+            let task = block_on(store.poc_create(&session)).unwrap();
+            let task = block_on(store.poc_change(
+                &task.id,
+                task.revision,
+                poc::Change::Pause("waiting for a service check".into()),
+            ))
+            .unwrap();
+            if n < OLD_TASKS {
+                store
+                    .synthetic_session_transition(&session, "exhausted")
+                    .unwrap();
+                assert!(store.stored_session(&session).unwrap().ended.get());
+                assert!(store.poc_authority(&task.id, &session).is_err());
+            } else {
+                current = Some(task.id);
+            }
+        }
+        assert!(store.ended_sessions.is_empty());
+        let current = current.unwrap();
+        let mut local = Local::new(storage, kdf());
+        local.state = State::Unlocked(Box::new(store));
+        let report = local.report(None);
+        let cards = report["tasks"].as_array().unwrap();
+        assert_eq!(cards.len(), OLD_TASKS + 1);
+        let full: Vec<_> = cards
+            .iter()
+            .filter(|card| card.get("completed").is_some())
+            .collect();
+        assert_eq!(full.len(), 1, "only the current session needs a full card");
+        assert_eq!(full[0]["id"], current);
+        for card in cards.iter().filter(|card| card["id"] != current) {
+            assert_eq!(card["summary"], true);
+            assert_eq!(card["status"], "paused");
+            assert_eq!(card["pause_reason"], "waiting for a service check");
+        }
+    }
+
+    #[test]
+    fn page_report_compacts_older_attempts_on_a_machine_in_use() {
+        let (storage, mut store) = admitted_store(PASS, 0);
+        let mut attempts = Vec::new();
+        for _ in 0..3 {
+            let session = block_on(store.admit_fixture("fixture")).unwrap();
+            block_on(store.enter_goal(&session, "check the service".into(), None)).unwrap();
+            block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+            let task = block_on(store.poc_create(&session)).unwrap();
+            assert!(!task.ended());
+            attempts.push(task.id);
+            block_on(store.end_session(&session)).unwrap();
+        }
+        block_on(store.admit_fixture("fixture")).unwrap();
+
+        let mut local = Local::new(storage, kdf());
+        local.state = State::Unlocked(Box::new(store));
+        let report = local.report(None);
+        let cards = report["tasks"].as_array().unwrap();
+        assert_eq!(cards.len(), attempts.len());
+        let full: Vec<_> = cards
+            .iter()
+            .filter(|card| card.get("completed").is_some())
+            .collect();
+        assert_eq!(full.len(), 1, "only the latest attempt needs a full card");
+        assert_eq!(full[0]["id"], attempts.last().unwrap().as_str());
     }
 
     fn reopen(files: &Files, passphrase: &str) -> Result<Store<MemoryStorage>, String> {

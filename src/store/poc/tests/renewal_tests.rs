@@ -1407,6 +1407,44 @@ fn poc_ai_key_renewal_r2_oversized_list_falls_back_to_delete() {
 }
 
 #[test]
+fn page_report_keeps_retirement_outcome_in_compact_renewal() {
+    let (mut runtime, task) = checked_renewal(true);
+    block_on(crate::poc::key_renewal::retire(&mut RetireRuntime {
+        runtime: &mut runtime,
+        task: task.clone(),
+        account: "operator",
+    }))
+    .unwrap();
+    let full = runtime.store.poc_task_view(&task);
+    assert_eq!(full["ai_key_retirement"], "revoked");
+    let message = full["ai_key_retirement_message"].as_str().unwrap();
+
+    block_on(runtime.store.end_session(&task.start_session)).unwrap();
+    let session = fresh(&mut runtime.store);
+    block_on(
+        runtime
+            .store
+            .enter_goal(&session, "Check the service".into(), None),
+    )
+    .unwrap();
+    block_on(runtime.store.poc_start(&session)).unwrap();
+
+    let mut local = Local::new(runtime.store.storage.clone(), Fixed);
+    local.state = State::Unlocked(Box::new(runtime.store));
+    let report = local.report(None);
+    let card = report["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == task.id)
+        .unwrap();
+    assert_eq!(card["summary"], true);
+    assert_eq!(card["ai_key_retirement"], "revoked");
+    assert_eq!(card["ai_key_retirement_message"], message);
+    assert!(card.get("completed").is_none());
+}
+
+#[test]
 fn poc_ai_key_renewal_r2_ended_session_recovers_same_task_and_retirement() {
     for pending_removal in [false, true] {
         let (mut runtime, mut task) = checked_renewal(true);
