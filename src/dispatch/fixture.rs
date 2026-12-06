@@ -4,6 +4,44 @@
 use super::*;
 use crate::store::{OperationError, Storage, Store};
 
+thread_local! {
+    pub(crate) static TERMINAL_RECORD_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The terminal log in host tests counts each record an iterator or index reads.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(transparent)]
+pub struct MeasuredTerminals(Vec<TerminalRecord>);
+
+impl MeasuredTerminals {
+    pub(super) fn push(&mut self, record: TerminalRecord) {
+        self.0.push(record);
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &TerminalRecord> {
+        self.0.iter().inspect(|_| {
+            TERMINAL_RECORD_VISITS.update(|count| count + 1);
+        })
+    }
+}
+
+impl std::ops::Index<usize> for MeasuredTerminals {
+    type Output = TerminalRecord;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        TERMINAL_RECORD_VISITS.update(|count| count + 1);
+        &self.0[index]
+    }
+}
+
 #[derive(Default)]
 pub struct Vendor {
     pub received: Vec<OperationIntent>,

@@ -681,9 +681,8 @@ impl<S: Storage> Store<S> {
     pub(super) fn command_obligation_met(&self, task: &Task, command: &UnmetCommand) -> bool {
         self.command_obligation_calls(task, command).any(|id| {
             self.dispatch
-                .terminals
-                .iter()
-                .any(|terminal| terminal.terminal.call == id && terminal.number > command.created)
+                .terminal_number(id)
+                .is_some_and(|number| number > command.created)
                 || self.dispatch.calls.get(&id).is_some_and(|call| {
                     matches!(call.state, CallState::Background { observation } if observation > command.created)
                 })
