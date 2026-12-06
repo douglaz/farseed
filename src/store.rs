@@ -2573,13 +2573,39 @@ impl<S: Storage> Journal for Store<S> {
         &mut self,
         evidence: &crate::jobs::Evidence,
     ) -> Result<crate::jobs::Report, String> {
-        let intent = self.dispatch.calls.get(&evidence.call).map(|c| &c.intent);
+        let call = self.dispatch.calls.get(&evidence.call);
+        let intent = call.map(|c| &c.intent);
         let report = self.job_report(
             evidence,
             Some(self.next),
             intent.map_or("", |i| i.machine.as_str()),
             intent.map_or("", |i| i.command.as_str()),
         )?;
+        if matches!(
+            report.state,
+            crate::jobs::State::Running | crate::jobs::State::Background
+        ) && call.is_some_and(|call| {
+            call.state == crate::dispatch::CallState::Unresolved
+                && call.intent.job.as_ref() == Some(&evidence.job)
+        }) && self.poc.values().any(|task| {
+            task.verification_pending()
+                .is_some_and(|pending| pending.call == evidence.call && pending.job == evidence.job)
+        }) {
+            // A verification needs its exit. Live evidence, including the runner's
+            // background marker, cannot be replayed or release the command hold.
+            if self
+                .dispatch
+                .launches
+                .get(&evidence.call)
+                .is_some_and(|fence| !fence.attempted && !fence.resent)
+            {
+                return Err("live verification record precedes the saved launch attempt".into());
+            }
+            return Ok(crate::jobs::Report {
+                number: None,
+                ..report
+            });
+        }
         let terminal = report.state == crate::jobs::State::Finished;
         let mut report = self
             .dispatch

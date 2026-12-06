@@ -292,11 +292,12 @@ impl<S: Storage> Store<S> {
             ]
             .iter()
             .any(|flag| read[*flag] == true)
-            || !self.page_decides(task)
-            || self
-                .dispatch
-                .unresolved(&crate::dispatch::Resource::Entry(task.machine.clone()))
-                != [pending.call]
+            || (!task.waiting_for_verification()
+                && (!self.page_decides(task)
+                    || self
+                        .dispatch
+                        .unresolved(&crate::dispatch::Resource::Entry(task.machine.clone()))
+                        != [pending.call]))
         {
             return None;
         }

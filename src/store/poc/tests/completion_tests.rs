@@ -794,6 +794,325 @@ fn completion_pending_disposed_read_stays_unknown_until_full_recheck() {
 }
 
 #[test]
+fn poc_confirmed_running_verification_keeps_waiting_after_reload() {
+    let (mut fixture, task, session) = Fixture::new();
+    let mut store = fixture.store.borrow_mut();
+    let task = finish_request(&mut store, &task, done());
+    let task = change(&mut store, &task, Change::PrepareCheck);
+    assert!(task.proposal.as_ref().unwrap().check.is_some());
+    append(&mut store, &task, &session);
+    let pending = store.poc_task(&task.id).unwrap();
+    let identity = pending.pending.as_ref().unwrap();
+    let job = identity.job.clone();
+    super::interruption_tests::reserve(
+        &mut store,
+        &crate::dispatch::LaunchAttempt {
+            call: identity.call,
+            job: job.clone(),
+        },
+        false,
+    );
+    drop(store);
+    fixture.remote.borrow_mut().sends.insert(job.clone(), 1);
+    fixture
+        .remote
+        .borrow_mut()
+        .records
+        .insert(job.clone(), record(&pending, None, ""));
+
+    let session = fixture.reload();
+    let waiting = block_on(run::drive(
+        &mut fixture,
+        &mut Script::default(),
+        &task.id,
+        &session,
+    ))
+    .unwrap();
+
+    assert_eq!(waiting.status, Status::Waiting);
+    assert_eq!(
+        waiting.pause_reason.as_deref(),
+        Some(crate::poc::wait::VERIFICATION_RUNNING)
+    );
+    assert_eq!(waiting.pending, pending.pending);
+    assert!(waiting.verdict.is_none());
+    assert_eq!(waiting.verification, pending.verification);
+    assert_eq!(waiting.requests, pending.requests);
+    assert!(fixture.store.borrow().eligible_tasks().contains(&waiting));
+    assert!(fixture.store.borrow().dispatch.jobs.is_empty());
+    assert_eq!(
+        fixture.remote.borrow().reads.as_slice(),
+        std::slice::from_ref(&job)
+    );
+
+    let waiting_revision = waiting.revision;
+    let waiting_next = fixture.store.borrow().next;
+
+    // The runner's five-minute marker still describes a live check. A fresh read
+    // can later pick up its exit without settling or launching any other call here.
+    let crate::jobs::Record::Present {
+        machine,
+        command,
+        boot,
+        current_boot,
+        pid,
+        ..
+    } = record(&pending, None, "")
+    else {
+        unreachable!()
+    };
+    fixture.remote.borrow_mut().records.insert(
+        job.clone(),
+        crate::jobs::Record::Background {
+            machine,
+            command,
+            boot,
+            current_boot,
+            pid,
+            alive: true,
+            stdout: String::new(),
+            stderr: String::new(),
+        },
+    );
+    let waiting = block_on(run::drive(
+        &mut fixture,
+        &mut Script::default(),
+        &task.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(waiting.status, Status::Waiting);
+    assert_eq!(waiting.pending, pending.pending);
+    assert_eq!(waiting.revision, waiting_revision);
+    assert_eq!(fixture.store.borrow().next, waiting_next);
+    assert!(fixture.store.borrow().dispatch.jobs.is_empty());
+    assert!(fixture.store.borrow().eligible_tasks().contains(&waiting));
+
+    fixture
+        .remote
+        .borrow_mut()
+        .records
+        .insert(job.clone(), record(&pending, Some(0), ""));
+    let complete = block_on(run::drive(
+        &mut fixture,
+        &mut Script::default(),
+        &task.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(complete.status, Status::Complete);
+    assert!(complete.pending.is_none());
+    assert_eq!(complete.verification[0].job, job);
+    assert_eq!(complete.verification[0].exit_status, Some(0));
+    assert_eq!(complete.requests, pending.requests);
+    let remote = fixture.remote.borrow();
+    assert_eq!(remote.reads, [job.clone(), job.clone(), job.clone()]);
+    assert_eq!(remote.sends, [(job, 1)].into());
+}
+
+#[test]
+fn poc_running_verification_pauses_on_the_first_missing_read() {
+    assert_running_verification_pauses_on_missing(false);
+}
+
+#[test]
+fn poc_running_verification_pauses_on_missing_after_an_unreachable_read() {
+    assert_running_verification_pauses_on_missing(true);
+}
+
+fn assert_running_verification_pauses_on_missing(unreachable_before_missing: bool) {
+    let (mut fixture, task, session) = Fixture::new();
+    let mut store = fixture.store.borrow_mut();
+    let task = finish_request(&mut store, &task, done());
+    let task = change(&mut store, &task, Change::PrepareCheck);
+    append(&mut store, &task, &session);
+    let task = store.poc_task(&task.id).unwrap();
+    let pending = task.pending.as_ref().unwrap();
+    super::interruption_tests::reserve(
+        &mut store,
+        &crate::dispatch::LaunchAttempt {
+            call: pending.call,
+            job: pending.job.clone(),
+        },
+        false,
+    );
+    drop(store);
+    fixture
+        .remote
+        .borrow_mut()
+        .sends
+        .insert(pending.job.clone(), 1);
+    fixture
+        .remote
+        .borrow_mut()
+        .records
+        .insert(pending.job.clone(), record(&task, None, ""));
+
+    let waiting = block_on(run::resume(
+        &mut fixture,
+        &mut Script::default(),
+        &task.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(waiting.status, Status::Waiting);
+    if unreachable_before_missing {
+        fixture.unreachable = true;
+        let unreachable = block_on(run::resume(
+            &mut fixture,
+            &mut Script::default(),
+            &task.id,
+            &session,
+        ))
+        .unwrap();
+        assert_eq!(unreachable.status, Status::Waiting);
+        assert_eq!(
+            unreachable.pause_reason.as_deref(),
+            Some(crate::poc::wait::UNREACHABLE)
+        );
+        fixture.unreachable = false;
+    }
+    fixture.drop_after_missing = true;
+    fixture.remote.borrow_mut().records.remove(&pending.job);
+
+    let paused = block_on(run::resume(
+        &mut fixture,
+        &mut Script::default(),
+        &task.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(paused.status, Status::Paused);
+    assert_eq!(paused.pending, task.pending);
+    if unreachable_before_missing {
+        assert!(paused.inspection_record > waiting.inspection_record);
+    } else {
+        assert_eq!(paused.inspection_record, waiting.inspection_record);
+    }
+    let store = fixture.store.borrow();
+    assert_eq!(store.dispatch.jobs.len(), 1);
+    let offer = store.poc_disposition_offer(&task.id, &session).unwrap();
+    assert_eq!(offer.pending, *pending);
+    assert_eq!(offer.read, crate::jobs::State::Missing);
+    let remote = fixture.remote.borrow();
+    assert_eq!(remote.reads, [pending.job.clone(), pending.job.clone()]);
+    assert_eq!(remote.sends, [(pending.job.clone(), 1)].into());
+}
+
+#[test]
+fn poc_verification_pauses_on_missing_after_recovery_consumes_the_reservation() {
+    let (mut fixture, task, session) = Fixture::new();
+    let mut store = fixture.store.borrow_mut();
+    let task = finish_request(&mut store, &task, done());
+    let task = change(&mut store, &task, Change::PrepareCheck);
+    append(&mut store, &task, &session);
+    let task = store.poc_task(&task.id).unwrap();
+    let pending = task.pending.as_ref().unwrap();
+    evidence(&mut store, &task, crate::jobs::Record::Missing);
+    assert!(store.poc_may_recover_missing_launch(&task));
+    super::interruption_tests::reserve(
+        &mut store,
+        &crate::dispatch::LaunchAttempt {
+            call: pending.call,
+            job: pending.job.clone(),
+        },
+        true,
+    );
+    assert!(!store.poc_may_recover_missing_launch(&task));
+    drop(store);
+
+    fixture
+        .remote
+        .borrow_mut()
+        .sends
+        .insert(pending.job.clone(), 1);
+    fixture.drop_after_missing = true;
+    let paused = block_on(run::resume(
+        &mut fixture,
+        &mut Script::default(),
+        &task.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(paused.status, Status::Paused);
+    assert_eq!(paused.pending, task.pending);
+    let offer = fixture
+        .store
+        .borrow()
+        .poc_disposition_offer(&task.id, &session)
+        .unwrap();
+    assert_eq!(offer.pending, *pending);
+    assert_eq!(offer.read, crate::jobs::State::Missing);
+    let remote = fixture.remote.borrow();
+    assert_eq!(remote.reads.as_slice(), std::slice::from_ref(&pending.job));
+    assert_eq!(remote.sends, [(pending.job.clone(), 1)].into());
+}
+
+#[test]
+fn poc_verification_liveness_requires_a_fresh_matching_observation() {
+    let mut store = declared(declaration(false));
+    let task = begin(&mut store, vec![]);
+    let task = change(&mut store, &task, Change::PrepareCheck);
+    append(&mut store, &task, &task.start_session);
+    let task = store.poc_task(&task.id).unwrap();
+    let pending = task.pending.as_ref().unwrap();
+    let mut evidence = crate::jobs::Evidence {
+        call: pending.call,
+        job: pending.job.clone(),
+        record: record(&task, None, ""),
+    };
+    assert!(block_on(store.job_evidence(&evidence)).is_err());
+    super::interruption_tests::reserve(
+        &mut store,
+        &crate::dispatch::LaunchAttempt {
+            call: pending.call,
+            job: pending.job.clone(),
+        },
+        false,
+    );
+    let report = block_on(store.job_evidence(&evidence)).unwrap();
+    assert!(report.number.is_none());
+    assert_eq!(
+        store.dispatch.calls[&pending.call].state,
+        crate::dispatch::CallState::Unresolved
+    );
+    let value = serde_json::to_value(report).unwrap();
+    assert!(run::verification_running(
+        &task,
+        std::slice::from_ref(&value)
+    ));
+    for (field, replacement) in [
+        ("call", json!(pending.call + 1)),
+        ("job", json!("another-job")),
+        ("historical", json!(true)),
+        ("failed", json!(true)),
+        ("actionable", json!(false)),
+        ("number", json!(1)),
+    ] {
+        let mut altered = value.clone();
+        altered[field] = replacement;
+        assert!(!run::verification_running(&task, &[altered]), "{field}");
+    }
+    if let crate::jobs::Record::Present { command, .. } = &mut evidence.record {
+        *command = hex::encode("different-command");
+    }
+    let report = block_on(store.job_evidence(&evidence)).unwrap();
+    assert!(!run::verification_running(
+        &task,
+        &[serde_json::to_value(report).unwrap()]
+    ));
+    if let crate::jobs::Record::Present { current_boot, .. } = &mut evidence.record {
+        *current_boot = "different-boot".into();
+    }
+    let report = block_on(store.job_evidence(&evidence)).unwrap();
+    assert_eq!(report.state, crate::jobs::State::Ended);
+    assert!(!run::verification_running(
+        &task,
+        &[serde_json::to_value(report).unwrap()]
+    ));
+}
+
+#[test]
 fn poc_unreachable_check_waits_unprefixed_and_other_reasons_still_pause() {
     for unreachable in [true, false] {
         let mut store = declared(declaration(true));
