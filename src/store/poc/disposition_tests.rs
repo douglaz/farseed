@@ -88,6 +88,178 @@ fn assert_result(task: &Task, offer: &Confirmation, number: u64, continuation: C
     assert!(!result.to_string().contains("exit_status"));
 }
 
+fn pending_obligation() -> (Store<MemoryStorage>, Task) {
+    let (mut store, _, offer) = pending();
+    let task = accept(&mut store, &offer, Continuation::AsIfNotDone);
+    append(&mut store, &task, &task.start_session);
+    let task = store.poc_task(&task.id).unwrap();
+    assert_eq!(task.unmet_commands.len(), 1);
+    (store, task)
+}
+
+#[test]
+fn poc_command_obligation_projection_cost_is_independent_of_terminal_history() {
+    use crate::dispatch::Terminal;
+    use crate::dispatch::fixture::TERMINAL_RECORD_VISITS;
+
+    let (mut store, task) = pending_obligation();
+    let first = store.next;
+    let mut visits = |range: std::ops::Range<u64>| {
+        let mut projection_number = first + 2 * range.end;
+        for index in range {
+            let call = first + 2 * index;
+            store
+                .dispatch
+                .intent(
+                    call,
+                    Intent {
+                        call,
+                        machine: "unrelated".into(),
+                        command: hex::encode("unrelated-command"),
+                        approval: Some(Approval::LegacyCommand),
+                        job: None,
+                        provenance: None,
+                    },
+                )
+                .unwrap();
+            store
+                .dispatch
+                .terminal(
+                    call + 1,
+                    Terminal {
+                        call,
+                        exit_status: 0,
+                    },
+                )
+                .unwrap();
+        }
+        let mut projected = task.clone();
+        [
+            Change::Inspect,
+            Change::Wait {
+                why: crate::poc::wait::UNREACHABLE.into(),
+                running: true,
+            },
+        ]
+        .map(|change| {
+            TERMINAL_RECORD_VISITS.set(0);
+            projected = store
+                .project_poc_task(
+                    projection_number,
+                    &Record::Change {
+                        id: task.id.clone(),
+                        expected: projected.revision,
+                        change,
+                    },
+                    projected.clone(),
+                )
+                .unwrap();
+            assert_eq!(projected.unmet_commands, task.unmet_commands);
+            projection_number += 1;
+            TERMINAL_RECORD_VISITS.get()
+        })
+    };
+
+    let short_history = visits(0..1);
+    let long_history = visits(1..1_024);
+    assert_eq!(
+        long_history, short_history,
+        "Inspect and Wait terminal record visits"
+    );
+    assert_eq!(short_history, [0, 0]);
+}
+
+#[test]
+fn poc_command_obligation_requires_later_matching_evidence_after_replay_too() {
+    use crate::dispatch::Terminal;
+
+    enum Evidence {
+        JobTerminal,
+        LateTerminal,
+        Background,
+    }
+
+    for kind in [
+        Evidence::JobTerminal,
+        Evidence::LateTerminal,
+        Evidence::Background,
+    ] {
+        let (mut store, task) = pending_obligation();
+        let command = &task.unmet_commands[0];
+        let call = task.pending.as_ref().unwrap().call;
+        assert!(!store.command_obligation_met(&task, command));
+        if matches!(kind, Evidence::LateTerminal) {
+            let disposition = Disposition {
+                machine: task.machine.clone(),
+                calls: vec![call],
+                continuation: Continuation::Abandonment,
+                uncertainty: "The command may have run.".into(),
+            };
+            assert!(matches!(
+                block_on(store.dispose(disposition)).unwrap(),
+                DispositionReport::Accepted { .. }
+            ));
+            assert!(!store.command_obligation_met(&task, command));
+        }
+
+        let number = store.next;
+        match kind {
+            Evidence::JobTerminal => evidence(&mut store, &task, record(&task, Some(0), "")),
+            Evidence::LateTerminal => {
+                assert_eq!(
+                    block_on(store.terminal(&Terminal {
+                        call,
+                        exit_status: 7
+                    })),
+                    Ok(number)
+                );
+                assert!(matches!(
+                    store.dispatch.calls[&call].state,
+                    CallState::Disposed { .. }
+                ));
+            }
+            Evidence::Background => evidence(
+                &mut store,
+                &task,
+                crate::jobs::Record::Background {
+                    machine: hex::encode(&command.machine),
+                    command: hex::encode(&command.command),
+                    boot: "boot-one".into(),
+                    current_boot: "boot-one".into(),
+                    pid: 123,
+                    alive: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
+            ),
+        }
+
+        for store in [&store, &reopen(&store)] {
+            let task = store.poc_task(&task.id).unwrap();
+            assert!(store.command_obligation_met(&task, command));
+            for unmatched in [
+                UnmetCommand {
+                    created: number + 1,
+                    ..command.clone()
+                },
+                UnmetCommand {
+                    machine: "other-machine".into(),
+                    ..command.clone()
+                },
+                UnmetCommand {
+                    command: format!("{} ", command.command),
+                    ..command.clone()
+                },
+            ] {
+                assert!(
+                    !store.command_obligation_met(&task, &unmatched),
+                    "{unmatched:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn poc_disposition_both_assumptions_live_equal_replay_and_late_evidence() {
     for continuation in [Continuation::AsIfDone, Continuation::AsIfNotDone] {

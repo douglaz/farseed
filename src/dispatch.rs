@@ -3,7 +3,7 @@
 //! and destructive dispositions are both derived from committed records.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod setup;
 mod typed;
@@ -230,7 +230,10 @@ pub struct Dispatch {
     pub(crate) purchase_approvals: BTreeMap<String, u64>,
     pub intent_order: Vec<u64>,
     pub calls: BTreeMap<u64, Call>,
+    #[cfg(not(all(test, not(target_arch = "wasm32"))))]
     pub terminals: Vec<TerminalRecord>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub terminals: fixture::MeasuredTerminals,
     pub dispositions: Vec<DispositionRecord>,
     pub standing: BTreeMap<String, DispositionRecord>,
     pub jobs: Vec<crate::jobs::Report>,
@@ -245,7 +248,8 @@ pub struct Dispatch {
     // in live operation and replay. They never replace call state or authority.
     command_jobs: std::rc::Rc<std::collections::BTreeSet<String>>,
     command_sessions: std::rc::Rc<std::collections::BTreeSet<String>>,
-    terminal_calls: std::rc::Rc<std::collections::BTreeSet<u64>>,
+    // Highest terminal record number for each call, including late evidence on disposed calls.
+    terminal_numbers: std::rc::Rc<HashMap<u64, u64>>,
     // Unresolved calls by resource, so holds never walk the whole intent order.
     unresolved_calls: BTreeMap<Resource, std::collections::BTreeSet<u64>>,
     // Each call's latest job report, by its index in `jobs`.
@@ -464,9 +468,16 @@ impl Dispatch {
         }
         self.resolved(terminal.call);
         // Later evidence is shown but cannot reopen a disposed call or remove its disposition.
-        std::rc::Rc::make_mut(&mut self.terminal_calls).insert(terminal.call);
+        std::rc::Rc::make_mut(&mut self.terminal_numbers)
+            .entry(terminal.call)
+            .and_modify(|latest| *latest = (*latest).max(number))
+            .or_insert(number);
         self.terminals.push(TerminalRecord { number, terminal });
         Ok(())
+    }
+
+    pub(crate) fn terminal_number(&self, call: u64) -> Option<u64> {
+        self.terminal_numbers.get(&call).copied()
     }
 
     pub(crate) fn check_terminal(&self, terminal: &Terminal) -> Result<(), String> {
@@ -560,7 +571,7 @@ impl Dispatch {
         if matches!(
             call.state,
             CallState::Cancelled | CallState::Finished { .. } | CallState::Background { .. }
-        ) || self.terminal_calls.contains(&evidence.call)
+        ) || self.terminal_numbers.contains_key(&evidence.call)
         {
             return Err("job evidence names a cancelled or already finished call".into());
         }
