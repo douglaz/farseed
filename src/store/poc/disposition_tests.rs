@@ -929,6 +929,180 @@ fn poc_disposition_incomplete_and_ended_reads_preserve_unknown_outcomes() {
 }
 
 #[test]
+fn poc_disposition_as_if_not_done_incomplete_blocks_delivery() {
+    assert_as_if_not_done_blocks_delivery(crate::jobs::State::Incomplete);
+}
+
+#[test]
+fn poc_disposition_as_if_not_done_ended_blocks_delivery() {
+    assert_as_if_not_done_blocks_delivery(crate::jobs::State::Ended);
+}
+
+fn assert_as_if_not_done_blocks_delivery(read: crate::jobs::State) {
+    let (mut fixture, offer) = recovery_offer(read);
+    let disposed = accept(
+        &mut fixture.store.borrow_mut(),
+        &offer,
+        Continuation::AsIfNotDone,
+    );
+    assert_eq!(fixture.reload(), offer.session);
+    assert_eq!(fixture.task(&offer.task), disposed);
+
+    let mut model = Script::one("done", done());
+    let result = block_on(run::drive(
+        &mut fixture,
+        &mut model,
+        &offer.task,
+        &offer.session,
+    ))
+    .unwrap();
+    assert_eq!(model.seen, [disposed.completed]);
+    assert_eq!(result.checks, ["ss -H -n -l -t -u"]);
+    assert_eq!(result.verification[0].exit_status, Some(0));
+    assert_eq!(
+        fixture.remote.borrow().sends,
+        [(result.verification[0].job.clone(), 1)].into()
+    );
+    assert_recovery_finding(&result);
+}
+
+const RECOVERY_COMMAND: &str = "touch /etc/example-configured";
+
+fn recovery_offer(read: crate::jobs::State) -> (Fixture, Confirmation) {
+    let (fixture, task, session) = Fixture::new();
+    let offer = {
+        let mut store = fixture.store.borrow_mut();
+        assert!(task.template.is_none());
+        // This file is outside the declaration. The only harness read checks listeners.
+        let task = completion_tests::finish_request(&mut store, &task, exec(RECOVERY_COMMAND));
+        // Commit only the intent. The command never executes in the fixture.
+        append(&mut store, &task, &session);
+        let task = store.poc_task(&task.id).unwrap();
+        let unknown = match read {
+            crate::jobs::State::Incomplete => crate::jobs::Record::Incomplete {
+                machine: Some(hex::encode(&task.machine)),
+                command: Some(hex::encode(RECOVERY_COMMAND)),
+            },
+            crate::jobs::State::Ended => {
+                let mut ended = record(&task, None, "");
+                if let crate::jobs::Record::Present { alive, .. } = &mut ended {
+                    *alive = false;
+                }
+                ended
+            }
+            _ => unreachable!(),
+        };
+        evidence(&mut store, &task, unknown);
+        let task = change(
+            &mut store,
+            &task,
+            Change::Pause("outcome unresolved".into()),
+        );
+        let offer = store.poc_disposition_offer(&task.id, &session).unwrap();
+        assert_eq!(offer.read, read);
+        offer
+    };
+    (fixture, offer)
+}
+
+fn assert_recovery_finding(task: &Task) {
+    assert_eq!(
+        task.verdict.as_deref(),
+        Some(crate::poc::completion::FINDINGS)
+    );
+    assert_eq!(task.status, Status::Paused);
+    let [finding] = task.findings.as_slice() else {
+        panic!("expected one recovery finding, got {:?}", task.findings);
+    };
+    assert_eq!(finding.field, crate::delivery::FieldId::UnmetCommand);
+    assert!(finding.detail.contains(RECOVERY_COMMAND));
+    assert!(finding.detail.contains("unknown"));
+}
+
+fn recovery_handover(fixture: &mut Fixture, offer: &Confirmation, call_id: &str) -> Task {
+    block_on(run::drive(
+        fixture,
+        &mut Script::one(call_id, done()),
+        &offer.task,
+        &offer.session,
+    ))
+    .unwrap()
+}
+
+#[test]
+fn poc_disposition_as_if_not_done_matching_exit_zero_clears_finding() {
+    assert_recovery_rerun(0);
+}
+
+#[test]
+fn poc_disposition_as_if_not_done_matching_nonzero_exit_keeps_finding() {
+    assert_recovery_rerun(7);
+}
+
+fn assert_recovery_rerun(exit: u32) {
+    let (mut fixture, offer) = recovery_offer(crate::jobs::State::Incomplete);
+    accept(
+        &mut fixture.store.borrow_mut(),
+        &offer,
+        Continuation::AsIfNotDone,
+    );
+    let handed_over = recovery_handover(&mut fixture, &offer, "first-done");
+    assert_recovery_finding(&handed_over);
+
+    fixture.exit = exit;
+    let ran = block_on(run::resume(
+        &mut fixture,
+        &mut Script::one("rerun", exec(RECOVERY_COMMAND)),
+        &offer.task,
+        &offer.session,
+    ))
+    .unwrap();
+    assert_eq!(
+        ran.completed.last().unwrap().2["content"]["exit_status"],
+        exit
+    );
+    fixture.exit = 0;
+    let result = recovery_handover(&mut fixture, &offer, "second-done");
+    if exit == 0 {
+        assert_eq!(
+            result.verdict.as_deref(),
+            Some(crate::poc::completion::DELIVERED)
+        );
+        assert_eq!(result.status, Status::Complete);
+        assert!(result.findings.is_empty());
+    } else {
+        assert_recovery_finding(&result);
+    }
+    fixture.reload();
+    assert_eq!(fixture.task(&offer.task), result);
+}
+
+#[test]
+fn poc_disposition_as_if_not_done_legacy_record_replays_delivered() {
+    let (mut fixture, offer) = recovery_offer(crate::jobs::State::Ended);
+    {
+        let mut store = fixture.store.borrow_mut();
+        let old_record = Event::PocCommandDisposition(Disposition {
+            machine: offer.machine.clone(),
+            calls: vec![offer.pending.call],
+            continuation: Continuation::AsIfNotDone,
+            uncertainty: "Owner accepted an unknown outcome.".into(),
+        });
+        block_on(store.commit(&old_record)).unwrap();
+    }
+    assert_eq!(fixture.reload(), offer.session);
+    let result = recovery_handover(&mut fixture, &offer, "done");
+    assert_eq!(
+        result.verdict.as_deref(),
+        Some(crate::poc::completion::DELIVERED)
+    );
+    assert_eq!(result.status, Status::Complete);
+    assert!(result.findings.is_empty());
+    fixture.reload();
+    assert_eq!(fixture.task(&offer.task), result);
+}
+
+#[test]
 fn poc_disposition_refused_historical_record_does_not_complete_pending_task() {
     let (mut store, task, offer) = pending();
     let disposition = Disposition {

@@ -46,6 +46,19 @@ pub struct Proposal {
     pub report: Option<usize>,
 }
 impl Proposal {
+    fn ai_command(&self) -> Option<(&str, &str)> {
+        if self.check.is_some()
+            || self.report.is_some()
+            || (self.call_id.starts_with('$') && !self.call_id.starts_with("$rerun:"))
+        {
+            return None;
+        }
+        match &self.tool {
+            Tool::Exec { machine, command } => Some((machine, command)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn check_batch(&self) -> bool {
         self.check.is_some()
             && (self.call_id.starts_with("$verify-batch:")
@@ -179,6 +192,8 @@ pub struct Task {
     pub unmet_commands: Vec<UnmetCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands_recorded_as_run: Vec<UnmetCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) recovery_commands: Vec<UnmetCommand>,
 }
 impl Task {
     pub(crate) fn ai_key_monthly_approved(&self) -> bool {
@@ -512,6 +527,11 @@ pub(crate) enum Record {
     },
     // The page's own unknown outcome after a fresh read; older builds refuse it.
     DisposeUnknown {
+        confirmation: disposition::Confirmation,
+        disposition: Disposition,
+    },
+    // Only new manual choices carry the task's recovery obligation on replay.
+    RecoverCommand {
         confirmation: disposition::Confirmation,
         disposition: Disposition,
     },
@@ -1794,7 +1814,8 @@ impl<S: Storage> Store<S> {
             | Record::RenewAiKey { .. }
             | Record::TakeOverRenewal { .. }
             | Record::Rerun { .. }
-            | Record::DisposeUnknown { .. } => self.project_poc(number, record)?,
+            | Record::DisposeUnknown { .. }
+            | Record::RecoverCommand { .. } => self.project_poc(number, record)?,
             Record::Change { id, .. }
             | Record::Command {
                 binding: Binding { task: id, .. },
@@ -1807,8 +1828,9 @@ impl<S: Storage> Store<S> {
             }
         };
         self.apply_poc_key_class(record, &task);
-        if let Record::Rerun { disposition, .. } | Record::DisposeUnknown { disposition, .. } =
-            record
+        if let Record::Rerun { disposition, .. }
+        | Record::DisposeUnknown { disposition, .. }
+        | Record::RecoverCommand { disposition, .. } = record
         {
             // The projection has checked this exact prefix, including duplicate refusal.
             let report = self.dispatch.disposition(number, disposition.clone());
@@ -1916,6 +1938,13 @@ impl<S: Storage> Store<S> {
         } = record
         {
             return self.project_dispose_unknown(number, confirmation, disposition);
+        }
+        if let Record::RecoverCommand {
+            confirmation,
+            disposition,
+        } = record
+        {
+            return self.project_recover_command(number, confirmation, disposition);
         }
         if let Record::Create {
             id,
@@ -2063,6 +2092,7 @@ impl<S: Storage> Store<S> {
                 block_origins: BTreeMap::new(),
                 unmet_commands: Vec::new(),
                 commands_recorded_as_run: Vec::new(),
+                recovery_commands: Vec::new(),
             });
         }
         let id = match record {
@@ -2926,6 +2956,23 @@ impl<S: Storage> Store<S> {
                                     detail: self.command_obligation_finding(command),
                                 });
                             }
+                            for command in &task.recovery_commands {
+                                result.delivered = false;
+                                if !result.findings.iter().any(|finding| {
+                                    finding.field == crate::delivery::FieldId::UnmetCommand
+                                        && finding.obligation == Some(command.created)
+                                }) {
+                                    result.findings.push(crate::delivery::Finding {
+                                        field: crate::delivery::FieldId::UnmetCommand,
+                                        service: None,
+                                        obligation: Some(command.created),
+                                        detail: format!(
+                                            "The result of this command is unknown: {}. No later run of the same command has succeeded.",
+                                            self.command_summary(&command.command),
+                                        ),
+                                    });
+                                }
+                            }
                             task.findings = result.findings;
                             task.notes = result.notes;
                             if !result.complete {
@@ -3126,6 +3173,18 @@ impl<S: Storage> Store<S> {
                             .into();
                             optional.exit_status = exit;
                             optional.excerpt = report.stdout.chars().take(1024).collect();
+                        }
+                        if !task.recovery_commands.is_empty()
+                            && report.state == crate::jobs::State::Finished
+                            && exit == Some(0)
+                            && let Some((machine, command)) = proposal.ai_command()
+                        {
+                            task.recovery_commands.retain(|recovery| {
+                                recovery.created >= pending.call
+                                    || recovery.machine != machine
+                                    || recovery.command != command
+                            });
+                            task.reconcile_command_findings();
                         }
                         task.completed.push((
                             proposal.call_id,
