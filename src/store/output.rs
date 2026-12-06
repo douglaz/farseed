@@ -103,7 +103,7 @@ impl<S: Storage> Store<S> {
         }
         let mut safe = protect(value, &held, publication)?;
         if page {
-            // Complete fields pass once above; bound the page before its envelope is encoded.
+            // Keep redaction replacements within the page limit before encoding its envelope.
             if let Some(tasks) = safe.get_mut("tasks").and_then(Value::as_array_mut) {
                 for task in tasks {
                     super::poc::Task::truncate_view(task, &|cut| text(cut, &held, true))?;

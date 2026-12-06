@@ -368,7 +368,7 @@ fn publication(
         } else {
             "cycle_build_ms"
         },
-        || unlock_marks::measure(Mark::PublishBuild, || local.build_report(None)),
+        || unlock_marks::measure(Mark::PublishBuild, || local.try_build_report(None)),
     );
     let mut value = timed(
         sample,
@@ -377,7 +377,7 @@ fn publication(
         } else {
             "cycle_protect_ms"
         },
-        || unlock_marks::measure(Mark::PublishProtect, || local.protect_report(value)),
+        || unlock_marks::measure(Mark::PublishProtect, || local.protect_built_report(value)),
     );
     if value["state"] != "unlocked" || value.get("error").is_some() {
         return Err("publication_report_failed");
@@ -511,10 +511,12 @@ fn publication(
 fn details(store: &Store<MemoryStorage>, oldest: &str, sample: &mut Sample) -> BenchResult<()> {
     let start = Instant::now();
     let value = timed(sample, "details_build_ms", || -> BenchResult<Value> {
-        let task = store.poc_task(oldest).map_err(|_| "details_task_failed")?;
+        let task = store
+            .poc_task_details_view(oldest)
+            .map_err(|_| "details_task_view_failed")?;
         Ok(
             json!({"task_details":{"id":oldest,"request":"fixture-details",
-            "generation":"0","task":store.poc_task_view(&task)}}),
+            "generation":"0","task":task}}),
         )
     })?;
     let protected = timed(sample, "details_protect_ms", || {

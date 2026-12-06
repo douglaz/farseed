@@ -17,6 +17,16 @@ pub const MARKER: &str = "<redacted>";
 /// short: the smallest cut segment, one half of a short model-history excerpt of one of three
 /// streams, keeps about 100 bytes ((768 - 64) / 3 per stream, less the omission notice, halved).
 const SHORT_WHOLE: usize = 64;
+const CUT_MARKERS: [&[u8]; 2] = ["…".as_bytes(), b"\n[truncated]"];
+
+#[derive(Clone, Copy)]
+enum MatchMode {
+    Exact,
+    /// `source_end` is false when the scanned bytes stop before the end of their source.
+    Publication {
+        source_end: bool,
+    },
+}
 
 /// A response that has passed the store's credential boundary. Only the boundary constructs it.
 ///
@@ -276,6 +286,18 @@ impl SeedKeyCache {
 }
 
 impl<'a> Held<'a> {
+    pub(crate) fn longest_match(&self) -> usize {
+        let derived = match self.derived.last() {
+            Some(CheckValue::Matcher { seed, .. }) => seed.matcher().values.as_slice(),
+            _ => &[],
+        };
+        self.values()
+            .map(<[u8]>::len)
+            .chain(derived.iter().map(|entry| entry.value.len()))
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(crate) fn new(
         borrowed: Vec<&'a [u8]>,
         mnemonic: Zeroizing<String>,
@@ -327,19 +349,19 @@ impl<'a> Held<'a> {
     }
 
     fn matches(&self, bytes: &[u8], mut found: impl FnMut(usize, usize) -> bool) -> bool {
-        self.matches_with_boundaries(bytes, false, &mut found)
+        self.matches_with_boundaries(bytes, MatchMode::Exact, &mut found)
     }
 
     fn matches_with_boundaries(
         &self,
         bytes: &[u8],
-        publication: bool,
+        mode: MatchMode,
         mut found: impl FnMut(usize, usize) -> bool,
     ) -> bool {
         let indexed = if let Some(CheckValue::Matcher { seed, combined }) = self.derived.last() {
             let seed = seed.matcher();
             let matcher = combined.get_or_init(|| Matcher::with_seed(|| self.values(), Some(seed)));
-            if matcher.matches(seed, bytes, publication, &mut found) {
+            if matcher.matches(seed, bytes, mode, &mut found) {
                 return true;
             }
             true
@@ -447,7 +469,7 @@ impl Matcher {
         &self,
         seed: &Self,
         bytes: &[u8],
-        publication: bool,
+        mode: MatchMode,
         found: &mut impl FnMut(usize, usize) -> bool,
     ) -> bool {
         if self.index.is_empty() {
@@ -465,7 +487,7 @@ impl Matcher {
                     let entry = self.candidate(seed, candidate);
                     next = entry.prefix_next;
                     let value = &entry.value;
-                    if publication {
+                    if let MatchMode::Publication { source_end } = mode {
                         let remaining = &bytes[start..];
                         let matched = value
                             .iter()
@@ -476,7 +498,8 @@ impl Matcher {
                         // fixed value (a status, a protocol word), never a cut text: every cut keeps
                         // hundreds of bytes. Longer strings and partial ends are still checked.
                         if (matched == value.len()
-                            || (matched == remaining.len()
+                            || (source_end
+                                && matched == remaining.len()
                                 && (start > 0 || bytes.len() >= SHORT_WHOLE)))
                             && found(start, start + matched)
                         {
@@ -485,8 +508,9 @@ impl Matcher {
                         // Legacy diagnostics wrap pre-cut text in punctuation. A marker
                         // inside the matching prefix is also an end, without another text pass.
                         if let Some(end) = (8..=matched).find(|end| {
-                            remaining[*end..].starts_with("…".as_bytes())
-                                || remaining[*end..].starts_with(b"\n[truncated]")
+                            CUT_MARKERS
+                                .iter()
+                                .any(|marker| remaining[*end..].starts_with(marker))
                         }) && found(start, start + end)
                         {
                             return true;
@@ -497,7 +521,9 @@ impl Matcher {
                     }
                 }
             }
-            if publication && let Some(candidate) = candidates.suffix {
+            if matches!(mode, MatchMode::Publication { .. })
+                && let Some(candidate) = candidates.suffix
+            {
                 let end = start + 8;
                 let mut next = Some(candidate);
                 while let Some(candidate) = next {
@@ -525,19 +551,56 @@ impl fmt::Debug for Held<'_> {
 }
 
 pub(crate) fn redact(body: &[u8], fields: &[&str], held: &Held<'_>) -> Result<Redacted, String> {
-    redact_with_boundaries(body, fields, held, false)
+    redact_with_boundaries(body, fields, held, MatchMode::Exact)
 }
 
 /// Publication only: durable checks continue to use exact matching through `redact`.
 pub(crate) fn redact_publication(body: &[u8], held: &Held<'_>) -> Result<Redacted, String> {
-    redact_with_boundaries(body, &[], held, true)
+    redact_with_boundaries(body, &[], held, MatchMode::Publication { source_end: true })
+}
+
+/// Scan the retained prefix as an ended text, then apply the whole-source publication rules to
+/// every match that starts before the cut. A match that starts before the cut ends within one
+/// held value and one cut marker of it, so no more source is read.
+pub(crate) fn redact_publication_prefix(
+    body: &[u8],
+    cut: usize,
+    longest_match: usize,
+    held: &Held<'_>,
+) -> Result<Redacted, String> {
+    let excerpt = &body[..cut];
+    let mut ranges = Vec::new();
+    let ended = MatchMode::Publication { source_end: true };
+    held.matches_with_boundaries(excerpt, ended, |start, end| {
+        ranges.push((start, end));
+        false
+    });
+    let marker = CUT_MARKERS
+        .iter()
+        .map(|marker| marker.len())
+        .max()
+        .unwrap_or(0);
+    let end = cut
+        .saturating_add(longest_match)
+        .saturating_add(marker)
+        .min(body.len());
+    let source = MatchMode::Publication {
+        source_end: end == body.len(),
+    };
+    held.matches_with_boundaries(&body[..end], source, |first, last| {
+        if first < cut {
+            ranges.push((first, last.min(cut)));
+        }
+        false
+    });
+    replace_matches(excerpt, ranges, held)
 }
 
 fn redact_with_boundaries(
     body: &[u8],
     fields: &[&str],
     held: &Held<'_>,
-    publication: bool,
+    mode: MatchMode,
 ) -> Result<Redacted, String> {
     let bytes = if fields.is_empty() {
         body.to_vec()
@@ -557,10 +620,18 @@ fn redact_with_boundaries(
     // Collect before replacing: overlapping copies must produce a single marker, and replacing
     // one needle must not conceal an overlapping needle from another credential.
     let mut ranges = Vec::new();
-    held.matches_with_boundaries(&bytes, publication, |start, end| {
+    held.matches_with_boundaries(&bytes, mode, |start, end| {
         ranges.push((start, end));
         false
     });
+    replace_matches(&bytes, ranges, held)
+}
+
+fn replace_matches(
+    bytes: &[u8],
+    mut ranges: Vec<(usize, usize)>,
+    held: &Held<'_>,
+) -> Result<Redacted, String> {
     ranges.sort_unstable();
     let mut merged: Vec<(usize, usize)> = Vec::new();
     for (start, end) in ranges {
