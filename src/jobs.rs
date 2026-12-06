@@ -497,7 +497,7 @@ impl Evidence {
 
 impl Report {
     pub fn settles_call(&self) -> bool {
-        matches!(self.state, State::Finished | State::Background)
+        self.number.is_some() && matches!(self.state, State::Finished | State::Background)
     }
 
     pub fn background_outcome(&self) -> serde_json::Value {

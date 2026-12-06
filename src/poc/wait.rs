@@ -49,6 +49,8 @@ pub(crate) const NONNEGATIVE_SPEND: &str = "invalid nonnegative spend";
 pub(crate) const SPEND_SCALE: &str = "spend scale";
 pub(crate) const SPEND_PRECISION: &str = "unsupported spend precision";
 pub(crate) const RUNNING: &str = "recorded job is running; Resume inspects it again";
+pub(crate) const VERIFICATION_RUNNING: &str =
+    "The machine check is still running. Farseed will check for its result again.";
 /// An unread command result: the task waits and reads again, with no AI request and no rerun.
 pub(crate) const UNREACHABLE: &str = "Can't reach the machine. Farseed keeps checking while this page is open and online, less often the longer it lasts, and again when you return to it; nothing is run again.";
 pub(crate) const FALLBACK: &str =

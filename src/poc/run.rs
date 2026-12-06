@@ -188,6 +188,33 @@ pub(crate) fn committed_observation(report: &crate::jobs::Report) -> Option<Obse
     )
 }
 
+/// Only a fresh read of this verification's original call and job can confirm liveness.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn verification_running(task: &Task, reports: &[Value]) -> bool {
+    let Some(pending) = task.verification_pending() else {
+        return false;
+    };
+    reports
+        .iter()
+        .rfind(|report| report["call"] == pending.call)
+        .is_some_and(|report| {
+            report["job"] == pending.job
+                && report.get("number") == Some(&Value::Null)
+                && matches!(report["state"].as_str(), Some("running" | "background"))
+                && report["agreement"] == "advisory_match"
+                && [
+                    "failed",
+                    "not_read",
+                    "not_journaled",
+                    "historical",
+                    "connection_lost",
+                ]
+                .iter()
+                .all(|flag| report[*flag] != true)
+                && report["actionable"] != false
+        })
+}
+
 /// Implementations take the store writer only for an individual transaction. Execution uses
 /// the existing command journal; inspection collects the pending identity and never launches.
 #[allow(async_fn_in_trait, reason = "single worker or host fixture")]
@@ -256,7 +283,7 @@ async fn publish_on_pending<T>(
 }
 
 /// Continue only after the previous action has checkpointed. Budgets bound unavailable and
-/// refused proposals too; waiting or uncertain jobs always return to the operator.
+/// refused proposals too; a pending job returns control to the caller between inspections.
 pub async fn drive(
     runtime: &mut impl Runtime,
     model: &mut impl Model,
@@ -517,10 +544,26 @@ async fn inspect(runtime: &mut impl Runtime, task: &Task, session: &str) -> Resu
     if let Err(why) = runtime.authority(&task.id, session).await {
         return pause_authority(runtime, task, why).await;
     }
-    let inspecting = runtime.change(task, Change::Inspect).await?;
-    runtime.progress(&inspecting).await;
-    let task = &inspecting;
-    let observation = runtime.observe(task, session).await;
+    // A live reread keeps the waiting checkpoint. If the read failed or was
+    // unconfirmed, put the inspection boundary after any older observations so
+    // they cannot support a disposition when the task pauses.
+    let reread = if task.waiting_for_verification() {
+        Some(runtime.observe(task, session).await)
+    } else {
+        None
+    };
+    let inspecting;
+    let task = if matches!(&reread, None | Some(Ok(Observation::Unknown(_)) | Err(_))) {
+        inspecting = runtime.change(task, Change::Inspect).await?;
+        runtime.progress(&inspecting).await;
+        &inspecting
+    } else {
+        task
+    };
+    let observation = match reread {
+        Some(observation) => observation,
+        None => runtime.observe(task, session).await,
+    };
     // Rechecking the inspection revision also rejects Abandon or another Resume's outcome.
     if let Err(why) = runtime.authority(&task.id, session).await {
         return pause_authority(runtime, task, why).await;
@@ -540,12 +583,18 @@ async fn inspect(runtime: &mut impl Runtime, task: &Task, session: &str) -> Resu
                     .await
             }
         },
+        Ok(Observation::Running) if task.waiting_for_verification() => Ok(task.clone()),
         Ok(Observation::Running) => {
+            let why = if task.verification_pending().is_some() {
+                crate::poc::wait::VERIFICATION_RUNNING
+            } else {
+                crate::poc::wait::RUNNING
+            };
             runtime
                 .change(
                     task,
                     Change::Wait {
-                        why: crate::poc::wait::RUNNING.into(),
+                        why: why.into(),
                         running: true,
                     },
                 )

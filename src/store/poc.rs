@@ -347,6 +347,16 @@ impl Task {
     pub fn ended(&self) -> bool {
         matches!(self.status, Status::Complete | Status::Abandoned)
     }
+    pub(crate) fn verification_pending(&self) -> Option<&Pending> {
+        self.pending
+            .as_ref()
+            .filter(|_| self.verifying && self.proposal.as_ref().is_some_and(|p| p.check.is_some()))
+    }
+    pub(crate) fn waiting_for_verification(&self) -> bool {
+        self.status == Status::Waiting
+            && self.pause_reason.as_deref() == Some(crate::poc::wait::VERIFICATION_RUNNING)
+            && self.verification_pending().is_some()
+    }
     fn pause(&mut self, why: impl Into<String>) {
         self.status = Status::Paused;
         self.pause_reason = Some(why.into());
@@ -724,6 +734,7 @@ impl<S: Storage> Store<S> {
                 || t.pending.is_some()
                     && (t.pause_reason.is_none()
                         || t.pause_reason.as_deref() == Some(crate::poc::wait::RUNNING)
+                        || t.pause_reason.as_deref() == Some(crate::poc::wait::VERIFICATION_RUNNING)
                         || t.pause_reason.as_deref() == Some(crate::poc::wait::UNREACHABLE)
                         || t.pause_reason.as_deref().is_some_and(|why| {
                             why.starts_with("inspecting the recorded job")
@@ -1618,6 +1629,21 @@ impl<S: Storage> Store<S> {
             .launch_attempt(&attempt, false)
             .expect("validated launch reservation applies after commit");
         Ok(())
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn poc_may_recover_missing_launch(&self, task: &Task) -> bool {
+        let Some(check) = task.verification_pending() else {
+            return task.pending.is_some();
+        };
+        // A verification is an exec. It needs a saved, unused reservation for
+        // recovery, regardless of the task's current wait or pause reason.
+        self.dispatch
+            .launches
+            .get(&check.call)
+            .is_some_and(|fence| {
+                fence.prepared.job == check.job && !fence.attempted && !fence.resent
+            })
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -3148,19 +3174,20 @@ impl<S: Storage> Store<S> {
                         if task.pending.is_none() || why.trim().is_empty() {
                             return Err("waiting requires pending identity and reason".into());
                         }
-                        let check = task.verifying
-                            && task.proposal.as_ref().is_some_and(|p| p.check.is_some());
-                        // An unreachable check waits like a command: nothing was read.
-                        let unreachable = *running && why == crate::poc::wait::UNREACHABLE;
+                        let check = task.verification_pending().is_some();
+                        let waiting = *running
+                            && (!check
+                                || why == crate::poc::wait::UNREACHABLE
+                                || why == crate::poc::wait::VERIFICATION_RUNNING);
                         if check {
                             task.verdict = None;
                         }
-                        if check && !unreachable {
+                        if check && !waiting {
                             task.pause(format!("{}. {why}", crate::poc::completion::UNKNOWN));
                         } else {
                             task.pause(why);
                         }
-                        if *running && (!check || unreachable) {
+                        if waiting {
                             task.status = Status::Waiting;
                         }
                     }

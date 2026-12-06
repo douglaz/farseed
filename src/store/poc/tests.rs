@@ -441,6 +441,7 @@ struct Fixture {
     unreachable: bool,
     /// A read with no usable result is decided as the browser observer does (its 150 s window is wasm-only).
     decide_unknown: bool,
+    drop_after_missing: bool,
     collection_reports: Option<Vec<Value>>,
     observe_release: Option<Rc<Cell<bool>>>,
     live: Rc<Cell<bool>>,
@@ -483,6 +484,7 @@ impl Fixture {
                 observe_error: false,
                 unreachable: false,
                 decide_unknown: false,
+                drop_after_missing: false,
                 collection_reports: None,
                 observe_release: None,
                 live: Rc::new(Cell::new(true)),
@@ -667,7 +669,26 @@ impl Runtime for Fixture {
                 .cloned()
                 .unwrap_or(crate::jobs::Record::Missing)
         };
-        if record.classify(&task.machine) == crate::jobs::State::Running {
+        let state = record.classify(&task.machine);
+        if matches!(
+            state,
+            crate::jobs::State::Running | crate::jobs::State::Background
+        ) && task.verification_pending().is_some()
+        {
+            let mut store = self.store.borrow_mut();
+            let report = block_on(store.job_evidence(&crate::jobs::Evidence {
+                call: pending.call,
+                job: pending.job.clone(),
+                record,
+            }))?;
+            let reports = [serde_json::to_value(report).unwrap()];
+            return Ok(if run::verification_running(task, &reports) {
+                Observation::Running
+            } else {
+                Observation::Unknown(store.poc_collection_reason(pending, &reports))
+            });
+        }
+        if state == crate::jobs::State::Running {
             return Ok(Observation::Running);
         }
         // A previous mismatched terminal cannot be silently replaced by another observation.
@@ -682,6 +703,12 @@ impl Runtime for Fixture {
             ));
         }
         evidence(&mut self.store.borrow_mut(), task, record);
+        if state == crate::jobs::State::Missing
+            && self.drop_after_missing
+            && self.store.borrow().poc_may_recover_missing_launch(task)
+        {
+            return Ok(Observation::Unreachable);
+        }
         if task
             .proposal
             .as_ref()
@@ -736,7 +763,7 @@ impl Runtime for Fixture {
         let store = self.store.borrow();
         let r = store.poc_committed(pending).unwrap();
         // The collection's own report for the call is the committed one, as the browser collector returns it.
-        if self.decide_unknown
+        if (self.decide_unknown || task.waiting_for_verification())
             && let Some((observation, _)) =
                 store.poc_no_result(task, &[serde_json::to_value(r).unwrap()])
         {

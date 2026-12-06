@@ -30,7 +30,7 @@ fn prepared() -> (Store<MemoryStorage>, Task, LaunchAttempt) {
     (store, task, attempt)
 }
 
-fn reserve(store: &mut Store<MemoryStorage>, attempt: &LaunchAttempt, resend: bool) {
+pub(super) fn reserve(store: &mut Store<MemoryStorage>, attempt: &LaunchAttempt, resend: bool) {
     let mut dispatch = store.dispatch.clone();
     dispatch.launch_attempt(attempt, resend).unwrap();
     let event = if resend {
