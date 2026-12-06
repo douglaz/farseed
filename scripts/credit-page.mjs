@@ -2,7 +2,7 @@ import {phoneSnapshot} from './layout-page.mjs';
 import assert from 'node:assert/strict';
 import {edgeCases, edgePaidInvoices, edgeSession, edgeFocusPending} from './edges-page.mjs';
 export const creditCases = ['credit-restart-history','credit-approval-mint','credit-funding','credit-expiry','credit-failures','credit-key','credit-lock','credit-reload','credit-loss','credit-defaults','credit-defaults-invalid','credit-defaults-missing','credit-control-account','credit-control-key','credit-control-name','credit-lifecycle','credit-refusals','credit-account-write','credit-double-press','credit-late-lock','credit-late-end','credit-poll-bounds','credit-defaults-directory','credit-defaults-late','credit-mint-pause','credit-existing-balance','credit-defaults-urls','credit-defaults-relay','credit-defaults-overlap','credit-new-balance-failure','credit-resolved-history','credit-goal-drafts','credit-refresh-contention','credit-ensure-contention','credit-balance-loss-refresh','credit-balance-loss-mint',...['collection','verification'].flatMap(phase=>['refused','lost','wrong-cap'].map(mode=>`credit-mint-${phase}-${mode}`))];
-creditCases.push('credit-stop-during-mint','credit-byo-wake',...edgeCases);
+creditCases.push('credit-stop-during-mint','credit-byo-wake','credit-configure-admitted',...edgeCases);
 export const creditId = 'synthetic-credit-identity-482700';
 export const defaultKey = 'synthetic-default-credential-482700';
 export function fixtureCredit() {
@@ -97,7 +97,7 @@ export async function creditProof(c) {
  const {name,info,call,sessionId,evaluate,workerEvaluate,invoke,wait,click,message,hold,point,release,check,control,pageOrigin,credit,inferenceEndpoint}=c;
  const state=credit.state;
  const stopDuringMint=name==='credit-stop-during-mint';
- if(stopDuringMint||name==='credit-byo-wake')state.mintCap=1;
+ if(stopDuringMint||name==='credit-byo-wake'||name==='credit-configure-admitted')state.mintCap=1;
  if(name.startsWith('edge-focus'))state.invoiceLifetime=600;
  const report=()=>evaluate('fixtureReports.at(-1)');
  const request=async(action)=>{
@@ -426,6 +426,54 @@ export async function creditProof(c) {
  if(process.env.TAU_LAYOUT_CREDIT==='1'){assert.equal(await evaluate("document.querySelector('[data-credit-new-key]')?.tagName"),'BUTTON');await phoneSnapshot(c,'credit-session');}
  assert.equal(state.mintCalls,1);assert.equal((await journal(state.keys[0].api_key)).contains,false);
  assert.ok((await journal('')).mint_names.includes(state.keys[0].name));
+ if(name==='credit-configure-admitted'){
+  // Pause the task after approval while the session's credit key stays held.
+  await wait('fixtureReports.at(-1)?.tasks?.[0]?.pause_reason');
+  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());
+  const keys=await wait('fixtureReports.at(-1)?.poc_keys');assert.equal((await control({keys})).installed,true);
+  await wait("document.querySelector('[data-requirements-decision=approve]')");
+  await workerEvaluate(`globalThis.fixtureCreditRefusal={status:503,error:'private-prefix'}`);
+  await click('[data-requirements-decision=approve]');
+  await wait(`fixtureReports.at(-1)?.tasks?.[0]?.pause_reason==='inference provider request refused (HTTP 503)'`);
+  await workerEvaluate('globalThis.fixtureCreditRefusal=null');
+  const paused=await report();
+  assert.equal(paused.poc_configuration.key_set,true);assert.equal(paused.credit.selected,true);
+  const minted=state.mintCalls,creditKey=state.keys.at(-1).api_key;
+  // A second loopback endpoint on the fixture's origin; the model stays the admitted one.
+  const admitted=new URL(inferenceEndpoint),other=admitted.origin+'/other'+admitted.pathname;
+  assert.notEqual(other,inferenceEndpoint);
+  await workerEvaluate(`{
+   const fetchFromFixture=globalThis.fetch;
+   globalThis.fetch=(input,options)=>{
+    const request=input instanceof Request?input:new Request(input,options);
+    if(request.url===${JSON.stringify(other)}){
+     postMessage({fixture_other_endpoint:{credit_key:request.headers.get('Authorization')===${JSON.stringify('Bearer '+creditKey)}}});
+     return Promise.resolve(new Response(JSON.stringify({error:'private-prefix'}),{status:503}));
+    }
+    return fetchFromFixture(input,options);
+   };
+  }`);
+  await invoke(value=>{document.querySelector('#tau-poc-endpoint').value=value;},other);
+  assert.equal(await evaluate("document.querySelector('#tau-poc-model').value"),'example-model');
+  const configures="fixtureEvents.filter(e=>e.fixture_credit_complete==='configure').length";
+  const pressed=await evaluate(configures),reports=await evaluate('fixtureReports.length');
+  await click('#tau-credit-configure');
+  await wait(`${configures}>${pressed}`);
+  const refused=await evaluate(`fixtureReports.slice(${reports}).find(r=>r.credit_error)`);
+  await control({inference:{key:creditKey,commands:[null]}});
+  const requests=(await report()).tasks[0].requests;
+  await invoke(()=>[...document.querySelectorAll('[data-task] button')].find(b=>b.textContent==='Resume').click());
+  await wait(`fixtureReports.at(-1)?.tasks?.[0]?.requests>${requests} && (fixtureReports.at(-1)?.tasks?.[0]?.status==='complete' || fixtureReports.at(-1)?.tasks?.[0]?.pause_reason)`);
+  const sent=await evaluate("fixtureEvents.filter(e=>Object.hasOwn(e,'fixture_other_endpoint')).map(e=>e.fixture_other_endpoint)");
+  assert.deepEqual(sent.filter(e=>e.credit_key),[],'the credit session key never reaches an endpoint the session did not admit');
+  assert.deepEqual(sent,[],'Resume sends nothing to the endpoint the credit press tried to install');
+  assert.equal(refused?.credit_error,'Use the admitted inference configuration for the existing session.');
+  assert.equal(refused.poc_configuration.configuration.endpoint,inferenceEndpoint);
+  assert.equal(refused.credit.selected,true);
+  await wait("fixtureReports.at(-1)?.tasks?.[0]?.status==='complete'");
+  assert.equal(state.mintCalls,minted,'Resume uses the held credit key at the admitted endpoint');
+  check(true,'the credit button cannot move a live credit session key to an endpoint the session never admitted');return;
+ }
  if(name==='credit-byo-wake'){
   await wait('fixtureReports.at(-1)?.tasks?.[0]?.pause_reason');
   await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());
