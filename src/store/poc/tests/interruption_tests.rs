@@ -399,6 +399,19 @@ fn poc_unsent_request_keeps_its_count_and_goes_by_itself() {
 }
 
 #[test]
+fn poc_sent_request_with_no_recorded_pause_is_ineligible_for_wake() {
+    let (runtime, original, _) = Fixture::new();
+    let task = change(&mut runtime.store.borrow_mut(), &original, Change::Request);
+    assert!(task.requesting);
+    assert!(eligible(&runtime, &task.id));
+
+    // Fetch started, then a freeze fenced the runner before it could record a pause.
+    run::started(&task.id);
+    assert_eq!(runtime.task(&task.id), task);
+    assert!(!eligible(&runtime, &task.id));
+}
+
+#[test]
 fn poc_unsent_mark_does_not_survive_a_new_worker() {
     let (mut runtime, original, session) = Fixture::new();
     let mut script = Script {
