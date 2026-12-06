@@ -654,7 +654,8 @@ pub async fn credit_request(request: String) -> String {
                 if crate::poc::inference::response_pending() { return Err("Credit configuration refused: command response pending; retry after it completes.".into()); }
                 for session in live_sessions {
                     let id = session["identity"].as_str().ok_or("session identity")?;
-                    if !store.credit_session(id) || store.session_configuration(id)?.model != config.model {
+                    // A live credit key goes only to the admitted endpoint and model.
+                    if !store.credit_session(id) || store.session_configuration(id)? != config {
                         return Err("Use the admitted inference configuration for the existing session.".into());
                     }
                 }
