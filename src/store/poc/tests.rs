@@ -418,6 +418,7 @@ impl Model for Script {
 #[derive(Default)]
 struct Remote {
     sends: BTreeMap<String, u32>,
+    placement_input: Option<Zeroizing<Vec<u8>>>,
     records: BTreeMap<String, crate::jobs::Record>,
     reads: Vec<String>,
 }
@@ -496,7 +497,7 @@ impl Fixture {
         )
     }
     fn reload(&mut self) -> String {
-        // A reload is a new worker: no request it recorded is known to be unsent.
+        // A reload is a new worker with no proof that a recorded action is unsent.
         run::forget_unstarted();
         let mut store = reopen(&self.store.borrow());
         let session = fresh(&mut store);
@@ -622,7 +623,7 @@ impl Runtime for Fixture {
         }
         Ok(())
     }
-    async fn observe(&mut self, task: &Task, _: &str) -> Result<Observation, String> {
+    async fn observe(&mut self, task: &Task, session: &str) -> Result<Observation, String> {
         if let Some(release) = &self.observe_release {
             std::future::poll_fn(|_| {
                 if release.get() {
@@ -681,6 +682,57 @@ impl Runtime for Fixture {
             ));
         }
         evidence(&mut self.store.borrow_mut(), task, record);
+        if task
+            .proposal
+            .as_ref()
+            .is_some_and(|proposal| matches!(proposal.tool, Tool::RequestAiKey { .. }))
+        {
+            let mut store = self.store.borrow_mut();
+            let live = store.poc_authority(&task.id, session)?;
+            let target = store.poc_target(&task.machine).unwrap().clone();
+            if let Some(launch) = block_on(store.poc_resend(
+                &binding(task, session),
+                &live,
+                pending.call,
+                &pending.job,
+                target.elevation,
+                &target.pin,
+            ))
+            .map_err(|why| why.to_string())?
+            {
+                run::start_placement(&task.id, pending.call, &pending.job)?;
+                let mut remote = self.remote.borrow_mut();
+                *remote.sends.entry(pending.job.clone()).or_default() += 1;
+                remote.placement_input = launch.stdin;
+                let command = store.dispatch.calls[&pending.call].intent.command.clone();
+                assert!(
+                    launch.wrapper
+                        == crate::jobs::launch_with_input(
+                            &pending.job,
+                            &task.machine,
+                            &hex::decode(&command).unwrap(),
+                            target.elevation,
+                            true,
+                        )
+                        .into_bytes()
+                );
+                evidence(
+                    &mut store,
+                    task,
+                    crate::jobs::Record::Present {
+                        machine: hex::encode(&task.machine),
+                        command,
+                        boot: "boot-one".into(),
+                        current_boot: "boot-one".into(),
+                        pid: 123,
+                        alive: false,
+                        exit_status: Some(0),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    },
+                );
+            }
+        }
         let store = self.store.borrow();
         let r = store.poc_committed(pending).unwrap();
         // The collection's own report for the call is the committed one, as the browser collector returns it.
@@ -3471,6 +3523,114 @@ fn ai_key_proposal(store: &mut Store<MemoryStorage>) -> Task {
             },
         },
     )
+}
+
+#[test]
+fn poc_unsent_ai_key_placement_does_not_pause() {
+    const FIXTURE_KEY: &str = "synthetic-application-key-fixture";
+    for (started, reloaded) in [(false, false), (true, false), (false, true)] {
+        let (mut runtime, task, mut session) = recorded_ai_key_placement(FIXTURE_KEY);
+        let pending = task.pending.as_ref().unwrap();
+        assert!(runtime.remote.borrow().sends.is_empty());
+        if started {
+            run::start_placement(&task.id, pending.call, &pending.job).unwrap();
+        }
+        if reloaded {
+            session = runtime.reload();
+        }
+        let recovered = block_on(run::resume(
+            &mut runtime,
+            &mut Script::default(),
+            &task.id,
+            &session,
+        ))
+        .unwrap();
+        let remote = runtime.remote.borrow();
+        if started || reloaded {
+            assert_eq!(recovered.status, Status::Paused);
+            assert_eq!(recovered.pending, task.pending);
+            assert!(remote.sends.is_empty());
+            assert!(remote.placement_input.is_none());
+            continue;
+        }
+        assert_eq!(remote.sends, BTreeMap::from([(pending.job.clone(), 1)]));
+        assert!(
+            remote.placement_input.as_deref().map(Vec::as_slice) == Some(FIXTURE_KEY.as_bytes())
+        );
+        assert!(recovered.pending.is_none());
+        assert_eq!(recovered.completed.len(), 1);
+        assert_eq!(recovered.completed[0].2["content"]["status"], "created");
+        assert!(run::start_placement(&task.id, pending.call, &pending.job).is_err());
+    }
+}
+
+fn recorded_ai_key_placement(key: &str) -> (Fixture, Task, String) {
+    use crate::poc::credit::{Mint, SecretText};
+    use crate::store::ai_keys::{self, Record as KeyRecord};
+
+    let (runtime, task, session) = Fixture::new();
+    let pending = {
+        let mut store = runtime.store.borrow_mut();
+        let request = change(&mut store, &task, Change::Request);
+        let proposed = change(
+            &mut store,
+            &request,
+            Change::Propose {
+                call_id: "application-key".into(),
+                tool: Tool::RequestAiKey {
+                    machine: task.machine.clone(),
+                    application: "fixture application".into(),
+                    purpose: "run the requested service".into(),
+                },
+            },
+        );
+        let approved = change(
+            &mut store,
+            &proposed,
+            Change::AiKeyDecision {
+                create: true,
+                approved_cap: None,
+                approved_policy: None,
+            },
+        );
+        let path = ai_keys::path(&approved);
+        let name = "k0123456789abcdef01234567";
+        block_on(store.ai_key_commit(KeyRecord::Request {
+            task: approved.id.clone(),
+            call: "application-key".into(),
+            path: path.clone(),
+            mint: Mint::ai_key(&approved, name.into()).unwrap(),
+            configuration: None,
+        }))
+        .unwrap();
+        block_on(store.ai_key_commit(KeyRecord::Held {
+            machine: approved.machine.clone(),
+            name: name.into(),
+            issuer_id: "fixture-issuer".into(),
+            expires: None,
+            key: SecretText(Zeroizing::new(key.into())),
+        }))
+        .unwrap();
+        let entry = Entry {
+            machine: approved.machine.clone(),
+            command: ai_keys::command(&path, key.len()).into_bytes(),
+            provenance: Some(crate::dispatch::CommandProvenance {
+                target: crate::dispatch::Target::Entry(approved.machine.clone()),
+                session: Some(session.clone()),
+                requester: crate::dispatch::Requester::Session,
+            }),
+        };
+        let approval = Approval::HarnessPin {
+            machine: approved.machine.clone(),
+            fingerprint: store.poc_target(&approved.machine).unwrap().pin.clone(),
+        };
+        let call =
+            block_on(store.poc_append(&binding(&approved, &session), &entry, &approval)).unwrap();
+        let pending = store.poc_task(&task.id).unwrap();
+        assert_eq!(pending.pending.as_ref().unwrap().call, call);
+        pending
+    };
+    (runtime, pending, session)
 }
 
 #[test]

@@ -944,6 +944,9 @@ impl BoundJournal for ScopedJournal {
     fn recovers_missing(&self) -> bool {
         self.collecting
     }
+    fn placement_task(&self) -> Option<&str> {
+        Some(&self.binding.task)
+    }
     async fn launch_transmission(&mut self, call: u64, sent: &[u8]) -> Result<(), String> {
         self.current(&self.origin).await?;
         let local = local();
@@ -957,14 +960,14 @@ impl BoundJournal for ScopedJournal {
         store.poc_binding_current(&self.binding)?;
         store.poc_launch_transmission(call, sent).await
     }
-    async fn resend_launch(
+    async fn prepare_recovery_launch(
         &mut self,
         session: &Session,
         call: u64,
         job: &str,
         elevation: crate::jobs::Elevation,
         pinned: &str,
-    ) -> Result<Option<Vec<u8>>, AppendRefusal> {
+    ) -> Result<Option<crate::harness::RecoveryLaunch>, AppendRefusal> {
         self.current(session)
             .await
             .map_err(AppendRefusal::Storage)?;

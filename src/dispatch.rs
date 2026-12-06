@@ -322,23 +322,10 @@ impl Dispatch {
         attempt: &LaunchAttempt,
         resend: bool,
     ) -> Result<(), String> {
-        self.launch_call(attempt.call, &attempt.job)?;
-        if resend
-            && (self
-                .jobs
-                .iter()
-                .rev()
-                .find(|r| r.evidence.call == attempt.call)
-                .is_none_or(|r| {
-                    r.number.is_none()
-                        || r.evidence.job != attempt.job
-                        || r.state != crate::jobs::State::Missing
-                })
-                || self.jobs.iter().any(|r| {
-                    r.evidence.call == attempt.call && r.state != crate::jobs::State::Missing
-                }))
-        {
-            return Err("resend requires committed missing evidence only".into());
+        if resend {
+            self.check_missing_launch(attempt.call, &attempt.job)?;
+        } else {
+            self.launch_call(attempt.call, &attempt.job)?;
         }
         let fence = self
             .launches
@@ -348,6 +335,28 @@ impl Dispatch {
             return Err("launch transmission already reserved".into());
         }
         Ok(())
+    }
+
+    pub(crate) fn check_missing_launch(&self, call: u64, job: &str) -> Result<&Intent, String> {
+        let intent = self.launch_call(call, job)?;
+        if self
+            .jobs
+            .iter()
+            .rev()
+            .find(|r| r.evidence.call == call)
+            .is_none_or(|r| {
+                r.number.is_none()
+                    || r.evidence.job != job
+                    || r.state != crate::jobs::State::Missing
+            })
+            || self
+                .jobs
+                .iter()
+                .any(|r| r.evidence.call == call && r.state != crate::jobs::State::Missing)
+        {
+            return Err("resend requires committed missing evidence only".into());
+        }
+        Ok(intent)
     }
 
     pub fn check_command(&self, machine: &str) -> Result<(), DispatchRefusal> {

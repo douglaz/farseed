@@ -1511,6 +1511,15 @@ impl<S: Storage> Store<S> {
             .as_ref()
             .ok_or_else(|| AppendRefusal::Storage("missing task proposal".into()))?;
         let replayable = matches!(proposal.tool, Tool::Exec { .. });
+        let placement_elevation = if matches!(proposal.tool, Tool::RequestAiKey { .. }) {
+            Some(
+                self.poc_target(&entry.machine)
+                    .ok_or_else(|| AppendRefusal::Storage("stored target missing".into()))?
+                    .elevation,
+            )
+        } else {
+            None
+        };
         if !task.preparing_read() {
             self.poc_tool(&binding.task, &binding.session, &proposal.tool)
                 .map_err(AppendRefusal::Storage)?;
@@ -1559,7 +1568,8 @@ impl<S: Storage> Store<S> {
             intent,
             launch: prepared,
         };
-        self.project_poc(self.next, &record)
+        let projected = self
+            .project_poc(self.next, &record)
             .map_err(AppendRefusal::Storage)?;
         self.poc_record_safe(&record)
             .map_err(AppendRefusal::Storage)?;
@@ -1569,6 +1579,15 @@ impl<S: Storage> Store<S> {
             .map_err(AppendRefusal::Storage)?;
         self.apply_poc(number, &record)
             .expect("validated task intent applies after commit");
+        if let Some(elevation) = placement_elevation {
+            crate::poc::run::mark_unsent_placement(
+                &binding.task,
+                projected
+                    .pending
+                    .expect("command installs pending identity"),
+                elevation,
+            );
+        }
         Ok(number)
     }
 
@@ -1601,7 +1620,7 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) async fn poc_resend(
         &mut self,
         binding: &Binding,
@@ -1610,13 +1629,14 @@ impl<S: Storage> Store<S> {
         job: &str,
         elevation: crate::jobs::Elevation,
         pinned: &str,
-    ) -> Result<Option<Vec<u8>>, AppendRefusal> {
+    ) -> Result<Option<crate::harness::RecoveryLaunch>, AppendRefusal> {
         let storage = AppendRefusal::Storage;
         self.poc_authority(&binding.task, &binding.session)
             .map_err(storage)?;
         self.check_current_session(session).map_err(storage)?;
         let task = self.poc_task(&binding.task).map_err(storage)?;
-        if task.revision != binding.revision
+        if session.identity != binding.session
+            || task.revision != binding.revision
             || task.pending.as_ref()
                 != Some(&Pending {
                     call,
@@ -1625,21 +1645,21 @@ impl<S: Storage> Store<S> {
         {
             return Err(storage("stale task collection".into()));
         }
-        let Some(fence) = self.dispatch.launches.get(&call) else {
+        let fence = self.dispatch.launches.get(&call);
+        let placement = crate::poc::run::unsent_placement(&task.id, call, job);
+        let Some(prepared_elevation) = fence.map(|fence| fence.prepared.elevation).or(placement)
+        else {
             return Ok(None);
         };
-        if fence.attempted || fence.resent {
+        if fence.is_some_and(|fence| fence.attempted || fence.resent) {
             return Ok(None);
         }
         let intent = self
             .dispatch
-            .calls
-            .get(&call)
-            .ok_or_else(|| storage("unknown launch call".into()))?
-            .intent
-            .clone();
-        if fence.prepared.job != job
-            || fence.prepared.elevation != elevation
+            .check_missing_launch(call, job)
+            .map_err(storage)?;
+        if fence.is_some_and(|fence| fence.prepared.job != job)
+            || prepared_elevation != elevation
             || intent.machine != task.machine
             || intent.provenance.as_ref().is_none_or(|p| {
                 p.session.as_deref() != Some(&binding.session)
@@ -1661,11 +1681,37 @@ impl<S: Storage> Store<S> {
             .proposal
             .as_ref()
             .ok_or_else(|| storage("missing task proposal".into()))?;
-        if !matches!(&proposal.tool, Tool::Exec { machine, command }
-            if machine == &intent.machine && hex::encode(command.as_bytes()) == intent.command)
-        {
-            return Ok(None);
-        }
+        let stdin = match &proposal.tool {
+            Tool::Exec { machine, command }
+                if fence.is_some()
+                    && machine == &intent.machine
+                    && hex::encode(command.as_bytes()) == intent.command =>
+            {
+                None
+            }
+            Tool::RequestAiKey { machine, .. }
+                if fence.is_none() && task.ai_key_approved && machine == &intent.machine =>
+            {
+                self.poc_target(machine)
+                    .filter(|target| target.pin == pinned && target.elevation == elevation)
+                    .ok_or_else(|| storage("placement target authority differs".into()))?;
+                let entry = self
+                    .ai_key(&task.id, &proposal.call_id)
+                    .ok_or_else(|| storage("AI key custody missing".into()))?;
+                let key = entry
+                    .key
+                    .as_ref()
+                    .ok_or_else(|| storage("AI key custody missing".into()))?;
+                if hex::encode(super::ai_keys::command(&entry.path, key.0.len())) != intent.command
+                {
+                    return Err(storage(
+                        "placement command differs from recorded intent".into(),
+                    ));
+                }
+                Some(zeroize::Zeroizing::new(key.0.as_bytes().to_vec()))
+            }
+            _ => return Ok(None),
+        };
         let preparing = task.preparing_read();
         let machine = task.machine.clone();
         if !preparing {
@@ -1674,9 +1720,12 @@ impl<S: Storage> Store<S> {
         }
         let command =
             hex::decode(&intent.command).map_err(|_| storage("launch command hex".into()))?;
-        let sent =
-            crate::jobs::launch_with_elevation(job, &machine, &command, elevation).into_bytes();
-        if hex::encode(Sha256::digest(&sent)) != fence.prepared.wrapper_sha256 {
+        let wrapper =
+            crate::jobs::launch_with_input(job, &machine, &command, elevation, stdin.is_some())
+                .into_bytes();
+        if fence.is_some_and(|fence| {
+            hex::encode(Sha256::digest(&wrapper)) != fence.prepared.wrapper_sha256
+        }) {
             return Err(storage("prepared launch bytes differ".into()));
         }
         self.check_signature(&machine, &command).await?;
@@ -1692,20 +1741,22 @@ impl<S: Storage> Store<S> {
         if self.pending_machine(&machine) {
             return Err(storage("proposal approval pending".into()));
         }
-        let attempt = crate::dispatch::LaunchAttempt {
-            call,
-            job: job.into(),
-        };
-        self.dispatch
-            .check_launch_attempt(&attempt, true)
-            .map_err(storage)?;
-        self.commit(&Event::Resend(attempt.clone()))
-            .await
-            .map_err(storage)?;
-        self.dispatch
-            .launch_attempt(&attempt, true)
-            .expect("validated resend reservation applies after commit");
-        Ok(Some(sent))
+        if stdin.is_none() {
+            let attempt = crate::dispatch::LaunchAttempt {
+                call,
+                job: job.into(),
+            };
+            self.dispatch
+                .check_launch_attempt(&attempt, true)
+                .map_err(storage)?;
+            self.commit(&Event::Resend(attempt.clone()))
+                .await
+                .map_err(storage)?;
+            self.dispatch
+                .launch_attempt(&attempt, true)
+                .expect("validated resend reservation applies after commit");
+        }
+        Ok(Some(crate::harness::RecoveryLaunch { wrapper, stdin }))
     }
     pub(super) fn apply_poc(&mut self, number: u64, record: &Record) -> Result<(), String> {
         // Validate the new record, not previously committed transcript bytes. Settle

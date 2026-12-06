@@ -139,11 +139,21 @@ pub fn valid_request(request: &serde_json::Value) -> bool {
     })
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub struct RecoveryLaunch {
+    pub(crate) wrapper: Vec<u8>,
+    pub(crate) stdin: Option<zeroize::Zeroizing<Vec<u8>>>,
+}
+
 /// Live connection admission is above the dispatch core used by the formal comparison.
 #[allow(async_fn_in_trait, reason = "single worker")]
 pub trait BoundJournal: Journal {
     fn recovers_missing(&self) -> bool {
         false
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn placement_task(&self) -> Option<&str> {
+        None
     }
     /// Page recovery is opt-in; ordinary collection remains read-only.
     async fn resend_launch(
@@ -155,6 +165,24 @@ pub trait BoundJournal: Journal {
         _pinned: &str,
     ) -> Result<Option<Vec<u8>>, AppendRefusal> {
         Ok(None)
+    }
+    #[cfg(target_arch = "wasm32")]
+    async fn prepare_recovery_launch(
+        &mut self,
+        session: &crate::binding::Session,
+        call: u64,
+        job: &str,
+        elevation: crate::jobs::Elevation,
+        pinned: &str,
+    ) -> Result<Option<RecoveryLaunch>, AppendRefusal> {
+        self.resend_launch(session, call, job, elevation, pinned)
+            .await
+            .map(|launch| {
+                launch.map(|wrapper| RecoveryLaunch {
+                    wrapper,
+                    stdin: None,
+                })
+            })
     }
     /// Reserve possible transmission before enqueuing any command bytes.
     async fn launch_transmission(&mut self, _call: u64, _sent: &[u8]) -> Result<(), String> {

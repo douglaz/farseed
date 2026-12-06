@@ -530,12 +530,16 @@ pub(crate) async fn run_command_input(
             });
         }
         let progress = super::job_read::Read::default();
+        let placement = input
+            .map(|bytes| PlacementInput::new(journal, seq, job, bytes))
+            .transpose()
+            .map_err(Refusal::Journal)?;
         let result = stop
             .until(exec_record(
                 &mut channel,
                 &sent,
                 Some(&progress),
-                input,
+                placement,
                 Some(&launch_timing),
             ))
             .await
@@ -1001,15 +1005,27 @@ async fn resend_missing(
         ));
     }
     journal.current(session).await.map_err(Refusal::Journal)?;
+    // Open the channel before admitting a placement, so no async work can change
+    // its authority between the writer's admission and the first exec poll.
+    let call = report.evidence.call;
+    let job = &report.evidence.job;
+    let open_channel = async || {
+        stop.until(ssh.channel_open_session())
+            .await
+            .ok_or_else(|| Refusal::Journal("sessions ended".into()))?
+            .map_err(|e| Refusal::Failed(format!("session channel: {e}")))
+    };
+    let placement_channel = if journal
+        .placement_task()
+        .is_some_and(|task| crate::poc::run::unsent_placement(task, call, job).is_some())
+    {
+        Some(open_channel().await?)
+    } else {
+        None
+    };
     let (_, elevation, _) = access(target).await.map_err(Refusal::Failed)?;
-    let Some(sent) = journal
-        .resend_launch(
-            session,
-            report.evidence.call,
-            &report.evidence.job,
-            elevation,
-            pinned,
-        )
+    let Some(launch) = journal
+        .prepare_recovery_launch(session, call, job, elevation, pinned)
         .await
         .map_err(|refusal| match refusal {
             AppendRefusal::Policy(DispatchRefusal::Held(hold)) => {
@@ -1030,8 +1046,29 @@ async fn resend_missing(
     else {
         return Ok(None);
     };
-    // The durable resend reservation has consumed the single attempt, even if a
-    // stop or connection loss fences transmission at this final boundary.
+    let mut channel = match placement_channel {
+        Some(channel) => channel,
+        None => {
+            if launch.stdin.is_some() {
+                return Err(Refusal::Journal(
+                    "placement channel was not prepared".into(),
+                ));
+            }
+            // A command resend has already reserved its attempt durably.
+            if stop.stopped() || super::inference::ending() {
+                return Err(Refusal::Journal(
+                    "sessions ended before command transmission".into(),
+                ));
+            }
+            if ssh.is_closed() {
+                return Err(Refusal::Transport(
+                    "connection lost before command transmission".into(),
+                ));
+            }
+            journal.current(session).await.map_err(Refusal::Journal)?;
+            open_channel().await?
+        }
+    };
     if stop.stopped() || super::inference::ending() {
         return Err(Refusal::Journal(
             "sessions ended before command transmission".into(),
@@ -1042,30 +1079,22 @@ async fn resend_missing(
             "connection lost before command transmission".into(),
         ));
     }
-    journal.current(session).await.map_err(Refusal::Journal)?;
-    let mut channel = stop
-        .until(ssh.channel_open_session())
-        .await
-        .ok_or_else(|| Refusal::Journal("sessions ended".into()))?
-        .map_err(|e| Refusal::Failed(format!("session channel: {e}")))?;
-    if stop.stopped() || super::inference::ending() {
-        return Err(Refusal::Journal(
-            "sessions ended before command transmission".into(),
-        ));
+    if launch.stdin.is_none() {
+        journal.current(session).await.map_err(Refusal::Journal)?;
     }
-    if ssh.is_closed() {
-        return Err(Refusal::Transport(
-            "connection lost before command transmission".into(),
-        ));
-    }
-    journal.current(session).await.map_err(Refusal::Journal)?;
+    let input = launch
+        .stdin
+        .as_deref()
+        .map(|bytes| PlacementInput::new(journal, call, job, bytes))
+        .transpose()
+        .map_err(Refusal::Journal)?;
     let progress = super::job_read::Read::default();
     let record = match stop
         .until(exec_record(
             &mut channel,
-            &sent,
+            &launch.wrapper,
             Some(&progress),
-            None,
+            input,
             None,
         ))
         .await
@@ -1390,17 +1419,44 @@ async fn read_job_record(
     .await
 }
 
+struct PlacementInput<'a> {
+    task: &'a str,
+    call: u64,
+    job: &'a str,
+    bytes: &'a [u8],
+}
+
+impl<'a> PlacementInput<'a> {
+    fn new(
+        journal: &'a impl BoundJournal,
+        call: u64,
+        job: &'a str,
+        bytes: &'a [u8],
+    ) -> Result<Self, String> {
+        let task = journal.placement_task().ok_or("placement task missing")?;
+        Ok(Self {
+            task,
+            call,
+            job,
+            bytes,
+        })
+    }
+}
+
 /// The SSH exit status belongs to the wrapper, never to the command. Only a complete,
 /// valid record delivered on a normally ended read can establish the command's outcome.
 async fn exec_record(
     channel: &mut russh::Channel<client::Msg>,
     bytes: &[u8],
     progress: Option<&super::job_read::Read>,
-    input: Option<&[u8]>,
+    input: Option<PlacementInput<'_>>,
     launch_timing: Option<&timings::Launch>,
 ) -> Result<Record, String> {
     // Beginning the channel send can enqueue bytes before its future resolves. From here
     // cancellation must conservatively retain possible transmission.
+    if let Some(input) = &input {
+        crate::poc::run::start_placement(input.task, input.call, input.job)?;
+    }
     if let Some(progress) = progress {
         progress.mark_sent();
     }
@@ -1412,7 +1468,7 @@ async fn exec_record(
     }
     if let Some(input) = input {
         channel
-            .data(input)
+            .data(input.bytes)
             .await
             .map_err(|_| "AI key stdin transmission interrupted")?;
         channel
