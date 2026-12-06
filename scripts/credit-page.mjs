@@ -2,7 +2,7 @@ import {phoneSnapshot} from './layout-page.mjs';
 import assert from 'node:assert/strict';
 import {edgeCases, edgePaidInvoices, edgeSession, edgeFocusPending} from './edges-page.mjs';
 export const creditCases = ['credit-restart-history','credit-approval-mint','credit-funding','credit-expiry','credit-failures','credit-key','credit-lock','credit-reload','credit-loss','credit-defaults','credit-defaults-invalid','credit-defaults-missing','credit-control-account','credit-control-key','credit-control-name','credit-lifecycle','credit-refusals','credit-account-write','credit-double-press','credit-late-lock','credit-late-end','credit-poll-bounds','credit-defaults-directory','credit-defaults-late','credit-mint-pause','credit-existing-balance','credit-defaults-urls','credit-defaults-relay','credit-defaults-overlap','credit-new-balance-failure','credit-resolved-history','credit-goal-drafts','credit-refresh-contention','credit-ensure-contention','credit-balance-loss-refresh','credit-balance-loss-mint',...['collection','verification'].flatMap(phase=>['refused','lost','wrong-cap'].map(mode=>`credit-mint-${phase}-${mode}`))];
-creditCases.push(...edgeCases);
+creditCases.push('credit-stop-during-mint',...edgeCases);
 export const creditId = 'synthetic-credit-identity-482700';
 export const defaultKey = 'synthetic-default-credential-482700';
 export function fixtureCredit() {
@@ -73,10 +73,11 @@ export function fixtureCredit() {
   if(route==='/keys'){
    assert.equal(method,'POST');state.mintCalls++;
    if(!evidence?.mint_names?.includes(body.name))state.orderingFailures.push('mint name was not committed before request');
-   assert.equal(body.usage_limit_usd,0.25);assert.equal(body.name.length,25);
+   const cap=state.mintCap??0.25;
+   assert.equal(body.usage_limit_usd,cap);assert.equal(body.name.length,25);
    assert.ok(Math.abs(Date.parse(body.expire_at)-(state.clockMs??Date.now())-86400000)<5000);
    if(state.mintMode==='refused'){answer(403,{error:'private-prefix'});return true;}
-   const key={_id:'key-'+state.mintCalls,name:body.name,api_key:'synthetic-session-credential-'+state.mintCalls+'-482700',created_at:new Date().toISOString(),usage_limit_usd:0.25,reset_period:null,expire_at:body.expire_at,deleted_at:null};
+   const key={_id:'key-'+state.mintCalls,name:body.name,api_key:'synthetic-session-credential-'+state.mintCalls+'-482700',created_at:new Date().toISOString(),usage_limit_usd:cap,reset_period:null,expire_at:body.expire_at,deleted_at:null};
    state.keys.push(key);
    if(state.onMint)await state.onMint(key);
    if(state.mintMode==='lost'){res.writeHead(201);res.write('{"status":');await new Promise(r=>setTimeout(r,25));res.destroy();return true;}
@@ -95,6 +96,8 @@ export function fixtureCredit() {
 export async function creditProof(c) {
  const {name,info,call,sessionId,evaluate,workerEvaluate,invoke,wait,click,message,hold,point,release,check,control,pageOrigin,credit,inferenceEndpoint}=c;
  const state=credit.state;
+ const stopDuringMint=name==='credit-stop-during-mint';
+ if(stopDuringMint)state.mintCap=1;
  if(name.startsWith('edge-focus'))state.invoiceLifetime=600;
  const report=()=>evaluate('fixtureReports.at(-1)');
  const request=async(action)=>{
@@ -381,8 +384,18 @@ export async function creditProof(c) {
  if(name.startsWith('credit-mint-verification-'))await control({reads:{hold:true}});
  if(name==='credit-lifecycle')state.delay=1200;
  if(name==='credit-late-lock'||name==='credit-late-end')await hold('credit_mint_return');
+ if(stopDuringMint)await hold('credit_mint_writer');
  if(name==='credit-late-lock')await workerEvaluate(`globalThis.fixtureOriginalSend=self.postMessage.bind(self);self.postMessage=(value,...transfer)=>{if(value?.runtime_retired===true)globalThis.fixtureRetirementAck=value;else fixtureOriginalSend(value,...transfer);};`);
  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Start session machine-a').click());
+ if(stopDuringMint){
+  await point('credit_mint_writer');
+  await workerEvaluate(`(async()=>{const m=await import(new URL('./pkg/tau_web.js',self.location.href).href);m.wake_tasks();})()`);
+  await wait('fixtureReports.at(-1)?.tasks?.[0]?.revision>0');
+  const reports=await evaluate('fixtureReports.length');
+  await release('credit_mint_writer');
+  await wait("fixtureEvents.some(e=>e.fixture_credit_complete==='start')");
+  assert.ok(!await evaluate(`fixtureReports.slice(${reports}).some(r=>r.credit_error)`),'Start can mint after the wake advances its live task');
+ }
  if(name==='credit-late-lock'||name==='credit-late-end'){
   await point('credit_mint_return');
   const session=(await workerCall('open','')).sessions[0].identity;
@@ -501,6 +514,53 @@ export async function creditProof(c) {
  }
  const minted=state.mintCalls;
  await message({lifecycle:'hidden'});await message({lifecycle:'visible'});await new Promise(r=>setTimeout(r,250));assert.equal(state.mintCalls,minted);
+ if(stopDuringMint){
+  await wait('fixtureReports.at(-1)?.tasks?.[0]?.pause_reason');
+  await wait("document.querySelector('[data-requirements-decision=approve]')");
+  const wake=`poc_automatic_resume_${(await report()).tasks[0].id}`;
+  await hold(wake);
+  await click('[data-requirements-decision=approve]');
+  await point(wake);
+  const original=(await workerCall('open','')).tasks[0];
+  const before=(await journal('')).mint_names;
+  await call('Page.reload',{},sessionId);
+  await wait("document.querySelector('#tau-store')?.dataset.state==='locked'");
+  await hold('credit_mint_writer');
+  await invoke(()=>{document.querySelector('#tau-passphrase').value='durable fixture passphrase';document.querySelector('#tau-unlock').click();});
+  await point('credit_mint_writer');
+  // The automatic mint already holds the credit operation lock, so refresh cannot take this balance hold.
+  const creditTimeout = 15000;
+  const balanceDeadline = performance.now() + creditTimeout;
+  let releaseBalance;
+  const balanceHeld=new Promise((entered,reject)=>{
+   const timeout=setTimeout(()=>reject(Error('automatic mint did not read the balance')),creditTimeout);
+   state.onBalance=()=>new Promise(unblock=>{
+    state.onBalance=null;
+    releaseBalance=unblock;
+    clearTimeout(timeout);
+    entered();
+   });
+  });
+  try {
+   await Promise.all([release('credit_mint_writer'),balanceHeld]);
+   await message({task:{action:'abandon',id:original.id}});
+   await wait(`fixtureReports.at(-1)?.tasks?.find(t=>t.id===${JSON.stringify(original.id)})?.status==='abandoned'`);
+  } finally {
+   state.onBalance=null;
+   releaseBalance?.();
+  }
+  // Refresh takes the same lock, so its completion orders the assertions after the mint attempt.
+  await request({action:'refresh'});
+  assert.ok(performance.now()<balanceDeadline,'mint and refresh finish before the held balance can time out');
+  assert.equal(state.mintCalls-minted,0,'Stop task prevents the held wake from posting /keys');
+  assert.deepEqual((await journal('')).mint_names,before,'the stopped wake records no mint name');
+  const stopped=(await report()).tasks.find(t=>t.id===original.id);
+  assert.equal(stopped.requests,original.requests,'the stopped wake consumes no inference request');
+  const newKey=await request({action:'new_key',session:original.start_session});
+  assert.equal(state.mintCalls-minted,1,'New key can still mint in the open session');
+  assert.ok(!newKey.credit_error && newKey.poc_configuration?.key_set,'New key installs usable session custody');
+  check(true,'Stop task prevents a waiting automatic mint without ending the credit session');return;
+ }
  if(name==='credit-mint-pause'||name==='credit-ensure-contention'||name==='credit-balance-loss-mint'){
   await hold('poc_inference_writer');
    await wait('fixtureReports.at(-1)?.tasks?.[0]?.pause_reason');

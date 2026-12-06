@@ -1586,7 +1586,8 @@ impl run::Model for Configured {
         // true again, so that new recovery cannot mint on its own either.
         let allow_mint = !self.automatic || task.request_recoveries == 0;
         let ready =
-            crate::poc::credit::browser::ensure(session, &self.continuation, allow_mint).await;
+            crate::poc::credit::browser::ensure(task, session, &self.continuation, allow_mint)
+                .await;
         if matches!(&ready, Err(why) if why == crate::poc::credit::RECOVERY_KEY_PRESS) {
             let local = local();
             let mut writer = local.lock().await;
