@@ -1876,14 +1876,16 @@ pub async fn publish_delivery_details(
     };
     let kind = if commands { "commands" } else { "entry" };
     let details = if commands {
-        store.delivery_command_records(&machine)
+        store
+            .delivery_command_records(&machine)
+            .map(|records| (records, store.delivery_command_revision(&machine)))
     } else {
-        store.delivery_entry_view(&machine, false)
+        store.delivery_entry_view(&machine)
     };
-    let protected = details.and_then(|details| {
+    let protected = details.and_then(|(details, revision)| {
         let value = serde_json::json!({"delivery_details":{"machine":machine,"request":request,
             "generation":generation.to_string(),"kind":kind,"value":details,
-            "reports_revision":store.delivery_command_revision(&machine)}});
+            "reports_revision":revision}});
         let protected = store.protect_page_publication(&value).ok()?;
         (protected["delivery_details"]["machine"] == machine
             && protected["delivery_details"]["request"] == request

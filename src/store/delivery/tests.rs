@@ -50,7 +50,190 @@ fn check(s: &mut Store<MemoryStorage>, session: &str, m: Measurements) {
     block_on(s.delivery_check(session, a, m)).unwrap();
 }
 fn view(s: &Store<MemoryStorage>) -> Value {
-    s.delivery_entry_view("fixture", false).unwrap()
+    s.delivery_entry_view("fixture").unwrap().0
+}
+
+#[test]
+fn jb6_report_delivery_visits_each_record_once_and_keeps_late_evidence() {
+    use crate::dispatch::fixture::TERMINAL_RECORD_VISITS;
+    use crate::dispatch::{Call, CallState, Intent, Terminal};
+    use crate::jobs::{Evidence, Record as JobRecord};
+    use std::cell::Cell;
+
+    for count in [4, 32] {
+        let (mut store, _) = ready();
+        let add_call = |store: &mut Store<MemoryStorage>, call, machine: &str| {
+            store.dispatch.calls.insert(
+                call,
+                Call {
+                    intent: Intent {
+                        call,
+                        machine: machine.into(),
+                        command: hex::encode("true"),
+                        approval: None,
+                        job: Some(format!("{call:032x}")),
+                        provenance: None,
+                    },
+                    state: CallState::Disposed {
+                        disposition: 1000 + call,
+                        outcome: crate::dispatch::Unknown::Unknown,
+                    },
+                },
+            );
+        };
+        let add_job = |store: &mut Store<MemoryStorage>, call| {
+            let intent = &store.dispatch.calls[&call].intent;
+            let evidence = Evidence {
+                call,
+                job: intent.job.clone().unwrap(),
+                record: JobRecord::Missing,
+            };
+            store
+                .dispatch
+                .job_evidence(2000 + call, evidence, false)
+                .unwrap();
+        };
+        let add_terminal = |store: &mut Store<MemoryStorage>, call| {
+            store
+                .dispatch
+                .terminal(
+                    3000 + call,
+                    Terminal {
+                        call,
+                        exit_status: 0,
+                    },
+                )
+                .unwrap();
+        };
+        for call in 1..=count {
+            add_call(
+                &mut store,
+                call,
+                if call % 2 == 0 {
+                    "fixture"
+                } else {
+                    "fixture-other"
+                },
+            );
+            add_job(&mut store, call);
+            add_terminal(&mut store, call);
+        }
+        add_call(&mut store, count + 1, "fixture");
+        let mut local = Local::new(MemoryStorage::default(), Fixed);
+        local.state = crate::store::State::Unlocked(Box::new(store));
+        let mut previous: Option<Value> = None;
+        for late in 0..=2 {
+            TERMINAL_RECORD_VISITS.with(|visits| visits.set(0));
+            JOB_REPORT_VISITS.with(|visits| visits.set(0));
+            let report = local.try_build_report(None).unwrap();
+            let visited = (
+                TERMINAL_RECORD_VISITS.with(Cell::get),
+                JOB_REPORT_VISITS.with(Cell::get),
+            );
+            let store = local.store().unwrap();
+            let in_use = store.page_in_use_machines(store.page_latest_ended_task());
+            let mut scanning_rows = Vec::new();
+            for machine in store.dispatch.approved_entries.keys() {
+                let calls = store
+                    .dispatch
+                    .calls
+                    .values()
+                    .filter(|call| call.intent.machine == machine.as_str());
+                let expected_count = calls.clone().count();
+                let expected_revision: usize = calls
+                    .map(|call| {
+                        1 + store
+                            .dispatch
+                            .terminals
+                            .iter()
+                            .filter(|terminal| terminal.terminal.call == call.intent.call)
+                            .count()
+                            + store
+                                .dispatch
+                                .jobs
+                                .iter()
+                                .filter(|job| job.evidence.call == call.intent.call)
+                                .count()
+                    })
+                    .sum();
+                let (detail, detail_revision) = store.delivery_entry_view(machine).unwrap();
+                assert_eq!(detail["reports_count"], expected_count);
+                assert_eq!(detail_revision, expected_revision);
+                scanning_rows.push(if in_use.contains(machine.as_str()) {
+                    detail
+                } else {
+                    json!({
+                        "machine": machine,
+                        "verdict": detail["verdict"],
+                        "findings_count": detail["findings"].as_array().unwrap().len(),
+                        "summary": true,
+                        "reports_revision": expected_revision,
+                    })
+                });
+            }
+            assert_eq!(report["delivery"], Value::Array(scanning_rows));
+            assert_eq!(
+                visited,
+                (store.dispatch.terminals.len(), store.dispatch.jobs.len()),
+                "history visits at {count} calls after {late} late records"
+            );
+            if let Some(previous) = &previous {
+                let mut expected: Value = previous.clone();
+                let row = expected["delivery"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|row| row["machine"] == "fixture")
+                    .unwrap();
+                row["reports_revision"] = (row["reports_revision"].as_u64().unwrap() + 1).into();
+                assert_eq!(
+                    report, expected,
+                    "same-verdict evidence changes only the revision"
+                );
+            }
+            previous = Some(report);
+            match late {
+                0 => add_job(store, count + 1),
+                1 => add_terminal(store, count + 1),
+                _ => (),
+            }
+        }
+        let store = local.store().unwrap();
+        store.dispatch.approved_entries.clear();
+        TERMINAL_RECORD_VISITS.with(|visits| visits.set(0));
+        JOB_REPORT_VISITS.with(|visits| visits.set(0));
+        assert_eq!(store.delivery_view(), json!([]));
+        assert_eq!(TERMINAL_RECORD_VISITS.with(Cell::get), 0);
+        assert_eq!(JOB_REPORT_VISITS.with(Cell::get), 0);
+    }
+}
+
+#[test]
+fn jb6_report_resolves_each_session_goal_once() {
+    for count in [4, 32] {
+        let (mut store, mut session) = ready();
+        for _ in 1..count {
+            block_on(store.end_session(&session)).unwrap();
+            session = block_on(store.admit_fixture("fixture")).unwrap();
+            block_on(store.enter_goal(&session, "fixture goal".into(), None)).unwrap();
+        }
+        block_on(store.admit_fixture("fixture-other")).unwrap();
+        let mut local = Local::new(MemoryStorage::default(), Fixed);
+        local.state = crate::store::State::Unlocked(Box::new(store));
+        goals::INDEXED_GOAL_HITS.with(|hits| hits.set(0));
+        let report = local.try_build_report(None).unwrap();
+        let store = local.store().unwrap();
+        let sessions = report["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), count + 1);
+        for (row, session) in sessions.iter().zip(&store.sessions) {
+            let scanning_goal = store
+                .goals
+                .iter()
+                .find(|goal| goal.session == session.identity);
+            assert_eq!(row["goal"], serde_json::to_value(scanning_goal).unwrap());
+        }
+        goals::INDEXED_GOAL_HITS.with(|hits| assert_eq!(hits.get(), count));
+    }
 }
 fn stopped() -> (Declaration, Measurements) {
     let mut d = ad_hoc_minimum();

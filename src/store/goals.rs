@@ -1,6 +1,11 @@
 use super::*;
 use crate::goals::{Goal, Tool};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static INDEXED_GOAL_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Pending {
     pub candidate: u64,
@@ -153,9 +158,11 @@ impl<S: Storage> Store<S> {
     }
 
     pub fn goal(&self, session: &str) -> Option<&Goal> {
-        self.goals_by_session
-            .get(session)
-            .map(|index| &self.goals[*index])
+        self.goals_by_session.get(session).map(|index| {
+            #[cfg(test)]
+            INDEXED_GOAL_HITS.with(|hits| hits.set(hits.get() + 1));
+            &self.goals[*index]
+        })
     }
 
     pub(super) fn push_goal(&mut self, goal: Goal) {

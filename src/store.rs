@@ -1053,9 +1053,7 @@ impl<S: Storage> Store<S> {
                     view["session_state"] = "waiting".into();
                     view["readiness_reason"] = "Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.".into();
                 }
-                view["goal"] =
-                    serde_json::to_value(self.goals.iter().find(|g| g.session == s.identity))
-                        .expect("goal serializes");
+                view["goal"] = serde_json::to_value(self.goal(&s.identity)).expect("goal serializes");
                 view["pending_requirements"] = self.pending_requirements_view(&s.identity);
                 view["unaccounted_spend"] = self.unaccounted_spend(&s.identity);
                 view["standing_modes"] = self

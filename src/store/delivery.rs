@@ -1,6 +1,6 @@
 use super::*;
 use crate::delivery::{self, Measurements, ResultSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +49,17 @@ pub(super) struct Machine {
 }
 #[derive(Clone, Default)]
 pub(super) struct State(BTreeMap<String, Machine>);
+
+#[derive(Clone, Copy, Default)]
+struct CommandSummary {
+    count: usize,
+    revision: usize,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static JOB_REPORT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl<S: Storage> Store<S> {
     pub fn delivery_authority(&self, session: &str, machine: &str) -> Result<Authority, String> {
@@ -218,21 +229,41 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn delivery_view_with_latest_ended(&self, latest_ended: Option<&str>) -> Value {
+        if self.dispatch.approved_entries.is_empty() {
+            return Value::Array(Vec::new());
+        }
         let in_use = self.page_in_use_machines(latest_ended);
+        let commands = self.delivery_command_summaries();
         self.dispatch
             .approved_entries
             .keys()
             .filter_map(|machine| {
-                self.delivery_entry_view(machine, !in_use.contains(machine.as_str()))
+                self.delivery_entry_projection(
+                    machine,
+                    !in_use.contains(machine.as_str()),
+                    commands.get(machine.as_str()).copied().unwrap_or_default(),
+                )
             })
             .collect::<Vec<_>>()
             .into()
     }
 
-    pub(crate) fn delivery_entry_view(&self, machine: &str, summary: bool) -> Option<Value> {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn delivery_entry_view(&self, machine: &str) -> Option<(Value, usize)> {
         if !self.dispatch.approved_entries.contains_key(machine) {
             return None;
         }
+        let commands = self.delivery_command_summary(machine);
+        let view = self.delivery_entry_projection(machine, false, commands)?;
+        Some((view, commands.revision))
+    }
+
+    fn delivery_entry_projection(
+        &self,
+        machine: &str,
+        summary: bool,
+        commands: CommandSummary,
+    ) -> Option<Value> {
         let empty = Machine::default();
         let m = self.delivery.0.get(machine).unwrap_or(&empty);
         let last = m.checks.last();
@@ -270,13 +301,10 @@ impl<S: Storage> Store<S> {
                 && session.bound_set.iter().any(|bound| bound == machine)
                 && self.check_current_session(session).is_ok()
         });
-        let reports_count = self
-            .dispatch
-            .calls
-            .values()
-            .filter(|c| c.intent.machine == machine)
-            .count();
-        let reports_revision = self.delivery_command_revision(machine);
+        let CommandSummary {
+            count: reports_count,
+            revision: reports_revision,
+        } = commands;
         let value = if summary {
             json!({"machine":machine,"verdict":verdict,"findings_count":m.findings.len(),"summary":true,
                 "reports_revision":reports_revision})
@@ -295,26 +323,55 @@ impl<S: Storage> Store<S> {
         self.protect_publication(&value, &[]).ok()
     }
 
-    pub(crate) fn delivery_command_revision(&self, machine: &str) -> usize {
-        self.dispatch
+    fn delivery_evidence_calls(&self) -> impl Iterator<Item = u64> {
+        let terminals = self.dispatch.terminals.iter().map(|t| t.terminal.call);
+        let jobs = self.dispatch.jobs.iter().map(|job| {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            JOB_REPORT_VISITS.with(|visits| visits.set(visits.get() + 1));
+            job.evidence.call
+        });
+        terminals.chain(jobs)
+    }
+
+    fn delivery_command_summaries(&self) -> HashMap<&str, CommandSummary> {
+        let mut evidence = HashMap::<u64, usize>::new();
+        for call in self.delivery_evidence_calls() {
+            *evidence.entry(call).or_default() += 1;
+        }
+        let mut machines = HashMap::<&str, CommandSummary>::new();
+        for call in self.dispatch.calls.values() {
+            let commands = machines.entry(&call.intent.machine).or_default();
+            commands.count += 1;
+            commands.revision += 1 + evidence.get(&call.intent.call).copied().unwrap_or_default();
+        }
+        machines
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn delivery_command_summary(&self, machine: &str) -> CommandSummary {
+        let calls: std::collections::HashSet<_> = self
+            .dispatch
             .calls
             .values()
-            .filter(|c| c.intent.machine == machine)
-            .map(|c| {
-                1 + self
-                    .dispatch
-                    .terminals
-                    .iter()
-                    .filter(|t| t.terminal.call == c.intent.call)
-                    .count()
-                    + self
-                        .dispatch
-                        .jobs
-                        .iter()
-                        .filter(|e| e.evidence.call == c.intent.call)
-                        .count()
-            })
-            .sum()
+            .filter(|call| call.intent.machine == machine)
+            .map(|call| call.intent.call)
+            .collect();
+        if calls.is_empty() {
+            return CommandSummary::default();
+        }
+        CommandSummary {
+            count: calls.len(),
+            revision: calls.len()
+                + self
+                    .delivery_evidence_calls()
+                    .filter(|id| calls.contains(id))
+                    .count(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn delivery_command_revision(&self, machine: &str) -> usize {
+        self.delivery_command_summary(machine).revision
     }
 
     #[cfg(target_arch = "wasm32")]

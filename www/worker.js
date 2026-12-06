@@ -272,8 +272,14 @@ const recoverPurchase = async ({generation}) => {
   const floor = provider_action_delay();
   if (floor > 0) await new Promise(resolve => setTimeout(resolve, floor));
   if (!current()) return;
-  const report = await provider_recovery_check();
+  const report = await provider_recovery_check(generation);
+  if (generation !== publication_generation()) return;
   if (report) await reportStore(report, generation, '', 'machine');
+  else if (current()) {
+    schedulePayments();
+    scheduleReadiness();
+    scheduleEmail();
+  }
 };
 const presentationReport = (report, step, marks = null) => {
   const value = unlockJson(marks, JSON.parse, report);
