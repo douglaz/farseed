@@ -231,6 +231,241 @@ fn b947_invoice_intent(entered: bool) -> (Store<MemoryStorage>, B947Api) {
     .unwrap();
     (s, api)
 }
+
+fn recovery_local(store: &Store<MemoryStorage>) -> Local<MemoryStorage, Fixed> {
+    let mut local = Local::new(MemoryStorage::with_files(store.storage.files()), Fixed);
+    block_on(local.open());
+    assert_eq!(block_on(local.unlock(pass()))["state"], "unlocked");
+    local
+}
+
+fn recovery_report(
+    local: &mut Local<MemoryStorage, Fixed>,
+    api: &mut B947Api,
+) -> (Option<Value>, Result<(), String>) {
+    let store = local.store().unwrap();
+    let continuation = store.authority.continuation().unwrap();
+    let before = store.procurement_recovery_publication();
+    assert!(store.procurement_recovery_eligible());
+    api.inner.calls.clear();
+    let outcome = block_on(store.procurement_recovery_check(api));
+    assert!(!api.inner.calls.is_empty());
+    assert!(api.inner.calls.iter().all(|call| call.starts_with("GET ")));
+    let builds = crate::poc::run::report_builds();
+    let encoded = local.report_after_purchase_recovery(before, outcome.clone(), &continuation);
+    assert_eq!(
+        crate::poc::run::report_builds() - builds,
+        u64::from(!encoded.is_empty())
+    );
+    let report = (!encoded.is_empty()).then(|| serde_json::from_str(&encoded).unwrap());
+    if let Some(value) = &report {
+        assert_eq!(
+            value,
+            &local.report(outcome.as_ref().err().map(String::as_str))
+        );
+    }
+    (report, outcome)
+}
+
+#[test]
+fn jb6_purchase_recovery_reads_without_building_an_unchanged_report() {
+    let (store, mut api) = b947_intent(false);
+    let mut local = recovery_local(&store);
+    let after = stop_after(store.procurement.as_ref().unwrap()).unwrap();
+    let records = local.store().unwrap().records();
+    for (at, publish, stop) in [
+        (after - 1, false, false),
+        (after, true, true),
+        (after + 1, false, true),
+        (after - 1, true, false),
+    ] {
+        api.inner.clock = at;
+        let builds = crate::poc::run::report_builds();
+        let (report, outcome) = recovery_report(&mut local, &mut api);
+        assert_eq!(outcome, Err(ORDER_CONFIRMATION_MISSING.into()));
+        assert_eq!(api.inner.calls, ["GET /api/v1/vm"]);
+        let store = local.store().unwrap();
+        assert_eq!(store.records(), records);
+        assert_eq!(store.procurement_recovery.stop.is_some(), stop);
+        assert_eq!(report.is_some(), publish, "time {at}, Stop {stop}");
+        if let Some(report) = report {
+            assert_eq!(!report["procurement"]["stop"].is_null(), stop);
+        } else {
+            assert_eq!(crate::poc::run::report_builds(), builds);
+        }
+    }
+}
+
+#[test]
+fn jb6_purchase_recovery_publishes_candidate_and_evidence_changes() {
+    let (store, mut api) = b947_intent(true);
+    let mut local = recovery_local(&store);
+    api.inner
+        .machines
+        .push(b947_vm(&api.inner.current_selection, 11));
+    let (report, _) = recovery_report(&mut local, &mut api);
+    assert_eq!(report.unwrap()["procurement"]["candidates"][0]["id"], 11);
+
+    api.inner.machines.clear();
+    let (report, outcome) = recovery_report(&mut local, &mut api);
+    let conflict = outcome.unwrap_err();
+    let report = report.unwrap();
+    assert_eq!(report["procurement"]["candidates"], json!([]));
+    assert_eq!(report["error"], conflict);
+
+    // Another relevant inventory row adds evidence with the same conflict and visible purchase.
+    let visible = local.store().unwrap().procurement_view();
+    api.inner
+        .machines
+        .push(b947_vm(&api.inner.current_selection, 12));
+    let (report, outcome) = recovery_report(&mut local, &mut api);
+    assert_eq!(
+        local
+            .store()
+            .unwrap()
+            .procurement
+            .as_ref()
+            .unwrap()
+            .unverified_machines,
+        [11, 12]
+    );
+    assert_eq!(outcome, Err(conflict));
+    assert_eq!(report.unwrap()["procurement"], visible);
+}
+
+#[test]
+fn jb6_purchase_recovery_saves_receipt_without_publishing_and_uses_it_for_expiry() {
+    let (store, mut api) = b947_invoice_intent(false);
+    let mut local = recovery_local(&store);
+    let view = local.store().unwrap().procurement_view();
+    let start = api.now_millis();
+    let invoice = fixtures::payment(11);
+    let expiry = store
+        .procurement
+        .as_ref()
+        .unwrap()
+        .vendor
+        .payment_expires(&invoice)
+        .unwrap();
+    let watermark = expiry * 1_000;
+    assert!(start < watermark);
+
+    for (at, saved, appended) in [
+        (start, start, true),
+        (start, start, false),
+        (watermark, watermark, true),
+        (start, watermark, false),
+    ] {
+        api.set_millis(at);
+        let next = local.store().unwrap().next;
+        let (report, outcome) = recovery_report(&mut local, &mut api);
+        assert_eq!(outcome, Err(INVOICE_CONFIRMATION_MISSING.into()));
+        assert!(
+            api.inner
+                .calls
+                .iter()
+                .any(|call| call == &format!("GET {HISTORY}"))
+        );
+        let store = local.store().unwrap();
+        let purchase = store.procurement.as_ref().unwrap();
+        assert_eq!(purchase.invoice_history_at_ms, Some(saved));
+        assert!(purchase.invoice_history_ids.is_empty());
+        assert_eq!(store.next - next, u64::from(appended));
+        assert_eq!(store.procurement_view(), view);
+        assert!(report.is_none(), "receipt time {at}, saved {saved}");
+    }
+
+    let mut local = recovery_local(local.store().unwrap());
+    let store = local.store().unwrap();
+    let continuation = store.authority.continuation().unwrap();
+    let before = store.procurement_recovery_publication();
+    block_on(store.check_invoice_recovery_history(11, &json!([&invoice]), start)).unwrap();
+    let encoded = local.report_after_purchase_recovery(
+        before,
+        Err(INVOICE_CONFIRMATION_MISSING.into()),
+        &continuation,
+    );
+    let report: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(report["procurement"], view);
+
+    assert!(api.now() < expiry);
+    api.inner.payments.push(invoice);
+    let (report, outcome) = recovery_report(&mut local, &mut api);
+    assert_eq!(outcome, Err(INVOICES_EXPIRED.into()));
+    let report = report.unwrap();
+    assert_eq!(report["error"], INVOICES_EXPIRED);
+    assert!(report["procurement"]["payment"].is_null());
+    let purchase = local.store().unwrap().procurement.as_ref().unwrap();
+    assert_eq!(purchase.invoice_history_at_ms, Some(watermark));
+    assert_eq!(
+        purchase.invoice_history_ids,
+        BTreeSet::from(["aabb".into()])
+    );
+}
+
+#[test]
+fn jb6_purchase_recovery_publishes_state_status_and_actionable_error() {
+    let (store, mut api) = b947_intent(false);
+    let mut local = recovery_local(&store);
+    api.inner.read_errors.insert(
+        INVENTORY.into(),
+        protocol::ReadError::Refused("Reopen and unlock before checking again.".into()),
+    );
+    let (report, outcome) = recovery_report(&mut local, &mut api);
+    let report = report.unwrap();
+    assert_eq!(report["procurement"], store.procurement_view());
+    assert_eq!(report["error"], outcome.unwrap_err());
+    assert_ne!(
+        report["error"],
+        report["procurement"]["confirmation_message"]
+    );
+
+    api.inner
+        .machines
+        .push(b947_vm(&api.inner.current_selection, 11));
+    let (report, _) = recovery_report(&mut local, &mut api);
+    assert_eq!(report.unwrap()["procurement"]["phase"], "initial_invoice");
+
+    let (store, mut api) = b947_invoice_intent(false);
+    let mut local = recovery_local(&store);
+    api.inner.payments.push(fixtures::payment(11));
+    api.inner.payments[0]["is_paid"] = true.into();
+    let (report, outcome) = recovery_report(&mut local, &mut api);
+    let report = report.unwrap();
+    assert_eq!(report["procurement"]["phase"], "invoice_uncertain");
+    assert_eq!(outcome, Err(INVOICE_ALREADY_PAID.into()));
+    assert_eq!(
+        report["procurement"]["confirmation_message"],
+        INVOICE_ALREADY_PAID
+    );
+    assert_ne!(
+        report["procurement"]["confirmation_message"],
+        store.procurement_view()["confirmation_message"]
+    );
+}
+
+#[test]
+fn jb6_purchase_recovery_refuses_stale_generation_before_building() {
+    let (store, mut api) = b947_intent(false);
+    let mut local = recovery_local(&store);
+    let store = local.store().unwrap();
+    let authority = store.authority.clone();
+    let continuation = authority.continuation().unwrap();
+    let before = store.procurement_recovery_publication();
+    api.inner.clock = stop_after(store.procurement.as_ref().unwrap()).unwrap();
+    let outcome = block_on(store.procurement_recovery_check(&mut api));
+    assert!(store.procurement_recovery.stop.is_some());
+    authority.suspend();
+    authority.revalidated().unwrap();
+    let builds = crate::poc::run::report_builds();
+    assert!(
+        local
+            .report_after_purchase_recovery(before, outcome, &continuation)
+            .is_empty()
+    );
+    assert_eq!(crate::poc::run::report_builds(), builds);
+}
+
 fn b947_stop(stage: StopStage, now: u64) -> Stopped {
     let mut row = fixtures::payment(11);
     row["is_upgrade"] = json!(true);

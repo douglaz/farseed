@@ -622,6 +622,39 @@ pub(crate) struct Choice {
     pub resources: Option<Value>,
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(PartialEq)]
+pub(crate) struct RecoveryPublication {
+    purchase: Value,
+    unverified_machines: Vec<u64>,
+    invoice_history_ids: BTreeSet<String>,
+    invoice_recovery: Option<InvoiceRecovery>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl<S: Storage + Clone, D: Kdf> Local<S, D> {
+    pub(crate) fn report_after_purchase_recovery(
+        &mut self,
+        before: RecoveryPublication,
+        outcome: Result<(), String>,
+        continuation: &crate::lifecycle::Continuation,
+    ) -> String {
+        if continuation.check().is_err() {
+            return String::new();
+        }
+        let error = outcome.as_ref().err().map(String::as_str);
+        // The page already shows the current order or invoice confirmation on its status line.
+        if error.is_none_or(|error| before.purchase["confirmation_message"].as_str() == Some(error))
+            && self
+                .store()
+                .is_some_and(|store| store.procurement_recovery_publication() == before)
+        {
+            return String::new();
+        }
+        self.encode_report(self.report(error))
+    }
+}
+
 impl<S: Storage> Store<S> {
     pub(super) fn procurement_ready(&self) -> Result<(), String> {
         self.authority.ordinary()?;
@@ -978,6 +1011,27 @@ impl<S: Storage> Store<S> {
             }).collect();
         }
         view
+    }
+    /// State that can change during the bounded read, without projecting prior purchases.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn procurement_recovery_publication(&self) -> RecoveryPublication {
+        let purchase = self.procurement.as_ref();
+        let mut view = self.procurement_current_view();
+        if let Some(stop) = view["stop"].as_object_mut() {
+            // A repeat read refreshes the internal Stop proof without changing the offered control.
+            stop.remove("checked_at");
+        }
+        RecoveryPublication {
+            purchase: view,
+            unverified_machines: purchase
+                .map(|p| p.unverified_machines.clone())
+                .unwrap_or_default(),
+            invoice_history_ids: purchase
+                .map(|p| p.invoice_history_ids.clone())
+                .unwrap_or_default(),
+            // The receipt time affects expiry calculations, but has no display of its own.
+            invoice_recovery: purchase.and_then(|p| p.invoice_recovery.clone()),
+        }
     }
     fn procurement_current_view(&self) -> Value {
         let Some(p) = &self.procurement else {

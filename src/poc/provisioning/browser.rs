@@ -188,6 +188,20 @@ enum Action {
 #[wasm_bindgen]
 pub async fn provider_request(request: String) -> String {
     let request = Zeroizing::new(request);
+    provider_request_inner(&request, None).await
+}
+
+enum ProviderReply {
+    Report(Option<Value>),
+    Recovery(String),
+}
+
+async fn provider_request_inner(request: &str, recovery_generation: Option<u64>) -> String {
+    let owner = crate::lifecycle::owner();
+    let current = || recovery_generation.is_none_or(|generation| owner.generation() == generation);
+    if !current() {
+        return String::new();
+    }
     let result = async {
         let _active = Active::acquire()?;
         if crate::poc::inference::response_pending() {
@@ -202,11 +216,14 @@ pub async fn provider_request(request: String) -> String {
             return Err("Provider reads paused briefly; Refresh after one second.".into());
         }
         LAST.set(Some(now));
-        let continuation = crate::lifecycle::owner().continuation()?;
+        let continuation = owner.continuation()?;
         let action: Action =
-            serde_json::from_str(&request).map_err(|_| "Invalid provisioning request.")?;
+            serde_json::from_str(request).map_err(|_| "Invalid provisioning request.")?;
         let local = crate::worker::local();
         let mut local = local.lock().await;
+        if !current() {
+            return Ok(ProviderReply::Recovery(String::new()));
+        }
         continuation.check()?;
         if crate::poc::inference::response_pending() {
             return Err(
@@ -228,7 +245,11 @@ pub async fn provider_request(request: String) -> String {
             store.procurement_readiness_eligible()
         };
         if automatic && (!VISIBLE.get() || !key_is_set() || !eligible) {
-            return Ok(None);
+            return Ok(if recovery_generation.is_some() {
+                ProviderReply::Recovery(String::new())
+            } else {
+                ProviderReply::Report(None)
+            });
         }
         if !automatic { store.provider_generate().await?; }
         continuation.check()?;
@@ -247,6 +268,7 @@ pub async fn provider_request(request: String) -> String {
         api.current()?;
         let observe_readiness = matches!(action, Action::ReadinessCheck | Action::Resume | Action::RecoveryCheck | Action::InitialInvoice { .. });
         let identity = store.procurement_identity();
+        let before = recovery_generation.map(|_| store.procurement_recovery_publication());
         let result = match action {
             Action::Catalogue => store.procurement_catalogue(&mut api).await.map(Some),
             Action::Select { choice } => store
@@ -296,11 +318,23 @@ pub async fn provider_request(request: String) -> String {
             let outcome = result.as_ref().map(|_| ()).map_err(Clone::clone);
             READINESS_CHECKED.with_borrow_mut(|saved| *saved = Some((identity, api.now(), api.vendor.readiness_kind(&outcome))));
         }
-        result
+        if let Some(before) = before {
+            let outcome = result.map(|_| ());
+            return Ok(ProviderReply::Recovery(local.report_after_purchase_recovery(before, outcome, &api.continuation)));
+        }
+        result.map(ProviderReply::Report)
     }
     .await;
+    let result = match result {
+        Ok(ProviderReply::Recovery(encoded)) => return encoded,
+        Ok(ProviderReply::Report(catalogue)) => Ok(catalogue),
+        Err(error) => Err(error),
+    };
     let local = crate::worker::local();
     let local = local.lock().await;
+    if !current() {
+        return String::new();
+    }
     let mut report = local.report(result.as_ref().err().map(String::as_str));
     if let Ok(Some(catalogue)) = result {
         report["provider_catalogue"] = catalogue;
@@ -308,11 +342,12 @@ pub async fn provider_request(request: String) -> String {
     local.encode_report(report)
 }
 
-/// After unlock, "Check the order again" started by the page where that press only reads. An
-/// empty answer means nothing started: no read, no report and no action floor.
+/// After unlock, "Check the order again" started by the page where that press only reads.
+/// An empty answer means no report is owed. The read may have run and started the action floor.
 #[wasm_bindgen]
-pub async fn provider_recovery_check() -> String {
-    if !VISIBLE.get()
+pub async fn provider_recovery_check(generation: u64) -> String {
+    if crate::lifecycle::owner().generation() != generation
+        || !VISIBLE.get()
         || !key_is_set()
         || ACTIVE.get()
         || crate::poc::inference::response_pending()
@@ -331,7 +366,7 @@ pub async fn provider_recovery_check() -> String {
     if !eligible {
         return String::new();
     }
-    provider_request(r#"{"action":"recovery_check"}"#.into()).await
+    provider_request_inner(r#"{"action":"recovery_check"}"#, Some(generation)).await
 }
 
 struct Pending {
