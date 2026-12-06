@@ -464,7 +464,9 @@ async fn resume_with_progress(
     reread: Option<&RereadPublication>,
 ) -> Result<Task, String> {
     let mut task = runtime.load(id).await?;
-    if task.ended() {
+    if task.ended()
+        || (super::key_renewal::is_renewal(&task) && task.disposed_ai_key(super::key_renewal::KEY))
+    {
         return Ok(task);
     }
     if publish_initial && !reread.is_some_and(|reread| reread.defers_progress(&task)) {

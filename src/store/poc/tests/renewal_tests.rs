@@ -453,6 +453,88 @@ fn assert_legacy_replacement(store: &Store<MemoryStorage>, task: &Task) {
     assert_eq!(held.expires.as_deref(), Some(LEGACY_REPLACEMENT_EXPIRY));
 }
 
+#[test]
+fn poc_disposition_missing_ai_key_placement_during_renewal_does_not_restart_it() {
+    use crate::dispatch::{CommandProvenance, Continuation, Requester, Target};
+    use crate::poc::key_renewal::KEY;
+
+    let (mut runtime, renewal) = legacy_renewal();
+    let held = runtime.store.ai_key(&renewal.id, KEY).unwrap();
+    let entry = Entry {
+        machine: renewal.machine.clone(),
+        command: crate::store::ai_keys::command(&held.path, held.key.as_ref().unwrap().0.len())
+            .into_bytes(),
+        provenance: Some(CommandProvenance {
+            target: Target::Entry(renewal.machine.clone()),
+            session: Some(renewal.start_session.clone()),
+            requester: Requester::Session,
+        }),
+    };
+    let session = &renewal.start_session;
+    block_on(
+        runtime
+            .store
+            .poc_append(&binding(&renewal, session), &entry, &approval()),
+    )
+    .unwrap();
+    let pending = runtime.store.poc_task(&renewal.id).unwrap();
+    let call = pending.pending.as_ref().unwrap();
+    run::start_placement(&renewal.id, call.call, &call.job).unwrap();
+    evidence(&mut runtime.store, &pending, crate::jobs::Record::Missing);
+    let paused = change(
+        &mut runtime.store,
+        &pending,
+        Change::Wait {
+            why: crate::poc::wait::MISSING.into(),
+            running: false,
+        },
+    );
+    let offer = runtime
+        .store
+        .poc_disposition_offer(&renewal.id, session)
+        .unwrap();
+    assert_eq!(
+        runtime.store.poc_task_view(&paused)["disposition_offer"],
+        json!(offer)
+    );
+    let disposed = block_on(runtime.store.poc_dispose(&offer, Continuation::AsIfDone)).unwrap();
+    assert_eq!(disposed.completed[0].2["content"]["outcome"], "unknown");
+    assert_eq!(disposed.status, Status::Paused);
+    assert!(disposed.pending.is_none() && disposed.proposal.is_none());
+    assert!(block_on(runtime.store.check(&renewal.machine)).is_ok());
+    let targets = runtime.store.poc_targets_view();
+    assert_eq!(targets[0]["hermes_ai_key_placement_unknown"], true);
+    assert_eq!(targets[0]["hermes_ai_key_not_installed"], false);
+    assert_eq!(
+        runtime
+            .store
+            .installed_hermes_key(&renewal.machine)
+            .unwrap()
+            .record_id,
+        "setup-key"
+    );
+
+    runtime.store = reopen(&runtime.store);
+    assert_eq!(fresh(&mut runtime.store), *session);
+    let renewed = block_on(
+        runtime
+            .store
+            .poc_renew_ai_key(&renewal.machine, session, &renewal.id),
+    )
+    .unwrap();
+    assert_eq!(renewed, disposed);
+    assert!(runtime.store.eligible_task(&renewal.id).is_none());
+    let mut model = Script::default();
+    let resumed = block_on(run::resume(&mut runtime, &mut model, &renewal.id, session)).unwrap();
+    assert_eq!(resumed, disposed);
+    assert!(model.seen.is_empty());
+    assert_eq!(runtime.writes, 0);
+    assert_eq!(
+        runtime.service.requests, 1,
+        "only the fixture's original mint"
+    );
+}
+
 impl Runtime for MintRuntime {
     async fn load(&mut self, id: &str) -> Result<Task, String> {
         self.store.poc_task(id)

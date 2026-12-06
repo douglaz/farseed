@@ -111,12 +111,17 @@ impl<S: Storage> Store<S> {
     }
 
     pub(crate) fn hermes_key_installed(&self, key: &super::ai_keys::MachineKey) -> bool {
-        let task = self
+        let Some(entry) = self
             .ai_keys
             .iter()
             .find(|entry| entry.mint.name == key.name)
-            .and_then(|entry| self.poc.get(&entry.task));
-        task.is_none_or(|task| {
+        else {
+            return true;
+        };
+        self.poc.get(&entry.task).is_none_or(|task| {
+            if task.disposed_ai_key(&entry.call) {
+                return false;
+            }
             !crate::poc::key_renewal::is_renewal(task)
                 || (task.template.as_deref() == Some(crate::poc::key_renewal::ID)
                     && crate::poc::key_renewal::checked(task))
@@ -180,11 +185,23 @@ impl<S: Storage> Store<S> {
                     .iter()
                     .rposition(|key| self.hermes_key_installed(key));
                 let hermes_key = installed.map(|index| hermes_keys[index]);
-                value["hermes_ai_key_not_installed"] =
-                    json!(!hermes_keys.is_empty() && installed != Some(hermes_keys.len() - 1));
+                let placement_unknown = hermes_keys
+                    .last()
+                    .and_then(|key| keys_by_name.get(key.name.as_str()))
+                    .is_some_and(|entry| {
+                        self.poc
+                            .get(&entry.task)
+                            .is_some_and(|task| task.disposed_ai_key(&entry.call))
+                    });
+                value["hermes_ai_key_placement_unknown"] = json!(placement_unknown);
+                value["hermes_ai_key_not_installed"] = json!(
+                    !placement_unknown
+                        && !hermes_keys.is_empty()
+                        && installed != Some(hermes_keys.len() - 1)
+                );
                 value["ai_key_limit_usd"] = json!(crate::poc::credit::AI_KEY_CAP);
                 value["ai_key_reset_period"] = json!(crate::poc::credit::ResetPeriod::Monthly);
-                value["ai_key_renewal_available"] = json!(!hermes_keys.is_empty() && live_session);
+                value["ai_key_renewal_available"] = json!(hermes_key.is_some() && live_session);
                 value["ai_key_renewal_unavailable_message"] = json!(
                     (!hermes_keys.is_empty() && !live_session)
                         .then_some(crate::poc::key_renewal::LIVE_REQUIRED)
