@@ -1,6 +1,6 @@
 //! Durable actions run serially. Every turn rebuilds its input from the journal.
 use crate::goals::Tool;
-use crate::store::poc::{Binding, Change, Status, Task};
+use crate::store::poc::{Binding, Change, Pending, Status, Task};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -11,6 +11,7 @@ thread_local! {
     static WAKE_PENDING: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     // Recorded requests this worker has not yet handed to fetch, by task and revision.
     static UNSTARTED: RefCell<std::collections::BTreeMap<String, u64>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+    static UNSENT_PLACEMENTS: RefCell<std::collections::BTreeMap<String, (Pending, crate::jobs::Elevation)>> = const { RefCell::new(std::collections::BTreeMap::new()) };
     // Card-paused tasks this worker reads once more after unlock, by task and revision.
     static REINSPECT: RefCell<std::collections::BTreeMap<String, u64>> = const { RefCell::new(std::collections::BTreeMap::new()) };
 }
@@ -45,10 +46,31 @@ pub(crate) fn reinspect(id: &str, revision: u64) -> bool {
 pub(crate) fn started(id: &str) {
     UNSTARTED.with_borrow_mut(|set| set.remove(id));
 }
+/// Only live append creates this proof. Replay cannot tell whether SSH received the wrapper.
+pub(crate) fn mark_unsent_placement(id: &str, pending: Pending, elevation: crate::jobs::Elevation) {
+    UNSENT_PLACEMENTS.with_borrow_mut(|marks| marks.insert(id.into(), (pending, elevation)));
+}
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn unsent_placement(id: &str, call: u64, job: &str) -> Option<crate::jobs::Elevation> {
+    UNSENT_PLACEMENTS.with_borrow(|marks| {
+        let (pending, elevation) = marks.get(id)?;
+        (pending.call == call && pending.job == job).then_some(*elevation)
+    })
+}
+/// Both paths take the same one-shot proof synchronously before enqueuing the wrapper.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn start_placement(id: &str, call: u64, job: &str) -> Result<(), String> {
+    if unsent_placement(id, call, job).is_none() {
+        return Err("placement transmission may already have started".into());
+    }
+    UNSENT_PLACEMENTS.with_borrow_mut(|marks| marks.remove(id));
+    Ok(())
+}
 /// A reopened store in a host test stands for a new worker, which starts with no unsent marks.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn forget_unstarted() {
     UNSTARTED.with_borrow_mut(std::collections::BTreeMap::clear);
+    UNSENT_PLACEMENTS.with_borrow_mut(std::collections::BTreeMap::clear);
 }
 struct Active(String);
 impl Drop for Active {
