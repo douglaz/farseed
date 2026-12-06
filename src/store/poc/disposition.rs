@@ -57,6 +57,7 @@ impl Task {
                 || self
                     .unmet_commands
                     .iter()
+                    .chain(&self.recovery_commands)
                     .any(|command| finding.obligation == Some(command.created))
         });
     }
@@ -83,16 +84,18 @@ impl Task {
     }
 
     fn ai_command(&self) -> Option<(&str, &str)> {
-        let proposal = self.proposal.as_ref()?;
-        if proposal.check.is_some()
-            || proposal.report.is_some()
-            || (proposal.call_id.starts_with('$') && !proposal.call_id.starts_with("$rerun:"))
+        self.proposal.as_ref()?.ai_command()
+    }
+
+    fn recoverable_command(&self, read: State, continuation: Continuation) -> Option<(&str, &str)> {
+        if continuation == Continuation::AsIfNotDone
+            && matches!(read, State::Incomplete | State::Ended)
+            && self.template.is_none()
+            && !self.rerun_proposed()
         {
-            return None;
-        }
-        match &proposal.tool {
-            Tool::Exec { machine, command } => Some((machine, command)),
-            _ => None,
+            self.ai_command()
+        } else {
+            None
         }
     }
 
@@ -254,11 +257,59 @@ impl<S: Storage> Store<S> {
                 .expect("validated rerun applies after commit");
             return self.poc_task(&confirmation.task);
         }
+        if original
+            .recoverable_command(confirmation.read, continuation)
+            .is_some()
+        {
+            let record = Record::RecoverCommand {
+                confirmation: confirmation.clone(),
+                disposition,
+            };
+            self.project_poc(self.next, &record)?;
+            self.poc_record_safe(&record)?;
+            let number = self.commit(&Event::Poc(record.clone())).await?;
+            self.apply_poc(number, &record)
+                .expect("validated command recovery applies after commit");
+            return self.poc_task(&confirmation.task);
+        }
         let report = self.dispose(disposition).await?;
         if !matches!(report, DispositionReport::Accepted { .. }) {
             return Err("disposition refused; pending call remains held".into());
         }
         self.poc_task(&confirmation.task)
+    }
+
+    pub(super) fn project_recover_command(
+        &self,
+        number: u64,
+        confirmation: &Confirmation,
+        disposition: &Disposition,
+    ) -> Result<Task, String> {
+        let original = self.poc_task(&confirmation.task)?;
+        let (machine, command) = original
+            .recoverable_command(confirmation.read, disposition.continuation)
+            .ok_or("disposition has no eligible command to recover")?;
+        if self.disposition_confirmation(&original)? != *confirmation
+            || disposition.machine != original.machine
+            || disposition.calls != [confirmation.pending.call]
+            || !matches!(
+                self.dispatch.check_disposition(number, disposition),
+                DispositionReport::Accepted { .. }
+            )
+        {
+            return Err("stale or duplicate command recovery disposition".into());
+        }
+        let mut task = self
+            .project_disposition_of(number, disposition, Some(&original.id))?
+            .pop()
+            .ok_or("command recovery disposition did not settle its pending task")?;
+        task.recovery_commands.push(UnmetCommand {
+            created: number,
+            call: confirmation.pending.call,
+            machine: machine.into(),
+            command: command.into(),
+        });
+        Ok(task)
     }
 
     /// Only a free-form AI exec whose launch was sent; everything else keeps today's card.

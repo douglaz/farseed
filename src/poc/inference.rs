@@ -879,13 +879,21 @@ fn request_context<S: Storage>(
             let details = task
                 .findings
                 .iter()
+                .filter(|finding| {
+                    !task
+                        .recovery_commands
+                        .iter()
+                        .any(|command| finding.obligation == Some(command.created))
+                })
                 .map(|finding| finding.detail.as_str())
                 .collect::<Vec<_>>()
                 .join(" | ");
-            let finding = store.protect_publication(&json!(format!(
-                "The checks after done found: {details} Fix these findings, then call done again."
-            )), credentials)?;
-            messages.push(json!({"role":"user","content":finding}));
+            if !details.is_empty() {
+                let finding = store.protect_publication(&json!(format!(
+                    "The checks after done found: {details} Fix these findings, then call done again."
+                )), credentials)?;
+                messages.push(json!({"role":"user","content":finding}));
+            }
         }
         if let Some(task) = task.filter(|t| t.template.as_deref() == Some(super::template::ID)) {
             let template = &super::template::CONTROL_CENTER;
@@ -1124,6 +1132,16 @@ fn request_context<S: Storage>(
             .is_some_and(|(_, _, outcome)| outcome["content"]["automatic"] == true)
         {
             messages.push(json!({"role":"user","content":format!("Your last command's outcome is unknown: the machine has no usable result for it, and Farseed did not run it again. {}", crate::store::poc::disposition::LOOK_FIRST)}));
+        }
+        if let Some(task) = task.filter(|task| !task.recovery_commands.is_empty()) {
+            let calls: Vec<_> = task
+                .recovery_commands
+                .iter()
+                .map(|command| command.call)
+                .collect();
+            messages.push(json!({"role":"user","content":format!(
+                "The results of command calls {calls:?} are unknown. Check the machine before deciding what work remains. Do not repeat a command just to clear a recovery finding. Call done when the work is ready to hand over. A recovery finding remains unless a later run of the same command succeeds."
+            )}));
         }
         if let Some(task) = task.filter(|task| !task.unmet_commands.is_empty()) {
             let commands: Vec<_> = task
