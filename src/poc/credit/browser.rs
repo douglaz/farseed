@@ -578,10 +578,10 @@ pub async fn credit_request(request: String) -> String {
         let action: Action =
             serde_json::from_str(&request).map_err(|_| "Invalid credit request.")?;
         let fence = Fence::new(None)?;
-        // Mandatory reads wait for the current mutation rather than dropping the refresh; a press, only on ended keys, holds none.
+        // Mandatory reads wait for the current mutation. Configure checks the operator key before acquiring.
         let _active = if matches!(action, Action::Check | Action::Refresh | Action::Poll) {
             Some(Active::wait().await)
-        } else if matches!(action, Action::RevokeLeftover { .. }) {
+        } else if matches!(action, Action::RevokeLeftover { .. } | Action::Configure { .. }) {
             None
         } else {
             Some(Active::acquire()?)
@@ -629,10 +629,18 @@ pub async fn credit_request(request: String) -> String {
             }
             Action::RevokeLeftover { .. } => Ok(()),
             Action::Configure { endpoint, model } => {
-                let config = Configuration::new(endpoint, model)?;
                 let local = crate::worker::local();
                 let mut local = local.lock().await;
                 let store = fence.store(&mut local)?;
+                let sessions = store.sessions();
+                let live_sessions = sessions.iter().filter(|s| s["session_state"] != "ended");
+                if crate::poc::inference::operator_key_is_set()
+                    && live_sessions.clone().any(|s| s["credit_backed"] == true)
+                {
+                    return Err("This session is using your own AI key. Press New key to switch back to its credit configuration.".into());
+                }
+                let _active = Active::acquire()?;
+                let config = Configuration::new(endpoint, model)?;
                 if !store.credit_can_start() {
                     return Err("Read a positive inference credit balance before Start.".into());
                 }
@@ -644,7 +652,7 @@ pub async fn credit_request(request: String) -> String {
                     return Err(REFUSED.into());
                 }
                 if crate::poc::inference::response_pending() { return Err("Credit configuration refused: command response pending; retry after it completes.".into()); }
-                for session in store.sessions().iter().filter(|s| s["session_state"] != "ended") {
+                for session in live_sessions {
                     let id = session["identity"].as_str().ok_or("session identity")?;
                     if !store.credit_session(id) || store.session_configuration(id)?.model != config.model {
                         return Err("Use the admitted inference configuration for the existing session.".into());
@@ -984,7 +992,7 @@ pub(crate) async fn ensure(
         let mut local = local.lock().await;
         continuation.check()?;
         let store = local.store().ok_or("locked")?;
-        store.credit_session(session)
+        crate::poc::inference::uses_credit(store.credit_session(session))
     };
     if !is_credit || has_key(session) {
         return Ok(());

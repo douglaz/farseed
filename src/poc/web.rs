@@ -1612,7 +1612,7 @@ impl run::Model for Configured {
                     .await?;
                 return Err(why);
             }
-            store.credit_session(session)
+            crate::poc::inference::uses_credit(store.credit_session(session))
         };
         if credit && (task.steps >= task.limits.steps || task.requests >= task.limits.requests) {
             // Let the runner record its budget pause without requesting another allowance.
