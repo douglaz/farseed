@@ -478,6 +478,65 @@ fn completion_tcp_permissions_judge_loopback_and_record_udp() {
 }
 
 #[test]
+fn completion_later_free_text_task_uses_the_machine_declaration() {
+    use crate::declaration::{From, Inbound, Protocol};
+
+    let mut d = crate::declaration::ad_hoc_minimum();
+    let Field::Value(allowed) = &mut d.listeners.inbound else {
+        panic!("ad-hoc minimum must declare inbound listeners");
+    };
+    allowed.push(Inbound {
+        proto: Protocol::Tcp,
+        port: 9119,
+        from: From::Peers,
+    });
+    let mut store = declared(d);
+    let approved_socket = "tcp LISTEN 0 128 192.0.2.1:9119 *:*\n";
+    let setup = begin(&mut store, vec![]);
+    let setup = measure(&mut store, setup, "active", "enabled", approved_socket);
+    assert_eq!(setup.status, Status::Complete);
+    assert!(setup.findings.is_empty());
+    block_on(store.end_session(&setup.start_session)).unwrap();
+
+    let mut store = reopen(&store);
+    let session = fresh(&mut store);
+    block_on(store.enter_goal(&session, "Check free disk space".into(), None)).unwrap();
+    let task = block_on(store.poc_page_start(&session)).unwrap();
+    assert_eq!(task.machine, setup.machine);
+    assert_ne!(task.id, setup.id);
+    assert!(task.template.is_none());
+    let task = block_on(store.poc_prepare_next(&task, &session)).unwrap();
+    let config = store.session_configuration(&session).unwrap();
+    let request = crate::poc::inference::request_for_task(&store, &config, &task, &[]).unwrap();
+    let request: Value = serde_json::from_slice(&request).unwrap();
+    // A removal instruction can appear in a message or in an offered tool's schema.
+    let guidance = serde_json::to_string_pretty(&json!({
+        "messages": request["messages"],
+        "tools": request["tools"],
+    }))
+    .unwrap()
+    .replace(&session, "<session>")
+    .replace(&task.id, "<task>");
+    assert_eq!(
+        guidance,
+        include_str!("later-free-text-guidance.json")
+            .strip_suffix('\n')
+            .unwrap(),
+    );
+
+    let task = finish_request(&mut store, &task, done());
+    let sockets = format!("{approved_socket}tcp LISTEN 0 128 192.0.2.1:8080 *:*\n");
+    let task = measure(&mut store, task, "active", "enabled", &sockets);
+    assert_eq!(task.verdict.as_deref(), Some(completion::FINDINGS));
+    assert_eq!(task.findings.len(), 1, "{:?}", task.findings);
+    assert_eq!(task.findings[0].field, crate::delivery::FieldId::Inbound);
+    assert_eq!(
+        task.findings[0].detail,
+        "Something answers on tcp port 8080 that the declaration does not list"
+    );
+}
+
+#[test]
 fn completion_recheck_retires_queued_and_proposed_reports_without_dispatch() {
     for proposed in [false, true] {
         let mut store = declared(declaration(true));
