@@ -3,6 +3,7 @@ use super::*;
 use crate::credential::SessionInferenceKey;
 use crate::poc::inference::Configuration;
 use crate::store::credit::Record;
+use crate::store::poc::Task;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tokio::sync::{Mutex, Notify, OwnedMutexGuard};
@@ -589,7 +590,7 @@ pub async fn credit_request(request: String) -> String {
         match action {
             Action::Start { machine, goal, document_source, template, options, inputs, endpoint, model } => {
                 let config = Configuration::new(endpoint,model)?;
-                let session = {
+                let (session, task) = {
                     let local = crate::worker::local(); let mut local = local.lock().await;
                     let store = fence.store(&mut local)?;
                     if template.is_some() || options.is_some() || inputs.is_some() {
@@ -610,17 +611,17 @@ pub async fn credit_request(request: String) -> String {
                     if document_source.is_some() { return Err("Document source is unavailable for credit Start.".into()); }
                     store.enter_template_goal(&session,goal,None,template,options,inputs).await?;
                     fence.check()?;
-                    store.poc_start(&session).await?;
-                    session
+                    let task = store.poc_start(&session).await?;
+                    (session, task)
                 };
-                mint(&session,false,&fence).await?;
+                mint(&session,MintSource::Start(&task.id),&fence).await?;
                 started_session = Some(session);
                 Ok(())
             }
             Action::Invoice { amount } => fund(&fence, amount).await,
             Action::Check | Action::Refresh => check_invoice(&fence, false).await,
             Action::Poll => check_invoice(&fence, true).await,
-            Action::NewKey { session } => mint(&session, true, &fence).await,
+            Action::NewKey { session } => mint(&session, MintSource::NewKey, &fence).await,
             Action::RevokeLeftover { line } if !REVOKING.replace(true) => {
                 let result = revoke_leftover(&fence, line).await;
                 REVOKING.set(false);
@@ -946,7 +947,30 @@ async fn cleanup_mints(session: &str, ended: bool, retry: bool) -> Result<(), St
     }
     Ok(())
 }
+#[derive(Clone, Copy)]
+enum MintSource<'a> {
+    Start(&'a str),
+    Task(&'a Task),
+    NewKey,
+}
+
+impl MintSource<'_> {
+    fn check(
+        self,
+        store: &crate::store::Store<crate::store::opfs::Opfs>,
+        session: &str,
+    ) -> Result<(), String> {
+        match self {
+            // A new task may prepare its first read while Start waits for credit.
+            Self::Start(id) => store.check_task_session(&store.poc_task(id)?, session),
+            Self::Task(task) => store.check_task_session(task, session),
+            Self::NewKey => Ok(()),
+        }
+    }
+}
+
 pub(crate) async fn ensure(
+    task: &Task,
     session: &str,
     continuation: &crate::lifecycle::Continuation,
     allow_mint: bool,
@@ -975,24 +999,27 @@ pub(crate) async fn ensure(
     if has_key(session) {
         return Ok(());
     }
+    let source = MintSource::Task(task);
     if let Some(why) = MINT_FAILURE.with_borrow(|failures| failures.get(session).cloned()) {
-        pause_mint_failure(session, &why, &fence).await;
+        pause_mint_failure(session, &why, &fence, source).await;
         return Err(why);
     }
-    mint(session, false, &fence).await
+    mint(session, source, &fence).await
 }
-async fn pause_mint_failure(session: &str, why: &str, parent: &Fence) {
+async fn pause_mint_failure(session: &str, why: &str, parent: &Fence, source: MintSource<'_>) {
     let fence = parent.scoped(session);
     let local = crate::worker::local();
     let mut local = local.lock().await;
     if let Ok(store) = fence.store(&mut local)
         && store.credit_session(session)
+        && source.check(store, session).is_ok()
     {
+        MINT_FAILURE.with_borrow_mut(|failures| failures.insert(session.into(), why.into()));
         let _ = store.credit_pause_mint_failure(session, why).await;
     }
 }
-async fn mint(session: &str, replace: bool, parent: &Fence) -> Result<(), String> {
-    let result = mint_inner(session, replace, parent).await;
+async fn mint(session: &str, source: MintSource<'_>, parent: &Fence) -> Result<(), String> {
+    let result = mint_inner(session, source, parent).await;
     if result.is_ok() {
         MINT_FAILURE.with_borrow_mut(|failures| failures.remove(session));
     }
@@ -1003,14 +1030,13 @@ async fn mint(session: &str, replace: bool, parent: &Fence) -> Result<(), String
         )
         && parent.check().is_ok()
     {
-        MINT_FAILURE.with_borrow_mut(|failures| failures.insert(session.into(), why.clone()));
         // Collection and verification proceed; pause only at the next inference boundary.
-        pause_mint_failure(session, why, parent).await;
+        pause_mint_failure(session, why, parent, source).await;
     }
     result
 }
-async fn mint_inner(session: &str, replace: bool, parent: &Fence) -> Result<(), String> {
-    if !replace && has_key(session) {
+async fn mint_inner(session: &str, source: MintSource<'_>, parent: &Fence) -> Result<(), String> {
+    if !matches!(source, MintSource::NewKey) && has_key(session) {
         return Ok(());
     }
     let fence = parent.scoped(session);
@@ -1025,47 +1051,60 @@ async fn mint_inner(session: &str, replace: bool, parent: &Fence) -> Result<(), 
         if !store.credit_session(session) {
             return Err(MINT_FAILED.into());
         }
+        source.check(store, session)?;
         let config = store.session_configuration(session)?;
         crate::poc::inference::restore_credit(config);
         SELECTED.set(true);
     }
     SESSION_KEY.with_borrow_mut(|key| *key = None);
     cleanup(session, false).await?;
-    if read_balance(&fence).await? <= 0.0 {
-        return Err("Inference credit used up.".into());
-    }
-    let mint = Mint {
-        session: session.into(),
-        name: mint_name()?,
-        requested_cap: CAP,
-        requested_expiry: Some(now().checked_add(LIFETIME).ok_or(MINT_FAILED)?),
-        requested_reset_period: None,
-        issuer_id: None,
-        returned_cap: None,
-        returned_expiry: None,
-    };
-    append(&fence, Record::MintName(mint.clone())).await?;
-    let expiry = js_sys::Date::new(&JsValue::from_f64(
-        mint.requested_expiry.ok_or(MINT_FAILED)? as f64 * 1000.0,
-    ))
-    .to_iso_string()
-    .as_string()
-    .ok_or(MINT_FAILED)?;
-    let cleanup = {
+    let balance = read_balance(&fence).await;
+    let (mint, cleanup, exchange, request) = {
         let local = crate::worker::local();
         let mut local = local.lock().await;
         let store = fence.store(&mut local)?;
-        Cleanup::new(store)?
+        source.check(store, session)?;
+        if balance? <= 0.0 {
+            return Err("Inference credit used up.".into());
+        }
+        let mint = Mint {
+            session: session.into(),
+            name: mint_name()?,
+            requested_cap: CAP,
+            requested_expiry: Some(now().checked_add(LIFETIME).ok_or(MINT_FAILED)?),
+            requested_reset_period: None,
+            issuer_id: None,
+            returned_cap: None,
+            returned_expiry: None,
+        };
+        let expiry = js_sys::Date::new(&JsValue::from_f64(
+            mint.requested_expiry.ok_or(MINT_FAILED)? as f64 * 1000.0,
+        ))
+        .to_iso_string()
+        .as_string()
+        .ok_or(MINT_FAILED)?;
+        let cleanup = Cleanup::new(store)?;
+        store
+            .credit_commit(Record::MintName(mint.clone()))
+            .await
+            .map_err(|_| {
+                "Credit store write failed; unlock again before continuing.".to_string()
+            })?;
+        let store = fence.store(&mut local)?;
+        let exchange = Exchange::new().map_err(|_| MINT_FAILED)?;
+        let request = prepare(
+            store,
+            &exchange,
+            "POST",
+            "/keys",
+            Auth::Account,
+            Some(serde_json::json!({"name":mint.name,"usage_limit_usd":CAP,"expire_at":expiry})),
+        )
+        .map_err(|_| MINT_FAILED)?;
+        (mint, cleanup, exchange, request)
     };
-    let (status, mut value) = exchange(
-        &fence,
-        "POST",
-        "/keys",
-        Auth::Account,
-        Some(serde_json::json!({"name":mint.name,"usage_limit_usd":CAP,"expire_at":expiry})),
-    )
-    .await
-    .map_err(|_| MINT_FAILED)?;
+    // Stop task takes the same writer. There is no yield from releasing it to fetch.
+    let (status, mut value) = exchange.finish(&request).await.map_err(|_| MINT_FAILED)?;
     let id = value.0["data"]["_id"]
         .as_str()
         .filter(|id| identifier(id))
