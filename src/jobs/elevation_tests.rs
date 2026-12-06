@@ -1,7 +1,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -226,5 +227,90 @@ fn poc_sudo_runner_survives_launch_wrapper_exit() {
     assert_eq!(finished.classify("machine"), State::Finished);
     if let Record::Present { stdout, .. } = finished {
         assert_eq!(stdout, hex::encode("kept"));
+    }
+}
+
+const PLACEMENT_INPUT: &[u8] = b"synthetic-placement-key\n\0\xff\n";
+
+fn run_placement(scratch: &Scratch, script: &str, input: &[u8]) -> Output {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(input).unwrap();
+    drop(writer);
+    Command::new("sh")
+        .args(["-c", script])
+        .current_dir(&scratch.0)
+        .stdin(Stdio::from(reader))
+        .output()
+        .unwrap()
+}
+
+fn assert_no_placement_input(directory: &std::path::Path, input: &[u8]) {
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            assert_no_placement_input(&entry.path(), input);
+        } else if kind.is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            assert!(
+                !bytes.windows(input.len()).any(|window| window == input),
+                "job kept stdin in {}",
+                entry.path().display()
+            );
+        }
+    }
+}
+
+#[test]
+fn poc_placement_input_is_not_spooled_when_runner_never_starts() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    for (fault, exit, signal) in [
+        ("return 72", Some(1), None),
+        ("kill -KILL \"$$\"", None, Some(9)),
+    ] {
+        let scratch = Scratch::new(false);
+        let launch = scratch.script(&launch_with_input(
+            ID,
+            "machine",
+            b"exit 0",
+            Elevation::None,
+            true,
+        ));
+        // Refuse to start the detached runner, or kill the launcher at that boundary.
+        let output = run_placement(
+            &scratch,
+            &format!("setsid() {{ {fault}; }}\n{launch}"),
+            PLACEMENT_INPUT,
+        );
+        assert_eq!(output.status.code(), exit);
+        assert_eq!(output.status.signal(), signal);
+        let job = scratch.0.join("jobs").join(ID);
+        assert!(!job.join("started").exists());
+        assert_no_placement_input(&job, PLACEMENT_INPUT);
+    }
+}
+
+#[test]
+fn poc_placement_input_reaches_only_its_destination() {
+    let machine = "machine";
+    let command = crate::store::ai_keys::command("secrets/key", PLACEMENT_INPUT.len())
+        .replace("/var/lib/tau-web/secrets", "secrets");
+    for (bytes, status) in [(PLACEMENT_INPUT, 0), (&PLACEMENT_INPUT[..15], 1)] {
+        let scratch = Scratch::new(false);
+        let launch = scratch.script(&launch_with_input(
+            ID,
+            machine,
+            command.as_bytes(),
+            Elevation::None,
+            true,
+        ));
+        let launched = record(run_placement(&scratch, &launch, bytes));
+        assert_eq!(launched.exit_status(), Some(status));
+        if status == 0 {
+            assert_eq!(std::fs::read(scratch.0.join("secrets/key")).unwrap(), bytes);
+        }
+        assert_no_placement_input(&scratch.0.join("jobs").join(ID), bytes);
+        assert_eq!(record(scratch.run(&scratch.script(&collect(ID)))), launched);
     }
 }
