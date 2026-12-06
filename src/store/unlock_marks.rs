@@ -31,6 +31,16 @@ marks!(Counter,
     UnlockReportBytes => "unlock_report_bytes", PublishBytes => "publish_bytes",
 );
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static TEST_DISPATCH_COPY_ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn take_dispatch_copy_entries() -> u64 {
+    TEST_DISPATCH_COPY_ENTRIES.replace(0)
+}
+
 pub(crate) struct Timer {
     #[cfg(any(target_arch = "wasm32", feature = "history-bench"))]
     started: Option<(f64, u64, Mark)>,
@@ -50,6 +60,10 @@ impl Timer {
     }
     #[inline]
     pub(crate) fn count(&self, counter: Counter, value: u64) {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if matches!(counter, Counter::DispatchCopyEntries) {
+            TEST_DISPATCH_COPY_ENTRIES.set(TEST_DISPATCH_COPY_ENTRIES.get() + value);
+        }
         #[cfg(any(target_arch = "wasm32", feature = "history-bench"))]
         if let Some((_, generation, _)) = self.started {
             browser::count(generation, counter, value);

@@ -291,6 +291,12 @@ enum AddressRules {
     /// requires its machine to pass it too, and its host is the single allocated IPv4.
     Earlier,
 }
+
+enum ProcurementApply {
+    Live,
+    Replay,
+}
+
 /// The machine a reply named: the first send's, which alone may be adopted, else the re-send's.
 fn named_vm(p: &Purchase) -> Option<u64> {
     p.create_vm.or(p.resend_vm)
@@ -2043,6 +2049,7 @@ impl<S: Storage> Store<S> {
         number: u64,
         record: &Record,
         p: Purchase,
+        mode: ProcurementApply,
     ) -> Result<(), String> {
         if matches!(record, Record::Closed { .. } | Record::PurchaseStopped(_)) {
             self.procurement_recovery = Default::default();
@@ -2108,38 +2115,33 @@ impl<S: Storage> Store<S> {
                 identity: p.identity.clone(),
                 access: Some(Access::ad_hoc()),
             };
-            let mut dispatch = self.measured_dispatch_copy();
-            let mut allocation = self.allocation().clone();
-            if matches!(record, Record::Approved(_)) {
-                dispatch.apply_poc_purchase(&mut allocation, approved, p.class_answer)?;
-            } else {
-                let old = dispatch
-                    .approved_entries
-                    .get_mut(&p.machine)
-                    .ok_or(REFUSED)?;
-                if old.approved.identity != p.identity
-                    || old.answer != Some(p.class_answer)
-                    || old.approved.access != approved.access
-                {
-                    return Err(REFUSED.into());
+            match mode {
+                ProcurementApply::Live => {
+                    let mut dispatch = self.measured_dispatch_copy();
+                    let mut allocation = self.allocation().clone();
+                    Self::apply_purchase_approval(
+                        &mut dispatch,
+                        &mut allocation,
+                        number,
+                        record,
+                        &p,
+                        approved,
+                    )?;
+                    self.dispatch = dispatch;
+                    self.allocation = Some(allocation);
                 }
-                old.approved = approved;
-            }
-            if let Some(pass) = super::poc_targets::eligible_pass(&allocation) {
-                if pass != &p.relay_identity {
-                    return Err(REFUSED.into());
+                ProcurementApply::Replay => {
+                    // Unlock discards its candidate store if any replay record is refused.
+                    Self::apply_purchase_approval(
+                        &mut self.dispatch,
+                        self.allocation.as_mut().expect("seed first"),
+                        number,
+                        record,
+                        &p,
+                        approved,
+                    )?;
                 }
-            } else {
-                allocation
-                    .apply(&allocation::Event::Reserve(p.relay_identity.clone()))
-                    .map_err(|e| e.to_string())?;
             }
-            dispatch.setup_approval = Some(number);
-            dispatch
-                .purchase_approvals
-                .insert(p.machine.clone(), number);
-            self.dispatch = dispatch;
-            self.allocation = Some(allocation);
         }
         if matches!(record, Record::Approved(_))
             && let Some(previous) = self.procurement.take()
@@ -2158,6 +2160,46 @@ impl<S: Storage> Store<S> {
         }
         Ok(())
     }
+
+    fn apply_purchase_approval(
+        dispatch: &mut Dispatch,
+        allocation: &mut Metadata,
+        number: u64,
+        record: &Record,
+        purchase: &Purchase,
+        approved: ApprovedEntry,
+    ) -> Result<(), String> {
+        if matches!(record, Record::Approved(_)) {
+            dispatch.apply_poc_purchase(allocation, approved, purchase.class_answer)?;
+        } else {
+            let old = dispatch
+                .approved_entries
+                .get_mut(&purchase.machine)
+                .ok_or(REFUSED)?;
+            if old.approved.identity != purchase.identity
+                || old.answer != Some(purchase.class_answer)
+                || old.approved.access != approved.access
+            {
+                return Err(REFUSED.into());
+            }
+            old.approved = approved;
+        }
+        if let Some(pass) = super::poc_targets::eligible_pass(allocation) {
+            if pass != &purchase.relay_identity {
+                return Err(REFUSED.into());
+            }
+        } else {
+            allocation
+                .apply(&allocation::Event::Reserve(purchase.relay_identity.clone()))
+                .map_err(|e| e.to_string())?;
+        }
+        dispatch.setup_approval = Some(number);
+        dispatch
+            .purchase_approvals
+            .insert(purchase.machine.clone(), number);
+        Ok(())
+    }
+
     pub(super) fn replay_procurement(
         &mut self,
         number: u64,
@@ -2167,7 +2209,7 @@ impl<S: Storage> Store<S> {
         // address rules that wrote it or the current ones; a marked purchase, only the current.
         let next =
             self.procurement_projection_or_earlier(record, !matches!(record, Record::Approved(_)))?;
-        self.apply_procurement(number, record, next)
+        self.apply_procurement(number, record, next, ProcurementApply::Replay)
     }
     /// The current projection of `record`; when it refuses, a purchase approved before
     /// `sole_unnamed` may take the earlier address rules instead, if `earlier` allows the record.
@@ -2197,7 +2239,7 @@ impl<S: Storage> Store<S> {
         self.procurement_ready()?;
         let next = self.procurement_projection_live(&record)?;
         let number = self.commit(&Event::Procurement(record.clone())).await?;
-        self.apply_procurement(number, &record, next)
+        self.apply_procurement(number, &record, next, ProcurementApply::Live)
     }
     async fn empty_spare_history(&mut self, api: &mut impl Api, vm: u64) -> bool {
         let vendor = self.procurement_vendor();
@@ -2852,7 +2894,7 @@ impl<S: Storage> Store<S> {
                         expired_ids: expired_ids.clone(),
                     };
                     let number = self.commit(&Event::Procurement(expired.clone())).await?;
-                    self.apply_procurement(number, &expired, next)
+                    self.apply_procurement(number, &expired, next, ProcurementApply::Live)
                 }
                 .await;
                 if let Err(why) = result {
@@ -2869,7 +2911,7 @@ impl<S: Storage> Store<S> {
                 .await?;
                 return Err(INVOICE_EXPIRED_BEFORE_DISPLAY.into());
             }
-            self.apply_procurement(number, &record, next)?;
+            self.apply_procurement(number, &record, next, ProcurementApply::Live)?;
             return Ok(true);
         }
         if p.invoice_recovery.is_some() {

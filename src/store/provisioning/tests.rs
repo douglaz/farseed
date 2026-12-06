@@ -6907,3 +6907,222 @@ fn provisioning_templateless_recorded_spare_never_lets_an_association_pass() {
 }
 
 mod b947;
+
+fn append_approval_history(store: &mut Store<MemoryStorage>, machine: &str, jobs: usize) {
+    use crate::dispatch::{Approval, Intent};
+    use crate::jobs::{Evidence, Record as JobRecord};
+
+    let command = hex::encode("true");
+    for _ in 0..jobs {
+        let call = store.next;
+        let job = format!("{call:048x}");
+        block_on(store.commit(&Event::Intent(Intent {
+            call,
+            machine: machine.into(),
+            command: command.clone(),
+            approval: Some(Approval::HarnessPin {
+                machine: machine.into(),
+                fingerprint: "SHA256:test-pin".into(),
+            }),
+            job: Some(job.clone()),
+            provenance: None,
+        })))
+        .unwrap();
+        block_on(store.commit(&Event::JobTerminal(Evidence {
+            call,
+            job,
+            record: JobRecord::Present {
+                machine: hex::encode(machine),
+                command: command.clone(),
+                boot: "fixture-boot".into(),
+                current_boot: "fixture-boot".into(),
+                pid: 1,
+                alive: false,
+                exit_status: Some(0),
+                stdout: hex::encode("fixture output"),
+                stderr: String::new(),
+            },
+        })))
+        .unwrap();
+    }
+}
+
+fn assert_approval_state(store: &Store<MemoryStorage>, expected: &Store<MemoryStorage>) {
+    assert_eq!(store.procurement, expected.procurement);
+    assert_eq!(store.completed_purchases, expected.completed_purchases);
+    assert_eq!(store.allocation(), expected.allocation());
+    assert_eq!(
+        store.dispatch.setup_approval,
+        expected.dispatch.setup_approval
+    );
+    assert_eq!(
+        store.dispatch.purchase_approvals,
+        expected.dispatch.purchase_approvals
+    );
+    assert_eq!(
+        store.dispatch.approved_entries,
+        expected.dispatch.approved_entries
+    );
+    assert_eq!(store.dispatch.associations, expected.dispatch.associations);
+    assert_eq!(
+        store.dispatch.current_installations,
+        expected.dispatch.current_installations
+    );
+    assert_eq!(store.dispatch.calls, expected.dispatch.calls);
+    assert_eq!(store.dispatch.jobs, expected.dispatch.jobs);
+    assert_eq!(store.dispatch.intent_order, expected.dispatch.intent_order);
+    assert_eq!(store.commands, expected.commands);
+}
+
+#[test]
+fn provisioning_approval_replay_keeps_state_without_copying_job_history() {
+    let copies = [1, 16].map(|jobs| {
+        let mut seed = ready();
+        append_approval_history(&mut seed, "historical-machine", jobs);
+        let mut live = reopen(&seed);
+        assert_eq!(live.dispatch.calls.len(), jobs);
+        assert_eq!(live.dispatch.jobs.len(), jobs);
+        unlock_marks::take_dispatch_copy_entries();
+        approve(&mut live, &mut Fixture::new(false));
+        assert_eq!(
+            unlock_marks::take_dispatch_copy_entries(),
+            (jobs * 2) as u64
+        );
+        let replayed = reopen(&live);
+        let copies = unlock_marks::take_dispatch_copy_entries();
+        assert_approval_state(&replayed, &live);
+        copies
+    });
+    assert_eq!(
+        copies,
+        [0, 0],
+        "approval replay copied historical call/job entries"
+    );
+}
+
+#[test]
+fn provisioning_approval_replay_matches_earlier_approval_and_reapproval() {
+    let mut store = ready();
+    append_approval_history(&mut store, "historical-machine", 2);
+    let mut current = reopen(&store);
+    let mut api = Fixture::new(false);
+    approve(&mut current, &mut api);
+    let mut earlier = approved_before_sole_rule(&current);
+    assert_approval_state(&reopen(&earlier), &earlier);
+    let mut selected = earlier.procurement.as_ref().unwrap().selected.clone();
+    selected.charge.amount *= 2;
+    selected.offer["cost_plan"]["amount"] = selected.charge.amount.into();
+    let new_amount = selected.charge.amount;
+    commit(&mut earlier, Record::TermsChanged(selected.clone())).unwrap();
+    commit(
+        &mut earlier,
+        Record::Reapproved {
+            selected,
+            approved_at: api.now(),
+        },
+    )
+    .unwrap();
+    let machine = &earlier.procurement.as_ref().unwrap().machine;
+    assert_eq!(
+        earlier.dispatch.approved_entries[machine]
+            .approved
+            .entry
+            .cost
+            .amount,
+        new_amount
+    );
+    assert_approval_state(&reopen(&earlier), &earlier);
+}
+
+#[test]
+fn provisioning_approval_replay_keeps_existing_identity_and_allocation_refusals() {
+    let prefix = ready();
+    let mut expected = reopen(&prefix);
+    approve(&mut expected, &mut Fixture::new(false));
+    let original = expected.procurement.unwrap();
+
+    let mut reused_name = reopen(&prefix);
+    append_approval_history(&mut reused_name, &original.machine, 1);
+
+    let mut reused_identity = reopen(&prefix);
+    block_on(reused_identity.allocate(Family::Machines)).unwrap();
+
+    let mut restored = reopen(&prefix);
+    let allocation = restored.allocation().clone();
+    block_on(restored.commit(&Event::Allocation(allocation::Event::Restore(allocation)))).unwrap();
+
+    for (mut store, expected) in [
+        (reused_name, REFUSED.to_string()),
+        (reused_identity, REFUSED.to_string()),
+        (restored, allocation::Refusal::Restored.to_string()),
+    ] {
+        let record = Record::Approved(Box::new(original.clone()));
+        assert_approval_replay_refusal(&mut store, record, expected);
+    }
+}
+
+fn assert_approval_replay_refusal(
+    store: &mut Store<MemoryStorage>,
+    record: Record,
+    expected: String,
+) {
+    let number = block_on(store.commit(&Event::Procurement(record))).unwrap();
+    // A corrupt successor must not preempt the earlier approval refusal.
+    block_on(store.storage.write(&(number + 1).to_string(), b"corrupt")).unwrap();
+    let files = store.storage.files();
+    let loaded = block_on(unlock(store.storage.clone(), &Fixed, pass()));
+    assert_eq!(loaded.err().unwrap(), journal::refusal(expected));
+    assert_eq!(store.storage.files(), files);
+}
+
+#[test]
+fn provisioning_approval_replay_preserves_late_relay_reservation_refusal() {
+    let mut store = ready();
+    let mut api = Fixture::new(false);
+    approve(&mut store, &mut api);
+    let purchase = store.procurement.as_ref().unwrap();
+    let relay = purchase.relay_identity.clone();
+    let mut selected = purchase.selected.clone();
+    selected.charge.amount *= 2;
+    selected.offer["cost_plan"]["amount"] = selected.charge.amount.into();
+
+    block_on(store.observe(allocation::Event::Failed(relay.clone()))).unwrap();
+    commit(&mut store, Record::TermsChanged(selected.clone())).unwrap();
+    let record = Record::Reapproved {
+        selected,
+        approved_at: api.now(),
+    };
+    // Reapproval projects successfully and then attempts to reserve the failed pass again.
+    store.procurement_projection(&record).unwrap();
+    assert_approval_replay_refusal(
+        &mut store,
+        record,
+        allocation::Refusal::NotNext(relay).to_string(),
+    );
+}
+
+#[test]
+fn provisioning_approval_replay_applies_a_landed_uncertain_approval_once() {
+    let mut seed = ready();
+    append_approval_history(&mut seed, "historical-machine", 2);
+    let mut expected = reopen(&seed);
+    let mut api = Fixture::new(false);
+    approve(&mut expected, &mut api);
+    let approval_event = purchase_events(&expected).pop().unwrap();
+    let Event::Procurement(Record::Approved(approved)) = &approval_event else {
+        panic!("approval record")
+    };
+
+    for (fault, landed) in [(Fault::Fail(1), false), (Fault::LandThenFail(3), true)] {
+        let mut interrupted = reopen(&seed);
+        interrupted.storage.fault(fault);
+        assert!(commit(&mut interrupted, Record::Approved(approved.clone())).is_err());
+        assert!(interrupted.failed.is_some());
+        let before = reopen(&seed);
+        assert_approval_state(&interrupted, &before);
+        let loaded = reopen(&interrupted);
+        assert_approval_state(&loaded, if landed { &expected } else { &before });
+        assert_eq!(loaded.next, before.next + u64::from(landed));
+        assert_approval_state(&reopen(&loaded), &loaded);
+    }
+}
