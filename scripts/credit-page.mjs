@@ -2,7 +2,7 @@ import {phoneSnapshot} from './layout-page.mjs';
 import assert from 'node:assert/strict';
 import {edgeCases, edgePaidInvoices, edgeSession, edgeFocusPending} from './edges-page.mjs';
 export const creditCases = ['credit-restart-history','credit-approval-mint','credit-funding','credit-expiry','credit-failures','credit-key','credit-lock','credit-reload','credit-loss','credit-defaults','credit-defaults-invalid','credit-defaults-missing','credit-control-account','credit-control-key','credit-control-name','credit-lifecycle','credit-refusals','credit-account-write','credit-double-press','credit-late-lock','credit-late-end','credit-poll-bounds','credit-defaults-directory','credit-defaults-late','credit-mint-pause','credit-existing-balance','credit-defaults-urls','credit-defaults-relay','credit-defaults-overlap','credit-new-balance-failure','credit-resolved-history','credit-goal-drafts','credit-refresh-contention','credit-ensure-contention','credit-balance-loss-refresh','credit-balance-loss-mint',...['collection','verification'].flatMap(phase=>['refused','lost','wrong-cap'].map(mode=>`credit-mint-${phase}-${mode}`))];
-creditCases.push('credit-stop-during-mint',...edgeCases);
+creditCases.push('credit-stop-during-mint','credit-byo-wake',...edgeCases);
 export const creditId = 'synthetic-credit-identity-482700';
 export const defaultKey = 'synthetic-default-credential-482700';
 export function fixtureCredit() {
@@ -97,7 +97,7 @@ export async function creditProof(c) {
  const {name,info,call,sessionId,evaluate,workerEvaluate,invoke,wait,click,message,hold,point,release,check,control,pageOrigin,credit,inferenceEndpoint}=c;
  const state=credit.state;
  const stopDuringMint=name==='credit-stop-during-mint';
- if(stopDuringMint)state.mintCap=1;
+ if(stopDuringMint||name==='credit-byo-wake')state.mintCap=1;
  if(name.startsWith('edge-focus'))state.invoiceLifetime=600;
  const report=()=>evaluate('fixtureReports.at(-1)');
  const request=async(action)=>{
@@ -426,6 +426,104 @@ export async function creditProof(c) {
  if(process.env.TAU_LAYOUT_CREDIT==='1'){assert.equal(await evaluate("document.querySelector('[data-credit-new-key]')?.tagName"),'BUTTON');await phoneSnapshot(c,'credit-session');}
  assert.equal(state.mintCalls,1);assert.equal((await journal(state.keys[0].api_key)).contains,false);
  assert.ok((await journal('')).mint_names.includes(state.keys[0].name));
+ if(name==='credit-byo-wake'){
+  await wait('fixtureReports.at(-1)?.tasks?.[0]?.pause_reason');
+  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());
+  const keys=await wait('fixtureReports.at(-1)?.poc_keys');
+  assert.equal((await control({keys})).installed,true);
+  await wait("document.querySelector('[data-requirements-decision=approve]')");
+  // Park approval's continuation so applying the key is what starts the wake.
+  const wake=`poc_automatic_resume_${(await report()).tasks[0].id}`;
+  await hold(wake);
+  await click('[data-requirements-decision=approve]');
+  await point(wake);
+  const running=(await workerCall('open','')).tasks[0];
+  assert.equal(running.status,'running');
+  // Change the admitted endpoint spelling while keeping the request on the same fixture.
+  const endpoint=inferenceEndpoint.replace(/:(\d+)\//, ':0$1/');
+  const key='synthetic-typed-credential-482700';
+  assert.notEqual(endpoint,inferenceEndpoint);
+  const minted=state.mintCalls;
+  await hold('poc_inference_writer');
+  await invoke(({endpoint,key})=>{
+   document.querySelector('#tau-poc-endpoint').value=endpoint;
+   document.querySelector('#tau-poc-key').value=key;
+   document.querySelector('#tau-poc-inference-form').requestSubmit();
+  },{endpoint,key});
+  await wait("fixtureEvents.some(e=>e.poc_configure_status==='applied')");
+  await wait("fixtureEvents.some(e=>e.fixture_point==='poc_inference_writer') || fixtureReports.at(-1)?.store_error?.includes('automatic continuation waits for the admitted endpoint')");
+  assert.equal(state.mintCalls-minted,0,'the wake must not create a credit key after applying an operator key');
+  const after=await report();
+  assert.equal(after.credit.selected,false);
+  assert.equal(after.poc_configuration.configuration.endpoint,endpoint);
+  assert.equal(after.poc_configuration.key_set,true);
+  assert.equal(after.tasks[0].requests,running.requests);
+  await release(wake);
+  await wait("fixtureEvents.some(e=>e.fixture_action==='requirements')");
+  await release('poc_inference_writer');
+  const assertCreditRefusal=async draft=>{
+   await invoke(value=>{document.querySelector('#tau-poc-endpoint').value=value;},draft);
+   const reports=await evaluate('fixtureReports.length');
+   const attempts=await evaluate("fixtureEvents.filter(e=>e.fixture_credit_complete==='configure').length");
+   await click('#tau-credit-configure');
+   await wait(`fixtureEvents.filter(e=>e.fixture_credit_complete==='configure').length>${attempts}`);
+   const refused=await evaluate(`fixtureReports.slice(${reports}).find(r=>r.credit_error)`);
+   assert.equal(refused?.credit_error,'This session is using your own AI key. Press New key to switch back to its credit configuration.');
+   assert.equal(refused.poc_configuration.key_set,true);
+   assert.equal(refused.poc_configuration.configuration.endpoint,endpoint);
+   assert.equal(refused.credit.selected,false);
+   assert.equal(state.mintCalls,minted,'the configuration refusal does not mint a credit key');
+  };
+  await assertCreditRefusal(endpoint);
+  await assertCreditRefusal('');
+  const checks="fixtureEvents.filter(e=>e.fixture_credit_complete==='check').length";
+  const completedChecks=await evaluate(checks);
+  let releaseBalance,balanceTimer;
+  const balanceHeld=new Promise((entered,reject)=>{
+   balanceTimer=setTimeout(()=>reject(Error('Check now did not read the balance')),15000);
+   state.onBalance=()=>new Promise(unblock=>{
+    state.onBalance=null;
+    releaseBalance=unblock;
+    clearTimeout(balanceTimer);
+    entered();
+   });
+  });
+  try {
+   await Promise.all([click('#tau-credit-check'),balanceHeld]);
+   await assertCreditRefusal(endpoint);
+   assert.equal(await evaluate(checks),completedChecks,'Configure refuses while Check now still awaits the balance');
+  } finally {
+   clearTimeout(balanceTimer);
+   state.onBalance=null;
+   releaseBalance?.();
+  }
+  await wait(`${checks}>${completedChecks}`);
+  await invoke(value=>{document.querySelector('#tau-poc-endpoint').value=value;},endpoint);
+  const creditDisclosure="document.querySelector('#tau-poc-targets').textContent.includes('Inference uses a key capped at 1 USD')";
+  assert.equal(await evaluate(creditDisclosure),false);
+  assert.ok(await evaluate("document.querySelector('#tau-poc-targets').textContent.includes('Inference uses your own AI key.')"));
+  await control({inference:{key,commands:[null]}});
+  await workerEvaluate(`{
+   const fetchFromFixture=globalThis.fetch;
+   globalThis.fetch=(request,...options)=>{
+    if(request instanceof Request && request.url===${JSON.stringify(inferenceEndpoint)}){
+     postMessage({fixture_byo_authorized:request.headers.get('Authorization')===${JSON.stringify('Bearer '+key)}});
+    }
+    return fetchFromFixture(request,...options);
+   };
+  }`);
+  await invoke(()=>[...document.querySelectorAll('[data-task] button')].find(b=>b.textContent==='Resume').click());
+  await wait("fixtureReports.at(-1)?.tasks?.[0]?.status==='complete'");
+  assert.deepEqual(await evaluate("fixtureEvents.filter(e=>Object.hasOwn(e,'fixture_byo_authorized')).map(e=>e.fixture_byo_authorized)"),[true]);
+  assert.equal(state.mintCalls,minted,'Resume uses the operator key at the edited endpoint');
+  await click('[data-credit-new-key]');
+  await wait("fixtureEvents.some(e=>e.fixture_credit_complete==='new_key')");
+  assert.equal(state.mintCalls,minted+1,'an explicit New key press can select credit again');
+  assert.ok(!(await report()).credit_error);
+  assert.equal((await report()).credit.selected,true);
+  assert.equal(await evaluate(creditDisclosure),true);
+  check(true,'the wake and the refused credit switch preserve the operator key for Resume');return;
+ }
  if(name==='credit-control-name'||name==='credit-control-key'){assert.deepEqual(state.orderingFailures,[],'mint name committed before actual request');check(true,name==='credit-control-name'?'mint name committed before actual request':'session key absent from every decrypted record');return;}
  if(name==='credit-goal-drafts'){
   await wait("fixtureEvents.some(e=>e.fixture_credit_complete==='start')");

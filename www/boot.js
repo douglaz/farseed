@@ -3026,9 +3026,9 @@ const renderPoc = (store) => {
       store.procurement?.approved_selection?.image?.distribution === 'nixos' && !target.control_center_started;
     const inputs = liveSession ? null : startInputs(row, target.machine, '', !useCredit, useCredit, store.goal_templates, defaultTemplateSelected, target.control_center_started);
     if (liveSession && creditSession) {
-      paragraph(row, store.credit.disclosure);
+      paragraph(row, creditChoice ? store.credit.disclosure : 'Inference uses your own AI key. Your provider sets the billing limits.');
       if (store.credit_error) paragraph(row, store.credit_error);
-      paragraph(row, 'New key: only if the task says its AI key ran out.');
+      paragraph(row, 'Use New key if the session’s AI key runs out or to switch back to the session’s credit configuration.');
     } else if (!liveSession && useCredit) {
       paragraph(row, store.credit.disclosure);
       if (readingCredit) paragraph(row, 'Reading AI credit balance…');

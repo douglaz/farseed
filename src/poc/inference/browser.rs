@@ -133,8 +133,18 @@ pub(crate) fn restore(configuration: Configuration) {
 }
 
 pub(crate) fn key_is_set() -> bool {
-    KEY.with_borrow(Option::is_some) || crate::poc::credit::browser::key_present()
+    operator_key_is_set() || crate::poc::credit::browser::key_present()
 }
+
+pub(crate) fn operator_key_is_set() -> bool {
+    KEY.with_borrow(Option::is_some)
+}
+
+/// A held operator key takes precedence over the session's original credit admission.
+pub(crate) fn uses_credit(credit_backed: bool) -> bool {
+    credit_backed && !operator_key_is_set()
+}
+
 pub(crate) async fn configure(
     endpoint: String,
     model: String,
@@ -475,7 +485,8 @@ async fn exchange(task: &crate::store::poc::Task, session: &str) -> Result<Model
             if revision != REVISION.get() || pending.stopped.get() {
                 return Err(INCOMPLETE.into());
             }
-            break with_request_key(session, store.credit_session(session), |key| {
+            let is_credit = uses_credit(store.credit_session(session));
+            break with_request_key(session, is_credit, |key| {
                 let body = request_for_task(store, &config, task, &[key])?;
                 let init = web_sys::RequestInit::new();
                 init.set_method("POST");
@@ -510,11 +521,7 @@ async fn exchange(task: &crate::store::poc::Task, session: &str) -> Result<Model
                 }
                 // From here the request may reach the provider: a cut-off now pauses it.
                 crate::poc::run::started(&task.id);
-                Ok::<_, String>((
-                    worker.fetch_with_request(&request),
-                    store.credit_session(session),
-                    sent_at,
-                ))
+                Ok::<_, String>((worker.fetch_with_request(&request), is_credit, sent_at))
             })?;
         };
 
