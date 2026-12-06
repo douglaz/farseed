@@ -204,8 +204,8 @@ impl Task {
     }
     pub(crate) fn ai_key_cap(&self) -> f64 {
         self.ai_key_approved_cap.unwrap_or(if self.ai_key_approved {
-            // Approvals recorded before the cap was persisted authorized 1 USD.
-            1.0
+            // Use the lowest limit shown before approvals recorded the cap.
+            0.25
         } else {
             crate::poc::credit::AI_KEY_CAP
         })
