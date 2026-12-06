@@ -52,6 +52,11 @@ use sha2::{Digest, Sha256};
 use std::rc::Rc;
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(test)]
+thread_local! {
+    static PAGE_LATEST_ENDED_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
 
@@ -974,6 +979,8 @@ impl<S: Storage> Store<S> {
     }
 
     fn page_latest_ended_task(&self) -> Option<&str> {
+        #[cfg(test)]
+        PAGE_LATEST_ENDED_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
         self.poc_creation_order
             .iter()
             .rev()
@@ -981,7 +988,7 @@ impl<S: Storage> Store<S> {
             .map(String::as_str)
     }
 
-    fn page_in_use_machines(&self) -> std::collections::BTreeSet<&str> {
+    fn page_in_use_machines(&self, latest_ended: Option<&str>) -> std::collections::BTreeSet<&str> {
         // Seed the rule with live bindings and tasks that are full independently of
         // machine use. Old unfinished tasks cannot keep each other full in a cycle.
         self.sessions
@@ -990,7 +997,7 @@ impl<S: Storage> Store<S> {
             .flat_map(|session| session.bound_set.iter().map(String::as_str))
             .chain(self.poc.values().filter_map(|task| {
                 (!self.ended_sessions.contains(&task.start_session)
-                    || self.page_latest_ended_task() == Some(task.id.as_str()))
+                    || latest_ended == Some(task.id.as_str()))
                 .then_some(task.machine.as_str())
             }))
             .collect()
@@ -1000,10 +1007,11 @@ impl<S: Storage> Store<S> {
         &self,
         task: &poc::Task,
         in_use: &std::collections::BTreeSet<&str>,
+        latest_ended: Option<&str>,
     ) -> bool {
         (!task.ended() && in_use.contains(task.machine.as_str()))
             || !self.ended_sessions.contains(&task.start_session)
-            || self.page_latest_ended_task() == Some(task.id.as_str())
+            || latest_ended == Some(task.id.as_str())
     }
 
     pub fn sessions(&self) -> Vec<Value> {
@@ -2954,6 +2962,10 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     }
 
     fn build_report(&self, error: Option<&str>) -> Value {
+        let latest_ended = match &self.state {
+            State::Unlocked(store) => store.page_latest_ended_task(),
+            _ => None,
+        };
         let mut report = match &self.state {
             State::Unopened => json!({ "state": "unopened" }),
             State::NoStore => json!({ "state": "none" }),
@@ -2964,7 +2976,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 "seed_backup_completion": store.allocation().seed_backup(),
                 "seed_backup_stage": self.seed_backup,
                 "setup": store.dispatch.setup_view(),
-                "delivery": store.delivery_view(),
+                "delivery": store.delivery_view_with_latest_ended(latest_ended),
                 "sessions": store.sessions(),
                 "goals": store.goals,
                 "goal_templates": [{"id":crate::poc::template::ID,"name":crate::poc::template::NAME,"text":crate::poc::template::USER_TEXT,"options":crate::poc::template::OPTIONS.iter().map(|(name, label, default)| json!({"name":name,"label":label,"default":default})).collect::<Vec<_>>(),"inputs":crate::poc::template::INPUTS.iter().map(|(name, label)| json!({"name":name,"label":label})).collect::<Vec<_>>()}],
@@ -2997,7 +3009,8 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 report["poc_targets"] = store.poc_targets_view();
             }
             if !store.poc.is_empty() {
-                let in_use = store.page_in_use_machines();
+                // Session authority checks above can retire bindings during this report.
+                let in_use = store.page_in_use_machines(latest_ended);
                 // Task ids are random; the page orders finished tasks by when they were created.
                 let ranks: std::collections::BTreeMap<&str, usize> = store
                     .poc_creation_order
@@ -3010,7 +3023,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                         .poc
                         .values()
                         .map(|task| {
-                            let mut view = if store.page_task_is_full(task, &in_use) {
+                            let mut view = if store.page_task_is_full(task, &in_use, latest_ended) {
                                 store.poc_task_view(task)
                             } else {
                                 task.summary_view()
@@ -3546,6 +3559,107 @@ mod tests {
             store.fixture_requirements(machine);
         }
         (storage, store)
+    }
+
+    #[test]
+    fn page_report_shares_latest_ended_task_lookup() {
+        use poc::Status::{Abandoned, Complete, Paused};
+
+        let (storage, mut store) = admitted_store(PASS, 0);
+        let session = block_on(store.admit_fixture("fixture")).unwrap();
+        block_on(
+            store.set_inference_account(crate::credential::InferenceAccountCredential::new(
+                b"fixture-account-private-value".to_vec(),
+            )),
+        )
+        .unwrap();
+        store.synthetic_confirm_limits(100).unwrap();
+        block_on(store.enter_goal(&session, "set up a service".into(), None)).unwrap();
+        block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+        let task = block_on(store.poc_create(&session)).unwrap();
+        block_on(store.end_session(&session)).unwrap();
+        block_on(store.admit_fixture("other")).unwrap();
+
+        // Set up the report's task projection directly, with no active binding for the
+        // task whose start session never ended. Task IDs do not encode creation order.
+        store.poc.clear();
+        store.poc_creation_order.clear();
+        let cases = [
+            ("z-old-ended", "fixture", Abandoned, true, false),
+            ("old-unused-ended", "fixture-3", Complete, true, false),
+            ("latest-ended", "fixture", Complete, true, true),
+            ("never-ended-session", "fixture-2", Paused, false, true),
+            ("unfinished-on-latest", "fixture", Paused, true, true),
+            ("unfinished-on-binding", "other", Paused, true, true),
+            ("unfinished-unused", "fixture-3", Paused, true, false),
+        ];
+        for (id, machine, status, session_ended, _) in cases {
+            let start_session = format!("session-{id}");
+            if session_ended {
+                store.ended_sessions.insert(start_session.clone());
+            }
+            store.poc_creation_order.push(id.into());
+            store.poc.insert(
+                id.into(),
+                poc::Task {
+                    id: id.into(),
+                    machine: machine.into(),
+                    status,
+                    start_session,
+                    ..task.clone()
+                },
+            );
+        }
+        let mut local = Local::new(storage, kdf());
+        local.state = State::Unlocked(Box::new(store));
+        PAGE_LATEST_ENDED_LOOKUPS.with(|lookups| lookups.set(0));
+        let report = local.build_report(None);
+
+        let tasks = report["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), cases.len());
+        for (rank, (id, _, _, _, full)) in cases.into_iter().enumerate() {
+            let card = tasks.iter().find(|card| card["id"] == id).unwrap();
+            assert_eq!(card["creation_rank"], rank, "{id}");
+            assert_eq!(card.get("completed").is_some(), full, "{id}");
+            assert_eq!(card["summary"] == true, !full, "{id}");
+        }
+        let delivery = report["delivery"].as_array().unwrap();
+        assert_eq!(delivery.len(), 4);
+        let in_use: Vec<_> = delivery
+            .iter()
+            .filter(|card| card["summary"] != true)
+            .map(|card| card["machine"].as_str().unwrap())
+            .collect();
+        assert_eq!(in_use, ["fixture", "fixture-2", "other"]);
+
+        // A binding exhausted by delivery's authority check still selects the full
+        // delivery card, but no longer keeps an old unfinished task full.
+        let store = local.store().unwrap();
+        let session = block_on(store.admit_fixture("fixture-3")).unwrap();
+        store.synthetic_confirm_limits(100).unwrap();
+        store
+            .inference
+            .limits
+            .borrow_mut()
+            .get_mut(&session)
+            .unwrap()
+            .spent = crate::inference_limits::Decimal::parse("0.10").unwrap();
+        let first_lookups = PAGE_LATEST_ENDED_LOOKUPS.with(Cell::get);
+        let report = local.build_report(None);
+        let delivery = report["delivery"].as_array().unwrap();
+        let card = delivery
+            .iter()
+            .find(|card| card["machine"] == "fixture-3")
+            .unwrap();
+        assert_ne!(card["summary"], true);
+        let tasks = report["tasks"].as_array().unwrap();
+        let card = tasks
+            .iter()
+            .find(|card| card["id"] == "unfinished-unused")
+            .unwrap();
+        assert_eq!(card["summary"], true);
+        assert_eq!(first_lookups, 1);
+        PAGE_LATEST_ENDED_LOOKUPS.with(|lookups| assert_eq!(lookups.get() - first_lookups, 1));
     }
 
     fn reopen(files: &Files, passphrase: &str) -> Result<Store<MemoryStorage>, String> {
