@@ -3578,6 +3578,19 @@ fn ai_key_proposal(store: &mut Store<MemoryStorage>) -> Task {
 }
 
 #[test]
+fn poc_ai_key_approval_without_recorded_cap_uses_lowest_legacy_limit() {
+    let mut store = ready();
+    let task = ai_key_proposal(&mut store);
+    let decision = serde_json::from_value(json!({"ai_key_decision":{"create":true}})).unwrap();
+    apply_recorded_ai_key_decision(&mut store, &task, decision);
+
+    let task = reopen(&store).poc_task(&task.id).unwrap();
+    assert!(task.ai_key_approved);
+    assert_eq!(task.ai_key_approved_cap, None);
+    assert_eq!(task.ai_key_cap(), 0.25);
+}
+
+#[test]
 fn poc_unsent_ai_key_placement_does_not_pause() {
     const FIXTURE_KEY: &str = "synthetic-application-key-fixture";
     for (started, reloaded) in [(false, false), (true, false), (false, true)] {
@@ -3738,7 +3751,7 @@ fn poc_ai_key_resumed_approval_mints_its_cap_including_class_answer_and_renewal(
                 // Simulate losing the browser after approval, before recording a mint.
                 store = reopen(&store);
                 task = store.poc_task(&task.id).unwrap();
-                let cap = approved_cap.unwrap_or(1.0);
+                let cap = approved_cap.unwrap_or(0.25);
                 assert!(task.ai_key_approved);
                 assert_eq!(task.ai_key_approved_cap, approved_cap);
                 assert_eq!(task.ai_key_cap(), cap);
@@ -3764,7 +3777,7 @@ fn poc_ai_key_resumed_approval_mints_its_cap_including_class_answer_and_renewal(
                         AI_KEY_APPROVAL_REQUIRED
                     );
                     // Replay a request that was recorded while finite requests were supported.
-                    finite_ai_key_mint(&task, name, cap, expiry)
+                    finite_ai_key_mint(&task, name, approved_cap.unwrap_or(1.0), expiry)
                 } else {
                     // Resume uses the same constructors after reloading the approval.
                     let mint = Mint::ai_key(&task, name.into()).unwrap();
@@ -3809,7 +3822,7 @@ fn poc_ai_key_failed_uses_requested_then_approved_then_current_cap() {
 
     for (approved_cap, request_cap, expected) in [
         (Some(5.0), Some(1.0), 1.0),
-        (Some(1.0), None, 1.0),
+        (Some(1.0), None, 0.25),
         (Some(5.0), None, 5.0),
         (None, None, 5.0),
     ] {
@@ -3822,6 +3835,7 @@ fn poc_ai_key_failed_uses_requested_then_approved_then_current_cap() {
                     &task,
                     Change::AiKeyDecision {
                         create: true,
+                        // The 1 USD approval fixture predates cap recording.
                         approved_cap: (cap != 1.0).then_some(cap),
                         approved_policy: None,
                     },
