@@ -339,11 +339,18 @@ fn wake_with(id: &str, timed: bool) {
                 serde_json::json!({"action":"resume","id":task.id,"session":task.start_session})
                     .to_string(),
                 response.clone(),
-                true,
+                if timed {
+                    RequestMode::Timed
+                } else {
+                    RequestMode::Automatic
+                },
             )
             .await;
             let _response = response.borrow_mut().take();
-            crate::harness::inference::publish_report(generation, task.start_session, report).await;
+            if let Some(report) = report {
+                crate::harness::inference::publish_report(generation, task.start_session, report)
+                    .await;
+            }
         }
     });
 }
@@ -394,11 +401,13 @@ pub(crate) fn wake() {
                     serde_json::json!({"action":"resume","id":task.id,"session":session})
                         .to_string(),
                     response.clone(),
-                    true,
+                    RequestMode::Automatic,
                 )
                 .await;
                 let _response = response.borrow_mut().take();
-                crate::harness::inference::publish_report(generation, session, report).await;
+                if let Some(report) = report {
+                    crate::harness::inference::publish_report(generation, session, report).await;
+                }
             }
         }
         WAKING.set(false);
@@ -418,41 +427,31 @@ async fn publish_cycle_progress(session: &str, cycle: Option<u64>) {
         .await;
 }
 
-pub(crate) async fn resume_with(
-    task: &Task,
-    session: &str,
-    target: &Target,
-    pins: &impl PinSource,
-    model: &mut impl run::Model,
-    response: Response,
-    continuation: crate::lifecycle::Continuation,
-) -> Result<Task, String> {
-    {
-        let local = local();
-        let mut writer = local.lock().await;
-        continuation.check()?;
-        writer
-            .store()
-            .ok_or(crate::poc::wait::LOCKED)?
-            .check_task_session(task, session)?;
-    }
-    let mut runtime = Web {
-        target,
-        pins,
-        response,
-        session,
-        continuation,
-    };
-    run::drive(&mut runtime, model, &task.id, session).await
-}
-
 struct Web<'a, P> {
     response: Response,
     target: &'a Target,
     pins: &'a P,
     session: &'a str,
     continuation: crate::lifecycle::Continuation,
+    reread: Option<&'a run::RereadPublication>,
 }
+impl<P: PinSource> Web<'_, P> {
+    async fn resume(&mut self, task: &Task, model: &mut impl run::Model) -> Result<Task, String> {
+        {
+            let local = local();
+            let mut writer = local.lock().await;
+            self.continuation.check()?;
+            writer
+                .store()
+                .ok_or(crate::poc::wait::LOCKED)?
+                .check_task_session(task, self.session)?;
+        }
+        let session = self.session;
+        let reread = self.reread;
+        run::drive_with_reread(self, model, &task.id, session, reread).await
+    }
+}
+
 impl<P: PinSource> Runtime for Web<'_, P> {
     async fn progress(&mut self, task: &Task) {
         if self.continuation.check().is_err() {
@@ -737,6 +736,7 @@ impl<P: PinSource> Runtime for Web<'_, P> {
             .ok_or(crate::poc::wait::MISSING_PENDING_JOB)?;
         let mut transport_failures = 0;
         let mut no_result_since = None;
+        let mut progress = run::CollectionProgress::new(self.reread, task);
         loop {
             if !PAGE_READY.get() {
                 wait_for_return(&self.continuation).await?;
@@ -746,7 +746,12 @@ impl<P: PinSource> Runtime for Web<'_, P> {
             if let Some(observation) = committed(task, &self.continuation).await? {
                 return Ok(observation);
             }
-            publish_cycle_progress(session, super::timings::active(&task.id)).await;
+            progress
+                .before_read(publish_cycle_progress(
+                    session,
+                    super::timings::active(&task.id),
+                ))
+                .await;
             // A transport failure can follow a recovery launch that consumed
             // the reservation. Check it again before every collection attempt.
             journal.recover_missing = local()
@@ -815,6 +820,13 @@ impl<P: PinSource> Runtime for Web<'_, P> {
                 wait_for_return(&self.continuation).await?;
                 continue;
             }
+            // Resume progress publication during the wait for a possible launch record.
+            progress
+                .reached_machine(publish_cycle_progress(
+                    session,
+                    super::timings::active(&task.id),
+                ))
+                .await;
             let running = result
                 .as_ref()
                 .is_ok_and(|reports| run::verification_running(task, reports));
@@ -1188,9 +1200,24 @@ pub(crate) async fn request(request: String) -> String {
     request_with(request, Response::default()).await
 }
 pub(crate) async fn request_with(request: String, response: Response) -> String {
-    request_with_mode(request, response, false).await
+    request_with_mode(request, response, RequestMode::Manual)
+        .await
+        .expect("manual request builds a report")
 }
-async fn request_with_mode(request: String, response: Response, automatic: bool) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestMode {
+    Manual,
+    Automatic,
+    Timed,
+}
+
+// Only a timed wake can omit the report.
+async fn request_with_mode(
+    request: String,
+    response: Response,
+    mode: RequestMode,
+) -> Option<String> {
+    let automatic = mode != RequestMode::Manual;
     let owner = crate::lifecycle::owner();
     let continuation = owner.continuation();
     // End shares the suspension-capable lifecycle fence; no issuer readiness is needed.
@@ -1212,6 +1239,7 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
         answer: Option<String>,
     }
     let mut woken: Option<String> = None;
+    let mut completed_reread = None;
     let result = async {
         let value: Value = serde_json::from_str(&request).map_err(|_| "task request")?;
         if !value.is_object() {
@@ -1396,12 +1424,16 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
             if !automatic && !super::key_renewal::is_renewal(&task) {
                 crate::poc::credit::browser::retry_mint(session);
             }
+            let mut reread = None;
             let resolved = {
                 let local = local();
                 let mut writer = local.lock().await;
                 continuation.check()?;
                 let store = writer.store().ok_or(crate::poc::wait::LOCKED)?;
                 store.check_task_session(&task, session)?;
+                if mode == RequestMode::Timed {
+                    reread = run::RereadPublication::start(&task, store);
+                }
                 match crate::poc::targets::resolve(store, &task.machine) {
                     Ok(resolved) => Ok(resolved),
                     Err(reason) => {
@@ -1423,25 +1455,26 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
             };
             match resolved {
                 Ok((target, pins)) => {
-                    let resumed = resume_with(
-                        &task,
+                    let mut runtime = Web {
+                        target: &target,
+                        pins: &pins,
+                        response: response.clone(),
                         session,
-                        &target,
-                        &pins,
-                        &mut Configured {
-                            response: response.clone(),
-                            automatic,
-                            continuation: continuation.clone(),
-                        },
-                        response.clone(),
-                        continuation.clone(),
-                    )
-                    .await;
+                        continuation: continuation.clone(),
+                        reread: reread.as_ref(),
+                    };
+                    let mut model = Configured {
+                        response: response.clone(),
+                        automatic,
+                        continuation: continuation.clone(),
+                    };
+                    let resumed = runtime.resume(&task, &mut model).await;
                     // An automatic wake beaten to the task by another action waits for it.
                     if automatic && resumed.is_err() && run::defer_if_active(&task.id) {
                         return Ok(());
                     }
-                    resumed?;
+                    let task = resumed?;
+                    completed_reread = reread.map(|reread| (reread, task));
                 }
                 Err(reason) => return Err(reason),
             }
@@ -1534,7 +1567,14 @@ async fn request_with_mode(request: String, response: Response, automatic: bool)
         .as_ref()
         .err()
         .filter(|w| !gone || *w != "stale task session or revision");
-    writer.report(shown.map(String::as_str)).to_string()
+    let completed_reread = completed_reread.filter(|_| {
+        continuation
+            .as_ref()
+            .is_ok_and(|continuation| continuation.check().is_ok())
+    });
+    writer
+        .report_after_reread(completed_reread, shown.map(String::as_str))
+        .map(|report| report.to_string())
 }
 
 struct Configured {
@@ -1733,9 +1773,10 @@ impl TaskPublication {
         request_with_mode(
             serde_json::json!({"action":"resume","id":id,"session":session}).to_string(),
             self.response.clone(),
-            true,
+            RequestMode::Automatic,
         )
         .await
+        .expect("automatic continuation builds a report")
     }
     pub async fn run_goal(&self, session: String) -> String {
         crate::worker::run_page_goal_with(session, self.response.clone()).await

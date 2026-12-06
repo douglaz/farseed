@@ -739,7 +739,7 @@ impl<S: Storage> Store<S> {
             .collect()
     }
     /// One task by its ID, with no walk over the other tasks.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn eligible_task(&self, id: &str) -> Option<&Task> {
         self.poc.get(id).filter(|t| self.eligible(t))
     }

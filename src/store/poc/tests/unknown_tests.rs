@@ -27,6 +27,361 @@ fn sent_command(f: &Fixture, task: &Task, session: &str, sent: bool) -> (u64, St
     (call, job)
 }
 
+#[test]
+fn poc_timed_reread_still_unreachable_builds_no_full_report() {
+    let (local, waiting) = waiting_for_timed_reread();
+    let reports = RefCell::new(Vec::new());
+    let builds_before = run::report_builds();
+
+    let reread = block_on(timed_reread(&local, &waiting, &reports, false, None));
+
+    assert_eq!(reread.status, Status::Waiting);
+    assert_eq!(
+        reread.pause_reason.as_deref(),
+        Some(crate::poc::wait::UNREACHABLE)
+    );
+    assert_eq!(reread.pending, waiting.pending);
+    assert!(reread.inspection_record > waiting.inspection_record);
+    assert_eq!(run::report_builds() - builds_before, 0);
+    assert!(reports.borrow().is_empty());
+}
+
+#[test]
+fn poc_timed_reread_publishes_a_changed_waiting_card() {
+    let (local, waiting) = waiting_for_timed_reread();
+    let reports = RefCell::new(Vec::new());
+    let builds_before = run::report_builds();
+
+    let paused = block_on(timed_reread(&local, &waiting, &reports, true, None));
+
+    assert_eq!(paused.status, Status::Paused);
+    assert_eq!(paused.pending, waiting.pending);
+    let reports = reports.borrow();
+    assert_eq!(run::report_builds() - builds_before, reports.len() as u64);
+    let first = &reports.first().unwrap()["tasks"][0];
+    assert!(
+        first["pause_reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("inspecting the recorded job")
+    );
+    let shown = &reports.last().unwrap()["tasks"][0];
+    assert_eq!(shown["status"], "paused");
+    assert_eq!(
+        shown["pause_reason"],
+        "record read failed; pending identity retained"
+    );
+}
+
+#[test]
+fn poc_timed_reread_refreshes_a_card_shown_during_inspect() {
+    let (local, waiting) = waiting_for_timed_reread();
+    let (reread, reports) = reread_with_intervening_change(&local, &waiting, || {
+        let report = local.borrow().report(None);
+        let shown = &report["tasks"][0];
+        assert!(
+            shown["pause_reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("inspecting the recorded job")
+        );
+    });
+
+    assert_eq!(reread.pause_reason, waiting.pause_reason);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0]["tasks"][0]["pause_reason"],
+        crate::poc::wait::UNREACHABLE
+    );
+}
+
+#[test]
+fn poc_timed_reread_publishes_new_job_evidence_before_transport_drops() {
+    let (local, waiting) = waiting_for_timed_reread();
+    let (reread, reports) = reread_with_intervening_change(&local, &waiting, || {
+        let mut writer = local.borrow_mut();
+        evidence(
+            writer.store().unwrap(),
+            &waiting,
+            crate::jobs::Record::Missing,
+        );
+    });
+
+    assert_eq!(reread.pause_reason, waiting.pause_reason);
+    assert_eq!(reread.pending, waiting.pending);
+    assert_eq!(reports.len(), 1);
+}
+
+fn reread_with_intervening_change(
+    local: &RereadStore,
+    waiting: &Task,
+    intervene: impl FnOnce(),
+) -> (Task, Vec<Value>) {
+    let reports = RefCell::new(Vec::new());
+    let release = Cell::new(false);
+    let after = {
+        let mut read = std::pin::pin!(timed_reread(
+            local,
+            waiting,
+            &reports,
+            false,
+            Some(&release)
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        intervene();
+        let builds = run::report_builds();
+        release.set(true);
+        let Poll::Ready(after) = read.as_mut().poll(&mut cx) else {
+            panic!("timed read did not finish");
+        };
+        assert_eq!(run::report_builds() - builds, 1);
+        after
+    };
+    (after, reports.into_inner())
+}
+
+#[test]
+fn poc_timed_rereads_for_two_unreachable_machines_build_no_full_report() {
+    let mut store = goal_ready(crate::store::inference::tests::ready());
+    let target = ready().poc_target("fixture").unwrap().clone();
+    let relay_identity = store.allocation().issue(Family::Passes).unwrap();
+    for (machine, host) in [("fixture", "192.0.2.1"), ("fixture-other", "192.0.2.2")] {
+        let target = crate::poc::targets::TargetRecord {
+            machine: machine.into(),
+            host: host.into(),
+            ..target.clone()
+        };
+        let machine_identity = store.dispatch.approved_entries[machine]
+            .approved
+            .identity
+            .clone();
+        store.poc_targets.insert(
+            machine.into(),
+            Store::<MemoryStorage>::purchase_target_record(
+                target,
+                machine_identity,
+                relay_identity.clone(),
+                crate::dispatch::ClassAnswer::No,
+            ),
+        );
+        store.fixture_requirements(machine);
+    }
+    let (local, waiting) = timed_reread_store(Fixture::with_store(store, Limits::default()));
+    let other = {
+        let mut writer = local.borrow_mut();
+        let store = writer.store().unwrap();
+        let approval = Approval::HarnessPin {
+            machine: "fixture-other".into(),
+            fingerprint: store.poc_target("fixture-other").unwrap().pin.clone(),
+        };
+        let session = block_on(store.admit_fixture("fixture-other")).unwrap();
+        store.synthetic_confirm_limits(100).unwrap();
+        block_on(store.enter_goal(&session, "check another machine".into(), None)).unwrap();
+        let task = block_on(store.poc_start(&session)).unwrap();
+        let task = change(store, &task, Change::Request);
+        let task = change(
+            store,
+            &task,
+            Change::Propose {
+                call_id: "inspect-service".into(),
+                tool: Tool::Exec {
+                    machine: "fixture-other".into(),
+                    command: "inspect-example-service".into(),
+                },
+            },
+        );
+        block_on(store.poc_append(
+            &binding(&task, &session),
+            &entry(&task, &session),
+            &approval,
+        ))
+        .unwrap();
+        let task = store.poc_task(&task.id).unwrap();
+        change(
+            store,
+            &task,
+            Change::Wait {
+                why: crate::poc::wait::UNREACHABLE.into(),
+                running: true,
+            },
+        )
+    };
+    let reports = RefCell::new(Vec::new());
+    let release = Cell::new(false);
+    let mut first = std::pin::pin!(timed_reread(
+        &local,
+        &waiting,
+        &reports,
+        false,
+        Some(&release)
+    ));
+    let mut second = std::pin::pin!(timed_reread(
+        &local,
+        &other,
+        &reports,
+        false,
+        Some(&release)
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+
+    let builds_before = run::report_builds();
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    release.set(true);
+    let Poll::Ready(after_first) = first.as_mut().poll(&mut cx) else {
+        panic!("first timed read did not finish");
+    };
+    let Poll::Ready(after_second) = second.as_mut().poll(&mut cx) else {
+        panic!("second timed read did not finish");
+    };
+
+    assert!(after_first.inspection_record > waiting.inspection_record);
+    assert!(after_second.inspection_record > other.inspection_record);
+    assert_eq!(run::report_builds() - builds_before, 0);
+    assert!(reports.borrow().is_empty());
+}
+
+type RereadStore = RefCell<crate::store::Local<MemoryStorage, Fixed>>;
+
+fn waiting_for_timed_reread() -> (RereadStore, Task) {
+    timed_reread_store(Fixture::new())
+}
+
+fn timed_reread_store(
+    (mut fixture, task, session): (Fixture, Task, String),
+) -> (RereadStore, Task) {
+    sent_command(&fixture, &task, &session, true);
+    fixture.unreachable = true;
+    let waiting = block_on(run::drive(
+        &mut fixture,
+        &mut Script::default(),
+        &task.id,
+        &session,
+    ))
+    .unwrap();
+    assert_eq!(waiting.status, Status::Waiting);
+    assert_eq!(
+        waiting.pause_reason.as_deref(),
+        Some(crate::poc::wait::UNREACHABLE)
+    );
+    let store = Rc::try_unwrap(fixture.store).ok().unwrap().into_inner();
+    let mut local = crate::store::Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    (RefCell::new(local), waiting)
+}
+
+async fn timed_reread(
+    local: &RereadStore,
+    waiting: &Task,
+    reports: &RefCell<Vec<Value>>,
+    reachable: bool,
+    release: Option<&Cell<bool>>,
+) -> Task {
+    let reread = run::RereadPublication::start(waiting, local.borrow_mut().store().unwrap())
+        .expect("timer selected a waiting unreachable task");
+    let mut runtime = RereadFixture {
+        local,
+        reports,
+        reachable,
+        release,
+        reread: &reread,
+    };
+    let after = run::drive_with_reread(
+        &mut runtime,
+        &mut Script::default(),
+        &waiting.id,
+        &waiting.start_session,
+        Some(&reread),
+    )
+    .await
+    .unwrap();
+    let report = local
+        .borrow_mut()
+        .report_after_reread(Some((reread, after.clone())), None);
+    if let Some(report) = report {
+        reports.borrow_mut().push(report);
+    }
+    after
+}
+
+struct RereadFixture<'a> {
+    local: &'a RereadStore,
+    reports: &'a RefCell<Vec<Value>>,
+    reachable: bool,
+    release: Option<&'a Cell<bool>>,
+    reread: &'a run::RereadPublication,
+}
+
+impl Runtime for RereadFixture<'_> {
+    async fn progress(&mut self, _: &Task) {
+        self.publish().await;
+    }
+
+    async fn load(&mut self, id: &str) -> Result<Task, String> {
+        self.local.borrow_mut().store().unwrap().poc_task(id)
+    }
+
+    async fn authority(&mut self, id: &str, session: &str) -> Result<(), String> {
+        self.local
+            .borrow_mut()
+            .store()
+            .unwrap()
+            .poc_authority(id, session)?;
+        Ok(())
+    }
+
+    async fn change(&mut self, task: &Task, action: Change) -> Result<Task, String> {
+        block_on(self.local.borrow_mut().store().unwrap().poc_change(
+            &task.id,
+            task.revision,
+            action,
+        ))
+    }
+
+    async fn observe(&mut self, task: &Task, _: &str) -> Result<Observation, String> {
+        if let Some(release) = self.release {
+            wait_release(release).await;
+        }
+        let mut progress = run::CollectionProgress::new(Some(self.reread), task);
+        for _ in 0..5 {
+            progress.before_read(self.publish()).await;
+            if self.reachable {
+                progress.reached_machine(self.publish()).await;
+                return Err("record read failed; pending identity retained".into());
+            }
+        }
+        Ok(Observation::Unreachable)
+    }
+
+    async fn prepare(&mut self, _: &Task, _: &str) -> Result<Task, String> {
+        panic!("a timed reread must keep the pending job");
+    }
+
+    async fn propose(
+        &mut self,
+        _: &Task,
+        _: &str,
+        _: String,
+        _: Tool,
+        _: Option<BlockOrigin>,
+    ) -> Result<Task, String> {
+        panic!("a timed reread must keep the pending job");
+    }
+
+    async fn execute(&mut self, _: Binding, _: &Task) -> Result<(), String> {
+        panic!("a timed reread must not send another command");
+    }
+}
+
+impl RereadFixture<'_> {
+    async fn publish(&self) {
+        self.reports
+            .borrow_mut()
+            .push(self.local.borrow().report(None));
+    }
+}
+
 /// The old searches the indexes replace.
 fn walk(d: &Dispatch, resource: &Resource) -> Vec<u64> {
     d.intent_order

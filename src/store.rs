@@ -2950,6 +2950,22 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         self.protect_report(self.build_report(error))
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn report_after_reread(
+        &mut self,
+        completed: Option<(crate::poc::run::RereadPublication, poc::Task)>,
+        error: Option<&str>,
+    ) -> Option<Value> {
+        if let Some((reread, task)) = completed
+            && self.dispatch_refusal().is_none()
+            && let Some(store) = self.store()
+            && reread.unchanged(&task, store)
+        {
+            return None;
+        }
+        Some(self.report(error))
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn report_timed(&self, error: Option<&str>, cycle: Option<u64>) -> Value {
         use crate::poc::timings::{Mark, measure};
@@ -2962,6 +2978,8 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     }
 
     fn build_report(&self, error: Option<&str>) -> Value {
+        #[cfg(any(target_arch = "wasm32", test))]
+        crate::poc::run::report_build_started();
         let latest_ended = match &self.state {
             State::Unlocked(store) => store.page_latest_ended_task(),
             _ => None,

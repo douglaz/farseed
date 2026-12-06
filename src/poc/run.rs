@@ -173,6 +173,117 @@ pub enum Observation {
     Unknown(String),
 }
 
+/// A timer retry can leave the previous waiting card in place while it reads the same job.
+pub(crate) struct RereadPublication {
+    before: Task,
+    #[cfg(any(target_arch = "wasm32", test))]
+    latest_evidence: Option<u64>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    report_builds: u64,
+}
+
+thread_local! {
+    #[cfg(any(target_arch = "wasm32", test))]
+    static REPORT_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn report_build_started() {
+    REPORT_BUILDS.set(REPORT_BUILDS.get().wrapping_add(1));
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn report_builds() -> u64 {
+    REPORT_BUILDS.get()
+}
+
+impl RereadPublication {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn start<S: crate::store::Storage>(
+        task: &Task,
+        store: &crate::store::Store<S>,
+    ) -> Option<Self> {
+        let pending = task.pending.as_ref().filter(|_| Self::waiting(task))?;
+        Some(Self {
+            before: task.clone(),
+            latest_evidence: store
+                .poc_committed(pending)
+                .and_then(|report| report.number),
+            report_builds: report_builds(),
+        })
+    }
+
+    fn waiting(task: &Task) -> bool {
+        task.status == Status::Waiting
+            && task.pause_reason.as_deref() == Some(super::wait::UNREACHABLE)
+    }
+
+    pub(crate) fn defers_progress(&self, task: &Task) -> bool {
+        task.id == self.before.id
+            && task.pending == self.before.pending
+            && task.status == Status::Waiting
+            && (Self::waiting(task)
+                || (task.revision.checked_sub(self.before.revision) == Some(1)
+                    && task.inspection_record != self.before.inspection_record))
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn unchanged<S: crate::store::Storage>(
+        mut self,
+        task: &Task,
+        store: &crate::store::Store<S>,
+    ) -> bool {
+        let evidence = task
+            .pending
+            .as_ref()
+            .and_then(|pending| store.poc_committed(pending))
+            .and_then(|report| report.number);
+        // Inspect and Wait advance the durable fence, but this waiting card has no
+        // revision-bound controls. New evidence on this job or a report that could
+        // have shown Inspect requires a fresh publication.
+        if self.report_builds != report_builds()
+            || evidence != self.latest_evidence
+            || task.revision.checked_sub(self.before.revision) != Some(2)
+            || !store
+                .eligible_task(&task.id)
+                .is_some_and(|current| current.revision == task.revision)
+        {
+            return false;
+        }
+        self.before.revision = task.revision;
+        self.before.inspection_record = task.inspection_record;
+        self.before == *task
+    }
+}
+
+/// Publishes at the collection boundary, deferring only repeated transport failures
+/// for the pending job on a timed unreachable reread.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) struct CollectionProgress {
+    deferred: bool,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl CollectionProgress {
+    pub(crate) fn new(reread: Option<&RereadPublication>, task: &Task) -> Self {
+        Self {
+            deferred: reread.is_some_and(|reread| reread.defers_progress(task)),
+        }
+    }
+
+    pub(crate) async fn before_read(&self, publish: impl Future<Output = ()>) {
+        if !self.deferred {
+            publish.await;
+        }
+    }
+
+    pub(crate) async fn reached_machine(&mut self, publish: impl Future<Output = ()>) {
+        if std::mem::take(&mut self.deferred) {
+            publish.await;
+        }
+    }
+}
+
 /// Classify durable terminal evidence before the worker publishes its protected result.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn committed_observation(report: &crate::jobs::Report) -> Option<Observation> {
@@ -290,13 +401,25 @@ pub async fn drive(
     id: &str,
     session: &str,
 ) -> Result<Task, String> {
+    drive_with_reread(runtime, model, id, session, None).await
+}
+
+pub(crate) async fn drive_with_reread(
+    runtime: &mut impl Runtime,
+    model: &mut impl Model,
+    id: &str,
+    session: &str,
+    reread: Option<&RereadPublication>,
+) -> Result<Task, String> {
     if !ACTIVE.with_borrow_mut(|set| set.insert(id.into())) {
         return Err("task action already active; collection may be waiting for the recorded job; let it finish or interrupt the session before Resume".into());
     }
     let _active = Active(id.into());
     let mut publish_initial = true;
     loop {
-        let task = match resume_with_progress(runtime, model, id, session, publish_initial).await {
+        let task = match resume_with_progress(runtime, model, id, session, publish_initial, reread)
+            .await
+        {
             Ok(task) => task,
             Err(why) => {
                 if !publish_initial && let Ok(task) = runtime.load(id).await {
@@ -310,7 +433,7 @@ pub async fn drive(
             && task.status == Status::Running
             && !task.verifying
             && !task.requesting;
-        if !continues {
+        if !continues && !reread.is_some_and(|reread| reread.defers_progress(&task)) {
             runtime.progress(&task).await;
         }
         if task.pending.is_some() || !matches!(task.status, Status::Running | Status::Verifying) {
@@ -329,7 +452,7 @@ pub async fn resume(
     id: &str,
     session: &str,
 ) -> Result<Task, String> {
-    resume_with_progress(runtime, model, id, session, true).await
+    resume_with_progress(runtime, model, id, session, true, None).await
 }
 
 async fn resume_with_progress(
@@ -338,19 +461,20 @@ async fn resume_with_progress(
     id: &str,
     session: &str,
     publish_initial: bool,
+    reread: Option<&RereadPublication>,
 ) -> Result<Task, String> {
     let mut task = runtime.load(id).await?;
     if task.ended() {
         return Ok(task);
     }
-    if publish_initial {
+    if publish_initial && !reread.is_some_and(|reread| reread.defers_progress(&task)) {
         runtime.progress(&task).await;
     }
     if let Err(why) = runtime.authority(id, session).await {
         return pause_authority(runtime, &task, why).await;
     }
     if task.pending.is_some() {
-        return inspect(runtime, &task, session).await;
+        return inspect(runtime, &task, session, reread).await;
     }
     if (task.template.as_deref() == Some(super::template::ID)
         || task
@@ -488,7 +612,7 @@ async fn resume_with_progress(
             return Ok(current);
         }
         if current.pending.is_some() {
-            return inspect(runtime, &current, session).await;
+            return inspect(runtime, &current, session, None).await;
         }
         if current.revision != task.revision {
             if task.proposal.as_ref().is_some_and(|proposal| {
@@ -540,7 +664,12 @@ async fn resume_with_progress(
     Ok(task)
 }
 
-async fn inspect(runtime: &mut impl Runtime, task: &Task, session: &str) -> Result<Task, String> {
+async fn inspect(
+    runtime: &mut impl Runtime,
+    task: &Task,
+    session: &str,
+    timed_reread: Option<&RereadPublication>,
+) -> Result<Task, String> {
     if let Err(why) = runtime.authority(&task.id, session).await {
         return pause_authority(runtime, task, why).await;
     }
@@ -555,7 +684,9 @@ async fn inspect(runtime: &mut impl Runtime, task: &Task, session: &str) -> Resu
     let inspecting;
     let task = if matches!(&reread, None | Some(Ok(Observation::Unknown(_)) | Err(_))) {
         inspecting = runtime.change(task, Change::Inspect).await?;
-        runtime.progress(&inspecting).await;
+        if !timed_reread.is_some_and(|reread| reread.defers_progress(&inspecting)) {
+            runtime.progress(&inspecting).await;
+        }
         &inspecting
     } else {
         task
