@@ -214,7 +214,11 @@ impl<S: Storage> Store<S> {
         self.delivery_record(record).await
     }
     pub fn delivery_view(&self) -> Value {
-        let in_use = self.page_in_use_machines();
+        self.delivery_view_with_latest_ended(self.page_latest_ended_task())
+    }
+
+    pub(super) fn delivery_view_with_latest_ended(&self, latest_ended: Option<&str>) -> Value {
+        let in_use = self.page_in_use_machines(latest_ended);
         self.dispatch
             .approved_entries
             .keys()
