@@ -141,6 +141,18 @@ impl<S: Storage> Store<S> {
         if let Some(limits) = self.inference.limits.borrow_mut().get_mut(session) {
             let result = limits.check(now);
             if limits.ended.is_some() {
+                // A report can cache a copy of these holdings between projections.
+                // Drop the cached bytes with the holdings, before ending the session.
+                if !live.given.borrow().is_empty() {
+                    for matcher in self
+                        .report_matchers
+                        .borrow()
+                        .iter()
+                        .filter_map(std::rc::Weak::upgrade)
+                    {
+                        drop(matcher.take());
+                    }
+                }
                 #[cfg(target_arch = "wasm32")]
                 if let Some(id) = self.session_revocation(session) {
                     crate::harness::inference::schedule_revocation(id);
@@ -183,7 +195,23 @@ impl<S: Storage> Store<S> {
         self.check_session_authority(&session.identity, self.session_pair(&session.identity))
     }
 
+    pub(super) fn sessions_with_retiring_holdings(&self) -> Vec<&Session> {
+        self.inference
+            .limits
+            .borrow()
+            .iter()
+            .filter(|(_, limits)| limits.may_retire_on_check())
+            .filter_map(|(session, _)| self.stored_session(session).map(Rc::as_ref))
+            .filter(|live| !live.ended.get() && !live.given.borrow().is_empty())
+            .collect()
+    }
+
     pub(crate) fn session_pair(&self, session: &str) -> Pair {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(sample) = REPORT_CLOCK_SAMPLES.with(|samples| samples.borrow_mut().pop_front())
+        {
+            return sample;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(limits) = self.inference.limits.borrow().get(session) {
             return limits.clock.last_pair();
@@ -250,6 +278,12 @@ pub(crate) fn current_pair(fallback_seconds: u64) -> Pair {
             },
         )
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    pub(super) static REPORT_CLOCK_SAMPLES: std::cell::RefCell<std::collections::VecDeque<Pair>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
 #[cfg(all(feature = "history-bench", not(target_arch = "wasm32")))]

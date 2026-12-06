@@ -335,7 +335,7 @@ impl Limits {
         if let Some(why) = &self.ended {
             return Err(why.clone());
         }
-        if self.spent.at_least(&Decimal::parse(&self.cap())?) {
+        if self.cap_reached()? {
             self.ended = Some(crate::poc::wait::CAP_EXHAUSTED.into());
             return Err(crate::poc::wait::CAP_EXHAUSTED.into());
         }
@@ -345,5 +345,13 @@ impl Limits {
             return Err(crate::poc::wait::SESSION_EXPIRED.into());
         }
         Ok(())
+    }
+
+    fn cap_reached(&self) -> Result<bool, String> {
+        Ok(self.spent.at_least(&Decimal::parse(&self.cap())?))
+    }
+
+    pub(crate) fn may_retire_on_check(&self) -> bool {
+        self.ended.is_some() || self.expires.is_some() || self.cap_reached() == Ok(true)
     }
 }

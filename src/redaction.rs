@@ -6,9 +6,10 @@ use crate::credential::{
 };
 use crate::seed::Seed;
 use crate::store::{Storage, Store, unlock_marks};
-use std::cell::{OnceCell, Ref};
+use std::cell::{OnceCell, Ref, RefCell};
 use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const MARKER: &str = "<redacted>";
@@ -115,7 +116,7 @@ pub(crate) struct Held<'a> {
     borrowed: Vec<&'a [u8]>,
     mnemonic: Zeroizing<String>,
     derived: Vec<CheckValue<'a>>,
-    bindings: Vec<std::cell::Ref<'a, Vec<crate::binding::Holding>>>,
+    bindings: Vec<BindingGuard<'a>>,
 }
 
 pub(crate) enum Derived {
@@ -147,7 +148,30 @@ pub(crate) enum CheckValue<'a> {
     Matcher {
         seed: SeedKeys<'a>,
         combined: OnceCell<Matcher>,
+        report_matcher: Option<Rc<ReportMatcher>>,
+        retiring: Vec<BindingGuard<'a>>,
     },
+}
+
+pub(crate) type ReportMatcher = RefCell<OnceCell<Matcher>>;
+
+type BindingGuard<'a> = Ref<'a, Vec<crate::binding::Holding>>;
+
+pub(crate) fn check_bindings(bindings: &[crate::binding::Holding]) -> Result<(), String> {
+    if bindings
+        .iter()
+        .any(|holding| holding.credential.response_bytes().is_none())
+    {
+        return Err(crate::poc::wait::CREDENTIAL_SCAN.into());
+    }
+    Ok(())
+}
+
+fn binding_values<'a>(bindings: &'a [BindingGuard<'_>]) -> impl Iterator<Item = &'a [u8]> {
+    bindings
+        .iter()
+        .flat_map(|given| given.iter().filter_map(|h| h.credential.response_bytes()))
+        .filter(|value| !value.is_empty())
 }
 
 pub(crate) enum SeedKeys<'a> {
@@ -302,13 +326,15 @@ impl<'a> Held<'a> {
         borrowed: Vec<&'a [u8]>,
         mnemonic: Zeroizing<String>,
         mut derived: Vec<CheckValue<'a>>,
-        bindings: Vec<std::cell::Ref<'a, Vec<crate::binding::Holding>>>,
+        bindings: Vec<BindingGuard<'a>>,
         seed: SeedKeys<'a>,
     ) -> Self {
         // The final slot gives constant-time access without walking cached key material.
         derived.push(CheckValue::Matcher {
             seed,
             combined: OnceCell::new(),
+            report_matcher: None,
+            retiring: Vec::new(),
         });
         Self {
             borrowed,
@@ -319,21 +345,72 @@ impl<'a> Held<'a> {
     }
 
     pub(crate) fn extend_borrowed(&mut self, credentials: &[&'a [u8]]) {
-        if let Some(CheckValue::Matcher { combined, .. }) = self.derived.last_mut() {
+        if let Some(CheckValue::Matcher {
+            combined,
+            report_matcher,
+            ..
+        }) = self.derived.last_mut()
+        {
             combined.take();
+            if let Some(matcher) = report_matcher {
+                drop(matcher.take());
+            }
         }
         self.borrowed.extend_from_slice(credentials);
     }
 
+    pub(crate) fn share_report_matcher(&mut self, matcher: Rc<ReportMatcher>) {
+        let Some(CheckValue::Matcher { report_matcher, .. }) = self.derived.last_mut() else {
+            unreachable!("report credentials have a matcher");
+        };
+        *report_matcher = Some(matcher);
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn has_cached_matcher(&self) -> bool {
+        match self.derived.last() {
+            Some(CheckValue::Matcher {
+                combined,
+                report_matcher,
+                ..
+            }) => report_matcher.as_ref().map_or_else(
+                || combined.get().is_some(),
+                |matcher| matcher.borrow().get().is_some(),
+            ),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn with_retiring_bindings<T>(
+        &mut self,
+        sessions: &[&'a crate::binding::Session],
+        check: impl FnOnce(&Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if sessions.is_empty() {
+            return check(self);
+        }
+        let Some(CheckValue::Matcher { retiring, .. }) = self.derived.last_mut() else {
+            unreachable!("report credentials have a matcher");
+        };
+        retiring.extend(sessions.iter().map(|session| session.given.borrow()));
+        let checked = retiring.iter().try_for_each(|given| check_bindings(given));
+        let result = checked.and_then(|()| check(self));
+        if let Some(CheckValue::Matcher { retiring, .. }) = self.derived.last_mut() {
+            retiring.clear();
+        }
+        result
+    }
+
     fn values(&self) -> impl Iterator<Item = &[u8]> {
+        let retiring = match self.derived.last() {
+            Some(CheckValue::Matcher { retiring, .. }) => retiring.as_slice(),
+            _ => &[],
+        };
         self.borrowed
             .iter()
             .copied()
-            .chain(
-                self.bindings
-                    .iter()
-                    .flat_map(|given| given.iter().filter_map(|h| h.credential.response_bytes())),
-            )
+            .chain(binding_values(&self.bindings))
+            .chain(binding_values(retiring))
             .chain(std::iter::once(self.mnemonic.as_bytes()))
             .chain(self.derived.iter().filter_map(|key| {
                 Some(match key {
@@ -358,8 +435,21 @@ impl<'a> Held<'a> {
         mode: MatchMode,
         mut found: impl FnMut(usize, usize) -> bool,
     ) -> bool {
-        let indexed = if let Some(CheckValue::Matcher { seed, combined }) = self.derived.last() {
+        let indexed = if let Some(CheckValue::Matcher {
+            seed,
+            combined,
+            report_matcher,
+            ..
+        }) = self.derived.last()
+        {
             let seed = seed.matcher();
+            let report_cache;
+            let combined = if let Some(matcher) = report_matcher {
+                report_cache = matcher.borrow();
+                &*report_cache
+            } else {
+                combined
+            };
             let matcher = combined.get_or_init(|| Matcher::with_seed(|| self.values(), Some(seed)));
             if matcher.matches(seed, bytes, mode, &mut found) {
                 return true;
@@ -405,6 +495,16 @@ struct MatchValue {
     suffix_next: Option<usize>,
 }
 
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "history-bench"))]
+thread_local! {
+    static MATCHER_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "history-bench"))]
+pub(crate) fn take_matcher_builds() -> u64 {
+    MATCHER_BUILDS.replace(0)
+}
+
 impl Matcher {
     fn new<'a, I: Iterator<Item = &'a [u8]>>(values: impl Fn() -> I) -> Self {
         Self::with_seed(values, None)
@@ -414,6 +514,8 @@ impl Matcher {
         values: impl Fn() -> I,
         seed: Option<&Self>,
     ) -> Self {
+        #[cfg(all(test, not(target_arch = "wasm32"), feature = "history-bench"))]
+        MATCHER_BUILDS.set(MATCHER_BUILDS.get() + 1);
         // Size every secret-bearing collection before inserting. Linked candidate indices
         // avoid growing bucket vectors, even when many values share a prefix or suffix.
         let long = values().filter(|value| value.len() >= 8).count();

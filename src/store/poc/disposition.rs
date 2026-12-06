@@ -7,6 +7,22 @@ pub(crate) const UNSENT_RERUN: &str = "Farseed has not sent this command yet, so
 pub(crate) const LOOK_FIRST: &str = "The page could not establish whether this command ran. Check the machine before deciding whether to run it again.";
 const RECORDED: &str = "The machine has no usable result for this command, so Farseed recorded its outcome as unknown by itself and did not run it again. It may have run, run in part, or not run.";
 
+enum RerunRefusal {
+    Reason(String),
+    CommandDifference { recorded: String, current: String },
+}
+
+impl From<String> for RerunRefusal {
+    fn from(reason: String) -> Self {
+        Self::Reason(reason)
+    }
+}
+
+pub(in crate::store) struct TaskPageDisposition {
+    confirmation: Confirmation,
+    rerun_refusal: Option<RerunRefusal>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Confirmation {
@@ -268,7 +284,22 @@ impl<S: Storage> Store<S> {
         let original = self.poc_task(&confirmation.task)?;
         if continuation == Continuation::AsIfNotDone && original.missing_command(confirmation.read)
         {
-            let record = self.prepare_rerun(&original, confirmation, disposition)?;
+            let record = self
+                .prepare_rerun(&original, confirmation, disposition)
+                .map_err(|refusal| match refusal {
+                    RerunRefusal::Reason(reason) => reason,
+                    RerunRefusal::CommandDifference { recorded, current } => {
+                        let held = self.held_credentials();
+                        Self::command_difference_with(&recorded, &current, &|value| {
+                            self.protect_value_with(
+                                &value,
+                                held.as_ref().map_err(Clone::clone)?,
+                                true,
+                                false,
+                            )
+                        })
+                    }
+                })?;
             let number = self.commit(&Event::Poc(record.clone())).await?;
             self.apply_poc(number, &record)
                 .expect("validated rerun applies after commit");
@@ -460,7 +491,7 @@ impl<S: Storage> Store<S> {
         original: &Task,
         confirmation: &Confirmation,
         disposition: Disposition,
-    ) -> Result<Record, String> {
+    ) -> Result<Record, RerunRefusal> {
         let record = Record::Rerun {
             confirmation: confirmation.clone(),
             disposition,
@@ -492,7 +523,10 @@ impl<S: Storage> Store<S> {
                 else {
                     unreachable!("resolved block exec")
                 };
-                return Err(self.command_difference(recorded, current));
+                return Err(RerunRefusal::CommandDifference {
+                    recorded: recorded.clone(),
+                    current: current.clone(),
+                });
             }
         }
         self.poc_tool(&projected.id, &projected.start_session, &proposal.tool)?;
@@ -501,8 +535,12 @@ impl<S: Storage> Store<S> {
         Ok(record)
     }
 
-    fn command_difference(&self, recorded: &str, current: &str) -> String {
-        let protected = self.protect_publication(&json!([recorded, current]), &[]);
+    fn command_difference_with(
+        recorded: &str,
+        current: &str,
+        protect: &impl Fn(Value) -> Result<Value, String>,
+    ) -> String {
+        let protected = protect(json!([recorded, current]));
         let Ok(protected) = protected else {
             return "Cannot run it again: the command has changed. Recorded and current command summaries were withheld for protection. Nothing will be sent.".into();
         };
@@ -521,7 +559,7 @@ impl<S: Storage> Store<S> {
             }
             format!(
                 "from byte {start}: {}",
-                self.command_summary(&command[start..])
+                Self::command_summary_with(&command[start..], protect)
             )
         };
         format!(
@@ -532,17 +570,25 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn command_summary(&self, command: &str) -> String {
+        let held = self.held_credentials();
+        Self::command_summary_with(command, &|value| {
+            self.protect_value_with(&value, held.as_ref().map_err(Clone::clone)?, true, false)
+        })
+    }
+
+    fn command_summary_with(
+        command: &str,
+        protect: &impl Fn(Value) -> Result<Value, String>,
+    ) -> String {
         // Protect before cutting, then protect the newly exposed boundary as well.
-        let summary = self
-            .protect_publication(&json!(command), &[])
-            .and_then(|safe| {
-                let text = safe.as_str().ok_or("command summary encoding")?;
-                let mut summary: String = text.chars().take(160).collect();
-                if summary.len() < text.len() {
-                    summary.push('…');
-                }
-                self.protect_publication(&json!(summary), &[])
-            });
+        let summary = protect(json!(command)).and_then(|safe| {
+            let text = safe.as_str().ok_or("command summary encoding")?;
+            let mut summary: String = text.chars().take(160).collect();
+            if summary.len() < text.len() {
+                summary.push('…');
+            }
+            protect(json!(summary))
+        });
         summary
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
@@ -647,75 +693,109 @@ impl<S: Storage> Store<S> {
 
     #[cfg(any(test, target_arch = "wasm32", feature = "history-bench"))]
     fn poc_task_page_view(&self, task: &Task) -> Result<Value, String> {
-        // The protector borrows current holdings; release it before the controls below.
-        let mut value = task.page_view(&self.protect_task_excerpts()?)?;
-        self.add_task_page_controls(task, &mut value);
+        let mut protection = crate::store::ReportProtection::new(self);
+        let mut value =
+            protection.check(|held| task.page_view(&Self::protect_task_excerpts(held)))?;
+        let disposition = self.prepare_task_page_disposition(task);
+        self.add_task_page_controls(task, &mut value, disposition, &mut protection);
         Ok(value)
     }
 
     /// One credential set for every stream excerpt it is applied to.
-    pub(in crate::store) fn protect_task_excerpts(
-        &self,
-    ) -> Result<impl Fn(&str, usize) -> Result<String, String> + '_, String> {
-        let held = self.held_credentials()?;
+    pub(in crate::store) fn protect_task_excerpts<'a>(
+        held: &'a crate::redaction::Held<'_>,
+    ) -> impl Fn(&str, usize) -> Result<String, String> + 'a {
         let longest_match = held.longest_match();
-        Ok(move |text: &str, cut| {
+        move |text: &str, cut| {
             let safe = crate::redaction::redact_publication_prefix(
                 text.as_bytes(),
                 cut,
                 longest_match,
-                &held,
+                held,
             )?;
             Ok(String::from_utf8_lossy(safe.as_bytes()).into_owned())
-        })
+        }
     }
 
-    pub(in crate::store) fn add_task_page_controls(&self, task: &Task, value: &mut Value) {
+    /// Complete authority and admission checks before borrowing holdings for display.
+    pub(in crate::store) fn prepare_task_page_disposition(
+        &self,
+        task: &Task,
+    ) -> Option<Result<TaskPageDisposition, String>> {
         let renewal = crate::poc::key_renewal::is_renewal(task);
-        if task.status == Status::Paused
-            && task.pending.is_some()
-            && (!renewal || task.pending_ai_key_placement())
+        if task.status != Status::Paused
+            || task.pending.is_none()
+            || (renewal && !task.pending_ai_key_placement())
         {
-            match self.poc_disposition_offer(&task.id, &task.start_session) {
-                Ok(offer) => {
-                    if task.missing_command(offer.read) {
-                        let disposition = Disposition {
-                            machine: offer.machine.clone(),
-                            calls: vec![offer.pending.call],
-                            continuation: Continuation::AsIfNotDone,
-                            uncertainty: "The owner accepted an unknown outcome; the earlier command may arrive or run late, overlap later commands, and the page will never show it.".into(),
-                        };
-                        value["rerun_refusal"] = self
-                            .prepare_rerun(task, &offer, disposition)
-                            .err()
-                            .map(|why| self.protect_publication(&json!(why), &[])
-                                .unwrap_or_else(|_| json!("Cannot run it again: the reason could not be safely displayed.")))
-                            .unwrap_or(Value::Null);
+            return None;
+        }
+        Some(self.poc_disposition_offer(&task.id, &task.start_session).map(|confirmation| {
+            let rerun_refusal = if task.missing_command(confirmation.read) {
+                let disposition = Disposition {
+                    machine: confirmation.machine.clone(),
+                    calls: vec![confirmation.pending.call],
+                    continuation: Continuation::AsIfNotDone,
+                    uncertainty: "The owner accepted an unknown outcome; the earlier command may arrive or run late, overlap later commands, and the page will never show it.".into(),
+                };
+                self.prepare_rerun(task, &confirmation, disposition).err()
+            } else {
+                None
+            };
+            TaskPageDisposition { confirmation, rerun_refusal }
+        }))
+    }
+
+    pub(in crate::store) fn add_task_page_controls(
+        &self,
+        task: &Task,
+        value: &mut Value,
+        disposition: Option<Result<TaskPageDisposition, String>>,
+        protection: &mut crate::store::ReportProtection<'_, S>,
+    ) {
+        if let Some(disposition) = disposition {
+            match disposition {
+                Ok(TaskPageDisposition {
+                    confirmation,
+                    rerun_refusal,
+                }) => {
+                    if task.missing_command(confirmation.read) {
+                        value["rerun_refusal"] = rerun_refusal.map_or(Value::Null, |refusal| {
+                            protection.check(|held| {
+                                let protect = |value| self.protect_value_with(&value, held, true, false);
+                                let why = match refusal {
+                                    RerunRefusal::Reason(reason) => reason,
+                                    RerunRefusal::CommandDifference { recorded, current } => {
+                                        Self::command_difference_with(&recorded, &current, &protect)
+                                    }
+                                };
+                                protect(json!(why))
+                            }).unwrap_or_else(|_| {
+                                json!(
+                                    "Cannot run it again: the reason could not be safely displayed."
+                                )
+                            })
+                        });
                     }
                     value["disposition_offer"] =
-                        serde_json::to_value(offer).expect("confirmation serializes");
+                        serde_json::to_value(confirmation).expect("confirmation serializes");
                     value["rerun_unsent"] = self.rerun_unsent(task).into();
                 }
                 Err(why) => value["disposition_refusal"] = why.into(),
             }
         }
-        if renewal {
+        if crate::poc::key_renewal::is_renewal(task) {
             self.add_retirement_outcome(task, value);
             return;
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", all(test, feature = "history-bench")))]
         if task.awaiting_operator() {
             let display = task
                 .proposal
                 .as_ref()
                 .and_then(|proposal| crate::poc::question::display(&proposal.tool));
-            if let Some(display) = display.filter(|display| self.poc_safe(display).is_ok()) {
-                value["operator_question"] = display;
-            } else {
-                value["proposal"] = Value::Null;
-                value["status"] = "paused".into();
-                value["pause_reason"] = "The operator question was withheld because its display could not be protected.".into();
-            }
+            Self::add_operator_question(value, display, |display| {
+                protection.check(|held| self.protect_value_with(display, held, false, false))
+            });
         }
         value["acknowledgeable_commands"] = json!(
             task.unmet_commands
@@ -742,6 +822,25 @@ impl<S: Storage> Store<S> {
                 value["status"] = "paused".into();
                 value["pause_reason"] = why.clone().into();
             }
+        }
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn add_operator_question(
+        value: &mut Value,
+        display: Option<Value>,
+        protect: impl FnOnce(&Value) -> Result<Value, String>,
+    ) {
+        if let Some(display) =
+            display.filter(|display| protect(display).is_ok_and(|safe| safe == *display))
+        {
+            value["operator_question"] = display;
+        } else {
+            value["proposal"] = Value::Null;
+            value["status"] = "paused".into();
+            value["pause_reason"] =
+                "The operator question was withheld because its display could not be protected."
+                    .into();
         }
     }
 

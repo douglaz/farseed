@@ -19,6 +19,514 @@ fn pending() -> (Store<MemoryStorage>, Task, Confirmation) {
         .unwrap();
     (store, task, offer)
 }
+
+const STEP_LIMIT_REFUSAL: &str = "Cannot run it again: step limit reached; raise limits first.";
+
+#[test]
+fn report_operator_question_preserves_exact_and_page_matching() {
+    let purpose = "Confirm that the service requires review";
+    let display = json!({
+        "purpose": purpose,
+        "choices": ["Done", "Can't"],
+        "link": null,
+        "href": null,
+        "domain": null,
+    });
+    for (holding, shown) in [
+        ("unrelated-fixture-holding", Some(purpose)),
+        ("requires review", None),
+        (
+            "requires review before continuing",
+            Some("Confirm that the service <redacted>"),
+        ),
+    ] {
+        let mut store = ready();
+        store.hold_test_credential(holding.as_bytes());
+        let base_admits = store.poc_safe(&display).is_ok();
+        let held = store.held_credentials().unwrap();
+        let mut card = json!({"status":"running","proposal":{"call_id":"question"}});
+        Store::<MemoryStorage>::add_operator_question(
+            &mut card,
+            Some(display.clone()),
+            |display| store.protect_value_with(display, &held, false, false),
+        );
+        assert_eq!(card.get("operator_question") == Some(&display), base_admits);
+        if shown.is_none() {
+            assert!(card["proposal"].is_null());
+            assert_eq!(card["status"], "paused");
+            assert_eq!(
+                card["pause_reason"],
+                "The operator question was withheld because its display could not be protected."
+            );
+        }
+        let page = store
+            .protect_page_publication(&json!({"tasks":[card]}))
+            .unwrap();
+        assert_eq!(
+            page["tasks"][0]["operator_question"]["purpose"].as_str(),
+            shown
+        );
+    }
+}
+
+#[test]
+fn report_rerun_refusal_preserves_publication_matching() {
+    let (mut store, task, _) = pending();
+    store.poc.get_mut(&task.id).unwrap().steps = task.limits.steps;
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+
+    for (holding, expected) in [
+        ("unrelated-fixture-holding", STEP_LIMIT_REFUSAL),
+        (
+            "step limit reached",
+            "Cannot run it again: <redacted>; raise limits first.",
+        ),
+        (
+            "raise limits first. and confirm",
+            "Cannot run it again: <redacted>; <redacted>",
+        ),
+        (
+            "<redacted>; <redacted>",
+            "Cannot run it again: the reason could not be safely displayed.",
+        ),
+    ] {
+        local
+            .store()
+            .unwrap()
+            .hold_test_credential(holding.as_bytes());
+        let report = local.try_build_report(None).unwrap();
+        let card = &report["tasks"][0];
+        assert_eq!(card["disposition_offer"]["read"], "missing");
+        assert_eq!(card["rerun_refusal"], expected);
+    }
+}
+
+#[test]
+fn report_keeps_delivery_withholding_when_authority_retires_holdings() {
+    let (mut store, task, _) = pending();
+    let held = "earlier-fixture-delivery";
+    let mut entry = store.dispatch.approved_entries[&task.machine].clone();
+    entry.approved.entry.machine = held.into();
+    store.dispatch.approved_entries.insert(held.into(), entry);
+    let session = store.stored_session(&task.start_session).unwrap().clone();
+    let verdict = "delivery evidence not yet supplied";
+    for value in [held, verdict] {
+        session.given.borrow_mut().push(crate::binding::Holding {
+            machine: task.machine.clone(),
+            credential: Box::new(crate::credential::SessionInferenceKey(
+                value.as_bytes().to_vec(),
+            )),
+        });
+    }
+    store
+        .inference
+        .limits
+        .borrow_mut()
+        .get_mut(&task.start_session)
+        .unwrap()
+        .expires = Some(100);
+
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let report = local.try_build_report(None).unwrap();
+    assert!(session.ended.get());
+    assert!(session.given.borrow().is_empty());
+    assert_eq!(report["delivery"][0]["machine"], "<redacted>");
+    assert_eq!(report["delivery"][0]["verdict"], "<redacted>");
+    assert_eq!(report["delivery"][1]["verdict"], verdict);
+    assert_eq!(report["sessions"][0]["session_state"], "ended");
+}
+
+#[test]
+fn report_task_details_keep_excerpt_withholding_when_authority_retires_holdings() {
+    let (store, task) = retiring_excerpt(100);
+    let session = store.stored_session(&task.start_session).unwrap().clone();
+    let card = store.poc_task_view(&task);
+    assert!(session.ended.get());
+    assert!(session.given.borrow().is_empty());
+    assert_retired_excerpt(&card);
+}
+
+#[test]
+fn report_keeps_excerpt_withholding_when_later_authority_retires_holdings() {
+    use crate::clock::{Pair, TICKS};
+    use crate::store::authority::REPORT_CLOCK_SAMPLES;
+
+    let (mut store, task) = retiring_excerpt(101);
+    let session = store.stored_session(&task.start_session).unwrap().clone();
+    store.poc.insert(task.id.clone(), task);
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let pair = |second| Pair {
+        monotonic: second * TICKS,
+        wall: second * TICKS,
+    };
+    // Delivery, sessions, and target availability still see the live binding.
+    // The full card's disposition is the next authority check.
+    REPORT_CLOCK_SAMPLES.with(|samples| {
+        *samples.borrow_mut() = [pair(100), pair(100), pair(100), pair(101)].into();
+    });
+    let report = local.try_build_report(None);
+    let remaining = REPORT_CLOCK_SAMPLES.with(|samples| samples.take());
+    assert!(remaining.is_empty());
+    let report = report.unwrap();
+    assert_eq!(report["sessions"][0]["session_state"], "running");
+    assert!(session.ended.get());
+    assert!(session.given.borrow().is_empty());
+    assert_retired_excerpt(&report["tasks"][0]);
+}
+
+#[test]
+fn report_excerpt_error_precedes_disposition_retirement() {
+    use crate::clock::{Pair, TICKS};
+    use crate::store::authority::REPORT_CLOCK_SAMPLES;
+
+    let (mut store, task) = retiring_excerpt(101);
+    store.hold_test_credential(crate::redaction::MARKER.as_bytes());
+    let session = store.stored_session(&task.start_session).unwrap().clone();
+    store.poc.insert(task.id.clone(), task);
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+
+    let pair = |second| Pair {
+        monotonic: second * TICKS,
+        wall: second * TICKS,
+    };
+    REPORT_CLOCK_SAMPLES.with(|samples| {
+        *samples.borrow_mut() = [pair(100), pair(100), pair(100), pair(101)].into();
+    });
+    let report = local.try_build_report(None);
+    let remaining = REPORT_CLOCK_SAMPLES.with(|samples| samples.take());
+    assert_eq!(report.unwrap_err(), crate::poc::wait::REDACTION_MARKER);
+    assert_eq!(remaining, [pair(101)]);
+    assert!(!session.ended.get());
+    assert!(!session.given.borrow().is_empty());
+}
+
+#[test]
+fn report_matcher_is_discarded_when_session_retires() {
+    use crate::clock::{Pair, TICKS};
+    use crate::store::ReportProtection;
+
+    let (store, task) = retiring_excerpt(101);
+    let mut protection = ReportProtection::new(&store);
+    let value = json!("fixture-retiring-session-key");
+    let protect =
+        |held: &crate::redaction::Held<'_>| store.protect_value_with(&value, held, true, false);
+    let matcher_cached = |protection: &ReportProtection<'_, MemoryStorage>| {
+        protection
+            .held
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .has_cached_matcher()
+    };
+
+    assert_eq!(protection.check(protect).unwrap(), "<redacted>");
+    assert!(matcher_cached(&protection));
+    let expired = Pair {
+        monotonic: 101 * TICKS,
+        wall: 101 * TICKS,
+    };
+    assert_eq!(
+        store.check_session_authority(&task.start_session, expired),
+        Err(crate::poc::wait::SESSION_EXPIRED.into()),
+    );
+    assert!(!matcher_cached(&protection));
+    assert_eq!(protection.check(protect).unwrap(), value);
+}
+
+fn retiring_excerpt(expires: u64) -> (Store<MemoryStorage>, Task) {
+    let (store, mut task, _) = pending();
+    let secret = "fixture-retiring-session-key";
+    let session = store.stored_session(&task.start_session).unwrap().clone();
+    session.given.borrow_mut().push(crate::binding::Holding {
+        machine: task.machine.clone(),
+        credential: Box::new(crate::credential::SessionInferenceKey(
+            secret.as_bytes().to_vec(),
+        )),
+    });
+    store
+        .inference
+        .limits
+        .borrow_mut()
+        .get_mut(&task.start_session)
+        .unwrap()
+        .expires = Some(expires);
+
+    let command = task.proposal.as_ref().unwrap().tool.clone();
+    let prefix = "x".repeat(PAGE_STREAM_CHARS - 10);
+    task.completed.push((
+        "fixture-excerpt".into(),
+        command,
+        json!({"content":{"stdout":format!("{prefix}{secret}")}}),
+    ));
+    (store, task)
+}
+
+fn assert_retired_excerpt(card: &Value) {
+    let excerpt = card["completed"].as_array().unwrap().last().unwrap()[2]["content"]["stdout"]
+        .as_str()
+        .unwrap();
+    assert!(excerpt.contains("<redacted>"));
+    assert!(!excerpt.contains("fixture-re"));
+    assert_eq!(
+        card["disposition_refusal"],
+        crate::poc::wait::SESSION_EXPIRED
+    );
+}
+
+#[cfg(feature = "history-bench")]
+#[test]
+fn report_shares_credentials_across_full_card_displays() {
+    use crate::store::unlock_marks;
+    use std::time::Instant;
+
+    let (mut store, task, _) = pending();
+    store.poc.get_mut(&task.id).unwrap().steps = task.limits.steps;
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+
+    let measure = |local: &Local<_, _>, history, expected_refusals| {
+        let mut samples = Vec::new();
+        for _ in 0..11 {
+            let _marks = unlock_marks::begin();
+            crate::redaction::take_matcher_builds();
+            let start = Instant::now();
+            let report = local.try_build_report(None).unwrap();
+            let elapsed = start.elapsed();
+            let setups = unlock_marks::snapshot()["held_credentials"];
+            let matchers = crate::redaction::take_matcher_builds();
+            assert_eq!(
+                report["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|card| card["operator_question"]["purpose"]
+                        == "Confirm the service is visible")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                report["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|card| card["rerun_refusal"] == STEP_LIMIT_REFUSAL)
+                    .count(),
+                expected_refusals
+            );
+            samples.push((elapsed, (setups, matchers)));
+        }
+        samples.sort_by_key(|(elapsed, _)| *elapsed);
+        let (median, (setups, matchers)) = samples[5];
+        assert!(
+            samples
+                .iter()
+                .all(|(_, counts)| *counts == (setups, matchers))
+        );
+        eprintln!(
+            "{history} ended sessions, {expected_refusals} rerun refusals: {setups} credential sets, {matchers} matchers, {:.3} ms median ({:.3}–{:.3} ms)",
+            median.as_secs_f64() * 1000.0,
+            samples[0].0.as_secs_f64() * 1000.0,
+            samples[10].0.as_secs_f64() * 1000.0,
+        );
+        (setups, matchers)
+    };
+
+    let store = local.store().unwrap();
+    for index in 1..=4 {
+        let mut card = task.clone();
+        card.id = format!("fixture-task-{index}");
+        card.machine = format!("fixture-machine-{index}");
+        card.start_session = format!("fixture-session-{index}");
+        let mut exposure = store.session_exposure(&task.start_session).unwrap().clone();
+        exposure.session = card.start_session.clone();
+        exposure.bound_set[0].machine = card.machine.clone();
+        store.push_exposure(exposure);
+        store.push_session(crate::binding::Session::new(
+            card.start_session.clone(),
+            card.machine.clone(),
+            crate::credential::SshClientKey([index; 32]),
+        ));
+        store.push_acceptance(crate::modes::Acceptance {
+            session: card.start_session.clone(),
+            mode: Mode::NoBrief,
+        });
+        let proposal = card.proposal.as_mut().unwrap();
+        if index == 1 {
+            card.pending = None;
+            card.status = Status::Running;
+            card.pause_reason = None;
+            proposal.tool = Tool::AskOperator {
+                purpose: "Confirm the service is visible".into(),
+                choices: crate::poc::question::default_choices(),
+                link: None,
+            };
+            assert!(card.awaiting_operator());
+        } else {
+            card.steps = task.limits.steps;
+            let command = "install-example-service";
+            proposal.tool = Tool::Exec {
+                machine: card.machine.clone(),
+                command: command.into(),
+            };
+            let call = store.next;
+            let job = format!("{call:048x}");
+            store
+                .dispatch
+                .intent(
+                    call,
+                    Intent {
+                        call,
+                        machine: card.machine.clone(),
+                        command: hex::encode(command),
+                        approval: Some(Approval::HarnessPin {
+                            machine: card.machine.clone(),
+                            fingerprint: "SHA256:fixture".into(),
+                        }),
+                        job: Some(job.clone()),
+                        provenance: None,
+                    },
+                )
+                .unwrap();
+            store
+                .dispatch
+                .job_evidence(
+                    call + 1,
+                    crate::jobs::Evidence {
+                        call,
+                        job: job.clone(),
+                        record: crate::jobs::Record::Missing,
+                    },
+                    false,
+                )
+                .unwrap();
+            store.next += 2;
+            card.pending = Some(Pending { call, job });
+        }
+        store
+            .poc_by_session
+            .insert(card.start_session.clone(), card.id.clone());
+        store.poc_creation_order.push(card.id.clone());
+        store.poc.insert(card.id.clone(), card);
+    }
+
+    let mut setups = Vec::new();
+    for (history, range) in [(256, 0..256), (2048, 256..2048)] {
+        let store = local.store().unwrap();
+        for index in range {
+            let session = crate::binding::Session::new(
+                format!("fixture-history-{index}"),
+                "fixture".into(),
+                crate::credential::SshClientKey([0; 32]),
+            );
+            session.ended.set(true);
+            session.given.borrow_mut().clear();
+            store.push_session(session);
+        }
+        let all_tasks = std::mem::take(&mut store.poc);
+        let question = &all_tasks["fixture-task-1"];
+        store.poc.insert(question.id.clone(), question.clone());
+        let one = measure(&local, history, 0);
+        local.store().unwrap().poc = all_tasks;
+        let several = measure(&local, history, 4);
+        setups.push((one, several));
+    }
+    for (one, several) in setups {
+        assert!(one.0 > 0.0 && one.1 > 0);
+        assert_eq!(several, one);
+    }
+}
+
+#[cfg(feature = "history-bench")]
+#[test]
+fn report_shares_credentials_across_delivery_entries() {
+    use crate::store::unlock_marks;
+    use std::time::Instant;
+
+    let mut store = ready();
+    let session = &store.sessions[0];
+    {
+        let mut limits = store.inference.limits.borrow_mut();
+        let limits = limits.get_mut(&session.identity).unwrap();
+        let (_, expires) = limits.authorize_mint(limits.clock.last_pair()).unwrap();
+        assert!(expires > 100);
+    }
+    session.given.borrow_mut().push(crate::binding::Holding {
+        machine: "fixture".into(),
+        credential: Box::new(crate::credential::SessionInferenceKey(
+            b"fixture-live-session-key".to_vec(),
+        )),
+    });
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    let (machine, entry) = store.dispatch.approved_entries.pop_first().unwrap();
+    let entries = std::iter::once((machine.clone(), entry.clone()))
+        .chain((1..4).map(|index| {
+            let name = format!("fixture-delivery-{index}");
+            let mut entry = entry.clone();
+            entry.approved.entry.machine.clone_from(&name);
+            (name, entry)
+        }))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    store.dispatch.approved_entries.clone_from(&entries);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+
+    let mut setups = Vec::new();
+    for (history, range) in [(256, 0..256), (2048, 256..2048)] {
+        let store = local.store().unwrap();
+        for index in range {
+            let session = crate::binding::Session::new(
+                format!("fixture-history-{index}"),
+                "fixture".into(),
+                crate::credential::SshClientKey([0; 32]),
+            );
+            session.ended.set(true);
+            session.given.borrow_mut().clear();
+            store.push_session(session);
+        }
+        for deliveries in [1, entries.len()] {
+            local.store().unwrap().dispatch.approved_entries = if deliveries == 1 {
+                [(machine.clone(), entry.clone())].into()
+            } else {
+                entries.clone()
+            };
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let _marks = unlock_marks::begin();
+                crate::redaction::take_matcher_builds();
+                let start = Instant::now();
+                let report = local.try_build_report(None).unwrap();
+                let elapsed = start.elapsed();
+                assert_eq!(report["delivery"].as_array().unwrap().len(), deliveries);
+                let count = unlock_marks::snapshot()["held_credentials"];
+                let matchers = crate::redaction::take_matcher_builds();
+                samples.push((elapsed, (count, matchers)));
+            }
+            samples.sort_by_key(|(elapsed, _)| *elapsed);
+            let (median, (count, matchers)) = samples[5];
+            assert!(
+                samples
+                    .iter()
+                    .all(|(_, counts)| *counts == (count, matchers))
+            );
+            eprintln!(
+                "{history} ended sessions, {deliveries} delivery entries: {count} credential sets, {matchers} matchers, {:.3} ms median ({:.3}–{:.3} ms)",
+                median.as_secs_f64() * 1000.0,
+                samples[0].0.as_secs_f64() * 1000.0,
+                samples[10].0.as_secs_f64() * 1000.0,
+            );
+            setups.push((count, matchers));
+        }
+    }
+    for pair in setups.chunks_exact(2) {
+        assert!(pair[0].0 > 0.0 && pair[0].1 > 0);
+        assert_eq!(pair[1], pair[0]);
+    }
+}
+
 fn accept(
     store: &mut Store<MemoryStorage>,
     offer: &Confirmation,

@@ -52,6 +52,16 @@ impl<S: Storage> Store<S> {
     ) -> Result<Value, String> {
         let mut held = self.held_credentials()?;
         held.extend_borrowed(credentials);
+        self.protect_value_with(value, &held, publication, page)
+    }
+
+    pub(super) fn protect_value_with(
+        &self,
+        value: &Value,
+        held: &crate::redaction::Held<'_>,
+        publication: bool,
+        page: bool,
+    ) -> Result<Value, String> {
         fn text(
             text: &str,
             held: &crate::redaction::Held<'_>,
@@ -101,20 +111,20 @@ impl<S: Storage> Store<S> {
                 }
             })
         }
-        let mut safe = protect(value, &held, publication)?;
+        let mut safe = protect(value, held, publication)?;
         if page {
             // Keep redaction replacements within the page limit before encoding its envelope.
             if let Some(tasks) = safe.get_mut("tasks").and_then(Value::as_array_mut) {
                 for task in tasks {
-                    super::poc::Task::truncate_view(task, &|cut| text(cut, &held, true))?;
+                    super::poc::Task::truncate_view(task, &|cut| text(cut, held, true))?;
                 }
             }
             if let Some(task) = safe.pointer_mut("/task_details/task") {
-                super::poc::Task::truncate_view(task, &|cut| text(cut, &held, true))?;
+                super::poc::Task::truncate_view(task, &|cut| text(cut, held, true))?;
             }
         }
         let bytes = Zeroizing::new(serde_json::to_vec(&safe).map_err(|_| "output JSON encoding")?);
-        self.check_output_bytes_with(&bytes, &held)?;
+        self.check_output_bytes_with(&bytes, held)?;
         Ok(safe)
     }
 

@@ -49,7 +49,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(test)]
@@ -433,6 +433,7 @@ pub struct Store<S> {
     /// The allocation metadata, from the seed record on.
     allocation: Option<Metadata>,
     seed_keys: std::cell::RefCell<Option<crate::redaction::SeedKeyCache>>,
+    report_matchers: std::cell::RefCell<Vec<Weak<crate::redaction::ReportMatcher>>>,
     commands: Vec<(u64, Entry)>,
     dispatch: Dispatch,
     delivery: delivery::State,
@@ -619,6 +620,7 @@ impl<S: Storage> Store<S> {
             seed: None,
             allocation: None,
             seed_keys: std::cell::RefCell::new(None),
+            report_matchers: std::cell::RefCell::new(Vec::new()),
             commands: Vec::new(),
             dispatch: Dispatch::default(),
             delivery: delivery::State::default(),
@@ -1611,6 +1613,13 @@ impl<S: Storage> Store<S> {
     }
 
     pub(crate) fn held_credentials(&self) -> Result<crate::redaction::Held<'_>, String> {
+        self.held_credentials_excluding(&[])
+    }
+
+    fn held_credentials_excluding(
+        &self,
+        retiring: &[&Session],
+    ) -> Result<crate::redaction::Held<'_>, String> {
         use crate::redaction::{CheckValue, Held, SeedKeyCache, SeedKeys};
         let timing = unlock_marks::Timer::new(unlock_marks::Mark::HeldCredentials);
         timing.count(unlock_marks::Counter::HeldCredentials, 1);
@@ -1652,16 +1661,17 @@ impl<S: Storage> Store<S> {
         }
         for session in &self.sessions {
             let given = session.given.borrow();
-            for holding in given.iter() {
-                if holding.credential.response_bytes().is_none() {
-                    return Err(crate::poc::wait::CREDENTIAL_SCAN.into());
-                }
+            // Empty holders contribute no values. A currently held credential that can
+            // retire belongs to the projection's short-lived part of the check.
+            if given.is_empty()
+                || retiring
+                    .iter()
+                    .any(|item| std::ptr::eq(*item, session.as_ref()))
+            {
+                continue;
             }
-            // Empty holders contribute no values. Keeping them would revisit every
-            // historical session for every string and byte scan in this boundary.
-            if !given.is_empty() {
-                bindings.push(given);
-            }
+            crate::redaction::check_bindings(&given)?;
+            bindings.push(given);
         }
         let cached = self.seed_keys.try_borrow().ok().and_then(|cache| {
             if cache
@@ -2683,6 +2693,64 @@ pub struct Local<S, K> {
     deployment_relay: Option<crate::credential::RelayKey>,
 }
 
+struct ReportProtection<'a, S> {
+    store: &'a Store<S>,
+    retiring: Vec<&'a Session>,
+    matcher: Option<Rc<crate::redaction::ReportMatcher>>,
+    held: Option<Result<crate::redaction::Held<'a>, String>>,
+}
+
+impl<'a, S: Storage> ReportProtection<'a, S> {
+    fn new(store: &'a Store<S>) -> Self {
+        let retiring = store.sessions_with_retiring_holdings();
+        let matcher = (!retiring.is_empty()).then(|| {
+            let matcher = Rc::new(crate::redaction::ReportMatcher::default());
+            store
+                .report_matchers
+                .borrow_mut()
+                .push(Rc::downgrade(&matcher));
+            matcher
+        });
+        Self {
+            store,
+            retiring,
+            matcher,
+            held: None,
+        }
+    }
+
+    fn check<T>(
+        &mut self,
+        check: impl FnOnce(&crate::redaction::Held<'a>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        // Authority clears the matcher when ending a session. Borrow only its
+        // surviving bindings for the projection that follows.
+        self.retiring.retain(|session| !session.ended.get());
+        self.held
+            .get_or_insert_with(|| {
+                let mut held = self.store.held_credentials_excluding(&self.retiring)?;
+                if let Some(matcher) = &self.matcher {
+                    held.share_report_matcher(matcher.clone());
+                }
+                Ok(held)
+            })
+            .as_mut()
+            .map_err(|err| err.clone())?
+            .with_retiring_bindings(&self.retiring, check)
+    }
+}
+
+impl<S> Drop for ReportProtection<'_, S> {
+    fn drop(&mut self) {
+        if let Some(matcher) = &self.matcher {
+            self.store
+                .report_matchers
+                .borrow_mut()
+                .retain(|entry| !std::ptr::eq(entry.as_ptr(), Rc::as_ptr(matcher)));
+        }
+    }
+}
+
 impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     /// Called after the runtime fence, with the writer acquired after any begun append.
     pub fn retire(&mut self) {
@@ -2989,108 +3057,13 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     fn try_build_report(&self, error: Option<&str>) -> Result<Value, String> {
         #[cfg(any(target_arch = "wasm32", test))]
         crate::poc::run::report_build_started();
-        let latest_ended = match &self.state {
-            State::Unlocked(store) => store.page_latest_ended_task(),
-            _ => None,
-        };
         let mut report = match &self.state {
             State::Unopened => json!({ "state": "unopened" }),
             State::NoStore => json!({ "state": "none" }),
             State::Locked => json!({ "state": "locked" }),
-            State::Unlocked(store) => json!({
-                "state": "unlocked",
-                "seed_backup_owed": store.allocation().seed_backup_owed(),
-                "seed_backup_completion": store.allocation().seed_backup(),
-                "seed_backup_stage": self.seed_backup,
-                "setup": store.dispatch.setup_view(),
-                "delivery": store.delivery_view_with_latest_ended(latest_ended),
-                "sessions": store.sessions(),
-                "goals": store.goals,
-                "goal_templates": [{"id":crate::poc::template::ID,"name":crate::poc::template::NAME,"text":crate::poc::template::USER_TEXT,"options":crate::poc::template::OPTIONS.iter().map(|(name, label, default)| json!({"name":name,"label":label,"default":default})).collect::<Vec<_>>(),"inputs":crate::poc::template::INPUTS.iter().map(|(name, label)| json!({"name":name,"label":label})).collect::<Vec<_>>()}],
-                "mode_acceptances": store.mode_acceptances(),
-                "signature_refusals": store.signature_refusals(),
-                "installations": store.dispatch.approved_entries.keys().filter(|m| store.installation_unpinned(m)).map(|m| json!({"machine":m,"installation":"unpinned"})).collect::<Vec<_>>(),
-                "exposure_ledger": store.exposure_ledger().iter().map(|e| json!({"session":e.session,"bound_set":e.bound_set.iter().map(|b| json!({"machine":b.machine,"family":b.identity.family,"index":b.identity.index})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-                "connection_refusals": store.connection_refusals(),
-                "setup_offer": if cfg!(any(test, feature = "tracer")) && store.dispatch.approved_entries.is_empty() { serde_json::to_value(crate::dispatch::fixture_setup()).expect("fixture serializes") } else { Value::Null },
-            }),
             State::Refused(why) => json!({ "state": "refused", "reason": why }),
+            State::Unlocked(store) => self.build_unlocked_report(store)?,
         };
-        if let State::Unlocked(store) = &self.state {
-            #[cfg(feature = "tracer")]
-            {
-                report["fixture_admission"] =
-                    serde_json::to_value(crate::binding::InferenceApproval::synthetic())
-                        .expect("fixture approval");
-            }
-            if store.credit.account.is_some() {
-                report["credit"] = store.credit_view();
-            }
-            if store.procurement.is_some()
-                || store.procurement_selection.is_some()
-                || !store.closed_purchases.is_empty()
-            {
-                report["procurement"] = store.procurement_view();
-            }
-            if !store.poc_targets.is_empty() {
-                report["poc_targets"] = store.poc_targets_view();
-            }
-            if !store.poc.is_empty() {
-                // Session authority checks above can retire bindings during this report.
-                let in_use = store.page_in_use_machines(latest_ended);
-                // Task ids are random; the page orders finished tasks by when they were created.
-                let mut ranks = std::collections::BTreeMap::new();
-                let mut latest_on_in_use_machines = std::collections::BTreeMap::new();
-                for (rank, id) in store.poc_creation_order.iter().enumerate() {
-                    ranks.insert(id.as_str(), rank);
-                    if let Some(task) = store.poc.get(id)
-                        && in_use.contains(task.machine.as_str())
-                    {
-                        latest_on_in_use_machines.insert(task.machine.as_str(), id.as_str());
-                    }
-                }
-                let full: Vec<_> = store
-                    .poc
-                    .values()
-                    .map(|task| {
-                        let latest_on_machine = latest_on_in_use_machines
-                            .get(task.machine.as_str())
-                            .copied();
-                        store.page_task_is_full(task, latest_on_machine, latest_ended)
-                    })
-                    .collect();
-                // One credential set serves every full card. It borrows current holdings, so it
-                // is released before any card's controls run.
-                let mut projected = Vec::new();
-                if full.contains(&true) {
-                    let protect = store.protect_task_excerpts()?;
-                    for (task, _) in store.poc.values().zip(&full).filter(|(_, full)| **full) {
-                        projected.push(task.page_view(&protect)?);
-                    }
-                }
-                let mut projected = projected.into_iter();
-                report["tasks"] = store
-                    .poc
-                    .values()
-                    .zip(full)
-                    .map(|(task, full)| {
-                        let mut view = if full {
-                            let mut view = projected.next().expect("full card projected");
-                            store.add_task_page_controls(task, &mut view);
-                            view
-                        } else {
-                            store.poc_task_summary_view(task)
-                        };
-                        view["creation_rank"] = json!(ranks.get(task.id.as_str()));
-                        view
-                    })
-                    .collect();
-            }
-            let approvals = store.reinstall_approvals();
-            if approvals.as_array().is_some_and(|a| !a.is_empty()) {
-                report["reinstall_approvals"] = approvals;
-            }
-        }
         if let Some(error) = error {
             report["error"] = error.into();
         }
@@ -3102,6 +3075,111 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             if matches!(self.state, State::Unlocked(_)) {
                 report["lifecycle_state"] = crate::lifecycle::owner().state().into();
             }
+        }
+        Ok(report)
+    }
+
+    fn build_unlocked_report(&self, store: &Store<S>) -> Result<Value, String> {
+        let latest_ended = store.page_latest_ended_task();
+        let mut protection = ReportProtection::new(store);
+        let mut report = json!({
+                "state": "unlocked",
+                "seed_backup_owed": store.allocation().seed_backup_owed(),
+                "seed_backup_completion": store.allocation().seed_backup(),
+                "seed_backup_stage": self.seed_backup,
+                "setup": store.dispatch.setup_view(),
+                "delivery": store.delivery_entries(latest_ended, |entry| {
+                    protection.check(|held| store.protect_value_with(&entry, held, true, false)).ok()
+                }),
+                "sessions": store.sessions(),
+                "goals": store.goals,
+                "goal_templates": [{"id":crate::poc::template::ID,"name":crate::poc::template::NAME,"text":crate::poc::template::USER_TEXT,"options":crate::poc::template::OPTIONS.iter().map(|(name, label, default)| json!({"name":name,"label":label,"default":default})).collect::<Vec<_>>(),"inputs":crate::poc::template::INPUTS.iter().map(|(name, label)| json!({"name":name,"label":label})).collect::<Vec<_>>()}],
+                "mode_acceptances": store.mode_acceptances(),
+                "signature_refusals": store.signature_refusals(),
+                "installations": store.dispatch.approved_entries.keys().filter(|m| store.installation_unpinned(m)).map(|m| json!({"machine":m,"installation":"unpinned"})).collect::<Vec<_>>(),
+                "exposure_ledger": store.exposure_ledger().iter().map(|e| json!({"session":e.session,"bound_set":e.bound_set.iter().map(|b| json!({"machine":b.machine,"family":b.identity.family,"index":b.identity.index})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+                "connection_refusals": store.connection_refusals(),
+                "setup_offer": if cfg!(any(test, feature = "tracer")) && store.dispatch.approved_entries.is_empty() { serde_json::to_value(crate::dispatch::fixture_setup()).expect("fixture serializes") } else { Value::Null },
+        });
+        #[cfg(feature = "tracer")]
+        {
+            report["fixture_admission"] =
+                serde_json::to_value(crate::binding::InferenceApproval::synthetic())
+                    .expect("fixture approval");
+        }
+        if store.credit.account.is_some() {
+            report["credit"] = store.credit_view();
+        }
+        if store.procurement.is_some()
+            || store.procurement_selection.is_some()
+            || !store.closed_purchases.is_empty()
+        {
+            report["procurement"] = store.procurement_view();
+        }
+        if !store.poc_targets.is_empty() {
+            report["poc_targets"] = store.poc_targets_view();
+        }
+        if !store.poc.is_empty() {
+            // Session authority checks above can retire bindings during this report.
+            let in_use = store.page_in_use_machines(latest_ended);
+            // Task ids are random; the page orders finished tasks by when they were created.
+            let mut ranks = std::collections::BTreeMap::new();
+            let mut latest_on_in_use_machines = std::collections::BTreeMap::new();
+            for (rank, id) in store.poc_creation_order.iter().enumerate() {
+                ranks.insert(id.as_str(), rank);
+                if let Some(task) = store.poc.get(id)
+                    && in_use.contains(task.machine.as_str())
+                {
+                    latest_on_in_use_machines.insert(task.machine.as_str(), id.as_str());
+                }
+            }
+            let full: Vec<_> = store
+                .poc
+                .values()
+                .map(|task| {
+                    let latest_on_machine = latest_on_in_use_machines
+                        .get(task.machine.as_str())
+                        .copied();
+                    store.page_task_is_full(task, latest_on_machine, latest_ended)
+                })
+                .collect();
+            // An excerpt error aborts the report before any disposition can retire a session.
+            let projected = if full.contains(&true) {
+                protection.check(|held| {
+                    let protect = Store::<S>::protect_task_excerpts(held);
+                    store
+                        .poc
+                        .values()
+                        .zip(&full)
+                        .filter(|(_, full)| **full)
+                        .map(|(task, _)| task.page_view(&protect))
+                        .collect::<Result<Vec<_>, _>>()
+                })?
+            } else {
+                Vec::new()
+            };
+            let mut projected = projected.into_iter();
+            report["tasks"] = store
+                .poc
+                .values()
+                .zip(full)
+                .map(|(task, full)| {
+                    let mut view = if full {
+                        let mut view = projected.next().expect("full card projected");
+                        let disposition = store.prepare_task_page_disposition(task);
+                        store.add_task_page_controls(task, &mut view, disposition, &mut protection);
+                        view
+                    } else {
+                        store.poc_task_summary_view(task)
+                    };
+                    view["creation_rank"] = json!(ranks.get(task.id.as_str()));
+                    view
+                })
+                .collect();
+        }
+        let approvals = store.reinstall_approvals();
+        if approvals.as_array().is_some_and(|a| !a.is_empty()) {
+            report["reinstall_approvals"] = approvals;
         }
         Ok(report)
     }
