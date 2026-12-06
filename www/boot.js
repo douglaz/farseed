@@ -1674,7 +1674,7 @@ const taskKeyNote = (parent, tool, outcome) => {
   const declined = outcome?.content?.status === 'declined';
   const application = shortLine(tool.arguments.application, 64);
   const note = document.createElement('span');
-  note.textContent = created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`;
+  note.textContent = outcome?.content?.outcome === 'unknown' ? `The AI key placement for ${application} has an unknown outcome.` : created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`;
   parent.append(note);
 };
 const taskCardButton = (card, task, choices, field, label, store) => {
@@ -1710,11 +1710,84 @@ const renderTaskCommands = (card, task, store) => {
       const created = outcome?.content?.status === 'created';
       const declined = outcome?.content?.status === 'declined';
       const application = shortLine(tool.arguments.application, 64);
-      paragraph(card, created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`);
+      paragraph(card, outcome?.content?.outcome === 'unknown' ? `The AI key placement for ${application} has an unknown outcome.` : created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`);
     } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : tool.name === 'exec' ? `${repeat ? 'Ran again after an unknown outcome' : 'Ran'}: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
     const machineKey = tool.name === 'request_ai_key' ? (store.poc_targets ?? []).find(target => target.machine === task.machine)?.application_inference_keys?.find(key => key.path === outcome?.content?.path) : undefined;
     rawDetails(card, {tool: tool.name === 'done' ? {name: tool.name, arguments: {machine: tool.arguments.machine}} : tool, outcome, ...(machineKey ? {application_inference_key: machineKey} : {})}, ['task', task.id, 'completed', id]);
   }
+};
+
+const renderPendingAssumption = (card, task, worker) => {
+  const offer = task.disposition_offer;
+  const reissued = task.proposal?.call_id.startsWith('$rerun:');
+  const unsent = reissued && task.rerun_unsent === true;
+  if (unsent) {
+    paragraph(card, 'Farseed has not sent this command yet. Resume sends it to the machine once.');
+    paragraph(card, "If Farseed can't send it, choose Let the AI decide: this command still needs to run, and the AI will be told so.");
+  } else if (reissued) {
+    paragraph(card, 'Farseed sent this command once more and the machine has no record of it either. Farseed will not send it again by itself.');
+    paragraph(card, 'It already ran clears the obligation and sends nothing. Let the AI decide keeps the obligation: this command still needs to run.');
+  }
+  const placement = task.proposal?.tool.name === 'request_ai_key';
+  const labels = placement
+    ? {as_if_not_done: 'Assume the key was not saved', as_if_done: 'Assume the key was saved'}
+    : unsent
+    ? {as_if_not_done: 'Let the AI decide'}
+    : reissued
+    ? {as_if_done: 'It already ran', as_if_not_done: 'Let the AI decide'}
+    : {as_if_not_done: "Carry on as if it didn't run", as_if_done: 'Carry on as if it ran'};
+  const confirmation = document.createElement('section');
+  confirmation.dataset.pendingConfirmation = task.id;
+  const showConfirmation = () => {
+    confirmation.replaceChildren();
+    const draft = taskDispositionDrafts.get(task.id);
+    if (!draft) return;
+    const snapshot = draft.confirmation;
+    const subject = placement ? 'AI key placement' : 'earlier command';
+    paragraph(confirmation, `The ${subject} on ${snapshot.machine} still has no confirmed result.`);
+    rawDetails(confirmation, snapshot, ['task', task.id, 'confirmation']);
+    paragraph(confirmation, `The result stays unknown. Your choice: ${labels[draft.continuation]}.`);
+    paragraph(confirmation, placement
+      ? 'The recorded key will never be sent again.'
+      : reissued
+      ? draft.continuation === 'as_if_done'
+        ? 'The AI will be told you recorded this command as already run and must not run it again to meet this obligation.'
+        : 'This command still needs to run. The AI will be told that; Farseed will not send it again by itself.'
+      : 'The AI may then run the same command again.');
+    paragraph(confirmation, 'If the earlier command arrives or runs late, it can overlap later commands and the page will never show it.');
+    if (snapshot.read === 'incomplete') paragraph(confirmation, 'The incomplete command may still be running.');
+    if (snapshot.remaining.length) paragraph(confirmation, 'Other commands still have unknown results. This choice does not clear them; the machine stays paused for them.');
+    if (snapshot.standing) {
+      paragraph(confirmation, 'This replaces your earlier choice for this command. Other commands covered by that choice keep their unknown results.');
+    }
+    const confirm = document.createElement('button'); confirm.type = 'button'; confirm.textContent = 'Confirm unknown outcome';
+    confirm.addEventListener('click', () => {
+      confirm.disabled = true;
+      taskDispositionDrafts.delete(task.id);
+      worker.postMessage({task: {action: 'dispose-pending', id: task.id, session: task.start_session, ...draft}});
+    });
+    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel assumption';
+    cancel.addEventListener('click', () => { taskDispositionDrafts.delete(task.id); showConfirmation(); });
+    confirmation.append(confirm, cancel);
+  };
+  for (const [continuation, label] of Object.entries(labels)) {
+    const choose = document.createElement('button'); choose.type = 'button'; choose.textContent = label;
+    choose.dataset.pendingAssumption = continuation;
+    choose.addEventListener('click', () => {
+      taskDispositionDrafts.set(task.id, {confirmation: structuredClone(offer), continuation});
+      showConfirmation();
+    });
+    card.append(choose);
+  }
+  card.append(confirmation); showConfirmation();
+};
+
+const renderPlacementDisposition = (card, task, id, outcome) => {
+  const assumption = outcome.continuation === 'as_if_done' ? 'was saved' : 'was not saved';
+  paragraph(card, `The AI key placement’s result is unknown. You recorded the assumption that the key ${assumption} on the machine.`);
+  if (outcome.machine_held) paragraph(card, 'Other commands still have unknown results. The machine stays paused for them.');
+  paragraph(card, 'The earlier write may still arrive or run late. The recorded key will never be sent again.');
+  rawDetails(card, outcome, ['task', task.id, 'unknown', id]);
 };
 
 const renderTasks = (store) => {
@@ -1777,6 +1850,8 @@ const renderTasks = (store) => {
     card.dataset.replyTools = JSON.stringify(task.reply_tools ?? []);
     const session = (store.sessions ?? []).find(s => s.identity === task.start_session && s.session_state !== 'ended' && s.bound_set.length === 1 && s.bound_set[0] === task.machine);
     if (task.ai_key_renewal) {
+      const keyDisposition = task.completed?.find(([, tool, result]) =>
+        tool.name === 'request_ai_key' && result.content?.outcome === 'unknown' && result.content.disposition);
       paragraph(card, `Renewing Hermes's AI key on ${task.machine}: ${taskStatus(task.status, task)}.`);
       if (awaitingAiKey(task)) renderAiKeyApproval(card, task, session, store, worker);
       else if (task.verdict) paragraph(card, task.verdict);
@@ -1784,8 +1859,13 @@ const renderTasks = (store) => {
       else if (task.pending) paragraph(card, 'Waiting for the recorded renewal step. Resume collects its result without running it twice.');
       else if (task.status !== 'abandoned') paragraph(card, 'Continuing the AI key renewal.');
       if (task.ai_key_retirement_message && task.ai_key_retirement_message !== task.pause_reason) paragraph(card, task.ai_key_retirement_message);
+      if (keyDisposition) renderPlacementDisposition(card, task, keyDisposition[0], keyDisposition[2].content);
+      if (session && !['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state) && task.disposition_offer) {
+        renderPendingAssumption(card, task, worker);
+      }
       if (!['complete', 'abandoned'].includes(task.status) && !awaitingAiKey(task)) {
         for (const [action, label] of [['resume', 'Resume'], ['abandon', 'Stop task']]) {
+          if (keyDisposition && action === 'resume') continue;
           const button = document.createElement('button');
           button.type = 'button'; button.textContent = label;
           button.disabled = !session || ['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state);
@@ -1994,10 +2074,14 @@ const renderTasks = (store) => {
       card.append(reports);
     }
     for (const index of progress.unknown) {
-      const [id, , result] = task.completed[index];
+      const [id, tool, result] = task.completed[index];
       if (result.content?.outcome === 'unknown' && result.content?.disposition) {
         const outcome = result.content;
         const parent = id.startsWith('$report:') && reports ? reports : card;
+        if (tool.name === 'request_ai_key') {
+          renderPlacementDisposition(parent, task, id, outcome);
+          continue;
+        }
         if (unknownByPage(result)) {
           const summary = commandSummary(task.completed[index][1].arguments.command);
           paragraph(parent, ranAgain(task, index) ? `The machine no longer had the result of ${summary}. The AI checked and ran it again.`
@@ -2092,61 +2176,7 @@ const renderTasks = (store) => {
         }
         card.append(decision);
       } else {
-        const reissued = task.proposal?.call_id.startsWith('$rerun:');
-        const unsent = reissued && task.rerun_unsent === true;
-        if (unsent) {
-          paragraph(card, 'Farseed has not sent this command yet. Resume sends it to the machine once.');
-          paragraph(card, "If Farseed can't send it, choose Let the AI decide: this command still needs to run, and the AI will be told so.");
-        } else if (reissued) {
-          paragraph(card, 'Farseed sent this command once more and the machine has no record of it either. Farseed will not send it again by itself.');
-          paragraph(card, 'It already ran clears the obligation and sends nothing. Let the AI decide keeps the obligation: this command still needs to run.');
-        }
-        const labels = unsent
-          ? {as_if_not_done: 'Let the AI decide'}
-          : reissued
-          ? {as_if_done: 'It already ran', as_if_not_done: 'Let the AI decide'}
-          : {as_if_not_done: "Carry on as if it didn't run", as_if_done: 'Carry on as if it ran'};
-        const confirmation = document.createElement('section');
-        confirmation.dataset.pendingConfirmation = task.id;
-        const showConfirmation = () => {
-          confirmation.replaceChildren();
-          const draft = taskDispositionDrafts.get(task.id);
-          if (!draft) return;
-          const snapshot = draft.confirmation;
-          paragraph(confirmation, `The earlier command on ${snapshot.machine} still has no confirmed result.`);
-          rawDetails(confirmation, snapshot, ['task', task.id, 'confirmation']);
-          paragraph(confirmation, `The result stays unknown. Your choice: ${labels[draft.continuation]}.`);
-          paragraph(confirmation, reissued
-            ? draft.continuation === 'as_if_done'
-              ? 'The AI will be told you recorded this command as already run and must not run it again to meet this obligation.'
-              : 'This command still needs to run. The AI will be told that; Farseed will not send it again by itself.'
-            : 'The AI may then run the same command again.');
-          paragraph(confirmation, 'If the earlier command arrives or runs late, it can overlap later commands and the page will never show it.');
-          if (snapshot.read === 'incomplete') paragraph(confirmation, 'The incomplete command may still be running.');
-          if (snapshot.remaining.length) paragraph(confirmation, 'Other commands still have unknown results. This choice does not clear them; the machine stays paused for them.');
-          if (snapshot.standing) {
-            paragraph(confirmation, 'This replaces your earlier choice for this command. Other commands covered by that choice keep their unknown results.');
-          }
-          const confirm = document.createElement('button'); confirm.type = 'button'; confirm.textContent = 'Confirm unknown outcome';
-          confirm.addEventListener('click', () => {
-            confirm.disabled = true;
-            taskDispositionDrafts.delete(task.id);
-            worker.postMessage({task: {action: 'dispose-pending', id: task.id, session: task.start_session, ...draft}});
-          });
-          const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel assumption';
-          cancel.addEventListener('click', () => { taskDispositionDrafts.delete(task.id); showConfirmation(); });
-          confirmation.append(confirm, cancel);
-        };
-        for (const [continuation, label] of Object.entries(labels)) {
-          const choose = document.createElement('button'); choose.type = 'button'; choose.textContent = label;
-          choose.dataset.pendingAssumption = continuation;
-          choose.addEventListener('click', () => {
-            taskDispositionDrafts.set(task.id, {confirmation: structuredClone(offer), continuation});
-            showConfirmation();
-          });
-          card.append(choose);
-        }
-        card.append(confirmation); showConfirmation();
+        renderPendingAssumption(card, task, worker);
       }
     } else if (task.disposition_refusal) {
       paragraph(card, `Saved reason: ${shortLine(task.disposition_refusal, 160)}`);
@@ -2994,7 +3024,8 @@ const renderPoc = (store) => {
     const liveSession = (store.sessions ?? []).find(session => session.session_state !== 'ended' && (session.bound_set ?? []).includes(target.machine));
     if (liveSession) creditTemplateDrafts.delete(target.machine);
     if (target.hermes_ai_key) paragraph(row, `Hermes's AI key: ${aiKeyTerms(target.hermes_ai_key.cap, target.hermes_ai_key.reset_period, target.hermes_ai_key.expires)}. ${target.hermes_ai_key.reset_period === 'monthly' ? 'At the limit, wait for the next calendar month or explicitly press Renew AI key. A reset adds no credit, pays no rent and charges no wallet.' : "When Hermes answers 'HTTP 402 … usage limit exceeded', the key is used up: press Renew AI key."}`);
-    if (target.hermes_ai_key_not_installed) paragraph(row, 'A newer key was created but not installed; press Renew AI key to try again.');
+    if (target.hermes_ai_key_placement_unknown) paragraph(row, 'The newest AI key’s placement outcome is unknown.');
+    else if (target.hermes_ai_key_not_installed) paragraph(row, 'A newer key was created but not installed; press Renew AI key to try again.');
     if (target.ai_key_renewal_available) {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = 'Renew AI key';

@@ -1307,7 +1307,10 @@ async fn request_with_mode(
                     return Ok(());
                 }
                 store.check_task_session(&task, session)?;
-                if request.action == "dispose-pending" && super::key_renewal::is_renewal(&task) {
+                if request.action == "dispose-pending"
+                    && super::key_renewal::is_renewal(&task)
+                    && !task.pending_ai_key_placement()
+                {
                     return Err(
                         "AI key renewal only collects the recorded job; it cannot run it twice."
                             .into(),

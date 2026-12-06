@@ -42,6 +42,8 @@ pub(crate) fn failed(call: &str) -> String {
 
 pub(crate) const APPROVAL: &str = "AI key renewal is waiting for requirements approval. Approve or reject the open requirements card, then Resume.";
 pub(crate) const UNKNOWN_KEY: &str = "AI key creation has an unknown outcome. The recorded request will not be sent again. Check the credit account and Stop task before starting another renewal.";
+pub(crate) const PLACEMENT_UNKNOWN: &str =
+    "AI key renewal is paused because placement of the key could not be confirmed.";
 pub(crate) const CREDIT: &str = "AI key renewal is waiting for inference credit. Fund or restore the credit account, then Resume.";
 pub(crate) const INTERRUPTED: &str = "AI key renewal was interrupted. Restore the live session, then Resume; a recorded key request will not be sent again.";
 pub(crate) const PREREQUISITES: &str = "AI key renewal is waiting for execution prerequisites. Check session, connection and credit settings, then Resume.";

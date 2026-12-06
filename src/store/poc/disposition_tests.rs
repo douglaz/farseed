@@ -649,6 +649,81 @@ fn historical_call(store: &mut Store<MemoryStorage>, job: char) -> u64 {
 }
 
 #[test]
+fn poc_disposition_missing_ai_key_placement_releases_only_its_hold_without_resending() {
+    for (continuation, lost_worker) in [
+        (Continuation::AsIfDone, false),
+        (Continuation::AsIfNotDone, true),
+    ] {
+        let (mut fixture, task, session) =
+            recorded_ai_key_placement("synthetic-disposed-application-key");
+        let pending = task.pending.as_ref().unwrap();
+        if lost_worker {
+            assert_eq!(fixture.reload(), session);
+        } else {
+            run::start_placement(&task.id, pending.call, &pending.job).unwrap();
+        }
+        fixture.decide_unknown = true;
+        let mut model = Script::one("fresh-decision", done());
+        let paused = block_on(run::resume(&mut fixture, &mut model, &task.id, &session)).unwrap();
+        assert_eq!(paused.status, Status::Paused);
+        assert_eq!(paused.pending, task.pending);
+        assert!(model.seen.is_empty());
+        assert!(fixture.remote.borrow().placement_input.is_none());
+
+        let disposed = {
+            let mut store = fixture.store.borrow_mut();
+            let remaining = historical_call(&mut store, 'b');
+            let offer = store.poc_disposition_offer(&task.id, &session).unwrap();
+            assert_eq!(offer.read, crate::jobs::State::Missing);
+            assert_eq!(offer.remaining, [remaining]);
+            let number = store.next;
+            let disposed = accept(&mut store, &offer, continuation);
+            assert!(disposed.pending.is_none() && disposed.proposal.is_none());
+            assert!(disposed.unmet_commands.is_empty());
+            let [(id, tool, result)] = disposed.completed.as_slice() else {
+                panic!("expected one settled placement");
+            };
+            assert_eq!(id, "application-key");
+            assert!(matches!(tool, Tool::RequestAiKey { .. }));
+            let outcome = &result["content"];
+            assert_eq!(outcome["outcome"], "unknown");
+            assert_eq!(outcome["disposition"], number);
+            assert_eq!(outcome["collection_read"]["state"], "missing");
+            assert_eq!(outcome["remaining_unresolved"], json!([remaining]));
+            assert_eq!(outcome["machine_held"], true);
+            let key = &store.poc_targets[&task.machine].application_inference_keys[0];
+            assert!(!store.hermes_key_installed(key));
+            assert!(matches!(
+                store.dispatch.calls[&pending.call].state,
+                CallState::Disposed { disposition, .. } if disposition == number
+            ));
+            assert_eq!(
+                store.dispatch.collectable(&task.machine),
+                [store.dispatch.calls[&remaining].intent.clone()]
+            );
+            assert!(matches!(
+                decrypt_record(&store, number),
+                Event::PocCommandDisposition(ref record)
+                    if record.calls == [pending.call] && record.continuation == continuation
+            ));
+            disposed
+        };
+        if lost_worker {
+            assert_eq!(fixture.reload(), session);
+            assert_eq!(fixture.task(&task.id), disposed);
+        }
+        assert!(fixture.store.borrow().eligible_task(&task.id).is_some());
+        let resumed = block_on(run::resume(&mut fixture, &mut model, &task.id, &session)).unwrap();
+        assert!(resumed.pending.is_none());
+        assert_eq!(model.seen, [disposed.completed]);
+        let remote = fixture.remote.borrow();
+        assert!(remote.sends.is_empty());
+        assert!(remote.placement_input.is_none());
+        assert_eq!(remote.reads, std::slice::from_ref(&pending.job));
+    }
+}
+
+#[test]
 fn poc_disposition_remaining_hold_and_standing_replacement_are_snapshot_bound() {
     for continuation in [Continuation::AsIfDone, Continuation::AsIfNotDone] {
         let (mut store, task, old_offer) = pending();

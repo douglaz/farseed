@@ -111,6 +111,23 @@ impl Task {
             })
     }
 
+    pub(crate) fn pending_ai_key_placement(&self) -> bool {
+        self.pending.is_some()
+            && self
+                .proposal
+                .as_ref()
+                .is_some_and(|proposal| matches!(proposal.tool, Tool::RequestAiKey { .. }))
+    }
+
+    pub(crate) fn disposed_ai_key(&self, call_id: &str) -> bool {
+        self.completed.iter().any(|(id, tool, result)| {
+            id == call_id
+                && matches!(tool, Tool::RequestAiKey { .. })
+                && result["content"]["outcome"] == "unknown"
+                && result["content"]["disposition"].is_u64()
+        })
+    }
+
     pub fn disposed_check(&self, check: &Verification) -> bool {
         check.exit_status.is_none()
             && self.completed.iter().any(|(_, _, result)| {
@@ -619,7 +636,35 @@ impl<S: Storage> Store<S> {
 
     pub(crate) fn poc_task_view(&self, task: &Task) -> Value {
         let mut value = task.view();
-        if crate::poc::key_renewal::is_renewal(task) {
+        let renewal = crate::poc::key_renewal::is_renewal(task);
+        if task.status == Status::Paused
+            && task.pending.is_some()
+            && (!renewal || task.pending_ai_key_placement())
+        {
+            match self.poc_disposition_offer(&task.id, &task.start_session) {
+                Ok(offer) => {
+                    if task.missing_command(offer.read) {
+                        let disposition = Disposition {
+                            machine: offer.machine.clone(),
+                            calls: vec![offer.pending.call],
+                            continuation: Continuation::AsIfNotDone,
+                            uncertainty: "The owner accepted an unknown outcome; the earlier command may arrive or run late, overlap later commands, and the page will never show it.".into(),
+                        };
+                        value["rerun_refusal"] = self
+                            .prepare_rerun(task, &offer, disposition)
+                            .err()
+                            .map(|why| self.protect_publication(&json!(why), &[])
+                                .unwrap_or_else(|_| json!("Cannot run it again: the reason could not be safely displayed.")))
+                            .unwrap_or(Value::Null);
+                    }
+                    value["disposition_offer"] =
+                        serde_json::to_value(offer).expect("confirmation serializes");
+                    value["rerun_unsent"] = self.rerun_unsent(task).into();
+                }
+                Err(why) => value["disposition_refusal"] = why.into(),
+            }
+        }
+        if renewal {
             self.add_retirement_outcome(task, &mut value);
             return value;
         }
@@ -644,30 +689,6 @@ impl<S: Storage> Store<S> {
                 .map(|command| command.created)
                 .collect::<Vec<_>>()
         );
-        if task.status == Status::Paused && task.pending.is_some() {
-            match self.poc_disposition_offer(&task.id, &task.start_session) {
-                Ok(offer) => {
-                    if task.missing_command(offer.read) {
-                        let disposition = Disposition {
-                            machine: offer.machine.clone(),
-                            calls: vec![offer.pending.call],
-                            continuation: Continuation::AsIfNotDone,
-                            uncertainty: "The owner accepted an unknown outcome; the earlier command may arrive or run late, overlap later commands, and the page will never show it.".into(),
-                        };
-                        value["rerun_refusal"] = self
-                            .prepare_rerun(task, &offer, disposition)
-                            .err()
-                            .map(|why| self.protect_publication(&json!(why), &[])
-                                .unwrap_or_else(|_| json!("Cannot run it again: the reason could not be safely displayed.")))
-                            .unwrap_or(Value::Null);
-                    }
-                    value["disposition_offer"] =
-                        serde_json::to_value(offer).expect("confirmation serializes");
-                    value["rerun_unsent"] = self.rerun_unsent(task).into();
-                }
-                Err(why) => value["disposition_refusal"] = why.into(),
-            }
-        }
         value["disposed_check_retry"] = task
             .verification
             .iter()
@@ -932,14 +953,24 @@ impl<S: Storage> Store<S> {
                 .proposal
                 .take()
                 .ok_or("pending disposition proposal absent")?;
-            if proposal.tool
-                != (Tool::Exec {
-                    machine: task.machine.clone(),
-                    command: String::from_utf8(
-                        hex::decode(&call.intent.command).map_err(|_| "command bytes")?,
-                    )
-                    .map_err(|_| "command encoding")?,
-                })
+            let placement = matches!(proposal.tool, Tool::RequestAiKey { .. });
+            let command_matches = match &proposal.tool {
+                Tool::Exec { command, .. } => hex::encode(command) == call.intent.command,
+                Tool::RequestAiKey { .. } => {
+                    self.ai_key(&task.id, &proposal.call_id)
+                        .is_some_and(|entry| {
+                            entry.key.as_ref().is_some_and(|key| {
+                                hex::encode(crate::store::ai_keys::command(
+                                    &entry.path,
+                                    key.0.len(),
+                                )) == call.intent.command
+                            })
+                        })
+                }
+                _ => false,
+            };
+            if proposal.tool.machine() != task.machine
+                || !command_matches
                 || task
                     .completed
                     .iter()
@@ -1010,7 +1041,11 @@ impl<S: Storage> Store<S> {
                 crate::goals::untrusted("tool_output", outcome),
             ));
             task.pending = None;
-            task.active();
+            if placement && crate::poc::key_renewal::is_renewal(&task) {
+                task.pause(crate::poc::key_renewal::PLACEMENT_UNKNOWN);
+            } else {
+                task.active();
+            }
             task.revision = task
                 .revision
                 .checked_add(1)
