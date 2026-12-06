@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 pub type Step = (String, Tool, Value);
 
+const PAGE_STREAM_CHARS: usize = 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockOrigin {
@@ -238,24 +240,118 @@ impl Task {
                         })
             })
     }
-    /// Keep complete text until the publication boundary protects it and bounds the card.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn view(&self) -> Value {
-        let mut value = serde_json::to_value(self).expect("task serializes");
-        value["file_offers"] = serde_json::to_value(self.file_offers()).expect("offers serialize");
-        value["pause_reason"] = self.publication_pause_reason();
-        if crate::poc::key_renewal::is_renewal(self) {
-            value["ai_key_renewal"] = json!(true);
-            for step in value["completed"].as_array_mut().expect("completed steps") {
-                if step[1]["name"] == "exec" {
-                    step[2]["content"] = json!({"step":crate::poc::key_renewal::step_name(step[0].as_str().unwrap_or_default())});
+        self.page_view(&|text, cut| Ok(text[..cut].into()))
+            .expect("test view serializes")
+    }
+
+    pub(super) fn page_view(
+        &self,
+        protect_prefix: &impl Fn(&str, usize) -> Result<String, String>,
+    ) -> Result<Value, String> {
+        let renewal = crate::poc::key_renewal::is_renewal(self);
+        let completed = self
+            .completed
+            .iter()
+            .map(|(id, tool, outcome)| {
+                let renewal_step = renewal && matches!(tool, Tool::Exec { .. });
+                let mut result = serde_json::Map::new();
+                let Some(fields) = outcome.as_object() else {
+                    if renewal_step && outcome.is_null() {
+                        let content = json!({"step":crate::poc::key_renewal::step_name(id)});
+                        return Ok(json!([id, tool, {"content":content}]));
+                    }
+                    return Ok(json!([id, tool, outcome]));
+                };
+                for (name, field) in fields {
+                    let value = if name == "content" {
+                        if renewal_step {
+                            continue;
+                        }
+                        match field.as_object() {
+                            Some(content) => {
+                                Self::page_step_content(content, protect_prefix)?.into()
+                            }
+                            None => field.clone(),
+                        }
+                    } else {
+                        field.clone()
+                    };
+                    result.insert(name.clone(), value);
                 }
+                if renewal_step {
+                    result.insert(
+                        "content".into(),
+                        json!({"step":crate::poc::key_renewal::step_name(id)}),
+                    );
+                }
+                Ok(json!([id, tool, result]))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut value = json!({
+            "id":self.id,"start_session":self.start_session,"goal":self.goal,"machine":self.machine,
+            "approved_plan":self.approved_plan,"completed":completed,"proposal":self.proposal,
+            "ai_key_approved":self.ai_key_approved,"pending":self.pending,"status":self.status,
+            "pause_reason":self.publication_pause_reason(),"requests":self.requests,"steps":self.steps,
+            "limits":self.limits,"checks":self.checks,"verification":self.verification,
+            "read_plan":self.read_plan,"previous_reads":self.previous_reads,"reports":self.reports,
+            "findings":self.findings,"notes":self.notes,"verdict":self.verdict,"verifying":self.verifying,
+            "requesting":self.requesting,"request_recoveries":self.request_recoveries,
+            "malformed":self.malformed,"completion_tokens":self.completion_tokens,
+            "before_setup":self.before_setup,"revision":self.revision,
+            "inspection_record":self.inspection_record,"file_offers":self.file_offers(),
+        });
+        for (name, field) in [
+            ("template", json!(self.template)),
+            ("options", json!(self.options)),
+            ("inputs", json!(self.inputs)),
+            ("ai_key_approved_cap", json!(self.ai_key_approved_cap)),
+            ("ai_key_approved_policy", json!(self.ai_key_approved_policy)),
+        ] {
+            if !field.is_null() {
+                value[name] = field;
             }
+        }
+        if !self.block_origins.is_empty() {
+            value["block_origins"] = json!(self.block_origins);
+        }
+        for (name, commands) in [
+            ("unmet_commands", &self.unmet_commands),
+            ("commands_recorded_as_run", &self.commands_recorded_as_run),
+            ("recovery_commands", &self.recovery_commands),
+        ] {
+            if !commands.is_empty() {
+                value[name] = json!(commands);
+            }
+        }
+        if renewal {
+            value["ai_key_renewal"] = json!(true);
         }
         if self.awaiting_ai_key() {
             value["ai_key_limit_usd"] = json!(self.ai_key_cap());
             value["ai_key_reset_period"] = json!(crate::poc::credit::ResetPeriod::Monthly);
         }
-        value
+        Ok(value)
+    }
+    fn page_step_content(
+        content: &serde_json::Map<String, Value>,
+        protect_prefix: &impl Fn(&str, usize) -> Result<String, String>,
+    ) -> Result<serde_json::Map<String, Value>, String> {
+        let mut view = serde_json::Map::new();
+        for (name, field) in content {
+            let value = if matches!(name.as_str(), "stdout" | "stderr")
+                && let Some(text) = field.as_str()
+                && let Some((cut, _)) = text.char_indices().nth(PAGE_STREAM_CHARS)
+            {
+                view.insert(format!("{name}_truncated"), true.into());
+                protect_prefix(text, cut)?.into()
+            } else {
+                field.clone()
+            };
+            view.entry(name.clone()).or_insert(value);
+        }
+        Ok(view)
     }
     fn publication_pause_reason(&self) -> Value {
         if let Some(reason) = &self.pause_reason
@@ -350,7 +446,7 @@ impl Task {
         let content = &mut step[2]["content"];
         for field in ["stdout", "stderr"] {
             if let Some(text) = content[field].as_str() {
-                let excerpt: String = text.chars().take(1024).collect();
+                let excerpt: String = text.chars().take(PAGE_STREAM_CHARS).collect();
                 if excerpt.len() < text.len() {
                     content[field] = protect_cut(&excerpt)?.into();
                     content[format!("{field}_truncated")] = true.into();

@@ -1813,10 +1813,10 @@ pub async fn publish_task_details(generation: u64, id: String, request: String) 
     let Some(store) = writer.store() else {
         return false;
     };
-    let details = store.poc_task(&id).ok();
+    let details = store.poc_task_details_view(&id).ok();
     let protected = details.and_then(|task| {
         let value = serde_json::json!({"task_details":{"id":id,"request":request,
-            "generation":generation.to_string(),"task":store.poc_task_view(&task)}});
+            "generation":generation.to_string(),"task":task}});
         let protected = store.protect_page_publication(&value).ok()?;
         // A protected correlation field must still identify this exact request and task.
         (protected["task_details"]["id"] == id

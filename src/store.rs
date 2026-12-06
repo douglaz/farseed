@@ -2779,10 +2779,10 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         }
         unlock_marks::after_replay();
         let report = unlock_marks::measure(unlock_marks::Mark::UnlockReportBuild, || {
-            self.build_report(None)
+            self.try_build_report(None)
         });
         unlock_marks::measure(unlock_marks::Mark::UnlockReportProtect, || {
-            self.protect_report(report)
+            self.protect_built_report(report)
         })
     }
 
@@ -2951,7 +2951,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     /// The state the page shows: `none`, `locked`, `unlocked` or `refused` with its reason, and
     /// an `error` for a request that changed nothing.
     pub fn report(&self, error: Option<&str>) -> Value {
-        self.protect_report(self.build_report(error))
+        self.protect_built_report(self.try_build_report(error))
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -2974,14 +2974,21 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     pub(crate) fn report_timed(&self, error: Option<&str>, cycle: Option<u64>) -> Value {
         use crate::poc::timings::{Mark, measure};
         let report = unlock_marks::measure(unlock_marks::Mark::PublishBuild, || {
-            measure(cycle, Mark::PublishBuild, || self.build_report(error))
+            measure(cycle, Mark::PublishBuild, || self.try_build_report(error))
         });
         unlock_marks::measure(unlock_marks::Mark::PublishProtect, || {
-            measure(cycle, Mark::PublishProtect, || self.protect_report(report))
+            measure(cycle, Mark::PublishProtect, || {
+                self.protect_built_report(report)
+            })
         })
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     fn build_report(&self, error: Option<&str>) -> Value {
+        self.try_build_report(error).expect("fixture report builds")
+    }
+
+    fn try_build_report(&self, error: Option<&str>) -> Result<Value, String> {
         #[cfg(any(target_arch = "wasm32", test))]
         crate::poc::run::report_build_started();
         let latest_ended = match &self.state {
@@ -3044,26 +3051,42 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                         latest_on_in_use_machines.insert(task.machine.as_str(), id.as_str());
                     }
                 }
-                report["tasks"] = serde_json::to_value(
-                    store
-                        .poc
-                        .values()
-                        .map(|task| {
-                            let latest_on_machine = latest_on_in_use_machines
-                                .get(task.machine.as_str())
-                                .copied();
-                            let mut view =
-                                if store.page_task_is_full(task, latest_on_machine, latest_ended) {
-                                    store.poc_task_view(task)
-                                } else {
-                                    store.poc_task_summary_view(task)
-                                };
-                            view["creation_rank"] = json!(ranks.get(task.id.as_str()));
+                let full: Vec<_> = store
+                    .poc
+                    .values()
+                    .map(|task| {
+                        let latest_on_machine = latest_on_in_use_machines
+                            .get(task.machine.as_str())
+                            .copied();
+                        store.page_task_is_full(task, latest_on_machine, latest_ended)
+                    })
+                    .collect();
+                // One credential set serves every full card. It borrows current holdings, so it
+                // is released before any card's controls run.
+                let mut projected = Vec::new();
+                if full.contains(&true) {
+                    let protect = store.protect_task_excerpts()?;
+                    for (task, _) in store.poc.values().zip(&full).filter(|(_, full)| **full) {
+                        projected.push(task.page_view(&protect)?);
+                    }
+                }
+                let mut projected = projected.into_iter();
+                report["tasks"] = store
+                    .poc
+                    .values()
+                    .zip(full)
+                    .map(|(task, full)| {
+                        let mut view = if full {
+                            let mut view = projected.next().expect("full card projected");
+                            store.add_task_page_controls(task, &mut view);
                             view
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .expect("tasks serialize");
+                        } else {
+                            store.poc_task_summary_view(task)
+                        };
+                        view["creation_rank"] = json!(ranks.get(task.id.as_str()));
+                        view
+                    })
+                    .collect();
             }
             let approvals = store.reinstall_approvals();
             if approvals.as_array().is_some_and(|a| !a.is_empty()) {
@@ -3082,7 +3105,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 report["lifecycle_state"] = crate::lifecycle::owner().state().into();
             }
         }
-        report
+        Ok(report)
     }
 
     /// Protect fields and the final bytes after a caller adds report members.
@@ -3098,6 +3121,10 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     }
 
     fn protect_report(&self, report: Value) -> Value {
+        self.protect_built_report(Ok(report))
+    }
+
+    fn protect_built_report(&self, report: Result<Value, String>) -> Value {
         let protected = match &self.state {
             State::Unlocked(store) if store.authority.state() == "ended" => {
                 // Durable history remains readable; no runtime session or action survives end.
@@ -3108,7 +3135,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                     "calls","terminals","dispositions","standing","jobs","typed_calls","observations",
                     "uncommitted_evidence","receipts","association_records","current_installations","commands",
                     "encryption_eligibility"] {
-                    if let Some(value) = report.get(field) { history.insert(field.into(),value.clone()); }
+                    if let Some(value) = report.as_ref().ok().and_then(|report| report.get(field)) { history.insert(field.into(),value.clone()); }
                 }
                 let mut history = Value::Object(history);
                 history["state"] = "unlocked".into();
@@ -3123,7 +3150,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                         delivery["verdict_is_historical"] = true.into();
                     }
                 }
-                store.protect_page_publication(&history).unwrap_or_else(|_| json!({"state":"unlocked","lifecycle_state":"ended","seed_backup_stage":"inactive","error":"sessions ended; protected history unavailable"}))
+                report.and_then(|_| store.protect_page_publication(&history)).unwrap_or_else(|_| json!({"state":"unlocked","lifecycle_state":"ended","seed_backup_stage":"inactive","error":"sessions ended; protected history unavailable"}))
             }
             State::Unlocked(store) if store.authority.state() == "reconciling" => {
                 let endable = store.exposure_ledger.iter()
@@ -3138,7 +3165,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 store.protect_page_publication(&controls).unwrap_or_else(|_| json!({"state":"unlocked",
                     "lifecycle_state":"reconciling","error":"Protected session controls unavailable."}))
             }
-            State::Unlocked(store) => store.protect_page_publication(&report).and_then(|mut protected| {
+            State::Unlocked(store) => report.and_then(|report| store.protect_page_publication(&report)).and_then(|mut protected| {
                 // Keep durable delivery facts distinct from the current caller's ability to act.
                 if let Some(deliveries) = protected["delivery"].as_array_mut() {
                     for delivery in deliveries {
@@ -3158,7 +3185,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             }).unwrap_or_else(
                 |why| json!({"state":"unlocked","lifecycle_state":if store.sessions.iter().any(|s| s.ended.get()) { "ended" } else { "reconciling" },"error":why}),
             ),
-            _ => report,
+            _ => report.expect("only unlocked reports require task projection"),
         };
         // A fixed withheld report can itself collide with a credential's exact spelling.
         // Withhold the envelope too instead of releasing that collision.
@@ -3589,6 +3616,269 @@ mod tests {
             store.fixture_requirements(machine);
         }
         (storage, store)
+    }
+
+    fn report_history_fixture() -> (Local<MemoryStorage, &'static Counting>, String) {
+        let (storage, mut store) = admitted_store(PASS, 0);
+        let session = block_on(store.admit_fixture("fixture")).unwrap();
+        block_on(
+            store.set_inference_account(crate::credential::InferenceAccountCredential::new(
+                b"fixture-account-private-value".to_vec(),
+            )),
+        )
+        .unwrap();
+        store.synthetic_confirm_limits(100).unwrap();
+        block_on(store.enter_goal(&session, "set up a service".into(), None)).unwrap();
+        block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+        let task = block_on(store.poc_create(&session)).unwrap();
+        let mut local = Local::new(storage, kdf());
+        local.state = State::Unlocked(Box::new(store));
+        (local, task.id)
+    }
+
+    fn report_history_step(index: usize, stdout: &str, stderr: &str) -> poc::Step {
+        (
+            format!("fixture-step-{index:02}"),
+            crate::goals::Tool::Exec {
+                machine: "fixture".into(),
+                command: "print fixture".into(),
+            },
+            json!({"content":{"stdout":stdout,"stderr":stderr}}),
+        )
+    }
+
+    #[test]
+    fn unlock_report_protection_input_is_bounded_by_shown_streams() {
+        let (mut local, id) = report_history_fixture();
+        let measure = |local: &mut Local<_, _>, steps, stream_len| {
+            let output = "z".repeat(stream_len);
+            let task = local.store().unwrap().poc.get_mut(&id).unwrap();
+            task.completed = (0..steps)
+                .map(|index| report_history_step(index, &output, &output))
+                .collect();
+            let raw = local.build_report(None);
+            let input_bytes = raw["tasks"][0].to_string().len();
+            let safe = local.protect_report(raw);
+            let card = &safe["tasks"][0];
+            assert_eq!(card["completed"].as_array().unwrap().len(), steps);
+            assert_eq!(
+                card["completed"][0][2]["content"]["stdout"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                1024
+            );
+            assert_eq!(card["completed"][0][2]["content"]["stderr_truncated"], true);
+            let output_bytes = card.to_string().len();
+            eprintln!(
+                "{steps} steps x {stream_len} bytes per stream: before={input_bytes}, shown={output_bytes}"
+            );
+            (input_bytes, output_bytes)
+        };
+        let short_excerpt = measure(&mut local, 2, 1025);
+        let short_large = measure(&mut local, 2, 65_536);
+        let long_excerpt = measure(&mut local, 32, 1025);
+        let long_large = measure(&mut local, 32, 65_536);
+        assert_eq!(short_excerpt.1, short_large.1);
+        assert_eq!(long_excerpt.1, long_large.1);
+        assert_eq!(
+            (short_excerpt.0, long_excerpt.0),
+            (short_large.0, long_large.0),
+            "unpublished tails must not increase the report protection input"
+        );
+    }
+
+    #[test]
+    fn unlock_report_protects_a_credential_across_the_excerpt_cut() {
+        let (mut local, id) = report_history_fixture();
+        let store = local.store().unwrap();
+        let credential = "XYZ-fixture-edge-value";
+        store.hold_test_credential(credential.as_bytes());
+        let before = "é".repeat(1023);
+        let stdout = format!("{before}{credential} trailing output");
+        let stderr = format!("{before}{}", &credential[..9]);
+        let stderr = format!("{stderr} unrelated characters");
+        store.poc.get_mut(&id).unwrap().completed = vec![report_history_step(0, &stdout, &stderr)];
+
+        let built = local.build_report(None);
+        let projected = &built["tasks"][0]["completed"][0][2]["content"]["stdout"];
+        assert_eq!(
+            projected.as_str().unwrap().strip_prefix(&before),
+            Some(crate::redaction::MARKER)
+        );
+        let report = local.protect_report(built);
+        let content = &report["tasks"][0]["completed"][0][2]["content"];
+        assert_eq!(
+            content["stdout"].as_str().unwrap().strip_prefix(&before),
+            Some("<")
+        );
+        assert_eq!(content["stdout_truncated"], true);
+        assert_eq!(
+            content["stderr"].as_str().unwrap().strip_prefix(&before),
+            Some("X")
+        );
+        assert_eq!(content["stderr_truncated"], true);
+    }
+
+    #[test]
+    fn unlock_report_checks_excerpt_json_framing() {
+        let (mut local, id) = report_history_fixture();
+        let store = local.store().unwrap();
+        store.hold_test_credential(br#""stdout_truncated":true"#);
+        let stdout = "z".repeat(1025);
+        store.poc.get_mut(&id).unwrap().completed = vec![report_history_step(0, &stdout, "")];
+
+        let report = local.report(None);
+        assert_eq!(report["error"], crate::poc::wait::PROTECTED_UNAVAILABLE);
+        assert!(report.get("tasks").is_none());
+    }
+
+    #[test]
+    fn unlock_report_withholds_for_a_marker_collision_only_in_retained_output() {
+        let (mut local, id) = report_history_fixture();
+        let marker = crate::redaction::MARKER;
+        let credential = format!("{marker}-fixture-collision");
+        let collision = format!("{credential}-fixture-collision");
+        let shown = "z".repeat(1024);
+        let store = local.store().unwrap();
+        store.hold_test_credential(credential.as_bytes());
+        let tail_only = format!("{shown}{collision}");
+        store.poc.get_mut(&id).unwrap().completed = vec![report_history_step(0, &tail_only, "")];
+
+        let report = local.report(None);
+        assert!(report.get("error").is_none());
+        assert_eq!(
+            report["tasks"][0]["completed"][0][2]["content"]["stdout"],
+            shown
+        );
+        assert_eq!(
+            report["tasks"][0]["completed"][0][2]["content"]["stdout_truncated"],
+            true
+        );
+
+        let visible = format!("{collision}{shown}");
+        local.store().unwrap().poc.get_mut(&id).unwrap().completed =
+            vec![report_history_step(0, &visible, "")];
+        let refused = local.report(None);
+        assert_eq!(refused["error"], crate::poc::wait::REDACTION_MARKER);
+        assert!(refused.get("tasks").is_none());
+    }
+
+    const PARTIAL_CREDENTIAL: &str = "XYZ-fixture-edge-value";
+
+    /// Holds the fixture credential and records stdout as multibyte text, then the credential's
+    /// first eleven bytes and `ending`.
+    fn report_partial_credential(before: &str, ending: &str) -> (Value, Value) {
+        let (mut local, id) = report_history_fixture();
+        let store = local.store().unwrap();
+        store.hold_test_credential(PARTIAL_CREDENTIAL.as_bytes());
+        let stdout = format!("{before}{}{ending}", &PARTIAL_CREDENTIAL[..11]);
+        store.poc.get_mut(&id).unwrap().completed = vec![report_history_step(0, &stdout, "")];
+        let built = local.build_report(None)["tasks"][0]["completed"][0][2]["content"].clone();
+        let shown = local.report(None)["tasks"][0]["completed"][0][2]["content"].clone();
+        (built, shown)
+    }
+
+    /// A partial credential that starts 1, 3 or 7 bytes before the cut and ends at `ending`.
+    fn assert_partial_credential_across_the_cut(ending: &str) {
+        for shown_bytes in [1, 3, 7] {
+            let before = "é".repeat(1024 - shown_bytes);
+            let (built, shown) = report_partial_credential(&before, ending);
+            assert_eq!(
+                built["stdout"].as_str().unwrap().strip_prefix(&before),
+                Some(crate::redaction::MARKER),
+                "{shown_bytes} shown bytes, source ending {ending:?}"
+            );
+            assert_eq!(
+                shown["stdout"].as_str().unwrap().strip_prefix(&before),
+                Some(&crate::redaction::MARKER[..shown_bytes]),
+                "{shown_bytes} shown bytes, source ending {ending:?}"
+            );
+            assert_eq!(shown["stdout_truncated"], true);
+        }
+    }
+
+    #[test]
+    fn unlock_report_protects_a_partial_credential_at_the_source_end() {
+        assert_partial_credential_across_the_cut("");
+    }
+
+    #[test]
+    fn unlock_report_protects_a_partial_credential_at_an_ellipsis() {
+        assert_partial_credential_across_the_cut("… suffix");
+    }
+
+    #[test]
+    fn unlock_report_protects_a_partial_credential_at_a_truncation_marker() {
+        assert_partial_credential_across_the_cut("\n[truncated] suffix");
+    }
+
+    #[test]
+    fn unlock_report_protects_a_partial_credential_before_a_marker_across_the_cut() {
+        let before = "é".repeat(1012);
+        let (_, shown) = report_partial_credential(&before, "\n[truncated] suffix");
+        let safe = format!("{}\n", crate::redaction::MARKER);
+        assert_eq!(
+            shown["stdout"].as_str().unwrap().strip_prefix(&before),
+            Some(safe.as_str())
+        );
+        assert_eq!(shown["stdout_truncated"], true);
+    }
+
+    #[test]
+    fn unlock_report_protects_a_long_credential_suffix_that_starts_the_stream() {
+        let (mut local, id) = report_history_fixture();
+        let body: String = (0..200).map(|index| format!("{index:07}-")).collect();
+        let credential = format!("fixture-long-{body}");
+        assert!(credential.len() > 1024);
+        local
+            .store()
+            .unwrap()
+            .hold_test_credential(credential.as_bytes());
+        let suffix = &credential[100..];
+        assert!(suffix.len() > 1024);
+        let stdout = format!("{suffix} trailing output");
+        local.store().unwrap().poc.get_mut(&id).unwrap().completed =
+            vec![report_history_step(0, &stdout, "")];
+
+        let built = local.build_report(None);
+        let projected = &built["tasks"][0]["completed"][0][2]["content"]["stdout"];
+        assert_eq!(projected, crate::redaction::MARKER);
+        let report = local.report(None);
+        let content = &report["tasks"][0]["completed"][0][2]["content"];
+        assert_eq!(content["stdout"], crate::redaction::MARKER);
+        assert_eq!(content["stdout_truncated"], true);
+    }
+
+    #[cfg(feature = "history-bench")]
+    #[test]
+    fn unlock_report_shares_excerpt_protection_across_full_cards() {
+        let (mut local, id) = report_history_fixture();
+        let stdout = "z".repeat(1025);
+        local.store().unwrap().poc.get_mut(&id).unwrap().completed =
+            vec![report_history_step(0, &stdout, "")];
+        let measure = |local: &Local<_, _>| {
+            let _marks = unlock_marks::begin();
+            let report = local.build_report(None);
+            let setups = unlock_marks::snapshot()["held_credentials"];
+            let tasks = report["tasks"].as_array().unwrap();
+            assert!(
+                tasks
+                    .iter()
+                    .all(|task| task["completed"][0][2]["content"]["stdout_truncated"] == true)
+            );
+            (tasks.len(), setups)
+        };
+        let (cards, setups) = measure(&local);
+        assert_eq!(cards, 1);
+        assert!(setups > 0.0);
+
+        let store = local.store().unwrap();
+        let mut second = store.poc.get(&id).unwrap().clone();
+        second.id = format!("{id}-second");
+        store.poc_creation_order.push(second.id.clone());
+        store.poc.insert(second.id.clone(), second);
+        assert_eq!(measure(&local), (2, setups));
     }
 
     #[test]

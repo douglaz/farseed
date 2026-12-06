@@ -634,8 +634,43 @@ impl<S: Storage> Store<S> {
         value
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn poc_task_view(&self, task: &Task) -> Value {
-        let mut value = task.view();
+        self.poc_task_page_view(task).expect("fixture page view")
+    }
+
+    #[cfg(any(target_arch = "wasm32", feature = "history-bench"))]
+    pub(crate) fn poc_task_details_view(&self, id: &str) -> Result<Value, String> {
+        let task = self.poc.get(id).ok_or(crate::poc::wait::UNKNOWN_TASK)?;
+        self.poc_task_page_view(task)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32", feature = "history-bench"))]
+    fn poc_task_page_view(&self, task: &Task) -> Result<Value, String> {
+        // The protector borrows current holdings; release it before the controls below.
+        let mut value = task.page_view(&self.protect_task_excerpts()?)?;
+        self.add_task_page_controls(task, &mut value);
+        Ok(value)
+    }
+
+    /// One credential set for every stream excerpt it is applied to.
+    pub(in crate::store) fn protect_task_excerpts(
+        &self,
+    ) -> Result<impl Fn(&str, usize) -> Result<String, String> + '_, String> {
+        let held = self.held_credentials()?;
+        let longest_match = held.longest_match();
+        Ok(move |text: &str, cut| {
+            let safe = crate::redaction::redact_publication_prefix(
+                text.as_bytes(),
+                cut,
+                longest_match,
+                &held,
+            )?;
+            Ok(String::from_utf8_lossy(safe.as_bytes()).into_owned())
+        })
+    }
+
+    pub(in crate::store) fn add_task_page_controls(&self, task: &Task, value: &mut Value) {
         let renewal = crate::poc::key_renewal::is_renewal(task);
         if task.status == Status::Paused
             && task.pending.is_some()
@@ -665,8 +700,8 @@ impl<S: Storage> Store<S> {
             }
         }
         if renewal {
-            self.add_retirement_outcome(task, &mut value);
-            return value;
+            self.add_retirement_outcome(task, value);
+            return;
         }
         #[cfg(target_arch = "wasm32")]
         if task.awaiting_operator() {
@@ -708,7 +743,6 @@ impl<S: Storage> Store<S> {
                 value["pause_reason"] = why.clone().into();
             }
         }
-        value
     }
 
     pub(super) fn command_obligation_met(&self, task: &Task, command: &UnmetCommand) -> bool {
