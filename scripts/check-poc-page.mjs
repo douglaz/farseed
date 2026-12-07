@@ -9,10 +9,13 @@ import {createHash} from 'node:crypto';
 import {completionCases, completionProof, minimum} from './completion-page.mjs';
 import {layoutCases, layoutObserver, fixtureLayout, publicKeysLayout} from './layout-page.mjs';
 import {creditCases, creditId, fixtureCredit, creditProof} from './credit-page.mjs';
+import {creditKeyHistoryProof} from '../tests/credit-key-history.mjs';
 import {taskHistoryFixtureKey, taskHistoryProof} from '../tests/task-history-browser.mjs';
 import {sessionHistoryProof} from '../tests/session-history-browser.mjs';
 import {purchaseHistoryProof} from '../tests/purchase-history-browser.mjs';
 import {commandHistoryProof} from '../tests/command-history-browser.mjs';
+
+creditCases.push('credit-key-history');
 
 async function readFixtureInspection({evaluate, message, wait}) {
  await evaluate('fixtureEvents=fixtureEvents.filter(e=>!e.fixture_inspect)');
@@ -613,6 +616,12 @@ const server=createServer(async(req,res)=>{
   if(name.startsWith('edge-'))console.log(JSON.stringify({artifact:file,sha256:createHash('sha256').update(data).digest('hex')}));
   if(file==='index.html')data=data.toString().replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n/,'');
   if(file==='worker.js') {
+   if(name==='credit-key-history'){
+    const read='const leftoverLine = async () => { const line = await leftover_read(); if (line) postMessage({credit_leftover: JSON.parse(line)}); };';
+    assert.ok(data.toString().includes(read),'leftover read hook exists');
+    // Leave the single read available for the focused proof after End.
+    data=data.toString().replace(read,'const leftoverLine = async () => {};');
+   }
    if(name==='edge-leftover-pages'){
     const start='const leftoverLine = async () =>';
     assert.ok(data.toString().includes(start),'leftover read completion hook exists');
@@ -669,7 +678,8 @@ try{
  const configure=async key=>{await invoke((key,endpoint)=>{for(const [id,value]of [['endpoint',endpoint],['model','model-a'],['key',key]])document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-inference-form').requestSubmit();},key,inferenceEndpoint);};
  const check=(ok,label)=>{if(!ok)throw Error(label);console.log(JSON.stringify({case:name,check:label}));};
  if(creditCase){
-  try { await creditProof({name,info,inferenceEndpoint,call,sessionId,evaluate,workerEvaluate,invoke,wait,click,message,hold,point,release,configure,check,control,credit,pageOrigin:`http://127.0.0.1:${server.address().port}`}); }
+  const proof = name === 'credit-key-history' ? creditKeyHistoryProof : creditProof;
+  try { await proof({name,info,inferenceEndpoint,call,sessionId,evaluate,workerEvaluate,invoke,wait,click,message,hold,point,release,configure,check,control,credit,pageOrigin:`http://127.0.0.1:${server.address().port}`}); }
   catch(error){console.error(JSON.stringify({last:await evaluate('(()=>{const r=fixtureReports.at(-1);return {tasks:r?.tasks,error:r?.store_error,credit_error:r?.credit_error,lifecycle:r?.lifecycle_state,sessions:r?.sessions?.map(s=>({identity:s.identity,state:s.session_state,pending:s.pending_requirements}))};})()'),counts:{mints:credit.state.mintCalls,deletes:credit.state.deletes.length},fixture:await control({inspect:true})}));throw error;}
   assert.deepEqual(credit.state.orderingFailures,[], 'mint name committed before request');
   for(const needle of [creditId,'synthetic-default-credential-482700',...credit.state.keys.map(k=>k.api_key)]){

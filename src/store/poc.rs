@@ -668,6 +668,48 @@ fn renewal_output_calls(task: &Task) -> impl Iterator<Item = u64> + '_ {
 
 impl<S: Storage> Store<S> {
     #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
+    pub(crate) fn test_application_key_history(&mut self) -> Result<(), String> {
+        use super::ai_keys::{MachineKey, Retirement, RetirementState};
+
+        let mut task = self
+            .poc
+            .values()
+            .next()
+            .ok_or("missing fixture task")?
+            .clone();
+        let target = self
+            .poc_targets
+            .get_mut(&task.machine)
+            .ok_or("missing fixture target")?;
+        let key = |stage| MachineKey {
+            name: format!("fixture-{stage}-application"),
+            record_id: format!("fixture-{stage}-record"),
+            application: "Fixture application".into(),
+            path: format!("/run/fixture-{stage}-application"),
+            expires: None,
+        };
+        let retired = key("retired");
+        target
+            .application_inference_keys
+            .extend([retired.clone(), key("current")]);
+        task.id = "79".repeat(24);
+        task.template = Some(crate::poc::key_renewal::ID.into());
+        task.status = Status::Complete;
+        task.proposal = None;
+        task.pending = None;
+        self.ai_key_retirements.insert(
+            task.id.clone(),
+            Retirement {
+                key: retired,
+                state: RetirementState::Revoked,
+            },
+        );
+        self.poc_creation_order.push(task.id.clone());
+        self.poc.insert(task.id.clone(), task);
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
     pub(crate) fn test_task_history(&mut self, update: bool) -> Result<(), String> {
         if update {
             let opened = self

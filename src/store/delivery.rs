@@ -410,7 +410,7 @@ impl<S: Storage> Store<S> {
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    fn command_history_custody(&self, held: &crate::redaction::Held<'_>) -> u64 {
+    pub(super) fn command_history_custody(&self, held: &crate::redaction::Held<'_>) -> u64 {
         // Only the local ordinal crosses the publication boundary.
         let digest = held.custody_digest();
         let revision = match self.command_history_protection.get() {

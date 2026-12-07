@@ -151,6 +151,27 @@ impl<S: Storage> Store<S> {
     }
 
     pub fn poc_targets_view(&self) -> Value {
+        self.poc_targets_view_with_history(false)
+    }
+
+    pub(super) fn poc_targets_view_with_history(&self, include_history: bool) -> Value {
+        use super::ai_keys::RetirementState;
+        use std::collections::HashSet;
+
+        let retired: HashSet<_> = if include_history {
+            HashSet::new()
+        } else {
+            self.ai_key_retirements
+                .iter()
+                .filter(|(task, retirement)| {
+                    // A revocation alone leaves the old file to be removed. Only the
+                    // recorded successful removal completes this renewal.
+                    retirement.state == RetirementState::Revoked
+                        && self.poc[*task].status == super::poc::Status::Complete
+                })
+                .map(|(_, retirement)| retirement.key.record_id.as_str())
+                .collect()
+        };
         let control_center_started = self
             .poc
             .values()
@@ -214,7 +235,12 @@ impl<S: Storage> Store<S> {
                         value["hermes_ai_key"]["reset_period"] = json!(period);
                     }
                 }
-                value["application_inference_keys"] = json!(record.application_inference_keys);
+                let keys: Vec<_> = record
+                    .application_inference_keys
+                    .iter()
+                    .filter(|key| !retired.contains(key.record_id.as_str()))
+                    .collect();
+                value["application_inference_keys"] = json!(keys);
                 value["ai_key_needs_class_answer"] =
                     json!(self.ai_key_needs_class_answer(&record.target.machine));
                 value["key_card_class"] = json!(record.key_card_class);
@@ -222,6 +248,54 @@ impl<S: Storage> Store<S> {
             })
             .collect::<Vec<_>>()
             .into()
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn protect_task_key_details(
+        &self,
+        generation: u64,
+        id: &str,
+        request: &str,
+    ) -> Option<Value> {
+        let task = self.poc.get(id)?;
+        let target = self.poc_targets.get(&task.machine)?;
+        let paths: std::collections::HashSet<_> = task
+            .completed
+            .iter()
+            .filter(|(_, tool, _)| matches!(tool, crate::goals::Tool::RequestAiKey { .. }))
+            .filter_map(|(_, _, outcome)| outcome["content"]["path"].as_str())
+            .collect();
+        let keys: Vec<_> = target
+            .application_inference_keys
+            .iter()
+            .filter(|key| paths.contains(key.path.as_str()))
+            .collect();
+        let held = self.held_credentials().ok()?;
+        let value = json!({"task_details": {
+            "id": id,
+            "machine": task.machine,
+            "revision": task.revision,
+            "history": "key-metadata",
+            "generation": generation.to_string(),
+            "request": request,
+            "custody_revision": self.command_history_custody(&held),
+            "keys": keys,
+        }});
+        let protected = self.protect_value_with(&value, &held, true, true).ok()?;
+        let before = &value["task_details"];
+        let after = &protected["task_details"];
+        ([
+            "id",
+            "machine",
+            "revision",
+            "history",
+            "generation",
+            "request",
+            "custody_revision",
+        ]
+        .iter()
+        .all(|field| before[*field] == after[*field]))
+        .then_some(protected)
     }
 
     fn poc_projections(&self, record: &Record) -> Result<(Dispatch, Metadata), String> {
