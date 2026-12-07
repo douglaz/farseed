@@ -159,8 +159,24 @@ impl<S: Storage> Store<S> {
                 }
                 live.ended.set(true);
                 live.given.borrow_mut().clear();
+                self.invalidate_session_history();
                 #[cfg(target_arch = "wasm32")]
-                crate::harness::goals::end_session(session);
+                {
+                    crate::harness::goals::end_session(session);
+                    // Read-only admission can retire a session without publishing a new report.
+                    let generation = self.authority.generation();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let owner = crate::lifecycle::owner();
+                        if owner.generation() == generation && owner.ordinary().is_ok() {
+                            crate::harness::inference::publish_report(
+                                generation,
+                                String::new(),
+                                "{}".into(),
+                            )
+                            .await;
+                        }
+                    });
+                }
             }
             result?;
         }

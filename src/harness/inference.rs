@@ -70,7 +70,7 @@ async fn publication(
     let local = crate::worker::local();
     let mut local = local.lock().await;
     if let Some(store) = local.store() {
-        let _ = store.sessions();
+        let _ = store.live_session_views();
     }
     // A settled stopped loop can still report safe metadata after ordinary authority ends.
     // This separate channel carries no body, proposal, controls or actionable done.

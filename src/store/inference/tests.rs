@@ -1323,6 +1323,49 @@ fn delayed_unlock_sweep_only_revokes_replayed_identifiers() {
 }
 
 #[test]
+fn session_history_remains_readable_after_late_revocation_terminal() {
+    let mut store = ready();
+    let session = block_on(store.session("fixture")).unwrap();
+    let mut transport = Fake::default();
+    assert_eq!(infer(&mut store, &mut transport)["finished"], true);
+    store
+        .synthetic_session_transition(&session, "exhausted")
+        .unwrap();
+    let (call, request) = block_on(store.inference_prepare(
+        "",
+        InferenceIntent::Revoke {
+            call: 0,
+            key_id: "fixture-key-id".into(),
+        },
+        "https://127.0.0.1:1",
+        Value::Null,
+    ))
+    .unwrap();
+    let response = block_on(transport.exchange(&request)).unwrap();
+
+    let mut local = Local::new(MemoryStorage::default(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let report = local.report(None);
+    assert_eq!(report["setup"][0]["earlier_session_count"], 1);
+    let store = local.store().unwrap();
+    let generation = store.authority.generation();
+    let read = |store: &Store<MemoryStorage>| {
+        store.protect_session_history_page(generation, "fixture", 0, "request")
+    };
+    assert!(
+        read(store).is_some(),
+        "the retirement report opened the history window"
+    );
+    let position = store.next;
+    block_on(store.inference_finish(call, &response, &request)).unwrap();
+    assert_eq!(store.next, position + 1);
+    assert_eq!(store.authority.generation(), generation);
+    let after = read(store).expect("the revoke terminal must leave the published window readable");
+    assert_eq!(after["task_details"]["count"], 1);
+    assert_eq!(after["task_details"]["sessions"][0]["identity"], session);
+}
+
+#[test]
 fn mint_finishing_during_session_end_records_its_revoke_before_returning() {
     for identifier_only in [false, true] {
         let mut s = ready();

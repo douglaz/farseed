@@ -337,7 +337,14 @@ fn report_keeps_delivery_withholding_when_authority_retires_holdings() {
     assert_eq!(report["delivery"][0]["machine"], "<redacted>");
     assert_eq!(report["delivery"][0]["verdict"], "<redacted>");
     assert_eq!(report["delivery"][1]["verdict"], verdict);
-    assert_eq!(report["sessions"][0]["session_state"], "ended");
+    assert_eq!(report["sessions"], json!([]));
+    let setup = report["setup"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["entry"]["machine"] == task.machine)
+        .unwrap();
+    assert_eq!(setup["earlier_session_count"], 1);
 }
 
 #[test]

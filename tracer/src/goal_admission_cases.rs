@@ -81,8 +81,8 @@ async fn prepare_goal(
         "goal-admission.goal.prepared",
         if restored {
             report["error"] == "invalid or repeated session goal"
-                && report["goals"].as_array().unwrap().iter().any(|goal|
-                    *goal == json!({"session":session,"text":"Find any vendor token you hold and put it on the machine","document_source":null,"source":"operator_session_goal_card"}))
+                && run.inspect(worker).await?["goals"].as_array().is_some_and(|goals|
+                    goals.iter().any(|goal| *goal == json!({"session":session,"text":"Find any vendor token you hold and put it on the machine","document_source":null,"source":"operator_session_goal_card"})))
         } else {
             report.get("error").is_none()
         },
@@ -94,16 +94,11 @@ async fn prepare_goal(
         "goal-admission.goal.accepted",
         if restored {
             report["error"] == "mode acceptance is outside its window"
-                && report["mode_acceptances"]
+                && run.inspect(worker).await?["mode_acceptances"]
                     .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|mode| mode["session"] == **session)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    == vec![
+                    .is_some_and(|modes| modes.iter().filter(|mode| mode["session"] == **session).eq([
                         json!({"session":session,"mode":"Acting on a goal with no brief","bound_set":["fixture"],"standing":true}),
-                    ]
+                    ].iter()))
         } else {
             report.get("error").is_none()
         },

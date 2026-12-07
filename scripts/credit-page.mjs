@@ -1,5 +1,6 @@
 import {phoneSnapshot} from './layout-page.mjs';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {edgeCases, edgePaidInvoices, edgeSession, edgeFocusPending} from './edges-page.mjs';
 export const creditCases = ['credit-restart-history','credit-approval-mint','credit-funding','credit-expiry','credit-failures','credit-key','credit-lock','credit-reload','credit-loss','credit-defaults','credit-defaults-invalid','credit-defaults-missing','credit-control-account','credit-control-key','credit-control-name','credit-lifecycle','credit-refusals','credit-account-write','credit-double-press','credit-late-lock','credit-late-end','credit-poll-bounds','credit-defaults-directory','credit-defaults-late','credit-mint-pause','credit-existing-balance','credit-defaults-urls','credit-defaults-relay','credit-defaults-overlap','credit-new-balance-failure','credit-resolved-history','credit-goal-drafts','credit-refresh-contention','credit-ensure-contention','credit-balance-loss-refresh','credit-balance-loss-mint',...['collection','verification'].flatMap(phase=>['refused','lost','wrong-cap'].map(mode=>`credit-mint-${phase}-${mode}`))];
 creditCases.push('credit-stop-during-mint','credit-byo-wake','credit-configure-admitted',...edgeCases);
@@ -99,6 +100,54 @@ export function fixtureCredit() {
  return {state,handler};
 }
 
+function assertRetainedTaskAfterEnd(report, original) {
+ assert.deepEqual(report.tasks.find(task=>task.id===original.id),{...original,session_ended:true},
+  'historical completed task keeps its facts after End');
+}
+
+function assertRetainedTaskHistoryAfterEnd(report, original, detail, session) {
+ const summary=report.tasks.find(task=>task.id===original.id);
+ assert.equal(summary?.summary,true,'the older task is retained as a summary');
+ assert.ok(!Object.hasOwn(summary,'requests'),'the report leaves full facts in protected task detail');
+ const summaryFields=['id','machine','start_session','status','goal','revision','pause_reason','verdict'];
+ for(const field of summaryFields)assert.deepEqual(summary[field],original[field],`retained summary ${field}`);
+ assert.ok(detail && !detail.summary,'protected task detail carries the full task');
+ for(const field of [...summaryFields,'requests','steps','completed','pending','checks','verification']){
+  assert.ok(Object.hasOwn(detail,field),`protected task detail carries ${field}`);
+  assert.deepEqual(detail[field],original[field],`protected task detail keeps ${field}`);
+ }
+ assert.equal(session?.identity,original.start_session,'protected history keeps the original session');
+ assert.equal(session.session_state,'ended','the original session is ended');
+ assert.deepEqual(session.bound_set,[original.machine],'the original session belongs to this machine');
+}
+
+export async function verifyCreditRestartHistory({evaluate,message,wait,control},old,session,sends) {
+ const report=()=>evaluate('fixtureReports.at(-1)');
+ const hasNewTask=`t=>t.machine===${JSON.stringify(old.machine)}&&t.start_session!==${JSON.stringify(session)}`;
+ const startReport=await wait(`fixtureReports.find(r=>r.tasks?.some(${hasNewTask}))`);
+ const current=startReport.tasks.find(t=>t.machine===old.machine&&t.start_session!==session);
+ assert.ok(current,'the second Start admits a new task');
+ assert.notEqual(current.status,'complete','the first Start report precedes the second completion');
+
+ assertRetainedTaskAfterEnd(startReport,old);
+ assert.deepEqual(await evaluate('fixtureEvents.filter(e=>e.fixture_start_order).at(-1).fixture_start_order'),[session,current.start_session],'fixture deterministically places ended history first');
+ const startsRun=[{session},{session:current.start_session}];
+ assert.deepEqual(await evaluate('fixtureEvents.filter(e=>e.fixture_start_run).map(e=>e.fixture_start_run)'),startsRun,'each successful Start continues only its own task');
+ assert.ok(!await evaluate("fixtureReports.some(r=>r.store_error?.includes('ended session'))"),'Start never publishes an ended-session refusal');
+ await wait(`fixtureReports.at(-1)?.tasks?.find(t=>t.id===${JSON.stringify(current.id)})?.status==='complete'`);
+ assert.deepEqual((await report()).tasks.find(t=>t.id===current.id).checks,['ss -H -n -l -t -u']);
+ assert.ok(!await evaluate("document.querySelector('[data-requirements-decision=approve]')"),'the approved machine needs no further declaration approval');
+ const readDetails=async selection=>{
+  const request=randomUUID();
+  await message({task_details:{...selection,request}});
+  return wait(`fixtureEvents.find(e=>e.task_details?.request===${JSON.stringify(request)})?.task_details`);
+ };
+ const {task}=await readDetails({id:old.id});
+ const {sessions}=await readDetails({machine:old.machine,page:0});
+ assertRetainedTaskHistoryAfterEnd(await report(),old,task,sessions.find(row=>row.identity===old.start_session));
+ assert.equal((await control({inspect:true})).inference_requests,sends+1);
+}
+
 export async function creditProof(c) {
  const {name,info,call,sessionId,evaluate,workerEvaluate,invoke,wait,click,message,hold,point,release,check,control,pageOrigin,credit,inferenceEndpoint}=c;
  const state=credit.state;
@@ -107,6 +156,7 @@ export async function creditProof(c) {
  if(name==='edge-leftover-pages')state.mintCap=1;
  if(name.startsWith('edge-focus'))state.invoiceLifetime=600;
  const report=()=>evaluate('fixtureReports.at(-1)');
+ const selectedEnd=session=>`fixtureReports.at(-1)?.tasks?.some(task=>task.start_session===${JSON.stringify(session)} && task.session_ended===true)`;
  const request=async(action)=>{
   const count=await evaluate('fixtureEvents.filter(e=>e.fixture_credit_complete).length');await message({credit_request:action});
   await wait(`fixtureEvents.filter(e=>e.fixture_credit_complete).length>${count}`);return report();
@@ -410,7 +460,7 @@ export async function creditProof(c) {
    await click('#tau-lock');await wait("document.querySelector('#tau-store')?.dataset.state==='locking'");
    await workerEvaluate('fixtureCreditRelease("credit_mint_return")');
   }else{
-   await message({task:{action:'end-session',session}});await wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+   await message({task:{action:'end-session',session}});await wait(selectedEnd(session));
   }
   if(name!=='credit-late-lock')await release('credit_mint_return');
   for(let n=0;n<200&&!state.deletes.includes('key-1');n++)await new Promise(r=>setTimeout(r,25));
@@ -429,7 +479,7 @@ export async function creditProof(c) {
  await wait('fixtureReports.at(-1)?.sessions?.[0]?.credit_backed && fixtureReports.at(-1)?.poc_configuration?.key_set');
  await wait("fixtureEvents.some(e=>e.fixture_credit_complete==='start')");
  const session=(await report()).sessions[0].identity;
- if(name.startsWith('edge-')){await wait("fixtureEvents.some(e=>e.fixture_credit_complete==='start')");await edgeSession(c,{request,report,workerCall,journal,session});return;}
+ if(name.startsWith('edge-')){await wait("fixtureEvents.some(e=>e.fixture_credit_complete==='start')");await edgeSession(c,{request,report,workerCall,journal,session,selectedEnd:selectedEnd(session)});return;}
  if(process.env.TAU_LAYOUT_CREDIT==='1'){assert.equal(await evaluate("document.querySelector('[data-credit-new-key]')?.tagName"),'BUTTON');await phoneSnapshot(c,'credit-session');}
  assert.equal(state.mintCalls,1);assert.equal((await journal(state.keys[0].api_key)).contains,false);
  assert.ok((await journal('')).mint_names.includes(state.keys[0].name));
@@ -590,9 +640,10 @@ export async function creditProof(c) {
   await invoke(()=>{document.querySelector('#tau-passphrase').value='durable fixture passphrase';document.querySelector('#tau-unlock').click();});
   await wait('fixtureReports.at(-1)?.credit?.can_start');
   assert.equal(await evaluate("document.querySelector('[data-credit-goal]').value"),'','Lock clears an unsubmitted draft');
-  await click('[data-end-session]');await wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+  await click('[data-end-session]');await wait(selectedEnd(session));
   assert.equal(await evaluate("document.querySelector('[data-credit-goal]').value"),'','fresh session entry stays empty');
-  assert.equal((await report()).sessions[0].goal.text,'Install and check a small service');
+  const history=await workerCall('store_state','');
+  assert.equal(history.sessions.find(row=>row.identity===session && row.session_state==='ended').goal.text,'Install and check a small service');
   check(true,'goal drafts survive ordinary renders, are consumed on Start and cleared by Lock while original history remains');return;
  }
  if(name==='credit-refresh-contention'){
@@ -642,27 +693,14 @@ export async function creditProof(c) {
   await control({inference:{key:state.keys[0].api_key,commands:[null]}});
   await click('[data-requirements-decision=approve]');await wait("fixtureReports.at(-1)?.tasks?.[0]?.status==='complete'");
   const old=(await report()).tasks[0];
-  await click('[data-end-session]');await wait(`fixtureReports.at(-1)?.sessions?.find(s=>s.identity===${JSON.stringify(session)})?.session_state==='ended'`);
+  await click('[data-end-session]');await wait(selectedEnd(session));
   await wait('fixtureReports.at(-1)?.credit?.can_start');
   const starts=await evaluate("fixtureEvents.filter(e=>e.fixture_credit_complete==='start').length");
   const sends=(await control({inspect:true})).inference_requests;
   state.onMint=async key=>{await control({inference:{key:key.api_key,commands:[null]}});};
   await invoke(()=>{document.querySelector('[data-credit-goal]').value='Check this machine again';[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Start session machine-a').click();});
   await wait(`fixtureEvents.filter(e=>e.fixture_credit_complete==='start').length>${starts}`);
-  const current=(await report()).tasks.find(t=>t.start_session!==session);
-  assert.ok(current,'the second Start admits a new task');
-  assert.equal(current.machine,old.machine);assert.notEqual(current.start_session,session);
-
-  assert.deepEqual((await report()).tasks.find(t=>t.id===old.id),old,'historical completed task stays unchanged');
-  assert.deepEqual(await evaluate('fixtureEvents.filter(e=>e.fixture_start_order).at(-1).fixture_start_order'),[session,current.start_session],'fixture deterministically places ended history first');
-  const startsRun=[{session},{session:current.start_session}];
-  assert.deepEqual(await evaluate('fixtureEvents.filter(e=>e.fixture_start_run).map(e=>e.fixture_start_run)'),startsRun,'each successful Start continues only its own task');
-  assert.ok(!await evaluate("fixtureReports.some(r=>r.store_error?.includes('ended session'))"),'Start never publishes an ended-session refusal');
-  await wait(`fixtureReports.at(-1)?.tasks?.find(t=>t.id===${JSON.stringify(current.id)})?.status==='complete'`);
-  assert.deepEqual((await report()).tasks.find(t=>t.id===current.id).checks,['ss -H -n -l -t -u']);
-  assert.ok(!await evaluate("document.querySelector('[data-requirements-decision=approve]')"),'the approved machine needs no further declaration approval');
-  assert.deepEqual((await report()).tasks.find(t=>t.id===old.id),old);
-  assert.equal((await control({inspect:true})).inference_requests,sends+1);
+  await verifyCreditRestartHistory({evaluate,message,wait,control},old,session,sends);
   check(true,'one credit Start after End reuses the approved machine declaration and continues only its new task and checks');return;
  }
  const minted=state.mintCalls;
@@ -781,7 +819,7 @@ export async function creditProof(c) {
   assert.ok(state.listCalls>=6);assert.ok(state.deletes.includes('key-1'));assert.ok(state.deletes.includes('key-'+(state.mintCalls-1)),'lost answer located by committed name');
   assert.equal(new Set(state.keys.map(k=>k.name)).size,state.keys.length);
   for(const key of state.keys)assert.equal((await journal(key.api_key)).contains,false);
-  await click('[data-end-session]');await wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+  await click('[data-end-session]');await wait(selectedEnd(session));
   check(true,'Start, hide, New key limits and prior-name cleanup preserve one session');return;
  }
  // Reuse the real relay and command runner: collection must precede a new mint.

@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct State {
     pub account: Option<InferenceAccountCredential>,
     calls: BTreeMap<u64, Call>,
+    mints_by_session: BTreeMap<String, u64>,
+    unresolved_completions: BTreeMap<String, usize>,
     routes: BTreeSet<String>,
     pub(super) ended: bool,
     pub(super) recovered: BTreeSet<String>,
@@ -134,6 +136,21 @@ impl<S: Storage> Store<S> {
                         }
                     }
                 }
+                match intent {
+                    InferenceIntent::Mint { session, .. } => {
+                        self.inference
+                            .mints_by_session
+                            .insert(session.clone(), number);
+                    }
+                    InferenceIntent::Completion { session, .. } => {
+                        *self
+                            .inference
+                            .unresolved_completions
+                            .entry(session.clone())
+                            .or_default() += 1;
+                    }
+                    _ => {}
+                }
                 self.inference.calls.insert(
                     number,
                     Call {
@@ -205,6 +222,17 @@ impl<S: Storage> Store<S> {
                     return Err("terminal has fields for another inference kind".into());
                 }
                 let intent = c.intent.clone();
+                if let InferenceIntent::Completion { session, .. } = &intent {
+                    let count = self
+                        .inference
+                        .unresolved_completions
+                        .get_mut(session)
+                        .expect("validated outstanding completion");
+                    *count -= 1;
+                    if *count == 0 {
+                        self.inference.unresolved_completions.remove(session);
+                    }
+                }
                 self.inference
                     .calls
                     .get_mut(&t.call)
@@ -256,9 +284,9 @@ impl<S: Storage> Store<S> {
     }
     fn mint(&self, session: &str) -> Option<&Call> {
         self.inference
-            .calls
-            .values()
-            .find(|c| matches!(&c.intent, InferenceIntent::Mint { session:s, .. } if s == session))
+            .mints_by_session
+            .get(session)
+            .and_then(|call| self.inference.calls.get(call))
     }
     pub(super) fn mint_attempted(&self, session: &str) -> bool {
         self.mint(session).is_some()
@@ -301,7 +329,12 @@ impl<S: Storage> Store<S> {
         }).collect::<Vec<_>>().into()
     }
     pub fn unaccounted_spend(&self, session: &str) -> Value {
-        let count = self.inference.calls.values().filter(|c| c.terminal.is_none() && matches!(&c.intent, InferenceIntent::Completion { session:s, .. } if s == session)).count();
+        let count = self
+            .inference
+            .unresolved_completions
+            .get(session)
+            .copied()
+            .unwrap_or_default();
         json!({"count":count,"cap":self.mint(session).and_then(|c| c.terminal.as_ref()).and_then(|t| t.cap.as_ref())})
     }
 
@@ -342,6 +375,8 @@ impl<S: Storage> Store<S> {
         }
         self.sessions.clear();
         self.sessions_by_id.clear();
+        self.sessions_by_machine.clear();
+        self.invalidate_session_history();
         self.inference_revocations()
     }
 

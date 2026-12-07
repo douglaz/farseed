@@ -12,19 +12,23 @@ const between = (text, first, last) => {
 
 // Use the production renderer and receiver with in-memory elements and a controlled worker.
 class Element {
-  constructor() {
+  constructor(tag) {
+    this.tag = tag;
     this.children = [];
     this.dataset = {};
     this.text = '';
+    this.isConnected = true;
   }
   set textContent(text) { this.text = text; }
   get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   addEventListener(name, listener) { this[name] = listener; }
+  closest() { return null; }
   focus() { document.activeElement = this; }
   querySelectorAll(selector) {
     if (selector.startsWith('[aria-label')) return [];
+    if (selector === 'summary') return this.children.filter(child => child.tag === selector);
     const [, key, value] = /^\[data-([\w-]+)(?:="([^"]*)")?\]$/.exec(selector);
     const name = key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
     return this.children.flatMap(child => [
@@ -35,13 +39,14 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
 const root = new Element();
-const document = {createElement: () => new Element(), visibilityState: 'visible', activeElement: null};
+const setupRoot = new Element();
+const document = {createElement: tag => new Element(tag), visibilityState: 'visible', activeElement: null};
 const sent = [];
 const deliveryLinks = [];
 const worker = {generation: '1', postMessage: data => sent.push(structuredClone(data.task_details))};
 let sequence = 0;
 const dom = vm.createContext({
-  document, worker, crypto: {randomUUID: () => String(++sequence).padStart(36, '0')},
+  document, worker, setupRoot, crypto: {randomUUID: () => String(++sequence).padStart(36, '0')},
   $: id => id === 'tasks' ? root : null,
   renderDeliveredUrls: (_parent, links) => deliveryLinks.push(...links),
 });
@@ -49,8 +54,19 @@ const boot = source('boot.js');
 vm.runInContext([
   between(boot, 'const snapshotWorker =', 'const readinessWait ='),
   between(boot, 'const taskDetails =', 'const updateCreatePassphrase ='),
-  between(boot, 'const render =', '  const focused =') + '  renderTasks(store);\n};',
-  between(boot, 'const paragraph =', 'const shortLine ='),
+  between(boot, 'const render =', '  const focused =') + `
+    for (const fold of setupRoot.children) {
+      rawFoldChoices.set(fold.dataset.foldKey, fold.open);
+      fold.isConnected = false;
+    }
+    setupRoot.replaceChildren();
+    for (const row of store.setup ?? []) {
+      renderEndedSessions(setupRoot, row.entry.machine, earlierSessionCount(row), store);
+    }
+    renderTasks(store);
+  };`,
+  between(boot, 'const paragraph =', '// These summaries affect the page'),
+  between(boot, 'const renderEndedSessions =', '// Reuse unpressed decision controls'),
   between(boot, 'const shortLine =', '// Only known command words'),
   between(boot, 'const awaitingAiKey =', '\nconst taskStatus ='),
   between(boot, 'const taskStatus =', '\n'),
@@ -61,6 +77,7 @@ vm.runInContext([
   between(boot, 'const renderTasks =', 'const deliveryTaskChecksPassed ='),
   'const machineFileLists = new Map(), fileDownloads = new Map(), renewalDrafts = new Map();',
   'const taskCardChoices = new Map(), taskProgressCounts = new Map(), taskLimitDrafts = new Map();',
+  'const rawFoldChoices = new Map(); let suspended = false;',
 ].join('\n'), dom);
 
 const task = (rank, fields = {}) => ({
@@ -240,6 +257,7 @@ const handle = task_details => {
 };
 await handle(recentDetail);
 await handle(first);
+await handle({...first, machine: 'fixture'});
 await handle({...first, id: recent.id});
 await handle({...first, page: -1});
 await handle({...first, page: 0x100000000});
@@ -249,7 +267,59 @@ dispatch.pageVisible = true;
 dispatch.retirementRequested = true;
 await handle(first);
 assert.deepEqual(calls, [
-  [2n, recent.id, undefined, recentDetail.request],
-  [2n, undefined, 0, first.request],
+  [2n, recent.id, undefined, undefined, recentDetail.request],
+  [2n, undefined, 0, undefined, first.request],
+  [2n, undefined, 0, 'fixture', first.request],
 ]);
+
+const machine = 'fixture';
+const sessionReport = {...report, tasks: [], earlier_task_count: 0,
+  setup: [{entry: {machine}, earlier_session_count: 21}]};
+const fold = () => setupRoot.querySelector('[data-ended-sessions="fixture"]');
+const select = page => fold().querySelector(`[data-session-history-page="${page}"]`).click();
+const historyRow = rank => ({identity: 'session-' + rank, bound_set: [machine],
+  session_state: 'ended', goal: {text: 'Earlier goal ' + rank}});
+render(sessionReport);
+const beforeOpen = sent.length;
+assert.match(fold().textContent, /21 earlier sessions ended/);
+assert.equal(fold().open, false);
+assert.equal(sent.length, beforeOpen);
+fold().open = true;
+fold().toggle();
+const historyFirst = sent.at(-1);
+assert.equal(historyFirst.page, 0);
+assert.equal(historyFirst.machine, machine);
+receive(historyFirst, {count: 21, sessions: Array.from({length: 20}, (_, rank) => historyRow(rank))});
+assert.match(fold().textContent, /Earlier goal 19/);
+select(1);
+const historyLater = sent.at(-1);
+assert.doesNotMatch(fold().textContent, /Earlier goal 19/);
+receive(historyLater, {count: 21, sessions: [historyRow(20)]});
+assert.match(fold().textContent, /Earlier goal 20/);
+render({...sessionReport, sessions: [{identity: 'session-21', bound_set: [machine], session_state: 'running'}]});
+const refreshed = sent.at(-1);
+assert.notEqual(refreshed.request, historyLater.request);
+receive(historyLater, {count: 21, sessions: [historyRow(20)]});
+assert.doesNotMatch(fold().textContent, /Earlier goal 20/);
+receive(refreshed, {count: 21, sessions: [historyRow(20)]});
+assert.match(fold().textContent, /Earlier goal 20/);
+select(0);
+const closing = fold();
+const whileClosing = sent.at(-1);
+closing.open = false;
+receive(whileClosing, {count: 21, sessions: Array.from({length: 20}, (_, rank) => historyRow(rank))});
+closing.toggle();
+assert.equal(fold().open, false);
+assert.doesNotMatch(fold().textContent, /Earlier goal 0/);
+fold().open = true;
+fold().toggle();
+const reopenedHistory = sent.at(-1);
+assert.notEqual(reopenedHistory.request, whileClosing.request, 'reopening after a late reply requests fresh rows');
+receive(reopenedHistory, {count: 21, sessions: Array.from({length: 20}, (_, rank) => historyRow(rank))});
+assert.match(fold().textContent, /Earlier goal 0/);
+select(1);
+const beforeLock = sent.at(-1);
+render({state: 'locked'});
+receive(beforeLock, {count: 21, sessions: Array.from({length: 20}, (_, rank) => historyRow(rank))});
+assert.equal(fold(), null);
 console.log('task history page: disclosure, order, paging, open-card refresh and lifecycle fencing passed');

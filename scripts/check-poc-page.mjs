@@ -10,6 +10,13 @@ import {completionCases, completionProof, minimum} from './completion-page.mjs';
 import {layoutCases, layoutObserver, fixtureLayout, publicKeysLayout} from './layout-page.mjs';
 import {creditCases, creditId, fixtureCredit, creditProof} from './credit-page.mjs';
 import {taskHistoryFixtureKey, taskHistoryProof} from '../tests/task-history-browser.mjs';
+import {sessionHistoryProof} from '../tests/session-history-browser.mjs';
+
+async function readFixtureInspection({evaluate, message, wait}) {
+ await evaluate('fixtureEvents=fixtureEvents.filter(e=>!e.fixture_inspect)');
+ await message({fixture:{inspect:true}});
+ return wait('fixtureEvents.find(e=>e.fixture_inspect)?.fixture_inspect');
+}
 
 async function resumeProof(c) {
  const {name,info,inferenceEndpoint,call,sessionId,evaluate,invoke,wait,click,message,hold,point,release,configure,check,control,observerSource,pageOrigin}=c;
@@ -55,7 +62,8 @@ async function resumeProof(c) {
   await point('poc_start_committed');await reopen('loss');
   const saved=await evaluate('fixtureReports.at(-1).tasks[0]');
   check(saved.checks.length===0&&saved.limits.requests===100&&saved.limits.steps===200,'lost Start reply replays goal-only task and limits');
-  check(await evaluate("fixtureReports.at(-1).mode_acceptances.some(a=>a.session===fixtureReports.at(-1).tasks[0].start_session&&a.mode==='Acting on a goal with no brief')"),'lost Start reply replays committed no-brief acceptance');
+  const inspection=await readFixtureInspection({evaluate,message,wait});
+  check(inspection.mode_acceptances.some(a=>a.session===saved.start_session&&a.mode==='Acting on a goal with no brief'),'lost Start reply replays committed no-brief acceptance');
   await configure(normal);await wait("document.querySelector('[data-requirements-decision=approve]')");
   const recovered=await control({inspect:true});
   check(recovered.inference_requests===1&&recovered.launches.length===1&&recovered.launches[0].command==='ss -H -n -l -t -u','interrupted Start resumes its accepted request and proposes the missing machine declaration after the single harness listeners read');
@@ -73,6 +81,7 @@ async function resumeProof(c) {
   check((await journal()).records===before.records&&await evaluate(`JSON.stringify(fixtureReports.at(-1).tasks[0])===${JSON.stringify(JSON.stringify(original))}`),'repeated Start preserves original task, goal, checks and acceptance without another record');
  }
  const session=await evaluate('fixtureReports.at(-1).sessions[0].identity');
+ const selectedEnd=`fixtureReports.at(-1)?.tasks?.some(task=>task.start_session===${JSON.stringify(session)} && task.session_ended===true)`;
  await observe('session');
  check(await evaluate("document.querySelector('#tau-poc-targets').textContent.includes('model-a')"),'Start session displays admitted model and machine');
  
@@ -180,7 +189,8 @@ async function resumeProof(c) {
   await wait("fixtureReports.at(-1)?.tasks?.[0]?.status==='complete'");
   const task=await evaluate('fixtureReports.at(-1).tasks[0]');
   check(task.requests===13 && task.steps===15 && task.limits.requests===100 && task.limits.steps===200,'one Start and requirements approval complete beyond the former ten-request allowance');
-  check(await evaluate("!document.querySelector('[data-goal-accept]') && fixtureReports.at(-1).tasks.length===1 && fixtureReports.at(-1).mode_acceptances.some(a=>a.session===fixtureReports.at(-1).tasks[0].start_session)"),'durable acceptance and one task without a separate no-brief press');
+  const inspection=await readFixtureInspection({evaluate,message,wait});
+  check(await evaluate("!document.querySelector('[data-goal-accept]') && fixtureReports.at(-1).tasks.length===1")&&inspection.mode_acceptances.some(a=>a.session===inspection.tasks[0].start_session),'durable acceptance and one task without a separate no-brief press');
   const snapshots=await evaluate('fixtureEvents.filter(e=>e.fixture_model_admission).map(e=>e.fixture_model_admission)');
   check(snapshots.length===13 && snapshots.every(s=>s.accepted),'acceptance is committed before every loopback model request');
   return;
@@ -193,7 +203,7 @@ async function resumeProof(c) {
   await point('poc_inference_writer');
   const beforeEnd=await journal();
   const beforeEndActions=await evaluate('fixtureEvents.filter(e=>e.fixture_action_complete).length');
-  await click('[data-end-session]');await wait('fixtureReports.at(-1)?.sessions?.[0]?.session_state===\'ended\'');
+  await click('[data-end-session]');await wait(selectedEnd);
   await wait(`fixtureEvents.filter(e=>e.fixture_action_complete).length>${beforeEndActions}`);
   const beforeReturnActions=await evaluate('fixtureEvents.filter(e=>e.fixture_action_complete).length');
   await release('poc_inference_writer');
@@ -201,7 +211,7 @@ async function resumeProof(c) {
   check((await control({inspect:true})).inference_requests===1,'original-session check refuses a direct fetch queued before End');
   check((await journal()).poc_pauses===beforeEnd.poc_pauses,'ended invocation appends no late Pause');
   await reopen();
-  check(await evaluate('fixtureReports.at(-1).sessions[0].session_state===\'ended\''),'End survives reopen without inference credentials');
+  check(await evaluate(selectedEnd),'End survives reopen without inference credentials');
   return;
  }
  await wait('fixtureReports.at(-1)?.tasks?.[0]?.pending');
@@ -218,7 +228,7 @@ async function resumeProof(c) {
  check(launched.launches.length===2 && launched.launches[1].job===job,'one original remote launch');
  check(await evaluate("document.querySelectorAll('[data-pending-assumption]').length===0"),'running work offers no pending assumption');
  if(name==='resume-end') {
-  await click('[data-end-session]');await wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+  await click('[data-end-session]');await wait(selectedEnd);
   let stopped;
   for(let n=0;n<200;n++) {
    stopped=await control({inspect:true});
@@ -228,7 +238,7 @@ async function resumeProof(c) {
   check(stopped.ssh_ends===stopped.ssh_connections,'durable selected End closes the active browser transport');
   check(stopped.launches.length===2 && stopped.inference_requests===2,'End does not repeat the accepted job or request more inference');
   await reopen();
-  check(await evaluate('fixtureReports.at(-1).sessions[0].session_state===\'ended\' && fixtureReports.at(-1).tasks[0].pending!==null'),'replay preserves End and the unresolved remote-job history without keys');
+  check(await evaluate(`${selectedEnd} && fixtureReports.at(-1).tasks[0].pending!==null`),'replay preserves End and the unresolved remote-job history without keys');
   await control({release:true});
   return;
  }
@@ -267,7 +277,7 @@ async function resumeProof(c) {
   await release('poc_end_committed');
   await otherWait("document.querySelector('#tau-store')?.dataset.state==='locked'");
   await otherEval("document.querySelector('#tau-passphrase').value='durable fixture passphrase';document.querySelector('#tau-unlock').click()");
-  await otherWait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+  await otherWait(selectedEnd);
   check(await evaluate('retiringWorker.fixtureTerminated===true'),'successor acquires only after retirement acknowledgement and confirmed termination');
   check((await control({inspect:true})).launches.filter(j=>j.job===job).length===1,'held End neither repeats nor cancels the original remote job');
   await control({release:true});
@@ -348,11 +358,11 @@ async function resumeProof(c) {
   check(await evaluate("!document.querySelector('[data-end-session]').disabled"),'a fresh End control remains available during suspension');
  }
  await click('[data-end-session]');
- await wait(name==='resume-freeze' ? 'fixtureReports.at(-1)?.endable_sessions?.length===0' : "fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+ await wait(name==='resume-freeze' ? 'fixtureReports.at(-1)?.endable_sessions?.length===0' : selectedEnd);
  await observe('ended');
  await reopen();
  await observe('reopened-ended');
- check(await evaluate('fixtureReports.at(-1).sessions[0].session_state===\'ended\' && fixtureReports.at(-1).tasks[0].status===\'complete\''),'selected End survives reopening with its task history');
+ check(await evaluate(`${selectedEnd} && fixtureReports.at(-1).tasks[0].status==='complete'`),'selected End survives reopening with its task history');
  check((await control({inspect:true})).launches.filter(j=>j.job===job).length===1,'reopening ended history launches nothing');
 }
 
@@ -499,7 +509,7 @@ const startCases=[...completionCases,'browser-close','start-defaults','start-app
 if(name==='list-start'){console.log(JSON.stringify(startCases));process.exit(0);}
 const resumeCases=[...startCases,...pendingCases,'resume-lock','resume-reload','resume-loss','resume-stale-fetch','resume-freeze','resume-append','resume-approval','resume-end','resume-configuration'];
 const realResume=resumeCases.includes(name) || creditCase || layoutCases.includes(name);
-if (![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history'].includes(name)) throw Error('unknown page case');
+if (![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history','session-history'].includes(name)) throw Error('unknown page case');
 const keyless=['goal-span','job-span','first-key','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','mismatched-terminal'].includes(name);
 const fixture = spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer', ['poc-fixtures'], {stdio:['pipe','pipe','inherit']});
 const lines = createInterface({input:fixture.stdout});
@@ -529,7 +539,7 @@ globalThis.fetch=async(input,options)=>{
  }
  if(request.url.startsWith(location.origin+'/'))return originalFetch(input,options);
  if(globalThis.fixtureCreditRefusal && request.url===${JSON.stringify(inferenceEndpoint)})return new Response(JSON.stringify({error:fixtureCreditRefusal.error}),{status:fixtureCreditRefusal.status});
- if(${realResume} && request.url===${JSON.stringify(inferenceEndpoint)}){const report=JSON.parse(await fixtureApi.open());postMessage({fixture_model_admission:{accepted:report.tasks?.every(task=>report.mode_acceptances?.some(a=>a.session===task.start_session&&a.mode==='Acting on a goal with no brief'))}});return originalFetch(input,options);}
+ if(${realResume} && request.url===${JSON.stringify(inferenceEndpoint)}){const report=JSON.parse(await fixtureApi.store_state());postMessage({fixture_model_admission:{accepted:report.tasks?.every(task=>report.mode_acceptances?.some(a=>a.session===task.start_session&&a.mode==='Acting on a goal with no brief'))}});return originalFetch(input,options);}
  if(request.url!=='https://inference.invalid/v1/chat/completions')throw Error('external request refused');
  const body=JSON.parse(await request.text());
  const machine='machine-a';
@@ -551,6 +561,16 @@ onmessage=async event=>{
  if(value.publish){const report=JSON.parse(await fixtureApi.open());report.goal_outcome={session:value.publish,outcome:{done:true}};await fixtureApi.publish_report(fixtureApi.publication_generation(),value.publish,JSON.stringify(report));return;}
  if(value.approval_neighbor){const report=await fixtureApi.test_approval_neighbor();await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);postMessage({fixture_neighbor:true});return;}
  if(value.task_history){const report=await fixtureApi.test_task_history(value.task_history==='update');await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);return;}
+ if(value.session_history==='progress'){await fixtureApi.publish_report(fixtureApi.publication_generation(),'history-fixture-23','{}');return;}
+ if(value.session_history==='arm-retirement'){
+  const armed=await fixtureApi.test_inference_account(new TextEncoder().encode('history-fixture-account'));
+  postMessage({fixture_session_history_armed:armed});return;
+ }
+ if(value.session_history==='retire'){
+  await fixtureApi.test_session_transition('history-fixture-23','exhausted');
+  postMessage({fixture_session_history_retired:true});return;
+ }
+ if(value.session_history){const report=await fixtureApi.test_session_history(value.session_history);await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);return;}
  if(value.pending_context){const report=await fixtureApi.test_pending_context(value.kind);await fixtureApi.publish_report(fixtureApi.publication_generation(),value.pending_context,report);return;}
  if(value.probe){postMessage({fixture_protected:JSON.parse(await fixtureApi.test_poc_protect_output(JSON.stringify(value.probe)))});return;}
  if(value.credential){await fixtureApi.test_poc_register_credential(new TextEncoder().encode(value.credential));postMessage({fixture_registered:true});return;}
@@ -594,7 +614,7 @@ const server=createServer(async(req,res)=>{
     assert.ok(data.toString().includes(start),'leftover read completion hook exists');
     data=data.toString().replace(start,'const leftoverLine = async () => { await readLeftoverLine(); postMessage({fixture_leftover_complete:true}); }; const readLeftoverLine = async () =>');
    }
-   if(name.startsWith('credit-restart-'))data=data.toString().replace('const value = JSON.parse(await credit_request(JSON.stringify(data.credit_request)));', `const value = JSON.parse(await credit_request(JSON.stringify(data.credit_request))); if(data.credit_request.action==='start'){value.tasks?.sort((a,b)=>Number(value.sessions.some(s=>s.identity===b.start_session&&s.session_state==='ended'))-Number(value.sessions.some(s=>s.identity===a.start_session&&s.session_state==='ended')));postMessage({fixture_start_order:value.tasks?.map(t=>t.start_session)});}`);
+   if(name.startsWith('credit-restart-'))data=data.toString().replace('const value = JSON.parse(await credit_request(JSON.stringify(data.credit_request)));', `const value = JSON.parse(await credit_request(JSON.stringify(data.credit_request))); if(data.credit_request.action==='start'){value.tasks?.sort((a,b)=>Number(b.session_ended===true)-Number(a.session_ended===true));postMessage({fixture_start_order:value.tasks?.map(t=>t.start_session)});}`);
    assert.ok(data.toString().includes('const finalGeneration = publication_generation();'),'goal return hook exists');
    assert.ok(data.toString().includes('await publication.publish(generation, session, report);'),'task return hook exists');
    data=(credit.state.clockMs===undefined?'':`Date.now=()=>${credit.state.clockMs};\n`)+injection+data.toString()
@@ -677,6 +697,10 @@ try{
  if(!keyless&&!['resolver','configuration'].includes(name)) {await configure(name==='task-history'?taskHistoryFixtureKey:normal);await wait(`document.querySelector('#tau-poc-key-status').textContent==='Key set.'`);}
  await invoke(info=>{for(const [id,value]of Object.entries({machine:'machine-a',relay:info.relay,profile:'v1',host:'127.0.0.1',port:info.port,user:'tracer',elevation:'none',pin:info.pin,class:'no'}))document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-approve-existing').checked=document.querySelector('#tau-poc-approve-access').checked=true;document.querySelector('#tau-poc-target-form').requestSubmit();},info);
  await wait(`fixtureReports.at(-1)?.poc_targets?.length===1`);
+ if(name==='session-history'){
+  await sessionHistoryProof({evaluate,invoke,wait,click,message,configure,check});
+  await evaluate('fixtureWorkers.at(-1).terminate()');await closeBrowser(browser,()=>call('Browser.close'));
+ } else {
  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());
  const keys=await wait(`fixtureReports.at(-1)?.poc_keys`);check((await control({keys})).installed,'fixture keys installed from page');
  // Acceptance without configuration first pauses before a command. Requirements remain explicit.
@@ -754,7 +778,7 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
    check(restored.sessions.some(s=>s.identity===restored.tasks[0].start_session),'unlock restores the original session');
   };
   const conf=async key=>{const before=await evaluate('fixtureReports.length');await configure(key);await wait('fixtureReports.length>'+before);return evaluate('fixtureReports.at(-1)');};
-  const acceptActing=async()=>{check(await evaluate('fixtureReports.at(-1).mode_acceptances.some(a=>a.session===fixtureReports.at(-1).tasks[0].start_session)'),'original no-brief approval is retained');};
+  const acceptActing=async()=>{const inspection=await readFixtureInspection({evaluate,message,wait});check(inspection.mode_acceptances.some(a=>a.session===inspection.tasks[0].start_session),'original no-brief approval is retained');};
 
  if(name==='resume-envelopes') {
   const original=await evaluate('fixtureReports.at(-1)');
@@ -1081,6 +1105,7 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
  console.log(JSON.stringify({case:name,fixture:await control({inspect:true})}));
  await evaluate('fixtureWorkers.at(-1).terminate()');
  await closeBrowser(browser,()=>call('Browser.close'));
+ }
  }
  }
 }finally{

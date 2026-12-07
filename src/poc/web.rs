@@ -1797,12 +1797,13 @@ impl Default for TaskPublication {
     }
 }
 
-/// Read task details or an earlier page under the writer without restoring action authority.
+/// Read task details or a history page under the writer without restoring action authority.
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn publish_task_details(
     generation: u64,
     id: Option<String>,
     page: Option<u32>,
+    machine: Option<String>,
     request: String,
 ) -> bool {
     let local = local();
@@ -1810,8 +1811,11 @@ pub async fn publish_task_details(
     let owner = crate::lifecycle::owner();
     // The ended report retains durable summaries. The same read-only projection
     // supplies the rest of those summaries, never an actionable full card.
-    let ending_read_refused =
-        || crate::harness::inference::ending() && !(page.is_some() && owner.state() == "ended");
+    let ended_task_page = page.is_some() && machine.is_none();
+    let ending_read_refused = || {
+        (machine.is_some() && (owner.state() == "ended" || !VISIBLE.get()))
+            || crate::harness::inference::ending() && !(ended_task_page && owner.state() == "ended")
+    };
     if generation != owner.generation()
         || owner.state() == "reconciling"
         || ending_read_refused()
@@ -1822,8 +1826,8 @@ pub async fn publish_task_details(
     let Some(store) = writer.store() else {
         return false;
     };
-    let protected = match (id, page) {
-        (Some(id), None) => store.poc_task_details_view(&id).ok().and_then(|task| {
+    let protected = match (id, page, machine.as_deref()) {
+        (Some(id), None, None) => store.poc_task_details_view(&id).ok().and_then(|task| {
             let value = serde_json::json!({"task_details":{"id":id,"request":request,
                 "generation":generation.to_string(),"task":task}});
             let protected = store.protect_page_publication(&value).ok()?;
@@ -1834,7 +1838,10 @@ pub async fn publish_task_details(
                 && protected["task_details"]["task"]["id"] == id)
                 .then_some(protected)
         }),
-        (None, Some(page)) => store.protect_task_history_page(generation, page, &request),
+        (None, Some(page), None) => store.protect_task_history_page(generation, page, &request),
+        (None, Some(page), Some(machine)) => {
+            store.protect_session_history_page(generation, machine, page, &request)
+        }
         _ => return false,
     };
     let protected = if let Some(protected) = protected {

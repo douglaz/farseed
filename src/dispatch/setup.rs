@@ -409,11 +409,34 @@ impl Dispatch {
 
     /// Page-safe projection: allocation family and index, never the seed identifier.
     pub fn setup_view(&self) -> serde_json::Value {
-        let machines: Vec<_> = self.approved_entries.values().map(|m| serde_json::json!({
-            "entry": m.approved.entry, "family": m.approved.identity.family, "index": m.approved.identity.index,
-            "answer": m.answer, "class": m.class, "access": m.approved.access,
-            "declaration": m.declaration, "requirements": m.requirements,
-        })).collect();
-        serde_json::Value::Array(machines)
+        self.setup_view_with(|m, row| row["requirements"] = serde_json::json!(m.requirements))
+    }
+
+    pub(crate) fn setup_report(
+        &self,
+        earlier_sessions: impl Fn(&str) -> usize,
+    ) -> serde_json::Value {
+        self.setup_view_with(|m, row| {
+            row["requirements_count"] = m.requirements.len().into();
+            row["class_tightened"] = (m.answer == Some(ClassAnswer::No)
+                && m.class == Some(MachineClass::MultiTenant))
+            .into();
+            row["earlier_session_count"] = earlier_sessions(&m.approved.entry.machine).into();
+        })
+    }
+
+    fn setup_view_with(
+        &self,
+        add: impl Fn(&ApprovedMachine, &mut serde_json::Value),
+    ) -> serde_json::Value {
+        self.approved_entries.values().map(|m| {
+            let mut row = serde_json::json!({
+                "entry": m.approved.entry, "family": m.approved.identity.family, "index": m.approved.identity.index,
+                "answer": m.answer, "class": m.class, "access": m.approved.access,
+                "declaration": m.declaration,
+            });
+            add(m, &mut row);
+            row
+        }).collect::<Vec<_>>().into()
     }
 }

@@ -209,6 +209,242 @@ fn jb6_report_delivery_visits_each_record_once_and_keeps_late_evidence() {
 }
 
 #[test]
+fn routine_publications_keep_fixed_setup_and_live_session_with_more_history() {
+    let (mut store, live) = ready();
+    approve(&mut store, &live, ad_hoc_minimum(), 1);
+    store.fixture_requirements("fixture-other");
+    let mut local = Local::new(MemoryStorage::default(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let publications = |local: &Local<_, _>| {
+        let entry = local.report(None);
+        let progress = serde_json::from_str::<Value>(&local.encode_report(local.report(None)))
+            .expect("progress report encodes");
+        [entry, progress]
+    };
+    let before = publications(&local);
+    let store = local.store().unwrap();
+    for n in 0..25 {
+        let session = block_on(store.admit_fixture("fixture-other")).unwrap();
+        block_on(store.enter_goal(&session, format!("older fixture goal {n}"), None)).unwrap();
+        block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+        let proposal = Proposal::Declaration {
+            machine: "fixture-other".into(),
+            declaration: ad_hoc_minimum(),
+        };
+        block_on(
+            store.setup_record(crate::dispatch::SetupRecord::Requirements(Box::new(
+                ApprovalRecord {
+                    session: session.clone(),
+                    candidate: 1,
+                    access: store.dispatch.approved_entries["fixture-other"]
+                        .approved
+                        .access
+                        .clone()
+                        .unwrap(),
+                    proposal,
+                },
+            ))),
+        )
+        .unwrap();
+        block_on(store.end_session(&session)).unwrap();
+    }
+    for (mut before, mut after) in before.into_iter().zip(publications(&local)) {
+        assert_eq!(after["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(after["sessions"], before["sessions"]);
+        assert_eq!(after["sessions"][0]["identity"], live);
+        assert_eq!(after["setup"].as_array().unwrap().len(), 2);
+        assert_eq!(after["setup"][1]["requirements_count"], 26);
+        assert_eq!(after["setup"][1]["earlier_session_count"], 25);
+        assert_eq!(after["goal_count"], 26);
+        assert_eq!(after["mode_acceptance_count"], 26);
+        assert_eq!(after["exposure_count"], 26);
+        for field in ["goals", "mode_acceptances", "exposure_ledger"] {
+            assert!(after.get(field).is_none(), "{field}");
+        }
+        for row in after["setup"].as_array().unwrap() {
+            assert!(row.get("requirements").is_none());
+        }
+        assert_eq!(
+            after["setup"][1]["declaration"],
+            serde_json::to_value(ad_hoc_minimum()).unwrap()
+        );
+        for report in [&mut before, &mut after] {
+            for row in report["setup"].as_array_mut().unwrap() {
+                let row = row.as_object_mut().unwrap();
+                row.remove("requirements_count");
+                row.remove("earlier_session_count");
+            }
+        }
+        assert_eq!(before["setup"], after["setup"]);
+    }
+}
+
+#[test]
+fn clock_retirement_invalidates_the_published_session_history_window() {
+    let store = crate::store::inference::tests::ready();
+    let session = store.sessions.last().unwrap().identity.clone();
+    let mut local = Local::new(MemoryStorage::default(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let read = |store: &Store<MemoryStorage>| {
+        store.protect_session_history_page(store.authority.generation(), "fixture", 0, "request")
+    };
+
+    local.report(None);
+    let store = local.store().unwrap();
+    assert_eq!(read(store).unwrap()["task_details"]["count"], 0);
+    let position = store.next;
+    let generation = store.authority.generation();
+    store
+        .synthetic_session_transition(&session, "exhausted")
+        .unwrap();
+    assert_eq!(store.next, position);
+    assert_eq!(store.authority.generation(), generation);
+    assert!(
+        read(store).is_none(),
+        "retirement invalidates the old report"
+    );
+
+    let report = local.report(None);
+    assert_eq!(report["setup"][0]["earlier_session_count"], 1);
+    let fresh = read(local.store().unwrap()).unwrap();
+    assert_eq!(fresh["task_details"]["count"], 1);
+    assert_eq!(fresh["task_details"]["sessions"][0]["identity"], session);
+}
+
+#[test]
+fn ended_session_pages_read_protected_rows_in_admission_order() {
+    let (store, _) = ready();
+    let mut local = Local::new(MemoryStorage::default(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let read = |store: &Store<MemoryStorage>, machine, page| {
+        store.protect_session_history_page(
+            store.authority.generation(),
+            machine,
+            page,
+            "fixture-request",
+        )
+    };
+    local.report(None);
+    let store = local.store().unwrap();
+    let empty = read(store, "fixture-other", 0).unwrap();
+    assert_eq!(empty["task_details"]["sessions"], json!([]));
+    assert_eq!(empty["task_details"]["count"], 0);
+    let held = "held-value-in-an-ended-session-fixture";
+    let mut ids = Vec::new();
+    for n in 0..25 {
+        let session = block_on(store.admit_fixture("fixture-other")).unwrap();
+        let goal = if n == 0 {
+            held.to_string()
+        } else {
+            format!("earlier goal {n}")
+        };
+        block_on(store.enter_goal(&session, goal, None)).unwrap();
+        block_on(store.end_session(&session)).unwrap();
+        ids.push(session);
+    }
+    block_on(
+        store.set_inference_account(crate::credential::InferenceAccountCredential::new(
+            held.as_bytes().to_vec(),
+        )),
+    )
+    .unwrap();
+    assert!(
+        read(store, "fixture-other", 0).is_none(),
+        "the report window predates these bindings and End records"
+    );
+    local.report(None);
+    let store = local.store().unwrap();
+    goals::INDEXED_GOAL_HITS.with(|hits| hits.set(0));
+    let first = read(store, "fixture-other", 0).unwrap();
+    let later = read(store, "fixture-other", 1).unwrap();
+    assert_eq!(first["task_details"]["count"], 25);
+    assert_eq!(
+        first["task_details"]["sessions"][0]["goal"]["text"],
+        "<redacted>"
+    );
+    assert!(!first.to_string().contains(held));
+    for (reply, expected) in [(first, &ids[..20]), (later, &ids[20..])] {
+        let rows = reply["task_details"]["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        for (row, id) in rows.iter().zip(expected) {
+            assert_eq!(row["identity"], *id);
+            assert_eq!(row["session_state"], "ended");
+        }
+    }
+    goals::INDEXED_GOAL_HITS.with(|hits| assert_eq!(hits.get(), 25));
+    let next = block_on(store.admit_fixture("fixture-other")).unwrap();
+    assert!(
+        read(store, "fixture-other", 1).is_none(),
+        "a new binding invalidates the old window"
+    );
+    let report = local.report(None);
+    assert_eq!(report["sessions"][1]["identity"], next);
+    let store = local.store().unwrap();
+    assert_eq!(
+        read(store, "fixture-other", 1).unwrap()["task_details"]["sessions"][4]["identity"],
+        ids[24]
+    );
+    assert!(
+        store
+            .protect_session_history_page(
+                store.authority.generation() + 1,
+                "fixture-other",
+                1,
+                "fixture-request"
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn approved_setup_delivery_and_direct_export_keep_the_journaled_declarations() {
+    let (mut store, prior) = ready();
+    let mut old = ad_hoc_minimum();
+    let Field::Value(services) = &mut old.services else {
+        panic!("fixture declares services")
+    };
+    services.push(service("earlier-service", Lifecycle::RunningAtDelivery));
+    approve(&mut store, &prior, old.clone(), 1);
+    check(&mut store, &prior, clean());
+    block_on(store.end_session(&prior)).unwrap();
+    let live = block_on(store.admit_fixture("fixture")).unwrap();
+    block_on(store.enter_goal(&live, "approve a revised service".into(), None)).unwrap();
+    block_on(store.accept_mode(&live, Mode::NoBrief)).unwrap();
+    let current = ad_hoc_minimum();
+    approve(&mut store, &live, current.clone(), 1);
+    let mut local = Local::new(MemoryStorage::default(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(reopen(&store)));
+    let report = local.report(None);
+    assert_eq!(report["setup"][0]["declaration"], json!(current));
+    assert!(report["setup"][0].get("requirements").is_none());
+    let export = local.inspect();
+    assert_eq!(
+        export["setup"][0]["requirements"][0]["proposal"]["declaration"],
+        json!(old)
+    );
+    assert_eq!(
+        export["setup"][0]["requirements"][1]["proposal"]["declaration"],
+        json!(current)
+    );
+    assert_eq!(export["sessions"][0]["identity"], prior);
+    assert_eq!(export["goals"].as_array().unwrap().len(), 2);
+    assert_eq!(export["mode_acceptances"].as_array().unwrap().len(), 2);
+    assert_eq!(export["exposure_ledger"].as_array().unwrap().len(), 2);
+    let store = local.store().unwrap();
+    let authority = store.delivery_authority(&live, "fixture").unwrap();
+    assert_eq!(authority.requirements, 2);
+    assert_eq!(authority.declaration, current);
+    assert_eq!(
+        view(store)["last_check"]["authority"]["declaration"],
+        json!(old)
+    );
+    let record = store.dispatch.approved_entries["fixture"].requirements[0].clone();
+    let result =
+        block_on(store.setup_record(crate::dispatch::SetupRecord::Requirements(Box::new(record))));
+    assert_eq!(result.unwrap_err(), "repeated requirements approval");
+}
+
+#[test]
 fn jb6_report_resolves_each_session_goal_once() {
     for count in [4, 32] {
         let (mut store, mut session) = ready();
@@ -224,15 +460,15 @@ fn jb6_report_resolves_each_session_goal_once() {
         let report = local.try_build_report(None).unwrap();
         let store = local.store().unwrap();
         let sessions = report["sessions"].as_array().unwrap();
-        assert_eq!(sessions.len(), count + 1);
-        for (row, session) in sessions.iter().zip(&store.sessions) {
+        assert_eq!(sessions.len(), 2);
+        for row in sessions {
             let scanning_goal = store
                 .goals
                 .iter()
-                .find(|goal| goal.session == session.identity);
+                .find(|goal| row["identity"] == goal.session);
             assert_eq!(row["goal"], serde_json::to_value(scanning_goal).unwrap());
         }
-        goals::INDEXED_GOAL_HITS.with(|hits| assert_eq!(hits.get(), count));
+        goals::INDEXED_GOAL_HITS.with(|hits| assert_eq!(hits.get(), 1));
     }
 }
 fn stopped() -> (Declaration, Measurements) {
