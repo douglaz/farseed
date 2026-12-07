@@ -562,6 +562,14 @@ onmessage=async event=>{
  if(value.approval_neighbor){const report=await fixtureApi.test_approval_neighbor();await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);postMessage({fixture_neighbor:true});return;}
  if(value.task_history){const report=await fixtureApi.test_task_history(value.task_history==='update');await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);return;}
  if(value.session_history==='progress'){await fixtureApi.publish_report(fixtureApi.publication_generation(),'history-fixture-23','{}');return;}
+ if(value.session_history==='arm-retirement'){
+  const armed=await fixtureApi.test_inference_account(new TextEncoder().encode('history-fixture-account'));
+  postMessage({fixture_session_history_armed:armed});return;
+ }
+ if(value.session_history==='retire'){
+  await fixtureApi.test_session_transition('history-fixture-23','exhausted');
+  postMessage({fixture_session_history_retired:true});return;
+ }
  if(value.session_history){const report=await fixtureApi.test_session_history(value.session_history);await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);return;}
  if(value.pending_context){const report=await fixtureApi.test_pending_context(value.kind);await fixtureApi.publish_report(fixtureApi.publication_generation(),value.pending_context,report);return;}
  if(value.probe){postMessage({fixture_protected:JSON.parse(await fixtureApi.test_poc_protect_output(JSON.stringify(value.probe)))});return;}

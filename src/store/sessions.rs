@@ -34,6 +34,7 @@ impl<S: Storage> Store<S> {
         if let Some(session) = self.stored_session(&end.session) {
             session.ended.set(true);
             session.given.borrow_mut().clear();
+            self.invalidate_session_history();
         }
         Ok(())
     }

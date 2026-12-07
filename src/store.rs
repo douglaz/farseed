@@ -537,8 +537,8 @@ pub struct Store<S> {
     #[cfg(any(target_arch = "wasm32", test))]
     poc_earlier_tasks: std::cell::RefCell<Option<EarlierTaskIndex>>,
     #[cfg(any(target_arch = "wasm32", test))]
-    // Generation and journal position of the most recent routine session projection.
-    session_history_snapshot: std::cell::Cell<Option<(u64, u64)>>,
+    // Generation of the routine report that described the current session index.
+    session_history_generation: std::cell::Cell<Option<u64>>,
     /// Memory-only diagnostics; never substitute for a journaled task transition.
     #[cfg(target_arch = "wasm32")]
     poc_reconciliation_failures: std::collections::BTreeMap<String, (u64, String)>,
@@ -729,7 +729,7 @@ impl<S: Storage> Store<S> {
             #[cfg(any(target_arch = "wasm32", test))]
             poc_earlier_tasks: Default::default(),
             #[cfg(any(target_arch = "wasm32", test))]
-            session_history_snapshot: Default::default(),
+            session_history_generation: Default::default(),
             #[cfg(target_arch = "wasm32")]
             poc_reconciliation_failures: Default::default(),
             pending_requirements: Default::default(),
@@ -1043,6 +1043,12 @@ impl<S: Storage> Store<S> {
             .entry(session.identity.clone())
             .or_insert(self.sessions.len());
         self.sessions.push(Rc::new(session));
+        self.invalidate_session_history();
+    }
+
+    fn invalidate_session_history(&self) {
+        #[cfg(any(target_arch = "wasm32", test))]
+        self.session_history_generation.set(None);
     }
 
     fn stored_session(&self, session: &str) -> Option<&Rc<Session>> {
@@ -1076,8 +1082,10 @@ impl<S: Storage> Store<S> {
         page: u32,
         request: &str,
     ) -> Option<Value> {
+        // A compact report describes the session index. Other journal appends
+        // leave that window open, and each reply projects the current row facts.
         if generation != self.authority.generation()
-            || self.session_history_snapshot.get() != Some((generation, self.next))
+            || self.session_history_generation.get() != Some(generation)
             || !self.dispatch.approved_entries.contains_key(machine)
         {
             return None;
@@ -3537,8 +3545,8 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         #[cfg(any(target_arch = "wasm32", test))]
         if !include_history {
             store
-                .session_history_snapshot
-                .set(Some((store.authority.generation(), store.next)));
+                .session_history_generation
+                .set(Some(store.authority.generation()));
         }
         Ok(report)
     }

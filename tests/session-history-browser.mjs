@@ -94,6 +94,31 @@ export async function sessionHistoryProof({evaluate, invoke, wait, click, messag
   await invoke(() => historyReply.receiver.call(historyReply.worker, historyReply.event));
   await wait(`${history}?.querySelectorAll('pre').length===20`);
 
+  await invoke(() => { historyReply.worker.onmessage = historyReply.receiver; });
+  await message({fixture: {session_history: 'arm-retirement'}});
+  await wait('fixtureEvents.some(event=>event.fixture_session_history_armed === true)');
+  const armed = await publishProgress();
+  check(armed.sessions[0].inference_limits.state === 'running', 'the current report shows the bounded session as live');
+  await click(fold + ' [data-session-history-page="1"]');
+  await wait(`${history}?.querySelectorAll('pre').length===3`);
+  await message({fixture: {session_history: 'retire'}});
+  await wait('fixtureEvents.some(event=>event.fixture_session_history_retired)');
+  await wait(`${history}?.textContent.includes('24 earlier sessions ended') && ${history}.querySelectorAll('pre').length===4`);
+  const retired = await evaluate(reply(1));
+  check(retired.count === 24 && retired.sessions.at(-1).identity === 'history-fixture-23' &&
+    !await evaluate("document.querySelector('[data-goal-card=history-fixture-23]')"),
+    'clock retirement refreshes open history without an unrelated action');
+
+  const reports = await evaluate('fixtureReports.length');
+  await message({fixture: {append_credit_probe: '686973746f7279'}});
+  await wait('fixtureEvents.some(event=>event.fixture_credit_probe?.refused===false)');
+  await click(fold + ' > summary');
+  await wait(`!${history}?.open && !${history}?.querySelector('pre')`);
+  await click(fold + ' > summary');
+  await wait(`${history}?.querySelectorAll('pre').length===20`);
+  check(await evaluate(`fixtureReports.length===${reports}`),
+    'reopening history remains available after a journal append with no report');
+
   await click('#tau-lock');
   await wait("document.querySelector('#tau-store')?.dataset.state==='locked'");
   await invoke(() => historyReply.receiver.call(historyReply.worker, historyReply.event));

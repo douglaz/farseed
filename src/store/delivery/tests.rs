@@ -280,6 +280,38 @@ fn routine_publications_keep_fixed_setup_and_live_session_with_more_history() {
 }
 
 #[test]
+fn clock_retirement_invalidates_the_published_session_history_window() {
+    let store = crate::store::inference::tests::ready();
+    let session = store.sessions.last().unwrap().identity.clone();
+    let mut local = Local::new(MemoryStorage::default(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let read = |store: &Store<MemoryStorage>| {
+        store.protect_session_history_page(store.authority.generation(), "fixture", 0, "request")
+    };
+
+    local.report(None);
+    let store = local.store().unwrap();
+    assert_eq!(read(store).unwrap()["task_details"]["count"], 0);
+    let position = store.next;
+    let generation = store.authority.generation();
+    store
+        .synthetic_session_transition(&session, "exhausted")
+        .unwrap();
+    assert_eq!(store.next, position);
+    assert_eq!(store.authority.generation(), generation);
+    assert!(
+        read(store).is_none(),
+        "retirement invalidates the old report"
+    );
+
+    let report = local.report(None);
+    assert_eq!(report["setup"][0]["earlier_session_count"], 1);
+    let fresh = read(local.store().unwrap()).unwrap();
+    assert_eq!(fresh["task_details"]["count"], 1);
+    assert_eq!(fresh["task_details"]["sessions"][0]["identity"], session);
+}
+
+#[test]
 fn ended_session_pages_read_protected_rows_in_admission_order() {
     let (store, _) = ready();
     let mut local = Local::new(MemoryStorage::default(), Fixed);
@@ -318,7 +350,7 @@ fn ended_session_pages_read_protected_rows_in_admission_order() {
     .unwrap();
     assert!(
         read(store, "fixture-other", 0).is_none(),
-        "the report window predates these appends"
+        "the report window predates these bindings and End records"
     );
     local.report(None);
     let store = local.store().unwrap();

@@ -376,6 +376,7 @@ impl<S: Storage> Store<S> {
         self.sessions.clear();
         self.sessions_by_id.clear();
         self.sessions_by_machine.clear();
+        self.invalidate_session_history();
         self.inference_revocations()
     }
 
