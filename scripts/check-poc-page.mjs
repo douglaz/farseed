@@ -9,6 +9,7 @@ import {createHash} from 'node:crypto';
 import {completionCases, completionProof, minimum} from './completion-page.mjs';
 import {layoutCases, layoutObserver, fixtureLayout, publicKeysLayout} from './layout-page.mjs';
 import {creditCases, creditId, fixtureCredit, creditProof} from './credit-page.mjs';
+import {taskHistoryFixtureKey, taskHistoryProof} from '../tests/task-history-browser.mjs';
 
 async function resumeProof(c) {
  const {name,info,inferenceEndpoint,call,sessionId,evaluate,invoke,wait,click,message,hold,point,release,configure,check,control,observerSource,pageOrigin}=c;
@@ -498,7 +499,7 @@ const startCases=[...completionCases,'browser-close','start-defaults','start-app
 if(name==='list-start'){console.log(JSON.stringify(startCases));process.exit(0);}
 const resumeCases=[...startCases,...pendingCases,'resume-lock','resume-reload','resume-loss','resume-stale-fetch','resume-freeze','resume-append','resume-approval','resume-end','resume-configuration'];
 const realResume=resumeCases.includes(name) || creditCase || layoutCases.includes(name);
-if (![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress'].includes(name)) throw Error('unknown page case');
+if (![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history'].includes(name)) throw Error('unknown page case');
 const keyless=['goal-span','job-span','first-key','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','mismatched-terminal'].includes(name);
 const fixture = spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer', ['poc-fixtures'], {stdio:['pipe','pipe','inherit']});
 const lines = createInterface({input:fixture.stdout});
@@ -549,6 +550,7 @@ onmessage=async event=>{
  if(value.append_credit_probe){postMessage({fixture_credit_probe:JSON.parse(await fixtureApi.test_credit_append_probe(value.append_credit_probe))});return;}
  if(value.publish){const report=JSON.parse(await fixtureApi.open());report.goal_outcome={session:value.publish,outcome:{done:true}};await fixtureApi.publish_report(fixtureApi.publication_generation(),value.publish,JSON.stringify(report));return;}
  if(value.approval_neighbor){const report=await fixtureApi.test_approval_neighbor();await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);postMessage({fixture_neighbor:true});return;}
+ if(value.task_history){const report=await fixtureApi.test_task_history(value.task_history==='update');await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);return;}
  if(value.pending_context){const report=await fixtureApi.test_pending_context(value.kind);await fixtureApi.publish_report(fixtureApi.publication_generation(),value.pending_context,report);return;}
  if(value.probe){postMessage({fixture_protected:JSON.parse(await fixtureApi.test_poc_protect_output(JSON.stringify(value.probe)))});return;}
  if(value.credential){await fixtureApi.test_poc_register_credential(new TextEncoder().encode(value.credential));postMessage({fixture_registered:true});return;}
@@ -672,7 +674,7 @@ try{
  await click('#tau-seed-backup-answer');await wait(`!document.querySelector('#tau-seed-backup-skip').disabled`);await click('#tau-seed-backup-skip');
  await wait(`!document.querySelector('#tau-poc-inference-form button').disabled`);
  const normal='normal-synthetic-key-482700';
- if(!keyless&&!['resolver','configuration'].includes(name)) {await configure(normal);await wait(`document.querySelector('#tau-poc-key-status').textContent==='Key set.'`);}
+ if(!keyless&&!['resolver','configuration'].includes(name)) {await configure(name==='task-history'?taskHistoryFixtureKey:normal);await wait(`document.querySelector('#tau-poc-key-status').textContent==='Key set.'`);}
  await invoke(info=>{for(const [id,value]of Object.entries({machine:'machine-a',relay:info.relay,profile:'v1',host:'127.0.0.1',port:info.port,user:'tracer',elevation:'none',pin:info.pin,class:'no'}))document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-approve-existing').checked=document.querySelector('#tau-poc-approve-access').checked=true;document.querySelector('#tau-poc-target-form').requestSubmit();},info);
  await wait(`fixtureReports.at(-1)?.poc_targets?.length===1`);
  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());
@@ -680,7 +682,7 @@ try{
  // Acceptance without configuration first pauses before a command. Requirements remain explicit.
  const packageOutput=size=>'Package abc012345 xyz789 installed successfully.\n'.repeat(Math.ceil(size/47)).slice(0,size);
  const output=['rotation','publication','progress','aggregate'].includes(name)?Array.from(new TextEncoder().encode(packageOutput(170000)),b=>b.toString(16).padStart(2,'0')).join(''):packageOutput(2097152);
- const command=name==='job-span'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; printf done`:name==='keyless-collection'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; `+(await control({output})).command:name==='interruption'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; printf installed`:['goal-span','future-revision','resolver','configuration','metadata-key'].includes(name)?'true':name.startsWith('wire-')?'true #'+ 'x'.repeat((name==='wire-12000'?12000:info.largest+(name==='wire-too-long'?1:0))-6):(await control({output})).command;
+ const command=name==='job-span'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; printf done`:name==='keyless-collection'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; `+(await control({output})).command:name==='interruption'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; printf installed`:['goal-span','future-revision','resolver','configuration','metadata-key','task-history'].includes(name)?'true':name.startsWith('wire-')?'true #'+ 'x'.repeat((name==='wire-12000'?12000:info.largest+(name==='wire-too-long'?1:0))-6):(await control({output})).command;
  if(['first-key','first-key-checks','rotation','publication','progress','reload-key','interruption','configuration'].includes(name)||name.startsWith('wire-'))await control({reads:{'listeners-exit':'1'}});
  const selectedCommand=name==='mismatched-terminal'?`find '${info.directory}' -type f -name command -exec sh -c 'printf \"\\n# changed\\n\" >> \"$1\"' _ {} \\; ; printf done`:command;
  await message({fixture:{command:selectedCommand,unconfigured:keyless||['resolver','configuration'].includes(name)}});
@@ -697,7 +699,10 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
  const beforeSetup=await control({inspect:true});
  assert.deepEqual(beforeSetup.launches.map(l=>l.command),['ss -H -n -l -t -u']);
  if(['resolver','configuration'].includes(name))await message({fixture:{clear_model:true}});
- if(name==='approval-refusal') {
+ if(name==='task-history') {
+  await taskHistoryProof({evaluate,invoke,wait,click,message,configure,check});
+  await evaluate('fixtureWorkers.at(-1).terminate()');await closeBrowser(browser,()=>call('Browser.close'));
+ } else if(name==='approval-refusal') {
   const key='"setup":{"requirements":';
   let count=await evaluate('fixtureReports.length');
   await configure(key);await wait('fixtureReports.length>'+count);

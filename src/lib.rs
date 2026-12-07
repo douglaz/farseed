@@ -333,6 +333,20 @@ mod worker {
 
     #[cfg(feature = "tracer")]
     #[wasm_bindgen]
+    pub async fn test_task_history(update: bool) -> String {
+        let local = local();
+        let mut writer = local.lock().await;
+        let result = writer
+            .store()
+            .expect("fixture unlocked")
+            .test_task_history(update);
+        writer
+            .report(result.as_ref().err().map(String::as_str))
+            .to_string()
+    }
+
+    #[cfg(feature = "tracer")]
+    #[wasm_bindgen]
     pub async fn test_approval_neighbor() -> String {
         let local = local();
         let mut writer = local.lock().await;

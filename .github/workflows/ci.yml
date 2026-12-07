@@ -102,7 +102,7 @@ jobs:
           fi
       - name: original-session interruption and stale-work proofs
         run: |
-          for case in resume-lock resume-reload resume-loss resume-stale-fetch resume-freeze resume-approval resume-append resume-end resume-configuration; do
+          for case in task-history resume-lock resume-reload resume-loss resume-stale-fetch resume-freeze resume-approval resume-append resume-end resume-configuration; do
             CHROME="${CHROME:-$(command -v google-chrome)}" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-poc-page.mjs "$case"
           done
       - name: admit this invocation's bounded diagnostics

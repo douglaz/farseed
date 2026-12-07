@@ -124,7 +124,7 @@ async fn publication(
             } else {
                 unlock_marks::measure(unlock_marks::Mark::PublishIncomingProtect, || {
                     measure(cycle, Mark::PublishProtect, || {
-                        store.protect_publication(&value, &[])
+                        store.protect_report_publication(value, false)
                     })
                 })?
             };
@@ -322,6 +322,11 @@ async fn publication(
         })();
         drop(unlock_check_timing);
         if let Err(why) = final_check {
+            if why == crate::poc::wait::PROTECTED_UNAVAILABLE
+                && crate::store::omit_report_delivery_hints(&mut value)
+            {
+                continue;
+            }
             if last_refusal.as_ref() == Some(&why)
                 && value["error"] == "Protected report authority unavailable."
             {

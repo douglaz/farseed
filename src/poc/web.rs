@@ -1797,15 +1797,24 @@ impl Default for TaskPublication {
     }
 }
 
-/// Read one task under the report writer, without restoring any action authority.
+/// Read task details or an earlier page under the writer without restoring action authority.
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn publish_task_details(generation: u64, id: String, request: String) -> bool {
+pub async fn publish_task_details(
+    generation: u64,
+    id: Option<String>,
+    page: Option<u32>,
+    request: String,
+) -> bool {
     let local = local();
     let mut writer = local.lock().await;
     let owner = crate::lifecycle::owner();
+    // The ended report retains durable summaries. The same read-only projection
+    // supplies the rest of those summaries, never an actionable full card.
+    let ending_read_refused =
+        || crate::harness::inference::ending() && !(page.is_some() && owner.state() == "ended");
     if generation != owner.generation()
         || owner.state() == "reconciling"
-        || crate::harness::inference::ending()
+        || ending_read_refused()
         || writer.dispatch_refusal().is_some()
     {
         return false;
@@ -1813,18 +1822,21 @@ pub async fn publish_task_details(generation: u64, id: String, request: String) 
     let Some(store) = writer.store() else {
         return false;
     };
-    let details = store.poc_task_details_view(&id).ok();
-    let protected = details.and_then(|task| {
-        let value = serde_json::json!({"task_details":{"id":id,"request":request,
-            "generation":generation.to_string(),"task":task}});
-        let protected = store.protect_page_publication(&value).ok()?;
-        // A protected correlation field must still identify this exact request and task.
-        (protected["task_details"]["id"] == id
-            && protected["task_details"]["request"] == request
-            && protected["task_details"]["generation"] == value["task_details"]["generation"]
-            && protected["task_details"]["task"]["id"] == id)
-            .then_some(protected)
-    });
+    let protected = match (id, page) {
+        (Some(id), None) => store.poc_task_details_view(&id).ok().and_then(|task| {
+            let value = serde_json::json!({"task_details":{"id":id,"request":request,
+                "generation":generation.to_string(),"task":task}});
+            let protected = store.protect_page_publication(&value).ok()?;
+            // A protected correlation field must still identify this exact request and task.
+            (protected["task_details"]["id"] == id
+                && protected["task_details"]["request"] == request
+                && protected["task_details"]["generation"] == value["task_details"]["generation"]
+                && protected["task_details"]["task"]["id"] == id)
+                .then_some(protected)
+        }),
+        (None, Some(page)) => store.protect_task_history_page(generation, page, &request),
+        _ => return false,
+    };
     let protected = if let Some(protected) = protected {
         protected
     } else {
@@ -1842,7 +1854,7 @@ pub async fn publish_task_details(generation: u64, id: String, request: String) 
     if store.check_output_bytes(encoded.as_bytes()).is_err()
         || generation != owner.generation()
         || owner.state() == "reconciling"
-        || crate::harness::inference::ending()
+        || ending_read_refused()
     {
         return false;
     }

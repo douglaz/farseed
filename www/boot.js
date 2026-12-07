@@ -274,9 +274,48 @@ let renderedReport;
 let renderedReportJson;
 const reportJson = ({payment_timer, ...content}) => JSON.stringify(content);
 const taskDetails = new Map();
+const taskHistoryPageSize = 20;
+let taskHistory;
+const taskHistoryCount = store => Number.isSafeInteger(store.earlier_task_count) && store.earlier_task_count > 0
+  ? store.earlier_task_count : 0;
+const newerTaskFirst = (a, b) => {
+  const first = a.creation_rank ?? '', second = b.creation_rank ?? '';
+  return first === second ? 0 : first > second ? -1 : 1;
+};
+const taskDetailsAvailable = store => store?.state === 'unlocked' &&
+  store.seed_backup_stage === 'inactive' && !['suspended', 'reconciling'].includes(store.lifecycle_state);
+const readTaskHistory = page => {
+  const request = crypto.randomUUID();
+  taskHistory = {page, request};
+  snapshotWorker().postMessage({task_details: {page, request}});
+};
+const readTaskDetails = (id, revision, rank) => {
+  const request = crypto.randomUUID();
+  taskDetails.set(id, {request, pending: true, revision, rank});
+  snapshotWorker().postMessage({task_details: {id, request}});
+};
+const refreshTaskHistory = store => {
+  if (store.lifecycle_state === 'ended') taskDetails.clear();
+  const supplied = new Map((store.tasks ?? []).map(task => [task.id, task]));
+  for (const [id, opened] of taskDetails) {
+    const task = supplied.get(id);
+    if (task && !task.summary) taskDetails.delete(id);
+    // Outside the report there is no current revision to compare. Re-read any open card.
+    else if (!task || (opened.task?.revision ?? opened.revision) !== task.revision &&
+                       opened.revision !== task.revision) {
+      readTaskDetails(id, task?.revision, task?.creation_rank ?? opened.rank);
+    }
+  }
+  if (taskHistory) {
+    const pages = Math.ceil(taskHistoryCount(store) / taskHistoryPageSize);
+    if (pages) readTaskHistory(Math.min(taskHistory.page, pages - 1));
+    else taskHistory = undefined;
+  }
+};
 const deliveryDetails = {entry: new Map(), commands: new Map()};
 const clearDetails = () => {
   taskDetails.clear();
+  taskHistory = undefined;
   deliveryDetails.entry.clear();
   deliveryDetails.commands.clear();
 };
@@ -306,21 +345,10 @@ const render = (store, forceRender = false) => {
     machineFileLists.clear();
     for (const key of fileDownloads.keys()) if (JSON.parse(key)[0].startsWith('machine:')) fileDownloads.delete(key);
   }
-  if (store.state !== 'unlocked' || ['suspended', 'reconciling'].includes(store.lifecycle_state) ||
+  if (!taskDetailsAvailable(store) ||
       store.lifecycle_generation !== taskDetailsStore?.lifecycle_generation) clearDetails();
   else {
-    const summaries = new Set((store.tasks ?? []).filter(task => task.summary).map(task => task.id));
-    for (const id of taskDetails.keys()) if (!summaries.has(id)) taskDetails.delete(id);
-    // Replies can be ahead of their requesting report; refresh only for a different report version.
-    for (const task of store.tasks ?? []) {
-      const opened = taskDetails.get(task.id);
-      if (opened && (opened.task?.revision ?? opened.revision) !== task.revision &&
-          opened.revision !== task.revision) {
-        const request = crypto.randomUUID();
-        taskDetails.set(task.id, {request, pending: true, revision: task.revision});
-        snapshotWorker().postMessage({task_details: {id: task.id, request}});
-      }
-    }
+    if (store !== taskDetailsStore) refreshTaskHistory(store);
     const machines = new Set((store.delivery ?? []).map(entry => entry.machine));
     const deliverySummaries = new Set((store.delivery ?? []).filter(entry => entry.summary).map(entry => entry.machine));
     for (const machine of deliveryDetails.entry.keys()) if (!deliverySummaries.has(machine)) deliveryDetails.entry.delete(machine);
@@ -447,7 +475,7 @@ const renderProgress = (store) => {
     const inLiveSession = task => liveSessions.some(session => session.identity === task.start_session);
     const setupFor = machine => {
       const tasks = (store.tasks ?? []).filter(task => !task.ai_key_renewal && machine !== undefined && task.machine === machine)
-        .sort((a, b) => (b.creation_rank ?? -1) - (a.creation_rank ?? -1));
+        .sort(newerTaskFirst);
       const session = liveSessions.find(session => session.bound_set?.length === 1 && session.bound_set[0] === machine);
       // The live task, else the machine's newest task: an older success never stands in for newer unfinished work.
       // A live session on this machine with no task yet is where the user is: an older session's task never stands in.
@@ -1462,13 +1490,32 @@ const renderDeliveredUrls = (parent, entries) => {
 };
 
 const receiveTaskDetails = (data, current) => {
-  if (worker !== current || document.visibilityState === 'hidden' ||
+  if (worker !== current || document.visibilityState === 'hidden' || !taskDetailsAvailable(taskDetailsStore) ||
       data.generation !== undefined && data.generation !== current.generation) return;
+  if (taskHistory?.request && taskHistory.request === data.request) {
+    const {page} = taskHistory;
+    const count = taskHistoryCount(taskDetailsStore);
+    const size = Math.min(taskHistoryPageSize, count - page * taskHistoryPageSize);
+    const supplied = new Set((taskDetailsStore.tasks ?? []).map(task => task.id));
+    const valid = !data.error && data.generation === current.generation &&
+      data.page === page && data.count === count && Array.isArray(data.tasks) && data.tasks.length === size &&
+      new Set(data.tasks.map(task => task?.id)).size === size &&
+      data.tasks.every((task, index) => task?.summary === true && typeof task.id === 'string' &&
+        typeof task.machine === 'string' && !supplied.has(task.id) &&
+        typeof task.creation_rank === 'string' && /^(?:[0-9a-f]{4} ){3}[0-9a-f]{4}$/.test(task.creation_rank) &&
+        (index === 0 || newerTaskFirst(data.tasks[index - 1], task) < 0));
+    taskHistory = valid ? {page, tasks: data.tasks} : {page, error: true};
+    const focused = document.activeElement?.dataset.taskHistory;
+    render(taskDetailsStore, true);
+    if (focused) $('tasks').querySelector(`[data-task-history="${focused}"]`)?.focus({preventScroll: true});
+    return;
+  }
   const entry = [...taskDetails].find(([, state]) => state.pending && state.request === data.request);
   if (!entry) return;
   const [id, state] = entry;
   state.pending = false;
-  if (!data.error && data.id === id && data.task?.id === id && !data.task.summary) state.task = data.task;
+  if (!data.error && data.id === id && data.task?.id === id && !data.task.summary &&
+      !(data.task.revision < state.revision)) state.task = data.task;
   else state.error = true;
   render(taskDetailsStore, true);
 };
@@ -1515,48 +1562,44 @@ const deliveryDetailsButton = (card, machine, kind, label, store) => {
   return state?.value;
 };
 
-const recentTaskSummaries = 3;
-const taskHistoryPageSize = 20;
-let taskHistoryPage = null;
-let taskHistoryGeneration;
 function* visibleTasks(store, slot) {
   const tasks = store.tasks ?? [];
-  // Newest first by creation (`creation_rank`, the store's task creation order); task IDs are random,
-  // and a session can be opened long before its task starts. A task without a rank sorts oldest.
-  const summaries = tasks.filter(task => task.summary)
-    .sort((a, b) => (b.creation_rank ?? -1) - (a.creation_rank ?? -1) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const recent = new Set(summaries.slice(0, recentTaskSummaries).map(task => task.id));
-  // Keep the existing relative order of every full card and the recent summaries.
-  yield* tasks.filter(task => !task.summary || recent.has(task.id));
-  const earlier = summaries.slice(recentTaskSummaries);
-  if (!earlier.length) { taskHistoryPage = null; return; }
-  const pages = Math.ceil(earlier.length / taskHistoryPageSize);
-  if (taskHistoryPage !== null) taskHistoryPage = Math.min(taskHistoryPage, pages - 1);
-  const line = paragraph(slot, `${earlier.length} earlier tasks${taskHistoryPage === null ? '' : ` — page ${taskHistoryPage + 1} of ${pages}`}. `);
-  line.dataset.taskHistoryCount = String(earlier.length);
+  yield* tasks;
+  const count = taskHistoryCount(store);
+  if (!count) return;
+  const pages = Math.ceil(count / taskHistoryPageSize);
+  const line = paragraph(slot, `${count} earlier tasks${taskHistory ? ` — page ${taskHistory.page + 1} of ${pages}` : ''}. `);
+  line.dataset.taskHistoryCount = String(count);
   const control = (action, label, page, disabled = false) => {
     const button = document.createElement('button');
     button.type = 'button'; button.dataset.taskHistory = action;
-    button.textContent = label; button.disabled = disabled;
+    button.textContent = label; button.disabled = disabled || !taskDetailsAvailable(store);
     button.addEventListener('click', () => {
-      taskHistoryPage = page;
+      if (page === null) taskHistory = undefined;
+      else readTaskHistory(page);
       render(store, true);
       const next = $('tasks').querySelector(`[data-task-history="${action}"]`);
       (next && !next.disabled ? next : $('tasks').querySelector('[data-task-history]'))?.focus({preventScroll: true});
     });
     line.append(button);
   };
-  control('toggle', taskHistoryPage === null ? 'Show earlier tasks' : 'Hide earlier tasks', taskHistoryPage === null ? 0 : null);
-  if (taskHistoryPage !== null) {
-    control('newer', 'Newer tasks', taskHistoryPage - 1, taskHistoryPage === 0);
-    control('older', 'Older tasks', taskHistoryPage + 1, taskHistoryPage === pages - 1);
+  control('toggle', taskHistory ? 'Hide earlier tasks' : 'Show earlier tasks', taskHistory ? null : 0);
+  if (taskHistory) {
+    control('newer', 'Newer tasks', taskHistory.page - 1, taskHistory.page === 0);
+    control('older', 'Older tasks', taskHistory.page + 1, taskHistory.page === pages - 1);
+    if (taskHistory.request) paragraph(slot, 'Loading earlier tasks…');
+    if (taskHistory.error) {
+      paragraph(slot, 'Earlier tasks could not be shown.');
+      control('retry', 'Try again', taskHistory.page);
+    }
   }
-  const start = (taskHistoryPage ?? 0) * taskHistoryPageSize;
   // An opened card stays rendered when paging away or folding the history.
-  for (let index = 0; index < earlier.length; index++) {
-    const task = earlier[index];
-    if (taskDetails.has(task.id) || taskHistoryPage !== null && index >= start && index < start + taskHistoryPageSize) yield task;
+  const earlier = new Map((taskHistory?.tasks ?? []).map(task => [task.id, task]));
+  const supplied = new Set(tasks.map(task => task.id));
+  for (const [id, opened] of taskDetails) {
+    if (!supplied.has(id) && !earlier.has(id)) earlier.set(id, {id, summary: true, creation_rank: opened.rank});
   }
+  yield* [...earlier.values()].sort(newerTaskFirst);
 }
 // These names follow the playbook's 12 steps of version 1.
 const controlCenterLabels = {
@@ -1791,13 +1834,9 @@ const renderPlacementDisposition = (card, task, id, outcome) => {
 };
 
 const renderTasks = (store) => {
-  if (store.state !== 'unlocked' || store.lifecycle_generation !== taskHistoryGeneration) {
-    taskHistoryPage = null;
-    taskHistoryGeneration = store.lifecycle_generation;
-  }
   if (store.state !== 'unlocked') taskProgressCounts.clear();
   if (store.state === 'unlocked' && store.lifecycle_state !== 'reconciling' && Array.isArray(store.tasks)) {
-    const ids = new Set(store.tasks.map(task => task.id));
+    const ids = new Set([...store.tasks.map(task => task.id), ...taskDetails.keys()]);
     for (const cache of [taskCardChoices, taskProgressCounts]) for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
   }
   if (store.state !== 'unlocked' || store.lifecycle_state === 'ended') renewalDrafts.clear();
@@ -1848,11 +1887,34 @@ const renderTasks = (store) => {
     card.dataset.task = task.id;
     card.dataset.cycleTimings = JSON.stringify(task.cycle_timings ?? []);
     card.dataset.replyTools = JSON.stringify(task.reply_tools ?? []);
+    const open = entry.summary ? document.createElement('button') : null;
+    if (open) {
+      open.type = 'button'; open.dataset.openTask = entry.id;
+      open.textContent = opened ? 'Close task' : 'Open task';
+      open.disabled = !taskDetailsAvailable(store) || store.lifecycle_state === 'ended';
+      open.addEventListener('click', () => {
+        if (taskDetails.has(entry.id)) taskDetails.delete(entry.id);
+        else readTaskDetails(entry.id, entry.revision, entry.creation_rank);
+        render(store, true);
+      });
+    }
+    const showDetailsState = () => {
+      if (opened?.pending) paragraph(card, 'Opening task…');
+      if (opened?.error) paragraph(card, 'This task could not be shown.');
+    };
+    if (task.summary) card.dataset.taskSummary = 'true';
+    if (task.summary && task.machine === undefined) {
+      if (open) card.append(open);
+      showDetailsState();
+      slot.append(card);
+      continue;
+    }
     const session = (store.sessions ?? []).find(s => s.identity === task.start_session && s.session_state !== 'ended' && s.bound_set.length === 1 && s.bound_set[0] === task.machine);
     if (task.ai_key_renewal) {
       const keyDisposition = task.completed?.find(([, tool, result]) =>
         tool.name === 'request_ai_key' && result.content?.outcome === 'unknown' && result.content.disposition);
       paragraph(card, `Renewing Hermes's AI key on ${task.machine}: ${taskStatus(task.status, task)}.`);
+      if (open) card.append(open);
       if (awaitingAiKey(task)) renderAiKeyApproval(card, task, session, store, worker);
       else if (task.verdict) paragraph(card, task.verdict);
       else if (task.pause_reason) paragraph(card, task.pause_reason);
@@ -1876,6 +1938,7 @@ const renderTasks = (store) => {
           card.append(button);
         }
       }
+      showDetailsState();
       slot.append(card);
       continue;
     }
@@ -1885,31 +1948,12 @@ const renderTasks = (store) => {
     const headingText = document.createElement('span');
     headingText.textContent = `Setting up ${task.machine}: ${taskStatus(task.status, task)}.`;
     heading.append(headingText);
-    if (entry.summary) {
-      const open = document.createElement('button');
-      open.type = 'button'; open.dataset.openTask = entry.id;
-      open.textContent = opened ? 'Close task' : 'Open task';
-      open.disabled = ['suspended', 'reconciling'].includes(store.lifecycle_state);
-      open.addEventListener('click', () => {
-        if (taskDetails.has(entry.id)) {
-          taskDetails.delete(entry.id);
-          render(store, true);
-        } else {
-          const request = crypto.randomUUID();
-          taskDetails.set(entry.id, {request, pending: true, revision: entry.revision});
-          render(store, true);
-          worker.postMessage({task_details: {id: entry.id, request}});
-        }
-      });
-      card.append(open);
-    }
+    if (open) card.append(open);
     if (task.summary) {
-      card.dataset.taskSummary = 'true';
       paragraph(card, shortLine(task.goal, 120));
       if (task.verdict) paragraph(card, task.verdict);
       if (!session && !['complete', 'abandoned'].includes(task.status)) paragraph(card, 'This task’s session has ended. Its history stays here, but it cannot continue.');
-      if (opened?.pending) paragraph(card, 'Opening task…');
-      if (opened?.error) paragraph(card, 'This task could not be shown.');
+      showDetailsState();
       slot.append(card);
       continue;
     }
@@ -2228,6 +2272,11 @@ const deliveryTaskChecksPassed = task => {
 };
 const deliveryCheckExcerptLines = verification => typeof verification?.excerpt === 'string' ? verification.excerpt.split(/\r?\n/) : [];
 
+const renderDeliveryTaskUrls = (card, machine, store, entry) => {
+  const verdictTasks = (store.tasks ?? []).filter(task => !task.ai_key_renewal && task.machine === machine && task.verdict);
+  if (verdictTasks.length === 1 && entry.task_urls_eligible === true) renderDeliveredUrls(card, taskDeliveredUrls(verdictTasks[0]));
+};
+
 const renderDelivery = (section, machine, store) => {
   const worker = snapshotWorker();
   const entry = (store.delivery ?? []).find(d => d.machine === machine);
@@ -2253,7 +2302,6 @@ const renderDelivery = (section, machine, store) => {
     verdict.textContent = "This card lists what Farseed checked on this machine itself, and what it didn't. The fuller check against Farseed's lockdown checklist isn't in this version. Each setup task's own result is on its task card.";
     card.append(verdict);
     if (entry.summary) deliveryDetailsButton(card, machine, 'entry', 'delivery details', store);
-    const verdictTasks = (store.tasks ?? []).filter(task => !task.ai_key_renewal && task.machine === machine && task.verdict);
     const recordTasks = (store.tasks ?? []).filter(task => task.machine === machine && task.summary !== true &&
       Array.isArray(task.read_plan) && task.read_plan.length > 0);
     const summaryTasks = (store.tasks ?? []).filter(task => !task.ai_key_renewal && task.machine === machine && task.summary === true);
@@ -2299,9 +2347,11 @@ const renderDelivery = (section, machine, store) => {
         : `Farseed's own final checks on this machine haven't all passed: ${results} of ${count} have a result so far. The task card shows which, and what to do next.`);
     } else if (recordTasks.length > 1) {
       paragraph(checked, `Farseed has final-check records from ${recordTasks.length} setup tasks on this machine. Each task card shows its own results.`);
-    } else if (summaryTasks.length > 0) {
-      paragraph(checked, "This page shows this machine's earlier tasks in short form, so their final checks aren't listed here. Each task card shows its result.");
-    } else paragraph(checked, "Farseed has no record of its own final checks on this machine yet.");
+    } else if (summaryTasks.length > 0 || entry.earlier_task_summary === true) {
+      paragraph(checked, "This machine's earlier tasks are available in the task list. Each task card shows its result.");
+    } else if (store.earlier_task_count === 0) {
+      paragraph(checked, "Farseed has no record of its own final checks on this machine yet.");
+    } else paragraph(checked, 'Check the task list for earlier setup results.');
     card.append(checked);
     const unchecked = document.createElement('section');
     unchecked.dataset.deliveryUnchecked = machine;
@@ -2325,7 +2375,7 @@ const renderDelivery = (section, machine, store) => {
     addUnchecked("Anything that changes later: Farseed doesn't keep watching the machine, so these results are from when the checks ran");
     unchecked.append(list);
     card.append(unchecked);
-    if (verdictTasks.length === 1) renderDeliveredUrls(card, taskDeliveredUrls(verdictTasks[0]));
+    renderDeliveryTaskUrls(card, machine, store, entry);
     if (Number.isInteger(delivery.reports_count)) {
       const reports = document.createElement('section');
       paragraph(reports, delivery.report_label);
@@ -2366,8 +2416,7 @@ const renderDelivery = (section, machine, store) => {
   }
   // Tasks arrive keyed by random id, not in time order: show addresses here only when exactly one task on this machine
   // has a verdict; otherwise each task's own card shows its addresses.
-  const verdictTasks = (store.tasks ?? []).filter(task => !task.ai_key_renewal && task.machine === machine && task.verdict);
-  if (verdictTasks.length === 1) renderDeliveredUrls(card, taskDeliveredUrls(verdictTasks[0]));
+  renderDeliveryTaskUrls(card, machine, store, entry);
   if (isLive) {
     const about = document.createElement('details');
     about.dataset.foldKey = JSON.stringify(['delivery-about', machine]);
@@ -3332,14 +3381,14 @@ document.addEventListener('visibilitychange', () => {
   updateTaskPresence();
   const hidden = document.visibilityState === 'hidden';
   if (hidden) interruptFileDownloads();
-  if (hidden && (taskDetails.size || deliveryDetails.entry.size || deliveryDetails.commands.size)) { clearDetails(); render(taskDetailsStore, true); }
+  if (hidden && (taskHistory || taskDetails.size || deliveryDetails.entry.size || deliveryDetails.commands.size)) { clearDetails(); render(taskDetailsStore, true); }
   if (hidden && ceremony) { lock(); return; }
   worker?.postMessage({ lifecycle: hidden ? 'hidden' : 'visible' });
 });
 document.addEventListener('freeze', () => {
   worker?.postMessage({task_presence: {visible: false, online: navigator.onLine}});
   interruptFileDownloads();
-  if (taskDetails.size || deliveryDetails.entry.size || deliveryDetails.commands.size) { clearDetails(); render(taskDetailsStore, true); }
+  if (taskHistory || taskDetails.size || deliveryDetails.entry.size || deliveryDetails.commands.size) { clearDetails(); render(taskDetailsStore, true); }
   if (ceremony) { lock(); return; }
   suspended = true;
   worker?.postMessage({ lifecycle: 'freeze' });
