@@ -640,6 +640,32 @@ pub(crate) enum Record {
     },
 }
 
+// A renewal task can withhold its pending command and the calls in its transcript.
+#[derive(Default)]
+pub(super) struct RenewalCommandCalls {
+    by_task: std::collections::HashMap<String, std::collections::HashSet<u64>>,
+    pub(super) counts: std::collections::HashMap<u64, usize>,
+}
+
+fn renewal_output_calls(task: &Task) -> impl Iterator<Item = u64> + '_ {
+    let renewal = crate::poc::key_renewal::is_renewal(task);
+    let pending = task.pending.as_ref().map(|pending| pending.call);
+    let completed = if renewal {
+        task.completed.as_slice()
+    } else {
+        &[]
+    };
+    pending
+        .filter(|_| renewal && task.proposal.is_some())
+        .into_iter()
+        .chain(
+            completed
+                .iter()
+                .filter_map(|(_, _, output)| output["content"]["call"].as_u64())
+                .filter(move |call| Some(*call) != pending),
+        )
+}
+
 impl<S: Storage> Store<S> {
     #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
     pub(crate) fn test_task_history(&mut self, update: bool) -> Result<(), String> {
@@ -1334,31 +1360,43 @@ impl<S: Storage> Store<S> {
     pub async fn poc_accept_start(&mut self, session: &str) -> Result<(), String> {
         self.poc_start(session).await.map(|_| ())
     }
-    /// Build once per publication, rather than searching task history for each call.
     pub(crate) fn renewal_calls(&self) -> std::collections::HashSet<u64> {
-        let mut calls = std::collections::HashSet::new();
-        for task in self
-            .poc
-            .values()
-            .filter(|task| crate::poc::key_renewal::is_renewal(task))
+        self.poc.values().flat_map(renewal_output_calls).collect()
+    }
+
+    pub(super) fn save_poc_task(&mut self, task: Task) {
+        if crate::poc::key_renewal::is_renewal(&task)
+            || self.renewal_command_calls.by_task.contains_key(&task.id)
         {
-            if let Some(pending) = &task.pending
-                && task.proposal.is_some()
-            {
-                calls.insert(pending.call);
-            }
-            for (_, _, output) in &task.completed {
-                if let Some(call) = output["content"]["call"].as_u64()
-                    && !task
-                        .pending
-                        .as_ref()
-                        .is_some_and(|pending| pending.call == call)
-                {
-                    calls.insert(call);
+            let next: std::collections::HashSet<_> = renewal_output_calls(&task).collect();
+            let previous = self
+                .renewal_command_calls
+                .by_task
+                .remove(&task.id)
+                .unwrap_or_default();
+            let calls = &mut self.renewal_command_calls.counts;
+            for call in previous.difference(&next) {
+                let count = calls.get_mut(call).expect("indexed renewal call");
+                *count -= 1;
+                if *count == 0 {
+                    calls.remove(call);
+                    self.dispatch.advance_command_history(*call);
                 }
             }
+            for call in next.difference(&previous) {
+                let count = calls.entry(*call).or_default();
+                if *count == 0 {
+                    self.dispatch.advance_command_history(*call);
+                }
+                *count += 1;
+            }
+            if !next.is_empty() {
+                self.renewal_command_calls
+                    .by_task
+                    .insert(task.id.clone(), next);
+            }
         }
-        calls
+        self.poc.insert(task.id.clone(), task);
     }
     /// Remove renewal output, including encoded job-record streams, at inspection publication.
     pub(crate) fn withhold_renewal_output(&self, value: &mut Value) {
@@ -1616,7 +1654,7 @@ impl<S: Storage> Store<S> {
         };
         self.commit(&Event::Poc(record.clone())).await?;
         self.apply_poc_key_class(&record, &task);
-        self.poc.insert(id.into(), task.clone());
+        self.save_poc_task(task.clone());
         if task.requesting
             && (crate::poc::run::unstarted(id, expected)
                 || matches!(
@@ -2040,7 +2078,7 @@ impl<S: Storage> Store<S> {
             self.poc_by_session
                 .insert(task.start_session.clone(), task.id.clone());
         }
-        self.poc.insert(task.id.clone(), task);
+        self.save_poc_task(task);
         Ok(())
     }
     fn apply_poc_key_class(&mut self, record: &Record, task: &Task) {

@@ -54,32 +54,33 @@ fn view(s: &Store<MemoryStorage>) -> Value {
 }
 
 #[test]
-fn jb6_report_delivery_visits_each_record_once_and_keeps_late_evidence() {
+fn jb6_report_delivery_uses_indexed_revisions_and_keeps_late_evidence() {
     use crate::dispatch::fixture::TERMINAL_RECORD_VISITS;
-    use crate::dispatch::{Call, CallState, Intent, Terminal};
+    use crate::dispatch::{CallState, Intent, Terminal};
     use crate::jobs::{Evidence, Record as JobRecord};
     use std::cell::Cell;
 
     for count in [4, 32] {
         let (mut store, _) = ready();
         let add_call = |store: &mut Store<MemoryStorage>, call, machine: &str| {
-            store.dispatch.calls.insert(
-                call,
-                Call {
-                    intent: Intent {
+            store
+                .dispatch
+                .intent(
+                    call,
+                    Intent {
                         call,
                         machine: machine.into(),
                         command: hex::encode("true"),
                         approval: None,
-                        job: Some(format!("{call:032x}")),
+                        job: Some(format!("{call:048x}")),
                         provenance: None,
                     },
-                    state: CallState::Disposed {
-                        disposition: 1000 + call,
-                        outcome: crate::dispatch::Unknown::Unknown,
-                    },
-                },
-            );
+                )
+                .unwrap();
+            store.dispatch.calls.get_mut(&call).unwrap().state = CallState::Disposed {
+                disposition: 1000 + call,
+                outcome: crate::dispatch::Unknown::Unknown,
+            };
         };
         let add_job = |store: &mut Store<MemoryStorage>, call| {
             let intent = &store.dispatch.calls[&call].intent;
@@ -174,7 +175,7 @@ fn jb6_report_delivery_visits_each_record_once_and_keeps_late_evidence() {
             assert_eq!(report["delivery"], Value::Array(scanning_rows));
             assert_eq!(
                 visited,
-                (store.dispatch.terminals.len(), store.dispatch.jobs.len()),
+                (0, 0),
                 "history visits at {count} calls after {late} late records"
             );
             if let Some(previous) = &previous {
@@ -1205,4 +1206,299 @@ fn delivery_material_is_rechecked_at_append() {
 #[test]
 fn delivery_material_is_rechecked_at_replay() {
     forbidden_amendment("replay");
+}
+
+fn read_command_history(store: &Store<MemoryStorage>, offset: u32, revision: Option<u32>) -> Value {
+    store
+        .protect_command_history_page(1, "fixture", "fixture-request", offset, revision)
+        .unwrap()
+}
+
+fn command_history_fixture(older: u64, unrelated: u64) -> Store<MemoryStorage> {
+    use crate::dispatch::{CallState, Intent, Terminal};
+    use crate::jobs::{Evidence, Record as JobRecord};
+
+    let (mut store, _) = ready();
+    for call in (1..=older + unrelated).chain(100..=103) {
+        let machine = if call <= unrelated {
+            "fixture-other"
+        } else {
+            "fixture"
+        };
+        let intent = Intent {
+            call,
+            machine: machine.into(),
+            command: hex::encode(format!("command-{call:03}")),
+            approval: None,
+            job: Some(format!("{call:048x}")),
+            provenance: None,
+        };
+        store.dispatch.intent(call, intent).unwrap();
+        store.dispatch.calls.get_mut(&call).unwrap().state = CallState::Disposed {
+            disposition: 1000 + call,
+            outcome: crate::dispatch::Unknown::Unknown,
+        };
+        store
+            .dispatch
+            .job_evidence(
+                2000 + call,
+                Evidence {
+                    call,
+                    job: format!("{call:048x}"),
+                    record: JobRecord::Missing,
+                },
+                false,
+            )
+            .unwrap();
+        store
+            .dispatch
+            .terminal(
+                3000 + call,
+                Terminal {
+                    call,
+                    exit_status: 0,
+                },
+            )
+            .unwrap();
+    }
+    store
+}
+
+#[test]
+fn command_history_first_page_cost_is_bounded() {
+    use crate::dispatch::fixture::{COMMAND_INTENT_VISITS, TERMINAL_RECORD_VISITS};
+    use std::cell::Cell;
+
+    let mut pages = Vec::new();
+    for (older, unrelated) in [(0, 0), (15, 80)] {
+        let store = command_history_fixture(older, unrelated);
+        COMMAND_INTENT_VISITS.set(0);
+        TERMINAL_RECORD_VISITS.with(|visits| visits.set(0));
+        JOB_REPORT_VISITS.with(|visits| visits.set(0));
+        let page = read_command_history(&store, 0, None);
+        assert_eq!(COMMAND_INTENT_VISITS.get(), 3, "only three intents qualify");
+        let visits = TERMINAL_RECORD_VISITS.with(Cell::get);
+        assert_eq!(JOB_REPORT_VISITS.with(Cell::get), 3);
+        assert_eq!(
+            visits, 3,
+            "first page reads one terminal for each of three calls"
+        );
+        let records = page["delivery_details"]["value"].as_array().unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(page["delivery_details"]["count"], 4 + older);
+        assert_eq!(
+            page["delivery_details"]["reports_revision"],
+            3 * (4 + older)
+        );
+        assert_eq!(page["delivery_details"]["next"], 3);
+        assert!(page.to_string().len() <= 80 * 1024);
+        for (report, call) in records.iter().zip([103, 102, 101]) {
+            assert_eq!(report["command"], hex::encode(format!("command-{call:03}")));
+            assert_eq!(report["evidence"].as_array().unwrap().len(), 1);
+        }
+        pages.push(records.clone());
+    }
+    assert_eq!(pages[0], pages[1]);
+}
+
+#[test]
+fn command_history_pages_reset_on_change_and_keep_late_evidence() {
+    let (store, _) = ready();
+    let empty = read_command_history(&store, 0, None);
+    assert_eq!(empty["delivery_details"]["value"], json!([]));
+    assert_eq!(empty["delivery_details"]["next"], Value::Null);
+
+    let mut store = command_history_fixture(3, 0);
+    let middle = read_command_history(&store, 3, Some(21));
+    assert_eq!(middle["delivery_details"]["next"], 6);
+    let last = read_command_history(&store, 6, Some(21));
+    assert_eq!(
+        last["delivery_details"]["value"][0]["terminal"]["exit_status"],
+        0
+    );
+    assert_eq!(last["delivery_details"]["next"], Value::Null);
+    // Disposed calls may record later terminals without changing their disposition.
+    store
+        .dispatch
+        .terminal(
+            4001,
+            crate::dispatch::Terminal {
+                call: 1,
+                exit_status: 7,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        read_command_history(&store, 6, Some(21))["delivery_details"]["offset"],
+        0
+    );
+    // The projection keeps the original terminal in the command row.
+    assert_eq!(
+        read_command_history(&store, 6, Some(22))["delivery_details"]["value"],
+        last["delivery_details"]["value"]
+    );
+
+    let call = 104;
+    store
+        .dispatch
+        .intent(
+            call,
+            crate::dispatch::Intent {
+                call,
+                machine: "fixture".into(),
+                command: hex::encode("new call"),
+                approval: None,
+                job: None,
+                provenance: None,
+            },
+        )
+        .unwrap();
+    let reset = read_command_history(&store, 3, Some(22));
+    assert_eq!(reset["delivery_details"]["offset"], 0);
+    assert_eq!(reset["delivery_details"]["reports_revision"], 23);
+    assert_eq!(
+        reset["delivery_details"]["value"][0]["command"],
+        hex::encode("new call")
+    );
+}
+
+#[test]
+fn command_history_page_withholds_oversize_and_keeps_the_next_cursor() {
+    let (mut store, _) = ready();
+    for (call, size) in [(1, 10), (2, 42_000), (3, 25_000), (4, 25_000)] {
+        store
+            .dispatch
+            .intent(
+                call,
+                crate::dispatch::Intent {
+                    call,
+                    machine: "fixture".into(),
+                    command: hex::encode("x".repeat(size)),
+                    approval: None,
+                    job: None,
+                    provenance: None,
+                },
+            )
+            .unwrap();
+    }
+    let first = read_command_history(&store, 0, None);
+    assert_eq!(
+        first["delivery_details"]["value"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(first["delivery_details"]["next"], 1);
+    assert_eq!(
+        first["delivery_details"]["value"][0]["command"]
+            .as_str()
+            .unwrap()
+            .len(),
+        50_000
+    );
+    assert!(first.to_string().len() <= COMMAND_PAGE_BYTES);
+
+    let second = read_command_history(&store, 1, Some(4));
+    assert_eq!(
+        second["delivery_details"]["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(second["delivery_details"]["next"], 2);
+    let oversized = read_command_history(&store, 2, Some(4));
+    assert_eq!(
+        oversized["delivery_details"]["value"],
+        json!([{"withheld":"size"}])
+    );
+    assert_eq!(oversized["delivery_details"]["next"], 3);
+    let last = read_command_history(&store, 3, Some(4));
+    assert_eq!(
+        last["delivery_details"]["value"][0]["command"],
+        hex::encode("x".repeat(10))
+    );
+    assert_eq!(last["delivery_details"]["next"], Value::Null);
+}
+
+#[test]
+fn command_history_replay_protects_older_commands_and_late_evidence() {
+    use crate::dispatch::{Approval, Intent};
+    use crate::jobs::{Evidence, Record as JobRecord};
+
+    let (mut store, _) = ready();
+    let held = "held-old-command-734559";
+    let mut calls = Vec::new();
+    for command in [held, "second", "third", "fourth"] {
+        let call = store.next;
+        let intent = Intent {
+            call,
+            machine: "fixture".into(),
+            command: hex::encode(command),
+            approval: Some(Approval::HarnessPin {
+                machine: "fixture".into(),
+                fingerprint: "SHA256:test-pin".into(),
+            }),
+            job: Some(format!("{call:048x}")),
+            provenance: None,
+        };
+        assert_eq!(
+            block_on(store.commit(&Event::Intent(intent.clone()))).unwrap(),
+            call
+        );
+        store.apply_intent(call, intent).unwrap();
+        calls.push(call);
+    }
+
+    let before = read_command_history(&store, 3, Some(4));
+    assert_eq!(
+        before["delivery_details"]["value"][0]["evidence"],
+        json!([])
+    );
+    let call = calls[0];
+    let evidence = Evidence {
+        call,
+        job: format!("{call:048x}"),
+        record: JobRecord::Present {
+            machine: hex::encode("fixture"),
+            command: hex::encode(held),
+            boot: "boot".into(),
+            current_boot: "boot".into(),
+            pid: 10,
+            alive: false,
+            exit_status: Some(7),
+            stdout: hex::encode(format!("old output {held}")),
+            stderr: String::new(),
+        },
+    };
+    let number = block_on(store.commit(&Event::JobTerminal(evidence.clone()))).unwrap();
+    store.dispatch.job_evidence(number, evidence, true).unwrap();
+    block_on(
+        store.set_inference_account(crate::credential::InferenceAccountCredential::new(
+            held.as_bytes().to_vec(),
+        )),
+    )
+    .unwrap();
+    let routine = store.protect_report_publication(json!({}), true).unwrap();
+    let custody = before["delivery_details"]["custody_revision"]
+        .as_u64()
+        .unwrap()
+        + 1;
+    assert_eq!(routine, json!({}));
+    assert_eq!(store.current_command_history_custody(), Some(custody));
+    let current = read_command_history(&store, 3, Some(6));
+    assert_eq!(current["delivery_details"]["custody_revision"], custody);
+    let row = &current["delivery_details"]["value"][0];
+    assert_eq!(row["terminal"]["exit_status"], 7);
+    assert_eq!(row["evidence"].as_array().unwrap().len(), 1);
+    assert!(
+        row["evidence"][0]["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("old output")
+    );
+    assert!(!current.to_string().contains(held));
+    assert!(!current.to_string().contains(&hex::encode(held)));
+    let mut replayed = read_command_history(&reopen(&store), 3, Some(6));
+    assert_eq!(replayed["delivery_details"]["custody_revision"], 1);
+    replayed["delivery_details"]["custody_revision"] = custody.into();
+    assert_eq!(replayed, current);
 }

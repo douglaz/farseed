@@ -492,9 +492,12 @@ pub struct Store<S> {
     /// The allocation metadata, from the seed record on.
     allocation: Option<Metadata>,
     seed_keys: std::cell::RefCell<Option<crate::redaction::SeedKeyCache>>,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    command_history_protection: std::cell::Cell<Option<(u64, crate::redaction::CustodyDigest)>>,
     report_matchers: std::cell::RefCell<Vec<Weak<crate::redaction::ReportMatcher>>>,
     commands: Vec<(u64, Entry)>,
     dispatch: Dispatch,
+    renewal_command_calls: poc::RenewalCommandCalls,
     delivery: delivery::State,
     sessions: Vec<Rc<Session>>,
     sessions_by_id: std::collections::BTreeMap<String, usize>,
@@ -690,9 +693,12 @@ impl<S: Storage> Store<S> {
             seed: None,
             allocation: None,
             seed_keys: std::cell::RefCell::new(None),
+            #[cfg(any(test, target_arch = "wasm32"))]
+            command_history_protection: std::cell::Cell::new(None),
             report_matchers: std::cell::RefCell::new(Vec::new()),
             commands: Vec::new(),
             dispatch: Dispatch::default(),
+            renewal_command_calls: poc::RenewalCommandCalls::default(),
             delivery: delivery::State::default(),
             sessions: Vec::new(),
             sessions_by_id: Default::default(),
@@ -2015,7 +2021,7 @@ impl<S: Storage> Store<S> {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         poc::disposition::crash_point(2).await;
         for task in tasks {
-            self.poc.insert(task.id.clone(), task);
+            self.save_poc_task(task);
         }
         Ok(report)
     }
@@ -2285,7 +2291,7 @@ impl<S: Storage> Store<S> {
                     // A semantically refused disposition is shown, not corruption.
                     self.dispatch.disposition(number, disposition.clone());
                     for task in tasks {
-                        self.poc.insert(task.id.clone(), task);
+                        self.save_poc_task(task);
                     }
                 }
                 (_, Event::Allocation(event)) => {

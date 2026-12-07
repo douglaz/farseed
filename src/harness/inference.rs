@@ -197,6 +197,7 @@ async fn publication(
     #[cfg(feature = "tracer")]
     crate::testonly::session_point("publication_prepared").await;
     let mut last_refusal = None;
+    let mut allow_command_custody = post;
     loop {
         if value.get("error").is_some() {
             value["page_error_step"] = display_step.into();
@@ -263,6 +264,13 @@ async fn publication(
             unlock_marks::Timer::new(unlock_marks::Mark::PublishSerialize);
         let encoded = value.to_string();
         let mut sections = BTreeMap::new();
+        let command_custody = if allow_command_custody {
+            local
+                .store()
+                .and_then(|store| store.current_command_history_custody())
+        } else {
+            None
+        };
         let message = if post {
             let mut message = value.clone();
             if let Some(object) = message.as_object_mut() {
@@ -274,6 +282,9 @@ async fn publication(
                     if let Some(value) = object.remove(from) {
                         object.insert(to.into(), value);
                     }
+                }
+                if let Some(revision) = command_custody {
+                    object.insert("command_history_custody".into(), revision.into());
                 }
             }
             if cycle.is_some() {
@@ -322,10 +333,14 @@ async fn publication(
         })();
         drop(unlock_check_timing);
         if let Err(why) = final_check {
-            if why == crate::poc::wait::PROTECTED_UNAVAILABLE
-                && crate::store::omit_report_delivery_hints(&mut value)
-            {
-                continue;
+            if why == crate::poc::wait::PROTECTED_UNAVAILABLE {
+                if command_custody.is_some() {
+                    allow_command_custody = false;
+                    continue;
+                }
+                if crate::store::omit_report_delivery_hints(&mut value) {
+                    continue;
+                }
             }
             if last_refusal.as_ref() == Some(&why)
                 && value["error"] == "Protected report authority unavailable."

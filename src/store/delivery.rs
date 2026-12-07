@@ -1,6 +1,6 @@
 use super::*;
 use crate::delivery::{self, Measurements, ResultSet};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +62,75 @@ thread_local! {
 }
 
 impl<S: Storage> Store<S> {
+    #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
+    pub(crate) fn test_command_history(&mut self, stage: &str) -> Result<(), String> {
+        use crate::dispatch::{CallState, Intent, Terminal, Unknown};
+        use crate::jobs::{Evidence, Record as JobRecord};
+        const FIRST: u64 = 1_000_001;
+        const MACHINE: &str = "machine-a";
+        const HELD: &str = "old-command-history-value-734559";
+        const NEXT_HELD: &str = "second-command-history-value-187517";
+
+        match stage {
+            "seed" | "append" => {
+                let range = if stage == "seed" { 1..=7 } else { 8..=8 };
+                for rank in range {
+                    let call = FIRST + rank - 1;
+                    let command = match rank {
+                        1 => format!("earliest {HELD}"),
+                        4 => "x".repeat(42_000),
+                        _ => format!("fixture command {rank}"),
+                    };
+                    self.dispatch.intent(
+                        call,
+                        Intent {
+                            call,
+                            machine: MACHINE.into(),
+                            command: hex::encode(command),
+                            approval: None,
+                            job: Some(format!("{call:048x}")),
+                            provenance: None,
+                        },
+                    )?;
+                    self.dispatch.calls.get_mut(&call).unwrap().state = CallState::Disposed {
+                        disposition: 1000 + call,
+                        outcome: Unknown::Unknown,
+                    };
+                }
+            }
+            "late" => {
+                let command = self.dispatch.calls[&FIRST].intent.command.clone();
+                self.dispatch.job_evidence(
+                    2000 + FIRST,
+                    Evidence {
+                        call: FIRST,
+                        job: format!("{FIRST:048x}"),
+                        record: JobRecord::Background {
+                            machine: hex::encode(MACHINE),
+                            command,
+                            boot: "boot".into(),
+                            current_boot: "boot".into(),
+                            pid: 10,
+                            alive: true,
+                            stdout: hex::encode(format!("late evidence {HELD} {NEXT_HELD}")),
+                            stderr: String::new(),
+                        },
+                    },
+                    false,
+                )?;
+                self.dispatch.terminal(
+                    3000 + FIRST,
+                    Terminal {
+                        call: FIRST,
+                        exit_status: 7,
+                    },
+                )?;
+            }
+            _ => return Err("unknown command history fixture".into()),
+        }
+        Ok(())
+    }
+
     pub fn delivery_authority(&self, session: &str, machine: &str) -> Result<Authority, String> {
         let live = self.live_goal_session(session)?;
         if !live.bound_set.iter().any(|m| m == machine) {
@@ -244,7 +313,6 @@ impl<S: Storage> Store<S> {
             return Vec::new();
         }
         let in_use = self.page_in_use_machines(latest_ended);
-        let commands = self.delivery_command_summaries();
         self.dispatch
             .approved_entries
             .keys()
@@ -252,7 +320,7 @@ impl<S: Storage> Store<S> {
                 project(self.delivery_entry_projection(
                     machine,
                     !in_use.contains(machine.as_str()),
-                    commands.get(machine.as_str()).copied().unwrap_or_default(),
+                    self.delivery_command_summary(machine),
                 ))
             })
             .collect()
@@ -332,78 +400,212 @@ impl<S: Storage> Store<S> {
         }
     }
 
-    fn delivery_evidence_calls(&self) -> impl Iterator<Item = u64> {
-        let terminals = self.dispatch.terminals.iter().map(|t| t.terminal.call);
-        let jobs = self.dispatch.jobs.iter().map(|job| {
+    fn delivery_command_summary(&self, machine: &str) -> CommandSummary {
+        self.dispatch
+            .command_history(machine)
+            .map_or(CommandSummary::default(), |history| CommandSummary {
+                count: history.calls.len(),
+                revision: history.revision,
+            })
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn command_history_custody(&self, held: &crate::redaction::Held<'_>) -> u64 {
+        // Only the local ordinal crosses the publication boundary.
+        let digest = held.custody_digest();
+        let revision = match self.command_history_protection.get() {
+            Some((revision, prior)) if prior == digest => return revision,
+            Some((revision, _)) => revision + 1,
+            None => 1,
+        };
+        self.command_history_protection
+            .set(Some((revision, digest)));
+        revision
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn current_command_history_custody(&self) -> Option<u64> {
+        self.command_history_protection.get()?;
+        let held = self.held_credentials().ok()?;
+        Some(self.command_history_custody(&held))
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn protect_command_history_page(
+        &self,
+        generation: u64,
+        machine: &str,
+        request: &str,
+        offset: u32,
+        revision: Option<u32>,
+    ) -> Option<Value> {
+        if !self.dispatch.approved_entries.contains_key(machine) {
+            return None;
+        }
+        let history = self.dispatch.command_history(machine);
+        let calls = history.map_or(&[][..], |history| history.calls.as_slice());
+        let count = calls.len();
+        let current_revision = history.map_or(0, |history| history.revision);
+        // Offsets are only meaningful for the revision that supplied them.
+        let offset = if revision.map(|r| r as usize) == Some(current_revision) {
+            offset as usize
+        } else {
+            0
+        };
+        if offset != 0 && offset >= count {
+            return None;
+        }
+
+        let held = self.held_credentials().ok()?;
+        let custody_revision = self.command_history_custody(&held);
+        let withheld = json!({"withheld":"size"});
+        let mut rows = Vec::new();
+        for &call in calls[..count - offset]
+            .iter()
+            .rev()
+            .take(COMMAND_PAGE_CALLS)
+        {
+            match self.command_history_record(call) {
+                Some(row) => rows.push(row),
+                None => {
+                    if rows.is_empty() {
+                        rows.push(withheld.clone());
+                    }
+                    break;
+                }
+            }
+        }
+        loop {
+            let end = offset + rows.len();
+            let next = (end < count).then_some(end);
+            let mut value = json!({"delivery_details":{
+                "machine":machine,"request":request,"generation":generation.to_string(),
+                "kind":"commands","reports_revision":current_revision,"count":count,
+                "custody_revision":custody_revision,
+                "offset":offset,"next":next,"page_size":COMMAND_PAGE_CALLS,"byte_limit":COMMAND_PAGE_BYTES,
+                "value":rows
+            }});
+            if encoded_size_within(&value, COMMAND_PAGE_BYTES).is_some() {
+                for record in value["delivery_details"]["value"].as_array_mut()? {
+                    protect_command_history_hex(record, &held).ok()?;
+                }
+                let mut protected = self.protect_value_with(&value, &held, true, true).ok()?;
+                if encoded_size_within(&protected, COMMAND_PAGE_BYTES).is_some() {
+                    let protected_rows = protected["delivery_details"]
+                        .as_object_mut()?
+                        .remove("value")?;
+                    let records = protected_rows.as_array()?;
+                    value["delivery_details"].as_object_mut()?.remove("value");
+                    // Protection may withhold row fields, but paging and correlation must survive intact.
+                    if protected != value
+                        || records.len() != rows.len()
+                        || (rows.first() == Some(&withheld) && records.first() != Some(&withheld))
+                    {
+                        return None;
+                    }
+                    protected["delivery_details"]["value"] = protected_rows;
+                    return Some(protected);
+                }
+            }
+            if rows.len() > 1 {
+                rows.pop();
+            } else if rows.first().is_some_and(|row| row != &withheld) {
+                rows[0] = withheld.clone();
+            } else {
+                return None;
+            }
+        }
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn command_history_record(&self, call: u64) -> Option<Value> {
+        let command = &self.dispatch.calls[&call].intent.command;
+        let mut remaining = COMMAND_PAGE_BYTES.checked_sub(command.len())?;
+        if self.renewal_command_calls.counts.contains_key(&call) {
+            // Renewal streams can contain private material even in explicit history.
+            return Some(json!({"command":command, "terminal":{
+                "exit_status":self.dispatch.latest_job(call).and_then(|job| job.exit_status)
+            },"evidence":[]}));
+        }
+        let terminal = self.dispatch.command_terminal(call);
+        let mut evidence = Vec::new();
+        for job in self.dispatch.command_jobs(call) {
             #[cfg(all(test, not(target_arch = "wasm32")))]
             JOB_REPORT_VISITS.with(|visits| visits.set(visits.get() + 1));
-            job.evidence.call
-        });
-        terminals.chain(jobs)
+            remaining -= encoded_size_within(job, remaining)?;
+            evidence.push(job);
+        }
+        Some(json!({"command":command,"terminal":terminal,"evidence":evidence}))
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+const COMMAND_PAGE_CALLS: usize = 3;
+#[cfg(any(test, target_arch = "wasm32"))]
+const COMMAND_PAGE_BYTES: usize = 80 * 1024;
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn protect_command_history_hex(
+    record: &mut Value,
+    held: &crate::redaction::Held<'_>,
+) -> Result<(), String> {
+    fn protect_fields(
+        value: &mut Value,
+        fields: &[&str],
+        held: &crate::redaction::Held<'_>,
+    ) -> Result<(), String> {
+        for field in fields {
+            let Some(encoded) = value.get_mut(field) else {
+                continue;
+            };
+            let Some(text) = encoded.as_str() else {
+                continue;
+            };
+            let bytes =
+                Zeroizing::new(hex::decode(text).map_err(|_| crate::poc::wait::JOB_OUTPUT_HEX)?);
+            let safe = crate::redaction::redact_publication(&bytes, held)?;
+            if safe.as_bytes() != bytes.as_slice() {
+                *encoded = hex::encode(safe.as_bytes()).into();
+            }
+        }
+        Ok(())
     }
 
-    fn delivery_command_summaries(&self) -> HashMap<&str, CommandSummary> {
-        let mut evidence = HashMap::<u64, usize>::new();
-        for call in self.delivery_evidence_calls() {
-            *evidence.entry(call).or_default() += 1;
+    // These byte fields also reach the page as decoded text or can be read in hex.
+    protect_fields(record, &["command"], held)?;
+    if let Some(evidence) = record.get_mut("evidence").and_then(Value::as_array_mut) {
+        for report in evidence {
+            protect_fields(report, &["journal", "received"], held)?;
+            protect_fields(
+                &mut report["record"],
+                &["machine", "command", "stdout", "stderr"],
+                held,
+            )?;
         }
-        let mut machines = HashMap::<&str, CommandSummary>::new();
-        for call in self.dispatch.calls.values() {
-            let commands = machines.entry(&call.intent.machine).or_default();
-            commands.count += 1;
-            commands.revision += 1 + evidence.get(&call.intent.call).copied().unwrap_or_default();
-        }
-        machines
     }
+    Ok(())
+}
 
-    #[cfg(any(target_arch = "wasm32", test))]
-    fn delivery_command_summary(&self, machine: &str) -> CommandSummary {
-        let calls: std::collections::HashSet<_> = self
-            .dispatch
-            .calls
-            .values()
-            .filter(|call| call.intent.machine == machine)
-            .map(|call| call.intent.call)
-            .collect();
-        if calls.is_empty() {
-            return CommandSummary::default();
+#[cfg(any(test, target_arch = "wasm32"))]
+fn encoded_size_within(value: &impl Serialize, limit: usize) -> Option<usize> {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(std::io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
         }
-        CommandSummary {
-            count: calls.len(),
-            revision: calls.len()
-                + self
-                    .delivery_evidence_calls()
-                    .filter(|id| calls.contains(id))
-                    .count(),
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn delivery_command_revision(&self, machine: &str) -> usize {
-        self.delivery_command_summary(machine).revision
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn delivery_command_records(&self, machine: &str) -> Option<Value> {
-        self.dispatch.approved_entries.contains_key(machine).then(|| {
-            let renewal_calls = self.renewal_calls();
-            self.dispatch.calls.values().filter(|c| c.intent.machine == machine)
-                .map(|c| {
-                    if renewal_calls.contains(&c.intent.call) {
-                        // Even explicit command-history details must not publish renewal output.
-                        json!({"command":c.intent.command,
-                            "terminal":{"exit_status":self.dispatch.jobs.iter().rev()
-                                .find(|report| report.evidence.call == c.intent.call)
-                                .and_then(|report| report.exit_status)},"evidence":[]})
-                    } else {
-                        json!({"command":c.intent.command,
-                            "terminal":self.dispatch.terminals.iter().find(|t| t.terminal.call == c.intent.call),
-                            "evidence":self.dispatch.jobs.iter().filter(|e| e.evidence.call == c.intent.call).collect::<Vec<_>>()})
-                    }
-                })
-                .collect::<Vec<_>>().into()
-        })
-    }
+    let mut budget = Budget(limit);
+    serde_json::to_writer(&mut budget, value).ok()?;
+    Some(limit - budget.0)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

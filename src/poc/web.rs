@@ -1878,52 +1878,53 @@ pub async fn publish_task_details(
     worker.post_message(&message).is_ok()
 }
 
-/// Read one delivery entry or its commands using the task-details publication boundary.
+/// Read one delivery entry or one page of its commands without restoring authority.
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn publish_delivery_details(
     generation: u64,
     machine: String,
     request: String,
     commands: bool,
+    offset: Option<u32>,
+    revision: Option<u32>,
 ) -> bool {
     let local = local();
     let mut writer = local.lock().await;
     let owner = crate::lifecycle::owner();
-    if generation != owner.generation()
-        || owner.state() == "reconciling"
-        || crate::harness::inference::ending()
-        || writer.dispatch_refusal().is_some()
-    {
+    let refused = || {
+        generation != owner.generation()
+            || owner.state() == "reconciling"
+            || !VISIBLE.get()
+            || crate::harness::inference::ending()
+    };
+    if refused() || writer.dispatch_refusal().is_some() {
         return false;
     }
     let Some(store) = writer.store() else {
         return false;
     };
-    let kind = if commands { "commands" } else { "entry" };
-    let details = if commands {
-        store
-            .delivery_command_records(&machine)
-            .map(|records| (records, store.delivery_command_revision(&machine)))
+    let protected = if commands {
+        store.protect_command_history_page(
+            generation,
+            &machine,
+            &request,
+            offset.unwrap_or(0),
+            revision,
+        )
     } else {
-        store.delivery_entry_view(&machine)
+        store.delivery_entry_view(&machine).and_then(|(details, revision)| {
+            let value = serde_json::json!({"delivery_details":{"machine":machine,"request":request,
+                "generation":generation.to_string(),"kind":"entry","value":details,
+                "reports_revision":revision}});
+            let protected = store.protect_page_publication(&value).ok()?;
+            (protected["delivery_details"]["machine"] == machine
+                && protected["delivery_details"]["request"] == request
+                && protected["delivery_details"]["generation"] == value["delivery_details"]["generation"]
+                && protected["delivery_details"]["kind"] == "entry"
+                && protected["delivery_details"]["value"]["machine"] == machine)
+                .then_some(protected)
+        })
     };
-    let protected = details.and_then(|(details, revision)| {
-        let value = serde_json::json!({"delivery_details":{"machine":machine,"request":request,
-            "generation":generation.to_string(),"kind":kind,"value":details,
-            "reports_revision":revision}});
-        let protected = store.protect_page_publication(&value).ok()?;
-        (protected["delivery_details"]["machine"] == machine
-            && protected["delivery_details"]["request"] == request
-            && protected["delivery_details"]["generation"]
-                == value["delivery_details"]["generation"]
-            && protected["delivery_details"]["kind"] == kind
-            && if commands {
-                protected["delivery_details"]["value"].is_array()
-            } else {
-                protected["delivery_details"]["value"]["machine"] == machine
-            })
-        .then_some(protected)
-    });
     let protected = if let Some(protected) = protected {
         protected
     } else {
@@ -1937,11 +1938,7 @@ pub async fn publish_delivery_details(
         protected
     };
     let encoded = protected.to_string();
-    if store.check_output_bytes(encoded.as_bytes()).is_err()
-        || generation != owner.generation()
-        || owner.state() == "reconciling"
-        || crate::harness::inference::ending()
-    {
+    if store.check_output_bytes(encoded.as_bytes()).is_err() || refused() {
         return false;
     }
     let Ok(message) = js_sys::JSON::parse(&encoded) else {

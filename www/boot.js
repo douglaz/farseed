@@ -313,6 +313,17 @@ const refreshTaskHistory = store => {
   }
 };
 const deliveryDetails = {entry: new Map(), commands: new Map()};
+let commandHistoryCustody;
+const advanceCommandHistoryCustody = (revision, keep) => {
+  if (!Number.isSafeInteger(revision) || revision <= 0 || revision < (commandHistoryCustody ?? 0)) return false;
+  if (commandHistoryCustody !== undefined && revision > commandHistoryCustody) {
+    for (const machine of deliveryDetails.commands.keys()) {
+      if (machine !== keep) deliveryDetails.commands.delete(machine);
+    }
+  }
+  commandHistoryCustody = revision;
+  return true;
+};
 const endedSessions = new Map();
 const endedSessionFolds = new Map();
 const sessionHistoryPageSize = 20;
@@ -355,6 +366,7 @@ const clearDetails = () => {
   purchaseHistory = undefined;
   deliveryDetails.entry.clear();
   deliveryDetails.commands.clear();
+  commandHistoryCustody = undefined;
   endedSessions.clear();
 };
 let taskDetailsStore;
@@ -386,10 +398,14 @@ const render = (store, forceRender = false) => {
   if (!taskDetailsAvailable(store) ||
       store.lifecycle_generation !== taskDetailsStore?.lifecycle_generation) clearDetails();
   else {
-    if (store !== taskDetailsStore) {
+    const newReport = store !== taskDetailsStore;
+    const custodyUnconfirmed = newReport && commandHistoryCustody !== undefined &&
+      store.command_history_custody === undefined;
+    if (newReport) {
       refreshTaskHistory(store);
       refreshEndedSessions(store);
       refreshPurchaseHistory(store);
+      advanceCommandHistoryCustody(store.command_history_custody);
     }
     const machines = new Set((store.delivery ?? []).map(entry => entry.machine));
     const deliverySummaries = new Set((store.delivery ?? []).filter(entry => entry.summary).map(entry => entry.machine));
@@ -397,17 +413,20 @@ const render = (store, forceRender = false) => {
     for (const machine of deliveryDetails.commands.keys()) if (!machines.has(machine)) deliveryDetails.commands.delete(machine);
     for (const entry of store.delivery ?? []) {
       const opened = deliveryDetails.commands.get(entry.machine);
-      if (opened && (opened.fetchedRevision ?? opened.revision) !== entry.reports_revision &&
-          opened.revision !== entry.reports_revision) {
-        const request = crypto.randomUUID();
-        deliveryDetails.commands.set(entry.machine, {request, pending: true, revision: entry.reports_revision});
-        snapshotWorker().postMessage({delivery_details: {machine: entry.machine, request, kind: 'commands'}});
+      if (!opened) continue;
+      const knownRevision = opened.page?.reports_revision ?? opened.reportRevision;
+      if (entry.reports_revision > knownRevision) {
+        readCommandHistory(entry.machine, entry.reports_revision);
+      } else if (custodyUnconfirmed) {
+        readCommandHistory(entry.machine, knownRevision, opened.page?.offset ?? opened.offset,
+          opened.page?.reports_revision ?? opened.revision, opened.previous);
       }
     }
   }
   taskDetailsStore = store;
   const focused = document.activeElement;
   const focusedHistory = focused?.closest('details[data-ended-sessions]');
+  const focusedCommands = focused?.closest('[data-command-history]');
   const selection = [focused?.selectionStart, focused?.selectionEnd, focused?.selectionDirection];
   for (const details of document.querySelectorAll('details[data-fold-key]')) {
     rawFoldChoices.set(details.dataset.foldKey, details.open);
@@ -488,6 +507,12 @@ const render = (store, forceRender = false) => {
     const direction = focused.dataset.sessionHistoryPage;
     const button = direction && fold?.querySelector(`[data-session-history-page="${direction}"]`);
     (button && !button.disabled ? button : fold?.querySelector('summary'))?.focus({preventScroll: true});
+  }
+  if (focusedCommands && !focused.isConnected) {
+    const history = document.querySelector(`[data-command-history="${CSS.escape(focusedCommands.dataset.commandHistory)}"]`);
+    const action = focused.dataset.commandHistoryAction;
+    const button = action && history?.querySelector(`[data-command-history-action="${action}"]`);
+    (button && !button.disabled ? button : history?.querySelector('[data-delivery-details="commands"]'))?.focus({preventScroll: true});
   }
   renderProgress(store);
 };
@@ -1622,46 +1647,147 @@ const receiveTaskDetails = (data, current) => {
   render(taskDetailsStore, true);
 };
 
+const readCommandHistory = (machine, reportRevision, offset = 0, revision, previous = []) => {
+  const request = crypto.randomUUID();
+  deliveryDetails.commands.set(machine, {request, reportRevision, offset, revision, previous});
+  const cursor = offset === 0 ? {offset} : {offset, revision};
+  snapshotWorker().postMessage({delivery_details: {machine, request, kind: 'commands', ...cursor}});
+};
+
 const receiveDeliveryDetails = (data, current) => {
-  if (worker !== current || document.visibilityState === 'hidden' ||
+  if (worker !== current || document.visibilityState === 'hidden' || suspended ||
+      !taskDetailsAvailable(taskDetailsStore) ||
       data.generation !== undefined && data.generation !== current.generation) return;
-  for (const [kind, states] of Object.entries(deliveryDetails)) {
-    const entry = [...states].find(([, state]) => state.pending && state.request === data.request);
-    if (!entry) continue;
-    const [machine, state] = entry;
+  for (const [machine, state] of deliveryDetails.commands) {
+    if (!state.request || state.request !== data.request) continue;
+    const disclosure = document.querySelector(`[data-command-history="${CSS.escape(machine)}"] [data-delivery-details="commands"]`);
+    if (disclosure?.getAttribute('aria-expanded') !== 'true') {
+      deliveryDetails.commands.delete(machine);
+      return;
+    }
+    const {offset, next, count, page_size, byte_limit, value, reports_revision} = data;
+    // A new revision can be visible here before the next routine report.
+    const valid = !data.error && data.generation === current.generation && data.kind === 'commands' &&
+      data.machine === machine && Number.isSafeInteger(reports_revision) &&
+      reports_revision >= (state.reportRevision ?? 0) &&
+      (offset === 0 || offset === state.offset && reports_revision === state.revision) &&
+      Number.isSafeInteger(count) && count >= offset &&
+      Number.isSafeInteger(page_size) && page_size > 0 && Number.isSafeInteger(byte_limit) && byte_limit > 0 &&
+      Array.isArray(value) && value.length <= page_size && (count === 0 || value.length > 0) &&
+      offset + value.length <= count && next === (offset + value.length < count ? offset + value.length : null) &&
+      value.every(row => row && typeof row === 'object' && !Array.isArray(row));
+    if (valid && advanceCommandHistoryCustody(data.custody_revision, machine)) {
+      deliveryDetails.commands.set(machine, {page: data, previous: offset === 0 ? [] : state.previous});
+    } else {
+      state.request = undefined;
+      state.error = true;
+    }
+    render(taskDetailsStore, true);
+    return;
+  }
+  for (const [machine, state] of deliveryDetails.entry) {
+    if (!state.pending || state.request !== data.request) continue;
     state.pending = false;
-    if (!data.error && data.machine === machine && data.kind === kind &&
-        (kind === 'commands' ? Array.isArray(data.value) && Number.isSafeInteger(data.reports_revision) : data.value?.machine === machine && !data.value.summary)) {
-      state.value = data.value;
-      state.fetchedRevision = data.reports_revision;
-    } else state.error = true;
+    if (!data.error && data.machine === machine && data.kind === 'entry' &&
+        data.value?.machine === machine && !data.value.summary) state.value = data.value;
+    else state.error = true;
     render(taskDetailsStore, true);
     return;
   }
 };
 
-const deliveryDetailsButton = (card, machine, kind, label, store) => {
-  const worker = snapshotWorker();
-  const states = deliveryDetails[kind];
-  const state = states.get(machine);
+const deliveryDetailsButton = (card, machine, label, store) => {
+  const state = deliveryDetails.entry.get(machine);
   const button = document.createElement('button');
-  button.type = 'button'; button.dataset.deliveryDetails = kind;
+  button.type = 'button'; button.dataset.deliveryDetails = 'entry';
   button.textContent = state ? `Close ${label}` : `Show ${label}`;
   button.disabled = ['suspended', 'reconciling'].includes(store.lifecycle_state);
   button.addEventListener('click', () => {
-    if (states.has(machine)) states.delete(machine);
-    else {
+    if (deliveryDetails.entry.has(machine)) {
+      deliveryDetails.entry.delete(machine);
+      deliveryDetails.commands.delete(machine);
+    } else {
       const request = crypto.randomUUID();
-      const revision = (store.delivery ?? []).find(entry => entry.machine === machine)?.reports_revision;
-      states.set(machine, {request, pending: true, revision});
-      worker.postMessage({delivery_details: {machine, request, kind}});
+      deliveryDetails.entry.set(machine, {request, pending: true});
+      snapshotWorker().postMessage({delivery_details: {machine, request, kind: 'entry'}});
     }
     render(store, true);
   });
   card.append(button);
   if (state?.pending) paragraph(card, `Opening ${label}…`);
   if (state?.error) paragraph(card, `These ${label} could not be shown.`);
-  return state?.value;
+};
+
+const renderCommandHistory = (card, delivery, entry, machine, store) => {
+  const state = deliveryDetails.commands.get(machine);
+  const page = state?.page;
+  const reports = document.createElement('section');
+  reports.dataset.commandHistory = machine;
+  paragraph(reports, delivery.report_label);
+  if (delivery.report_note) paragraph(reports, delivery.report_note);
+  const reportRevision = entry.reports_revision;
+  const count = page?.count ?? (delivery.reports_revision >= reportRevision ? delivery.reports_count : undefined);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.deliveryDetails = 'commands';
+  button.setAttribute('aria-expanded', String(Boolean(state)));
+  button.textContent = `${state ? 'Close' : 'Show'} commands${Number.isSafeInteger(count) ? ` (${count})` : ''}`;
+  button.disabled = !taskDetailsAvailable(store) || suspended || document.visibilityState === 'hidden';
+  button.addEventListener('click', () => {
+    if (deliveryDetails.commands.has(machine)) deliveryDetails.commands.delete(machine);
+    else readCommandHistory(machine, reportRevision);
+    render(store, true);
+  });
+  reports.append(button);
+  card.append(reports);
+  if (!state) return;
+
+  const control = (action, label, handler) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.commandHistoryAction = action;
+    button.textContent = label;
+    if (!handler) button.setAttribute('aria-disabled', 'true');
+    else button.addEventListener('click', handler);
+    reports.append(button);
+  };
+  const read = (offset, revision, previous) => {
+    readCommandHistory(machine, reportRevision, offset, revision, previous);
+    render(store, true);
+  };
+  const {previous} = state;
+  control('refresh', 'Refresh commands', () => read(page?.offset ?? state.offset,
+    page?.reports_revision ?? state.revision, previous));
+  if (state.request) {
+    paragraph(reports, 'Loading commands…');
+    // These stay focusable until the reply establishes which actions are available.
+    control('previous', 'Previous', null);
+    control('next', 'Next', null);
+    return;
+  }
+  if (!page) {
+    paragraph(reports, 'These commands could not be shown.');
+    return;
+  }
+  if (previous.length) control('previous', 'Previous', () =>
+    read(previous.at(-1), page.reports_revision, previous.slice(0, -1)));
+  if (page.next !== null) control('next', 'Next', () =>
+    read(page.next, page.reports_revision, [...previous, page.offset]));
+  const range = page.count === 0 ? 'No commands recorded' :
+    `Commands ${page.offset + 1}–${page.offset + page.value.length} of ${page.count}`;
+  paragraph(reports, `${range} at the last read. Refresh to check for later evidence.`);
+  for (const [index, report] of page.value.entries()) {
+    if (report.withheld === 'size') paragraph(reports, 'This command record is too large to show.');
+    else {
+      showDeliveryReport(reports, report);
+      const details = detailFold(reports, 'Hex and record details',
+        ['delivery', machine, 'report', page.reports_revision, page.offset + index]);
+      const raw = document.createElement('pre');
+      raw.dataset.rawJson = '';
+      raw.textContent = JSON.stringify(report, null, 2);
+      details.append(raw);
+    }
+  }
 };
 
 function* visibleTasks(store, slot) {
@@ -2403,7 +2529,7 @@ const renderDelivery = (section, machine, store) => {
     verdict.dataset.deliveryVerdict = machine;
     verdict.textContent = "This card lists what Farseed checked on this machine itself, and what it didn't. The fuller check against Farseed's lockdown checklist isn't in this version. Each setup task's own result is on its task card.";
     card.append(verdict);
-    if (entry.summary) deliveryDetailsButton(card, machine, 'entry', 'delivery details', store);
+    if (entry.summary) deliveryDetailsButton(card, machine, 'delivery details', store);
     const recordTasks = (store.tasks ?? []).filter(task => task.machine === machine && task.summary !== true &&
       Array.isArray(task.read_plan) && task.read_plan.length > 0);
     const summaryTasks = (store.tasks ?? []).filter(task => !task.ai_key_renewal && task.machine === machine && task.summary === true);
@@ -2478,18 +2604,7 @@ const renderDelivery = (section, machine, store) => {
     unchecked.append(list);
     card.append(unchecked);
     renderDeliveryTaskUrls(card, machine, store, entry);
-    if (Number.isInteger(delivery.reports_count)) {
-      const reports = document.createElement('section');
-      paragraph(reports, delivery.report_label);
-      if (delivery.report_note) paragraph(reports, delivery.report_note);
-      const count = deliveryDetails.commands.get(machine)?.value?.length ?? delivery.reports_count;
-      const records = deliveryDetailsButton(reports, machine, 'commands', `commands (${count})`, store);
-      for (const [index, report] of (records ?? []).entries()) {
-        showDeliveryReport(reports, report);
-        rawDetails(reports, report, ['delivery', machine, 'report', index]);
-      }
-      card.append(reports);
-    }
+    if (Number.isInteger(delivery.reports_count)) renderCommandHistory(card, delivery, entry, machine, store);
     section.append(card);
     return;
   }
@@ -2499,7 +2614,7 @@ const renderDelivery = (section, machine, store) => {
     verdict.dataset.deliveryVerdict = machine;
     verdict.textContent = "Open delivery details for what Farseed checked on this machine and what it didn't. Each setup task's own result is on its task card.";
     card.append(verdict);
-    if (entry.summary) deliveryDetailsButton(card, machine, 'entry', 'delivery details', store);
+    if (entry.summary) deliveryDetailsButton(card, machine, 'delivery details', store);
     section.append(card);
     return;
   }
@@ -2510,7 +2625,7 @@ const renderDelivery = (section, machine, store) => {
   if (delivery.verdict_is_historical && delivery.last_completed_check) paragraph(card, 'The last completed result is historical; a final demonstration is still needed.');
   card.append(verdict);
   if (isLive) paragraph(card, 'Not checked here: this version has no machine-wide delivery check (the lockdown checklist). The checks the setup runs, and their result, are on its task card.');
-  if (entry.summary) deliveryDetailsButton(card, machine, 'entry', 'delivery details', store);
+  if (entry.summary) deliveryDetailsButton(card, machine, 'delivery details', store);
   if (delivery.summary) {
     paragraph(card, `${delivery.findings_count} findings recorded.`);
     section.append(card);
@@ -2553,18 +2668,7 @@ const renderDelivery = (section, machine, store) => {
     card.append(application);
   }
   for (const session of delivery.subsequent_placement_sessions ?? []) paragraph(card, 'Placement since the last check in session ' + session + '; final lifecycle demonstration not supplied.');
-  if (Number.isInteger(delivery.reports_count)) {
-    const reports = document.createElement('section');
-    paragraph(reports, delivery.report_label);
-    if (delivery.report_note) paragraph(reports, delivery.report_note);
-    const count = deliveryDetails.commands.get(machine)?.value?.length ?? delivery.reports_count;
-    const records = deliveryDetailsButton(reports, machine, 'commands', `commands (${count})`, store);
-    for (const [index, report] of (records ?? []).entries()) {
-      showDeliveryReport(reports, report);
-      rawDetails(reports, report, ['delivery', machine, 'report', index]);
-    }
-    card.append(reports);
-  }
+  if (Number.isInteger(delivery.reports_count)) renderCommandHistory(card, delivery, entry, machine, store);
   const session = (store.sessions ?? []).find(s => s.session_state !== 'ended' && s.bound_set.includes(machine));
   if (!isLive && session && session.inference_limits?.state !== 'clock-withheld') {
     const button = document.createElement('button');
@@ -3403,6 +3507,10 @@ const start = () => {
     if (typeof data.delivery_details_unavailable === 'string') { receiveDeliveryDetails({request: data.delivery_details_unavailable, error: true}, current); return; }
     if (worker !== current) return;
     if (['waiting', 'rejected', 'applied', 'cancelled'].includes(data.poc_configure_status)) {
+      if (data.poc_configure_status === 'applied' && deliveryDetails.commands.size) {
+        deliveryDetails.commands.clear();
+        render(taskDetailsStore, true);
+      }
       pocKeySubmission = ['applied', 'cancelled'].includes(data.poc_configure_status) ? null : data.poc_configure_status;
       renderPocKeyStatus(data.poc_configure_status === 'applied' ? {poc_configuration: {key_set: true}} : taskDetailsStore);
       return;

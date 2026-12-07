@@ -347,6 +347,23 @@ mod worker {
 
     #[cfg(feature = "tracer")]
     #[wasm_bindgen]
+    pub async fn test_command_history(stage: String, publish: bool) -> String {
+        let local = local();
+        let mut writer = local.lock().await;
+        writer
+            .store()
+            .expect("fixture unlocked")
+            .test_command_history(&stage)
+            .expect("command history fixture");
+        if publish {
+            writer.report(None).to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    #[cfg(feature = "tracer")]
+    #[wasm_bindgen]
     pub async fn test_session_history(stage: String) -> String {
         let local = local();
         let mut writer = local.lock().await;
