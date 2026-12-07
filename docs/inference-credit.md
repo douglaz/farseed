@@ -162,6 +162,49 @@ This lite path deliberately departs from **ARC-31a, ADR-0028, CNF-69, CNF-70 and
     lost/aborted-reply rule or STA-24's unresolved-intent rule: a complete busy refusal leaves
     no uncertain accepted work. It adds no cap, clock or accounting guarantees beyond the
     existing PoC path and its departures above.
+11. The browser itself can send one AI request more than once. The page never repeats by itself
+    a request whose reply was lost, aborted or timed out (ARC-31a and
+    [the reopen decision](adr/0002-reopen-continues-first-sends-and-never-repeats-a-paid-send.md));
+    its only automatic re-sends are the busy-reply re-sends of item 10. Chromium's
+    network stack, however, re-sends a request on its own, POST bodies included. A reading of
+    its source (`net/http/http_network_transaction.cc` and the HTTP/2 and QUIC files it calls,
+    Chrome 158.0.8127.88) found the cases below. The list may not be complete, so treat any AI
+    request, on any transport, as one the endpoint may receive more than once.
+    - a "reused" connection closes or resets before any response headers, informational ones
+      included, were received (`GetRetryReasonForIOError`, `ShouldResendRequest`). Chromium
+      counts more than a connection an earlier request used: an idle preconnected HTTP/1.1
+      socket, and an HTTP/2 connection that has received any frame (servers send SETTINGS
+      first), also count (`HttpBasicState::IsConnectionReused`, `SpdySession::IsReused`). So
+      even the first AI request on a connection can be re-sent. It repeats on each such
+      connection that fails, up to 50 times;
+    - before the final response headers, even after an informational response: an HTTP/2
+      stream the server refused, a stream past the last accepted one on a GOAWAY with
+      NO_ERROR, or a failed HTTP/2 ping. A failed ping says nothing about whether the server
+      processed the request;
+    - an HTTP/2 server's reset or GOAWAY demanding HTTP/1.1: Chromium drops the whole HTTP/2
+      connection and re-sends, over HTTP/1.1, every request on it still waiting for its final
+      headers, including ones the server may already have accepted;
+    - on HTTP/3, a QUIC handshake failure or an eligible GOAWAY (also even after an
+      informational response), or a QUIC protocol error before any response headers when
+      Chromium can stop using that alternative route (or has already marked it broken); it then
+      retries over another route without needing a reused connection.
+
+    After the final response headers arrive, Chromium re-sends only on statuses that say the
+    server did not process the request: a 408 on a reused HTTP/1.1 connection, or a 421
+    Misdirected Request. A connection error while the response body is being read is not
+    re-sent. Neither the page nor
+    its worker can turn these re-sends off: Fetch has no per-request switch for them. When the
+    server had already accepted an earlier copy, the endpoint receives the request again and may
+    charge for each copy. The task records one request (`task.requests` is unchanged), so the page
+    cannot see or count the extra copies. An earlier fixture run showed it: the loopback stand-in
+    received one more request than the task recorded after it closed a reused keep-alive
+    connection without replying. The credit service named in this repository's templates
+    negotiated HTTP/1.1 with a browser-style TLS offer on 2026-12-07, and its public documentation
+    names no client request id that drops duplicates (its published request id identifies a
+    request for support only). The page therefore sends no idempotency key. A fresh local
+    reproduction was not run for this note: the investigation was closed at its recorded source
+    and provider findings before the reproduction ran. Tracked as twr-g5tf6, which stays open at
+    P1.
 
 The ADR-0042 provider-account departure remains unchanged. Fixture results establish no live
 service or phone readiness, and this branch claims no specification conformance.
