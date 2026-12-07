@@ -12,6 +12,7 @@ import {creditCases, creditId, fixtureCredit, creditProof} from './credit-page.m
 import {taskHistoryFixtureKey, taskHistoryProof} from '../tests/task-history-browser.mjs';
 import {sessionHistoryProof} from '../tests/session-history-browser.mjs';
 import {purchaseHistoryProof} from '../tests/purchase-history-browser.mjs';
+import {commandHistoryProof} from '../tests/command-history-browser.mjs';
 
 async function readFixtureInspection({evaluate, message, wait}) {
  await evaluate('fixtureEvents=fixtureEvents.filter(e=>!e.fixture_inspect)');
@@ -510,7 +511,7 @@ const startCases=[...completionCases,'browser-close','start-defaults','start-app
 if(name==='list-start'){console.log(JSON.stringify(startCases));process.exit(0);}
 const resumeCases=[...startCases,...pendingCases,'resume-lock','resume-reload','resume-loss','resume-stale-fetch','resume-freeze','resume-append','resume-approval','resume-end','resume-configuration'];
 const realResume=resumeCases.includes(name) || creditCase || layoutCases.includes(name);
-if (![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history','session-history','purchase-history'].includes(name)) throw Error('unknown page case');
+if (![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history','session-history','purchase-history','command-history'].includes(name)) throw Error('unknown page case');
 const keyless=['goal-span','job-span','first-key','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','mismatched-terminal'].includes(name);
 const fixture = spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer', ['poc-fixtures'], {stdio:['pipe','pipe','inherit']});
 const lines = createInterface({input:fixture.stdout});
@@ -572,6 +573,7 @@ onmessage=async event=>{
   postMessage({fixture_session_history_retired:true});return;
  }
  if(value.session_history){const report=await fixtureApi.test_session_history(value.session_history);await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);return;}
+ if(value.command_history){const report=await fixtureApi.test_command_history(value.command_history,value.publish_history===true);if(value.publish_history)await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);postMessage({fixture_command_history:value.command_history});return;}
  if(value.purchase_history){const report=await fixtureApi.test_purchase_history(value.purchase_history, value.renew===true);await fixtureApi.publish_report(fixtureApi.publication_generation(),'',report);return;}
  if(value.pending_context){const report=await fixtureApi.test_pending_context(value.kind);await fixtureApi.publish_report(fixtureApi.publication_generation(),value.pending_context,report);return;}
  if(value.probe){postMessage({fixture_protected:JSON.parse(await fixtureApi.test_poc_protect_output(JSON.stringify(value.probe)))});return;}
@@ -699,8 +701,9 @@ try{
  if(!keyless&&!['resolver','configuration'].includes(name)) {await configure(name==='task-history'?taskHistoryFixtureKey:normal);await wait(`document.querySelector('#tau-poc-key-status').textContent==='Key set.'`);}
  await invoke(info=>{for(const [id,value]of Object.entries({machine:'machine-a',relay:info.relay,profile:'v1',host:'127.0.0.1',port:info.port,user:'tracer',elevation:'none',pin:info.pin,class:'no'}))document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-approve-existing').checked=document.querySelector('#tau-poc-approve-access').checked=true;document.querySelector('#tau-poc-target-form').requestSubmit();},info);
  await wait(`fixtureReports.at(-1)?.poc_targets?.length===1`);
- if(name==='session-history'||name==='purchase-history'){
-  await (name==='session-history' ? sessionHistoryProof : purchaseHistoryProof)({evaluate,invoke,wait,click,message,configure,check});
+ const historyProofs = {'session-history': sessionHistoryProof, 'purchase-history': purchaseHistoryProof, 'command-history': commandHistoryProof};
+ if(Object.hasOwn(historyProofs,name)){
+  await historyProofs[name]({evaluate,invoke,wait,click,message,configure,check});
   await evaluate('fixtureWorkers.at(-1).terminate()');await closeBrowser(browser,()=>call('Browser.close'));
  } else {
  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());

@@ -3305,6 +3305,20 @@ fn poc_task_history_page_checks_disclosure_and_refresh() {
     );
 }
 
+#[test]
+fn poc_command_history_checks_worker_selectors() {
+    let output = std::process::Command::new("node")
+        .args(["--test", "tests/command-history-page.mjs"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[path = "disposition_tests.rs"]
 mod disposition_tests;
 

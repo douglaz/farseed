@@ -119,6 +119,9 @@ pub(crate) struct Held<'a> {
     bindings: Vec<BindingGuard<'a>>,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) type CustodyDigest = sha2::digest::Output<sha2::Sha256>;
+
 pub(crate) enum Derived {
     Ssh(SshClientKey),
     Sender(AttestSenderKey),
@@ -310,6 +313,25 @@ impl SeedKeyCache {
 }
 
 impl<'a> Held<'a> {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn custody_digest(&self) -> CustodyDigest {
+        use sha2::{Digest, Sha256};
+
+        let seed = match self.derived.last() {
+            Some(CheckValue::Matcher { seed, .. }) => seed.matcher().values.as_slice(),
+            _ => &[],
+        };
+        let mut digest = Sha256::new();
+        for value in self
+            .values()
+            .chain(seed.iter().map(|key| key.value.as_slice()))
+        {
+            digest.update(value.len().to_le_bytes());
+            digest.update(value);
+        }
+        digest.finalize()
+    }
+
     pub(crate) fn longest_match(&self) -> usize {
         let derived = match self.derived.last() {
             Some(CheckValue::Matcher { seed, .. }) => seed.matcher().values.as_slice(),

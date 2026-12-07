@@ -229,7 +229,10 @@ pub struct Dispatch {
     pub setup_approval: Option<u64>,
     pub(crate) purchase_approvals: BTreeMap<String, u64>,
     pub intent_order: Vec<u64>,
+    #[cfg(not(all(test, not(target_arch = "wasm32"))))]
     pub calls: BTreeMap<u64, Call>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub calls: fixture::MeasuredCalls,
     #[cfg(not(all(test, not(target_arch = "wasm32"))))]
     pub terminals: Vec<TerminalRecord>,
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -252,8 +255,16 @@ pub struct Dispatch {
     terminal_numbers: std::rc::Rc<HashMap<u64, u64>>,
     // Unresolved calls by resource, so holds never walk the whole intent order.
     unresolved_calls: BTreeMap<Resource, std::collections::BTreeSet<u64>>,
-    // Each call's latest job report, by its index in `jobs`.
-    latest_jobs: BTreeMap<u64, usize>,
+    command_history: HashMap<String, CommandHistory>,
+    // Positions in the canonical logs. Keep the first terminal and every job observation.
+    first_terminal: HashMap<u64, usize>,
+    jobs_by_call: HashMap<u64, Vec<usize>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CommandHistory {
+    pub(crate) calls: Vec<u64>,
+    pub(crate) revision: usize,
 }
 
 impl Dispatch {
@@ -429,6 +440,14 @@ impl Dispatch {
                 .or_default()
                 .insert(number);
         }
+        let history = self
+            .command_history
+            .entry(intent.machine.clone())
+            .or_default();
+        // Journal application is ordered. Dispatch fixtures can apply explicit numbers.
+        let position = history.calls.partition_point(|&call| call < number);
+        history.calls.insert(position, number);
+        history.revision += 1;
         self.calls.insert(number, Call { intent, state });
         self.intent_order.push(number);
         self.current_installations
@@ -472,6 +491,10 @@ impl Dispatch {
             .entry(terminal.call)
             .and_modify(|latest| *latest = (*latest).max(number))
             .or_insert(number);
+        self.first_terminal
+            .entry(terminal.call)
+            .or_insert(self.terminals.len());
+        self.advance_command_history(terminal.call);
         self.terminals.push(TerminalRecord { number, terminal });
         Ok(())
     }
@@ -519,12 +542,43 @@ impl Dispatch {
             && call.intent.job.is_some()
             && (matches!(call.state, CallState::Unresolved)
                 || (matches!(call.state, CallState::Disposed { .. })
-                    && !self.latest_jobs.contains_key(&call.intent.call)))
+                    && !self.jobs_by_call.contains_key(&call.intent.call)))
+    }
+
+    pub(crate) fn command_history(&self, machine: &str) -> Option<&CommandHistory> {
+        self.command_history.get(machine)
+    }
+
+    pub(crate) fn advance_command_history(&mut self, call: u64) {
+        if let Some(call) = self.calls.get(&call) {
+            let history = self
+                .command_history
+                .get_mut(&call.intent.machine)
+                .expect("recorded command has a history");
+            history.revision += 1;
+        }
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn command_terminal(&self, call: u64) -> Option<&TerminalRecord> {
+        self.first_terminal
+            .get(&call)
+            .map(|index| &self.terminals[*index])
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn command_jobs(&self, call: u64) -> impl Iterator<Item = &crate::jobs::Report> {
+        self.jobs_by_call
+            .get(&call)
+            .into_iter()
+            .flatten()
+            .map(|index| &self.jobs[*index])
     }
 
     pub fn latest_job(&self, call: u64) -> Option<&crate::jobs::Report> {
-        self.latest_jobs
+        self.jobs_by_call
             .get(&call)
+            .and_then(|indexes| indexes.last())
             .and_then(|index| self.jobs.get(*index))
     }
 
@@ -551,7 +605,11 @@ impl Dispatch {
             };
             self.resolved(evidence.call);
         }
-        self.latest_jobs.insert(evidence.call, self.jobs.len());
+        self.jobs_by_call
+            .entry(evidence.call)
+            .or_default()
+            .push(self.jobs.len());
+        self.advance_command_history(evidence.call);
         self.jobs.push(report.clone());
         Ok(report)
     }

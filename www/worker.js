@@ -511,12 +511,19 @@ onmessage = async ({ data: envelope }) => {
   }
   if (data.delivery_details) {
     const request = data.delivery_details;
-    if (!exactMembers(request, ['machine', 'request', 'kind']) ||
-        typeof request.machine !== 'string' || typeof request.request !== 'string' ||
-        request.request.length !== 36 || !['entry', 'commands'].includes(request.kind)) return;
+    const entry = request.kind === 'entry' && exactMembers(request, ['machine', 'request', 'kind']);
+    const commands = request.kind === 'commands' && (
+      request.offset === 0 && exactMembers(request, ['machine', 'request', 'kind', 'offset']) ||
+      Number.isInteger(request.offset) && request.offset > 0 && request.offset <= 0xffffffff &&
+        Number.isInteger(request.revision) && request.revision > 0 && request.revision <= 0xffffffff &&
+        exactMembers(request, ['machine', 'request', 'kind', 'offset', 'revision'])
+    );
+    if ((!entry && !commands) || typeof request.machine !== 'string' ||
+        typeof request.request !== 'string' || request.request.length !== 36) return;
     try {
       if (!retirementRequested && pageVisible)
-        await publish_delivery_details(publication_generation(), request.machine, request.request, request.kind === 'commands');
+        await publish_delivery_details(publication_generation(), request.machine, request.request,
+          commands, request.offset, request.revision);
     } catch { /* Only the protected publisher may release a reply. */ }
     return;
   }

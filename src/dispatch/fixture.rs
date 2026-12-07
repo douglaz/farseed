@@ -5,7 +5,54 @@ use super::*;
 use crate::store::{OperationError, Storage, Store};
 
 thread_local! {
+    pub(crate) static COMMAND_INTENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static TERMINAL_RECORD_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MeasuredCalls(BTreeMap<u64, Call>);
+
+impl MeasuredCalls {
+    pub fn get(&self, call: &u64) -> Option<&Call> {
+        self.0.get(call).inspect(|_| {
+            COMMAND_INTENT_VISITS.update(|count| count + 1);
+        })
+    }
+
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &Call> + ExactSizeIterator + Clone {
+        self.iter().map(|(_, call)| call)
+    }
+
+    pub fn iter(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (&u64, &Call)> + ExactSizeIterator + Clone {
+        self.0.iter().inspect(|_| {
+            COMMAND_INTENT_VISITS.update(|count| count + 1);
+        })
+    }
+}
+
+impl std::ops::Index<&u64> for MeasuredCalls {
+    type Output = Call;
+
+    fn index(&self, call: &u64) -> &Self::Output {
+        COMMAND_INTENT_VISITS.update(|count| count + 1);
+        &self.0[call]
+    }
+}
+
+impl std::ops::Deref for MeasuredCalls {
+    type Target = BTreeMap<u64, Call>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for MeasuredCalls {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 /// The terminal log in host tests counts each record an iterator or index reads.
