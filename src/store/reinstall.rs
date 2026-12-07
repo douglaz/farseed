@@ -343,13 +343,44 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
     pub fn reinstall_approvals(&self) -> Value {
-        self.reinstall.approvals.iter().map(|(id,a)| {
-            let live = self.sessions.iter().any(|s| s.identity == a.session && !s.ended.get()) && self.authority.verification();
-            let state = if self.reinstall.dispatched.contains_key(id) { "dispatched" }
-                else if self.reinstall.withdrawn.contains_key(id) { "withdrawn" }
-                else if live { "standing" } else { "no longer usable" };
-            json!({"approval":id,"reset":a.reset,"entry":a.entry,"session":a.session,"facts":a.facts,"state":state,"withdrawal_offer":state=="standing"})
-        }).collect::<Vec<_>>().into()
+        self.reinstall_view(true).into()
+    }
+
+    pub(super) fn reinstall_report(&self) -> (Vec<Value>, usize) {
+        (self.reinstall_view(false), self.reinstall.approvals.len())
+    }
+
+    fn reinstall_view(&self, include_history: bool) -> Vec<Value> {
+        let verified = self.authority.verification();
+        let mut latest = BTreeSet::new();
+        let mut rows: Vec<_> =
+            self.reinstall
+                .approvals
+                .iter()
+                .rev()
+                .filter_map(|(id, a)| {
+                    let state = if self.reinstall.dispatched.contains_key(id) {
+                        "dispatched"
+                    } else if self.reinstall.withdrawn.contains_key(id) {
+                        "withdrawn"
+                    } else if verified
+                        && self
+                            .stored_session(&a.session)
+                            .is_some_and(|s| !s.ended.get())
+                    {
+                        "standing"
+                    } else {
+                        "no longer usable"
+                    };
+                    let current = include_history || latest.insert(&a.entry);
+                    (current || state == "standing").then(|| json!({
+                "approval": id, "reset": a.reset, "entry": a.entry, "session": a.session,
+                "facts": a.facts, "state": state, "withdrawal_offer": state == "standing",
+            }))
+                })
+                .collect();
+        rows.reverse();
+        rows
     }
 }
 fn reinstall_request(a: &Approval) -> Request {

@@ -1804,6 +1804,7 @@ pub async fn publish_task_details(
     id: Option<String>,
     page: Option<u32>,
     machine: Option<String>,
+    history: Option<String>,
     request: String,
 ) -> bool {
     let local = local();
@@ -1811,9 +1812,9 @@ pub async fn publish_task_details(
     let owner = crate::lifecycle::owner();
     // The ended report retains durable summaries. The same read-only projection
     // supplies the rest of those summaries, never an actionable full card.
-    let ended_task_page = page.is_some() && machine.is_none();
+    let ended_task_page = page.is_some() && machine.is_none() && history.is_none();
     let ending_read_refused = || {
-        (machine.is_some() && (owner.state() == "ended" || !VISIBLE.get()))
+        ((machine.is_some() || history.is_some()) && (owner.state() == "ended" || !VISIBLE.get()))
             || crate::harness::inference::ending() && !(ended_task_page && owner.state() == "ended")
     };
     if generation != owner.generation()
@@ -1826,8 +1827,8 @@ pub async fn publish_task_details(
     let Some(store) = writer.store() else {
         return false;
     };
-    let protected = match (id, page, machine.as_deref()) {
-        (Some(id), None, None) => store.poc_task_details_view(&id).ok().and_then(|task| {
+    let protected = match (id, page, machine.as_deref(), history.as_deref()) {
+        (Some(id), None, None, None) => store.poc_task_details_view(&id).ok().and_then(|task| {
             let value = serde_json::json!({"task_details":{"id":id,"request":request,
                 "generation":generation.to_string(),"task":task}});
             let protected = store.protect_page_publication(&value).ok()?;
@@ -1838,9 +1839,14 @@ pub async fn publish_task_details(
                 && protected["task_details"]["task"]["id"] == id)
                 .then_some(protected)
         }),
-        (None, Some(page), None) => store.protect_task_history_page(generation, page, &request),
-        (None, Some(page), Some(machine)) => {
+        (None, Some(page), None, None) => {
+            store.protect_task_history_page(generation, page, &request)
+        }
+        (None, Some(page), Some(machine), None) => {
             store.protect_session_history_page(generation, machine, page, &request)
+        }
+        (None, Some(page), None, Some("purchases")) => {
+            store.protect_purchase_history_page(generation, page, &request)
         }
         _ => return false,
     };

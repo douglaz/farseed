@@ -501,9 +501,11 @@ onmessage = async ({ data: envelope }) => {
     const page = validPage && exactMembers(request, ['page', 'request']);
     const sessions = validPage && exactMembers(request, ['machine', 'page', 'request']) &&
       typeof request.machine === 'string';
+    const purchases = validPage && exactMembers(request, ['history', 'page', 'request']) &&
+      request.history === 'purchases';
     try {
-      if (!retirementRequested && pageVisible && (task || page || sessions))
-        await publish_task_details(publication_generation(), request.id, request.page, request.machine, request.request);
+      if (!retirementRequested && pageVisible && (task || page || sessions || purchases))
+        await publish_task_details(publication_generation(), request.id, request.page, request.machine, request.history, request.request);
     } catch { /* Only the protected publisher may release a reply. */ }
     return;
   }

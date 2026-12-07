@@ -539,6 +539,8 @@ pub struct Store<S> {
     #[cfg(any(target_arch = "wasm32", test))]
     // Generation of the routine report that described the current session index.
     session_history_generation: std::cell::Cell<Option<u64>>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    purchase_history_report: std::cell::Cell<Option<(u64, usize)>>,
     /// Memory-only diagnostics; never substitute for a journaled task transition.
     #[cfg(target_arch = "wasm32")]
     poc_reconciliation_failures: std::collections::BTreeMap<String, (u64, String)>,
@@ -730,6 +732,8 @@ impl<S: Storage> Store<S> {
             poc_earlier_tasks: Default::default(),
             #[cfg(any(target_arch = "wasm32", test))]
             session_history_generation: Default::default(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            purchase_history_report: Default::default(),
             #[cfg(target_arch = "wasm32")]
             poc_reconciliation_failures: Default::default(),
             pending_requirements: Default::default(),
@@ -3329,6 +3333,18 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 .dispatch
                 .setup_report(|machine| store.earlier_session_count(machine))
         };
+        let signature_refusals = store.signature_refusals();
+        let connection_refusals = store.connection_refusals();
+        let signature_rows = if include_history {
+            signature_refusals
+        } else {
+            &signature_refusals[signature_refusals.len().saturating_sub(1)..]
+        };
+        let connection_rows = if include_history {
+            connection_refusals
+        } else {
+            &connection_refusals[connection_refusals.len().saturating_sub(1)..]
+        };
         let mut report = json!({
                 "state": "unlocked",
                 "seed_backup_owed": store.allocation().seed_backup_owed(),
@@ -3338,9 +3354,9 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 "delivery": delivery,
                 "sessions": sessions,
                 "goal_templates": [{"id":crate::poc::template::ID,"name":crate::poc::template::NAME,"text":crate::poc::template::USER_TEXT,"options":crate::poc::template::OPTIONS.iter().map(|(name, label, default)| json!({"name":name,"label":label,"default":default})).collect::<Vec<_>>(),"inputs":crate::poc::template::INPUTS.iter().map(|(name, label)| json!({"name":name,"label":label})).collect::<Vec<_>>()}],
-                "signature_refusals": store.signature_refusals(),
+                "signature_refusals": signature_rows,
                 "installations": store.dispatch.approved_entries.keys().filter(|m| store.installation_unpinned(m)).map(|m| json!({"machine":m,"installation":"unpinned"})).collect::<Vec<_>>(),
-                "connection_refusals": store.connection_refusals(),
+                "connection_refusals": connection_rows,
                 "setup_offer": if cfg!(any(test, feature = "tracer")) && store.dispatch.approved_entries.is_empty() { serde_json::to_value(crate::dispatch::fixture_setup()).expect("fixture serializes") } else { Value::Null },
         });
         if include_history {
@@ -3359,6 +3375,29 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 .collect::<Vec<_>>()
                 .into();
         } else {
+            // Completed purchases always have a saved target. Keep the marker on the
+            // existing setup row so selecting that machine needs no history fetch.
+            let completed: std::collections::HashSet<_> = store
+                .completed_purchases
+                .iter()
+                .map(|purchase| purchase.machine.as_str())
+                .collect();
+            if let Some(setup) = report["setup"].as_array_mut() {
+                for row in setup {
+                    if row["entry"]["machine"]
+                        .as_str()
+                        .is_some_and(|machine| completed.contains(machine))
+                    {
+                        row["completed_purchase"] = true.into();
+                    }
+                }
+            }
+            if signature_refusals.len() > signature_rows.len() {
+                report["signature_refusal_count"] = signature_refusals.len().into();
+            }
+            if connection_refusals.len() > connection_rows.len() {
+                report["connection_refusal_count"] = connection_refusals.len().into();
+            }
             report["goal_count"] = store.goals.len().into();
             report["mode_acceptance_count"] =
                 (store.conduct_acceptances.len() + store.unpinned_machines.len()).into();
@@ -3376,8 +3415,13 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         if store.procurement.is_some()
             || store.procurement_selection.is_some()
             || !store.closed_purchases.is_empty()
+            || !store.completed_purchases.is_empty()
         {
-            report["procurement"] = store.procurement_view();
+            report["procurement"] = if include_history {
+                store.procurement_view()
+            } else {
+                store.procurement_report()
+            };
         }
         if !store.poc_targets.is_empty() {
             report["poc_targets"] = store.poc_targets_view();
@@ -3538,7 +3582,15 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 ranks: summaries,
             }));
         }
-        let approvals = store.reinstall_approvals();
+        let approvals = if include_history {
+            store.reinstall_approvals()
+        } else {
+            let (approvals, count) = store.reinstall_report();
+            if count > approvals.len() {
+                report["reinstall_approval_count"] = count.into();
+            }
+            approvals.into()
+        };
         if approvals.as_array().is_some_and(|a| !a.is_empty()) {
             report["reinstall_approvals"] = approvals;
         }
@@ -3547,6 +3599,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             store
                 .session_history_generation
                 .set(Some(store.authority.generation()));
+            store.publish_purchase_history_window();
         }
         Ok(report)
     }
@@ -3573,9 +3626,9 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 // Durable history remains readable; no runtime session or action survives end.
                 let mut history = serde_json::Map::new();
                 for field in ["seed_backup_owed","seed_backup_completion","setup","delivery","goals","tasks","earlier_task_count","lifecycle_generation",
-                    "mode_acceptances","signature_refusals","installations","exposure_ledger",
+                    "mode_acceptances","signature_refusals","signature_refusal_count","installations","exposure_ledger",
                     "goal_count","mode_acceptance_count","exposure_count",
-                    "connection_refusals","reinstall_approvals","locked","inference_calls","records",
+                    "connection_refusals","connection_refusal_count","reinstall_approvals","reinstall_approval_count","locked","inference_calls","records",
                     "calls","terminals","dispositions","standing","jobs","typed_calls","observations",
                     "uncommitted_evidence","receipts","association_records","current_installations","commands",
                     "encryption_eligibility"] {

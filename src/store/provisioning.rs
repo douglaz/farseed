@@ -183,6 +183,20 @@ pub struct Purchase {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<Stopped>,
 }
+
+impl Purchase {
+    fn summary(&self) -> Value {
+        json!({
+            "machine": self.machine,
+            "origin": self.origin,
+            "vm_id": self.vm.as_ref().map(|vm| self.vendor.raw_id(vm)),
+            "payment_id": self.payment.as_ref().map(|pay| self.vendor.raw_id(pay)),
+            "is_paid": self.payment.as_ref().is_some_and(|pay| self.vendor.paid(pay)),
+            "target_saved": self.target.is_some(),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InvoiceRecovery {
@@ -656,6 +670,64 @@ impl<S: Storage + Clone, D: Kdf> Local<S, D> {
 }
 
 impl<S: Storage> Store<S> {
+    #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
+    pub(crate) fn test_purchase_history(&mut self, end: u32, renew: bool) -> Result<(), String> {
+        let source = self
+            .poc_target("machine-a")
+            .ok_or("fixture target")?
+            .clone();
+        let identity = self.dispatch.approved_entries["machine-a"]
+            .approved
+            .identity
+            .clone();
+        let relay = super::poc_targets::eligible_pass(self.allocation())
+            .ok_or("fixture relay")?
+            .clone();
+        for rank in self.completed_purchases.len() as u32..end {
+            let machine = if rank == 0 {
+                source.machine.clone()
+            } else {
+                format!("archive-{rank:02}")
+            };
+            let mut target = source.clone();
+            target.machine.clone_from(&machine);
+            let origin = if rank == 0 {
+                "https://held-purchase-origin-4827.invalid"
+            } else {
+                "https://purchase-history.invalid"
+            };
+            let purchase = serde_json::from_value(json!({
+                "origin": origin, "machine": machine,
+                "identity": identity, "relay_identity": relay,
+                "class_answer": ClassAnswer::No, "account": "fixture",
+                "relay": target.relay, "approved_at": 0, "registration_sent": false,
+                "selected": {"offer": {}, "image": {}, "charge": {
+                    "currency": "BTC", "amount": 100, "interval_amount": 1, "interval_type": "month"
+                }},
+                "vm": {"id": rank + 100},
+                "payment": {"id": format!("{rank:08x}"), "is_paid": true},
+                "paid_at": 1, "target": target,
+            }))
+            .map_err(|error| error.to_string())?;
+            self.completed_purchases.push(purchase);
+        }
+        if renew {
+            self.test_session_history("start")?;
+            self.poc_targets
+                .get_mut("machine-a")
+                .ok_or("fixture target")?
+                .application_inference_keys
+                .push(super::ai_keys::MachineKey {
+                    name: "fixture-installed-key".into(),
+                    record_id: "fixture-installed-record".into(),
+                    application: "Hermes Agent".into(),
+                    path: "/run/fixture-key".into(),
+                    expires: None,
+                });
+        }
+        Ok(())
+    }
+
     pub(super) fn procurement_ready(&self) -> Result<(), String> {
         self.authority.ordinary()?;
         if self.inference.ended || self.failed.is_some() || self.allocation().seed_backup_owed() {
@@ -1006,12 +1078,76 @@ impl<S: Storage> Store<S> {
         let mut view = self.procurement_current_view();
         view["archive"] = json!(self.closed_purchases.iter().map(|p| json!({"machine":p.machine,"vm_id":p.vm.as_ref().map(|vm|p.vendor.raw_id(vm)),"message":closed_message(p, self.provider_account_entered())})).collect::<Vec<_>>());
         if !self.completed_purchases.is_empty() {
-            view["completed"] = self.completed_purchases.iter().map(|p| {
-                json!({"machine":p.machine,"origin":p.origin,"vm_id":p.vm.as_ref().map(|vm|p.vendor.raw_id(vm)),"payment_id":p.payment.as_ref().map(|pay|p.vendor.raw_id(pay)),"is_paid":p.payment.as_ref().is_some_and(|pay|p.vendor.paid(pay)),"target_saved":p.target.is_some()})
-            }).collect();
+            view["completed"] = self
+                .completed_purchases
+                .iter()
+                .map(Purchase::summary)
+                .collect();
         }
         view
     }
+    pub(super) fn procurement_report(&self) -> Value {
+        let mut view = self.procurement_current_view();
+        if let Some(latest) = self.completed_purchases.last() {
+            view["completed_count"] = self.completed_purchases.len().into();
+            view["latest_completed_machine"] = latest.machine.clone().into();
+        }
+        if !self.closed_purchases.is_empty() {
+            view["closed_count"] = self.closed_purchases.len().into();
+        }
+        view
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn purchase_history_window(&self) -> (u64, usize) {
+        (self.authority.generation(), self.completed_purchases.len())
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn publish_purchase_history_window(&self) {
+        self.purchase_history_report
+            .set(Some(self.purchase_history_window()));
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn protect_purchase_history_page(
+        &self,
+        generation: u64,
+        page: u32,
+        request: &str,
+    ) -> Option<Value> {
+        let window = self.purchase_history_window();
+        if self.purchase_history_report.get() != Some(window)
+            || window.0 != generation
+            || self.authority.ordinary().is_err()
+        {
+            return None;
+        }
+        // Completed records are appended in purchase order. Select a slice before projection.
+        let purchases: Vec<_> = self
+            .completed_purchases
+            .chunks(20)
+            .nth(page as usize)
+            .unwrap_or_default()
+            .iter()
+            .map(Purchase::summary)
+            .collect();
+        let value = json!({"task_details":{
+            "history":"purchases","page":page,"request":request,"generation":generation.to_string(),
+            "count":window.1,"purchases":purchases,
+        }});
+        let protected = self.protect_page_publication(&value).ok()?;
+        let before = &value["task_details"];
+        let after = &protected["task_details"];
+        let rows = after["purchases"].as_array()?;
+        (["history", "page", "request", "generation", "count"]
+            .into_iter()
+            .all(|field| before[field] == after[field])
+            && rows.len() == purchases.len()
+            && rows.iter().all(Value::is_object))
+        .then_some(protected)
+    }
+
     /// State that can change during the bounded read, without projecting prior purchases.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn procurement_recovery_publication(&self) -> RecoveryPublication {
@@ -1033,7 +1169,7 @@ impl<S: Storage> Store<S> {
             invoice_recovery: purchase.and_then(|p| p.invoice_recovery.clone()),
         }
     }
-    fn procurement_current_view(&self) -> Value {
+    pub(crate) fn procurement_current_view(&self) -> Value {
         let Some(p) = &self.procurement else {
             return json!({"origin":self.procurement_origin(),"selection":self.procurement_selection,"closed":self.closed_purchases.last().map(|p| closed_message(p, self.provider_account_entered()))});
         };
