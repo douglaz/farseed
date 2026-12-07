@@ -210,6 +210,16 @@ fn mode_trust_display_lists_every_mode_without_artifact_claims() {
             key["sha256"].as_str().unwrap(),
         ]);
     }
+    assert_eq!(report["mode_acceptance_count"], 2);
+    assert!(report.get("mode_acceptances").is_none());
+    assert_eq!(inspection["mode_acceptances"].as_array().unwrap().len(), 2);
+    assert!(
+        inspection["mode_acceptances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["standing"] == true)
+    );
     for surface in [report, inspection] {
         assert_eq!(
             surface["sessions"][0]["standing_modes"], expected,
@@ -218,14 +228,6 @@ fn mode_trust_display_lists_every_mode_without_artifact_claims() {
         assert_eq!(
             surface["installations"],
             json!([{"machine":"fixture","installation":"unpinned"}])
-        );
-        assert_eq!(surface["mode_acceptances"].as_array().unwrap().len(), 2);
-        assert!(
-            surface["mode_acceptances"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|a| a["standing"] == true)
         );
         let text = surface.to_string();
         for needle in &needles {
@@ -236,14 +238,15 @@ fn mode_trust_display_lists_every_mode_without_artifact_claims() {
         }
     }
     let (report, inspection) = view(replayed);
+    assert_eq!(report["mode_acceptance_count"], 2);
+    assert_eq!(inspection["mode_acceptances"][0]["standing"], true);
+    assert_eq!(inspection["mode_acceptances"][1]["standing"], true);
     for surface in [report, inspection] {
         assert_eq!(
             surface["installations"],
             json!([{"machine":"fixture","installation":"unpinned"}])
         );
         assert_eq!(surface["sessions"][0]["standing_modes"], expected);
-        assert_eq!(surface["mode_acceptances"][0]["standing"], true);
-        assert_eq!(surface["mode_acceptances"][1]["standing"], true);
     }
     let (store, session) = both();
     let mut replayed = reopen(&store);

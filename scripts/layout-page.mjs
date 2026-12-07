@@ -357,7 +357,7 @@ export async function fixtureLayout(c) {
  await c.message({lifecycle:'freeze'});await c.wait("fixtureReports.at(-1)?.lifecycle_state==='reconciling'");
  await phoneSnapshot(c,'fixture-reconciling');
  await c.message({lifecycle:'resume'});await c.wait("fixtureReports.at(-1)?.lifecycle_state==='running'");
- await c.click('[data-end-session]');await c.wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+ await c.click('[data-end-session]');await c.wait("fixtureReports.at(-1)?.setup?.find(row=>row.entry.machine==='fixture')?.earlier_session_count===1 && fixtureReports.at(-1).sessions.length===0");
  await phoneSnapshot(c,'fixture-ended');
 }
 

@@ -40,7 +40,8 @@ impl<S: Storage> Store<S> {
 
     // Materialize only after the complete history, including every later End, validated.
     pub(super) fn restore_sessions(&mut self) -> Result<(), String> {
-        for exposure in &self.exposure_ledger {
+        for index in 0..self.exposure_ledger.len() {
+            let exposure = &self.exposure_ledger[index];
             let bound = &exposure.bound_set[0];
             let key = self
                 .seed()
@@ -52,10 +53,7 @@ impl<S: Storage> Store<S> {
                 session.ended.set(true);
                 session.given.borrow_mut().clear();
             }
-            self.sessions_by_id
-                .entry(session.identity.clone())
-                .or_insert(self.sessions.len());
-            self.sessions.push(Rc::new(session));
+            self.push_session(session);
         }
         Ok(())
     }
@@ -67,6 +65,99 @@ impl<S: Storage> Store<S> {
         self.session_exposure(session)
             .map(|e| e.inference_approval.configuration.clone())
             .ok_or("unknown session".into())
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
+    pub(crate) fn test_session_history(&mut self, stage: &str) -> Result<(), String> {
+        let (machine, ranks, ended) = match stage {
+            "create" => ("machine-a", 0..23, true),
+            "start" => ("machine-a", 23..24, false),
+            "prepare-progress" => ("machine-b", 24..25, true),
+            "grow-progress" => ("machine-b", 25..48, true),
+            _ => return Err("unknown session history fixture stage".into()),
+        };
+        if stage == "prepare-progress" {
+            let mut approved = self
+                .dispatch
+                .approved_entries
+                .get("machine-a")
+                .ok_or("fixture entry")?
+                .approved
+                .clone();
+            let mut allocation = self.allocation().clone();
+            approved.entry.machine = machine.into();
+            approved.identity = allocation
+                .issue(crate::allocation::Family::Machines)
+                .map_err(|_| "fixture machine identity")?;
+            self.dispatch.apply_poc_purchase(
+                &mut allocation,
+                approved,
+                crate::dispatch::ClassAnswer::No,
+            )?;
+            self.allocation = Some(allocation);
+        }
+        let identity = self
+            .dispatch
+            .approved_entries
+            .get(machine)
+            .ok_or("fixture entry")?
+            .approved
+            .identity
+            .clone();
+        let declaration = crate::declaration::ad_hoc_minimum();
+        for rank in ranks {
+            let session = format!("history-fixture-{rank:02}");
+            let key = self
+                .seed()
+                .ok_or("fixture seed")?
+                .ssh_client_key(identity.derivation_version, identity.index)
+                .map_err(|_| "fixture client key")?;
+            self.push_exposure(Exposure {
+                session: session.clone(),
+                inference_approval: crate::binding::InferenceApproval::synthetic(),
+                bound_set: vec![BoundMachine {
+                    machine: machine.into(),
+                    identity: identity.clone(),
+                }],
+                accepted_modes: Vec::new(),
+            });
+            self.push_session(Session::new(session.clone(), machine.into(), key));
+            self.push_goal(crate::goals::Goal {
+                session: session.clone(),
+                text: match rank {
+                    0 => "held-value-in-session-history-4827".into(),
+                    23 => "Current session fixture goal".into(),
+                    _ => format!("Earlier session fixture goal {rank:02}"),
+                },
+                source: crate::goals::SOURCE.into(),
+                document_source: None,
+                template: None,
+                options: None,
+                inputs: None,
+            });
+            if ended {
+                let entry = self
+                    .dispatch
+                    .approved_entries
+                    .get_mut(machine)
+                    .ok_or("fixture entry")?;
+                entry.requirements.push(crate::declaration::ApprovalRecord {
+                    session: session.clone(),
+                    candidate: 1,
+                    access: entry.approved.access.clone().ok_or("fixture access")?,
+                    proposal: crate::declaration::Proposal::Declaration {
+                        machine: machine.into(),
+                        declaration: declaration.clone(),
+                    },
+                });
+                entry.declaration = Some(declaration.clone());
+                self.apply_end(&End {
+                    session,
+                    reason: EndReason::Explicit,
+                })?;
+            }
+        }
+        Ok(())
     }
 }
 

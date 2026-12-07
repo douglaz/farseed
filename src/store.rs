@@ -60,6 +60,8 @@ thread_local! {
 const RECENT_TASK_SUMMARIES: usize = 3;
 #[cfg(any(target_arch = "wasm32", test))]
 const TASK_HISTORY_PAGE_SIZE: usize = 20;
+#[cfg(any(target_arch = "wasm32", test))]
+const SESSION_HISTORY_PAGE_SIZE: usize = 20;
 
 fn page_task_creation_rank(rank: usize) -> String {
     // Keep ranks sortable at a fixed width. An eight-byte inference key
@@ -496,6 +498,8 @@ pub struct Store<S> {
     delivery: delivery::State,
     sessions: Vec<Rc<Session>>,
     sessions_by_id: std::collections::BTreeMap<String, usize>,
+    // Each machine's bindings are in admission order. Only its last binding may be live.
+    sessions_by_machine: std::collections::BTreeMap<String, Vec<usize>>,
     inference: inference::State,
     credit: credit::State,
     ai_keys: Vec<ai_keys::Entry>,
@@ -519,6 +523,7 @@ pub struct Store<S> {
     response_calls: std::collections::BTreeSet<u64>,
     exposure_ledger: Vec<Exposure>,
     exposures_by_session: std::collections::BTreeMap<String, usize>,
+    unpinned_machines: std::collections::BTreeSet<String>,
     ended_sessions: std::collections::BTreeSet<String>,
     conduct_acceptances: Vec<Acceptance>,
     acceptances_by_session: std::collections::BTreeMap<String, usize>,
@@ -531,6 +536,9 @@ pub struct Store<S> {
     /// Omitted creation ranks from the last task report.
     #[cfg(any(target_arch = "wasm32", test))]
     poc_earlier_tasks: std::cell::RefCell<Option<EarlierTaskIndex>>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    // Generation and journal position of the most recent routine session projection.
+    session_history_snapshot: std::cell::Cell<Option<(u64, u64)>>,
     /// Memory-only diagnostics; never substitute for a journaled task transition.
     #[cfg(target_arch = "wasm32")]
     poc_reconciliation_failures: std::collections::BTreeMap<String, (u64, String)>,
@@ -686,6 +694,7 @@ impl<S: Storage> Store<S> {
             delivery: delivery::State::default(),
             sessions: Vec::new(),
             sessions_by_id: Default::default(),
+            sessions_by_machine: Default::default(),
             inference: inference::State::default(),
             credit: credit::State::default(),
             ai_keys: Vec::new(),
@@ -708,6 +717,7 @@ impl<S: Storage> Store<S> {
             response_calls: std::collections::BTreeSet::new(),
             exposure_ledger: Vec::new(),
             exposures_by_session: Default::default(),
+            unpinned_machines: Default::default(),
             ended_sessions: Default::default(),
             conduct_acceptances: Vec::new(),
             acceptances_by_session: Default::default(),
@@ -718,6 +728,8 @@ impl<S: Storage> Store<S> {
             poc_creation_order: Vec::new(),
             #[cfg(any(target_arch = "wasm32", test))]
             poc_earlier_tasks: Default::default(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            session_history_snapshot: Default::default(),
             #[cfg(target_arch = "wasm32")]
             poc_reconciliation_failures: Default::default(),
             pending_requirements: Default::default(),
@@ -1004,6 +1016,10 @@ impl<S: Storage> Store<S> {
     // These vectors retain journal order; the indexes borrow their positions and
     // are populated only when the corresponding committed projection is applied.
     fn push_exposure(&mut self, exposure: Exposure) {
+        if exposure.accepted_modes.contains(&Mode::NoArtifactPin) {
+            self.unpinned_machines
+                .extend(exposure.bound_set.iter().map(|bound| bound.machine.clone()));
+        }
         self.exposures_by_session
             .entry(exposure.session.clone())
             .or_insert(self.exposure_ledger.len());
@@ -1017,6 +1033,12 @@ impl<S: Storage> Store<S> {
     }
 
     fn push_session(&mut self, session: Session) {
+        for machine in &session.bound_set {
+            self.sessions_by_machine
+                .entry(machine.clone())
+                .or_default()
+                .push(self.sessions.len());
+        }
         self.sessions_by_id
             .entry(session.identity.clone())
             .or_insert(self.sessions.len());
@@ -1027,6 +1049,73 @@ impl<S: Storage> Store<S> {
         self.sessions_by_id
             .get(session)
             .map(|index| &self.sessions[*index])
+    }
+
+    fn last_machine_session(&self, machine: &str) -> Option<&Session> {
+        let &index = self.sessions_by_machine.get(machine)?.last()?;
+        Some(&self.sessions[index])
+    }
+
+    fn earlier_session_count(&self, machine: &str) -> usize {
+        let Some(indices) = self.sessions_by_machine.get(machine) else {
+            return 0;
+        };
+        indices.len()
+            - usize::from(
+                indices
+                    .last()
+                    .is_some_and(|&i| !self.sessions[i].ended.get()),
+            )
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn protect_session_history_page(
+        &self,
+        generation: u64,
+        machine: &str,
+        page: u32,
+        request: &str,
+    ) -> Option<Value> {
+        if generation != self.authority.generation()
+            || self.session_history_snapshot.get() != Some((generation, self.next))
+            || !self.dispatch.approved_entries.contains_key(machine)
+        {
+            return None;
+        }
+        let count = self.earlier_session_count(machine);
+        let indices = self
+            .sessions_by_machine
+            .get(machine)
+            .map_or(&[][..], Vec::as_slice);
+        // The live binding, if any, is after the ended prefix. A slice picks the page
+        // directly in admission order without walking any other machine or older page.
+        let rows = indices[..count]
+            .chunks(SESSION_HISTORY_PAGE_SIZE)
+            .nth(page as usize)
+            .unwrap_or_default();
+        let sessions: Vec<_> = rows
+            .iter()
+            .map(|&i| self.session_view(&self.sessions[i]))
+            .collect();
+        let value = json!({"task_details":{
+            "machine":machine,"page":page,"request":request,"generation":generation.to_string(),
+            "count":count,"sessions":sessions,
+        }});
+        let protected = self.protect_page_publication(&value).ok()?;
+        let before = &value["task_details"];
+        let after = &protected["task_details"];
+        let sessions = after["sessions"].as_array()?;
+        (["machine", "page", "request", "generation", "count"]
+            .iter()
+            .all(|field| before[*field] == after[*field])
+            && sessions.len() == rows.len()
+            && sessions.iter().zip(rows).all(|(row, &i)| {
+                let session = &self.sessions[i];
+                row["identity"] == session.identity
+                    && row["session_state"] == "ended"
+                    && row["bound_set"] == json!(session.bound_set)
+            }))
+        .then_some(protected)
     }
 
     fn push_acceptance(&mut self, acceptance: Acceptance) {
@@ -1145,50 +1234,67 @@ impl<S: Storage> Store<S> {
     pub fn sessions(&self) -> Vec<Value> {
         self.sessions
             .iter()
-            .map(|s| {
-                let readiness =
-                    self.check_session_authority(&s.identity, self.session_pair(&s.identity));
-                let mut view = s.inspect();
-                view["inference_configuration"] =
-                    serde_json::to_value(self.session_configuration(&s.identity).ok())
-                        .expect("configuration serializes");
-                view["inference_limits"] = self.limit_state(&s.identity);
-                if self.credit_session(&s.identity) { view["credit_backed"] = true.into(); }
-                view["session_state"] = if s.ended.get() {
-                    json!("ended")
-                } else if readiness.is_err() {
-                    json!("waiting")
-                } else {
-                    json!("running")
-                };
-                view["readiness_reason"] = readiness.err().into();
-                #[cfg(target_arch = "wasm32")]
-                if !s.ended.get() && self.poc_targets.contains_key(&s.bound_set[0]) && !crate::poc::inference::key_is_set() {
-                    view["session_state"] = "waiting".into();
-                    if view["readiness_reason"].is_null() {
-                        view["readiness_reason"] = "Inference key required for another request; existing job collection remains available.".into();
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                if !s.ended.get() && self.poc_target(&s.bound_set[0]).is_some()
-                    && crate::poc::inference::key_is_set()
-                    && crate::poc::inference::configuration().as_ref() != self.session_configuration(&s.identity).ok().as_ref()
-                {
-                    view["session_state"] = "waiting".into();
-                    view["readiness_reason"] = "Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.".into();
-                }
-                view["goal"] = serde_json::to_value(self.goal(&s.identity)).expect("goal serializes");
-                view["pending_requirements"] = self.pending_requirements_view(&s.identity);
-                view["unaccounted_spend"] = self.unaccounted_spend(&s.identity);
-                view["standing_modes"] = self
-                    .standing_modes(&s.bound_set[0])
-                    .iter()
-                    .map(|m| m.label())
-                    .collect::<Vec<_>>()
-                    .into();
-                view
-            })
+            .map(|session| self.session_view(session))
             .collect()
+    }
+
+    pub(crate) fn live_session_views(&self) -> Vec<Value> {
+        self.sessions
+            .iter()
+            .filter(|session| !session.ended.get())
+            .map(|session| self.session_view(session))
+            .filter(|row| row["session_state"] != "ended")
+            .collect()
+    }
+
+    fn session_view(&self, s: &Session) -> Value {
+        let readiness = self.check_session_authority(&s.identity, self.session_pair(&s.identity));
+        let mut view = s.inspect();
+        view["inference_configuration"] =
+            serde_json::to_value(self.session_configuration(&s.identity).ok())
+                .expect("configuration serializes");
+        view["inference_limits"] = self.limit_state(&s.identity);
+        if self.credit_session(&s.identity) {
+            view["credit_backed"] = true.into();
+        }
+        view["session_state"] = if s.ended.get() {
+            json!("ended")
+        } else if readiness.is_err() {
+            json!("waiting")
+        } else {
+            json!("running")
+        };
+        view["readiness_reason"] = readiness.err().into();
+        #[cfg(target_arch = "wasm32")]
+        if !s.ended.get()
+            && self.poc_targets.contains_key(&s.bound_set[0])
+            && !crate::poc::inference::key_is_set()
+        {
+            view["session_state"] = "waiting".into();
+            if view["readiness_reason"].is_null() {
+                view["readiness_reason"] = "Inference key required for another request; existing job collection remains available.".into();
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if !s.ended.get()
+            && self.poc_target(&s.bound_set[0]).is_some()
+            && crate::poc::inference::key_is_set()
+            && crate::poc::inference::configuration().as_ref()
+                != self.session_configuration(&s.identity).ok().as_ref()
+        {
+            view["session_state"] = "waiting".into();
+            view["readiness_reason"] = "Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.".into();
+        }
+        view["goal"] = serde_json::to_value(self.goal(&s.identity)).expect("goal serializes");
+        view["pending_requirements"] = self.pending_requirements_view(&s.identity);
+        view["unaccounted_spend"] = self.unaccounted_spend(&s.identity);
+        view["standing_modes"] = self
+            .standing_modes(&s.bound_set[0])
+            .iter()
+            .map(|m| m.label())
+            .collect::<Vec<_>>()
+            .into();
+        view
     }
 
     fn check_binding_modes(&self, machine: &str, modes: &[Mode]) -> Result<(), String> {
@@ -1237,38 +1343,19 @@ impl<S: Storage> Store<S> {
     }
 
     pub fn installation_unpinned(&self, machine: &str) -> bool {
-        self.exposure_ledger.iter().any(|e| {
-            e.accepted_modes.contains(&Mode::NoArtifactPin)
-                && e.bound_set.iter().any(|b| b.machine == machine)
-        })
+        self.unpinned_machines.contains(machine)
     }
 
     /// One restatement hook, keyed on the target's holder rather than the requester.
     pub fn standing_modes(&self, machine: &str) -> Vec<Mode> {
         let mut modes = Vec::new();
-        for exposure in &self.exposure_ledger {
-            if exposure.bound_set.iter().any(|b| b.machine == machine) {
-                for mode in &exposure.accepted_modes {
-                    if !modes.contains(mode) {
-                        modes.push(*mode);
-                    }
-                }
-            }
+        if self.installation_unpinned(machine) {
+            modes.push(Mode::NoArtifactPin);
         }
-        if let Some(session) = self
-            .sessions
-            .iter()
-            .find(|s| !s.ended.get() && s.bound_set.iter().any(|m| m == machine))
-        {
-            for acceptance in self
-                .conduct_acceptances
-                .iter()
-                .filter(|a| a.session == session.identity)
-            {
-                if !modes.contains(&acceptance.mode) {
-                    modes.push(acceptance.mode);
-                }
-            }
+        if self.last_machine_session(machine).is_some_and(|session| {
+            !session.ended.get() && self.accepted_no_brief(&session.identity)
+        }) {
+            modes.push(Mode::NoBrief);
         }
         modes
     }
@@ -3177,6 +3264,14 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     }
 
     fn try_build_report(&self, error: Option<&str>) -> Result<Value, String> {
+        self.try_build_report_with_history(error, false)
+    }
+
+    fn try_build_report_with_history(
+        &self,
+        error: Option<&str>,
+        include_history: bool,
+    ) -> Result<Value, String> {
         #[cfg(any(target_arch = "wasm32", test))]
         crate::poc::run::report_build_started();
         let mut report = match &self.state {
@@ -3184,7 +3279,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             State::NoStore => json!({ "state": "none" }),
             State::Locked => json!({ "state": "locked" }),
             State::Refused(why) => json!({ "state": "refused", "reason": why }),
-            State::Unlocked(store) => self.build_unlocked_report(store)?,
+            State::Unlocked(store) => self.build_unlocked_report(store, include_history)?,
         };
         if let Some(error) = error {
             report["error"] = error.into();
@@ -3201,28 +3296,66 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         Ok(report)
     }
 
-    fn build_unlocked_report(&self, store: &Store<S>) -> Result<Value, String> {
+    fn build_unlocked_report(
+        &self,
+        store: &Store<S>,
+        include_history: bool,
+    ) -> Result<Value, String> {
         let latest_ended = store.page_latest_ended_task();
         let mut protection = ReportProtection::new(store);
+        let delivery = store.delivery_entries(latest_ended, |entry| {
+            protection
+                .check(|held| store.protect_value_with(&entry, held, true, false))
+                .ok()
+        });
+        // Checking a live binding can retire it, so count ended rows afterwards.
+        let sessions = if include_history {
+            store.sessions()
+        } else {
+            store.live_session_views()
+        };
+        let setup = if include_history {
+            store.dispatch.setup_view()
+        } else {
+            store
+                .dispatch
+                .setup_report(|machine| store.earlier_session_count(machine))
+        };
         let mut report = json!({
                 "state": "unlocked",
                 "seed_backup_owed": store.allocation().seed_backup_owed(),
                 "seed_backup_completion": store.allocation().seed_backup(),
                 "seed_backup_stage": self.seed_backup,
-                "setup": store.dispatch.setup_view(),
-                "delivery": store.delivery_entries(latest_ended, |entry| {
-                    protection.check(|held| store.protect_value_with(&entry, held, true, false)).ok()
-                }),
-                "sessions": store.sessions(),
-                "goals": store.goals,
+                "setup": setup,
+                "delivery": delivery,
+                "sessions": sessions,
                 "goal_templates": [{"id":crate::poc::template::ID,"name":crate::poc::template::NAME,"text":crate::poc::template::USER_TEXT,"options":crate::poc::template::OPTIONS.iter().map(|(name, label, default)| json!({"name":name,"label":label,"default":default})).collect::<Vec<_>>(),"inputs":crate::poc::template::INPUTS.iter().map(|(name, label)| json!({"name":name,"label":label})).collect::<Vec<_>>()}],
-                "mode_acceptances": store.mode_acceptances(),
                 "signature_refusals": store.signature_refusals(),
                 "installations": store.dispatch.approved_entries.keys().filter(|m| store.installation_unpinned(m)).map(|m| json!({"machine":m,"installation":"unpinned"})).collect::<Vec<_>>(),
-                "exposure_ledger": store.exposure_ledger().iter().map(|e| json!({"session":e.session,"bound_set":e.bound_set.iter().map(|b| json!({"machine":b.machine,"family":b.identity.family,"index":b.identity.index})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
                 "connection_refusals": store.connection_refusals(),
                 "setup_offer": if cfg!(any(test, feature = "tracer")) && store.dispatch.approved_entries.is_empty() { serde_json::to_value(crate::dispatch::fixture_setup()).expect("fixture serializes") } else { Value::Null },
         });
+        if include_history {
+            report["goals"] = json!(store.goals);
+            report["mode_acceptances"] = json!(store.mode_acceptances());
+            report["exposure_ledger"] = store
+                .exposure_ledger()
+                .iter()
+                .map(|e| {
+                    json!({
+                        "session":e.session,"bound_set":e.bound_set.iter().map(|b| json!({
+                            "machine":b.machine,"family":b.identity.family,"index":b.identity.index
+                        })).collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into();
+        } else {
+            report["goal_count"] = store.goals.len().into();
+            report["mode_acceptance_count"] =
+                (store.conduct_acceptances.len() + store.unpinned_machines.len()).into();
+            report["exposure_count"] = store.exposure_ledger.len().into();
+        }
         #[cfg(feature = "tracer")]
         {
             report["fixture_admission"] =
@@ -3332,6 +3465,13 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                         let disposition =
                             store.prepare_task_page_disposition(task, &mut protection);
                         store.add_task_page_controls(task, &mut view, disposition, &mut protection);
+                        if !include_history
+                            && store
+                                .stored_session(&task.start_session)
+                                .is_some_and(|session| session.ended.get())
+                        {
+                            view["session_ended"] = true.into();
+                        }
                         view
                     } else if rank.is_some_and(|rank| recent.contains(&rank)) {
                         store.poc_task_summary_view(task)
@@ -3394,6 +3534,12 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         if approvals.as_array().is_some_and(|a| !a.is_empty()) {
             report["reinstall_approvals"] = approvals;
         }
+        #[cfg(any(target_arch = "wasm32", test))]
+        if !include_history {
+            store
+                .session_history_snapshot
+                .set(Some((store.authority.generation(), store.next)));
+        }
         Ok(report)
     }
 
@@ -3420,6 +3566,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 let mut history = serde_json::Map::new();
                 for field in ["seed_backup_owed","seed_backup_completion","setup","delivery","goals","tasks","earlier_task_count","lifecycle_generation",
                     "mode_acceptances","signature_refusals","installations","exposure_ledger",
+                    "goal_count","mode_acceptance_count","exposure_count",
                     "connection_refusals","reinstall_approvals","locked","inference_calls","records",
                     "calls","terminals","dispositions","standing","jobs","typed_calls","observations",
                     "uncommitted_evidence","receipts","association_records","current_installations","commands",
@@ -3493,7 +3640,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
     /// The journal's projections: calls (including cancelled ones), terminal evidence,
     /// disposition reports and standing continuations. No key material or seed plaintext.
     pub fn inspect(&self) -> Value {
-        let mut report = self.report(None);
+        let mut report = self.protect_built_report(self.try_build_report_with_history(None, true));
         report["locked"] = (!matches!(self.state, State::Unlocked(_))).into();
         if let State::Unlocked(store) = &self.state {
             report["inference_calls"] = store.inference_calls();

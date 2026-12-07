@@ -497,11 +497,13 @@ onmessage = async ({ data: envelope }) => {
     if (typeof request.request !== 'string' || request.request.length !== 36) return;
     const task = exactMembers(request, ['id', 'request']) &&
       typeof request.id === 'string' && /^[a-f0-9]{48}$/.test(request.id);
-    const page = exactMembers(request, ['page', 'request']) &&
-      Number.isInteger(request.page) && request.page >= 0 && request.page <= 0xffffffff;
+    const validPage = Number.isInteger(request.page) && request.page >= 0 && request.page <= 0xffffffff;
+    const page = validPage && exactMembers(request, ['page', 'request']);
+    const sessions = validPage && exactMembers(request, ['machine', 'page', 'request']) &&
+      typeof request.machine === 'string';
     try {
-      if (!retirementRequested && pageVisible && (task || page))
-        await publish_task_details(publication_generation(), request.id, request.page, request.request);
+      if (!retirementRequested && pageVisible && (task || page || sessions))
+        await publish_task_details(publication_generation(), request.id, request.page, request.machine, request.request);
     } catch { /* Only the protected publisher may release a reply. */ }
     return;
   }

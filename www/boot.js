@@ -313,11 +313,33 @@ const refreshTaskHistory = store => {
   }
 };
 const deliveryDetails = {entry: new Map(), commands: new Map()};
+const endedSessions = new Map();
+const endedSessionFolds = new Map();
+const sessionHistoryPageSize = 20;
+const earlierSessionCount = machine => Number.isSafeInteger(machine?.earlier_session_count)
+  ? Math.max(machine.earlier_session_count, 0) : 0;
+const sessionHistoryAvailable = store => taskDetailsAvailable(store) &&
+  store.lifecycle_state !== 'ended' && !suspended && document.visibilityState === 'visible';
+const readEndedSessions = (machine, page) => {
+  const request = crypto.randomUUID();
+  endedSessions.set(machine, {page, request});
+  snapshotWorker().postMessage({task_details: {machine, page, request}});
+};
+const refreshEndedSessions = store => {
+  if (!endedSessions.size) return;
+  const counts = new Map((store.setup ?? []).map(machine => [machine.entry?.machine, earlierSessionCount(machine)]));
+  for (const [machine, {page}] of endedSessions) {
+    const pages = Math.ceil((counts.get(machine) ?? 0) / sessionHistoryPageSize);
+    if (pages && sessionHistoryAvailable(store)) readEndedSessions(machine, Math.min(page, pages - 1));
+    else endedSessions.delete(machine);
+  }
+};
 const clearDetails = () => {
   taskDetails.clear();
   taskHistory = undefined;
   deliveryDetails.entry.clear();
   deliveryDetails.commands.clear();
+  endedSessions.clear();
 };
 let taskDetailsStore;
 const updateCreatePassphrase = (state, error) => {
@@ -348,7 +370,10 @@ const render = (store, forceRender = false) => {
   if (!taskDetailsAvailable(store) ||
       store.lifecycle_generation !== taskDetailsStore?.lifecycle_generation) clearDetails();
   else {
-    if (store !== taskDetailsStore) refreshTaskHistory(store);
+    if (store !== taskDetailsStore) {
+      refreshTaskHistory(store);
+      refreshEndedSessions(store);
+    }
     const machines = new Set((store.delivery ?? []).map(entry => entry.machine));
     const deliverySummaries = new Set((store.delivery ?? []).filter(entry => entry.summary).map(entry => entry.machine));
     for (const machine of deliveryDetails.entry.keys()) if (!deliverySummaries.has(machine)) deliveryDetails.entry.delete(machine);
@@ -365,6 +390,7 @@ const render = (store, forceRender = false) => {
   }
   taskDetailsStore = store;
   const focused = document.activeElement;
+  const focusedHistory = focused?.closest('details[data-ended-sessions]');
   const selection = [focused?.selectionStart, focused?.selectionEnd, focused?.selectionDirection];
   for (const details of document.querySelectorAll('details[data-fold-key]')) {
     rawFoldChoices.set(details.dataset.foldKey, details.open);
@@ -428,6 +454,7 @@ const render = (store, forceRender = false) => {
   if (state === 'locked' && redisplay) $('store-explanation').textContent += ' Enter the local passphrase again to show the seed backup.';
   renderSteps(store);
   for (const details of document.querySelectorAll('details[data-fold-key]')) {
+    if (details.dataset.endedSessions && !sessionHistoryAvailable(store)) continue;
     details.open = rawFoldChoices.get(details.dataset.foldKey) ?? false;
   }
   // Revalidation temporarily withholds cards without retiring their records.
@@ -438,6 +465,11 @@ const render = (store, forceRender = false) => {
   if (focused?.isConnected && document.activeElement !== focused && focused.getClientRects().length) {
     focused.focus({preventScroll: true});
     if (Number.isInteger(selection[0])) focused.setSelectionRange(...selection);
+  } else if (focusedHistory && !focused.isConnected) {
+    const fold = document.querySelector(`[data-ended-sessions="${CSS.escape(focusedHistory.dataset.endedSessions)}"]`);
+    const direction = focused.dataset.sessionHistoryPage;
+    const button = direction && fold?.querySelector(`[data-session-history-page="${direction}"]`);
+    (button && !button.disabled ? button : fold?.querySelector('summary'))?.focus({preventScroll: true});
   }
   renderProgress(store);
 };
@@ -964,37 +996,59 @@ const renderDeclaration = (parent, d) => {
   if (d.default_credentials === 'none') paragraph(parent, 'Default credentials: none.');
   else list('Default credentials to change', d.default_credentials, 'none declared', e => e);
 };
-// Remember nested raw folds even while their lazy history disclosure has no children.
-const endedSessionFolds = new Map();
-const renderEndedSessions = (section, machine, store) => {
-  const ended = (store.sessions ?? []).filter(session => session.session_state === 'ended' && session.bound_set.includes(machine));
-  if (!ended.length) return;
-  const details = document.createElement('details');
+const renderEndedSessions = (section, machine, count, store) => {
+  if (!count || store.lifecycle_state === 'ended') return;
+  const details = detailFold(section, `${count} earlier sessions ended. Their approvals can no longer be used.`, ['ended-sessions', machine]);
   details.dataset.endedSessions = machine;
-  details.dataset.foldKey = JSON.stringify(['ended-sessions', machine]);
-  const summary = document.createElement('summary');
-  summary.textContent = `${ended.length} earlier sessions ended. Their approvals can no longer be used.`;
-  details.append(summary);
-  const populate = () => {
-    if (details.childElementCount > 1) return;
-    for (const session of ended) {
+  const available = sessionHistoryAvailable(store);
+  const state = endedSessions.get(machine);
+  const choose = page => {
+    readEndedSessions(machine, page);
+    render(store, true);
+  };
+  details.open = available && (rawFoldChoices.get(details.dataset.foldKey) ?? false);
+  if (!details.open) {
+    endedSessions.delete(machine);
+  } else {
+    if (!state) readEndedSessions(machine, 0);
+    if (state?.error) paragraph(details, 'Earlier sessions could not be shown. Close and reopen to try again.');
+    else if (!state?.sessions) paragraph(details, 'Loading earlier sessions…');
+    for (const session of state?.sessions ?? []) {
       paragraph(details, 'An earlier session ended. Its approvals can no longer be used.');
       const raw = rawDetails(details, session, ['ended-session', session.identity]);
-      const key = raw.dataset.foldKey;
-      const open = rawFoldChoices.get(key) ?? endedSessionFolds.get(key) ?? false;
-      rawFoldChoices.set(key, open);
-      endedSessionFolds.set(key, open);
-      raw.open = open;
+      const key = JSON.stringify(['ended-session', session.identity]);
+      raw.dataset.foldKey = key;
+      raw.open = rawFoldChoices.get(key) ?? endedSessionFolds.get(key) ?? false;
+      rawFoldChoices.set(key, raw.open);
       raw.querySelector('summary').addEventListener('click', () => endedSessionFolds.set(key, !raw.open));
       raw.addEventListener('toggle', () => {
         if (raw.isConnected) endedSessionFolds.set(key, raw.open);
       });
     }
-  };
-  details.open = rawFoldChoices.get(details.dataset.foldKey) ?? false;
-  if (details.open) populate();
-  details.addEventListener('toggle', () => { if (details.open && details.isConnected) populate(); });
-  section.append(details);
+    const pages = Math.ceil(count / sessionHistoryPageSize);
+    if (state && pages > 1) {
+      paragraph(details, `Page ${state.page + 1} of ${pages}`);
+      for (const [offset, label] of [[-1, 'Previous page'], [1, 'Next page']]) {
+        const button = document.createElement('button');
+        const page = state.page + offset;
+        button.type = 'button';
+        button.dataset.sessionHistoryPage = String(page);
+        button.textContent = label;
+        button.disabled = page < 0 || page >= pages;
+        button.addEventListener('click', () => choose(page));
+        details.append(button);
+      }
+    }
+  }
+  details.addEventListener('toggle', () => {
+    if (!details.isConnected) return;
+    const changed = details.open
+      ? sessionHistoryAvailable(store) && !endedSessions.has(machine)
+      : endedSessions.delete(machine);
+    if (changed) {
+      render(store, true);
+    }
+  });
 };
 // Reuse unpressed decision controls until their proposal or session authority changes.
 const requirementsCardInputs = new WeakMap();
@@ -1144,12 +1198,11 @@ const renderSetup = (store) => {
         section.append(withdraw);
       }
     }
-    for (const approval of machine.requirements ?? []) {
-      if (approval.proposal.kind === 'tighten_class') paragraph(section, 'Approved tightening: single-purpose to multi-tenant. The original class answer is retained.');
-    }
+    if (machine.class_tightened === true) paragraph(section, 'Approved tightening: single-purpose to multi-tenant. The original class answer is retained.');
     const installation = (store.installations ?? []).find(i => i.machine === machine.entry.machine);
     if (installation) paragraph(section, `Installation: ${installation.installation}.`);
-    renderEndedSessions(section, machine.entry.machine, store);
+    const earlierSessions = earlierSessionCount(machine);
+    renderEndedSessions(section, machine.entry.machine, earlierSessions, store);
     const session = (store.sessions ?? []).find(s => s.session_state !== 'ended' && s.bound_set.includes(machine.entry.machine));
     if (session) {
       paragraph(section, `Session open for ${session.bound_set.join(', ')}.`);
@@ -1264,7 +1317,7 @@ const renderSetup = (store) => {
       startDisclosure(section);
       section.append(button);
     }
-    (session || (store.sessions ?? []).some(history => history.bound_set.includes(machine.entry.machine)) || (store.fixture_admission && machine.class !== null && access) ? $('task-setup') : slot).append(section);
+    (session || earlierSessions && store.lifecycle_state !== 'ended' || (store.fixture_admission && machine.class !== null && access) ? $('task-setup') : slot).append(section);
   }
   if (store.lifecycle_state === 'ended') {
     for (const control of [...slot.querySelectorAll('button, input, textarea'), ...$('task-setup').querySelectorAll('button, input, textarea')]) control.remove();
@@ -1492,6 +1545,23 @@ const renderDeliveredUrls = (parent, entries) => {
 const receiveTaskDetails = (data, current) => {
   if (worker !== current || document.visibilityState === 'hidden' || !taskDetailsAvailable(taskDetailsStore) ||
       data.generation !== undefined && data.generation !== current.generation) return;
+  const history = [...endedSessions].find(([, state]) => state.request && state.request === data.request);
+  if (history) {
+    if (!sessionHistoryAvailable(taskDetailsStore)) return;
+    const [machine, {page}] = history;
+    const count = earlierSessionCount(taskDetailsStore.setup?.find(row => row.entry?.machine === machine));
+    const size = Math.min(sessionHistoryPageSize, count - page * sessionHistoryPageSize);
+    const valid = !data.error && data.generation === current.generation &&
+      data.machine === machine && data.page === page && data.count === count &&
+      Array.isArray(data.sessions) && data.sessions.length === size &&
+      new Set(data.sessions.map(session => session?.identity)).size === size &&
+      data.sessions.every(session => typeof session?.identity === 'string' &&
+        session.session_state === 'ended' && Array.isArray(session.bound_set) &&
+        session.bound_set.length === 1 && session.bound_set[0] === machine);
+    endedSessions.set(machine, valid ? {page, sessions: data.sessions} : {page, error: true});
+    render(taskDetailsStore, true);
+    return;
+  }
   if (taskHistory?.request && taskHistory.request === data.request) {
     const {page} = taskHistory;
     const count = taskHistoryCount(taskDetailsStore);
@@ -2167,7 +2237,7 @@ const renderTasks = (store) => {
     };
     if (session && store.lifecycle_state !== 'ended' && !awaitingAiKey(task) && !awaitingOperator(task)) {
       action('Resume', { action: 'resume', session: session.identity });
-    } else if (entry.summary || (store.sessions ?? []).some(s => s.identity === task.start_session && s.session_state === 'ended')) paragraph(card, 'This task’s session has ended. Its history stays here, but it cannot continue.');
+    } else if (entry.summary || task.session_ended === true && store.lifecycle_state !== 'ended') paragraph(card, 'This task’s session has ended. Its history stays here, but it cannot continue.');
     else if (!session) paragraph(card, 'Unlock to restore this task’s session.');
     if (session && task.verifying && task.status === 'paused' && !task.pending) {
       action('Prepare complete re-check', { action: 'retry-checks', session: session.identity });
@@ -2953,7 +3023,6 @@ const clearPocInputs = () => {
   pocKeySubmission = null;
   providerMachineTyped = false;
   rawFoldChoices.clear();
-  // Fold choices of ended sessions hidden inside their closed list live here; reset with the rest.
   endedSessionFolds.clear();
   providerCatalogue = null;
   providerCompletedMachine = null;
@@ -3381,16 +3450,16 @@ document.addEventListener('visibilitychange', () => {
   updateTaskPresence();
   const hidden = document.visibilityState === 'hidden';
   if (hidden) interruptFileDownloads();
-  if (hidden && (taskHistory || taskDetails.size || deliveryDetails.entry.size || deliveryDetails.commands.size)) { clearDetails(); render(taskDetailsStore, true); }
+  if (hidden && (taskHistory || taskDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size)) { clearDetails(); render(taskDetailsStore, true); }
   if (hidden && ceremony) { lock(); return; }
   worker?.postMessage({ lifecycle: hidden ? 'hidden' : 'visible' });
 });
 document.addEventListener('freeze', () => {
   worker?.postMessage({task_presence: {visible: false, online: navigator.onLine}});
   interruptFileDownloads();
-  if (taskHistory || taskDetails.size || deliveryDetails.entry.size || deliveryDetails.commands.size) { clearDetails(); render(taskDetailsStore, true); }
-  if (ceremony) { lock(); return; }
   suspended = true;
+  if (taskHistory || taskDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size) { clearDetails(); render(taskDetailsStore, true); }
+  if (ceremony) { lock(); return; }
   worker?.postMessage({ lifecycle: 'freeze' });
 });
 document.addEventListener('resume', () => {

@@ -146,7 +146,11 @@ async function startWording(c, {request, report, session}) {
     value.credit = ended ? {...base.credit,selected:false} : {account:false,selected:false,can_start:false,balance:null,invoices:[]};
     if (kind === 'absent-credit') delete value.credit;
     value.poc_configuration = {key_set:true,configuration:{endpoint:c.inferenceEndpoint,model:'example-model'}};
-    value.sessions = ended ? value.sessions.map(s=>({...s,session_state:'ended'})) : [];
+    value.sessions = [];
+    if (ended) {
+      value.setup.find(row=>row.entry.machine==='machine-a').earlier_session_count += 1;
+      for (const task of value.tasks.filter(task=>task.start_session===session)) task.session_ended = true;
+    }
     await pageReport(c,value);
     assert.ok(await c.evaluate("document.querySelector('#tau-poc-targets').textContent.includes('Start session approves inference using example-model on machine-a.')"), 'no account and ended session retain BYO approval');
     assert.equal(await c.evaluate("[...document.querySelectorAll('#tau-poc-targets p')].find(n=>n.textContent.startsWith('Inference endpoint:'))?.textContent"),`Inference endpoint: ${c.inferenceEndpoint}; model: example-model.`,kind+' retains the BYO endpoint and model line');
@@ -163,11 +167,11 @@ const leftoverLine = "document.querySelector('[data-credit-leftover]')?.textCont
 const leftoverOne = 'An AI key left over from an ended session is still active. Revoke stops it from being used.';
 const settle = n => new Promise(resolve => setTimeout(resolve, n));
 
-async function leftoverPages(c, {request}) {
+async function leftoverPages(c, {request, selectedEnd}) {
   const state = c.credit.state;
   state.onDelete = () => new Promise(()=>{});
   await c.click('[data-end-session]');
-  await c.wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+  await c.wait(selectedEnd);
   for(let n=0;n<200&&state.deletes.length===0;n++)await settle(25);
   const {api_key, ...key} = state.keys[0];
   assert.deepEqual(state.deletes,[key._id],'End attempts its own cleanup');
@@ -226,14 +230,14 @@ async function leftoverPages(c, {request}) {
   c.check(true,'Unlock distinguishes missing keys from an incomplete list and Revoke keeps omitted keys');
 }
 
-async function endedCleanup(c, {request, report, session}) {
+async function endedCleanup(c, {request, session, selectedEnd}) {
   const kind = c.name.slice('edge-end-cancel-'.length);
   const state = c.credit.state;
-  if(kind==='cutoffs')return cleanupCutoffs(c,{request,report,session});
+  if(kind==='cutoffs')return cleanupCutoffs(c,{request,session,selectedEnd});
   const before = state.deletes.length;
   if (kind !== 'answered') state.onDelete = () => new Promise(()=>{});
   await c.click('[data-end-session]');
-  await c.wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+  await c.wait(selectedEnd);
   for(let n=0;n<200&&state.deletes.length===before;n++)await settle(25);
   assert.ok(state.deletes.length>before,'End attempts immediate cleanup');
   const id = state.deletes.at(-1), mints = state.mintCalls;
@@ -281,11 +285,11 @@ async function endedCleanup(c, {request, report, session}) {
   }
   assert.equal(state.mintCalls,mints,'ended session cleanup never mints');
   assert.equal(await c.workerEvaluate("(async()=>{const m=await import(new URL('./pkg/tau_web.js',location.href));return m.poc_key_is_set();})()"),false,'cleanup never restores a session key');
-  assert.equal((await report()).sessions.find(s=>s.identity===session).session_state,'ended');
+  assert.ok(await c.evaluate(selectedEnd),'the original session remains ended after cleanup');
   c.check(true,'Unlock shows a leftover key with Revoke instead of deleting it; the press deletes it once');
 }
 
-async function cleanupCutoffs(c, {request, report, session}) {
+async function cleanupCutoffs(c, {request, session, selectedEnd}) {
   const state=c.credit.state;
   state.mintMode='lost';
   await request({action:'new_key',session});
@@ -297,7 +301,7 @@ async function cleanupCutoffs(c, {request, report, session}) {
   await request({action:'new_key',session});
   assert.equal(state.keys.length,3);
   await c.click('[data-end-session]');
-  await c.wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+  await c.wait(selectedEnd);
   for(let n=0;n<200&&!state.deletes.includes('key-3');n++)await settle(25);
   await settle(200);
   // End session's revokes are taken back, as if lost: the three keys stay listed and undeleted.
@@ -321,7 +325,7 @@ async function cleanupCutoffs(c, {request, report, session}) {
     else if(expected===1)assert.ok(line.startsWith(leftoverOne),line);
     else assert.equal(line,'','no line once every key has passed its cutoff');
     assert.equal(state.mintCalls,mints,'cutoff handling never mints');
-    assert.equal((await report()).sessions.find(s=>s.identity===session).session_state,'ended');
+    assert.ok(await c.evaluate(selectedEnd),'the original session remains ended at each cutoff');
   }
   c.check(true,'returned expiry wins; name-only tolerance stops exactly at its cutoff; expired ids and names never reach the line');
 }
@@ -456,10 +460,10 @@ async function focusPending(c, {request}) {
   c.check(true,'phone fields in existing-account, selection and approval forms survive actual unchanged credit polls and composition');
 }
 
-async function edgeFocusSession(c, {request, report, session}) {
+async function edgeFocusSession(c, {request, report, session, selectedEnd}) {
   if(c.name==='edge-focus-goal') {
     await c.click('[data-end-session]');
-    await c.wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+    await c.wait(selectedEnd);
     await c.invoke(endpoint => {
       document.querySelector('#tau-poc-endpoint').value=endpoint;
       document.querySelector('#tau-poc-model').value='example-model';
