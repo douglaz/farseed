@@ -229,8 +229,19 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn delivery_view_with_latest_ended(&self, latest_ended: Option<&str>) -> Value {
+        self.delivery_entries(latest_ended, |entry| {
+            self.protect_publication(&entry, &[]).ok()
+        })
+        .into()
+    }
+
+    pub(super) fn delivery_entries(
+        &self,
+        latest_ended: Option<&str>,
+        mut project: impl FnMut(Value) -> Option<Value>,
+    ) -> Vec<Value> {
         if self.dispatch.approved_entries.is_empty() {
-            return Value::Array(Vec::new());
+            return Vec::new();
         }
         let in_use = self.page_in_use_machines(latest_ended);
         let commands = self.delivery_command_summaries();
@@ -238,14 +249,13 @@ impl<S: Storage> Store<S> {
             .approved_entries
             .keys()
             .filter_map(|machine| {
-                self.delivery_entry_projection(
+                project(self.delivery_entry_projection(
                     machine,
                     !in_use.contains(machine.as_str()),
                     commands.get(machine.as_str()).copied().unwrap_or_default(),
-                )
+                ))
             })
-            .collect::<Vec<_>>()
-            .into()
+            .collect()
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
@@ -254,7 +264,8 @@ impl<S: Storage> Store<S> {
             return None;
         }
         let commands = self.delivery_command_summary(machine);
-        let view = self.delivery_entry_projection(machine, false, commands)?;
+        let value = self.delivery_entry_projection(machine, false, commands);
+        let view = self.protect_publication(&value, &[]).ok()?;
         Some((view, commands.revision))
     }
 
@@ -263,7 +274,7 @@ impl<S: Storage> Store<S> {
         machine: &str,
         summary: bool,
         commands: CommandSummary,
-    ) -> Option<Value> {
+    ) -> Value {
         let empty = Machine::default();
         let m = self.delivery.0.get(machine).unwrap_or(&empty);
         let last = m.checks.last();
@@ -305,7 +316,7 @@ impl<S: Storage> Store<S> {
             count: reports_count,
             revision: reports_revision,
         } = commands;
-        let value = if summary {
+        if summary {
             json!({"machine":machine,"verdict":verdict,"findings_count":m.findings.len(),"summary":true,
                 "reports_revision":reports_revision})
         } else {
@@ -318,9 +329,7 @@ impl<S: Storage> Store<S> {
                 "applications":m.applications,"subsequent_placement_sessions":m.placements_since_check,
                 "report_label":delivery::REPORT_LABEL,"report_note":delivery::REPORT_NOTE,
                 "reports_count":reports_count,"reports_revision":reports_revision})
-        };
-        // Every string is protected under current holdings before publication.
-        self.protect_publication(&value, &[]).ok()
+        }
     }
 
     fn delivery_evidence_calls(&self) -> impl Iterator<Item = u64> {

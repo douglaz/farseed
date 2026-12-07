@@ -90,7 +90,7 @@ pub(super) fn valid_link(link: &str) -> bool {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", all(test, feature = "history-bench")))]
 pub(crate) fn display(tool: &Tool) -> Option<serde_json::Value> {
     validate(tool).ok()?;
     let Tool::AskOperator {
@@ -101,12 +101,27 @@ pub(crate) fn display(tool: &Tool) -> Option<serde_json::Value> {
     else {
         return None;
     };
-    let url = link.as_deref().map(web_sys::Url::new).transpose().ok()?;
+    #[cfg(target_arch = "wasm32")]
+    let (href, domain) = {
+        let url = link.as_deref().map(web_sys::Url::new).transpose().ok()?;
+        (
+            url.as_ref().map(|url| url.href()),
+            url.as_ref().map(|url| url.hostname().to_ascii_lowercase()),
+        )
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (href, domain) = {
+        // The host history fixture exercises link-free questions.
+        if link.is_some() {
+            return None;
+        }
+        (None::<String>, None::<String>)
+    };
     Some(serde_json::json!({
         "purpose": purpose,
         "link": link,
-        "href": url.as_ref().map(|url| url.href()),
-        "domain": url.as_ref().map(|url| url.hostname().to_ascii_lowercase()),
+        "href": href,
+        "domain": domain,
         "choices": choices,
     }))
 }
