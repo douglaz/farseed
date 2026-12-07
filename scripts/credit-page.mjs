@@ -61,6 +61,12 @@ export function fixtureCredit() {
    if(state.mode==='malformed-paid')value.amount_paid='0';
    answer(200,value);return true;
   }
+  if(state.keyListPages && (route==='/keys?include_disabled=true'||route.startsWith('/keys?include_disabled=true&cursor='))){
+   assert.equal(method,'GET');state.listCalls++;
+   const page=state.keyListPages.get(route);
+   if(page)answer(200,{status:'success',...page});else answer(503,{error:'fixture list page unavailable'});
+   return true;
+  }
   if(route==='/keys?include_disabled=true'){
    assert.equal(method,'GET');state.listCalls++;answer(200,{status:'success',data:state.keys.map(({api_key,...publicFields})=>publicFields)});return true;
   }
@@ -98,6 +104,7 @@ export async function creditProof(c) {
  const state=credit.state;
  const stopDuringMint=name==='credit-stop-during-mint';
  if(stopDuringMint||name==='credit-byo-wake'||name==='credit-configure-admitted')state.mintCap=1;
+ if(name==='edge-leftover-pages')state.mintCap=1;
  if(name.startsWith('edge-focus'))state.invoiceLifetime=600;
  const report=()=>evaluate('fixtureReports.at(-1)');
  const request=async(action)=>{

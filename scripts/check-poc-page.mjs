@@ -587,6 +587,11 @@ const server=createServer(async(req,res)=>{
   if(name.startsWith('edge-'))console.log(JSON.stringify({artifact:file,sha256:createHash('sha256').update(data).digest('hex')}));
   if(file==='index.html')data=data.toString().replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n/,'');
   if(file==='worker.js') {
+   if(name==='edge-leftover-pages'){
+    const start='const leftoverLine = async () =>';
+    assert.ok(data.toString().includes(start),'leftover read completion hook exists');
+    data=data.toString().replace(start,'const leftoverLine = async () => { await readLeftoverLine(); postMessage({fixture_leftover_complete:true}); }; const readLeftoverLine = async () =>');
+   }
    if(name.startsWith('credit-restart-'))data=data.toString().replace('const value = JSON.parse(await credit_request(JSON.stringify(data.credit_request)));', `const value = JSON.parse(await credit_request(JSON.stringify(data.credit_request))); if(data.credit_request.action==='start'){value.tasks?.sort((a,b)=>Number(value.sessions.some(s=>s.identity===b.start_session&&s.session_state==='ended'))-Number(value.sessions.some(s=>s.identity===a.start_session&&s.session_state==='ended')));postMessage({fixture_start_order:value.tasks?.map(t=>t.start_session)});}`);
    assert.ok(data.toString().includes('const finalGeneration = publication_generation();'),'goal return hook exists');
    assert.ok(data.toString().includes('await publication.publish(generation, session, report);'),'task return hook exists');

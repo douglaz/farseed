@@ -2552,15 +2552,21 @@ const renderCredit = (store, enabled) => {
   $('credit-details').textContent = latest ? `Last saved status: ${latest.last_status}` : '';
   const slot = $('credit-invoices'); slot.replaceChildren();
   const leftover = credit?.leftover;
-  if (leftover?.count > 0) {
+  if (leftover?.count > 0 || leftover?.incomplete) {
     const row = document.createElement('section'); row.dataset.creditLeftover = leftover.note ?? '';
-    const keys = leftover.count === 1 ? 'An AI key left over from an ended session is' : `${leftover.count} AI keys left over from ended sessions are`;
-    paragraph(row, `${keys} still active. Revoke stops ${leftover.count === 1 ? 'it' : 'them'} from being used.`);
-    const note = ({unknown: "Farseed couldn't confirm the revoke. Press Revoke to check again.", not_revoked: 'Nothing was revoked. Try again.', unread: "Couldn't reach the AI credit service, so nothing was revoked. Try again."})[leftover.note];
-    if (note) paragraph(row, note);
-    const send = snapshotWorker(); const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Revoke'; button.disabled = !enabled;
-    button.addEventListener('click', () => { button.disabled = true; send.postMessage({credit_request: {action: 'revoke_leftover', line: leftover.line}}); });
-    row.append(button); slot.append(row);
+    if (leftover.count > 0) {
+      const keys = leftover.count === 1 ? 'An AI key left over from an ended session is' : `${leftover.count} AI keys left over from ended sessions are`;
+      paragraph(row, `${keys} still active. Revoke stops ${leftover.count === 1 ? 'it' : 'them'} from being used.`);
+    }
+    if (leftover.incomplete) paragraph(row, 'The AI key list was incomplete. An AI key left over from an ended session may not be listed.');
+    if (leftover.count > 0) {
+      const note = ({unknown: "Farseed couldn't confirm the revoke. Press Revoke to check again.", not_revoked: 'Nothing was revoked. Try again.', unread: "Couldn't reach the AI credit service, so nothing was revoked. Try again."})[leftover.note];
+      if (note) paragraph(row, note);
+      const send = snapshotWorker(); const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Revoke'; button.disabled = !enabled;
+      button.addEventListener('click', () => { button.disabled = true; send.postMessage({credit_request: {action: 'revoke_leftover', line: leftover.line}}); });
+      row.append(button);
+    }
+    slot.append(row);
   }
   for (const invoice of invoices) {
     const row = document.createElement('section'); row.dataset.creditInvoice = invoice.id;
@@ -3234,8 +3240,9 @@ const start = () => {
     }
     if (worker !== current) return;
     if ('credit_leftover' in data) {
-      // The unlock's leftover-key line, found after the unlock's report: only the credit step is drawn again.
+      // Only redraw the credit step when showing or clearing a leftover-key line.
       if (renderedReport?.state !== 'unlocked' || !renderedReport.credit) return;
+      if (data.credit_leftover === null && !renderedReport.credit.leftover) return;
       renderedReport.credit.leftover = data.credit_leftover;
       renderCredit(renderedReport, !ceremony && !['suspended', 'reconciling', 'ended'].includes(renderedReport.lifecycle_state));
       return;
