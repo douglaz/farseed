@@ -642,6 +642,47 @@ pub(crate) enum Record {
 
 impl<S: Storage> Store<S> {
     #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
+    pub(crate) fn test_task_history(&mut self, update: bool) -> Result<(), String> {
+        if update {
+            let opened = self
+                .poc
+                .get_mut(&fixture_history_task_id(43))
+                .ok_or("missing archived fixture card")?;
+            opened.revision += 1;
+            opened.verdict = Some("Updated archive verdict".into());
+            return Ok(());
+        }
+        let template = self
+            .poc
+            .values()
+            .next()
+            .ok_or("missing setup fixture")?
+            .clone();
+        let mut earlier = Vec::new();
+        for rank in 0..48 {
+            let id = fixture_history_task_id(rank);
+            let mut task = template.clone();
+            task.id = id.clone();
+            task.start_session = "retired-fixture-session".into();
+            task.machine = "archived-fixture-machine".into();
+            task.goal = if rank == 43 {
+                "0000000000000043".into()
+            } else {
+                format!("Archived setup {rank}")
+            };
+            task.status = Status::Complete;
+            task.proposal = None;
+            task.pending = None;
+            task.pause_reason = None;
+            task.verdict = Some("Original archive verdict".into());
+            self.poc.insert(id.clone(), task);
+            earlier.push(id);
+        }
+        self.poc_creation_order.splice(..0, earlier);
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
     pub(crate) async fn test_approval_neighbor(&mut self) -> Result<String, String> {
         let mut paused = None;
         for machine in ["machine-b", "machine-c"] {

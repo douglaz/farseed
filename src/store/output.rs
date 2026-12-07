@@ -55,6 +55,36 @@ impl<S: Storage> Store<S> {
         self.protect_value(value, &[], true, true)
     }
 
+    pub(crate) fn protect_report_publication(
+        &self,
+        mut report: Value,
+        page: bool,
+    ) -> Result<Value, String> {
+        let held = self.held_credentials()?;
+        if let Some(entries) = report.get_mut("delivery").and_then(Value::as_array_mut) {
+            for field in DELIVERY_HISTORY_HINTS {
+                if !entries.iter().any(|entry| entry.get(field).is_some()) {
+                    continue;
+                }
+                // Each hint is emitted as true. A withheld link must not also
+                // remove an independent, safe indication of earlier tasks.
+                let hint = serde_json::json!({(field): true});
+                if !self
+                    .protect_value_with(&hint, &held, true, false)
+                    .is_ok_and(|safe| safe == hint)
+                {
+                    for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
+                        entry.remove(field);
+                    }
+                }
+            }
+        }
+        // A held key can also span a hint and neighboring serialized fields.
+        check_report_with_delivery_hints(&mut report, |report| {
+            self.protect_value_with(report, &held, true, page)
+        })
+    }
+
     fn protect_value(
         &self,
         value: &Value,
@@ -133,6 +163,14 @@ impl<S: Storage> Store<S> {
             }
             if let Some(task) = safe.pointer_mut("/task_details/task") {
                 super::poc::Task::truncate_view(task, &|cut| text(cut, held, true))?;
+            }
+            if let Some(tasks) = safe
+                .pointer_mut("/task_details/tasks")
+                .and_then(Value::as_array_mut)
+            {
+                for task in tasks {
+                    super::poc::Task::truncate_view(task, &|cut| text(cut, held, true))?;
+                }
             }
         }
         let bytes = Zeroizing::new(serde_json::to_vec(&safe).map_err(|_| "output JSON encoding")?);

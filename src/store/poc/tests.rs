@@ -3291,6 +3291,20 @@ fn poc_payment_scheduler_checks_dispatch_time_state() {
     );
 }
 
+#[test]
+fn poc_task_history_page_checks_disclosure_and_refresh() {
+    let output = std::process::Command::new("node")
+        .arg("tests/task-history-page.mjs")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[path = "disposition_tests.rs"]
 mod disposition_tests;
 

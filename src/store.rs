@@ -57,6 +57,63 @@ thread_local! {
     static PAGE_LATEST_ENDED_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+const RECENT_TASK_SUMMARIES: usize = 3;
+#[cfg(any(target_arch = "wasm32", test))]
+const TASK_HISTORY_PAGE_SIZE: usize = 20;
+
+fn page_task_creation_rank(rank: usize) -> String {
+    // Keep ranks sortable at a fixed width. An eight-byte inference key
+    // prefix or suffix cannot match a group or span the spaces.
+    let rank = rank as u64;
+    format!(
+        "{:04x} {:04x} {:04x} {:04x}",
+        rank >> 48,
+        (rank >> 32) as u16,
+        (rank >> 16) as u16,
+        rank as u16
+    )
+}
+
+const DELIVERY_HISTORY_HINTS: [&str; 2] = ["earlier_task_summary", "task_urls_eligible"];
+
+pub(crate) fn omit_report_delivery_hints(report: &mut Value) -> bool {
+    let Some(deliveries) = report.get_mut("delivery").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut removed = false;
+    for delivery in deliveries.iter_mut().filter_map(Value::as_object_mut) {
+        for field in DELIVERY_HISTORY_HINTS {
+            removed |= delivery.remove(field).is_some();
+        }
+    }
+    removed
+}
+
+fn check_report_with_delivery_hints<T>(
+    report: &mut Value,
+    check: impl Fn(&Value) -> Result<T, String>,
+) -> Result<T, String> {
+    match check(report) {
+        Err(_) if omit_report_delivery_hints(report) => check(report),
+        result => result,
+    }
+}
+
+#[cfg(any(
+    all(test, not(target_arch = "wasm32")),
+    all(target_arch = "wasm32", feature = "tracer")
+))]
+fn fixture_history_task_id(rank: usize) -> String {
+    format!("{}{:04x}", "a".repeat(44), rank)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+struct EarlierTaskIndex {
+    generation: u64,
+    position: u64,
+    ranks: Vec<usize>,
+}
+
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
 
@@ -471,6 +528,9 @@ pub struct Store<S> {
     poc_by_session: std::collections::BTreeMap<String, String>,
     /// Creation-record order, rebuilt by the same Create/Start projection on unlock.
     poc_creation_order: Vec<String>,
+    /// Omitted creation ranks from the last task report.
+    #[cfg(any(target_arch = "wasm32", test))]
+    poc_earlier_tasks: std::cell::RefCell<Option<EarlierTaskIndex>>,
     /// Memory-only diagnostics; never substitute for a journaled task transition.
     #[cfg(target_arch = "wasm32")]
     poc_reconciliation_failures: std::collections::BTreeMap<String, (u64, String)>,
@@ -656,6 +716,8 @@ impl<S: Storage> Store<S> {
             poc: Default::default(),
             poc_by_session: Default::default(),
             poc_creation_order: Vec::new(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            poc_earlier_tasks: Default::default(),
             #[cfg(target_arch = "wasm32")]
             poc_reconciliation_failures: Default::default(),
             pending_requirements: Default::default(),
@@ -1018,6 +1080,66 @@ impl<S: Storage> Store<S> {
         self.page_task_has_live_session(task)
             || latest_on_machine == Some(task.id.as_str())
             || latest_ended == Some(task.id.as_str())
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn earlier_task_page(&self, page: u32) -> Option<Value> {
+        let snapshot = self.poc_earlier_tasks.borrow();
+        let EarlierTaskIndex {
+            generation,
+            position,
+            ranks,
+        } = snapshot.as_ref()?;
+        // An append or lifecycle transition may shift the window before a new report.
+        if *position != self.next || *generation != self.authority.generation() {
+            return None;
+        }
+        let tasks: Vec<_> = ranks
+            .rchunks(TASK_HISTORY_PAGE_SIZE)
+            .nth(page as usize)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .map(|&rank| {
+                let id = &self.poc_creation_order[rank];
+                let mut summary = self.poc_task_summary_view(&self.poc[id]);
+                summary["creation_rank"] = json!(page_task_creation_rank(rank));
+                summary
+            })
+            .collect();
+        Some(json!({"count": ranks.len(), "tasks": tasks}))
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn protect_task_history_page(
+        &self,
+        generation: u64,
+        page: u32,
+        request: &str,
+    ) -> Option<Value> {
+        let mut details = self.earlier_task_page(page)?;
+        details["generation"] = json!(generation.to_string());
+        details["page"] = json!(page);
+        details["request"] = json!(request);
+        let value = json!({"task_details": details});
+        let protected = self.protect_page_publication(&value).ok()?;
+        let before = &value["task_details"];
+        let after = &protected["task_details"];
+        if ["count", "generation", "page", "request"]
+            .iter()
+            .any(|field| after[*field] != before[*field])
+        {
+            return None;
+        }
+        let rows = after["tasks"].as_array()?;
+        let originals = before["tasks"].as_array().expect("task history has rows");
+        (rows.len() == originals.len()
+            && rows.iter().zip(originals).all(|(row, original)| {
+                ["id", "creation_rank", "summary", "revision"]
+                    .iter()
+                    .all(|field| row[*field] == original[*field])
+            }))
+        .then_some(protected)
     }
 
     pub fn sessions(&self) -> Vec<Value> {
@@ -3119,20 +3241,48 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         if !store.poc_targets.is_empty() {
             report["poc_targets"] = store.poc_targets_view();
         }
+        #[cfg(any(target_arch = "wasm32", test))]
+        if store.poc.is_empty() {
+            store.poc_earlier_tasks.replace(Some(EarlierTaskIndex {
+                generation: store.authority.generation(),
+                position: store.next,
+                ranks: Vec::new(),
+            }));
+        }
         if !store.poc.is_empty() {
             // Session authority checks above can retire bindings during this report.
             let in_use = store.page_in_use_machines(latest_ended);
+            // Keep the setup shown in the progress steps even when its machine has
+            // no live session and newer tasks belong to other machines.
+            let progress_machine = report["procurement"]["machine"].as_str().or_else(|| {
+                (store.poc_targets.len() == 1 && !store.sessions.iter().any(|s| !s.ended.get()))
+                    .then(|| {
+                        store
+                            .poc_targets
+                            .keys()
+                            .next()
+                            .expect("one saved target")
+                            .as_str()
+                    })
+            });
             // Task ids are random; the page orders finished tasks by when they were created.
             let mut ranks = std::collections::BTreeMap::new();
             let mut latest_on_in_use_machines = std::collections::BTreeMap::new();
+            let mut progress_task = None;
             for (rank, id) in store.poc_creation_order.iter().enumerate() {
                 ranks.insert(id.as_str(), rank);
-                if let Some(task) = store.poc.get(id)
-                    && in_use.contains(task.machine.as_str())
-                {
-                    latest_on_in_use_machines.insert(task.machine.as_str(), id.as_str());
+                if let Some(task) = store.poc.get(id) {
+                    if in_use.contains(task.machine.as_str()) {
+                        latest_on_in_use_machines.insert(task.machine.as_str(), id.as_str());
+                    }
+                    if progress_machine == Some(task.machine.as_str())
+                        && !crate::poc::key_renewal::is_renewal(task)
+                    {
+                        progress_task = Some(id.as_str());
+                    }
                 }
             }
+            let mut summary_ranks = vec![false; store.poc_creation_order.len()];
             let full: Vec<_> = store
                 .poc
                 .values()
@@ -3140,9 +3290,21 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                     let latest_on_machine = latest_on_in_use_machines
                         .get(task.machine.as_str())
                         .copied();
-                    store.page_task_is_full(task, latest_on_machine, latest_ended)
+                    let full = progress_task == Some(task.id.as_str())
+                        || store.page_task_is_full(task, latest_on_machine, latest_ended);
+                    if !full && let Some(&rank) = ranks.get(task.id.as_str()) {
+                        summary_ranks[rank] = true;
+                    }
+                    full
                 })
                 .collect();
+            let mut summaries: Vec<_> = summary_ranks
+                .into_iter()
+                .enumerate()
+                .filter_map(|(rank, summary)| summary.then_some(rank))
+                .collect();
+            let recent = summaries.split_off(summaries.len().saturating_sub(RECENT_TASK_SUMMARIES));
+            report["earlier_task_count"] = json!(summaries.len());
             // An excerpt error aborts the report before any disposition can retire a session.
             let projected = if full.contains(&true) {
                 protection.check(|held| {
@@ -3159,24 +3321,74 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 Vec::new()
             };
             let mut projected = projected.into_iter();
-            report["tasks"] = store
+            let tasks: Vec<Value> = store
                 .poc
                 .values()
                 .zip(full)
-                .map(|(task, full)| {
+                .filter_map(|(task, full)| {
+                    let rank = ranks.get(task.id.as_str()).copied();
                     let mut view = if full {
                         let mut view = projected.next().expect("full card projected");
                         let disposition =
                             store.prepare_task_page_disposition(task, &mut protection);
                         store.add_task_page_controls(task, &mut view, disposition, &mut protection);
                         view
-                    } else {
+                    } else if rank.is_some_and(|rank| recent.contains(&rank)) {
                         store.poc_task_summary_view(task)
+                    } else {
+                        return None;
                     };
-                    view["creation_rank"] = json!(ranks.get(task.id.as_str()));
-                    view
+                    // Keep the rank width fixed as older tasks shift the positions of retained cards.
+                    view["creation_rank"] = json!(rank.map(page_task_creation_rank));
+                    Some(view)
                 })
                 .collect();
+            // Expanded compact deliveries also read these flags from the current
+            // report, since cached delivery details can outlive the task window.
+            let mut retained_verdicts = std::collections::BTreeMap::new();
+            for task in &tasks {
+                if task["ai_key_renewal"] != true
+                    && task["verdict"].is_string()
+                    && let Some(machine) = task["machine"].as_str()
+                {
+                    *retained_verdicts.entry(machine).or_insert(0) += 1;
+                }
+            }
+            let mut earlier_by_machine = std::collections::BTreeMap::new();
+            for &rank in &summaries {
+                let task = &store.poc[&store.poc_creation_order[rank]];
+                if !crate::poc::key_renewal::is_renewal(task) {
+                    *earlier_by_machine
+                        .entry(task.machine.as_str())
+                        .or_insert(false) |= task.verdict.is_some();
+                }
+            }
+            if let Some(deliveries) = report["delivery"].as_array_mut() {
+                for delivery in deliveries {
+                    let Some(machine) = delivery["machine"].as_str() else {
+                        continue;
+                    };
+                    let earlier = earlier_by_machine.get(machine);
+                    let show_summary = earlier.is_some() && store.poc_targets.contains_key(machine);
+                    let show_urls =
+                        retained_verdicts.get(machine) == Some(&1) && earlier != Some(&true);
+                    if show_summary {
+                        delivery["earlier_task_summary"] = true.into();
+                    }
+                    if show_urls {
+                        // The page requires explicit permission so a protected
+                        // field name cannot turn missing information into a link.
+                        delivery["task_urls_eligible"] = true.into();
+                    }
+                }
+            }
+            report["tasks"] = Value::Array(tasks);
+            #[cfg(any(target_arch = "wasm32", test))]
+            store.poc_earlier_tasks.replace(Some(EarlierTaskIndex {
+                generation: store.authority.generation(),
+                position: store.next,
+                ranks: summaries,
+            }));
         }
         let approvals = store.reinstall_approvals();
         if approvals.as_array().is_some_and(|a| !a.is_empty()) {
@@ -3206,7 +3418,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             State::Unlocked(store) if store.authority.state() == "ended" => {
                 // Durable history remains readable; no runtime session or action survives end.
                 let mut history = serde_json::Map::new();
-                for field in ["seed_backup_owed","seed_backup_completion","setup","delivery","goals","tasks",
+                for field in ["seed_backup_owed","seed_backup_completion","setup","delivery","goals","tasks","earlier_task_count","lifecycle_generation",
                     "mode_acceptances","signature_refusals","installations","exposure_ledger",
                     "connection_refusals","reinstall_approvals","locked","inference_calls","records",
                     "calls","terminals","dispositions","standing","jobs","typed_calls","observations",
@@ -3227,7 +3439,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                         delivery["verdict_is_historical"] = true.into();
                     }
                 }
-                report.and_then(|_| store.protect_page_publication(&history)).unwrap_or_else(|_| json!({"state":"unlocked","lifecycle_state":"ended","seed_backup_stage":"inactive","error":"sessions ended; protected history unavailable"}))
+                report.and_then(|_| store.protect_report_publication(history, true)).unwrap_or_else(|_| json!({"state":"unlocked","lifecycle_state":"ended","seed_backup_stage":"inactive","error":"sessions ended; protected history unavailable"}))
             }
             State::Unlocked(store) if store.authority.state() == "reconciling" => {
                 let endable = store.exposure_ledger.iter()
@@ -3242,7 +3454,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 store.protect_page_publication(&controls).unwrap_or_else(|_| json!({"state":"unlocked",
                     "lifecycle_state":"reconciling","error":"Protected session controls unavailable."}))
             }
-            State::Unlocked(store) => report.and_then(|report| store.protect_page_publication(&report)).and_then(|mut protected| {
+            State::Unlocked(store) => report.and_then(|report| store.protect_report_publication(report, true)).and_then(|mut protected| {
                 // Keep durable delivery facts distinct from the current caller's ability to act.
                 if let Some(deliveries) = protected["delivery"].as_array_mut() {
                     for delivery in deliveries {
@@ -3257,7 +3469,9 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                         }
                     }
                 }
-                store.check_output_bytes(protected.to_string().as_bytes())?;
+                check_report_with_delivery_hints(&mut protected, |report| {
+                    store.check_output_bytes(report.to_string().as_bytes())
+                })?;
                 Ok(protected)
             }).unwrap_or_else(
                 |why| json!({"state":"unlocked","lifecycle_state":if store.sessions.iter().any(|s| s.ended.get()) { "ended" } else { "reconciling" },"error":why}),
@@ -3724,6 +3938,308 @@ mod tests {
         )
     }
 
+    fn insert_older_ended_tasks(
+        store: &mut Store<MemoryStorage>,
+        template: &poc::Task,
+        numbers: std::ops::Range<usize>,
+    ) {
+        let mut ids = Vec::new();
+        for number in numbers {
+            let id = fixture_history_task_id(number);
+            store.poc.insert(
+                id.clone(),
+                poc::Task {
+                    id: id.clone(),
+                    machine: "fixture-2".into(),
+                    start_session: "retired-fixture-session".into(),
+                    status: poc::Status::Complete,
+                    ..template.clone()
+                },
+            );
+            ids.push(id);
+        }
+        store.poc_creation_order.splice(..0, ids);
+    }
+
+    #[test]
+    fn entry_and_progress_publications_bound_the_tasks_section() {
+        let (mut local, open) = report_history_fixture();
+        let store = local.store().unwrap();
+        let mut latest = store.poc[&open].clone();
+        latest.id = "latest-ended-task".into();
+        latest.start_session = "retired-fixture-session".into();
+        latest.status = poc::Status::Complete;
+        latest.completed = vec![report_history_step(0, "fixed result", "")];
+        store.poc.insert(latest.id.clone(), latest.clone());
+        store.poc_creation_order.insert(0, latest.id.clone());
+        insert_older_ended_tasks(store, &latest, 55..62);
+
+        let publications = |local: &Local<_, _>| {
+            let entry: Value = serde_json::from_str(&local.encode_report(local.report(None)))
+                .expect("protected entry report");
+            // Empty-input progress rebuilds and protects the current report under the writer.
+            let progress = local.protect_built_report(local.try_build_report(None));
+            [entry, progress]
+        };
+        let small = publications(&local);
+        insert_older_ended_tasks(local.store().unwrap(), &latest, 0..55);
+        let large = publications(&local);
+        for (name, (small, large)) in ["entry", "progress"]
+            .into_iter()
+            .zip(small.iter().zip(&large))
+        {
+            let cards = small["tasks"].as_array().unwrap();
+            assert_eq!(
+                cards.len(),
+                5,
+                "{name} has two full cards and three summaries"
+            );
+            assert_eq!(large["tasks"].as_array().unwrap().len(), 5, "{name}");
+            assert_eq!(
+                small["tasks"].to_string().len(),
+                large["tasks"].to_string().len(),
+                "{name}"
+            );
+            assert_eq!(small["earlier_task_count"], 4, "{name}");
+            assert_eq!(large["earlier_task_count"], 59, "{name}");
+            for id in [&open, &latest.id] {
+                let card = cards.iter().find(|card| card["id"] == id.as_str()).unwrap();
+                assert!(card["completed"].is_array(), "{name} full card {id}");
+            }
+            let summaries: Vec<_> = cards
+                .iter()
+                .filter(|card| card["summary"] == true)
+                .map(|card| card["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                summaries,
+                (59..62).map(fixture_history_task_id).collect::<Vec<_>>(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn earlier_task_pages_follow_the_current_creation_order_and_protect_each_row() {
+        let (mut local, open) = report_history_fixture();
+        let _ = local.report(None);
+        let store = local.store().unwrap();
+        let empty = store.protect_task_history_page(7, 0, "empty").unwrap();
+        assert_eq!(empty["task_details"]["count"], 0);
+        assert_eq!(empty["task_details"]["tasks"], json!([]));
+
+        let template = store.poc[&open].clone();
+        insert_older_ended_tasks(store, &template, 0..48);
+        let old_attempt = "old-attempt-on-bound-machine";
+        store.poc.insert(
+            old_attempt.into(),
+            poc::Task {
+                id: old_attempt.into(),
+                machine: "fixture-3".into(),
+                start_session: "retired-fixture-session".into(),
+                status: poc::Status::Paused,
+                ..template
+            },
+        );
+        store.poc_creation_order.insert(48, old_attempt.into());
+        let held = "held-value-in-earlier-task-fixture";
+        let numeric_key = "0000000000000043";
+        store
+            .poc
+            .get_mut(&fixture_history_task_id(43))
+            .unwrap()
+            .goal = held.into();
+        store.hold_test_credential(held.as_bytes());
+        store.hold_test_credential(numeric_key.as_bytes());
+        let session = block_on(store.admit_fixture("fixture-3")).unwrap();
+        block_on(store.enter_goal(&session, "another setup".into(), None)).unwrap();
+        block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+
+        let report = local.report(None);
+        assert_eq!(report["earlier_task_count"], 44);
+        let cards = report["tasks"].as_array().unwrap();
+        assert_eq!(cards.len(), 6);
+        assert!(
+            cards
+                .iter()
+                .any(|card| { card["id"] == old_attempt && card["completed"].is_array() })
+        );
+        let store = local.store().unwrap();
+        let read = |store: &Store<_>, page, expected: std::ops::Range<usize>| {
+            let protected = store
+                .protect_task_history_page(7, page, "page-request")
+                .unwrap_or_else(|| panic!("earlier task page {page} should be available"));
+            assert!(!protected.to_string().contains(held));
+            assert!(!protected.to_string().contains(numeric_key));
+            let details = &protected["task_details"];
+            assert_eq!(details["generation"], "7");
+            assert_eq!(details["request"], "page-request");
+            assert_eq!(details["page"], page);
+            let tasks = details["tasks"].as_array().unwrap();
+            assert_eq!(tasks.len(), expected.len());
+            for (task, rank) in tasks.iter().zip(expected.rev()) {
+                assert_eq!(task["creation_rank"], page_task_creation_rank(rank));
+                assert_eq!(task["id"], fixture_history_task_id(rank));
+                assert_eq!(task["summary"], true);
+                assert!(task.get("completed").is_none());
+            }
+            protected
+        };
+        let first = read(store, 0, 24..44);
+        assert_eq!(
+            first["task_details"]["tasks"][0]["creation_rank"],
+            "0000 0000 0000 002b"
+        );
+        assert_eq!(
+            first["task_details"]["tasks"][0]["goal"],
+            crate::redaction::MARKER
+        );
+        read(store, 1, 4..24);
+        read(store, 2, 0..4);
+        read(store, 3, 0..0);
+
+        let task = block_on(store.poc_create(&session)).unwrap();
+        assert!(store.protect_task_history_page(7, 0, "old-order").is_none());
+
+        let report = local.report(None);
+        assert_eq!(report["earlier_task_count"], 45);
+        assert!(
+            report["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|card| { card["id"] == task.id && card["completed"].is_array() })
+        );
+        let first = read(local.store().unwrap(), 0, 25..45);
+        assert_eq!(first["task_details"]["count"], 45);
+
+        let store = local.store().unwrap();
+        store.authority.end();
+        assert!(
+            store
+                .protect_task_history_page(7, 0, "old-generation")
+                .is_none()
+        );
+        let ended = local.report(None);
+        assert_eq!(ended["lifecycle_state"], "ended");
+        assert!(ended["earlier_task_count"].as_u64().unwrap() > 0);
+        let store = local.store().unwrap();
+        let archived = store
+            .protect_task_history_page(7, 0, "ended-history")
+            .unwrap();
+        assert_eq!(
+            archived["task_details"]["count"],
+            ended["earlier_task_count"]
+        );
+    }
+
+    #[test]
+    fn compact_delivery_uses_the_current_retained_task_verdicts() {
+        let (mut local, open) = report_history_fixture();
+        let store = local.store().unwrap();
+        let template = store.poc[&open].clone();
+        insert_older_ended_tasks(store, &template, 0..5);
+        for rank in [2, 3] {
+            store
+                .poc
+                .get_mut(&fixture_history_task_id(rank))
+                .unwrap()
+                .verdict = Some("Verified".into());
+        }
+        store
+            .poc
+            .get_mut(&fixture_history_task_id(4))
+            .unwrap()
+            .machine = "fixture-3".into();
+        let delivery = |report: &Value, retained_verdicts| {
+            let entry = report["delivery"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["machine"] == "fixture-2")
+                .unwrap();
+            assert_eq!(entry["summary"], true);
+            let verdicts = report["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|task| task["machine"] == "fixture-2" && task["verdict"].is_string())
+                .count();
+            assert_eq!(verdicts, retained_verdicts);
+            entry["task_urls_eligible"].clone()
+        };
+        assert_eq!(delivery(&local.report(None), 2), Value::Null);
+
+        let store = local.store().unwrap();
+        for rank in 5..7 {
+            let id = fixture_history_task_id(rank);
+            store.poc.insert(
+                id.clone(),
+                poc::Task {
+                    id: id.clone(),
+                    machine: "fixture-3".into(),
+                    start_session: "retired-fixture-session".into(),
+                    status: poc::Status::Complete,
+                    ..template.clone()
+                },
+            );
+            store.poc_creation_order.push(id);
+        }
+        assert_eq!(delivery(&local.report(None), 1), Value::Null);
+
+        local
+            .store()
+            .unwrap()
+            .poc
+            .get_mut(&fixture_history_task_id(2))
+            .unwrap()
+            .verdict = None;
+        assert_eq!(delivery(&local.report(None), 1), true);
+
+        let raw = local.build_report(None).to_string();
+        for held_key in [
+            "task_urls_eligible",
+            r#""task_urls_eligible":true"#,
+            r#""task_urls_eligible":true,"verdict":"#,
+        ] {
+            crate::poc::inference::valid_key(held_key.as_bytes()).unwrap();
+            assert!(raw.contains(held_key), "{held_key}");
+            local
+                .store()
+                .unwrap()
+                .hold_test_credential(held_key.as_bytes());
+            let protected = local.report(None);
+            assert!(!protected.to_string().contains(held_key), "{held_key}");
+            assert_eq!(delivery(&protected, 1), Value::Null, "{held_key}");
+            local.store().unwrap().provider_emails.pop().unwrap();
+        }
+    }
+
+    #[test]
+    fn withholding_delivery_eligibility_preserves_the_earlier_task_hint() {
+        let (mut local, _) = report_history_fixture();
+        let store = local.store().unwrap();
+        let key = r#""task_urls_eligible":true"#;
+        crate::poc::inference::valid_key(key.as_bytes()).unwrap();
+        store.hold_test_credential(key.as_bytes());
+        let earlier = json!({"machine":"fixture", "earlier_task_summary":true});
+        let eligible = json!({"machine":"fixture-2", "task_urls_eligible":true});
+
+        for (entries, expected_count) in [(json!([earlier]), 1), (json!([earlier, eligible]), 2)] {
+            let report = json!({"delivery":entries, "earlier_task_count":4});
+            let safe = local.protect_report(report);
+            let delivery = safe["delivery"].as_array().unwrap();
+            assert_eq!(delivery.len(), expected_count);
+            assert_eq!(delivery[0]["machine"], "fixture");
+            assert_eq!(delivery[0]["earlier_task_summary"], true);
+            if let Some(entry) = delivery.get(1) {
+                assert_eq!(entry["machine"], "fixture-2");
+                assert!(entry.get("task_urls_eligible").is_none());
+            }
+            assert_eq!(safe["earlier_task_count"], 4);
+        }
+    }
+
     #[test]
     fn unlock_report_protection_input_is_bounded_by_shown_streams() {
         let (mut local, id) = report_history_fixture();
@@ -4013,10 +4529,17 @@ mod tests {
         let report = local.build_report(None);
 
         let tasks = report["tasks"].as_array().unwrap();
-        assert_eq!(tasks.len(), cases.len());
+        let earlier = local.store().unwrap().earlier_task_page(0).unwrap();
+        let older = earlier["tasks"].as_array().unwrap();
+        assert_eq!(report["earlier_task_count"], 1);
+        assert_eq!(tasks.len() + older.len(), cases.len());
         for (rank, (id, _, _, _, full)) in cases.into_iter().enumerate() {
-            let card = tasks.iter().find(|card| card["id"] == id).unwrap();
-            assert_eq!(card["creation_rank"], rank, "{id}");
+            let card = tasks
+                .iter()
+                .chain(older)
+                .find(|card| card["id"] == id)
+                .unwrap();
+            assert_eq!(card["creation_rank"], page_task_creation_rank(rank), "{id}");
             assert_eq!(card.get("completed").is_some(), full, "{id}");
             assert_eq!(card["summary"] == true, !full, "{id}");
         }
@@ -4111,7 +4634,11 @@ mod tests {
         local.state = State::Unlocked(Box::new(store));
         let report = local.report(None);
         let cards = report["tasks"].as_array().unwrap();
-        assert_eq!(cards.len(), OLD_TASKS + 1);
+        assert_eq!(cards.len(), RECENT_TASK_SUMMARIES + 1);
+        assert_eq!(
+            report["earlier_task_count"],
+            OLD_TASKS - RECENT_TASK_SUMMARIES
+        );
         let full: Vec<_> = cards
             .iter()
             .filter(|card| card.get("completed").is_some())

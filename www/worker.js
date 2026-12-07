@@ -494,10 +494,14 @@ onmessage = async ({ data: envelope }) => {
   }
   if (data.task_details) {
     const request = data.task_details;
-    if (!exactMembers(request, ['id', 'request']) || typeof request.request !== 'string' || request.request.length !== 36) return;
+    if (typeof request.request !== 'string' || request.request.length !== 36) return;
+    const task = exactMembers(request, ['id', 'request']) &&
+      typeof request.id === 'string' && /^[a-f0-9]{48}$/.test(request.id);
+    const page = exactMembers(request, ['page', 'request']) &&
+      Number.isInteger(request.page) && request.page >= 0 && request.page <= 0xffffffff;
     try {
-      if (!retirementRequested && pageVisible && typeof request.id === 'string' && /^[a-f0-9]{48}$/.test(request.id))
-        await publish_task_details(publication_generation(), request.id, request.request);
+      if (!retirementRequested && pageVisible && (task || page))
+        await publish_task_details(publication_generation(), request.id, request.page, request.request);
     } catch { /* Only the protected publisher may release a reply. */ }
     return;
   }
