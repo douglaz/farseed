@@ -81,6 +81,9 @@ without implicitly ending the session, erasing uncertain effects or stopping bil
   No canonical key/encryption migration is implemented.
 - **D4:** BYO inference has no intent/terminal pair. The existing Request is the journaled request;
   no inference attempt identifiers, second correlation schema or prompt checkpoints are added.
+  The browser's own re-send of a request after a reused connection drops applies to BYO
+  endpoints too; see [inference credit](inference-credit.md#accepted-specification-departures),
+  item 11.
 - **D5:** Existing prompt construction gains the original goal/source, bound machine, approved
   facts, protected outcomes, budgets and uncertainty. There are no bundle briefs or generic
   context-restoration subsystem. Outgoing facts project machine names and approved entry/access
