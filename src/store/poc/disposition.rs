@@ -285,7 +285,7 @@ impl<S: Storage> Store<S> {
         if continuation == Continuation::AsIfNotDone && original.missing_command(confirmation.read)
         {
             let record = self
-                .prepare_rerun(&original, confirmation, disposition)
+                .prepare_rerun(&original, confirmation, disposition, None)
                 .map_err(|refusal| match refusal {
                     RerunRefusal::Reason(reason) => reason,
                     RerunRefusal::CommandDifference { recorded, current } => {
@@ -348,7 +348,7 @@ impl<S: Storage> Store<S> {
             return Err("stale or duplicate command recovery disposition".into());
         }
         let mut task = self
-            .project_disposition_of(number, disposition, Some(&original.id))?
+            .project_disposition_of(number, disposition, Some(&original.id), None)?
             .pop()
             .ok_or("command recovery disposition did not settle its pending task")?;
         task.recovery_commands.push(UnmetCommand {
@@ -474,7 +474,8 @@ impl<S: Storage> Store<S> {
         {
             return Err("stale or duplicate unknown outcome".into());
         }
-        let mut tasks = self.project_disposition_of(number, disposition, Some(&original.id))?;
+        let mut tasks =
+            self.project_disposition_of(number, disposition, Some(&original.id), None)?;
         if tasks.len() != 1 || tasks[0].id != original.id {
             return Err("unknown outcome must settle exactly its pending task".into());
         }
@@ -491,17 +492,36 @@ impl<S: Storage> Store<S> {
         original: &Task,
         confirmation: &Confirmation,
         disposition: Disposition,
+        mut report: Option<&mut ReportProtection<'_, S>>,
     ) -> Result<Record, RerunRefusal> {
+        let projected = self.project_rerun_with(
+            self.next,
+            confirmation,
+            &disposition,
+            true,
+            report.as_deref_mut(),
+        )?;
         let record = Record::Rerun {
             confirmation: confirmation.clone(),
             disposition,
             track_command: true,
         };
-        let projected = self.project_poc(self.next, &record)?;
         let proposal = projected.proposal.as_ref().expect("rerun proposal");
         if let Some(origin) = projected.block_origins.get(&proposal.call_id) {
+            use crate::poc::inference;
             let (resolved, _) =
-                crate::poc::inference::resolve_task_block(self, original, origin, &[]).map_err(
+                inference::resolve_task_block_with(self, original, origin, |value| {
+                    if let Some(report) = report.as_deref_mut() {
+                        report.check(|held| {
+                            let protected = self.protect_value_with(value, held, false, false)?;
+                            inference::protect_inference_json(protected, |bytes| {
+                                crate::redaction::redact(bytes, &[], held)
+                            })
+                        }).is_ok_and(|safe| safe == *value)
+                    } else {
+                        inference::safe(self, value, &[])
+                    }
+                }).map_err(
                     |why| -> String { match why.as_str() {
                         "only the current step's blocks can run" =>
                             "Cannot run it again: the task has moved to another step.".into(),
@@ -529,9 +549,15 @@ impl<S: Storage> Store<S> {
                 });
             }
         }
-        self.poc_tool(&projected.id, &projected.start_session, &proposal.tool)?;
-        self.poc_record_safe(&record)?;
-        self.poc_safe(proposal)?;
+        // The tool's authority check can retire holdings before its exact scan.
+        self.poc_tool_with(
+            &projected.id,
+            &projected.start_session,
+            &proposal.tool,
+            report.as_deref_mut(),
+        )?;
+        self.poc_record_safe_with(&record, report.as_deref_mut())?;
+        self.poc_safe_with(proposal, report)?;
         Ok(record)
     }
 
@@ -605,6 +631,17 @@ impl<S: Storage> Store<S> {
         disposition: &Disposition,
         track_command: bool,
     ) -> Result<Task, String> {
+        self.project_rerun_with(number, confirmation, disposition, track_command, None)
+    }
+
+    fn project_rerun_with(
+        &self,
+        number: u64,
+        confirmation: &Confirmation,
+        disposition: &Disposition,
+        track_command: bool,
+        report: Option<&mut ReportProtection<'_, S>>,
+    ) -> Result<Task, String> {
         let original = self.poc_task(&confirmation.task)?;
         if !original.missing_command(confirmation.read)
             || self.disposition_confirmation(&original)? != *confirmation
@@ -622,7 +659,7 @@ impl<S: Storage> Store<S> {
             return Err("Cannot run it again: step limit reached; raise limits first.".into());
         }
         let old = original.proposal.as_ref().expect("AI exec checked");
-        let mut tasks = self.project_disposition(number, disposition)?;
+        let mut tasks = self.project_disposition_of(number, disposition, None, report)?;
         if tasks.len() != 1 || tasks[0].id != original.id {
             return Err("rerun disposition must replace exactly its pending task".into());
         }
@@ -696,7 +733,7 @@ impl<S: Storage> Store<S> {
         let mut protection = crate::store::ReportProtection::new(self);
         let mut value =
             protection.check(|held| task.page_view(&Self::protect_task_excerpts(held)))?;
-        let disposition = self.prepare_task_page_disposition(task);
+        let disposition = self.prepare_task_page_disposition(task, &mut protection);
         self.add_task_page_controls(task, &mut value, disposition, &mut protection);
         Ok(value)
     }
@@ -717,10 +754,11 @@ impl<S: Storage> Store<S> {
         }
     }
 
-    /// Complete authority and admission checks before borrowing holdings for display.
+    /// Run authority checks outside the short-lived borrows used for credential scans.
     pub(in crate::store) fn prepare_task_page_disposition(
         &self,
         task: &Task,
+        protection: &mut ReportProtection<'_, S>,
     ) -> Option<Result<TaskPageDisposition, String>> {
         let renewal = crate::poc::key_renewal::is_renewal(task);
         if task.status != Status::Paused
@@ -737,7 +775,7 @@ impl<S: Storage> Store<S> {
                     continuation: Continuation::AsIfNotDone,
                     uncertainty: "The owner accepted an unknown outcome; the earlier command may arrive or run late, overlap later commands, and the page will never show it.".into(),
                 };
-                self.prepare_rerun(task, &confirmation, disposition).err()
+                self.prepare_rerun(task, &confirmation, disposition, Some(protection)).err()
             } else {
                 None
             };
@@ -1044,7 +1082,7 @@ impl<S: Storage> Store<S> {
         number: u64,
         disposition: &Disposition,
     ) -> Result<Vec<Task>, String> {
-        self.project_disposition_of(number, disposition, None)
+        self.project_disposition_of(number, disposition, None, None)
     }
 
     fn project_disposition_of(
@@ -1052,6 +1090,7 @@ impl<S: Storage> Store<S> {
         number: u64,
         disposition: &Disposition,
         only: Option<&str>,
+        mut report: Option<&mut ReportProtection<'_, S>>,
     ) -> Result<Vec<Task>, String> {
         if disposition.continuation.destructive() {
             return Ok(Vec::new());
@@ -1126,7 +1165,7 @@ impl<S: Storage> Store<S> {
                     format!("The machine remains held by other unresolved calls: {remaining:?}.")
                         .into();
             }
-            if self.protect_output(&outcome)? != outcome {
+            if self.protect_admission_value(&outcome, report.as_deref_mut())? != outcome {
                 return Err(crate::poc::wait::CHECKPOINT_PROTECTION.into());
             }
             if let Some(index) = proposal.check {

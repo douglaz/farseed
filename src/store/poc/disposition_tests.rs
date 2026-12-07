@@ -23,6 +23,208 @@ fn pending() -> (Store<MemoryStorage>, Task, Confirmation) {
 const STEP_LIMIT_REFUSAL: &str = "Cannot run it again: step limit reached; raise limits first.";
 
 #[test]
+fn report_rerun_admission_preserves_exact_matching() {
+    const COMMAND: &str = "install-example-service";
+    const CLIPPED: &str = "example-service before continuing";
+    let prefix = "x".repeat(PAGE_STREAM_CHARS - "example-service".len());
+    for (holding, refusal, command, excerpt) in [
+        (
+            "unrelated-fixture-holding",
+            None,
+            COMMAND,
+            format!("{prefix}example-service"),
+        ),
+        (
+            COMMAND,
+            Some(crate::poc::wait::TASK_BOUNDARY),
+            "<redacted>",
+            format!("{prefix}example-service"),
+        ),
+        (
+            CLIPPED,
+            None,
+            "install-<redacted>",
+            format!("{prefix}<redacted>"),
+        ),
+        (
+            "track_command",
+            Some(crate::poc::wait::TASK_BOUNDARY),
+            COMMAND,
+            format!("{prefix}example-service"),
+        ),
+        (
+            "\"journal_version\":4",
+            Some(crate::poc::wait::TASK_BOUNDARY),
+            COMMAND,
+            format!("{prefix}example-service"),
+        ),
+        (
+            "$rerun:",
+            Some(crate::poc::wait::TASK_BOUNDARY),
+            COMMAND,
+            format!("{prefix}example-service"),
+        ),
+    ] {
+        let (mut store, task, offer) = pending();
+        store.poc.get_mut(&task.id).unwrap().completed.push((
+            "fixture-excerpt".into(),
+            exec("previous-command"),
+            json!({"content":{"stdout":format!("{prefix}{CLIPPED}")}}),
+        ));
+        store.hold_test_credential(holding.as_bytes());
+        let mut local = Local::new(store.storage.clone(), Fixed);
+        local.state = crate::store::State::Unlocked(Box::new(store));
+
+        let report = local.try_build_report(None).unwrap();
+        let store = local.store().unwrap();
+        let published = store.protect_page_publication(&report).unwrap();
+        let card = &published["tasks"][0];
+        let preview = json!([
+            card["disposition_offer"],
+            card["rerun_refusal"],
+            card["proposal"]["tool"]["arguments"]["command"],
+            card["completed"][0][2]["content"]["stdout"]
+        ]);
+        assert_eq!(
+            preview.to_string(),
+            json!([offer, refusal, command, excerpt]).to_string(),
+            "holding {holding:?}"
+        );
+
+        let result = block_on(store.poc_dispose(&offer, Continuation::AsIfNotDone));
+        if let Some(refusal) = refusal {
+            assert_eq!(result.unwrap_err().as_bytes(), refusal.as_bytes());
+            assert_eq!(store.poc_task(&task.id).unwrap().pending, task.pending);
+        } else {
+            let rerun = result.unwrap();
+            assert!(rerun.pending.is_none());
+            assert_eq!(
+                serde_json::to_vec(&rerun.proposal.unwrap().tool).unwrap(),
+                serde_json::to_vec(&exec(COMMAND)).unwrap()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "history-bench")]
+#[test]
+fn report_rerun_admission_shares_credential_setups() {
+    use crate::store::unlock_marks;
+    use std::time::Instant;
+
+    let (mut store, task, offer) = pending();
+    let intent = store.dispatch.calls[&offer.pending.call].intent.clone();
+    let exposure = store.session_exposure(&task.start_session).unwrap().clone();
+    for index in 1..4 {
+        let mut card = task.clone();
+        card.id = format!("fixture-rerun-task-{index}");
+        card.start_session = format!("fixture-rerun-session-{index}");
+        let mut exposure = exposure.clone();
+        exposure.session.clone_from(&card.start_session);
+        store.push_exposure(exposure);
+        store.push_session(crate::binding::Session::new(
+            card.start_session.clone(),
+            card.machine.clone(),
+            crate::credential::SshClientKey([index; 32]),
+        ));
+        store.push_acceptance(crate::modes::Acceptance {
+            session: card.start_session.clone(),
+            mode: Mode::NoBrief,
+        });
+        let call = store.next;
+        let job = format!("{call:048x}");
+        let mut intent = intent.clone();
+        intent.call = call;
+        intent.job = Some(job.clone());
+        intent.provenance.as_mut().unwrap().session = Some(card.start_session.clone());
+        store.dispatch.intent(call, intent).unwrap();
+        store
+            .dispatch
+            .job_evidence(
+                call + 1,
+                crate::jobs::Evidence {
+                    call,
+                    job: job.clone(),
+                    record: crate::jobs::Record::Missing,
+                },
+                false,
+            )
+            .unwrap();
+        store.next += 2;
+        card.pending = Some(Pending { call, job });
+        store
+            .poc_by_session
+            .insert(card.start_session.clone(), card.id.clone());
+        store.poc_creation_order.push(card.id.clone());
+        store.poc.insert(card.id.clone(), card);
+    }
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+
+    let measure = |local: &Local<_, _>, history, offered| {
+        let mut samples = Vec::new();
+        for _ in 0..11 {
+            let _marks = unlock_marks::begin();
+            crate::redaction::take_matcher_builds();
+            let start = Instant::now();
+            let report = local.try_build_report(None).unwrap();
+            let elapsed = start.elapsed();
+            let setups = unlock_marks::snapshot()["held_credentials"];
+            let matchers = crate::redaction::take_matcher_builds();
+            let cards = report["tasks"].as_array().unwrap();
+            assert_eq!(cards.len(), offered);
+            for card in cards {
+                assert_eq!(card["status"], "paused");
+                assert_eq!(card["disposition_offer"]["read"], "missing");
+                assert_eq!(card.get("rerun_refusal"), Some(&Value::Null));
+            }
+            samples.push((elapsed, (setups, matchers)));
+        }
+        samples.sort_by_key(|(elapsed, _)| *elapsed);
+        let (median, (setups, matchers)) = samples[5];
+        assert!(
+            samples
+                .iter()
+                .all(|(_, counts)| *counts == (setups, matchers))
+        );
+        eprintln!(
+            "{history} ended sessions, {offered} rerun offers: {setups} credential sets, {matchers} matchers, {:.3} ms median ({:.3}–{:.3} ms)",
+            median.as_secs_f64() * 1000.0,
+            samples[0].0.as_secs_f64() * 1000.0,
+            samples[10].0.as_secs_f64() * 1000.0,
+        );
+        (setups, matchers)
+    };
+    let mut counts = Vec::new();
+    for (history, range) in [(256, 0..256), (2048, 256..2048)] {
+        let store = local.store().unwrap();
+        for index in range {
+            let session = crate::binding::Session::new(
+                format!("fixture-history-{index}"),
+                "fixture".into(),
+                crate::credential::SshClientKey([0; 32]),
+            );
+            session.ended.set(true);
+            session.given.borrow_mut().clear();
+            store.push_session(session);
+        }
+        let all_tasks = std::mem::take(&mut store.poc);
+        store.poc.insert(task.id.clone(), task.clone());
+        let one = measure(&local, history, 1);
+        let several = all_tasks.len();
+        local.store().unwrap().poc = all_tasks;
+        counts.push((one, measure(&local, history, several)));
+    }
+    for (one, several) in counts {
+        assert_eq!(several, one);
+        // The enrollment's independent connection-target check builds two sets.
+        // The third is shared by delivery entries, task excerpts and rerun admission.
+        assert_eq!(one, (3.0, 3));
+        assert_eq!(several, (3.0, 3));
+    }
+}
+
+#[test]
 fn report_operator_question_preserves_exact_and_page_matching() {
     let purpose = "Confirm that the service requires review";
     let display = json!({
