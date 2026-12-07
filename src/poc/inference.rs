@@ -251,8 +251,17 @@ fn protected<S: Storage>(
     credentials: &[&[u8]],
 ) -> Result<Value, String> {
     let value = store.protect_output_with(value, credentials)?;
+    protect_inference_json(value, |bytes| {
+        Redacted::for_inference(store, bytes, credentials)
+    })
+}
+
+pub(crate) fn protect_inference_json(
+    value: Value,
+    redact: impl FnOnce(&[u8]) -> Result<Redacted, String>,
+) -> Result<Value, String> {
     let bytes = Zeroizing::new(serde_json::to_vec(&value).map_err(|_| "inference JSON encoding")?);
-    let redacted = Redacted::for_inference(store, &bytes, credentials)?;
+    let redacted = redact(&bytes)?;
     serde_json::from_slice(redacted.as_bytes())
         .map_err(|_| "inference protected output unavailable".into())
 }
@@ -606,6 +615,15 @@ pub(crate) fn resolve_task_block<S: Storage>(
     origin: &crate::store::poc::BlockOrigin,
     credentials: &[&[u8]],
 ) -> Result<(Tool, crate::store::poc::BlockOrigin), String> {
+    resolve_task_block_with(store, task, origin, |value| safe(store, value, credentials))
+}
+
+pub(crate) fn resolve_task_block_with<S: Storage>(
+    store: &Store<S>,
+    task: &crate::store::poc::Task,
+    origin: &crate::store::poc::BlockOrigin,
+    is_safe: impl FnOnce(&Value) -> bool,
+) -> Result<(Tool, crate::store::poc::BlockOrigin), String> {
     let source = super::template::CONTROL_CENTER.block(
         task,
         store.poc_needs_declaration(&task.machine),
@@ -680,7 +698,7 @@ pub(crate) fn resolve_task_block<S: Storage>(
         machine: task.machine.clone(),
         command,
     };
-    if !safe(store, &json!(tool), credentials) {
+    if !is_safe(&json!(tool)) {
         return Err("inference proposal contains protected material".into());
     }
     Ok((tool, origin.clone()))

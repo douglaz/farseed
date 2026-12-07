@@ -20,6 +20,18 @@ impl<S: Storage> Store<S> {
         self.protect_output_with(value, &[])
     }
 
+    pub(super) fn protect_admission_value(
+        &self,
+        value: &Value,
+        report: Option<&mut ReportProtection<'_, S>>,
+    ) -> Result<Value, String> {
+        if let Some(report) = report {
+            report.check(|held| self.protect_value_with(value, held, false, false))
+        } else {
+            self.protect_output(value)
+        }
+    }
+
     pub(crate) fn protect_output_with(
         &self,
         value: &Value,

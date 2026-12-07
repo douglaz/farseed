@@ -3166,7 +3166,8 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 .map(|(task, full)| {
                     let mut view = if full {
                         let mut view = projected.next().expect("full card projected");
-                        let disposition = store.prepare_task_page_disposition(task);
+                        let disposition =
+                            store.prepare_task_page_disposition(task, &mut protection);
                         store.add_task_page_controls(task, &mut view, disposition, &mut protection);
                         view
                     } else {

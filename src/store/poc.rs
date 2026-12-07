@@ -901,23 +901,46 @@ impl<S: Storage> Store<S> {
     }
 
     fn poc_safe(&self, value: &impl Serialize) -> Result<(), String> {
+        self.poc_safe_with(value, None)
+    }
+
+    fn poc_safe_with(
+        &self,
+        value: &impl Serialize,
+        report: Option<&mut ReportProtection<'_, S>>,
+    ) -> Result<(), String> {
         let value = serde_json::to_value(value).map_err(|_| crate::poc::wait::TASK_ENCODING)?;
-        if !crate::redaction::Redacted::inference_value_is_safe(self, &value, &[]) {
+        if !self
+            .protect_admission_value(&value, report)
+            .is_ok_and(|safe| safe == value)
+        {
             return Err(crate::poc::wait::TASK_BOUNDARY.into());
         }
         Ok(())
     }
+
     fn poc_record_safe(&self, record: &Record) -> Result<(), String> {
+        self.poc_record_safe_with(record, None)
+    }
+
+    fn poc_record_safe_with(
+        &self,
+        record: &Record,
+        mut report: Option<&mut ReportProtection<'_, S>>,
+    ) -> Result<(), String> {
         let timing = super::unlock_marks::Timer::new(super::unlock_marks::Mark::RecordCheck);
         timing.count(super::unlock_marks::Counter::RecordChecks, 1);
         let event = Event::Poc(record.clone());
-        self.poc_safe(&event)?;
+        self.poc_safe_with(&event, report.as_deref_mut())?;
         let encoded = Zeroizing::new(
             serde_json::to_vec(&journal(&event)).map_err(|_| crate::poc::wait::TASK_ENCODING)?,
         );
-        if crate::redaction::Redacted::for_store(self, &encoded, &[])
-            .is_ok_and(|safe| safe.as_bytes() == encoded.as_slice())
-        {
+        let safe = if let Some(report) = report {
+            report.check(|held| crate::redaction::redact(&encoded, &[], held))
+        } else {
+            crate::redaction::Redacted::for_store(self, &encoded, &[])
+        };
+        if safe.is_ok_and(|safe| safe.as_bytes() == encoded.as_slice()) {
             Ok(())
         } else {
             Err(crate::poc::wait::TASK_BOUNDARY.into())
@@ -1042,8 +1065,18 @@ impl<S: Storage> Store<S> {
             .await
     }
     pub fn poc_tool(&self, id: &str, session: &str, tool: &Tool) -> Result<(), String> {
+        self.poc_tool_with(id, session, tool, None)
+    }
+
+    fn poc_tool_with(
+        &self,
+        id: &str,
+        session: &str,
+        tool: &Tool,
+        report: Option<&mut ReportProtection<'_, S>>,
+    ) -> Result<(), String> {
         let live = self.poc_authority(id, session)?;
-        self.poc_safe(tool)?;
+        self.poc_safe_with(tool, report)?;
         if !live.bound_set.iter().any(|m| m == tool.machine()) {
             return Err("bound set".into());
         }
