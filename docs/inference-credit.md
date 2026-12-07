@@ -64,13 +64,17 @@ deletes their issuer ids, including keys whose mint answers were lost. Returned 
 keys are deleted best effort. End cannot be undone by cleanup failure. Unlock deletes no key of an
 ended session by itself; a mint for a waiting task still cleans up its own session's earlier keys as
 above. Once per Unlock the page reads the key list, following its pages, only while an ended
-credit-backed session has a key before its cutoff; a failed read is tried again when the page comes
-back from a freeze, when the operator returns to it, or when it comes back online. It shows the listed keys that match those sessions' recorded names
-on one line with a Revoke button. A recorded returned expiry is the cutoff; otherwise the cutoff
-is the requested expiry plus 60 seconds. The line returns at every Unlock until a press revokes
-the keys or they pass their cutoff. A press reads the list again and deletes each key the line
-named once; when an answer is lost it says the result is unknown and deletes nothing more by
-itself. Passing a cutoff establishes neither successful cancellation nor expiry at the service.
+credit-backed session has a key before its cutoff. A failed first page or a failed later page that
+leaves no matching keys is tried again when the page comes back from a freeze, when the operator
+returns to it, or when it comes back online. If the read ends partway through the list, the page
+says “The AI key list was incomplete. An AI key left over from an ended session may not be listed.”
+It shows any listed keys that match those sessions' recorded names with a **Revoke** button.
+A recorded returned expiry is the cutoff. Otherwise, the cutoff is the requested expiry plus
+60 seconds. A press reads the list again and deletes each named key it still finds once.
+An incomplete reread keeps every named key it omits on the line. When a delete answer is lost,
+the result stays unknown and any further delete requires a press.
+[ARC-31a](../spec/01-architecture.md) specifies session-end revocation and preserves uncertainty
+about its outcome. [CNF-69](../spec/07-conformance.md) verifies revocation by refusal after close.
 
 Lock, reload and worker loss clear session keys. Eligible interrupted work or Resume restores the
 account automatically and mints when inference is next needed, retaining the same session,

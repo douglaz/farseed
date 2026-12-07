@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 export const edgeCases = ['edge-start-wording', 'edge-paid-invoices', 'edge-focus-provider', 'edge-focus-target', 'edge-focus-goal', 'edge-focus-verification', 'edge-focus-limits', ...['reload', 'lock', 'loss', 'answered', 'cutoffs', 'failed'].map(kind => `edge-end-cancel-${kind}`)];
+edgeCases.push('edge-leftover-pages');
 
 const startButton = "[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Start session machine-a')";
 
@@ -162,6 +163,69 @@ const leftoverLine = "document.querySelector('[data-credit-leftover]')?.textCont
 const leftoverOne = 'An AI key left over from an ended session is still active. Revoke stops it from being used.';
 const settle = n => new Promise(resolve => setTimeout(resolve, n));
 
+async function leftoverPages(c, {request}) {
+  const state = c.credit.state;
+  state.onDelete = () => new Promise(()=>{});
+  await c.click('[data-end-session]');
+  await c.wait("fixtureReports.at(-1)?.sessions?.[0]?.session_state==='ended'");
+  for(let n=0;n<200&&state.deletes.length===0;n++)await settle(25);
+  const {api_key, ...key} = state.keys[0];
+  assert.deepEqual(state.deletes,[key._id],'End attempts its own cleanup');
+  assert.equal(key.deleted_at,null,'the fixture keeps the key active after End');
+  state.onDelete = null;
+
+  const list = '/keys?include_disabled=true';
+  const route = page => page===0 ? list : `${list}&cursor=page-${page}`;
+  const empty = {data:[]};
+  const missing = {...empty,has_more:true};
+  const next = page => ({...missing,next_cursor:`page-${page}`});
+  const listed = {data:[key]};
+  const warning = 'The AI key list was incomplete. An AI key left over from an ended session may not be listed.';
+  const done = 'fixtureEvents.filter(e=>e.fixture_leftover_complete).length';
+  const read = async (pages, expectedReads) => {
+    state.keyListPages = new Map(pages.map((page,i)=>[route(i),page]));
+    const before = state.requests.length;
+    await reopen(c);
+    await c.wait(`${done}>0`);
+    const routes = state.requests.slice(before).filter(r=>r.method==='GET'&&r.route.startsWith('/keys?')).map(r=>r.route);
+    assert.deepEqual(routes,Array.from({length:expectedReads},(_,i)=>route(i)));
+    assert.deepEqual(state.deletes,[key._id],'Unlock makes no DELETE');
+    return c.evaluate(`(() => {const row=document.querySelector('[data-credit-leftover]');return {lines:[...(row?.querySelectorAll('p')??[])].map(p=>p.textContent),revoke:!!row?.querySelector('button')};})()`);
+  };
+  const results = {
+    missing: await read([missing],1),
+    pageNine: await read([...Array.from({length:8},(_,i)=>next(i+1)),listed],8),
+    empty: await read([empty],1),
+    found: await read([next(1),listed],2),
+    invalid: await read([{...missing,next_cursor:'bad&cursor'}],1),
+    failed: await read([next(1),null],2),
+  };
+  state.keyListPages = new Map([[list,empty]]);
+  const count = await c.evaluate(done), beforeRetry = state.listCalls;
+  await c.message({task_presence:{visible:true,online:true}});
+  await c.wait(`${done}>${count}`);
+  assert.equal(state.listCalls,beforeRetry+1,'a presence change retries a failed later page with no matches');
+  assert.equal(await c.evaluate(leftoverLine),'','a complete retry clears the incomplete warning');
+  results.repeated = await read([{...listed,next_cursor:'page-1'},next(1)],2);
+  assert.deepEqual(results,{
+    missing:{lines:[warning],revoke:false},
+    pageNine:{lines:[warning],revoke:false},
+    empty:{lines:[],revoke:false},
+    found:{lines:[leftoverOne],revoke:true},
+    invalid:{lines:[warning],revoke:false},
+    failed:{lines:[warning],revoke:false},
+    repeated:{lines:[leftoverOne,warning],revoke:true},
+  });
+  const line = await c.evaluate('fixtureEvents.findLast(e=>e.credit_leftover).credit_leftover.line');
+  state.keyListPages = new Map([[list,missing]]);
+  const lists = state.listCalls;
+  await request({action:'revoke_leftover',line});
+  assert.equal(state.listCalls,lists+1,'Revoke rereads the list');
+  assert.deepEqual(state.deletes,[key._id],'Revoke leaves an omitted key alone');
+  assert.ok((await c.evaluate(leftoverLine)).startsWith(leftoverOne),'an incomplete Revoke keeps the named key');
+  c.check(true,'Unlock distinguishes missing keys from an incomplete list and Revoke keeps omitted keys');
+}
+
 async function endedCleanup(c, {request, report, session}) {
   const kind = c.name.slice('edge-end-cancel-'.length);
   const state = c.credit.state;
@@ -264,6 +328,7 @@ async function cleanupCutoffs(c, {request, report, session}) {
 
 export async function edgeSession(c, helpers) {
   if(c.name==='edge-start-wording')return startWording(c,helpers);
+  if(c.name==='edge-leftover-pages')return leftoverPages(c,helpers);
   if(c.name.startsWith('edge-end-cancel-'))return endedCleanup(c,helpers);
   return edgeFocusSession(c,helpers);
 }

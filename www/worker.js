@@ -286,8 +286,8 @@ const presentationReport = (report, step, marks = null) => {
   if (value.error) value.page_error_step = step;
   return unlockJson(marks, JSON.stringify, value);
 };
-// The unlock's one key-list read (tried again after a failed read on a return or coming online); a found line is posted alone.
-const leftoverLine = async () => { const line = await leftover_read(); if (line && line !== 'null') postMessage({credit_leftover: JSON.parse(line)}); };
+// Publish a completed read even if its empty result clears an earlier incomplete warning.
+const leftoverLine = async () => { const line = await leftover_read(); if (line) postMessage({credit_leftover: JSON.parse(line)}); };
 const reportStore = (report, generation = publication_generation(), session = '', step = 'store', paymentTimerReport = false, marks = null) => {
   report = presentationReport(report, step, marks);
   const value = unlockJson(marks, JSON.parse, report);

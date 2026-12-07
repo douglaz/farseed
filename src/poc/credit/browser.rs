@@ -11,8 +11,18 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response, WorkerGlobalScope};
 
-/// The leftover line's keys (issuer id, mint) and the last press's note.
-type Leftover = (Vec<(String, Mint)>, Option<&'static str>);
+struct Leftover {
+    keys: Vec<(String, Mint)>,
+    note: Option<&'static str>,
+    incomplete: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum KeyListStatus {
+    Complete,
+    Incomplete,
+    LaterPageFailed,
+}
 
 thread_local! {
     static ACTIVE: std::sync::Arc<Mutex<()>> = std::sync::Arc::new(Mutex::new(()));
@@ -21,8 +31,12 @@ thread_local! {
     static SELECTED: Cell<bool> = const { Cell::new(false) };
     static SESSION_KEY: RefCell<Option<(String, SessionInferenceKey)>> = const { RefCell::new(None) };
     static PENDING: RefCell<Vec<std::rc::Weak<Pending>>> = const { RefCell::new(Vec::new()) };
-    // The line's keys (issuer id, mint) and press note; the read: 0 due, 1 under way, 2 done.
-    static LEFTOVER: RefCell<Leftover> = const { RefCell::new((Vec::new(), None)) };
+    static LEFTOVER: RefCell<Leftover> = const { RefCell::new(Leftover {
+        keys: Vec::new(),
+        note: None,
+        incomplete: false,
+    }) };
+    // 0 due, 1 under way, 2 done.
     static LEFTOVER_READ: Cell<u8> = const { Cell::new(0) };
     static REVOKING: Cell<bool> = const { Cell::new(false) };
     static LEFTOVER_AGAIN: Cell<bool> = const { Cell::new(false) };
@@ -89,22 +103,34 @@ pub(crate) fn retire() {
     SELECTED.set(false);
     SESSION_KEY.with_borrow_mut(|key| *key = None);
     MINT_FAILURE.with_borrow_mut(|failures| failures.clear());
-    name_leftover(Vec::new());
+    name_leftover(Vec::new(), false);
 }
 /// The keys the line names; a new number, so a press from a line drawn before does nothing.
-fn name_leftover(keys: Vec<(String, Mint)>) {
-    LEFTOVER.with_borrow_mut(|leftover| *leftover = (keys, None));
+fn name_leftover(keys: Vec<(String, Mint)>, incomplete: bool) {
+    LEFTOVER.with_borrow_mut(|leftover| {
+        *leftover = Leftover {
+            keys,
+            note: None,
+            incomplete,
+        };
+    });
     LEFTOVER_LINE.set(LEFTOVER_LINE.get().wrapping_add(1));
 }
-/// The line: how many listed leftover keys have not expired, and the last press's note.
+/// The line shows the unexpired listed keys, any incomplete read, and the last press's note.
 pub(crate) fn leftover_view() -> Value {
-    LEFTOVER.with_borrow(|(keys, note)| {
-        let count = keys
+    LEFTOVER.with_borrow(|leftover| {
+        let count = leftover
+            .keys
             .iter()
             .filter(|(_, mint)| mint.retry_eligible(cleanup_now()))
             .count();
-        if count > 0 {
-            serde_json::json!({"count":count,"note":note,"line":LEFTOVER_LINE.get()})
+        if count > 0 || leftover.incomplete {
+            serde_json::json!({
+                "count": count,
+                "note": leftover.note,
+                "line": LEFTOVER_LINE.get(),
+                "incomplete": leftover.incomplete,
+            })
         } else {
             Value::Null
         }
@@ -750,6 +776,7 @@ pub async fn leftover_read() -> String {
         LEFTOVER_AGAIN.set(LEFTOVER_READ.get() == 1);
         return String::new();
     }
+    let mut last_view = String::new();
     loop {
         LEFTOVER_READ.set(1);
         LEFTOVER_AGAIN.set(false);
@@ -760,24 +787,33 @@ pub async fn leftover_read() -> String {
                 .filter(|_| fence.check().is_ok()),
             Err(_) => None,
         };
-        if let Some((keys, _)) = read {
-            let (found, view) = (!keys.is_empty(), (name_leftover(keys), leftover_view()).1);
-            if !found || !view.is_null() {
-                // found keys that expired since show nothing: retried like a failed read
+        if let Some((keys, status)) = read {
+            let found = !keys.is_empty();
+            name_leftover(keys, status != KeyListStatus::Complete);
+            let view = leftover_view();
+            // Retry if the found keys expired before display or a later page
+            // failed without listing any of the keys.
+            let retry = if found {
+                view["count"].as_u64().unwrap_or_default() == 0
+            } else {
+                status == KeyListStatus::LaterPageFailed
+            };
+            last_view = view.to_string();
+            if !retry {
                 LEFTOVER_READ.set(2);
-                return view.to_string();
+                return last_view;
             }
         }
         LEFTOVER_READ.set(0);
         if !LEFTOVER_AGAIN.get() {
-            return String::new();
+            return last_view;
         }
     }
 }
 
 /// Listed, undeleted keys tied by name (and issuer id) to an unexpired session key of the page's own ended credit
-/// sessions, and whether the list was complete (named next pages followed, up to eight); no read if there is none.
-async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, bool), String> {
+/// sessions, and the status of the read (named next pages followed, up to eight); no read if there is none.
+async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, KeyListStatus), String> {
     let (mints, cleanup) = {
         let local = crate::worker::local();
         let mut local = local.lock().await;
@@ -785,12 +821,12 @@ async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, bool), Str
         let mut mints = store.credit_ended_mints(now());
         mints.retain(|mint| mint.retry_eligible(cleanup_now()));
         if mints.is_empty() {
-            return Ok((Vec::new(), true));
+            return Ok((Vec::new(), KeyListStatus::Complete));
         }
         (mints, Cleanup::new(store)?)
     };
     let (mut listed, mut cursors) = (Vec::new(), Vec::<String>::new());
-    let complete = loop {
+    let status = loop {
         let list = format!(
             "/keys?include_disabled=true{}",
             cursors
@@ -807,7 +843,7 @@ async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, bool), Str
         }) {
             Some(page) => page,
             None if cursors.is_empty() => return Err(REFUSED.into()),
-            None => break None, // a failed later page keeps what the earlier pages listed
+            None => break KeyListStatus::LaterPageFailed,
         };
         for key in keys {
             if let (Some(id), Some(name)) = (key["_id"].as_str(), key["name"].as_str()) {
@@ -823,12 +859,13 @@ async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, bool), Str
             .get("has_more")
             .is_some_and(|v| !v.is_null() && v != false);
         match value.0.get("next_cursor").filter(|next| !next.is_null()) {
-            None => break Some(!more),
+            None if more => break KeyListStatus::Incomplete,
+            None => break KeyListStatus::Complete,
             Some(next) => match next.as_str().filter(|next| identifier(next)) {
                 Some(next) if cursors.len() < 7 && !cursors.iter().any(|c| c == next) => {
                     cursors.push(next.into())
                 }
-                _ => break Some(false),
+                _ => break KeyListStatus::Incomplete,
             },
         }
     };
@@ -850,10 +887,7 @@ async fn find_leftover(fence: &Fence) -> Result<(Vec<(String, Mint)>, bool), Str
         }
     }
     found.retain(|(_, mint)| mint.retry_eligible(cleanup_now())); // a key may expire while pages are read
-    if complete.is_none() && found.is_empty() {
-        return Err(REFUSED.into()); // nothing found before a failed page: the read stays due
-    }
-    Ok((found, complete.unwrap_or(false)))
+    Ok((found, status))
 }
 
 /// The press of line number `line` (an older line's does nothing): a fresh read, then one DELETE per key
@@ -862,10 +896,15 @@ async fn revoke_leftover(fence: &Fence, line: u32) -> Result<(), String> {
     if line != LEFTOVER_LINE.get() {
         return Ok(());
     }
-    let named = LEFTOVER.with_borrow(|leftover| leftover.0.clone());
-    let Ok((found, complete)) = find_leftover(fence).await else {
-        LEFTOVER.with_borrow_mut(|leftover| leftover.1 = Some("unread"));
-        return Ok(());
+    let named = LEFTOVER.with_borrow(|leftover| leftover.keys.clone());
+    let (found, status) = match find_leftover(fence).await {
+        Ok((found, status)) if status != KeyListStatus::LaterPageFailed || !found.is_empty() => {
+            (found, status)
+        }
+        _ => {
+            LEFTOVER.with_borrow_mut(|leftover| leftover.note = Some("unread"));
+            return Ok(());
+        }
     };
     fence.check()?;
     let shown = |id: &String, keys: &[(String, Mint)]| keys.iter().any(|(key, _)| key == id);
@@ -875,10 +914,11 @@ async fn revoke_leftover(fence: &Fence, line: u32) -> Result<(), String> {
         .cloned()
         .collect();
     let mut line = found.clone();
-    if !complete {
+    let incomplete = status != KeyListStatus::Complete;
+    if incomplete {
         line.extend(named.into_iter().filter(|(id, _)| !shown(id, &found)));
     }
-    name_leftover(line);
+    name_leftover(line, incomplete);
     if delete.is_empty() {
         return Ok(());
     }
@@ -890,12 +930,17 @@ async fn revoke_leftover(fence: &Fence, line: u32) -> Result<(), String> {
             Ok(_) | Err(false) => Some("not_revoked"),
             Err(true) => Some("unknown"),
         };
-        LEFTOVER.with_borrow_mut(|(keys, kept)| match note {
+        LEFTOVER.with_borrow_mut(|leftover| match note {
             None => {
-                keys.retain(|(key, _)| key != id);
+                leftover.keys.retain(|(key, _)| key != id);
                 LEFTOVER_LINE.set(LEFTOVER_LINE.get().wrapping_add(1));
             }
-            Some(note) => *kept = kept.filter(|kept| *kept == "unknown").or(Some(note)),
+            Some(note) => {
+                leftover.note = leftover
+                    .note
+                    .filter(|kept| *kept == "unknown")
+                    .or(Some(note));
+            }
         });
     }
     Ok(())
