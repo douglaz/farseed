@@ -274,6 +274,7 @@ let renderedReport;
 let renderedReportJson;
 const reportJson = ({payment_timer, ...content}) => JSON.stringify(content);
 const taskDetails = new Map();
+const taskKeyDetails = new Map();
 const taskHistoryPageSize = 20;
 let taskHistory;
 const taskHistoryCount = store => Number.isSafeInteger(store.earlier_task_count) && store.earlier_task_count > 0
@@ -317,6 +318,7 @@ let commandHistoryCustody;
 const advanceCommandHistoryCustody = (revision, keep) => {
   if (!Number.isSafeInteger(revision) || revision <= 0 || revision < (commandHistoryCustody ?? 0)) return false;
   if (commandHistoryCustody !== undefined && revision > commandHistoryCustody) {
+    taskKeyDetails.clear();
     for (const machine of deliveryDetails.commands.keys()) {
       if (machine !== keep) deliveryDetails.commands.delete(machine);
     }
@@ -362,6 +364,7 @@ const refreshEndedSessions = store => {
 };
 const clearDetails = () => {
   taskDetails.clear();
+  taskKeyDetails.clear();
   taskHistory = undefined;
   purchaseHistory = undefined;
   deliveryDetails.entry.clear();
@@ -386,7 +389,8 @@ const render = (store, forceRender = false) => {
   if (store.payment_timer === true) {
     report = reportJson(store);
     if (renderedReport !== undefined) renderedReportJson ??= reportJson(renderedReport);
-    if (report === renderedReportJson && !store.error && !store.credit_error && !forceRender) return;
+    if (report === renderedReportJson && !store.error && !store.credit_error && !forceRender &&
+        !(taskKeyDetails.size && store.command_history_custody === undefined)) return;
   }
   renderedReport = store;
   renderedReportJson = report;
@@ -402,6 +406,7 @@ const render = (store, forceRender = false) => {
     const custodyUnconfirmed = newReport && commandHistoryCustody !== undefined &&
       store.command_history_custody === undefined;
     if (newReport) {
+      taskKeyDetails.clear();
       refreshTaskHistory(store);
       refreshEndedSessions(store);
       refreshPurchaseHistory(store);
@@ -1637,6 +1642,7 @@ const receiveTaskDetails = (data, current) => {
     if (focused) $('tasks').querySelector(`[data-task-history="${focused}"]`)?.focus({preventScroll: true});
     return;
   }
+  if (receiveTaskKeyDetails(data, current)) return;
   const entry = [...taskDetails].find(([, state]) => state.pending && state.request === data.request);
   if (!entry) return;
   const [id, state] = entry;
@@ -1652,6 +1658,22 @@ const readCommandHistory = (machine, reportRevision, offset = 0, revision, previ
   deliveryDetails.commands.set(machine, {request, reportRevision, offset, revision, previous});
   const cursor = offset === 0 ? {offset} : {offset, revision};
   snapshotWorker().postMessage({delivery_details: {machine, request, kind: 'commands', ...cursor}});
+};
+
+const receiveTaskKeyDetails = (data, current) => {
+  const match = [...taskKeyDetails].find(([, details]) => details.request && details.request === data.request);
+  if (!match) return false;
+  const [id, details] = match;
+  if (!sessionHistoryAvailable(taskDetailsStore) || !taskCardChoices.get(id)?.commands) {
+    taskKeyDetails.delete(id);
+    return true;
+  }
+  const valid = !data.error && data.history === 'key-metadata' && data.generation === current.generation &&
+    data.id === id && data.machine === details.machine && data.revision === details.revision &&
+    Array.isArray(data.keys) && advanceCommandHistoryCustody(data.custody_revision);
+  taskKeyDetails.set(id, {keys: valid ? data.keys : []});
+  render(taskDetailsStore, true);
+  return true;
 };
 
 const receiveDeliveryDetails = (data, current) => {
@@ -1953,16 +1975,35 @@ const taskCardButton = (card, task, choices, field, label, store) => {
   button.type = 'button'; button.textContent = `${choices[field] ? 'Hide' : 'Show'} ${label}`;
   button.dataset[field] = task.id;
   button.setAttribute('aria-expanded', String(choices[field]));
-  button.addEventListener('click', () => { choices[field] = !choices[field]; render(store, true); });
+  button.addEventListener('click', () => {
+    choices[field] = !choices[field];
+    if (field === 'commands' && !choices.commands) taskKeyDetails.delete(task.id);
+    render(store, true);
+  });
   card.append(button);
 };
 // Commands whose outcome the page recorded as unknown by itself, and later runs of the same bytes.
 const unknownByPage = outcome => outcome?.content?.outcome === 'unknown' && outcome.content.automatic === true;
 const ranAgain = (task, index) => task.completed.slice(index + 1).some(([id, later]) => !id.startsWith('$') && later.name === 'exec' &&
   later.arguments.machine === task.completed[index][1].arguments.machine && later.arguments.command === task.completed[index][1].arguments.command);
+
+const readTaskKeyDetails = (task, commands, keys, store) => {
+  if (!sessionHistoryAvailable(store) || taskKeyDetails.has(task.id) ||
+      !commands.some(([, tool, outcome]) => tool.name === 'request_ai_key' &&
+        typeof outcome?.content?.path === 'string' &&
+        !keys.some(key => key?.path === outcome.content.path))) return;
+  const request = crypto.randomUUID();
+  taskKeyDetails.set(task.id, {request, machine: task.machine, revision: task.revision});
+  snapshotWorker().postMessage({task_details: {id: task.id, history: 'key-metadata', request}});
+};
 const renderTaskCommands = (card, task, store) => {
+  const currentKeys = (store.poc_targets ?? []).find(target => target.machine === task.machine)?.application_inference_keys;
+  const keys = Array.isArray(currentKeys) ? currentKeys : [];
+  const commands = task.completed.filter(([id]) => !id.startsWith('$report:'));
+  readTaskKeyDetails(task, commands, keys, store);
+  const historicalKeys = taskKeyDetails.get(task.id)?.keys ?? [];
   const unknown = new Set();
-  for (const [id, tool, outcome] of task.completed.filter(([id]) => !id.startsWith('$report:'))) {
+  for (const [id, tool, outcome] of commands) {
     const repeat = tool.name === 'exec' && !id.startsWith('$') && unknown.has(`${tool.arguments.machine}\n${tool.arguments.command}`);
     if (unknownByPage(outcome)) unknown.add(`${tool.arguments.machine}\n${tool.arguments.command}`);
     if (id.startsWith('$verify-batch') && typeof outcome?.content?.refused === 'string') {
@@ -1983,8 +2024,13 @@ const renderTaskCommands = (card, task, store) => {
       const application = shortLine(tool.arguments.application, 64);
       paragraph(card, outcome?.content?.outcome === 'unknown' ? `The AI key placement for ${application} has an unknown outcome.` : created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`);
     } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : tool.name === 'exec' ? `${repeat ? 'Ran again after an unknown outcome' : 'Ran'}: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
-    const machineKey = tool.name === 'request_ai_key' ? (store.poc_targets ?? []).find(target => target.machine === task.machine)?.application_inference_keys?.find(key => key.path === outcome?.content?.path) : undefined;
-    rawDetails(card, {tool: tool.name === 'done' ? {name: tool.name, arguments: {machine: tool.arguments.machine}} : tool, outcome, ...(machineKey ? {application_inference_key: machineKey} : {})}, ['task', task.id, 'completed', id]);
+    const path = outcome?.content?.path;
+    const machineKey = tool.name === 'request_ai_key' && typeof path === 'string'
+      ? keys.find(key => key?.path === path) ?? historicalKeys.find(key => key?.path === path)
+      : undefined;
+    const identity = ['task', task.id, 'completed', id];
+    const details = rawDetails(card, {tool: tool.name === 'done' ? {name: tool.name, arguments: {machine: tool.arguments.machine}} : tool, outcome, ...(machineKey ? {application_inference_key: machineKey} : {})}, identity);
+    if (tool.name === 'request_ai_key') details.dataset.foldKey = JSON.stringify(identity);
   }
 };
 
@@ -2065,7 +2111,7 @@ const renderTasks = (store) => {
   if (store.state !== 'unlocked') taskProgressCounts.clear();
   if (store.state === 'unlocked' && store.lifecycle_state !== 'reconciling' && Array.isArray(store.tasks)) {
     const ids = new Set([...store.tasks.map(task => task.id), ...taskDetails.keys()]);
-    for (const cache of [taskCardChoices, taskProgressCounts]) for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
+    for (const cache of [taskCardChoices, taskProgressCounts, taskKeyDetails]) for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
   }
   if (store.state !== 'unlocked' || store.lifecycle_state === 'ended') renewalDrafts.clear();
   if (store.state !== 'unlocked' || ['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state)) fileDownloads.clear();
@@ -2121,7 +2167,10 @@ const renderTasks = (store) => {
       open.textContent = opened ? 'Close task' : 'Open task';
       open.disabled = !taskDetailsAvailable(store) || store.lifecycle_state === 'ended';
       open.addEventListener('click', () => {
-        if (taskDetails.has(entry.id)) taskDetails.delete(entry.id);
+        if (taskDetails.has(entry.id)) {
+          taskDetails.delete(entry.id);
+          taskKeyDetails.delete(entry.id);
+        }
         else readTaskDetails(entry.id, entry.revision, entry.creation_rank);
         render(store, true);
       });
@@ -2372,7 +2421,7 @@ const renderTasks = (store) => {
       paragraph(card, "Finished? End session stops Farseed's AI and cancels its session key. Your machine keeps running, and billing, until you delete it.");
       for (const {index} of progress.keys) {
         const [, tool, outcome] = task.completed[index];
-        if (tool.name === 'request_ai_key' && outcome?.content?.status === 'created') paragraph(card, `The AI key made for ${shortLine(tool.arguments.application, 64)} keeps working with available credit, up to its limit, ${outcome.content.reset_period === 'monthly' ? 'with no expiry, until it is revoked' : 'until it expires or is revoked'}.`);
+        if (tool.name === 'request_ai_key' && outcome?.content?.status === 'created') paragraph(card, `The AI key for ${shortLine(tool.arguments.application, 64)} was issued for use with available credit, up to its limit, ${outcome.content.reset_period === 'monthly' ? 'with no expiry, until revoked' : 'until expiry or revocation'}.`);
       }
       const identity = session.identity;
       const end = document.createElement('button');
@@ -3507,8 +3556,9 @@ const start = () => {
     if (typeof data.delivery_details_unavailable === 'string') { receiveDeliveryDetails({request: data.delivery_details_unavailable, error: true}, current); return; }
     if (worker !== current) return;
     if (['waiting', 'rejected', 'applied', 'cancelled'].includes(data.poc_configure_status)) {
-      if (data.poc_configure_status === 'applied' && deliveryDetails.commands.size) {
+      if (data.poc_configure_status === 'applied' && (deliveryDetails.commands.size || taskKeyDetails.size)) {
         deliveryDetails.commands.clear();
+        taskKeyDetails.clear();
         render(taskDetailsStore, true);
       }
       pocKeySubmission = ['applied', 'cancelled'].includes(data.poc_configure_status) ? null : data.poc_configure_status;
@@ -3636,7 +3686,7 @@ document.addEventListener('visibilitychange', () => {
   updateTaskPresence();
   const hidden = document.visibilityState === 'hidden';
   if (hidden) interruptFileDownloads();
-  if (hidden && (taskHistory || purchaseHistory || taskDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size)) { clearDetails(); render(taskDetailsStore, true); }
+  if (hidden && (taskHistory || purchaseHistory || taskDetails.size || taskKeyDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size)) { clearDetails(); render(taskDetailsStore, true); }
   if (hidden && ceremony) { lock(); return; }
   worker?.postMessage({ lifecycle: hidden ? 'hidden' : 'visible' });
 });
@@ -3644,7 +3694,7 @@ document.addEventListener('freeze', () => {
   worker?.postMessage({task_presence: {visible: false, online: navigator.onLine}});
   interruptFileDownloads();
   suspended = true;
-  if (taskHistory || purchaseHistory || taskDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size) { clearDetails(); render(taskDetailsStore, true); }
+  if (taskHistory || purchaseHistory || taskDetails.size || taskKeyDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size) { clearDetails(); render(taskDetailsStore, true); }
   if (ceremony) { lock(); return; }
   worker?.postMessage({ lifecycle: 'freeze' });
 });

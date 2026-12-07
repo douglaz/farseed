@@ -495,8 +495,10 @@ onmessage = async ({ data: envelope }) => {
   if (data.task_details) {
     const request = data.task_details;
     if (typeof request.request !== 'string' || request.request.length !== 36) return;
-    const task = exactMembers(request, ['id', 'request']) &&
-      typeof request.id === 'string' && /^[a-f0-9]{48}$/.test(request.id);
+    const taskId = typeof request.id === 'string' && /^[a-f0-9]{48}$/.test(request.id);
+    const task = taskId && exactMembers(request, ['id', 'request']);
+    const taskKeys = taskId && request.history === 'key-metadata' &&
+      exactMembers(request, ['id', 'history', 'request']);
     const validPage = Number.isInteger(request.page) && request.page >= 0 && request.page <= 0xffffffff;
     const page = validPage && exactMembers(request, ['page', 'request']);
     const sessions = validPage && exactMembers(request, ['machine', 'page', 'request']) &&
@@ -504,7 +506,7 @@ onmessage = async ({ data: envelope }) => {
     const purchases = validPage && exactMembers(request, ['history', 'page', 'request']) &&
       request.history === 'purchases';
     try {
-      if (!retirementRequested && pageVisible && (task || page || sessions || purchases))
+      if (!retirementRequested && pageVisible && (task || taskKeys || page || sessions || purchases))
         await publish_task_details(publication_generation(), request.id, request.page, request.machine, request.history, request.request);
     } catch { /* Only the protected publisher may release a reply. */ }
     return;

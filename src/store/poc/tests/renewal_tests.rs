@@ -1921,6 +1921,260 @@ fn finish_retirement(runtime: &mut MintRuntime, task: &Task) -> Task {
 }
 
 #[test]
+fn poc_application_key_target_row_does_not_grow_with_retirements() {
+    let (mut runtime, task) = checked_renewal(true);
+    let mut task = finish_retirement(&mut runtime, &task);
+    for index in 2..=4 {
+        let next = block_on(runtime.store.poc_renew_ai_key(
+            &task.machine,
+            &task.start_session,
+            &format!("{index:048x}"),
+        ))
+        .unwrap();
+        let next = change(
+            &mut runtime.store,
+            &next,
+            Change::AiKeyDecision {
+                create: true,
+                approved_cap: None,
+                approved_policy: None,
+            },
+        );
+        (runtime, task) = complete_renewal_check(runtime, &next, true);
+        task = finish_retirement(&mut runtime, &task);
+        assert_eq!(task.status, Status::Complete);
+    }
+    assert_eq!(runtime.service.requests, 4);
+    assert_eq!(runtime.service.deletes.len(), 4);
+    let current = runtime
+        .store
+        .installed_hermes_key(&task.machine)
+        .unwrap()
+        .clone();
+    let row = runtime.store.poc_targets_view()[0].clone();
+    let target = runtime.store.poc_targets.get_mut(&task.machine).unwrap();
+    assert_eq!(target.application_inference_keys.len(), 5);
+
+    // Compare the same machine, current key and status with no older key metadata.
+    target
+        .application_inference_keys
+        .retain(|key| *key == current);
+    let without_history = runtime.store.poc_targets_view()[0].clone();
+    assert_eq!(row["application_inference_keys"], json!([current]));
+    assert_eq!(row, without_history);
+    assert!(row.to_string().len() < 1_000);
+}
+
+#[test]
+fn poc_application_key_report_retains_revocation_and_cleanup_until_recovery_finishes() {
+    use crate::store::ai_keys::RetirementState;
+    let (mut runtime, task) = checked_renewal(true);
+    let old = runtime
+        .store
+        .ai_key_retirements_for(&task)
+        .unwrap()
+        .key
+        .clone();
+    let current = runtime
+        .store
+        .installed_hermes_key(&task.machine)
+        .unwrap()
+        .clone();
+    let assert_pending = |store: &Store<MemoryStorage>, state| {
+        assert_eq!(store.ai_key_retirements_for(&task).unwrap().state, state);
+        let row = &store.poc_targets_view()[0];
+        assert_eq!(row["application_inference_keys"], json!([old, current]));
+        assert_eq!(row["hermes_ai_key"]["reset_period"], "monthly");
+        assert_eq!(row["ai_key_renewal_available"], true);
+    };
+    assert_pending(&runtime.store, RetirementState::Needed);
+    for state in [RetirementState::Pending, RetirementState::Failed] {
+        block_on(runtime.store.ai_key_commit(KeyRecord::Retirement {
+            task: task.id.clone(),
+            issuer_id: old.record_id.clone(),
+            state,
+        }))
+        .unwrap();
+        assert_pending(&runtime.store, state);
+    }
+    block_on(crate::poc::key_renewal::retire(&mut RetireRuntime {
+        runtime: &mut runtime,
+        task: task.clone(),
+        account: "operator",
+    }))
+    .unwrap();
+    assert_eq!(
+        runtime.service.deletes,
+        std::slice::from_ref(&old.record_id)
+    );
+    assert_pending(&runtime.store, RetirementState::Revoked);
+
+    runtime.store = reopen(&runtime.store);
+    fresh(&mut runtime.store);
+    assert_pending(&runtime.store, RetirementState::Revoked);
+    assert_eq!(
+        crate::poc::key_renewal::next(&runtime.store, &task)
+            .unwrap()
+            .1,
+        exec(&crate::poc::key_renewal::remove_command(&old)),
+    );
+    let complete = finish_retirement(&mut runtime, &task);
+    assert_eq!(complete.status, Status::Complete);
+    assert_eq!(
+        runtime.service.deletes,
+        std::slice::from_ref(&old.record_id)
+    );
+    let row = &runtime.store.poc_targets_view()[0];
+    assert_eq!(row["application_inference_keys"], json!([current]));
+    assert_eq!(row["ai_key_renewal_available"], true);
+    assert!(
+        runtime
+            .store
+            .application_key(&old.record_id, "unrecognized-listing-name"),
+        "credit cleanup must still exclude the retired issuer id"
+    );
+    let next = block_on(runtime.store.poc_renew_ai_key(
+        &task.machine,
+        &task.start_session,
+        &"d".repeat(48),
+    ))
+    .unwrap();
+    assert_eq!(
+        runtime.store.ai_key_retirements_for(&next).unwrap().key,
+        current
+    );
+}
+
+#[test]
+fn poc_application_key_retired_metadata_is_protected_in_task_details_and_export() {
+    let (mut runtime, first) = checked_renewal(true);
+    let first = finish_retirement(&mut runtime, &first);
+    let retired = runtime
+        .store
+        .installed_hermes_key(&first.machine)
+        .unwrap()
+        .clone();
+    let next = block_on(runtime.store.poc_renew_ai_key(
+        &first.machine,
+        &first.start_session,
+        &"b".repeat(48),
+    ))
+    .unwrap();
+    let next = change(
+        &mut runtime.store,
+        &next,
+        Change::AiKeyDecision {
+            create: true,
+            approved_cap: None,
+            approved_policy: None,
+        },
+    );
+    let (mut runtime, next) = complete_renewal_check(runtime, &next, true);
+    let complete = finish_retirement(&mut runtime, &next);
+    assert_eq!(complete.status, Status::Complete);
+    let mut local = Local::new(runtime.store.storage.clone(), Fixed);
+    local.state = State::Unlocked(Box::new(runtime.store));
+
+    let keys = |report: Value| report["poc_targets"][0]["application_inference_keys"].clone();
+    assert_eq!(keys(local.report(None)).as_array().unwrap().len(), 1);
+    assert_eq!(keys(local.inspect()).as_array().unwrap().len(), 3);
+    assert_eq!(keys(local.inspect())[1], json!(retired));
+    let details = |store: &Store<MemoryStorage>| {
+        let request = "219ac54f-bd82-4f10-a6c3-b761c29e50d1";
+        store
+            .protect_task_key_details(store.authority.generation(), &first.id, request)
+            .unwrap()
+    };
+    let store = local.store().unwrap();
+    let reply = details(store);
+    assert_eq!(reply["task_details"]["machine"], first.machine);
+    assert_eq!(reply["task_details"]["revision"], first.revision);
+    assert_eq!(reply["task_details"]["keys"], json!([retired]));
+
+    store.inference.account = Some(crate::credential::InferenceAccountCredential::new(
+        retired.name.as_bytes().to_vec(),
+    ));
+    let withheld = details(store);
+    assert!(!withheld.to_string().contains(&retired.name));
+    assert_eq!(withheld["task_details"]["keys"][0]["path"], retired.path);
+    assert_ne!(
+        withheld["task_details"]["custody_revision"],
+        reply["task_details"]["custody_revision"]
+    );
+    let exported = keys(local.inspect());
+    assert_eq!(exported.as_array().unwrap().len(), 3);
+    assert_eq!(exported[1]["path"], retired.path);
+    assert!(!exported.to_string().contains(&retired.name));
+}
+
+#[test]
+fn poc_application_key_retirements_leave_new_session_key_mints_independent() {
+    use crate::poc::credit::CAP;
+    use crate::store::credit::Record as CreditRecord;
+    let (mut runtime, task) = checked_renewal(true);
+    let complete = finish_retirement(&mut runtime, &task);
+    let store = &mut runtime.store;
+    let old = store.ai_key_retirements_for(&task).unwrap().key.clone();
+    let row = store.poc_targets_view()[0].clone();
+    assert_eq!(
+        row["application_inference_keys"].as_array().unwrap().len(),
+        1
+    );
+    assert!(!row.to_string().contains(&old.record_id));
+    block_on(store.end_session(&complete.start_session)).unwrap();
+    store.credit_balance(Some(5.0));
+    let session = block_on(store.admit_with_credit(
+        &task.machine,
+        &[],
+        crate::binding::InferenceApproval::synthetic(),
+        true,
+    ))
+    .unwrap();
+    let expiry = "2026-11-11T00:00:00Z";
+    for index in 1..=2 {
+        let name = format!("s{index:024x}");
+        block_on(store.credit_commit(CreditRecord::MintName(Mint {
+            session: session.clone(),
+            name: name.clone(),
+            requested_cap: CAP,
+            requested_expiry: Some(crate::poc::provisioning::timestamp(expiry).unwrap()),
+            requested_reset_period: None,
+            issuer_id: None,
+            returned_cap: None,
+            returned_expiry: None,
+        })))
+        .unwrap();
+        block_on(store.credit_commit(CreditRecord::MintId {
+            name,
+            issuer_id: format!("session-key-{index}"),
+            returned_cap: CAP,
+            returned_expiry: expiry.into(),
+        }))
+        .unwrap();
+    }
+    let replayed = reopen(store);
+    let mints = replayed.credit_mints(&session);
+    assert_eq!(mints.len(), 2);
+    assert_eq!(mints[1].issuer_id.as_deref(), Some("session-key-2"));
+    assert!(replayed.application_key(&old.record_id, "unrecognized-listing-name"));
+    assert!(!replayed.application_key("session-key-2", &mints[1].name));
+}
+
+#[test]
+fn poc_application_key_page_fixture() {
+    let output = std::process::Command::new("node")
+        .args(["--test", "tests/application-key-details.mjs"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn poc_ai_key_renewal_next_renewal_replaces_newest_installed_key() {
     let (mut runtime, task) = checked_renewal(true);
     let new = runtime

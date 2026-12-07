@@ -1839,6 +1839,9 @@ pub async fn publish_task_details(
                 && protected["task_details"]["task"]["id"] == id)
                 .then_some(protected)
         }),
+        (Some(id), None, None, Some("key-metadata")) => {
+            store.protect_task_key_details(generation, &id, &request)
+        }
         (None, Some(page), None, None) => {
             store.protect_task_history_page(generation, page, &request)
         }

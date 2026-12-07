@@ -3430,7 +3430,11 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             };
         }
         if !store.poc_targets.is_empty() {
-            report["poc_targets"] = store.poc_targets_view();
+            report["poc_targets"] = if include_history {
+                store.poc_targets_view_with_history(true)
+            } else {
+                store.poc_targets_view()
+            };
         }
         #[cfg(any(target_arch = "wasm32", test))]
         if store.poc.is_empty() {
