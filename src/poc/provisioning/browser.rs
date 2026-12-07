@@ -279,7 +279,7 @@ async fn provider_request_inner(request: &str, recovery_generation: Option<u64>)
                 if !store.procurement_review_selection().is_some_and(|current| current.same_terms(&selection)) {
                     return Err("The displayed configuration is stale or missing; review the current selection and approve it again.".into());
                 }
-                let fresh = matches!(store.procurement_view()["phase"].as_str(), None | Some("handed_off"));
+                let fresh = matches!(store.procurement_current_view()["phase"].as_str(), None | Some("handed_off"));
                 store.procurement_approve(&mut api, approval).await?;
                 if fresh {
                     // Give ordering its own budget without renewing lifecycle authority.

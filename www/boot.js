@@ -264,7 +264,7 @@ const renderSteps = store => {
   const catalogueGroup = catalogue.parentElement;
   const machineSlot = $('step-machine-action');
   const earlierPurchase = purchase?.phase === 'handed_off'
-    || (!purchase?.phase && purchase?.completed?.length && !purchase.closed?.startsWith('Stopped:'));
+    || (!purchase?.phase && earlierPurchaseCount(purchase) && !purchase.closed?.startsWith('Stopped:'));
   const promoteCatalogue = earlierPurchase && !purchase.selection
     && !providerCatalogue && !catalogue.disabled && catalogue.classList.contains('main-action');
   if (promoteCatalogue && catalogueGroup.parentElement !== machineSlot) machineSlot.append(catalogueGroup);
@@ -320,6 +320,21 @@ const earlierSessionCount = machine => Number.isSafeInteger(machine?.earlier_ses
   ? Math.max(machine.earlier_session_count, 0) : 0;
 const sessionHistoryAvailable = store => taskDetailsAvailable(store) &&
   store.lifecycle_state !== 'ended' && !suspended && document.visibilityState === 'visible';
+const purchaseHistoryPageSize = 20;
+let purchaseHistory;
+const earlierPurchaseCount = purchase => Number.isSafeInteger(purchase?.completed_count)
+  ? Math.max(purchase.completed_count, 0) : 0;
+const readPurchaseHistory = page => {
+  const request = crypto.randomUUID();
+  purchaseHistory = {page, request};
+  snapshotWorker().postMessage({task_details: {history: 'purchases', page, request}});
+};
+const refreshPurchaseHistory = store => {
+  if (!purchaseHistory) return;
+  const pages = Math.ceil(earlierPurchaseCount(store.procurement) / purchaseHistoryPageSize);
+  if (pages && sessionHistoryAvailable(store)) readPurchaseHistory(Math.min(purchaseHistory.page, pages - 1));
+  else purchaseHistory = undefined;
+};
 const readEndedSessions = (machine, page) => {
   const request = crypto.randomUUID();
   endedSessions.set(machine, {page, request});
@@ -337,6 +352,7 @@ const refreshEndedSessions = store => {
 const clearDetails = () => {
   taskDetails.clear();
   taskHistory = undefined;
+  purchaseHistory = undefined;
   deliveryDetails.entry.clear();
   deliveryDetails.commands.clear();
   endedSessions.clear();
@@ -373,6 +389,7 @@ const render = (store, forceRender = false) => {
     if (store !== taskDetailsStore) {
       refreshTaskHistory(store);
       refreshEndedSessions(store);
+      refreshPurchaseHistory(store);
     }
     const machines = new Set((store.delivery ?? []).map(entry => entry.machine));
     const deliverySummaries = new Set((store.delivery ?? []).filter(entry => entry.summary).map(entry => entry.machine));
@@ -454,7 +471,8 @@ const render = (store, forceRender = false) => {
   if (state === 'locked' && redisplay) $('store-explanation').textContent += ' Enter the local passphrase again to show the seed backup.';
   renderSteps(store);
   for (const details of document.querySelectorAll('details[data-fold-key]')) {
-    if (details.dataset.endedSessions && !sessionHistoryAvailable(store)) continue;
+    if ((details.dataset.endedSessions || details.dataset.purchaseHistory !== undefined) &&
+        !sessionHistoryAvailable(store)) continue;
     details.open = rawFoldChoices.get(details.dataset.foldKey) ?? false;
   }
   // Revalidation temporarily withholds cards without retiring their records.
@@ -528,10 +546,10 @@ const renderProgress = (store) => {
       ?? (targets.length === 1 ? targets[0].machine : undefined);
     const {session, task} = followDraft ? {} : setupFor(machine);
     const live = Boolean(task) && inLiveSession(task);
-    const completed = (purchase.completed ?? []).find(entry => machine !== undefined && entry.machine === machine);
+    const completed = new Set((store.setup ?? []).filter(row => row.completed_purchase === true).map(row => row.entry?.machine));
     const currentPurchase = machine !== undefined && machine === purchase.machine;
-    const bought = !followDraft && (machine !== undefined ? currentPurchase || Boolean(completed)
-      : targets.some(t => t.machine === purchase.machine || (purchase.completed ?? []).some(entry => entry.machine === t.machine)));
+    const bought = !followDraft && (machine !== undefined ? currentPurchase || completed.has(machine)
+      : targets.some(t => t.machine === purchase.machine || completed.has(t.machine)));
     const saved = !followDraft && (machine !== undefined ? target(machine) : targets.length > 0);
     skipped = [false, false, !bought && saved, !bought && saved, false, false, false];
     const checksPassed = [
@@ -545,7 +563,7 @@ const renderProgress = (store) => {
       bought && (!currentPurchase || ['approved', 'registration_uncertain', 'registered', 'create_uncertain', 'email_verification',
         'initial_invoice', 'invoice_uncertain', 'payment_readiness', 'handed_off'].includes(purchase.phase) || saved),
       bought && (currentPurchase ? purchase.payment?.is_paid === true || purchase.phase === 'handed_off' || saved
-        : completed?.is_paid === true || completed?.target_saved === true || saved),
+        : completed.has(machine) || saved),
       currentPurchase ? purchase.phase === 'handed_off' || saved : saved,
       task?.status === 'verifying' || Boolean(task?.verdict),
       checksPassed,
@@ -1124,7 +1142,7 @@ const renderSetup = (store) => {
   const entries = approved.length ? approved.map(m => m.entry) : store.setup_offer ?? [];
   if (!entries.length) return;
   paragraph(facts, approved.length ? 'Approved setup' : 'Approve the setup');
-  const purchase = Boolean(store.procurement?.phase || store.procurement?.completed?.length);
+  const purchase = Boolean(store.procurement?.phase || earlierPurchaseCount(store.procurement));
   if (!purchase) paragraph(facts, "Prices are fixture data, not a vendor's price.");
   for (const entry of entries) {
     const billing = entry.cost.period.billing;
@@ -1545,6 +1563,20 @@ const renderDeliveredUrls = (parent, entries) => {
 const receiveTaskDetails = (data, current) => {
   if (worker !== current || document.visibilityState === 'hidden' || !taskDetailsAvailable(taskDetailsStore) ||
       data.generation !== undefined && data.generation !== current.generation) return;
+  if (purchaseHistory?.request && purchaseHistory.request === data.request) {
+    const details = $('provider-progress').querySelector('[data-purchase-history]');
+    if (!details?.open || !sessionHistoryAvailable(taskDetailsStore)) return;
+    const {page} = purchaseHistory;
+    const count = earlierPurchaseCount(taskDetailsStore.procurement);
+    const size = Math.min(purchaseHistoryPageSize, count - page * purchaseHistoryPageSize);
+    const valid = !data.error && data.generation === current.generation &&
+      data.history === 'purchases' && data.page === page && data.count === count &&
+      Array.isArray(data.purchases) && data.purchases.length === size &&
+      data.purchases.every(row => row && typeof row === 'object' && !Array.isArray(row));
+    purchaseHistory = valid ? {page, purchases: data.purchases} : {page, error: true};
+    renderPurchaseHistoryRows(details.lastElementChild, count);
+    return;
+  }
   const history = [...endedSessions].find(([, state]) => state.request && state.request === data.request);
   if (history) {
     if (!sessionHistoryAvailable(taskDetailsStore)) return;
@@ -2753,6 +2785,57 @@ const readableDuration = seconds => {
   }
   return `${seconds} seconds`;
 };
+const renderPurchaseHistoryRows = (body, count) => {
+  body.replaceChildren();
+  if (!purchaseHistory) return;
+  const {page, error, purchases} = purchaseHistory;
+  if (error) paragraph(body, 'Earlier purchases could not be shown. Close and reopen to try again.');
+  else if (!purchases) paragraph(body, 'Loading earlier purchases…');
+  for (const row of purchases ?? []) {
+    const payment = row.is_paid === true ? 'paid' : row.is_paid === false ? 'not recorded as paid' : 'unknown';
+    const saved = row.target_saved === true ? 'yes' : row.target_saved === false ? 'no' : 'unknown';
+    paragraph(body, `${row.machine ?? 'Machine withheld'}: Purchase completed. Provider: ${row.origin ?? 'unknown'}. VM: ${row.vm_id ?? 'unknown'}. Payment: ${row.payment_id ?? 'none'} (${payment}). Target saved: ${saved}.`);
+  }
+  const pages = Math.ceil(count / purchaseHistoryPageSize);
+  if (pages > 1) {
+    paragraph(body, `Page ${page + 1} of ${pages}`);
+    for (const [offset, label] of [[-1, 'Previous page'], [1, 'Next page']]) {
+      const button = document.createElement('button');
+      const next = page + offset;
+      button.type = 'button';
+      button.textContent = label;
+      button.dataset.purchaseHistoryPage = String(next);
+      button.disabled = next < 0 || next >= pages;
+      button.addEventListener('click', () => {
+        readPurchaseHistory(next);
+        renderPurchaseHistoryRows(body, count);
+      });
+      body.append(button);
+    }
+  }
+};
+
+const renderPurchaseHistory = (parent, store) => {
+  const count = earlierPurchaseCount(store.procurement);
+  if (!count) return;
+  const details = detailFold(parent, `Earlier purchases (${count})`, ['purchase-completed']);
+  details.dataset.purchaseHistory = '';
+  const body = document.createElement('div');
+  details.append(body);
+  const available = sessionHistoryAvailable(store);
+  details.open = available && (rawFoldChoices.get(details.dataset.foldKey) ?? false);
+  if (!details.open) purchaseHistory = undefined;
+  else if (!purchaseHistory) readPurchaseHistory(0);
+  renderPurchaseHistoryRows(body, count);
+  details.addEventListener('toggle', () => {
+    if (!details.isConnected || !available) return;
+    if (details.open === Boolean(purchaseHistory)) return;
+    if (details.open) readPurchaseHistory(0);
+    else purchaseHistory = undefined;
+    renderPurchaseHistoryRows(body, count);
+  });
+};
+
 const renderProvider = (store, enabled) => {
   const worker = snapshotWorker();
   const recorded = store.provider_configuration?.recorded === true;
@@ -2792,7 +2875,7 @@ const renderProvider = (store, enabled) => {
   $('provider-email-check').disabled = !enabled || !emailRequired;
   $('provider-email-reissue').disabled = !enabled || !emailRequired || !purchase.email_entered;
   if (!emailRequired) $('provider-email-address').value = '';
-  const completedMachine = purchase.phase === 'handed_off' ? purchase.machine : purchase.completed?.at(-1)?.machine ?? null;
+  const completedMachine = purchase.phase === 'handed_off' ? purchase.machine : purchase.latest_completed_machine ?? null;
   if (providerCompletedMachine !== completedMachine) {
     providerCompletedMachine = completedMachine;
     providerCatalogue = null;
@@ -2810,7 +2893,7 @@ const renderProvider = (store, enabled) => {
       ...(store.setup ?? []).map(setup => setup.entry?.machine),
       ...(store.poc_targets ?? []).map(target => target.machine),
       purchase.machine,
-      ...(purchase.completed ?? []).map(completed => completed.machine),
+      purchase.latest_completed_machine,
       ...(store.sessions ?? []).flatMap(session => session.bound_set ?? []),
       ...(store.tasks ?? []).map(task => task.machine),
       ...(store.delivery ?? []).map(delivery => delivery.machine),
@@ -2963,12 +3046,7 @@ const renderProvider = (store, enabled) => {
     }
     if (purchase.target) paragraph(progress, `The machine’s published host key is saved. Press Start session ${purchase.machine} below to continue setup.`);
   }
-  if (purchase.completed?.length) {
-    const earlier = detailFold(progress, `Earlier purchases (${purchase.completed.length})`, ['purchase-completed']);
-    for (const completed of purchase.completed) {
-      paragraph(earlier, `${completed.machine}: Purchase completed. Provider: ${completed.origin}. VM: ${completed.vm_id ?? 'unknown'}. Payment: ${completed.payment_id ?? 'none'} (${completed.is_paid ? 'paid' : 'not recorded as paid'}). Target saved: ${completed.target_saved ? 'yes' : 'no'}.`);
-    }
-  }
+  renderPurchaseHistory(progress, store);
   const canReview = !purchase.phase || ['approved', 'registered', 'terms_changed', 'handed_off'].includes(purchase.phase);
   $('provider-approval-form').querySelector('button[type="submit"]').textContent = purchase.phase === 'terms_changed' ? 'Approve the new terms' : 'Approve and order this machine';
   const chargeNote = entered ? 'With an account this page made for you, nothing is charged until you pay its first invoice yourself, in your wallet.' : 'Nothing is charged until you pay its first invoice yourself, in your wallet.';
@@ -3450,7 +3528,7 @@ document.addEventListener('visibilitychange', () => {
   updateTaskPresence();
   const hidden = document.visibilityState === 'hidden';
   if (hidden) interruptFileDownloads();
-  if (hidden && (taskHistory || taskDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size)) { clearDetails(); render(taskDetailsStore, true); }
+  if (hidden && (taskHistory || purchaseHistory || taskDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size)) { clearDetails(); render(taskDetailsStore, true); }
   if (hidden && ceremony) { lock(); return; }
   worker?.postMessage({ lifecycle: hidden ? 'hidden' : 'visible' });
 });
@@ -3458,7 +3536,7 @@ document.addEventListener('freeze', () => {
   worker?.postMessage({task_presence: {visible: false, online: navigator.onLine}});
   interruptFileDownloads();
   suspended = true;
-  if (taskHistory || taskDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size) { clearDetails(); render(taskDetailsStore, true); }
+  if (taskHistory || purchaseHistory || taskDetails.size || endedSessions.size || deliveryDetails.entry.size || deliveryDetails.commands.size) { clearDetails(); render(taskDetailsStore, true); }
   if (ceremony) { lock(); return; }
   worker?.postMessage({ lifecycle: 'freeze' });
 });

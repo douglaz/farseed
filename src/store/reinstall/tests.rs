@@ -20,6 +20,66 @@ fn read(s: &mut Store<MemoryStorage>, a: &Approval, confirmed: bool) -> u64 {
     let activation = block_on(s.dedicated_activation(&a.session, &a.entry)).unwrap();
     block_on(s.dedicated_activation_read(&a.session, &a.entry, activation, confirmed)).unwrap()
 }
+
+#[test]
+fn report_compacts_reinstall_and_refusal_evidence_without_retiring_withdrawal() {
+    use crate::dispatch::typed_tests::FixedKdf;
+
+    let (storage, mut store, _) = ready();
+    let dispatched = approval(&store, "dispatched-reset");
+    let number = block_on(store.approve_reinstall(dispatched.clone())).unwrap();
+    let confirmed = read(&mut store, &dispatched, true);
+    block_on(store.dispatch_reinstall(number, &dispatched.reset, &dispatched.entry, confirmed))
+        .unwrap();
+
+    let offered = approval(&store, "standing-reset");
+    let standing = block_on(store.approve_reinstall(offered.clone())).unwrap();
+    let withdrawn = approval(&store, "withdrawn-reset");
+    let latest = block_on(store.approve_reinstall(withdrawn.clone())).unwrap();
+    block_on(store.withdraw_reinstall(latest, &withdrawn.reset, &withdrawn.entry)).unwrap();
+
+    for machine in ["other", "fixture"] {
+        store
+            .signature_refusals
+            .push(crate::modes::SignatureRefusal {
+                machine: machine.into(),
+                form: crate::modes::Lowering::SignatureLevelNever,
+            });
+        store
+            .connection_refusals
+            .push(crate::binding::ConnectionRefusal {
+                machine: machine.into(),
+                reason: crate::binding::Reason::Unbound,
+            });
+    }
+    let mut local = Local::new(storage, FixedKdf);
+    local.state = super::super::State::Unlocked(Box::new(store));
+    let report = local.report(None);
+    let approvals = report["reinstall_approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 2);
+    assert_eq!(report["reinstall_approval_count"], 3);
+    assert_eq!(approvals[0]["approval"], standing);
+    assert_eq!(approvals[0]["withdrawal_offer"], true);
+    assert_eq!(approvals[1]["state"], "withdrawn");
+    assert_eq!(report["signature_refusals"].as_array().unwrap().len(), 1);
+    assert_eq!(report["connection_refusals"].as_array().unwrap().len(), 1);
+    assert_eq!(report["signature_refusals"][0]["machine"], "fixture");
+    assert_eq!(report["connection_refusals"][0]["machine"], "fixture");
+    assert_eq!(report["signature_refusal_count"], 2);
+    assert_eq!(report["connection_refusal_count"], 2);
+    let exported = local.inspect();
+    assert_eq!(exported["reinstall_approvals"][0]["state"], "dispatched");
+    assert_eq!(exported["reinstall_approvals"].as_array().unwrap().len(), 3);
+    assert_eq!(exported["signature_refusals"].as_array().unwrap().len(), 2);
+    assert_eq!(exported["connection_refusals"].as_array().unwrap().len(), 2);
+    block_on(
+        local
+            .store()
+            .unwrap()
+            .withdraw_reinstall(standing, &offered.reset, &offered.entry),
+    )
+    .unwrap();
+}
 #[test]
 fn independent_dedicated_approvals_keep_original_checks_and_actual_reset_boundary() {
     let (_, mut s, _) = ready();

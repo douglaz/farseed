@@ -7126,3 +7126,139 @@ fn provisioning_approval_replay_applies_a_landed_uncertain_approval_once() {
         assert_approval_state(&reopen(&loaded), &loaded);
     }
 }
+
+/// A paid purchase and the current purchase awaiting payment, both backed by the fixture provider.
+fn purchase_history_fixture() -> (Store<MemoryStorage>, Purchase) {
+    let (mut store, mut api) = associated_purchase();
+    assert!(issue_invoice(&mut store, &mut api).is_err());
+    let current = store.procurement.clone().unwrap();
+    api.payments[0]["is_paid"] = json!(true);
+    block_on(store.procurement_resume(&mut api, false)).unwrap();
+    let paid = store.procurement.take().unwrap();
+    store.procurement = Some(current);
+    (store, paid)
+}
+
+#[test]
+fn procurement_history_baseline_old_target_can_bind_again() {
+    let (mut store, paid) = purchase_history_fixture();
+    assert!(paid.target.is_some());
+    let first = block_on(store.poc_bind(&paid.machine)).unwrap();
+    block_on(store.end_session(&first)).unwrap();
+    assert_eq!(store.earlier_session_count(&paid.machine), 1);
+    let second = block_on(store.poc_bind(&paid.machine)).unwrap();
+    assert_ne!(second, first);
+    assert_eq!(store.poc_target(&paid.machine), paid.target.as_ref());
+}
+
+#[test]
+fn procurement_history_report_is_bounded() {
+    let (store, paid) = purchase_history_fixture();
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = State::Unlocked(Box::new(store));
+    let current = local.report(None);
+    let target_bytes = serde_json::to_vec(&current["poc_targets"]).unwrap();
+    {
+        let store = local.store().unwrap();
+        for index in 0..32 {
+            let mut archived = paid.clone();
+            archived.machine = format!("archive-{index:02}");
+            archived.payment.as_mut().unwrap()["id"] = json!(format!("{index:08x}"));
+            store.completed_purchases.push(archived);
+            let purchase = store.procurement.as_mut().unwrap();
+            purchase.invoice_history_ids.insert(format!("{index:08x}"));
+        }
+    }
+    let entry = local.report(None);
+    let progress = local.protect_built_report(local.try_build_report(None));
+    for report in [&entry, &progress] {
+        assert_eq!(report["poc_targets"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            serde_json::to_vec(&report["poc_targets"]).unwrap(),
+            target_bytes
+        );
+        let mut actual = report["procurement"].clone();
+        assert_eq!(actual["completed_count"], 32);
+        assert_eq!(actual["latest_completed_machine"], "archive-31");
+        assert!(actual.get("completed").is_none());
+        assert!(actual.get("archive").is_none());
+        assert!(actual.get("invoice_history_ids").is_none());
+        let mut initial = current["procurement"].clone();
+        for field in ["completed_count", "latest_completed_machine"] {
+            initial.as_object_mut().unwrap().remove(field);
+            actual.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(actual, initial);
+    }
+    let exported = local.inspect();
+    assert_eq!(
+        exported["procurement"]["completed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32
+    );
+    assert_eq!(
+        exported["procurement"]["completed"][31]["payment_id"],
+        "0000001f"
+    );
+}
+
+#[test]
+fn procurement_history_page_keeps_purchase_details_protected_and_current() {
+    let (store, paid) = purchase_history_fixture();
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = State::Unlocked(Box::new(store));
+    let report = local.report(None);
+    assert!(report["procurement"].get("completed_count").is_none());
+    let generation = local.store().unwrap().authority.generation();
+    let request = "fixture-purchase-page";
+    let read = |store: &Store<MemoryStorage>, page| {
+        store.protect_purchase_history_page(generation, page, request)
+    };
+    {
+        let store = local.store().unwrap();
+        let empty = read(store, 0).unwrap();
+        assert_eq!(empty["task_details"]["count"], 0);
+        assert_eq!(empty["task_details"]["purchases"], json!([]));
+        for index in 0..21 {
+            let mut archived = paid.clone();
+            archived.machine = format!("archive-{index:02}");
+            archived.payment.as_mut().unwrap()["id"] = json!(format!("{index:08x}"));
+            if index == 0 {
+                archived.origin = "https://held-origin.invalid".into();
+            }
+            store.completed_purchases.push(archived);
+        }
+        store.hold_test_credential(b"held-origin");
+        assert!(read(store, 0).is_none());
+    }
+    assert_eq!(local.report(None)["procurement"]["completed_count"], 21);
+    let store = local.store().unwrap();
+    let first = read(store, 0).unwrap();
+    let rows = first["task_details"]["purchases"].as_array().unwrap();
+    assert_eq!(rows.len(), 20);
+    assert_eq!(rows[0]["machine"], "archive-00");
+    assert_eq!(rows[0]["origin"], "https://<redacted>.invalid");
+    assert_eq!(rows[19]["payment_id"], "00000013");
+    assert!(!first.to_string().contains("held-origin"));
+    let last = read(store, 1).unwrap();
+    assert_eq!(last["task_details"]["count"], 21);
+    assert_eq!(
+        last["task_details"]["purchases"][0]["machine"],
+        "archive-20"
+    );
+    assert_eq!(
+        read(store, u32::MAX).unwrap()["task_details"]["purchases"],
+        json!([])
+    );
+    store.authority.suspend();
+    assert!(read(store, 0).is_none());
+    store.authority.revalidated().unwrap();
+    assert!(read(store, 0).is_none());
+    assert!(
+        store
+            .protect_purchase_history_page(store.authority.generation(), 0, request)
+            .is_none()
+    );
+}

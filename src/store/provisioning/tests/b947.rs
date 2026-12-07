@@ -314,7 +314,7 @@ fn jb6_purchase_recovery_publishes_candidate_and_evidence_changes() {
     assert_eq!(report["error"], conflict);
 
     // Another relevant inventory row adds evidence with the same conflict and visible purchase.
-    let visible = local.store().unwrap().procurement_view();
+    let visible = local.store().unwrap().procurement_report();
     api.inner
         .machines
         .push(b947_vm(&api.inner.current_selection, 12));
@@ -337,7 +337,7 @@ fn jb6_purchase_recovery_publishes_candidate_and_evidence_changes() {
 fn jb6_purchase_recovery_saves_receipt_without_publishing_and_uses_it_for_expiry() {
     let (store, mut api) = b947_invoice_intent(false);
     let mut local = recovery_local(&store);
-    let view = local.store().unwrap().procurement_view();
+    let view = local.store().unwrap().procurement_report();
     let start = api.now_millis();
     let invoice = fixtures::payment(11);
     let expiry = store
@@ -371,7 +371,7 @@ fn jb6_purchase_recovery_saves_receipt_without_publishing_and_uses_it_for_expiry
         assert_eq!(purchase.invoice_history_at_ms, Some(saved));
         assert!(purchase.invoice_history_ids.is_empty());
         assert_eq!(store.next - next, u64::from(appended));
-        assert_eq!(store.procurement_view(), view);
+        assert_eq!(store.procurement_report(), view);
         assert!(report.is_none(), "receipt time {at}, saved {saved}");
     }
 
@@ -413,7 +413,7 @@ fn jb6_purchase_recovery_publishes_state_status_and_actionable_error() {
     );
     let (report, outcome) = recovery_report(&mut local, &mut api);
     let report = report.unwrap();
-    assert_eq!(report["procurement"], store.procurement_view());
+    assert_eq!(report["procurement"], store.procurement_report());
     assert_eq!(report["error"], outcome.unwrap_err());
     assert_ne!(
         report["error"],

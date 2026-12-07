@@ -258,6 +258,9 @@ const handle = task_details => {
 await handle(recentDetail);
 await handle(first);
 await handle({...first, machine: 'fixture'});
+await handle({...first, history: 'purchases'});
+await handle({...first, history: 'unknown'});
+await handle({...first, machine: 'fixture', history: 'purchases'});
 await handle({...first, id: recent.id});
 await handle({...first, page: -1});
 await handle({...first, page: 0x100000000});
@@ -267,9 +270,10 @@ dispatch.pageVisible = true;
 dispatch.retirementRequested = true;
 await handle(first);
 assert.deepEqual(calls, [
-  [2n, recent.id, undefined, undefined, recentDetail.request],
-  [2n, undefined, 0, undefined, first.request],
-  [2n, undefined, 0, 'fixture', first.request],
+  [2n, recent.id, undefined, undefined, undefined, recentDetail.request],
+  [2n, undefined, 0, undefined, undefined, first.request],
+  [2n, undefined, 0, 'fixture', undefined, first.request],
+  [2n, undefined, 0, undefined, 'purchases', first.request],
 ]);
 
 const machine = 'fixture';
