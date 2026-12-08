@@ -53,11 +53,26 @@
       # break that build, so the shell names the unwrapped one.
       wasmClang = pkgs.llvmPackages.clang-unwrapped;
       wasmLlvm = pkgs.llvmPackages.llvm;
+
+      checkTools = with pkgs; [
+        git
+        python3
+        nodejs
+        openssl
+        chromium
+        util-linux.bin
+      ];
+      browserHook = ''
+        export CHROME="''${CHROME-${pkgs.chromium}/bin/chromium}"
+      '';
     in
     {
       devShells.${system} = {
         # `nix develop -c cargo clippy --locked --all-targets -- -D warnings`
-        default = pkgs.mkShell { packages = [ buildRust ]; };
+        default = pkgs.mkShell {
+          packages = [ buildRust ] ++ checkTools;
+          shellHook = browserHook;
+        };
 
         # `nix develop .#web -c cargo clippy --locked -p tau-web --target wasm32-unknown-unknown ...`
         web = pkgs.mkShell {
@@ -67,7 +82,8 @@
             wasmLlvm
             pkgs.binaryen
             pkgs.brotli
-          ];
+          ] ++ checkTools;
+          shellHook = browserHook;
           CC_wasm32_unknown_unknown = "${wasmClang}/bin/clang";
           AR_wasm32_unknown_unknown = "${wasmLlvm}/bin/llvm-ar";
         };
