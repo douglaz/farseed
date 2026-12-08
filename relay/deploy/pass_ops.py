@@ -5,7 +5,7 @@ import json
 import re
 import tomllib
 
-from relay_ops import (CONFIG, PASSES, UNIT, SERVICE, Refused, System, check_rule,
+from relay_ops import (BINARY, CONFIG, PASSES, UNIT, SERVICE, Refused, System, check_rule,
                        hash_argument, mask, require, sha, valid_key)
 
 # Copied exactly from relay/src/policy.rs:63-82 (V4_DENY).
@@ -31,6 +31,19 @@ V4_DENY = (
 )
 
 
+# The relay's AnyHostLimits (relay/src/lib.rs): each settable limit with its range, and the
+# longest any-address lifetime in seconds, counted from the relay's load.
+ANY_LIMITS = (('new_destinations', 1, 60), ('new_destination_window', 900, 86_400),
+              ('connections', 1, 32))
+ANY_LIFETIME = 31 * 24 * 3600
+FIELDS = {'key', 'hosts', 'expiry', 'revoked', 'any_host'} | {name for name, _, _ in ANY_LIMITS}
+HOST_MODES = ('issue', 'revoke')
+ANY_MODES = ('issue-any', 'revoke-any', 'remove-any')
+# relay/src/lib.rs ANY_HOST_REFUSED: present only in a relay binary that loads any-address records.
+ANY_MARKER = b'invalid any-address pass'
+ANY_DEFAULTS = {'new_destinations': 30, 'new_destination_window': 900, 'connections': 16}
+
+
 def records(data):
     file = tomllib.loads(data.decode())
     require(set(file) == {'passes'} and isinstance(file['passes'], list), 'invalid pass file')
@@ -38,14 +51,21 @@ def records(data):
     require(len(passes) <= 128, 'too many passes')
     keys, hosts = set(), set()
     for record in passes:
-        require(isinstance(record, dict) and set(record) <= {'key', 'hosts', 'expiry', 'revoked'}
+        require(isinstance(record, dict) and set(record) <= FIELDS
                 and {'key', 'hosts', 'expiry'} <= set(record), 'invalid pass record')
         require(valid_key(record['key']), 'invalid pass key')
         require(type(record['expiry']) is int and 0 < record['expiry'] <= 2**64 - 1
                 and type(record.get('revoked', False)) is bool, 'invalid pass values')
-        require(isinstance(record['hosts'], list) and 1 <= len(record['hosts']) <= 16
-                and all(isinstance(host, str) and host for host in record['hosts']),
-                'invalid pass hosts')
+        if 'any_host' in record:
+            # Stated in so many words: any_host = true with hosts = [], limits in range.
+            require(record['any_host'] is True and record['hosts'] == []
+                    and all(type(record.get(name, low)) is int and low <= record.get(name, low) <= high
+                            for name, low, high in ANY_LIMITS), 'invalid any-address pass')
+        else:
+            require(not any(name in record for name, _, _ in ANY_LIMITS), 'invalid any-address pass')
+            require(isinstance(record['hosts'], list) and 1 <= len(record['hosts']) <= 16
+                    and all(isinstance(host, str) and host for host in record['hosts']),
+                    'invalid pass hosts')
         require(record['key'] not in keys, 'duplicate pass key')
         keys.add(record['key'])
         for host in record['hosts']:
@@ -71,7 +91,13 @@ def write_toml(passes):
     lines = []
     for record in passes:
         lines += ['[[passes]]', 'key = ' + json.dumps(record['key']),
-                  'hosts = ' + json.dumps(record['hosts']), 'expiry = ' + str(record['expiry'])]
+                  'hosts = ' + json.dumps(record['hosts'])]
+        if 'any_host' in record:
+            lines.append('any_host = ' + str(record['any_host']).lower())
+        lines.append('expiry = ' + str(record['expiry']))
+        for name, _, _ in ANY_LIMITS:
+            if name in record:
+                lines.append(f'{name} = {record[name]}')
         if 'revoked' in record:
             lines.append('revoked = ' + str(record['revoked']).lower())
         lines.append('')
@@ -82,9 +108,11 @@ def write_toml(passes):
 
 
 def validate_parameters(params):
-    require(params['mode'] in ('issue', 'revoke'), 'invalid mode')
+    require(params['mode'] in HOST_MODES + ANY_MODES, 'invalid mode')
     require(valid_key(params['key']) and valid_key(params['standing_key']), 'invalid x-only key')
     require(params['key'] != params['standing_key'], 'standing key protected')
+    if params['mode'] in ANY_MODES:
+        return validate_any(params)
     try:
         address = ipaddress.IPv4Address(params['address'])
     except ipaddress.AddressValueError:
@@ -105,15 +133,82 @@ def validate_parameters(params):
     return str(address)
 
 
+def validate_any(params):
+    require(params.get('address') is None and not params.get('deny_cidr'),
+            'any-address modes take no address or deny CIDR')
+    require(params['timeout'] > 0, 'invalid time limits')
+    hash_argument(params['expect_binary_sha256'])
+    if params['mode'] == 'issue-any':
+        require(type(params['max_days']) is int and 0 < params['max_days'] <= ANY_LIFETIME // 86400,
+                'max-days must be greater than 0 and at most 31')
+    # Every mode names the exact record: revoke-any and remove-any match it before changing it.
+    require(type(params['expiry_unix']) is int and params['expiry_unix'] > 0,
+            params['mode'] + ' requires expiry-unix')
+    for name, low, high in ANY_LIMITS:
+        require(type(params[name]) is int and low <= params[name] <= high,
+                f'{name} must be from {low} to {high}')
+    return None
+
+
+def any_record(params):
+    """The exact record issue-any publishes, and the one revoke-any and remove-any match."""
+    record = dict(key=params['key'], hosts=[], any_host=True, expiry=params['expiry_unix'])
+    record.update((name, params[name]) for name, _, _ in ANY_LIMITS)
+    record['revoked'] = False
+    return record
+
+
+def check_any_support(system):
+    # A binary from before the any-address pass refuses the whole file: the running one at
+    # this reload, the installed one at the next start.
+    require(ANY_MARKER in system.running_binary(), 'running relay does not load any-address records')
+    require(ANY_MARKER in system.read(BINARY), 'installed relay does not load any-address records')
+
+
 def validate_expiry(params, now):
-    if params['mode'] == 'issue':
+    if params['mode'] in ('issue', 'issue-any'):
         expiry = params['expiry_unix']
         require(type(expiry) is int and expiry > now + 600, 'expiry must exceed now plus 600 seconds')
+    if params['mode'] == 'issue':
         require(expiry <= now + params['max_hours'] * 3600, 'expiry exceeds max-hours')
+    if params['mode'] == 'issue-any':
+        require(expiry <= now + params['max_days'] * 86400, 'expiry exceeds max-days')
+
+
+def plan_any(params, passes, now):
+    result = copy.deepcopy(passes)
+    found = [record for record in result if record['key'] == params['key']]
+    current = found[0] if found else None
+    require(current is None or 'any_host' in current, 'key already recorded')
+    if params['mode'] == 'issue-any':
+        record = any_record(params)
+        if current is None:
+            result.append(record)
+            return result, [], False, record['expiry']
+        # Refused while the revoked record is published; remove-any ends this guard.
+        require(not current.get('revoked', False), 'key revoked: issue a new key')
+        if current == record and live(current, now):
+            return result, [], True, record['expiry']
+        result[result.index(current)] = record
+        return result, [], False, record['expiry']
+    # The named record exactly as issue-any wrote it, so a dry run shows the exact text.
+    revoked = dict(any_record(params), revoked=True)
+    require(current in (any_record(params), revoked), 'exact pass record absent')
+    if params['mode'] == 'revoke-any':
+        if current == revoked:
+            return result, [], True, current['expiry']
+        current['revoked'] = True
+        return result, [], False, current['expiry']
+    require(current == revoked, 'any-address pass not revoked: revoke it first')
+    result.remove(current)
+    return result, [], False, current['expiry']
 
 
 def plan(params, passes, own_public, now):
     address = validate_parameters(params)
+    if params['mode'] in ANY_MODES:
+        validate_expiry(params, now)
+        return plan_any(params, passes, now)
     require(address not in [str(ipaddress.ip_address(ip)) for ip in own_public],
             'address belongs to relay')
     validate_expiry(params, now)
@@ -151,6 +246,8 @@ def perform(system, params, emit=print):
     require(re.search(r'^ExecReload=/bin/kill -HUP \$MAINPID\s*$', unit, re.M),
             'ExecReload missing')
     check_rule(system)
+    if params['mode'] == 'issue-any':
+        check_any_support(system)
     before_data = system.read(PASSES)
     before = records(before_data)
     now = system.now()
@@ -159,14 +256,21 @@ def perform(system, params, emit=print):
     require(config.get('pass_file') == PASSES, 'configured pass file mismatch')
     require(isinstance(config.get('own_public'), list) and config['own_public'], 'own_public missing')
     after, tombstones, already, expiry = plan(params, before, config['own_public'], now)
+    # The relay refuses an any-address expiry later than its load time plus the lifetime.
+    require(all(record['expiry'] <= now + ANY_LIFETIME for record in after if 'any_host' in record),
+            'any-address expiry beyond lifetime')
     n = len(after)
     m = sum(live(record, now) for record in after)
-    summary = (f"mode={params['mode']} key={params['key'][:8]} address={mask(params['address'])} "
+    address = 'any' if params['mode'] in ANY_MODES else mask(params['address'])
+    summary = (f"mode={params['mode']} key={params['key'][:8]} address={address} "
                f'expiry={expiry} N={n} M={m}')
     emit(summary)
     emit('standing before=' + standing_before)
     emit('file before=' + sha(before_data))
-    if already:
+    # A published revocation is not proof the running relay applied it: an interrupted run may
+    # have stopped before its reload. So an already revoked any-address record is re-applied.
+    reapply = already and params['mode'] == 'revoke-any'
+    if already and not reapply:
         emit('standing after=' + standing_before)
         emit('file after=' + sha(before_data))
         emit('ALREADY ' + summary)
@@ -181,7 +285,13 @@ def perform(system, params, emit=print):
         emit(f"tombstone key={record['key'][:8]} address={mask(params['address'])}")
     # Refuse if another writer changed the file before publication.
     require(system.read(PASSES) == before_data, 'pass file changed before write')
-    cursor = system.atomic_pass(data, system.cursor)
+    if reapply:
+        # Nothing is written: confirm the reload against the file as published.
+        data = before_data
+        cursor = system.cursor()
+        emit('REAPPLY published revocation: reload without writing')
+    else:
+        cursor = system.atomic_pass(data, system.cursor)
     emit('file after=' + sha(data))
     emit('standing after=' + standing_after)
     system.run('systemctl', 'reload', SERVICE)

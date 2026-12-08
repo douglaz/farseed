@@ -19,8 +19,9 @@ own_public = ["203.0.113.10"]
 The exact URL, including its slash, appears in the challenge and must match AUTH.
 The listener must be loopback. The one startup line reports its actual address,
 including when port zero is requested. Configuration errors contain no record
-values. Connections write nothing to stdout, stderr or files. Each completed pass
-reload writes one outcome line to stderr, as described below.
+values. Connections write nothing to stdout, stderr or files, except the
+rate-limited limit lines of an any-address pass described below. Each completed
+pass reload writes one outcome line to stderr, as described below.
 
 The pass file is TOML:
 
@@ -40,6 +41,102 @@ on every attempt. Empty files use `passes = []`. Registration of a forbidden
 literal, failing DNS, or any forbidden DNS answer prevents startup. All ports on a
 recorded host are eligible. There are no purchase, recording or signed revocation
 endpoints.
+
+### The any-address pass (interim)
+
+An any-address pass admits any public address, within the limits below, for one
+key. It is an interim measure: it exists so a newly rented machine needs no
+hand-recorded pass before the app can reach it, until signed destination
+recording exists. It must be stated in so many words, with `hosts = []`:
+
+```toml
+[[passes]]
+key = "<64 lowercase hex characters: x-only public key>"
+hosts = []
+any_host = true
+expiry = 1800000000
+new_destinations = 30          # optional
+new_destination_window = 900   # optional, seconds
+connections = 16               # optional
+revoked = false
+```
+
+`any_host = false`, a host in `hosts`, a missing `hosts`, and a limit field on a
+record without `any_host = true` are refused, as are every refusal above
+(unknown fields, wildcards or `0.0.0.0/0` as a host, an empty `hosts` without
+`any_host`, a missing or zero expiry). Keys stay unique, so a pass file holds at
+most one any-address pass per key. Its expiry must be no later than the time of
+the load or reload that validates it plus 31 days: the relay is offered for
+30 days, with one day of margin for issuing ahead; an extension is a re-issued
+record, again at most 31 days ahead.
+
+| Limit | Default | Settable range | Refusal |
+|---|---|---|---|
+| Port | 22 | fixed | `destination` |
+| Destination form | address literal; no name is resolved | fixed | `destination` |
+| Address policy | every refusal above, after mapping | fixed | `address` |
+| New destinations per window | 30 | 1 to 60 | `destination` |
+| Window | 900 s | 900 to 86400 s | |
+| Concurrent connections per key | 16 of the relay's 64 | 1 to 32 | `pace` |
+| Per-destination pacing | 1 s spacing, 200 per 15 min | unchanged | `pace` |
+| Lifetime | 31 days from load | fixed maximum | load refused |
+
+The address policy applies to the literal as written: IPv4-mapped, IPv4-compatible,
+NAT64, 6to4 and Teredo forms all lie outside the permitted IPv6 space or in a denied
+range, so they are refused even when the embedded IPv4 address is public. The path
+grammar already refuses alternate spellings such as `127.1` or `::FFFF:7f00:1`.
+
+The new-destination window counts distinct destination addresses admitted for the
+key, each by its latest admission: an address admitted within the window does not
+count again, and leaves the window once a full window passes without admitting it.
+A new address is refused while the window holds the limit. Only completed
+admissions add an address, so a refused request (bad AUTH, no pass, wrong port, a
+name, a forbidden address, a full window or connection cap, pacing) never grows
+the table. Each key holds at most its limit, and the whole relay at most 7680
+addresses (128 passes times 60). The table lives in memory only and keeps
+nothing older than the key's current window; a successful reload applies a
+changed window at once. It survives reloads, including a re-issued, dropped and
+re-added or refused pass, so a reload refunds nothing. Lowering a limit by reload
+admits repeats only until the window drains.
+
+The connection cap counts admitted sessions of the key from admission until the
+connection ends for any reason (client close, protocol error, destination EOF,
+failed or timed-out dial, idle timeout, a client that leaves mid-dial). Sessions
+of host passes are counted too, but no cap applies to them. Lowering the cap by
+reload leaves open sessions running.
+
+The refusals keep the /v1 reason strings: a full window refuses with
+`destination` (the address is not admissible for this pass now) and the
+connection cap with `pace`. A client that asked for port 22 and an address
+literal can show `destination` as "too many new machines on this relay in the
+last 15 minutes" and `pace` as "relay busy, retry shortly"; the latter also
+covers per-destination pacing.
+
+When the window or the connection cap refuses a request, the relay writes one of
+these lines to stderr, at most once per limit per minute:
+
+```text
+limit reached: new destinations
+limit reached: connections
+```
+
+The lines carry no key, address, count or client detail. Nothing else is written
+per connection. As a result, afterwards nobody can establish which client, which
+app user, which destination or exactly when: only that a limit tripped within a
+given minute. Because the deployment's key is the same for every user, a line
+says nothing about who caused it.
+
+**What it does not protect against.** The key is served to every user of the
+app, so anyone can copy it. With the defaults, whoever holds it can reach port 22
+on up to 30 new public addresses per 15 minutes (2880 a day; 5760 at the 60
+maximum), dial each up to 200 times per 15 minutes, and hold 16 connections at
+once. That is enough for SSH password guessing against a few thousand hosts a day
+from the relay's address, with abuse reports landing on the relay host. It is
+also enough to deny the app to everyone else: holding the 16 connections, or
+spending the 30 new destinations every 15 minutes, refuses every other user.
+There is no bandwidth limit. Revoking the pass stops new sessions for every user
+at once; a new key needs a new app build. Open sessions continue until they end
+or the relay restarts.
 
 Replace the configured pass file atomically (write a temporary file, then rename
 it over the configured file) and send SIGHUP (`systemctl reload tau-relay`) to
@@ -100,6 +197,7 @@ Local PoC decisions are collected in `PocLimits`, separate from profile timing:
 | Connections | 64; excess accepted sockets are dropped before upgrade |
 | Pass file/config | 256 KiB each; at most 128 passes, 16 hosts per pass |
 | Counter sweep | 1 s; expired timestamps also pruned on admission |
+| Any-address pass | `AnyHostLimits`; see "The any-address pass (interim)" |
 
 These caps suit a 1 vCPU / 1 GiB host and are local operating bounds, not a
 resolution of the upstream destination-cap question. Profile `auth_skew`,
@@ -280,6 +378,61 @@ and read no operator binary or trust files. They print the remote program with
 sensitive parameter placeholders and the local plan; actual counts, tombstones
 and idempotence need the locked remote snapshot. Dry-run previews are deliberately
 non-executable. These scripts never read a file with mode 0600.
+
+The same script issues, revokes and removes the deployment's any-address pass,
+under the same lock, preflight, publication and confirmation rules:
+
+```sh
+python3 relay/deploy/issue-pass.py issue-any --dry-run \
+  --host relay.example.net --known-hosts /operator/known_hosts \
+  --identity /operator/ssh_key --key "$APP_RELAY_KEY" \
+  --expiry-unix "$EXPIRY_UNIX" --standing-key "$STANDING_KEY" \
+  --expect-binary-sha256 "$REVIEWED_ANY_ADDRESS_BINARY_SHA256"
+```
+
+`issue-any` writes every field explicitly: `--new-destinations` (default 30, 1
+to 60), `--new-destination-window` (900, 900 to 86400 seconds) and
+`--connections` (16, 1 to 32). `--max-days` defaults to 30 and may not exceed 31;
+the expiry must exceed the host's time by 600 seconds and be no later than that
+time plus `--max-days`. These modes take no `--address` or `--deny-cidr`. An
+exact live record returns `ALREADY`; a different expiry or limits for the same
+key replaces that key's unrevoked any-address record in place, which is how the
+pass is extended. A key already on a machine pass, and the standing key, are
+refused. Before publishing, `issue-any` also requires both the running
+executable and the installed `/usr/local/bin/tau-relay` to contain the relay's
+any-address refusal text (`ANY_HOST_REFUSED` in `relay/src/lib.rs`), so it never
+publishes a record that a binary from before the any-address pass would refuse,
+at this reload or at the next start.
+
+`revoke-any` and `remove-any` name the exact record, with the same
+`--expiry-unix` and limit flags it was issued with, and refuse unless the
+published record is exactly the text `issue-any` wrote (a hand-written record
+is not matched). `revoke-any` sets `revoked = true`. If the published record is
+already revoked, it writes nothing but still sends one reload and confirms it
+(`REAPPLY`), because an interrupted earlier run may have published the
+revocation without the relay applying it. `remove-any` deletes the record and
+requires it to be revoked first, expired or not. The dry run prints the exact
+record: the one `issue-any` would publish, the record after revocation, or the
+record to remove. The full key is included, because the key is served to every
+user of the app and is not secret. Output shows the mode, `address=any`, eight
+key characters, expiry and counts.
+
+Anyone may hold a copy of a revoked any-address key, so a revoked key should
+never come back. `issue-any` refuses a key while its revoked record is still
+published. `remove-any` deletes that record, which a rollback needs, and after
+that the scripts no longer know the key was revoked: not issuing it again is
+the operator's duty.
+
+A relay binary from before the any-address pass refuses the whole pass file when
+it holds such a record, revoked or not. `upgrade.py` therefore refuses an
+upgrade or a rollback while the pass file holds one, before changing anything,
+because a rollback would restart such a binary on that file. Revoke and remove
+the record first, or pass `--old-binary-reads-any-address` when the binary a
+rollback would restore is itself one that loads it. The upgrade to this binary,
+then, is: upgrade on the current pass file, confirm, then `issue-any`. The
+rollback is: `revoke-any`, `remove-any`, then `upgrade.py --rollback`. A restart
+also loses the in-memory new-destination windows and connection counts along
+with pacing, so it refunds a window.
 
 Offline script tests use a temporary root and fake service, journal, firewall and
 running-executable readers; they invoke no real service or network commands:

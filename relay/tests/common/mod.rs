@@ -141,6 +141,7 @@ impl Fixture {
             hosts: vec![HOST.to_owned()],
             expiry: NOW + 10000,
             revoked: false,
+            any_host: None,
         };
         let relay = Relay {
             url: URL.to_string(),
