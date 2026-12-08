@@ -24,6 +24,7 @@ use russh::{Channel, ChannelId};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -107,6 +108,11 @@ impl Sshd {
     #[cfg(test)]
     pub async fn cleanup(&self) -> bool {
         self.cleanup_at(None).await
+    }
+
+    /// Stops accepting connections, so nothing can reach this sshd from then on.
+    pub fn stop_listening(&self) {
+        self.listener.abort();
     }
 
     pub async fn cleanup_at(&self, site: Option<&'static str>) -> bool {
@@ -758,6 +764,9 @@ impl SessionGate {
 pub struct Relay {
     /// Only the provisioning fixture maps the documentation address to its own local sshd.
     pub fixture_port: Arc<Mutex<Option<u16>>>,
+    /// A machine outside the fixture on loopback: when set, the documentation address's SSH
+    /// port maps to it and every other destination, the fixture's own sshd included, is refused.
+    pub machine: Arc<Mutex<Option<SocketAddr>>>,
     pub session_gate: Arc<SessionGate>,
     /// `wss://127.0.0.1:<port>/`, the URL the AUTH's `relay` tag must name.
     pub url: String,
@@ -773,6 +782,7 @@ pub struct Relay {
 
 struct RelayState {
     fixture_port: Arc<Mutex<Option<u16>>>,
+    machine: Arc<Mutex<Option<SocketAddr>>>,
     session_gate: Arc<SessionGate>,
     url: String,
     passes: Arc<Mutex<Vec<Pass>>>,
@@ -800,8 +810,10 @@ pub async fn relay(seen: Observed, tls: TlsAcceptor, passes: Vec<Pass>, hold: bo
     }));
     let session_gate = Arc::new(SessionGate::default());
     let fixture_port = Arc::new(Mutex::new(None));
+    let machine = Arc::new(Mutex::new(None));
     let state = Arc::new(RelayState {
         fixture_port: fixture_port.clone(),
+        machine: machine.clone(),
         session_gate: session_gate.clone(),
         url: url.clone(),
         passes: Arc::new(Mutex::new(passes)),
@@ -855,6 +867,7 @@ pub async fn relay(seen: Observed, tls: TlsAcceptor, passes: Vec<Pass>, hold: bo
     });
     Relay {
         fixture_port,
+        machine,
         session_gate,
         url,
         pace,
@@ -1028,6 +1041,27 @@ where
     }
 }
 
+/// Where the relay dials for an accepted destination, or `None` to refuse it. A machine outside
+/// the fixture takes only the documentation address's SSH port, so no destination reaches the
+/// fixture's own sshd. Otherwise the provisioning fixture maps that address, and its own loopback
+/// port, to its sshd; without either the destination is dialled as named.
+fn dial_address(
+    machine: Option<SocketAddr>,
+    fixture_port: Option<u16>,
+    host: &str,
+    port: u16,
+) -> Option<String> {
+    let documented = host == "192.0.2.10" && port == 22;
+    match (machine, fixture_port) {
+        (Some(machine), _) => documented.then(|| machine.to_string()),
+        (None, Some(own)) if documented || (host == "127.0.0.1" && port == own) => {
+            Some(format!("127.0.0.1:{own}"))
+        }
+        (None, Some(_)) => None,
+        (None, None) => Some(format!("{host}:{port}")),
+    }
+}
+
 async fn relay_connection(mut ws: Ws, path: &str, state: &RelayState, log: &Log) {
     use base64::Engine;
     let Some(path) = destination(path) else {
@@ -1081,14 +1115,10 @@ async fn relay_connection(mut ws: Ws, path: &str, state: &RelayState, log: &Log)
     // not forwarded (WIR-8), even one that is ready when the dial completes (`pre_ok`). WIR-8
     // says nothing of a text frame here, so it is logged and otherwise ignored.
     let fixture_port = *state.fixture_port.lock().unwrap();
-    let address = match fixture_port {
-        Some(port) if path.0 == "192.0.2.10" && path.1 == 22 => format!("127.0.0.1:{port}"),
-        Some(port) if path.0 == "127.0.0.1" && path.1 == port => format!("127.0.0.1:{port}"),
-        Some(_) => {
-            close(&mut ws, 1008, log).await;
-            return;
-        }
-        None => format!("{}:{}", path.0, path.1),
+    let machine = *state.machine.lock().unwrap();
+    let Some(address) = dial_address(machine, fixture_port, &path.0, path.1) else {
+        close(&mut ws, 1008, log).await;
+        return;
     };
     log.event(Event::Dial(address.clone()));
     let dial = async {
@@ -1336,6 +1366,49 @@ fn closes_without_status(data: &[u8]) -> bool {
         .expect("command operand");
     data.starts_with(b"# tau-web job launch ")
         && std::str::from_utf8(data).is_ok_and(|text| text.lines().any(|line| line == command_line))
+}
+
+#[cfg(test)]
+mod dial_tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_takes_only_the_documented_ssh_port_and_never_the_fixture_sshd() {
+        let machine: SocketAddr = "127.0.0.1:40022".parse().unwrap();
+        let ipv6: SocketAddr = "[::1]:40023".parse().unwrap();
+        assert_eq!(
+            dial_address(Some(machine), Some(5000), "192.0.2.10", 22).as_deref(),
+            Some("127.0.0.1:40022")
+        );
+        assert_eq!(
+            dial_address(Some(ipv6), None, "192.0.2.10", 22).as_deref(),
+            Some("[::1]:40023")
+        );
+        for (host, port) in [
+            ("127.0.0.1", 5000),
+            ("127.0.0.1", 40022),
+            ("192.0.2.10", 2222),
+            ("192.0.2.11", 22),
+        ] {
+            for own in [Some(5000), None] {
+                assert_eq!(dial_address(Some(machine), own, host, port), None);
+            }
+        }
+        // Without a machine the provisioning fixture keeps its own mapping.
+        assert_eq!(
+            dial_address(None, Some(5000), "192.0.2.10", 22).as_deref(),
+            Some("127.0.0.1:5000")
+        );
+        assert_eq!(
+            dial_address(None, Some(5000), "127.0.0.1", 5000).as_deref(),
+            Some("127.0.0.1:5000")
+        );
+        assert_eq!(dial_address(None, Some(5000), "127.0.0.1", 40022), None);
+        assert_eq!(
+            dial_address(None, None, "127.0.0.1", 40022).as_deref(),
+            Some("127.0.0.1:40022")
+        );
+    }
 }
 
 #[cfg(test)]

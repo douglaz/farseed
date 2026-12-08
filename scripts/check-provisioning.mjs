@@ -3,16 +3,40 @@ import {minimum} from './completion-page.mjs';
 import {purchaseSnapshot} from './layout-page.mjs';
 const layoutProof=process.env.TAU_LAYOUT_PROOF==='1';
 import {createServer} from 'node:https';
-import {readFile, writeFile, mkdtemp, rm, mkdir} from 'node:fs/promises';
+import {readFile, writeFile, mkdtemp, rm, mkdir, open, rename} from 'node:fs/promises';
 import {spawn, spawnSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
-import {join, resolve} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {digest, publicIdentity, verifyRequest, acceptRequest, IdenticalReplay, fixtureAuthorization, signatureForms} from './provisioning-protocol.mjs';
 import {banner, closeBrowser, fixtureAddresses, localBrowserDirectory, localBrowserFlags, requireFixtureExit, serveLocalLink, stopFixture} from './local-fixture.mjs';
+import {OptionError, ed25519Line, machineHostKey, parseServeOptions} from './serve-options.mjs';
+import {MODEL_SCRIPT_BYTES, ModelScriptError, parseModelScript} from './model-script.mjs';
 
 const scenario=process.argv[2]??'fixed';
 const serving = scenario === 'serve';
+let serveOptions = null;
+if (serving) {
+  try {
+    serveOptions = parseServeOptions(process.argv.slice(3));
+  } catch (error) {
+    if (!(error instanceof OptionError)) throw error;
+    console.error(`serve: ${error.message}`);
+    process.exit(2);
+  }
+}
+// With --machine-ssh the purchased machine is outside the fixture, on loopback.
+const machineSsh = serveOptions?.machine_ssh ?? null;
+if (machineSsh) {
+  // The page's own host-key rule, before anything starts: a key it would refuse never gets published.
+  const checked = spawnSync(process.env.TAU_POC_TRACER ?? 'target/debug/tracer', ['check-host-key', serveOptions.machine_host_key],
+    {encoding:'utf8', stdio:['ignore', 'pipe', 'ignore']});
+  if (checked.status !== 0 || checked.stdout.trim() !== machineHostKey(serveOptions.machine_host_key).fingerprint_sha256) {
+    console.error('serve: --machine-host-key is not an Ed25519 host key the page accepts');
+    process.exit(2);
+  }
+}
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const localJourney = serving || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney));
 const setupCommand = localJourney
@@ -85,7 +109,7 @@ await mkdir('target',{recursive:true});
 temp=await mkdtemp(process.env.TMPDIR?join(process.env.TMPDIR,'provisioning-'):resolve('target/provisioning-'));
 const check=(condition,label)=>assert.ok(condition,label);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const image={id:3,distribution:'archlinux',flavour:'base',version:'rolling',release_date:'2026-10-01T00:00:00Z',cpu_arch:'x86_64',default_username:'arch',encrypted:false,popularity:0.1};
+const image={id:3,distribution:'archlinux',flavour:'base',version:'rolling',release_date:'2026-10-01T00:00:00Z',cpu_arch:'x86_64',default_username:machineSsh?serveOptions.machine_user:'arch',encrypted:false,popularity:0.1};
 const region={id:1,name:'Dublin fixture',country_code:'IE',company_id:1};
 const london={id:2,name:'London fixture',country_code:'GB',company_id:1};
 const cost={id:1,name:'Monthly',currency:planCurrency,amount:planCurrency==='BTC'?1000000:1200,other_price:[],interval_amount:1,interval_type:'month'};
@@ -146,7 +170,7 @@ qualification: try {
   const pem=spawnSync('openssl',['x509','-in',cert,'-pubkey','-noout'],{encoding:'utf8'});check(pem.status===0,'certificate public key');
   const der=spawnSync('openssl',['pkey','-pubin','-outform','DER'],{input:pem.stdout});check(der.status===0,'certificate public encoding');
   const spki=digest(der.stdout).toString('base64');
-  const fixtureArgs = localJourney ? ['poc-fixtures', 'purchase'] : ['poc-fixtures'];
+  const fixtureArgs = localJourney ? ['poc-fixtures', 'purchase', ...(machineSsh ? ['--machine-ssh', machineSsh] : [])] : ['poc-fixtures'];
   fixture=spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer',fixtureArgs,{stdio:['pipe','pipe','inherit']});
   const lines=createInterface({input:fixture.stdout}),responses=[],pending=[];
   lines.on('line',line=>{const value=JSON.parse(line),r=pending.shift();r?r(value):responses.push(value);});
@@ -160,6 +184,33 @@ qualification: try {
     paymentMarks++;
   };
   const [algorithm,blob]=fixtureInfo.host_key.split(' ');hostPin=fixtureInfo.pin;hostKey={key_type:algorithm,public_key:blob,fingerprint_sha256:hostPin};
+  if (machineSsh) {
+    // Publish the machine's own host key, its fingerprint computed from the key bytes.
+    hostKey = machineHostKey(serveOptions.machine_host_key);
+    hostPin = hostKey.fingerprint_sha256;
+  }
+  // Publish the app's registered public key for a machine outside the fixture: a complete
+  // file, mode 0644, replaced in one rename.
+  const writeAuthorizedKey = async key => {
+    const path = serveOptions.authorized_key_out;
+    const temporary = join(dirname(path), `.${basename(path)}.${randomBytes(8).toString('hex')}.tmp`);
+    const handle = await open(temporary, 'wx', 0o644);
+    try {
+      await handle.writeFile(key + '\n');
+      await handle.chmod(0o644);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await rename(temporary, path);
+    } catch (error) {
+      await rm(temporary, {force: true});
+      throw error;
+    }
+    console.log(`Fixture wrote the registered SSH public key to ${path}`);
+  };
+  let modelScript = null;
   const providerHandler=async(req,res)=>{
     if(req.socket.localPort!==provider.address().port)alternateContacts++;
     const requestOrigin=`https://127.0.0.1:${req.socket.localPort}`;
@@ -177,8 +228,24 @@ qualification: try {
         const request=JSON.parse(body);const encoded=JSON.stringify(request);
         for(const value of [secret,other,...authForms,...(scenario==='relay-deployment'?relayForms:[])])check(!encoded.includes(value),'no provider or deployment relay credential in model context');
         const proposing=request.tools.length===1&&request.tools[0].function.name==='propose_declaration';
-        const tool=proposing?'propose_declaration':modelCalls++===0?'exec':'done';
-        const argumentsValue=proposing?{machine:'machine-a',declaration}:tool==='exec'?{machine:'machine-a',command:setupCommand}:{machine:'machine-a'};
+        let tool,argumentsValue;
+        if (modelScript) {
+          // A set script answers in order, once each, whatever the page offers.
+          const reply = modelScript.replies[modelScript.next];
+          if (!reply) {
+            console.log(`Fixture model script exhausted after ${modelScript.replies.length} replies; model request refused`);
+            res.writeHead(409, {'Content-Type':'application/json'}).end(JSON.stringify({error:{message:
+              'the fixture model script is exhausted; set a new script for the next session'}}));
+            return;
+          }
+          modelScript.next++;modelCalls++;tool=reply.tool;
+          argumentsValue=tool==='propose_declaration'?{machine:'machine-a',declaration:reply.declaration??declaration}
+            :tool==='exec'?{machine:'machine-a',command:reply.command}:{machine:'machine-a'};
+          console.log(`Fixture model script reply ${modelScript.next} of ${modelScript.replies.length}: ${tool}`);
+        } else {
+          tool=proposing?'propose_declaration':modelCalls++===0?'exec':'done';
+          argumentsValue=proposing?{machine:'machine-a',declaration}:tool==='exec'?{machine:'machine-a',command:setupCommand}:{machine:'machine-a'};
+        }
         res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[{id:'call-'+modelCalls,type:'function',function:{name:tool,arguments:JSON.stringify(argumentsValue)}}]}}]}));return;
       }
       const publicKey=JSON.parse(Buffer.from(req.headers.authorization.slice(6),'base64')).pubkey;
@@ -220,7 +287,11 @@ qualification: try {
         case 'POST /api/v1/ssh-key':
           check(value.key_data.startsWith('ssh-ed25519 '),'derived SSH public key');
           check(!value.key_data.includes('PRIVATE'),'no private SSH bytes');
+          // A key for the output file must be exactly one Ed25519 public key; only that line is written.
+          const publishedKey = serveOptions?.authorized_key_out ? ed25519Line(value.key_data) : null;
+          check(!serveOptions?.authorized_key_out || publishedKey, 'one Ed25519 public key for --authorized-key-out');
           if (localJourney) await control({keys:{authorized_keys:value.key_data,relay_pubkey:publicIdentity(deploymentRelay)}});
+          if (publishedKey) await writeAuthorizedKey(`${publishedKey.key_type} ${publishedKey.public_key}`);
           result={id:7,name:value.name,created:iso()};accept();effect(route);if(scenario==='registration'){res.destroy();return;}break;
         case 'GET /api/v1/ssh-key':result=[{id:7,name:'tau-0',created:iso()}];break;
         case 'GET /api/v1/vm':
@@ -302,6 +373,44 @@ if (${readinessCase}) {
         markPaid();
         res.writeHead(204).end();return;
       }
+      // The same access rule as the payment control: this loopback listener, its pinned
+      // certificate and the page's own Origin.
+      if (serving && req.method === 'POST' && req.url === '/fixture-model-script') {
+        const answer = (status, value) => res.writeHead(status, {'Content-Type':'application/json'}).end(JSON.stringify(value));
+        const refuse = reason => {console.log(`Fixture model script refused: ${reason}`);answer(400, {error:reason});};
+        if (req.headers.origin !== pageOrigin) {answer(403, {error:'the page origin is required'});return;}
+        if (!/^application\/json(;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) {
+          answer(415, {error:'the script is application/json'});return;
+        }
+        // Keep only the bound; read a little past it so the refusal is delivered, not reset.
+        const chunks = [];let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 16 * MODEL_SCRIPT_BYTES) {req.destroy();return;}
+          if (size <= MODEL_SCRIPT_BYTES) chunks.push(chunk);
+        }
+        if (size > MODEL_SCRIPT_BYTES) {refuse(`script larger than ${MODEL_SCRIPT_BYTES} bytes`);return;}
+        let replies;
+        try {
+          replies = parseModelScript(Buffer.concat(chunks));
+        } catch (error) {
+          if (!(error instanceof ModelScriptError)) throw error;
+          refuse(error.message);return;
+        }
+        const {allowed, fits} = await control({model_commands:replies.filter(reply => reply.tool === 'exec').map(reply => reply.command)});
+        const long = fits.findIndex(ok => !ok);
+        if (long >= 0) {refuse(`exec reply ${long + 1} is longer than the page can launch on the machine`);return;}
+        // Without a machine, commands reach the fixture's restricted sshd on this computer. Admit
+        // only the commands it already runs, by its own whole-wrapper comparison.
+        const refused = machineSsh ? -1 : allowed.findIndex(ok => !ok);
+        if (refused >= 0) {
+          refuse(`exec reply ${refused + 1} is not a command the fixture's restricted SSH server runs; use --machine-ssh for other commands`);
+          return;
+        }
+        modelScript = {replies, next:0};
+        console.log(`Fixture model script set: ${replies.length} replies (${replies.map(reply => reply.tool).join(', ')})`);
+        answer(200, {accepted:replies.length});return;
+      }
       if (localJourney && req.method === 'GET' && req.url === '/fixture-payment.js') {
         res.setHeader('Content-Type','text/javascript');
         res.end(`document.querySelector('#fixture-pay').addEventListener('click', async event => {
@@ -336,6 +445,14 @@ if (${readinessCase}) {
   if (localJourney) console.log('Fixture listeners '+JSON.stringify(fixtureAddresses(fixtureInfo,pageOrigin,providerOrigin)));
   if (serving) {
     console.log('Fixture settings '+JSON.stringify({...fixtureSettings,relay_key:'synthetic deployment identity'}));
+    const {no_build: _, ...options} = serveOptions;
+    console.log('Serve options '+JSON.stringify({...options,
+      machine_host_key:machineSsh?`${serveOptions.machine_host_key} (${hostPin})`:null,
+      machine_user:machineSsh?serveOptions.machine_user:null}));
+    console.log(machineSsh
+      ? `Commands run on the machine at ${machineSsh}, through the local relay. The fixture's own SSH server is closed.`
+      : 'Commands run on this computer, in the fixture\'s restricted SSH server and its temporary machine directory.');
+    console.log(`Model script control POST ${pageOrigin}/fixture-model-script; the fixed replies answer until a script is set`);
     console.log(`Synthetic inference key ${inference}`);
     console.log(`Local certificate public-key pins ${spki},${fixtureInfo.spki}`);
     await new Promise(resolve=>{
@@ -343,6 +460,9 @@ if (${readinessCase}) {
       process.once('SIGINT',stop);
       process.once('SIGTERM',stop);
     });
+    const status = await control({inspect:true});
+    console.log('Fixture SSH server on this computer '+JSON.stringify({connections:status.ssh_connections,
+      commands:status.execs.length,relay_dials:status.dials}));
     break qualification;
   }
   browser=spawn(process.env.CHROME,['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--remote-debugging-port=0','--ignore-certificate-errors-spki-list='+spki+','+fixtureInfo.spki,...(localJourney?localBrowserFlags(page.address().port):[]),'--user-data-dir='+join(temp,'profile'),'about:blank'],{stdio:['ignore','ignore','pipe'],...(localJourney ? localBrowserDirectory(temp) : {})});

@@ -2,6 +2,7 @@
 use crate::{fixtures, json};
 use serde_json::Value;
 use std::io::{BufRead, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, SystemTime};
 use tau_web::jobs::{self, Elevation};
 
@@ -22,12 +23,26 @@ pub enum LocalCommands {
 }
 
 impl LocalCommands {
-    pub fn authorize(self, data: &[u8]) -> Option<String> {
-        let script = std::str::from_utf8(data).ok()?;
-        let elevation = match self {
+    fn elevation(self) -> Elevation {
+        match self {
             Self::Purchase => Elevation::SudoNoninteractive,
             Self::Reopen => Elevation::None,
-        };
+        }
+    }
+
+    /// Whether a command the stand-in model would ask `machine-a` to run passes `authorize`: the
+    /// complete job wrapper the page sends for it, compared whole. A scripted command is checked
+    /// this way before the script is accepted, so nothing else can reach the fixture's sshd.
+    pub fn allows_model_command(self, command: &str) -> bool {
+        let id = "0".repeat(48);
+        let wrapper =
+            jobs::launch_with_elevation(&id, "machine-a", command.as_bytes(), self.elevation());
+        self.authorize(wrapper.as_bytes()).is_some()
+    }
+
+    pub fn authorize(self, data: &[u8]) -> Option<String> {
+        let script = std::str::from_utf8(data).ok()?;
+        let elevation = self.elevation();
         let body = match elevation {
             Elevation::SudoNoninteractive => script.strip_prefix("sudo -n sh -c '"),
             Elevation::None => Some(script),
@@ -67,7 +82,58 @@ impl LocalCommands {
     }
 }
 
-pub async fn run(commands: Option<LocalCommands>) -> Result<(), String> {
+/// A machine outside the fixture, for `poc-fixtures purchase --machine-ssh HOST:PORT`: only
+/// `127.0.0.1` or `[::1]`, with a nonzero port.
+pub fn machine_endpoint(text: &str) -> Result<SocketAddr, String> {
+    let address: SocketAddr = text
+        .parse()
+        .map_err(|_| format!("--machine-ssh must be 127.0.0.1:PORT or [::1]:PORT, not {text:?}"))?;
+    let loopback = match address.ip() {
+        IpAddr::V4(ip) => ip == Ipv4Addr::LOCALHOST,
+        IpAddr::V6(ip) => ip == Ipv6Addr::LOCALHOST,
+    };
+    if !loopback || address.port() == 0 {
+        return Err(format!(
+            "--machine-ssh must be 127.0.0.1:PORT or [::1]:PORT, not {text:?}"
+        ));
+    }
+    Ok(address)
+}
+
+/// The page's own rule for a purchased machine's published host key (`published_pin`), applied to
+/// `--machine-host-key "<type> <base64>"`; the fingerprint the page will pin.
+pub fn check_host_key(text: &str) -> Result<String, String> {
+    use base64::Engine;
+    use sha2::Digest;
+    let refused = || "--machine-host-key is not an Ed25519 host key the page accepts".to_string();
+    let (key_type, encoded) = text.split_once(' ').ok_or_else(refused)?;
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| refused())?;
+    let fingerprint = format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(sha2::Sha256::digest(&blob))
+    );
+    let vm = json!({"host_ssh_keys":[{"key_type":key_type,"public_key":encoded,"fingerprint_sha256":fingerprint}]});
+    tau_web::poc::provisioning::published_pin(&vm)
+        .map(|(_, pin)| pin)
+        .map_err(|_| refused())
+}
+
+/// Whether the page can launch `command` on a purchased machine: its own size rule for the
+/// complete `sudo -n` job wrapper.
+pub fn model_command_fits(command: &str) -> bool {
+    jobs::launch_fits(jobs::launch_size_with_elevation(
+        "machine-a",
+        command.as_bytes(),
+        Elevation::SudoNoninteractive,
+    ))
+}
+
+pub async fn run(
+    commands: Option<LocalCommands>,
+    machine: Option<SocketAddr>,
+) -> Result<(), String> {
     let seen = fixtures::Observed::default();
     let tls = fixtures::tls();
     let inference =
@@ -76,6 +142,15 @@ pub async fn run(commands: Option<LocalCommands>) -> Result<(), String> {
     let relay = fixtures::relay(seen.clone(), tls.acceptor, vec![], false).await;
     if matches!(commands, Some(LocalCommands::Reopen)) {
         *relay.fixture_port.lock().unwrap() = Some(sshd.port);
+    }
+    if let Some(machine) = machine {
+        if machine == SocketAddr::from((Ipv4Addr::LOCALHOST, sshd.port)) {
+            return Err("--machine-ssh names the fixture's own SSH server".into());
+        }
+        // Commands go to the machine. The fixture's own sshd accepts nothing more, and the
+        // relay refuses every destination but the machine's.
+        sshd.stop_listening();
+        *relay.machine.lock().unwrap() = Some(machine);
     }
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir(sshd.machine.root.join("bin")).map_err(|e| e.to_string())?;
@@ -150,11 +225,14 @@ pub async fn run(commands: Option<LocalCommands>) -> Result<(), String> {
         }
     }
     let largest = low;
-    println!(
-        "{}",
-        json!({"relay":relay.url,"port":sshd.port,"spki":tls.spki_sha256,"host_key":crate::keys::ed25519(&crate::keys::HOST_KEY_PINNED).public_key().to_openssh().expect("public host key"),
-        "pin":tau_web::testonly::PINS[0].1,"largest":largest,"directory":sshd.machine.root,"inference":format!("{}/completion",inference.origin),"relay_spacing_ms":fixtures::Limits::bundle().min_spacing.as_millis()})
-    );
+    let mut info = json!({"relay":relay.url,"port":sshd.port,"spki":tls.spki_sha256,"host_key":crate::keys::ed25519(&crate::keys::HOST_KEY_PINNED).public_key().to_openssh().expect("public host key"),
+        "pin":tau_web::testonly::PINS[0].1,"largest":largest,"directory":sshd.machine.root,"inference":format!("{}/completion",inference.origin),"relay_spacing_ms":fixtures::Limits::bundle().min_spacing.as_millis()});
+    if let Some(machine) = machine {
+        // The fixture's own sshd no longer listens, so it publishes no port.
+        info["port"] = Value::Null;
+        info["machine"] = machine.to_string().into();
+    }
+    println!("{info}");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
@@ -239,18 +317,21 @@ pub async fn run(commands: Option<LocalCommands>) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
             std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
-            *relay.fixture_port.lock().unwrap() = Some(sshd.port);
+            if machine.is_none() {
+                *relay.fixture_port.lock().unwrap() = Some(sshd.port);
+            }
             json!({"provisioning":true})
         } else if let Some(wrong) = value["wrong_host_key"].as_bool() {
             sshd.present_other
                 .store(wrong, std::sync::atomic::Ordering::SeqCst);
             json!({"changed":true})
         } else if let Some(keys) = value.get("keys") {
-            std::fs::write(
-                sshd.machine.root.join("authorized_keys"),
-                keys["authorized_keys"].as_str().ok_or("SSH public key")?,
-            )
-            .map_err(|e| e.to_string())?;
+            let authorized = keys["authorized_keys"].as_str().ok_or("SSH public key")?;
+            // A machine installs the key itself; the fixture's own sshd admits nobody.
+            if machine.is_none() {
+                std::fs::write(sshd.machine.root.join("authorized_keys"), authorized)
+                    .map_err(|e| e.to_string())?;
+            }
             relay.passes.lock().unwrap().push(fixtures::Pass {
                 key: hex::decode(keys["relay_pubkey"].as_str().ok_or("relay public key")?)
                     .map_err(|e| e.to_string())?
@@ -264,6 +345,20 @@ pub async fn run(commands: Option<LocalCommands>) -> Result<(), String> {
                 expires: SystemTime::now() + Duration::from_secs(3600),
             });
             json!({"installed":true})
+        } else if let Some(requested) = value["model_commands"].as_array() {
+            let allowed = requested
+                .iter()
+                .map(|command| {
+                    command.as_str().is_some_and(|command| {
+                        commands.is_some_and(|rule| rule.allows_model_command(command))
+                    })
+                })
+                .collect::<Vec<_>>();
+            let fits = requested
+                .iter()
+                .map(|command| command.as_str().is_some_and(model_command_fits))
+                .collect::<Vec<_>>();
+            json!({"allowed":allowed,"fits":fits})
         } else if let Some(output) = value["output"].as_str() {
             let name = if value["second"] == true {
                 "second-output"
@@ -307,7 +402,7 @@ pub async fn run(commands: Option<LocalCommands>) -> Result<(), String> {
                         .and_then(|n| serde_json::from_slice::<Value>(&r[n + 4..]).ok())
                 })
                 .collect();
-            json!({"launches":launches,"inference_requests":inference_requests,"inference_bodies":inference_bodies,"ssh_connections":observed.ssh_connections,"ssh_ends":observed.ssh_ends.len(),"execs":observed.ssh_exec.iter().map(|e|String::from_utf8_lossy(e).into_owned()).collect::<Vec<_>>(),"contacts":observed.relay_accepted,"authentication":observed.ssh_auth,"wire_errors":observed.relay_wire_errors,"binary_sizes":observed.relay_binary_sizes})
+            json!({"launches":launches,"inference_requests":inference_requests,"inference_bodies":inference_bodies,"ssh_connections":observed.ssh_connections,"ssh_ends":observed.ssh_ends.len(),"execs":observed.ssh_exec.iter().map(|e|String::from_utf8_lossy(e).into_owned()).collect::<Vec<_>>(),"contacts":observed.relay_accepted,"authentication":observed.ssh_auth,"wire_errors":observed.relay_wire_errors,"binary_sizes":observed.relay_binary_sizes,"dials":observed.relay_dials})
         };
         println!("{result}");
         std::io::stdout().flush().map_err(|e| e.to_string())?;
@@ -322,6 +417,118 @@ pub async fn run(commands: Option<LocalCommands>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_endpoint_accepts_only_exact_loopback_with_a_port() {
+        assert_eq!(
+            machine_endpoint("127.0.0.1:2222").unwrap(),
+            "127.0.0.1:2222".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            machine_endpoint("[::1]:2222").unwrap(),
+            "[::1]:2222".parse::<SocketAddr>().unwrap()
+        );
+        for refused in [
+            "127.0.0.2:2222",
+            "0.0.0.0:2222",
+            "192.0.2.10:22",
+            "[::]:2222",
+            "[::ffff:127.0.0.1]:2222",
+            "localhost:2222",
+            "127.0.0.1:0",
+            "127.0.0.1",
+            "127.0.0.1:65536",
+            "",
+        ] {
+            assert!(machine_endpoint(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn host_keys_are_checked_by_the_page_rule() {
+        use base64::Engine;
+        let pinned = crate::keys::ed25519(&crate::keys::HOST_KEY_PINNED)
+            .public_key()
+            .to_openssh()
+            .unwrap();
+        assert_eq!(
+            check_host_key(&pinned).unwrap(),
+            tau_web::testonly::PINS[0].1
+        );
+        let framed = |point: [u8; 32]| {
+            let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+            blob.extend_from_slice(&point);
+            format!(
+                "ssh-ed25519 {}",
+                base64::engine::general_purpose::STANDARD.encode(blob)
+            )
+        };
+        // Correct framing, but small-order points the page refuses as weak.
+        let mut identity = [0; 32];
+        identity[0] = 1;
+        for refused in [
+            framed([0; 32]),
+            framed(identity),
+            pinned.replacen("ssh-ed25519", "ssh-rsa", 1),
+            pinned.replacen(' ', "  ", 1),
+            "ssh-ed25519".into(),
+        ] {
+            assert!(check_host_key(&refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn model_commands_fit_by_the_page_launch_rule_for_sudo() {
+        let largest = |fits: &dyn Fn(usize) -> bool| {
+            let (mut low, mut high) = (0, jobs::MAX_LAUNCH_BYTES);
+            while low + 1 < high {
+                let middle = (low + high) / 2;
+                if fits(middle) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            low
+        };
+        let plain = largest(&|n| {
+            jobs::launch(&"0".repeat(48), "machine-a", "x".repeat(n).as_bytes()).len()
+                <= jobs::MAX_LAUNCH_BYTES
+        });
+        let sudo = largest(&|n| model_command_fits(&"x".repeat(n)));
+        assert!(sudo > 0 && model_command_fits(&"x".repeat(sudo)));
+        // The longest command the plain wrapper takes does not fit the page's sudo wrapper,
+        // so a check against the plain wrapper would accept it.
+        assert!(sudo < plain);
+        assert!(!model_command_fits(&"x".repeat(plain)));
+        assert!(
+            jobs::launch_size_with_elevation(
+                "machine-a",
+                "x".repeat(plain).as_bytes(),
+                Elevation::SudoNoninteractive
+            ) > jobs::MAX_LAUNCH_BYTES
+        );
+    }
+
+    #[test]
+    fn model_commands_are_admitted_only_by_the_whole_wrapper_comparison() {
+        let setup = include_str!("../testdata/reproduction-setup.sh").trim_end();
+        let rule = LocalCommands::Purchase;
+        assert!(rule.allows_model_command(setup));
+        assert!(rule.allows_model_command(LISTENERS));
+        for refused in [
+            "id",
+            "cat /etc/passwd",
+            "true",
+            "",
+            SERVICE_ACTIVE,
+            &format!("{setup}\nid"),
+            &format!("{setup} "),
+            &format!("{LISTENERS}; id"),
+        ] {
+            assert!(!rule.allows_model_command(refused), "{refused:?}");
+        }
+    }
 
     #[test]
     fn local_commands_match_entire_wrappers_and_payloads() {

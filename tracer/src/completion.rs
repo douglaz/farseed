@@ -221,6 +221,16 @@ pub fn domain(name: &str, count: usize, bound: usize) {
     DOMAINS.lock().unwrap().insert(name.into(), (count, bound));
 }
 
+/// Whether this binary was compiled from the source set now at `root`: the same complete
+/// identity `provenance` requires, for a caller deciding whether a build can be skipped.
+/// Returns that identity.
+pub fn source_current(root: &Path) -> Result<&'static str, String> {
+    if identity::source(root)?.0 != env!("TRACER_SOURCE_SHA256") {
+        return Err("source differs from the compiled tracer".into());
+    }
+    Ok(env!("TRACER_SOURCE_SHA256"))
+}
+
 pub fn provenance(served: &Path, tracer: &Path) -> Result<Value, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let (source, paths) = identity::source(root)?;
