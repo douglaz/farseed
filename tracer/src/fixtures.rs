@@ -164,6 +164,13 @@ impl Sshd {
 }
 
 pub async fn sshd(seen: Observed) -> Sshd {
+    sshd_with_commands(seen, None).await
+}
+
+pub async fn sshd_with_commands(
+    seen: Observed,
+    commands: Option<crate::poc_fixture::LocalCommands>,
+) -> Sshd {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("sshd bind");
     let port = listener.local_addr().expect("sshd address").port();
     let present_other = Arc::new(AtomicBool::new(false));
@@ -198,6 +205,7 @@ pub async fn sshd(seen: Observed) -> Sshd {
             let handler = SshSession {
                 seen: seen.clone(),
                 machine: fixture.clone(),
+                commands,
                 execs: Arc::default(),
                 tasks: exec_tasks.clone(),
                 disconnect_read: read_disconnect.clone(),
@@ -235,6 +243,7 @@ struct SshSession {
     seen: Observed,
     disconnect_read: Arc<AtomicBool>,
     machine: Arc<crate::machine::Machine>,
+    commands: Option<crate::poc_fixture::LocalCommands>,
     execs: Arc<Mutex<Vec<crate::machine::ExecGroup>>>,
     tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
@@ -354,6 +363,24 @@ impl server::Handler for SshSession {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         observe(&self.seen, |s| s.ssh_exec.push(data.to_vec()));
+        let mapped = if let Some(commands) = self.commands {
+            let Some(script) = commands.authorize(data) else {
+                return self.refuse(
+                    "exec outside local reproduction allowlist",
+                    channel,
+                    session,
+                );
+            };
+            if !["bin/ss", "bin/systemctl"]
+                .into_iter()
+                .all(|shim| self.machine.root.join(shim).is_file())
+            {
+                return self.refuse("local reproduction command shim missing", channel, session);
+            }
+            self.machine.map(script.as_bytes())
+        } else {
+            self.machine.map(data)
+        };
         session.channel_success(channel)?;
         if data.starts_with(b"# tau-web job read ")
             && self.disconnect_read.swap(false, Ordering::SeqCst)
@@ -365,18 +392,28 @@ impl server::Handler for SshSession {
             )?;
             return Ok(());
         }
-        let mapped = self.machine.map(data);
-        let mut command = tokio::process::Command::new("sh");
-        if self.machine.root.join("bin").is_dir() {
-            command.env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    self.machine.root.join("bin").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            );
-        }
+        let mut command = if self.commands.is_some() {
+            // A caller's temporary path may contain PATH's ':' delimiter.
+            let mut command = tokio::process::Command::new(self.machine.root.join("bin/sh"));
+            command
+                .current_dir(&self.machine.root)
+                .env("TMPDIR", &self.machine.root)
+                .env("PATH", "./bin");
+            command
+        } else {
+            let mut command = tokio::process::Command::new("sh");
+            if self.machine.root.join("bin").is_dir() {
+                command.env(
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        self.machine.root.join("bin").display(),
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                );
+            }
+            command
+        };
         if mapped.len() > tau_web::jobs::MAX_LAUNCH_BYTES {
             // Mapping machine paths to a longer scratch directory must not introduce
             // an argument-size refusal absent from the original accepted launch.
@@ -1046,6 +1083,7 @@ async fn relay_connection(mut ws: Ws, path: &str, state: &RelayState, log: &Log)
     let fixture_port = *state.fixture_port.lock().unwrap();
     let address = match fixture_port {
         Some(port) if path.0 == "192.0.2.10" && path.1 == 22 => format!("127.0.0.1:{port}"),
+        Some(port) if path.0 == "127.0.0.1" && path.1 == port => format!("127.0.0.1:{port}"),
         Some(_) => {
             close(&mut ws, 1008, log).await;
             return;

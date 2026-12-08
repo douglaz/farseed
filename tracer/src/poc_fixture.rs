@@ -3,14 +3,80 @@ use crate::{fixtures, json};
 use serde_json::Value;
 use std::io::{BufRead, Write};
 use std::time::{Duration, SystemTime};
+use tau_web::jobs::{self, Elevation};
 
-pub async fn run() -> Result<(), String> {
+// Use the harness's exact framing for the fixed list of approved fixture reads.
+// The fixture has no use for the decoder or frame writer in the same source.
+#[allow(dead_code)]
+#[path = "../../src/poc/check_batch.rs"]
+mod check_batch;
+
+const LISTENERS: &str = "ss -H -n -l -t -u";
+const SERVICE_ACTIVE: &str = "systemctl is-active -- 'fixture-service'.service";
+const SERVICE_ENABLED: &str = "systemctl is-enabled -- 'fixture-service'.service";
+
+#[derive(Clone, Copy)]
+pub enum LocalCommands {
+    Purchase,
+    Reopen,
+}
+
+impl LocalCommands {
+    pub fn authorize(self, data: &[u8]) -> Option<String> {
+        let script = std::str::from_utf8(data).ok()?;
+        let elevation = match self {
+            Self::Purchase => Elevation::SudoNoninteractive,
+            Self::Reopen => Elevation::None,
+        };
+        let body = match elevation {
+            Elevation::SudoNoninteractive => script.strip_prefix("sudo -n sh -c '"),
+            Elevation::None => Some(script),
+        };
+        let (header, _) = body?.split_once('\n')?;
+        // Execute the canonical unprivileged wrapper. This keeps fixture paths
+        // out of an already quoted sudo argument and avoids invoking host sudo.
+        if let Some(id) = header.strip_prefix("# tau-web job read ") {
+            return (jobs::valid_id(id) && jobs::collect_with_elevation(id, elevation) == script)
+                .then(|| jobs::collect(id));
+        }
+        let id = header
+            .strip_prefix("# tau-web job launch ")
+            .filter(|id| jobs::valid_id(id))?;
+        let (payload, checks): (_, &[&str]) = match self {
+            Self::Purchase => (
+                include_str!("../testdata/reproduction-setup.sh").trim_end(),
+                &[SERVICE_ACTIVE, SERVICE_ENABLED, LISTENERS],
+            ),
+            Self::Reopen => (
+                "while [ ! -f continue ]; do sleep 0.1; done; printf installed",
+                &[LISTENERS],
+            ),
+        };
+        let checks = checks
+            .iter()
+            .map(|check| (*check).to_owned())
+            .collect::<Vec<_>>();
+        let batch = check_batch::command(&checks, 0);
+        [LISTENERS, payload, &batch]
+            .into_iter()
+            .find_map(|command| {
+                (jobs::launch_with_elevation(id, "machine-a", command.as_bytes(), elevation)
+                    == script)
+                    .then(|| jobs::launch(id, "machine-a", command.as_bytes()))
+            })
+    }
+}
+
+pub async fn run(commands: Option<LocalCommands>) -> Result<(), String> {
     let seen = fixtures::Observed::default();
     let tls = fixtures::tls();
     let inference =
         crate::aggregator::Aggregator::start(tls.acceptor.clone(), tls.cert.clone()).await;
-    let sshd = fixtures::sshd(seen.clone()).await;
+    let sshd = fixtures::sshd_with_commands(seen.clone(), commands).await;
     let relay = fixtures::relay(seen.clone(), tls.acceptor, vec![], false).await;
+    if matches!(commands, Some(LocalCommands::Reopen)) {
+        *relay.fixture_port.lock().unwrap() = Some(sshd.port);
+    }
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir(sshd.machine.root.join("bin")).map_err(|e| e.to_string())?;
     for (name, script) in [
@@ -38,6 +104,27 @@ pub async fn run() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
+    }
+    if commands.is_some() {
+        // The approved job wrappers and shims use just these host shell utilities.
+        // Do not let the shell search for a host ss or systemctl if a shim cannot run.
+        let path = std::env::var_os("PATH").ok_or("local fixture requires PATH")?;
+        for tool in [
+            "cat", "chmod", "dirname", "mkdir", "mktemp", "mv", "od", "rm", "setsid", "sh",
+            "sleep", "tr", "wc",
+        ] {
+            let source = std::env::split_paths(&path)
+                .map(|directory| directory.join(tool))
+                .find(|candidate| {
+                    candidate.metadata().is_ok_and(|metadata| {
+                        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                    })
+                })
+                .ok_or_else(|| format!("local fixture requires {tool}"))?;
+            let source = std::fs::canonicalize(source).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(source, sshd.machine.root.join("bin").join(tool))
+                .map_err(|e| e.to_string())?;
+        }
     }
     for (name, value) in [
         ("active", "active"),
@@ -230,4 +317,53 @@ pub async fn run() -> Result<(), String> {
     }
     sshd.machine.cleanup();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_commands_match_entire_wrappers_and_payloads() {
+        let id = "1".repeat(48);
+        let listeners = "ss -H -n -l -t -u";
+        for (rule, elevation) in [
+            (LocalCommands::Purchase, Elevation::SudoNoninteractive),
+            (LocalCommands::Reopen, Elevation::None),
+        ] {
+            let launch = |machine, command: &str| {
+                jobs::launch_with_elevation(&id, machine, command.as_bytes(), elevation)
+            };
+            let allowed = launch("machine-a", listeners);
+            let read = jobs::collect_with_elevation(&id, elevation);
+            assert_eq!(
+                rule.authorize(allowed.as_bytes()),
+                Some(jobs::launch(&id, "machine-a", listeners.as_bytes()))
+            );
+            assert_eq!(rule.authorize(read.as_bytes()), Some(jobs::collect(&id)));
+            assert!(rule.authorize(listeners.as_bytes()).is_none());
+            assert!(
+                rule.authorize(launch("machine-b", listeners).as_bytes())
+                    .is_none()
+            );
+            assert!(
+                rule.authorize(launch("machine-a", "cat /etc/passwd").as_bytes())
+                    .is_none()
+            );
+            assert!(
+                rule.authorize(format!("{allowed}\nfalse").as_bytes())
+                    .is_none()
+            );
+            assert!(
+                rule.authorize(format!("{read}\nfalse").as_bytes())
+                    .is_none()
+            );
+            let batch = check_batch::command(&[listeners.to_owned()], 0);
+            assert_eq!(
+                rule.authorize(launch("machine-a", &batch).as_bytes())
+                    .is_some(),
+                matches!(rule, LocalCommands::Reopen)
+            );
+        }
+    }
 }
