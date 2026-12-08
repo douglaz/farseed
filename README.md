@@ -2637,6 +2637,8 @@ never skips it. The tracer stops only the processes it started.
 
 ### Building and checking it locally
 
+For the synthetic local purchase, delivery and reopen scenarios, see [Quickstart](QUICKSTART.md).
+
 On x86_64 Linux with Nix, clone over HTTPS with submodules and enter the web development shell:
 
 ```sh

@@ -111,7 +111,9 @@ async fn main() {
             Ok(())
         }),
         ["check-csp", dir] => checks::csp(Path::new(dir)),
-        ["poc-fixtures"] => poc_fixture::run().await,
+        ["poc-fixtures"] => poc_fixture::run(None).await,
+        ["poc-fixtures", "purchase"] => poc_fixture::run(Some(poc_fixture::LocalCommands::Purchase)).await,
+        ["poc-fixtures", "reopen"] => poc_fixture::run(Some(poc_fixture::LocalCommands::Reopen)).await,
         ["list"] => {
             println!("{}", catalogue::cases());
             Ok(())

@@ -9,8 +9,19 @@ import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {join, resolve} from 'node:path';
 import {digest, publicIdentity, verifyRequest, acceptRequest, IdenticalReplay, fixtureAuthorization, signatureForms} from './provisioning-protocol.mjs';
+import {banner, closeBrowser, fixtureAddresses, localBrowserDirectory, localBrowserFlags, requireFixtureExit, serveLocalLink, stopFixture} from './local-fixture.mjs';
 
 const scenario=process.argv[2]??'fixed';
+const serving = scenario === 'serve';
+const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
+const localJourney = serving || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney));
+const setupCommand = localJourney
+  ? (await readFile(new URL('../tracer/testdata/reproduction-setup.sh', import.meta.url), 'utf8')).trimEnd() : 'true';
+const declaration = structuredClone(minimum);
+if (localJourney) {
+  declaration.listeners.inbound.push({proto:'tcp',port:8080,from:'none'});
+  declaration.services.push({name:'fixture-service',scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
+}
 if(scenario==='protocol-controls'){
   const key='31'.repeat(32),account=publicIdentity(key),url='https://127.0.0.1:12345/api/v1/vm',body=Buffer.from('{"template_id":1}'),accepted=new Map();
   const header=fixtureAuthorization(key,url,'POST',body);
@@ -36,7 +47,7 @@ const readinessScenarios=['readiness-wait','readiness-reload','readiness-reorder
 const readinessCase=readinessScenarios.includes(scenario);
 const scenarios=[...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','payment-poll','pending-custody','custom','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
 if(scenario==='list'){console.log(JSON.stringify(scenarios));process.exit(0);}
-if(!scenarios.includes(scenario))throw Error('unknown provisioning case');
+if(!serving && !scenarios.includes(scenario))throw Error('unknown provisioning case');
 const deadlineCase=scenario.startsWith('custom-deadline-');
 const deadlineInside=scenario==='custom-deadline-inside';
 let responseDelay=0,responseAborts=0,deadlineMeasurement=null;
@@ -63,6 +74,7 @@ const unknownQuote=scenario==='unknown-quote';
 
 const secret='31'.repeat(32), other='32'.repeat(32), inference='fixture~inference~key~482700';
 const deploymentRelay='35'.repeat(32);
+const useDeploymentRelay = localJourney || scenario === 'relay-deployment';
 const relayForms=[...new Set([Buffer.from(deploymentRelay,'hex').toString(),deploymentRelay,deploymentRelay.toUpperCase(),
   ...[Buffer.from(deploymentRelay,'hex'),Buffer.from(deploymentRelay),Buffer.from(deploymentRelay.toUpperCase())].flatMap(bytes=>[bytes.toString('hex'),bytes.toString('hex').toUpperCase(),bytes.toString('base64'),bytes.toString('base64').replace(/=+$/,''),bytes.toString('base64url')])])];
 const enteredAccount=['account-entered','origin-validation','credentials','pending-custody','counter-fresh'].includes(scenario);
@@ -83,7 +95,7 @@ if(capsCase)(scenario.startsWith('custom-')?custom:fixed).limits=scenario==='cus
 if(scenario==='missing-limits'){delete fixed.limits;delete custom.limits;}
 const resources={pricing_id:2,cpu:2,memory:2147483648,disk:21474836480,disk_type:'ssd',disk_interface:'scsi',ip4_count:1,ip6_count:0,transfer_gb:500,network_mbps:500};
 if(transferCase&&scenario.startsWith('custom-')){delete custom.transfer;delete resources.transfer_gb;}
-let purged=false,missingMode='decoded',missingPayment=true;
+let purged=false,missingMode='decoded',missingPayment=true,paymentMarks=0,accountsCreated=0;
 let machines=[],payments=[],hostKey,hostPin,fixtureInfo,publication=scenario!=='publication'&&!readinessCase,paid=scenario==='existing-paid',changePrice=false,changeConfig=false,popularityDrift=false,heldProviderResponse=null,failCatalogue=false,raiseMinimum=false,selectedResources=resources,echo=null,echoSignatureMode=null,heldSignatureEcho=null,quoteVersion=0,quoteResponseMode=unknownQuote?'missing':null,unavailableQuote=false,cpuBad=Boolean(cpuCase&&cpuPhase!=='later'),transport=null,modelCalls=0;
 const iso=()=>new Date(providerNow()).toISOString();
 const count=route=>counts[route]??0;
@@ -123,7 +135,10 @@ const publishedHostKeys=()=>[
   hostKey,
   syntheticHostKey('ssh-rsa',[Buffer.from([1,0,1]),Buffer.concat([Buffer.from([0]),Buffer.alloc(256,0xb1)])]),
 ];
-const watchdog=setTimeout(()=>{if(browser?.exitCode===null)browser.kill('SIGKILL');},240000);
+const watchdog=serving?undefined:setTimeout(()=>{
+  if(browser?.exitCode===null&&browser.signalCode===null)browser.kill('SIGKILL');
+  if(localJourney&&fixture?.exitCode===null&&fixture.signalCode===null)fixture.kill('SIGKILL');
+},240000);
 qualification: try {
   const cert=join(temp,'cert.pem'),key=join(temp,'key.pem');
   check(spawnSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'}).status===0,'isolated certificate creation');
@@ -131,12 +146,19 @@ qualification: try {
   const pem=spawnSync('openssl',['x509','-in',cert,'-pubkey','-noout'],{encoding:'utf8'});check(pem.status===0,'certificate public key');
   const der=spawnSync('openssl',['pkey','-pubin','-outform','DER'],{input:pem.stdout});check(der.status===0,'certificate public encoding');
   const spki=digest(der.stdout).toString('base64');
-  fixture=spawn('target/debug/tracer',['poc-fixtures'],{stdio:['pipe','pipe','inherit']});
+  const fixtureArgs = localJourney ? ['poc-fixtures', 'purchase'] : ['poc-fixtures'];
+  fixture=spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer',fixtureArgs,{stdio:['pipe','pipe','inherit']});
   const lines=createInterface({input:fixture.stdout}),responses=[],pending=[];
   lines.on('line',line=>{const value=JSON.parse(line),r=pending.shift();r?r(value):responses.push(value);});
   const read=()=>responses.length?Promise.resolve(responses.shift()):new Promise(r=>pending.push(r));
   const control=async value=>{fixture.stdin.write(JSON.stringify(value)+'\n');return read();};
   fixtureInfo=await read();await control({provisioning:true});
+  if (localJourney) await control({reads:{active:'inactive',enabled:'disabled'}});
+  const markPaid = () => {
+    check(payments.length === 1 && !paid, 'mark the one synthetic invoice paid once');
+    paid = true;
+    paymentMarks++;
+  };
   const [algorithm,blob]=fixtureInfo.host_key.split(' ');hostPin=fixtureInfo.pin;hostKey={key_type:algorithm,public_key:blob,fingerprint_sha256:hostPin};
   const providerHandler=async(req,res)=>{
     if(req.socket.localPort!==provider.address().port)alternateContacts++;
@@ -156,13 +178,16 @@ qualification: try {
         for(const value of [secret,other,...authForms,...(scenario==='relay-deployment'?relayForms:[])])check(!encoded.includes(value),'no provider or deployment relay credential in model context');
         const proposing=request.tools.length===1&&request.tools[0].function.name==='propose_declaration';
         const tool=proposing?'propose_declaration':modelCalls++===0?'exec':'done';
-        const argumentsValue=proposing?{machine:'machine-a',declaration:minimum}:tool==='exec'?{machine:'machine-a',command:'true'}:{machine:'machine-a'};
+        const argumentsValue=proposing?{machine:'machine-a',declaration}:tool==='exec'?{machine:'machine-a',command:setupCommand}:{machine:'machine-a'};
         res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[{id:'call-'+modelCalls,type:'function',function:{name:tool,arguments:JSON.stringify(argumentsValue)}}]}}]}));return;
       }
       const publicKey=JSON.parse(Buffer.from(req.headers.authorization.slice(6),'base64')).pubkey;
       const event=verifyRequest(req.headers.authorization,requestOrigin+req.url,req.method,body,account??publicKey,used,providerNow()/1000);
       if(readinessCase){readinessAuthorizations++;const nonce=event.tags.find(tag=>tag[0]==='nonce')[1];assert.ok(!readinessNonces.has(nonce),'fresh nonce for every authenticated readiness request');readinessNonces.add(nonce);}
-      account??=event.pubkey;
+      if (account === null) {
+        account = event.pubkey;
+        accountsCreated++;
+      }
       const accept=()=>acceptRequest(used,event,req.headers.authorization,requestOrigin+req.url,req.method,body);
       authForms.add(req.headers.authorization);authForms.add(event.sig);authForms.add(JSON.stringify(event));for(const form of signatureForms(event.sig))authForms.add(form);
       if(failCatalogue&&req.url==='/api/v1/vm/templates'){res.writeHead(503).end();return;}
@@ -189,7 +214,14 @@ qualification: try {
         case 'GET /api/v1/vm/templates': result={templates:[{...fixed,cpu:changeConfig?2:fixed.cpu,cost_plan:{...cost,amount:changePrice?2000000:cost.amount}},{...fixed,id:4,name:'Hourly fixture',cost_plan:{...cost,interval_type:'hour'}}],custom_template:[{...custom,min_cpu:raiseMinimum?3:custom.min_cpu,max_cpu:changeConfig?7:custom.max_cpu}]};break;
         case 'GET /api/v1/image': result=[image,{...image,id:4,encrypted:true}];break;
         case 'POST /api/v1/vm/custom-template/price': assert.deepEqual(value,selectedResources);result={currency:planCurrency,amount:changePrice?2000000:cost.amount,interval_amount:1,interval_type:'month',other_price:[]};break;
-        case 'POST /api/v1/ssh-key':check(value.key_data.startsWith('ssh-ed25519 '),'derived SSH public key');check(!value.key_data.includes('PRIVATE'),'no private SSH bytes');result={id:7,name:value.name,created:iso()};accept();effect(route);if(scenario==='registration'){res.destroy();return;}break;
+        case 'GET /api/v1/account':
+          check(localJourney, 'account lookup belongs to the settings-driven fixture');
+          result = {}; break;
+        case 'POST /api/v1/ssh-key':
+          check(value.key_data.startsWith('ssh-ed25519 '),'derived SSH public key');
+          check(!value.key_data.includes('PRIVATE'),'no private SSH bytes');
+          if (localJourney) await control({keys:{authorized_keys:value.key_data,relay_pubkey:publicIdentity(deploymentRelay)}});
+          result={id:7,name:value.name,created:iso()};accept();effect(route);if(scenario==='registration'){res.destroy();return;}break;
         case 'GET /api/v1/ssh-key':result=[{id:7,name:'tau-0',created:iso()}];break;
         case 'GET /api/v1/vm':
           result=purged?[]:machines.map(responseVm);
@@ -208,7 +240,20 @@ qualification: try {
         case 'GET /api/v1/vm/12':result={...responseVm(machines[0]),id:12};break;
         case 'GET /api/v1/vm/11/payments?limit=100&offset=0':{let history=payments.map(databasePayment);if(scenario==='empty-invoice')history=[];if(scenario==='multiple-invoice'&&history.length)history.push({...history[0],id:'aacc'});if(scenario==='incomplete-invoice'&&history.length)history=Array.from({length:100},(_,i)=>({...history[0],id:i.toString(16).padStart(4,'0')}));if(scenario==='conflicting-invoice'&&history.length)history[0].vm_id=12;result=history;break;}
         case 'GET /api/v1/vm/11/renew/quote?method=lightning&intervals=1':if(unavailableQuote){res.writeHead(503).end();return;}result=quoteResponseMode==='missing'?{currency:'BTC'}:quoteResponseMode==='malformed'?{...renewalQuote(),time:'unknown'}:renewalQuote();break;
-        case 'GET /api/v1/vm/11/renew?method=lightning&intervals=1':check(!payments.length||scenario==='counter-fresh','one initial invoice');payments.push({...makePayment(),id:payments.length?'aacc':'aabb'});result=payments.at(-1);accept();effect(route);if(lostInvoice){res.destroy();return;}break;
+        case 'GET /api/v1/vm/11/renew?method=lightning&intervals=1':
+          check(!payments.length||scenario==='counter-fresh','one initial invoice');
+          payments.push({...makePayment(),id:payments.length?'aacc':'aabb'});result=payments.at(-1);accept();effect(route);
+          if (lostInvoiceJourney) {
+            // Leave an incomplete HTTP response after issuance. A pre-header socket close
+            // can instead make the browser automatically replay the apparent GET read.
+            res.writeHead(200, {'Content-Type':'application/json'});
+            res.write('{"data":', () => {
+              const timer = setTimeout(() => {fixtureTimers.delete(timer);res.destroy();}, 50);
+              fixtureTimers.add(timer);
+            });
+            return;
+          }
+          if(lostInvoice){res.destroy();return;}break;
         case 'GET /api/v1/payment/aabb':result={...databasePayment(payments[0]),is_paid:paid};break;
         default: throw Error('unapproved provider route');
       }
@@ -245,18 +290,42 @@ if (${readinessCase}) {
  };
 }
 `;
+  const fixtureSettings = {provider_origin:providerOrigin+'/',relay_url:fixtureInfo.relay,
+    chat_endpoint:providerOrigin+'/inference',model:'fixture-a',topup_sat:1200};
+  const paymentControl = `<button id="fixture-pay" type="button">Mark synthetic invoice paid</button>
+    <output id="fixture-pay-status"></output><script type="module" src="/fixture-payment.js"></script>`;
   page=createServer(tls,async(req,res)=>{
     try{
+      if (localJourney && serveLocalLink(req, res)) return;
+      if (localJourney && req.method === 'POST' && req.url === '/fixture-payment') {
+        if (req.headers.origin !== pageOrigin || payments.length !== 1 || paid) {res.writeHead(409).end();return;}
+        markPaid();
+        res.writeHead(204).end();return;
+      }
+      if (localJourney && req.method === 'GET' && req.url === '/fixture-payment.js') {
+        res.setHeader('Content-Type','text/javascript');
+        res.end(`document.querySelector('#fixture-pay').addEventListener('click', async event => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          const response = await fetch('/fixture-payment', {method:'POST',redirect:'error'});
+          document.querySelector('#fixture-pay-status').textContent = response.ok
+            ? 'Synthetic payment recorded' : 'A pending synthetic invoice is required';
+          button.disabled = response.ok;
+        });`);return;
+      }
       if(req.url==='/poc-defaults.json') {
         defaultsReads++;
         if(scenario==='account-no-defaults'){res.writeHead(404).end();return;}
-        res.setHeader('Content-Type','application/json');res.end(JSON.stringify({provider_origin:providerOrigin+'/',relay_url:fixtureInfo.relay,chat_endpoint:providerOrigin+'/inference',model:'fixture-a',topup_sat:1200,...(scenario==='relay-deployment'?{relay_key:deploymentRelay}:{})}));return;
+        res.setHeader('Content-Type','application/json');res.end(JSON.stringify({...fixtureSettings,...(useDeploymentRelay?{relay_key:deploymentRelay}:{})}));return;
       }
       if(req.url==='/credential-trap'){errors.push('redirect reached credential trap');res.writeHead(400).end();return;}
       const path=new URL(req.url,'https://fixture.invalid').pathname;const file=path==='/'?'index.html':path.slice(1);
       if(!/^(index.html|boot.js|worker.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)){res.writeHead(404).end();return;}
       let data=await readFile(join('dist/tracer',file));
-      if(file==='index.html')check(data.toString().includes(requiredCsp),'served CSP unchanged');
+      if(file==='index.html'){
+        check(data.toString().includes(requiredCsp),'served CSP unchanged');
+        if (localJourney) data = banner(data.toString(), paymentControl);
+      }
       if(file==='worker.js'){res.setHeader('Content-Security-Policy',requiredCsp.match(/content="([^"]+)"/)[1]);data=data.toString()+injection+readinessInjection+(readinessClock===null?'':`\nDate.now=()=>${readinessClock};\n`);}
       res.setHeader('Set-Cookie','fixture_cookie=must_be_omitted; Secure; SameSite=None');
       res.setHeader('Content-Type',file.endsWith('.wasm')?'application/wasm':file.endsWith('.html')?'text/html':'text/javascript');res.end(data);
@@ -264,8 +333,21 @@ if (${readinessCase}) {
   });
   page.listen(0,'127.0.0.1');await once(page,'listening');
   const pageOrigin=`https://127.0.0.1:${page.address().port}`;
-  browser=spawn(process.env.CHROME,['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--remote-debugging-port=0','--ignore-certificate-errors-spki-list='+spki+','+fixtureInfo.spki,'--user-data-dir='+join(temp,'profile'),'about:blank'],{stdio:['ignore','ignore','pipe']});
-  const endpoint=await new Promise((resolve,reject)=>{let output='';browser.stderr.on('data',chunk=>{output=(output+chunk).slice(-8192);const m=output.match(/DevTools listening on (ws:\/\/\S+)/);if(m)resolve(m[1]);});browser.once('exit',()=>reject(Error('fixture browser exited')));});
+  if (localJourney) console.log('Fixture listeners '+JSON.stringify(fixtureAddresses(fixtureInfo,pageOrigin,providerOrigin)));
+  if (serving) {
+    console.log('Fixture settings '+JSON.stringify({...fixtureSettings,relay_key:'synthetic deployment identity'}));
+    console.log(`Synthetic inference key ${inference}`);
+    console.log(`Local certificate public-key pins ${spki},${fixtureInfo.spki}`);
+    await new Promise(resolve=>{
+      const stop = () => {process.off('SIGINT',stop);process.off('SIGTERM',stop);resolve();};
+      process.once('SIGINT',stop);
+      process.once('SIGTERM',stop);
+    });
+    break qualification;
+  }
+  browser=spawn(process.env.CHROME,['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--remote-debugging-port=0','--ignore-certificate-errors-spki-list='+spki+','+fixtureInfo.spki,...(localJourney?localBrowserFlags(page.address().port):[]),'--user-data-dir='+join(temp,'profile'),'about:blank'],{stdio:['ignore','ignore','pipe'],...(localJourney ? localBrowserDirectory(temp) : {})});
+  const endpoint=await new Promise((resolve,reject)=>{let output='';browser.stderr.on('data',chunk=>{output=(output+chunk).slice(-8192);const m=output.match(/DevTools listening on (ws:\/\/\S+)/);if(m)resolve(m[1]);});browser.once('exit',code=>reject(Error(`fixture browser exited (${code}): ${output.trim()}`)));});
+  if (localJourney) console.log('Browser control listener '+new URL(endpoint).origin);
   socket=new WebSocket(endpoint);await once(socket,'open');let sequence=0;const calls=new Map();
   socket.addEventListener('message',e=>{const message=JSON.parse(e.data),p=calls.get(message.id);if(p){calls.delete(message.id);message.error?p.reject(Error('browser command failed')):p.resolve(message.result);}});
   socket.addEventListener('close',()=>{for(const pending of calls.values())pending.reject(Error('fixture browser connection closed'));calls.clear();});
@@ -309,12 +391,12 @@ if (${readinessCase}) {
     await sleep(1100);const n=await evaluate('reports.length');await message({provider_request:request});await wait(`reports.length>${n}`);const result=await report();await layout(result,value.action);if(['origin-entry','custom-origin-entry'].includes(scenario)&&result.procurement?.phase)check(alternateContacts===allowedAlternateContacts,'wrong origin receives no bound-Purchase traffic');return result;
   };
   const clickInitialInvoice=async()=>{await sleep(1100);const n=await evaluate('reports.length');await click('#tau-provider-invoice');await wait(`reports.length>${n}`);const value=await report();await layout(value,'invoice');return value;};
-  const journalMetadata=async()=>{
+  const journalMetadata=async(expectedTargets=0)=>{
     await evaluate('events=events.filter(e=>!e.fixture_journal)');
     await message({fixture:{journal:'fixture-journal-inspection-marker'}});
     const result=await wait('events.find(e=>e.fixture_journal)?.fixture_journal');
-    check(result.contains===false&&Number.isSafeInteger(result.records)&&result.records>0&&Number.isSafeInteger(result.provider_protection)&&result.provider_protection>=0&&result.provider_protection<result.records&&Number.isSafeInteger(result.machines)&&Number.isSafeInteger(result.passes)&&result.targets===0,'authenticated unselected journal and allocation observed');
-    return {records:result.records,providerProtection:result.provider_protection,machines:result.machines,passes:result.passes,targets:result.targets};
+    check(result.contains===false&&Number.isSafeInteger(result.records)&&result.records>0&&Number.isSafeInteger(result.provider_protection)&&result.provider_protection>=0&&result.provider_protection<result.records&&Number.isSafeInteger(result.machines)&&Number.isSafeInteger(result.passes)&&result.targets===expectedTargets,'authenticated journal, allocation and target count observed');
+    return {records:result.records,providerProtection:result.provider_protection,machines:result.machines,passes:result.passes,targets:result.targets,providerAccounts:result.provider_account_records};
   };
   const setOrigin=value=>invoke(value=>{document.querySelector('#tau-provider-origin').value=value;},value);
   const setKey=async keyValue=>{const n=await evaluate('reports.length');await invoke(key=>{document.querySelector('#tau-provider-key').value=key;document.querySelector('#tau-provider-key-form').requestSubmit();},keyValue);await wait(`reports.length>${n}`);check(await evaluate("document.querySelector('#tau-provider-key').value===''") ,'provider password cleared before evidence');return report();};
@@ -326,9 +408,14 @@ if (${readinessCase}) {
   const reload=async()=>{sinkHistory.push(await snapshotSinks());await collectDispatches();await evaluate('workers.at(-1).terminate()');await call('Page.reload',{},sessionId);await wait("reports.at(-1)?.store_state==='locked'");await invoke(()=>{document.querySelector('#tau-passphrase').value='provisioning fixture passphrase';document.querySelector('#tau-unlock').click();});await wait("reports.at(-1)?.store_state==='unlocked'");await restoredAccount();};
   await call('Page.navigate',{url:pageOrigin+'/'},sessionId);await wait("reports.at(-1)?.store_state==='none'");
   await invoke(()=>{document.querySelector('#tau-passphrase').value=document.querySelector('#tau-confirm').value='provisioning fixture passphrase';document.querySelector('#tau-create').click();});
-  await wait("!document.querySelector('#tau-seed-backup-answer').disabled");await click('#tau-seed-backup-answer');await wait("!document.querySelector('#tau-seed-backup-skip').disabled");await click('#tau-seed-backup-skip');await wait("!document.querySelector('#tau-provider-key-form button').disabled");
+  await wait("!document.querySelector('#tau-seed-backup-answer').disabled");await click('#tau-seed-backup-answer');await wait("!document.querySelector('#tau-seed-backup-skip').disabled");await click('#tau-seed-backup-skip');
+  await wait(localJourney ? "!document.querySelector('#tau-provider-catalogue').disabled" : "!document.querySelector('#tau-provider-key-form button').disabled");
   const beforeAccountEntry=await journalMetadata();
   check(await evaluate("!document.querySelector('#tau-provider-existing').open && document.querySelector('#tau-provider-existing').contains(document.querySelector('#tau-provider-key-form'))"),'existing-account fold starts closed and retains its form');
+  if (localJourney) {
+    check(await evaluate("document.querySelector('#tau-provider-existing').inert && document.querySelector('#tau-provider-existing').hidden"), 'obsolete entry controls are inactive');
+    check(beforeAccountEntry.providerAccounts===0 && defaultsReads===1 && !account && !Object.keys(counts).length, 'settings loaded into a fresh store before the first provider action');
+  } else {
   check(await evaluate("document.querySelector('#tau-step-machine-action #tau-provider-catalogue')!==null"),'first provider action generates without promoting paste');
   const foldSends=await invoke(async()=>{
     const current=workers.at(-1),send=current.sendAt;let sends=0;
@@ -342,6 +429,7 @@ if (${readinessCase}) {
   });
   check(foldSends===0,'existing-account disclosure sends no action or approval');
   assert.deepEqual(await journalMetadata(),beforeAccountEntry,'disclosure changes no custody or allocation');
+  }
   if(scenario==='account-no-defaults') {
     const before=Object.values(counts).reduce((a,b)=>a+b,0);
     const refused=await action({action:'catalogue'});
@@ -370,7 +458,16 @@ if (${readinessCase}) {
     await invoke((url,key)=>{document.querySelector('#tau-poc-endpoint').value=url;document.querySelector('#tau-poc-model').value='fixture-a';document.querySelector('#tau-poc-key').value=key;document.querySelector('#tau-poc-inference-form').requestSubmit();},providerOrigin+'/inference',inference);
     await wait('reports.at(-1)?.poc_configuration?.key_set');
   }
-  let current=await action({action:'catalogue'});if(scenario==='missing-limits'){check(current.store_error&&!current.provider_catalogue,'missing limits object refuses catalogue before approval');check(!Object.values(effects).some(Boolean),'missing limits creates no provider effect');missingLimitsRefusals++;fixed.limits={};current=await action({action:'catalogue'});check(current.store_error&&!current.provider_catalogue,'missing custom limits object refuses catalogue before approval');missingLimitsRefusals++;custom.limits={};current=await action({action:'catalogue'});}if(!current.provider_catalogue)throw Error(JSON.stringify({reason:current.store_error,counts,errors}));  check(current.provider_catalogue.offers.templates.length===2,'actual catalogue fetched');
+  let current;
+  if (localJourney) {
+    const before = await evaluate('reports.length');
+    await click('#tau-provider-catalogue');
+    await wait(`reports.length>${before}`);
+    current = await report();
+    check(current.provider_configuration.account === account && current.provider_configuration.origin === providerOrigin, 'first provider action records the settings-bound identity');
+    assert.equal((await journalMetadata()).providerAccounts, 1, 'exactly one durable generated provider account');
+  } else current=await action({action:'catalogue'});
+  if(scenario==='missing-limits'){check(current.store_error&&!current.provider_catalogue,'missing limits object refuses catalogue before approval');check(!Object.values(effects).some(Boolean),'missing limits creates no provider effect');missingLimitsRefusals++;fixed.limits={};current=await action({action:'catalogue'});check(current.store_error&&!current.provider_catalogue,'missing custom limits object refuses catalogue before approval');missingLimitsRefusals++;custom.limits={};current=await action({action:'catalogue'});}if(!current.provider_catalogue)throw Error(JSON.stringify({reason:current.store_error,counts,errors}));  check(current.provider_catalogue.offers.templates.length===2,'actual catalogue fetched');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-offer option')].some(o=>o.textContent.includes('London'))"),'London selectable');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-offer option')].find(o=>o.textContent.includes('Hourly')).disabled"),'hourly unsupported before approval');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-image option')].find(o=>o.value==='4').disabled"),'encrypted image unsupported before approval');
@@ -518,7 +615,10 @@ if (${readinessCase}) {
       check((await action({action:'select',choice:{offer_id:2,image_id:3,resources:{...resources,cpu:999}}})).store_error,'worker refuses invalid custom counts');
       check(!machines.length,'refused configuration never orders');
     }else{
-      await sleep(1100);submitted=await evaluate('reports.length');await invoke(approval=>{for(const [name,value]of Object.entries({machine:approval.machine,relay:approval.relay,class:approval.class_answer}))document.querySelector('#tau-provider-'+name).value=value;document.querySelector('#tau-provider-approve-charge').checked=document.querySelector('#tau-provider-approve-access').checked=true;document.querySelector('#tau-provider-approval-form').requestSubmit();},approval);await wait(`reports.length>${submitted}`);current=await report();check(!current.store_error&&current.procurement.phase==='approved','exact configuration durably approved');
+      await sleep(1100);submitted=await evaluate('reports.length');await invoke(approval=>{for(const [name,value]of Object.entries({machine:approval.machine,relay:approval.relay,class:approval.class_answer}))document.querySelector('#tau-provider-'+name).value=value;document.querySelector('#tau-provider-approve-charge').checked=document.querySelector('#tau-provider-approve-access').checked=true;document.querySelector('#tau-provider-approval-form').requestSubmit();},approval);await wait(`reports.length>${submitted}`);current=await report();
+      check(localJourney ? current.procurement.phase === 'initial_invoice' && current.procurement.billing &&
+        current.store_error?.startsWith('Review the current initial Lightning quote') : !current.store_error && current.procurement.phase === 'approved',
+        localJourney ? JSON.stringify({approvalError:current.store_error,phase:current.procurement.phase,counts,errors}) : 'exact configuration durably approved');
       check((await control({inspect:true})).contacts===0,'no contact before published pin');
       const identity=current.procurement.identity;
       if(originCase){
@@ -594,8 +694,10 @@ if (${readinessCase}) {
         deadlineMeasurement={elapsedMilliseconds:elapsed,responseDelayMilliseconds:deadlineInside?5000:11000,phase:deadlineReport.procurement.phase,pending:scenario.endsWith('body')?'body':'headers',insideBudget:deadlineInside,responseAborts,wallClockRollback:scenario==='custom-deadline-clock'};
         console.log(JSON.stringify({deadlineMeasurement}));
       }
-      if(scenario==='fixed'){await sleep(1100);const start=await evaluate('reports.length');await invoke(()=>{workers.at(-1).postMessage({provider_request:{action:'resume'}});workers.at(-1).postMessage({provider_request:{action:'resume'}});});await wait(`reports.slice(${start}).some(r=>r.procurement?.vm_id===11&&r.procurement?.phase==='initial_invoice')`);}
-      current=await action({action:'resume'});
+      if (!localJourney) {
+        if(scenario==='fixed'){await sleep(1100);const start=await evaluate('reports.length');await invoke(()=>{workers.at(-1).postMessage({provider_request:{action:'resume'}});workers.at(-1).postMessage({provider_request:{action:'resume'}});});await wait(`reports.slice(${start}).some(r=>r.procurement?.vm_id===11&&r.procurement?.phase==='initial_invoice')`);}
+        current=await action({action:'resume'});
+      }
       if(lostCreate||scenario==='registration')check(/outcome.*unknown/i.test(current.store_error??''),'lost mutation diagnostic preserves unknown outcome and saved intent');
       if(transferCase&&transferPhase!=='later'){
         check(current.store_error&&current.procurement.phase==='create_uncertain'&&!current.procurement.vm_id,'unmetered offer cannot acquire an unapproved transfer cap');transferChecks++;
@@ -734,7 +836,9 @@ if (${readinessCase}) {
         }
         check(current.procurement.billing?.vm_id===11,'initial one-period Lightning quote saved for the associated VM');
         const displayedBilling=structuredClone(current.procurement.billing);
-        await reload();check((await setKey(other)).store_error,'account binding after reload');await restoredAccount();
+        await reload();
+        if (!localJourney) check((await setKey(other)).store_error,'account binding after reload');
+        await restoredAccount();
         assert.deepEqual((await report()).procurement.billing,displayedBilling);
         if(scenario==='quote-change'){
           quoteVersion=1;current=await clickInitialInvoice();
@@ -761,12 +865,27 @@ if (${readinessCase}) {
           check(current.store_error&&(effects[invoiceRoute]??0)===0,'quote unavailability persists safely through reload');unavailableQuote=false;
         }
         if(scenario.startsWith('counter-')){await message({fixture:{dispatchControl:scenario==='counter-identical'?{}:{authorization:fixtureAuthorization(secret,providerOrigin+'/api/v1/vm/11/renew?method=lightning&intervals=1','GET',Buffer.alloc(0),'fresh-invoice-counter')}}});await wait('events.some(e=>e.fixture_ack)');}
-        current=scenario==='quote-change'?await clickInitialInvoice():await action({action:'initial_invoice'});
-        if(lostInvoice){check(/outcome.*unknown/i.test(current.store_error??''),'lost invoice diagnostic preserves unknown outcome');}
+        current=localJourney||scenario==='quote-change'?await clickInitialInvoice():await action({action:'initial_invoice'});
+        if (lostInvoiceJourney) {
+          check(await evaluate("document.querySelector('#tau-provider-progress').innerText.includes('hasn’t confirmed your invoice request')"),
+            'visible diagnostic reports unconfirmed invoice issuance');
+          check(current.store_error?.includes('hasn’t requested another invoice'), 'uncertain outcome prohibits reissuance');
+        } else if (lostInvoice) check(/outcome.*unknown/i.test(current.store_error??''),'lost invoice diagnostic preserves unknown outcome');
         if(lostInvoice){
           const savedBilling=structuredClone(current.procurement.billing),quoteReads=count('GET /api/v1/vm/11/renew/quote?method=lightning&intervals=1');
-          if(scenario==='lost-invoice-quote-reload'){quoteVersion=1;await reload();await restoredAccount();}
-          current=await action({action:'initial_invoice'});
+          if (lostInvoiceJourney) {
+            const historyRoute = 'GET /api/v1/vm/11/payments?limit=100&offset=0';
+            const readsBeforeReopen = count(historyRoute);
+            check(current.procurement.phase === 'invoice_uncertain' && !current.procurement.payment,
+              'lost reply retains a pending invoice intent without a payment identity');
+            quoteVersion=1;
+            await reload();
+            await wait('reports.at(-1)?.procurement?.payment?.id === "aabb"');
+            current=await report();
+            check(count(historyRoute)>readsBeforeReopen, 'reopen reconciles the saved invoice from payment history');
+            check(count(createRoute)===1 && count(invoiceRoute)===1, 'reopen transmits no second order or invoice');
+            console.log('Lost invoice response: outcome unknown, reopened and reconciled the one saved invoice');
+          } else current=await action({action:'initial_invoice'});
           assert.deepEqual(current.procurement.billing,savedBilling);
           check(count('GET /api/v1/vm/11/renew/quote?method=lightning&intervals=1')===quoteReads,'possibly issued invoice reconciles with frozen quote without requoting');
         }
@@ -779,7 +898,7 @@ if (${readinessCase}) {
           assert.deepEqual(current.procurement.payment,databasePayment(payments[0]));
           check(current.procurement.payment.currency==='BTC'&&current.procurement.payment.time===periodSeconds,'initial payment matches the provider Lightning quote currency and duration');
           if(planCurrency!=='BTC')check(current.procurement.selection.charge.currency===planCurrency&&current.procurement.billing.terms.currency==='BTC','fiat selected plan uses separately quoted Lightning billing terms');
-          check(await evaluate("document.body.textContent.includes('tax 230000')&&document.body.textContent.includes('processing fee 10000')&&document.body.textContent.includes('policy: enabled')"),'invoice tax fee and actual auto-renewal display');
+          check(await evaluate(`document.body.textContent.includes('tax 230000')&&document.body.textContent.includes('processing fee 10000')&&document.body.textContent.includes(${JSON.stringify(localJourney?'Automatic renewal: on':'policy: enabled')})`),'invoice tax fee and actual auto-renewal display');
           if(readinessCase) {
             const inspect=async()=>{await evaluate('events=events.filter(e=>!e.fixture_journal)');await message({fixture:{journal:'readiness-inspection'}});return wait('events.find(e=>e.fixture_journal)?.fixture_journal');};
             const clock=async value=>{readinessClock=value;await message({fixture:{readinessClock:value}});await wait(`events.some(e=>e.fixture_ready_clock===${value})`);};
@@ -852,7 +971,15 @@ if (${readinessCase}) {
           }
           if(scenario==='expired-invoice') {await sleep(1100);current=await action({action:'resume'});check(current.store_error.includes('expired'),'expired invoice pauses without reissue');}
           else{
-            paid=true;if(scenario==='later-image')machines[0].image={...image,id:9};if(capsLater)capsBad=true;if(transferPhase==='later')transferBad=true;if(cpuCase&&cpuPhase==='later')cpuBad=true;current=await action({action:'resume'});
+            if (localJourney) {
+              check(await evaluate("document.querySelector('#tau-provider-progress [href=\"lightning:lnbc1fixtureinvoice\"]')?.checkVisibility()"), 'synthetic invoice visibly awaits payment');
+              await click('#fixture-pay');
+              await wait("document.querySelector('#fixture-pay-status').textContent === 'Synthetic payment recorded'");
+              await wait('reports.at(-1)?.procurement?.phase === "handed_off"');
+              current = await report();
+            } else {
+              paid=true;if(scenario==='later-image')machines[0].image={...image,id:9};if(capsLater)capsBad=true;if(transferPhase==='later')transferBad=true;if(cpuCase&&cpuPhase==='later')cpuBad=true;current=await action({action:'resume'});
+            }
             if(transferPhase==='later'){
               check(current.store_error&&current.procurement.vm_id===11&&!current.poc_targets?.length,'later transfer cap refuses published-pin readiness');transferChecks++;
               await reload();await restoredAccount();current=await action({action:'resume'});
@@ -886,10 +1013,21 @@ if (${readinessCase}) {
             if(originCase)check(current.procurement.publication.origin===providerOrigin,'Handoff provenance uses bound origin');
             await reload();if(originCase)await setOrigin(alternateOrigin);await restoredAccount();current=await action({action:'resume'});check(current.procurement.phase==='handed_off','handoff reload replays same target');
             if(originCase){assert.deepEqual(current.procurement.target,savedTarget);assert.deepEqual(current.procurement.identity,identity);check(current.procurement.origin===providerOrigin&&current.procurement.publication.origin===providerOrigin,'replayed Handoff retains authority');originChecks++;}
-            await control({keys:current.procurement.public_keys});
-            await invoke(url=>{document.querySelector('#tau-poc-endpoint').value=url;document.querySelector('#tau-poc-model').value='fixture-a';document.querySelector('#tau-poc-key').value='fixture~inference~key~482700';document.querySelector('#tau-poc-inference-form').requestSubmit();},providerOrigin+'/inference');await wait('reports.at(-1)?.poc_configuration?.key_set');
+            if (!localJourney) await control({keys:current.procurement.public_keys});
+            await wait("!document.querySelector('#tau-poc-inference-form button').disabled");
+            await invoke((url,key)=>{document.querySelector('#tau-poc-endpoint').value=url;document.querySelector('#tau-poc-model').value='fixture-a';document.querySelector('#tau-poc-key').value=key;document.querySelector('#tau-poc-inference-form').requestSubmit();},providerOrigin+'/inference',inference);
+            await wait('reports.at(-1)?.poc_configuration?.key_set').catch(async error => {
+              if (localJourney) console.error(JSON.stringify(await evaluate("({online:navigator.onLine, keyStatus:document.querySelector('#tau-poc-key-status').textContent, error:reports.at(-1)?.store_error})")));
+              throw error;
+            });
             if(scenario==='mismatched-host')await control({wrong_host_key:true});
-            await invoke(()=>{document.querySelector('#tau-poc-targets [data-start-goal]').value='Check a small service';[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Start session machine-a').click();});await wait('reports.at(-1)?.tasks?.length===1');await wait("document.querySelector('[data-requirements-decision=approve]')");
+            await invoke(()=>{document.querySelector('#tau-poc-targets [data-start-goal]').value='Check a small service';[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Start session machine-a').click();});await wait('reports.at(-1)?.tasks?.length===1');await wait("document.querySelector('[data-requirements-decision=approve]')").catch(async error => {
+              if (localJourney) {
+                const task = (await report()).tasks[0];
+                console.error(JSON.stringify({status:task.status, pause:task.pause_reason, beforeSetup:task.before_setup, pending:task.pending, counts, errors}));
+              }
+              throw error;
+            });
             if(scenario==='pending-custody')await message({fixture:{hold:'poc_model_return'}});
             await click('[data-requirements-decision=approve]');await wait("!document.querySelector('[data-requirements-decision=approve]')");
             const resumeTask=async()=>{const count=await evaluate('events.filter(e=>e.fixture_task_complete).length');await invoke(()=>[...document.querySelectorAll('[data-task] button')].find(b=>b.textContent==='Resume').click());await wait(`events.filter(e=>e.fixture_task_complete).length>${count}`);};
@@ -906,6 +1044,22 @@ if (${readinessCase}) {
             }else{
               for(let step=0;step<4&&(await report()).tasks[0].status!=='complete';step++)await resumeTask();
               const status=await report();check(status.tasks[0].status==='complete',JSON.stringify({reason:status.store_error,pause:status.tasks[0].pause_reason,status:status.tasks[0].status,modelCalls,errors}));const observed=await control({inspect:true});check(observed.launches.length>=2,'existing runner executes and verifies through real local SSH');check(observed.execs.every(e=>e.startsWith('sudo -n sh -c')),'existing whole-script elevation preserved');
+              if (localJourney) {
+                const verdict = 'Delivered (service and TCP checks only)';
+                assert.equal(status.tasks[0].verdict, verdict);
+                check(await invoke(({id,verdict}) => [...document.querySelectorAll('[data-task] > p')]
+                  .some(p => p.parentElement.dataset.task === id && p.textContent === verdict && p.checkVisibility()),
+                {id:status.tasks[0].id,verdict}), 'purchased machine has a visible Delivered verdict');
+                check(status.tasks[0].machine === 'machine-a' && status.poc_targets[0].pin === hostPin,
+                  'delivered task uses the purchased machine and its published pin');
+                const checked = status.tasks[0].verification.map(read => read.command);
+                assert.deepEqual(checked, ["systemctl is-active -- 'fixture-service'.service",
+                  "systemctl is-enabled -- 'fixture-service'.service", 'ss -H -n -l -t -u']);
+                assert.equal(observed.launches.length, 3, 'one before-setup read, one setup job and one batch of verification reads');
+                assert.equal(observed.launches.filter(job => job.command === setupCommand).length, 1);
+                console.log(verdict);
+                console.log(JSON.stringify({sshCommands:['ss -H -n -l -t -u', setupCommand, ...checked]}));
+              }
               if(scenario==='fixed'){await control({wrong_host_key:true});await message({fixture:{command:true}});const refusal=await wait('events.find(e=>e.fixture_command)?.fixture_command');check(JSON.stringify(refusal).toLowerCase().includes('host'),'later mismatching host key refuses');const later=await control({inspect:true});check(later.launches.length===observed.launches.length&&later.authentication.length===observed.authentication.length,'later mismatch never authenticates or launches');}
             }
             }
@@ -937,6 +1091,14 @@ if (${readinessCase}) {
   await collectDispatches();if(originCase){check(alternateContacts===allowedAlternateContacts,'wrong origin receives no bound-Purchase traffic');check(dispatches.filter(d=>mutationRoutes.includes(d.method+' '+d.path)).every(d=>d.origin===providerOrigin),'all mutations dispatched to bound origin');originChecks++;}check(!errors.length,'all provider transport and schema checks passed');for(const route of mutationRoutes)check(count(route)===(effects[route]??0)+(replays[route]??0)+(refusals[route]??0),'every raw mutation has one disposition: '+route);
   if(scenario.startsWith('counter-')){check(mutationDispatches()[invoiceRoute]===2,'second application invocation observed, including identical bytes');assert.throws(enforceCounts,/at most one application dispatch/);if(scenario==='counter-identical')check(replays[invoiceRoute]===1&&effects[invoiceRoute]===1,'identical second application invocation rejected before second effect');else check(!replays[invoiceRoute]&&effects[invoiceRoute]===2,'fresh second invocation is an independent accepted effect, never a replay');}else enforceCounts();
   const beforeLock=await report();
+  if (localJourney) {
+    const totals = {accounts:accountsCreated,purchases:effects[createRoute],invoices:effects[invoiceRoute],paymentMarks};
+    assert.deepEqual(totals,{accounts:1,purchases:1,invoices:1,paymentMarks:1});
+    assert.equal(count(createRoute), 1, 'one create transmission');
+    assert.equal(count(invoiceRoute), 1, 'one invoice transmission');
+    assert.equal((await journalMetadata(1)).providerAccounts, 1, 'reopen preserves one durable provider account');
+    console.log(JSON.stringify({providerTotals:totals}));
+  }
   await evaluate('events=events.filter(e=>!Object.hasOwn(e,"fixture_provider_custody"))');
   await message({fixture:{providerCustody:'before_lock'}});
   const beforeCustody=await wait("events.find(e=>e.fixture_provider_custody_point==='before_lock')");
@@ -950,14 +1112,23 @@ if (${readinessCase}) {
   const lockedCustody=await wait("events.find(e=>e.fixture_provider_custody_point==='locked_worker')");
   assert.equal(lockedCustody.fixture_provider_custody,false,'new locked worker has no provider custody');
   const lockedSinks=await snapshotSinks();for(const value of journalNeedles)check(!lockedSinks.includes(value),'credential absent from final locked page and worker outputs');
-  console.log(JSON.stringify({scenario,rawHttp:counts,applicationDispatches:mutationDispatches(),replayRejections:replays,nonReplayRefusals:refusals,acceptedEffects:effects,distinctAcceptedAuthorizations:used.size,mutationIntents:mutationRoutes.map(route=>({operation:route.includes('/ssh-key')?'registration':route.includes('/renew?')?'initial_invoice':'create',identity:beforeLock.procurement?.identity??null,route,dispatches:mutationDispatches()[route],rawTransmissions:count(route),replayRejections:replays[route]??0,acceptedEffects:effects[route]??0})),traffic:{preflight:Object.entries(counts).filter(([route])=>route.startsWith('OPTIONS ')).reduce((n,[,count])=>n+count,0),reads:Object.entries(counts).filter(([route])=>!route.startsWith('OPTIONS ')&&!mutationRoutes.includes(route)).reduce((n,[,count])=>n+count,0),mutations:mutationRoutes.reduce((n,route)=>n+count(route),0),total:Object.values(counts).reduce((n,count)=>n+count,0)},vm:beforeLock.procurement?.vm_id??null,payment:beforeLock.procurement?.payment?.id??null,phase:beforeLock.procurement?.phase??null,clockEvidence:{providerOffsetSeconds,creationOffsetSeconds},billing:beforeLock.procurement?.billing??null,originEvidence:{fieldPath:originCase,legacyOverride:!originCase,checks:originChecks,bound:beforeLock.procurement?.origin,alternateContacts,allowedAlternateContacts},deadlineMeasurement,transferChecks,missingLimitsRefusals,inheritedCapChecks,signatureEncodingChecks,signatureReloadChecks,cpuAttributeChecks:cpuCase?cpuVariants.length:0,...(scenario==='relay-deployment'?{relayCustody:{representations:relayForms.length,journalNeedles:journalNeedles.length,sinkSnapshots:sinkHistory.length+1,protectedOutputForms:protectedRelayCount}}:{}),providerCustody:{beforeLock:beforeCustody.fixture_provider_custody,endingWorker:endingCustody.fixture_provider_custody,lockedWorker:lockedCustody.fixture_provider_custody},cspPreserved:true,checks:scenario.startsWith('counter-')?'counter detected the deliberate violation':'passed'}));
-  await call('Browser.close');await once(browser,'exit');socket.close();
-  fixture.stdin.write('{"stop":true}\n');await once(fixture,'exit');
+  if (localJourney) {
+    console.log(JSON.stringify({scenario, applicationDispatches:mutationDispatches(),
+      createTransmissions:count(createRoute), invoiceTransmissions:count(invoiceRoute), checks:'passed'}));
+  } else {
+    console.log(JSON.stringify({scenario,rawHttp:counts,applicationDispatches:mutationDispatches(),replayRejections:replays,nonReplayRefusals:refusals,acceptedEffects:effects,distinctAcceptedAuthorizations:used.size,mutationIntents:mutationRoutes.map(route=>({operation:route.includes('/ssh-key')?'registration':route.includes('/renew?')?'initial_invoice':'create',identity:beforeLock.procurement?.identity??null,route,dispatches:mutationDispatches()[route],rawTransmissions:count(route),replayRejections:replays[route]??0,acceptedEffects:effects[route]??0})),traffic:{preflight:Object.entries(counts).filter(([route])=>route.startsWith('OPTIONS ')).reduce((n,[,count])=>n+count,0),reads:Object.entries(counts).filter(([route])=>!route.startsWith('OPTIONS ')&&!mutationRoutes.includes(route)).reduce((n,[,count])=>n+count,0),mutations:mutationRoutes.reduce((n,route)=>n+count(route),0),total:Object.values(counts).reduce((n,count)=>n+count,0)},vm:beforeLock.procurement?.vm_id??null,payment:beforeLock.procurement?.payment?.id??null,phase:beforeLock.procurement?.phase??null,clockEvidence:{providerOffsetSeconds,creationOffsetSeconds},billing:beforeLock.procurement?.billing??null,originEvidence:{fieldPath:originCase,legacyOverride:!originCase,checks:originChecks,bound:beforeLock.procurement?.origin,alternateContacts,allowedAlternateContacts},deadlineMeasurement,transferChecks,missingLimitsRefusals,inheritedCapChecks,signatureEncodingChecks,signatureReloadChecks,cpuAttributeChecks:cpuCase?cpuVariants.length:0,...(scenario==='relay-deployment'?{relayCustody:{representations:relayForms.length,journalNeedles:journalNeedles.length,sinkSnapshots:sinkHistory.length+1,protectedOutputForms:protectedRelayCount}}:{}),providerCustody:{beforeLock:beforeCustody.fixture_provider_custody,endingWorker:endingCustody.fixture_provider_custody,lockedWorker:lockedCustody.fixture_provider_custody},cspPreserved:true,checks:scenario.startsWith('counter-')?'counter detected the deliberate violation':'passed'}));
+  }
+  await closeBrowser(browser,()=>call('Browser.close'));
 } finally {
-  clearTimeout(watchdog);for(const timer of fixtureTimers)clearTimeout(timer);
-  if(browser?.exitCode===null){browser.kill('SIGTERM');await once(browser,'exit');}
-  if(fixture?.exitCode===null){fixture.stdin.write('{"stop":true}\n');await once(fixture,'exit');}
-  socket?.close();
-  for(const server of [provider,alternateProvider,page])if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}
-  await rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  for(const timer of fixtureTimers)clearTimeout(timer);
+  try {
+    if(browser?.exitCode===null && browser.signalCode===null){const exited=once(browser,'exit');browser.kill('SIGTERM');await exited;}
+    socket?.close();
+    if(fixture)await stopFixture(fixture);
+  } finally {
+    clearTimeout(watchdog);
+    for(const server of [provider,alternateProvider,page])if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}
+    await rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+  }
 }
+if(localJourney)requireFixtureExit(fixture);

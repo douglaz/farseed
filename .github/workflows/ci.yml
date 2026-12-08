@@ -107,6 +107,8 @@ jobs:
           for case in credit-key-history task-history session-history purchase-history command-history resume-lock resume-reload resume-loss resume-stale-fetch resume-freeze resume-approval resume-append resume-end resume-configuration; do
             CHROME="${CHROME:-$(command -v google-chrome)}" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-poc-page.mjs "$case"
           done
+      - name: synthetic purchase through visible delivery
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-provisioning.mjs fixed
       - name: admit this invocation's bounded diagnostics
         id: tracer-diagnostics
         if: ${{ always() && (steps.tracer.outcome == 'failure' || steps.tracer.outcome == 'cancelled') && steps.tracer.outputs.diagnostic_invocation != '' }}

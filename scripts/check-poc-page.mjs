@@ -14,6 +14,7 @@ import {taskHistoryFixtureKey, taskHistoryProof} from '../tests/task-history-bro
 import {sessionHistoryProof} from '../tests/session-history-browser.mjs';
 import {purchaseHistoryProof} from '../tests/purchase-history-browser.mjs';
 import {commandHistoryProof} from '../tests/command-history-browser.mjs';
+import {banner, closeBrowser, fixtureAddresses, localBrowserDirectory, localBrowserFlags, requireFixtureExit, serveLocalLink, stopFixture} from './local-fixture.mjs';
 
 creditCases.push('credit-key-history');
 
@@ -58,7 +59,8 @@ async function resumeProof(c) {
  await observe('before-start');
  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());
  const keys=await wait('fixtureReports.at(-1)?.poc_keys');check((await control({keys})).installed,'original public identities installed in loopback relay and machine');
- const command=`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; printf installed`+(layoutCases.includes(name)?' #'+ 'x'.repeat(1200):'');
+ const continueFile = localReproduction ? 'continue' : `'${info.directory}/continue'`;
+ const command=`while [ ! -f ${continueFile} ]; do sleep 0.1; done; printf installed`+(layoutCases.includes(name)?' #'+ 'x'.repeat(1200):'');
  await control({inference:{key:normal,commands:name==='start-defaults'?[...Array(11).fill(`sleep ${info.relay_spacing_ms/1000+0.05}; true`),null]:[command,null,...(name==='resume-freeze'?[null]:[])]}});
  if(name==='start-interruption')await hold('poc_start_committed');
  if(name==='start-defaults'){const before=await journal();await message({poc_bind:{machine:'machine-a',goal:'Another goal',checks:[],document_source:null,unexpected:true}});check((await journal()).records===before.records&&await evaluate('fixtureReports.at(-1).sessions.length===0'),'malformed Start retains strict admission without records');}
@@ -463,14 +465,9 @@ async function pendingProof(c) {
  check(await evaluate(`document.querySelector('[data-task]').textContent.includes(${JSON.stringify(assumption)})`),'card retains selected assumption');
 }
 
-async function closeBrowser(browser, request) {
- const exited=once(browser,'exit');
- await Promise.race([request(),exited]);
- await exited;
-}
-
 const pendingCases = ['pending-not-done', 'pending-done', 'pending-context', 'pending-ended', 'pending-stale', 'pending-ceremony'];
 const name = process.argv[2] ?? 'interruption';
+const localReproduction = process.env.TAU_LOCAL_REPRODUCTION === '1';
 if(name==='browser-close') {
  for(const reply of [true,false]) {
   const browser=new EventEmitter();
@@ -516,7 +513,8 @@ const resumeCases=[...startCases,...pendingCases,'resume-lock','resume-reload','
 const realResume=resumeCases.includes(name) || creditCase || layoutCases.includes(name);
 if (![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history','session-history','purchase-history','command-history'].includes(name)) throw Error('unknown page case');
 const keyless=['goal-span','job-span','first-key','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','mismatched-terminal'].includes(name);
-const fixture = spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer', ['poc-fixtures'], {stdio:['pipe','pipe','inherit']});
+const fixtureArgs = localReproduction ? ['poc-fixtures', 'reopen'] : ['poc-fixtures'];
+const fixture = spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer', fixtureArgs, {stdio:['pipe','pipe','inherit']});
 const lines = createInterface({input:fixture.stdout});
 const responses = [], pending = [];
 lines.on('line', line => {const value=JSON.parse(line); const resolve=pending.shift(); if(resolve)resolve(value);else responses.push(value);});
@@ -599,6 +597,7 @@ onmessage=async event=>{
 // Only the loopback fixture response is instrumented; the shipped page/worker stay intact.
 const server=createServer(async(req,res)=>{
  try {
+  if (localReproduction && serveLocalLink(req, res)) return;
   const requestUrl=new URL(req.url,'http://fixture.invalid');
   if(requestUrl.pathname.endsWith('/poc-defaults.json'))credit.state.defaultsPaths.push(requestUrl.pathname);
   if(name==='credit-defaults-directory'&&!requestUrl.pathname.startsWith('/nested/')){res.writeHead(404).end();return;}
@@ -614,7 +613,10 @@ const server=createServer(async(req,res)=>{
   if(!/^(index.html|boot.js|worker.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)){res.writeHead(404).end();return;}
   let data=await readFile(new URL('../'+(file==='worker.js'||file.startsWith('pkg/')||name.startsWith('edge-')||layoutCases.includes(name)||process.env.TAU_LAYOUT_CREDIT==='1'?'dist/tracer/':'www/')+file,import.meta.url));
   if(name.startsWith('edge-'))console.log(JSON.stringify({artifact:file,sha256:createHash('sha256').update(data).digest('hex')}));
-  if(file==='index.html')data=data.toString().replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n/,'');
+  if(file==='index.html'){
+   data=data.toString().replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n/,'');
+   if (localReproduction) data = banner(data);
+  }
   if(file==='worker.js') {
    if(name==='credit-key-history'){
     const read='const leftoverLine = async () => { const line = await leftover_read(); if (line) postMessage({credit_leftover: JSON.parse(line)}); };';
@@ -647,8 +649,10 @@ try{
  if(!process.env.CHROME||!process.env.TMPDIR)throw Error('CHROME and TMPDIR required');
  profile=await mkdtemp(join(process.env.TMPDIR,'poc-page-'));
  server.listen(0,'127.0.0.1');await once(server,'listening');
- browser=spawn(process.env.CHROME,['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--remote-debugging-port=0','--ignore-certificate-errors-spki-list='+info.spki,'--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe']});
- const endpoint=await new Promise((resolve,reject)=>{let text='';browser.stderr.on('data',chunk=>{text=(text+chunk).slice(-8192);const match=text.match(/DevTools listening on (ws:\/\/[^\s]+)/);if(match)resolve(match[1]);});browser.once('exit',()=>reject(Error('browser exited')));});
+ if (localReproduction) console.log('Fixture listeners '+JSON.stringify(fixtureAddresses(info,`http://127.0.0.1:${server.address().port}`)));
+ browser=spawn(process.env.CHROME,['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--remote-debugging-port=0','--ignore-certificate-errors-spki-list='+info.spki,...(localReproduction?localBrowserFlags(server.address().port):[]),'--user-data-dir='+profile,'about:blank'],{stdio:['ignore','ignore','pipe'],...(localReproduction ? localBrowserDirectory(profile) : {})});
+ const endpoint=await new Promise((resolve,reject)=>{let text='';browser.stderr.on('data',chunk=>{text=(text+chunk).slice(-8192);const match=text.match(/DevTools listening on (ws:\/\/[^\s]+)/);if(match)resolve(match[1]);});browser.once('exit',code=>reject(Error(localReproduction ? `fixture browser exited (${code}): ${text.trim()}` : 'browser exited')));});
+ if (localReproduction) console.log('Browser control listener '+new URL(endpoint).origin);
  socket=new WebSocket(endpoint);await once(socket,'open');let sequence=0;const calls=new Map();
  socket.addEventListener('message',event=>{const message=JSON.parse(event.data);const resolve=calls.get(message.id);if(resolve){calls.delete(message.id);message.error?resolve.reject(Error(JSON.stringify(message.error))):resolve.resolve(message.result);}});
  const call=(method,params={},sessionId)=>new Promise((resolve,reject)=>{const id=++sequence;calls.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));});
@@ -1124,9 +1128,12 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
  }
  }
 }finally{
- clearTimeout(watchdog);socket?.close();
- if(browser?.pid&&browser.exitCode===null&&browser.signalCode===null){const exited=once(browser,'exit');browser.kill('SIGKILL');await exited;}
- await new Promise(resolve=>server.close(resolve));
- if(profile)await rm(profile,{recursive:true,maxRetries:10,retryDelay:50});
- if(fixture.exitCode===null&&fixture.signalCode===null){const exited=once(fixture,'exit');fixture.stdin.end('{"stop":true}\n');await exited;}
+ try {
+  socket?.close();
+  if(browser?.pid&&browser.exitCode===null&&browser.signalCode===null){const exited=once(browser,'exit');browser.kill('SIGKILL');await exited;}
+  await new Promise(resolve=>server.close(resolve));
+  if(profile)await rm(profile,{recursive:true,maxRetries:10,retryDelay:50});
+  await stopFixture(fixture);
+ } finally {clearTimeout(watchdog);}
 }
+if(localReproduction)requireFixtureExit(fixture);
