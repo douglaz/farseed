@@ -91,6 +91,26 @@ impl PocLimits {
     pub const FILE: u64 = 256 * 1024;
 }
 
+/// Limits of an any-address pass (`any_host = true`): its fixed port and lifetime, and the
+/// default and permitted range of each value a record may set. Local PoC choices; see README.
+pub struct AnyHostLimits;
+impl AnyHostLimits {
+    pub const PORT: u16 = 22;
+    /// Latest expiry, counted from the load or reload that validates the record.
+    pub const LIFETIME: u64 = 31 * 24 * 3600;
+    pub const NEW_DESTINATIONS: u64 = 30;
+    pub const NEW_DESTINATIONS_RANGE: std::ops::RangeInclusive<u64> = 1..=60;
+    /// Seconds.
+    pub const WINDOW: u64 = 900;
+    pub const WINDOW_RANGE: std::ops::RangeInclusive<u64> = 900..=86_400;
+    pub const CONNECTIONS: u64 = 16;
+    pub const CONNECTIONS_RANGE: std::ops::RangeInclusive<u64> = 1..=32;
+    /// Whole-relay bound on remembered destinations of all any-address passes.
+    pub const TABLE: usize = PocLimits::PASSES * 60;
+    /// At most one limit line per limit per interval.
+    pub const LOG_INTERVAL: Duration = Duration::from_secs(60);
+}
+
 #[derive(Clone)]
 pub struct Timing {
     pub skew: u64,
@@ -126,24 +146,91 @@ impl Default for Timing {
     }
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The refusal for a malformed any-address record. The deploy scripts look for these bytes in
+/// the running executable before publishing such a record, so keep the text stable.
+pub const ANY_HOST_REFUSED: &str = "invalid any-address pass";
+
+/// The enforced limits of an any-address pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnyHost {
+    pub new_destinations: usize,
+    pub window: Duration,
+    pub connections: usize,
+}
+#[derive(Clone)]
 pub struct Pass {
     pub key: String,
     pub hosts: Vec<String>,
     pub expiry: u64,
-    #[serde(default)]
     pub revoked: bool,
+    /// Present only for a record stating `any_host = true` with `hosts = []`.
+    pub any_host: Option<AnyHost>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PassRecord {
+    key: String,
+    hosts: Vec<String>,
+    expiry: u64,
+    #[serde(default)]
+    revoked: bool,
+    any_host: Option<bool>,
+    new_destinations: Option<u64>,
+    new_destination_window: Option<u64>,
+    connections: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PassFile {
-    passes: Vec<Pass>,
+    passes: Vec<PassRecord>,
+}
+/// Validate the any-address fields of one record against `now` (Unix seconds).
+fn any_host_limits(record: &PassRecord, now: u64) -> Result<Option<AnyHost>, &'static str> {
+    let limits = [
+        record.new_destinations,
+        record.new_destination_window,
+        record.connections,
+    ];
+    match record.any_host {
+        None if limits.iter().all(Option::is_none) => Ok(None),
+        Some(true) => {
+            let new_destinations = record
+                .new_destinations
+                .unwrap_or(AnyHostLimits::NEW_DESTINATIONS);
+            let window = record
+                .new_destination_window
+                .unwrap_or(AnyHostLimits::WINDOW);
+            let connections = record.connections.unwrap_or(AnyHostLimits::CONNECTIONS);
+            if !record.hosts.is_empty()
+                || record.expiry > now.saturating_add(AnyHostLimits::LIFETIME)
+                || !AnyHostLimits::NEW_DESTINATIONS_RANGE.contains(&new_destinations)
+                || !AnyHostLimits::WINDOW_RANGE.contains(&window)
+                || !AnyHostLimits::CONNECTIONS_RANGE.contains(&connections)
+            {
+                return Err(ANY_HOST_REFUSED);
+            }
+            Ok(Some(AnyHost {
+                new_destinations: new_destinations as usize,
+                window: Duration::from_secs(window),
+                connections: connections as usize,
+            }))
+        }
+        _ => Err(ANY_HOST_REFUSED),
+    }
 }
 pub async fn load_passes(
     text: &str,
     policy: &Policy,
     resolver: &dyn Resolver,
+) -> Result<HashMap<String, Pass>, &'static str> {
+    load_passes_at(text, policy, resolver, SystemClock::default().wall()).await
+}
+/// Load a pass file, bounding any-address expiry from `now` (Unix seconds).
+pub async fn load_passes_at(
+    text: &str,
+    policy: &Policy,
+    resolver: &dyn Resolver,
+    now: u64,
 ) -> Result<HashMap<String, Pass>, &'static str> {
     let file: PassFile = toml::from_str(text).map_err(|_| "invalid pass file")?;
     if file.passes.len() > PocLimits::PASSES {
@@ -151,7 +238,15 @@ pub async fn load_passes(
     }
     let mut passes = HashMap::new();
     let mut seen = std::collections::HashSet::new();
-    for pass in file.passes {
+    for record in file.passes {
+        let any_host = any_host_limits(&record, now)?;
+        let pass = Pass {
+            key: record.key,
+            hosts: record.hosts,
+            expiry: record.expiry,
+            revoked: record.revoked,
+            any_host,
+        };
         if pass.key.len() != 64
             || !pass
                 .key
@@ -161,7 +256,7 @@ pub async fn load_passes(
                 .ok()
                 .and_then(|k| k256::schnorr::VerifyingKey::from_bytes(&k).ok())
                 .is_none()
-            || pass.hosts.is_empty()
+            || (pass.any_host.is_none() && pass.hosts.is_empty())
             || pass.hosts.len() > PocLimits::HOSTS
             || pass.expiry == 0
         {
@@ -197,6 +292,9 @@ pub fn read_bounded(path: &std::path::Path) -> Result<String, &'static str> {
 }
 
 pub const RELOAD_REFUSED: &str = "pass reload refused";
+/// Precedes the SHA-256 (lowercase hex) of the applied pass file in the reload success line.
+/// The deploy scripts look for this text in the running executable before relying on it.
+pub const RELOAD_APPLIED_SHA256: &str = " in force, sha256 ";
 
 /// Wait for queue space before reading a revision; pending signals may coalesce.
 pub async fn capture_pass_files(
@@ -217,13 +315,19 @@ pub async fn reload_pass_files(
     relay: Arc<Relay>,
     mut files: tokio::sync::mpsc::Receiver<Result<String, &'static str>>,
 ) {
+    use sha2::{Digest, Sha256};
     while let Some(file) = files.recv().await {
         let result = match file {
-            Ok(text) => relay.reload_passes(&text).await,
+            // The digest names the exact snapshot applied, so a caller can tell its own
+            // file's outcome from an earlier queued snapshot with the same counts.
+            Ok(text) => relay
+                .reload_passes(&text)
+                .await
+                .map(|()| hex::encode(Sha256::digest(text.as_bytes()))),
             Err(error) => Err(error),
         };
         match result {
-            Ok(()) => {
+            Ok(digest) => {
                 let passes = relay.passes.read().expect("passes lock");
                 let now = relay.clock.wall();
                 let in_force = passes
@@ -231,7 +335,7 @@ pub async fn reload_pass_files(
                     .filter(|pass| !pass.revoked && now < pass.expiry)
                     .count();
                 eprintln!(
-                    "pass reload applied: {} passes, {in_force} in force",
+                    "pass reload applied: {} passes, {in_force}{RELOAD_APPLIED_SHA256}{digest}",
                     passes.len()
                 );
             }
@@ -253,9 +357,56 @@ async fn checked_address(
     policy.select(&ips, port).ok_or("address")
 }
 
+/// A limit that refused an admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// The any-address pass's new-destination window is full: reason `destination`.
+    NewDestinations,
+    /// The any-address pass's concurrent-connection cap is reached: reason `pace`.
+    Connections,
+    /// Per-destination spacing or window cap (DST-3): reason `pace`.
+    Pace,
+}
+impl Limit {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Limit::NewDestinations => "destination",
+            Limit::Connections | Limit::Pace => "pace",
+        }
+    }
+    /// The rate-limited stderr line: which limit only, never a key, address or count.
+    pub fn line(self) -> Option<&'static str> {
+        match self {
+            Limit::NewDestinations => Some("limit reached: new destinations"),
+            Limit::Connections => Some("limit reached: connections"),
+            Limit::Pace => None,
+        }
+    }
+}
+
+/// Destinations an any-address key reached within its window, by last admission.
+struct Sweep {
+    window: Duration,
+    seen: HashMap<IpAddr, Duration>,
+}
+impl Sweep {
+    fn prune(&mut self, now: Duration) {
+        let window = self.window;
+        self.seen.retain(|_, t| now.saturating_sub(*t) < window);
+    }
+}
+
+pub type LimitLog = Arc<dyn Fn(&'static str) + Send + Sync>;
+
+/// In-memory admission accounting: per-destination pacing, the any-address new-destination
+/// windows, live sessions per key and the limit-line rate state. Nothing here is persisted.
 #[derive(Default)]
 pub struct Pace {
     windows: HashMap<(String, String), VecDeque<Duration>>,
+    sweeps: HashMap<String, Sweep>,
+    sessions: HashMap<String, usize>,
+    logged: [Option<Duration>; 2],
+    log: Option<LimitLog>,
 }
 impl Pace {
     pub fn prune(&mut self, now: Duration, timing: &Timing) {
@@ -268,6 +419,111 @@ impl Pace {
             }
             !w.is_empty()
         });
+        self.sweeps.retain(|_, sweep| {
+            sweep.prune(now);
+            !sweep.seen.is_empty()
+        });
+    }
+    /// Destinations currently remembered for all any-address passes.
+    pub fn tracked_destinations(&self) -> usize {
+        self.sweeps.values().map(|s| s.seen.len()).sum()
+    }
+    /// Destinations in `key`'s current new-destination window.
+    pub fn new_destinations(&self, key: &str) -> usize {
+        self.sweeps.get(key).map_or(0, |s| s.seen.len())
+    }
+    /// Admitted sessions of `key` that have not ended.
+    pub fn sessions(&self, key: &str) -> usize {
+        self.sessions.get(key).copied().unwrap_or(0)
+    }
+    /// Apply a reloaded pass's window to the destinations already remembered for its key.
+    pub fn set_window(&mut self, key: &str, window: Duration) {
+        if let Some(sweep) = self.sweeps.get_mut(key) {
+            sweep.window = window;
+        }
+    }
+    /// Replace the limit-line sink (standard error by default).
+    pub fn set_limit_log(&mut self, log: LimitLog) {
+        self.log = Some(log);
+    }
+    /// Whether `ip` fits `key`'s window now. Reads and prunes only: never adds an entry.
+    pub fn new_destination_room(
+        &mut self,
+        key: &str,
+        ip: IpAddr,
+        limits: &AnyHost,
+        now: Duration,
+    ) -> bool {
+        let tracked = if let Some(sweep) = self.sweeps.get_mut(key) {
+            sweep.window = limits.window;
+            sweep.prune(now);
+            if sweep.seen.contains_key(&ip) {
+                return true;
+            }
+            sweep.seen.len()
+        } else {
+            0
+        };
+        tracked < limits.new_destinations && self.tracked_destinations() < AnyHostLimits::TABLE
+    }
+    /// Check every limit and, only if all allow it, count the admission atomically: the
+    /// pacing slot, the window entry (any-address passes) and one live session.
+    pub fn admit_session(
+        &mut self,
+        pass: &Pass,
+        host: &str,
+        ip: IpAddr,
+        now: Duration,
+        timing: &Timing,
+    ) -> Result<(), Limit> {
+        if let Some(limits) = &pass.any_host {
+            if !self.new_destination_room(&pass.key, ip, limits, now) {
+                return Err(Limit::NewDestinations);
+            }
+            if self.sessions(&pass.key) >= limits.connections {
+                return Err(Limit::Connections);
+            }
+        }
+        if !self.admit(&pass.key, host, now, timing) {
+            return Err(Limit::Pace);
+        }
+        if let Some(limits) = &pass.any_host {
+            self.sweeps
+                .entry(pass.key.clone())
+                .or_insert_with(|| Sweep {
+                    window: limits.window,
+                    seen: HashMap::new(),
+                })
+                .seen
+                .insert(ip, now);
+        }
+        *self.sessions.entry(pass.key.clone()).or_default() += 1;
+        Ok(())
+    }
+    pub fn release(&mut self, key: &str) {
+        if let Some(count) = self.sessions.get_mut(key) {
+            *count -= 1;
+            if *count == 0 {
+                self.sessions.remove(key);
+            }
+        }
+    }
+    /// The line to write for a tripped limit, at most once per limit per LOG_INTERVAL.
+    pub fn limit_line(&mut self, limit: Limit, now: Duration) -> Option<(&'static str, LimitLog)> {
+        let line = limit.line()?;
+        let last = &mut self.logged[usize::from(limit == Limit::Connections)];
+        if last.is_some_and(|t| {
+            now.checked_sub(t)
+                .is_some_and(|d| d < AnyHostLimits::LOG_INTERVAL)
+        }) {
+            return None;
+        }
+        *last = Some(now);
+        let log = self
+            .log
+            .clone()
+            .unwrap_or_else(|| Arc::new(|line| eprintln!("{line}")));
+        Some((line, log))
     }
     pub fn admit(&mut self, key: &str, host: &str, now: Duration, timing: &Timing) -> bool {
         self.prune(now, timing);
@@ -297,17 +553,46 @@ pub struct Relay {
 }
 impl Relay {
     pub async fn reload_passes(&self, text: &str) -> Result<(), &'static str> {
-        let passes = load_passes(text, &self.policy, self.resolver.as_ref()).await?;
+        let passes = load_passes_at(
+            text,
+            &self.policy,
+            self.resolver.as_ref(),
+            self.clock.wall(),
+        )
+        .await?;
+        {
+            // The sweep prunes each key by its current pass's window from now on.
+            let mut pace = self.pace.lock().expect("pace mutex");
+            for pass in passes.values() {
+                if let Some(limits) = &pass.any_host {
+                    pace.set_window(&pass.key, limits.window);
+                }
+            }
+        }
         *self.passes.write().expect("passes lock") = Arc::new(passes);
         Ok(())
     }
 
+    /// Admission without holding a session: the counted session ends on return.
     pub async fn admit(
         &self,
         auth: &auth::Auth,
         challenge: &str,
         dest: &Destination,
     ) -> Result<SocketAddr, &'static str> {
+        self.admit_session(auth, challenge, dest)
+            .await
+            .map(|(address, _session)| address)
+    }
+
+    /// WIR-6 checks in order. The returned session holds the key's connection slot until it
+    /// is dropped, which `connection` does when the connection ends for any reason.
+    pub async fn admit_session(
+        &self,
+        auth: &auth::Auth,
+        challenge: &str,
+        dest: &Destination,
+    ) -> Result<(SocketAddr, Session<'_>), &'static str> {
         if !auth.shape(&self.url, dest, self.clock.wall(), self.timing.skew)
             || !auth.signature()
             || !auth.challenge(challenge)
@@ -319,20 +604,71 @@ impl Relay {
             .get(&auth.pubkey)
             .filter(|p| !p.revoked && self.clock.wall() < p.expiry)
             .ok_or("pass")?;
-        if !pass.hosts.contains(&dest.host) {
-            return Err("destination");
+        match &pass.any_host {
+            None if !pass.hosts.contains(&dest.host) => return Err("destination"),
+            None => {}
+            Some(limits) => {
+                // Port 22 and an address literal only: no name is ever resolved for it.
+                let ip = dest
+                    .host
+                    .parse::<IpAddr>()
+                    .ok()
+                    .filter(|_| dest.port == AnyHostLimits::PORT)
+                    .ok_or("destination")?;
+                let now = self.clock.tick();
+                let room = self
+                    .pace
+                    .lock()
+                    .expect("pace mutex")
+                    .new_destination_room(&pass.key, ip, limits, now);
+                if !room {
+                    return Err(self.refuse(Limit::NewDestinations, now));
+                }
+            }
         }
         let address =
             checked_address(&dest.host, dest.port, &self.policy, self.resolver.as_ref()).await?;
-        if !self.pace.lock().expect("pace mutex").admit(
-            &pass.key,
+        let now = self.clock.tick();
+        let counted = self.pace.lock().expect("pace mutex").admit_session(
+            pass,
             &dest.host,
-            self.clock.tick(),
+            address.ip(),
+            now,
             &self.timing,
-        ) {
-            return Err("pace");
+        );
+        match counted {
+            Ok(()) => Ok((
+                address,
+                Session {
+                    relay: self,
+                    key: pass.key.clone(),
+                },
+            )),
+            Err(limit) => Err(self.refuse(limit, now)),
         }
-        Ok(address)
+    }
+
+    fn refuse(&self, limit: Limit, now: Duration) -> &'static str {
+        let line = self.pace.lock().expect("pace mutex").limit_line(limit, now);
+        if let Some((line, log)) = line {
+            log(line);
+        }
+        limit.reason()
+    }
+}
+
+/// One admitted session's hold on its key's connection count.
+pub struct Session<'a> {
+    relay: &'a Relay,
+    key: String,
+}
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        self.relay
+            .pace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .release(&self.key);
     }
 }
 
@@ -390,6 +726,7 @@ async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     Frames<S>,
     SocketAddr,
     Arc<std::sync::atomic::AtomicU8>,
+    Session<'_>,
 )> {
     let stream = framing::Guard::new(stream);
     let phase = stream.phase.clone();
@@ -445,25 +782,28 @@ async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         refuse(&mut sink, "auth").await;
         return None;
     };
-    let admission = match before_ok(&mut frames, relay.admit(&auth, &challenge, &dest)).await {
-        Ok(result) => result,
-        Err(code) => {
-            close(&mut sink, code).await;
-            return None;
-        }
-    };
-    let address = match admission {
+    let admission =
+        match before_ok(&mut frames, relay.admit_session(&auth, &challenge, &dest)).await {
+            Ok(result) => result,
+            Err(code) => {
+                close(&mut sink, code).await;
+                return None;
+            }
+        };
+    let (address, session) = match admission {
         Ok(a) => a,
         Err(reason) => {
             refuse(&mut sink, reason).await;
             return None;
         }
     };
-    Some((sink, frames, address, phase))
+    Some((sink, frames, address, phase, session))
 }
 
 pub async fn connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, relay: &Relay) {
-    let Ok(Some((mut sink, mut frames, address, phase))) =
+    // The session releases the key's connection slot when this function returns: after a
+    // close, an error, a refused dial or any timeout.
+    let Ok(Some((mut sink, mut frames, address, phase, _session))) =
         tokio::time::timeout(PocLimits::HANDSHAKE, handshake(stream, relay)).await
     else {
         return;

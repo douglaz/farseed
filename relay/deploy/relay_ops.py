@@ -73,9 +73,12 @@ class System:
             return False
 
     def running_sha(self):
+        return sha(self.running_binary())
+
+    def running_binary(self):
         pid = self.run('systemctl', 'show', SERVICE, '--property=MainPID', '--value').strip()
         require(pid.isdecimal() and int(pid) > 0, 'invalid MainPID')
-        return self.digest('/proc/' + pid + '/exe')
+        return self.read('/proc/' + pid + '/exe')
 
     def cursor(self):
         output = self.run('journalctl', '-u', 'tau-relay', '--show-cursor', '-n', '0')

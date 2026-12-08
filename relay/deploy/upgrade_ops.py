@@ -86,8 +86,20 @@ def rollback(system, params, before, emit):
     preserved(system, before, params['standing_key'], emit)
 
 
+def check_previous_reads_passes(system, params):
+    """A rollback restarts the previous binary on the unchanged pass file. A binary from
+    before the any-address pass refuses that record at startup, so refuse first unless
+    the operator states that the previous binary reads it."""
+    if params.get('old_binary_reads_any_address', False):
+        return
+    require(not any('any_host' in record for record in records(system.read(PASSES))),
+            'pass file holds an any-address record the previous binary cannot load; '
+            'revoke and remove it first')
+
+
 def perform(system, params, emit=print):
     before = snapshot(system, params['standing_key'], emit)
+    check_previous_reads_passes(system, params)
     if params['rollback']:
         try:
             rollback(system, params, before, emit)

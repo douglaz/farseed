@@ -17,10 +17,13 @@ def main():
     parser.add_argument('--expect-old-binary-sha256', required=True)
     parser.add_argument('--expect-old-unit-sha256', required=True)
     parser.add_argument('--rollback', action='store_true')
+    parser.add_argument('--old-binary-reads-any-address', action='store_true',
+                        help='the binary a rollback restores loads any-address records')
     args = parser.parse_args()
     validate_connection(parser, args)
     require(valid_key(args.standing_key.lower()), 'invalid standing key')
     params = dict(standing_key=args.standing_key.lower(), rollback=args.rollback,
+                  old_binary_reads_any_address=args.old_binary_reads_any_address,
                   expect_old_binary_sha256=hash_argument(args.expect_old_binary_sha256),
                   expect_old_unit_sha256=hash_argument(args.expect_old_unit_sha256))
     require(args.rollback or args.binary, 'binary required for upgrade')
