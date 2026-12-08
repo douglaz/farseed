@@ -20,7 +20,7 @@ The command starts and ends with `SYNTHETIC: provider, invoice, payment, model a
 | --- | --- |
 | A | A fresh store creates a provider account from the local settings. One approved order produces one invoice. A simulated payment unlocks setup through the local relay and SSH server. The task card shows `Delivered (service and TCP checks only)` for the purchased fixture machine. |
 | B | The command case reopens the store and collects the original job without launching it again. In a separate request case, freezing and waking leaves a cut-off model request paused until one explicit Resume sends it once. |
-| C | The fake provider issues one invoice and drops the connection partway through the response. The page reports an unknown outcome. Reopening reconciles through payment history without another order or invoice. |
+| C | The fake provider issues one invoice, sends the response headers and part of the body, then drops the connection. The page reports an unknown outcome. Reopening reconciles through payment history without another order or invoice in this fixture. |
 
 The provider, invoice, payment, model and identities are synthetic. The SSH server and relay run locally, and the setup command writes mock service status and a listener record. The results cover the browser flow with these fixtures only. Real provider behavior, settled payments and real model responses require their own evidence. The web job covers the served bundle's policy and network behavior. See the README's [local checks](README.md#building-and-checking-it-locally).
 

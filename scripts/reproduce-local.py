@@ -17,7 +17,7 @@ SCENARIOS = (
     ('A — purchase, setup and delivery', [('check-provisioning.mjs', 'fixed')]),
     ('B — interruption and reopen', [('check-poc-page.mjs', 'resume-reload'),
                                     ('check-poc-page.mjs', 'resume-freeze')]),
-    ('C — lost invoice reply and purchase recovery',
+    ('C — invoice response cut off after headers and purchase recovery',
      [('check-provisioning.mjs', 'lost-invoice-quote-reload')]),
 )
 
