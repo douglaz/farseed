@@ -161,12 +161,12 @@ section section { min-width: 0; }
 <div id="tau-provider-progress" aria-live="polite"></div>
 <div id="tau-purchase-review-slot"></div>
 <section id="tau-setup" hidden aria-label="Setup machines"></section>
-<div class="requires-store" hidden><button id="tau-provider-catalogue" type="button">Fetch offers and images</button></div>
+<div class="requires-store" hidden><button id="tau-provider-catalogue" type="button" hidden disabled>Fetch offers and images</button></div>
 <details id="tau-step-machine-fold"><summary>Machine options</summary>
 <div class="requires-store" hidden><p>The published pin comes from the provider’s hypervisor scan, rather than attestation. It trusts the provider and whoever can answer the machine address inside its network at scan time.</p></div>
 <div class="requires-store" hidden>
 <p>The page makes and keeps one provider account per store, encrypted in this browser. It supports one outstanding purchase per store, external payment of the initial period, and published Ed25519 host keys. No stock or connectivity is promised.</p>
-<p id="tau-provider-key-status" role="status">The first provider action creates and keeps one provider account.</p>
+<p id="tau-provider-key-status" role="status"></p>
 <p>App Lock, reload and worker loss retain the encrypted provider account. Losing this browser’s site data loses the provider account.</p>
 </div>
 <div id="tau-setup-facts"></div>
@@ -178,7 +178,7 @@ section section { min-width: 0; }
 <p>Enter a dedicated provider account before this store records an account or purchase. It stays encrypted in this browser after Lock or reload.</p>
 <p id="tau-provider-account-fixed" hidden>This store’s provider account is fixed. Existing-account entry is unavailable.</p>
 <form id="tau-provider-key-form" novalidate>
-<label>Provider HTTPS origin <input id="tau-provider-origin" type="text" value="https://api.lnvps.net" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+<label>Provider HTTPS origin <input id="tau-provider-origin" type="text" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
 <label>Provider account private key (64 hex) <input id="tau-provider-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" disabled></label>
 <button type="submit">Set provider account</button>
 </form>

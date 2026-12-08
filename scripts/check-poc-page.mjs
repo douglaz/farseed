@@ -523,7 +523,7 @@ lines.on('line', line => {const value=JSON.parse(line); const resolve=pending.sh
 const read = () => responses.length ? Promise.resolve(responses.shift()) : new Promise(resolve=>pending.push(resolve));
 const control = async value => {fixture.stdin.write(JSON.stringify(value)+'\n');return read();};
 const info = await read();
-const inferenceEndpoint = realResume ? info.inference : 'https://inference.invalid/v1/chat/completions';
+const inferenceEndpoint = realResume ? info.inference : 'https://127.0.0.1:9/v1/chat/completions';
 const injection = `
 import * as fixtureApi from './pkg/tau_web.js';
 const fixtureHolds=new Map();
@@ -545,7 +545,7 @@ globalThis.fetch=async(input,options)=>{
  if(request.url.startsWith(location.origin+'/'))return originalFetch(input,options);
  if(globalThis.fixtureCreditRefusal && request.url===${JSON.stringify(inferenceEndpoint)})return new Response(JSON.stringify({error:fixtureCreditRefusal.error}),{status:fixtureCreditRefusal.status});
  if(${realResume} && request.url===${JSON.stringify(inferenceEndpoint)}){const report=JSON.parse(await fixtureApi.store_state());postMessage({fixture_model_admission:{accepted:report.tasks?.every(task=>report.mode_acceptances?.some(a=>a.session===task.start_session&&a.mode==='Acting on a goal with no brief'))}});return originalFetch(input,options);}
- if(request.url!=='https://inference.invalid/v1/chat/completions')throw Error('external request refused');
+ if(request.url!=='https://127.0.0.1:9/v1/chat/completions')throw Error('external request refused');
  const body=JSON.parse(await request.text());
  const machine='machine-a';
  if(body.tools?.length===1&&body.tools[0].function.name==='propose_declaration')return new Response(JSON.stringify({choices:[{finish_reason:'tool_calls',message:{tool_calls:[{id:'declaration-'+Date.now(),type:'function',function:{name:'propose_declaration',arguments:JSON.stringify({machine,declaration:${JSON.stringify(minimum)}})}}]}}]}),{status:200});
@@ -612,7 +612,7 @@ const server=createServer(async(req,res)=>{
   }
   const file=path==='/'?'index.html':path.slice(1);
   if(!/^(index.html|boot.js|worker.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)){res.writeHead(404).end();return;}
-  let data=await readFile(new URL('../'+(file.startsWith('pkg/')||name.startsWith('edge-')||layoutCases.includes(name)||process.env.TAU_LAYOUT_CREDIT==='1'?'dist/tracer/':'www/')+file,import.meta.url));
+  let data=await readFile(new URL('../'+(file==='worker.js'||file.startsWith('pkg/')||name.startsWith('edge-')||layoutCases.includes(name)||process.env.TAU_LAYOUT_CREDIT==='1'?'dist/tracer/':'www/')+file,import.meta.url));
   if(name.startsWith('edge-'))console.log(JSON.stringify({artifact:file,sha256:createHash('sha256').update(data).digest('hex')}));
   if(file==='index.html')data=data.toString().replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n/,'');
   if(file==='worker.js') {

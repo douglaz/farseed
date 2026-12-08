@@ -91,6 +91,8 @@ jobs:
         run: cargo run --locked -p tracer -- check-absence dist/served
       - name: the served page's policy is ARC-33's
         run: cargo run --locked -p tracer -- check-csp dist/served
+      - name: a fresh served page contacts only its own origin
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-served-network.mjs
       - name: the tracer, in headless Chrome (full at a checkpoint, the smoke path otherwise)
         id: tracer
         run: |

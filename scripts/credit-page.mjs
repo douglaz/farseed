@@ -186,7 +186,7 @@ export async function creditProof(c) {
   const forms=[...new Set([raw.toString(),scalar,scalar.toUpperCase(),'6A6a'.repeat(16),
    ...[raw,Buffer.from(scalar)].flatMap(bytes=>[bytes.toString('hex'),bytes.toString('hex').toUpperCase(),bytes.toString('base64'),bytes.toString('base64').replace(/=+$/,''),bytes.toString('base64url')])])];
   const fields=['provider-origin','provider-relay','poc-relay','poc-endpoint','poc-model','credit-amount'];
-  const fallback=['https://api.lnvps.net','','','','','1000'];
+  const fallback=['','','','','','1000'];
   const {identifier}=await call('Page.addScriptToEvaluateOnNewDocument',{source:`
    window.fixtureDefaultsWrites=0;window.fixtureDefaultsLeaks=0;
    const descriptor=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
@@ -228,7 +228,7 @@ export async function creditProof(c) {
    await call('Page.reload',{},sessionId);await wait("document.querySelector('#tau-store')?.dataset.state==='none'");
    const r=await report();
    assert.equal(r.provider_configuration.relay_deployed,row.deployed);
-   assert.equal(await evaluate("document.querySelector('#tau-provider-origin').value"),row.loaded?'https://provider.example':'https://api.lnvps.net');
+   assert.equal(await evaluate("document.querySelector('#tau-provider-origin').value"),row.loaded?'https://provider.example':'');
    assert.equal(await evaluate("document.querySelector('#tau-poc-model').value"),row.loaded?'example-model':'');
    assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"),row.loaded?'1200':'1000');
    assert.equal(await evaluate("document.querySelector('#tau-relay-deployment-status').textContent.includes('manual enrollment')"),!row.deployed);
@@ -241,9 +241,9 @@ export async function creditProof(c) {
   const fields=['provider-origin','provider-relay','poc-relay','poc-endpoint','poc-model','credit-amount','poc-class','provider-class'];
   const read=()=>evaluate(`Object.fromEntries(${JSON.stringify(fields)}.map(k=>[k,document.querySelector('#tau-'+k).value]))`);
   const base={provider_origin:'https://provider.example',relay_url:'wss://relay.example/',chat_endpoint:'https://credit.example/v1/chat/completions',model:'example-model',topup_sat:1200};
-  const fallback={'provider-origin':'https://api.lnvps.net','provider-relay':'','poc-relay':'','poc-endpoint':'','poc-model':'','credit-amount':'1000','poc-class':'','provider-class':''};
+  const fallback={'provider-origin':'','provider-relay':'','poc-relay':'','poc-endpoint':'','poc-model':'','credit-amount':'1000','poc-class':'','provider-class':''};
   const invalid={
-   provider_origin:['https:provider.example','https:/provider.example','https:///provider.example','https:////provider.example','https://provider.example/extra/..','https://provider.example//','https://provider.example:','https://provider.example:65536','https://-provider.example','https://provider..example','https://127.1','https://provider.example/path'],
+   provider_origin:[undefined,'https:provider.example','https:/provider.example','https:///provider.example','https:////provider.example','https://provider.example/extra/..','https://provider.example//','https://provider.example:','https://provider.example:65536','https://-provider.example','https://provider..example','https://127.1','https://provider.example/path'],
    relay_url:['wss:relay.example/','wss:/relay.example/','wss:///relay.example/','wss://relay.example/../','wss://relay.example/a/./','wss://relay.example','wss://relay.example:0/','wss://relay.example:65536/','wss://relay.example:/','wss://relay..example/','wss://relay.example/a!b/'],
    chat_endpoint:['https:credit.example/v1/chat/completions','https:/credit.example/v1/chat/completions','https:///credit.example/v1/chat/completions','https://credit.example:0/v1','https://credit.example:/v1','https://credit.example:65536/v1','https://credit..example/v1','https://xn--name.example/v1','https://127.1/v1','https://credit.example/a[b]']
   };
@@ -268,7 +268,7 @@ export async function creditProof(c) {
   const values=await evaluate("Object.fromEntries(['provider-origin','provider-relay','poc-relay','poc-endpoint','poc-model','credit-amount','poc-class','provider-class'].map(k=>[k,document.querySelector('#tau-'+k).value]))");
   if(name==='credit-defaults'||name==='credit-defaults-directory'){
    assert.equal(values['provider-origin'],'https://provider.example');assert.equal(values['provider-relay'],'wss://relay.example/');assert.equal(values['poc-endpoint'],'https://credit.example/v1/chat/completions');assert.equal(values['poc-model'],'example-model');assert.equal(values['credit-amount'],'1200');
-  }else{assert.equal(values['provider-origin'],'https://api.lnvps.net');assert.equal(values['provider-relay'],'');assert.equal(values['poc-endpoint'],'');assert.equal(values['poc-model'],'');assert.equal(values['credit-amount'],'1000');}
+  }else{assert.equal(values['provider-origin'],'');assert.equal(values['provider-relay'],'');assert.equal(values['poc-endpoint'],'');assert.equal(values['poc-model'],'');assert.equal(values['credit-amount'],'1000');}
   assert.equal(values['poc-class'],'');assert.equal(values['provider-class'],'');
   check(await evaluate("document.querySelector('#tau-defaults-status').textContent.includes('"+(['credit-defaults','credit-defaults-directory'].includes(name)?'loaded':'missing or invalid')+"')"),'defaults are one same-directory object with unchanged fallback and unanswered classes');
   return;

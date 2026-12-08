@@ -62,6 +62,7 @@ const validDefaults = value => {
 };
 const validRelayKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key) &&
   BigInt('0x' + key) > 0n && BigInt('0x' + key) < 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const defaultsMissing = 'The provider is not configured. Deployment defaults are missing or invalid.';
 const loadDefaults = async () => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
@@ -81,18 +82,20 @@ const loadDefaults = async () => {
     return {provider_origin: value.provider_origin, relay_key: validRelayKey(value.relay_key) ? value.relay_key : null,
       fields: Object.fromEntries(defaultsFields.map(field => [field, value[field]]))};
   } catch {
-    $('defaults-status').textContent = 'Deployment defaults are missing or invalid. Public fallback values remain in use. Creating a provider account requires valid deployment defaults; the existing-account form remains available.';
+    $('defaults-status').textContent = defaultsMissing;
     return {provider_origin: null, relay_key: null};
   } finally { clearTimeout(timer); }
 };
 let defaultsPublished = false;
+let providerConfigured = false;
 const publishDefaults = (material, accepted) => {
   if (defaultsPublished || !material.fields) return;
   defaultsPublished = true;
   if (!accepted) {
-    $('defaults-status').textContent = 'Deployment defaults are missing or invalid. Public fallback values remain in use. Creating a provider account requires valid deployment defaults; the existing-account form remains available.';
+    $('defaults-status').textContent = defaultsMissing;
     return;
   }
+  providerConfigured = true;
   for (const [id, field] of [['provider-origin', 'provider_origin'], ['provider-relay', 'relay_url'], ['poc-relay', 'relay_url'], ['poc-endpoint', 'chat_endpoint'], ['poc-model', 'model'], ['credit-amount', 'topup_sat']]) {
     if ($(id) && !defaultsEdited.has(id) && !providerReviewToken) $(id).value = material.fields[field];
   }
@@ -2991,12 +2994,17 @@ const renderPurchaseHistory = (parent, store) => {
 
 const renderProvider = (store, enabled) => {
   const worker = snapshotWorker();
+  const purchase = store.procurement ?? {};
   const recorded = store.provider_configuration?.recorded === true;
+  const configured = providerConfigured || recorded || Boolean(purchase.phase || purchase.closed || purchase.completed_count);
+  enabled = enabled && configured;
+  $('provider-catalogue').hidden = !configured;
+  $('provider-catalogue').disabled = !enabled;
   const account = store.provider_configuration?.account;
   $('provider-key-status').textContent = recorded
     ? (/^[0-9a-f]{64}$/.test(account ?? '') ? `Provider account public identity: ${account}` : 'Provider account recorded; public identity unavailable.')
-    : 'The first provider action creates and keeps one provider account.';
-  const fixed = recorded || Boolean(store.procurement?.phase || store.procurement?.closed);
+    : configured ? 'The first provider action creates and keeps one provider account.' : 'The provider is not configured.';
+  const fixed = recorded || Boolean(purchase.phase || purchase.closed);
   $('provider-existing').hidden = true;
   $('provider-existing').inert = true;
   $('provider-existing').open = false;
@@ -3018,7 +3026,6 @@ const renderProvider = (store, enabled) => {
     ? 'After enrollment, configure inference, then press Start session for the displayed model and machine. Copy its public keys. Install the SSH line. The deployment relay key is in use.'
     : 'After enrollment, configure inference, then press Start session for the displayed model and machine. Copy its public keys. Install the SSH line and enroll the separate relay public key with the relay operator.';
   $('relay-deployment-status').textContent = deployed ? 'The deployment relay key is in use.' : 'No valid deployment relay key is loaded. The seed-derived relay key requires manual enrollment.';
-  const purchase = store.procurement ?? {};
   if (store.readiness?.checked_at) $('step-machine-status').title = `${new Date(store.readiness.checked_at).toISOString()} UTC`;
   else $('step-machine-status').removeAttribute('title');
   const emailRequired = purchase.phase === 'email_verification';

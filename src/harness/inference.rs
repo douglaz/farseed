@@ -523,6 +523,8 @@ impl Transport for Fetch {
         let request =
             web_sys::Request::new_with_str_and_init(&format!("{}{}", r.origin, r.path), &init)
                 .ok()?;
+        #[cfg(feature = "tracer")]
+        crate::local_network::check(&request.url()).ok()?;
         let worker: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
         #[cfg(feature = "tracer")]
         if r.method == "POST" && r.path == "/completion" {
@@ -955,10 +957,9 @@ pub async fn end_sessions() {
 #[cfg(feature = "tracer")]
 #[wasm_bindgen]
 pub async fn test_inference_origin(value: String) -> bool {
-    let valid = value
-        .strip_prefix("https://127.0.0.1:")
-        .is_some_and(|p| p.parse::<u16>().is_ok_and(|p| p > 0));
-    if !valid || crate::worker::local().lock().await.store().is_some() {
+    if crate::local_network::check_https_origin(&value).is_err()
+        || crate::worker::local().lock().await.store().is_some()
+    {
         return false;
     }
     ORIGIN.with_borrow_mut(|o| *o = Some(value));

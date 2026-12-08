@@ -3,6 +3,7 @@ import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
+import { outboundCases } from '../tests/outbound-browser.mjs';
 
 const pageNames = ['page'];
 if (process.argv[2] === 'list') { console.log(JSON.stringify(pageNames)); process.exit(0); }
@@ -20,7 +21,7 @@ async function releaseCases(api, init, name) {
     if (!url.startsWith(location.origin + '/')) throw Error('external request refused');
     return localFetch(input, options);
   };
-  const configure = key => api.poc_configure('https://inference.invalid/v1/chat/completions', 'model-a', encode(key));
+  const configure = key => api.poc_configure('https://127.0.0.1:9/v1/chat/completions', 'model-a', encode(key));
   await init(); await api.open();
   check(JSON.parse(await api.create(encode('fixture release passphrase'))).state === 'unlocked', 'fresh store created');
   await api.seed_backup_answer(); await api.seed_backup_skip();
@@ -45,7 +46,7 @@ async function releaseCases(api, init, name) {
     return {checks,events};
   }
   const normal = 'normal-synthetic-key-482700';
-  api.test_poc_configuration('https://inference.invalid/v1/chat/completions', 'model-a');
+  api.test_poc_configuration('https://127.0.0.1:9/v1/chat/completions', 'model-a');
   const rotation = name.includes('rotation') || name.includes('echo');
   if (rotation) check(!JSON.parse(await configure(normal)).error && api.poc_key_is_set(), 'initial credential configured');
   const packageOutput = size => 'Package abc012345 xyz789 installed successfully.\n'.repeat(Math.ceil(size/47)).slice(0,size);
@@ -154,7 +155,7 @@ async function cases(api, init) {
   globalThis.fetch = async (input, options) => {
     const request = input instanceof Request ? input : new Request(input, options);
     if (request.url.startsWith(location.origin + '/')) return originalFetch(request);
-    if (request.url !== 'https://inference.invalid/v1/chat/completions') {
+    if (request.url !== 'https://127.0.0.1:9/v1/chat/completions') {
       throw new Error('external request refused');
     }
     const text = await request.clone().text();
@@ -200,14 +201,14 @@ async function cases(api, init) {
   check(created.state === 'unlocked', 'store created');
   await api.seed_backup_answer();
   await api.seed_backup_skip();
-  const target = {machine:'machine-a',relay:'wss://relay.invalid/base/',profile:'v1',host:'192.0.2.1',port:22,user:'arch',elevation:'sudo -n',pin:'SHA256:' + btoa(String.fromCharCode(...new Uint8Array(32).fill(7))).replace(/=+$/, '')};
+  const target = {machine:'machine-a',relay:'wss://127.0.0.1:9/base/',profile:'v1',host:'192.0.2.1',port:22,user:'arch',elevation:'sudo -n',pin:'SHA256:' + btoa(String.fromCharCode(...new Uint8Array(32).fill(7))).replace(/=+$/, '')};
   const enroll = candidate => api.poc_enroll(JSON.stringify({target:candidate,approve_existing:true,class_answer:'no',approve_maintained_access:true}));
   check(!JSON.parse(await enroll(target)).error, 'direct inference fixture has an approved target');
   check((await next()).pause?.includes('endpoint missing'), 'configuration missing pauses');
   const empty = new Uint8Array();
-  await api.poc_configure('https://inference.invalid/v1/chat/completions', 'model-a', empty);
+  await api.poc_configure('https://127.0.0.1:9/v1/chat/completions', 'model-a', empty);
   check(!api.poc_key_is_set(), 'empty key refused');
-  const configure = value => api.poc_configure('https://inference.invalid/v1/chat/completions',
+  const configure = value => api.poc_configure('https://127.0.0.1:9/v1/chat/completions',
     'model-a', new TextEncoder().encode(value));
   const shortKey = 'short-key-12';
   const shortRefusal = JSON.parse(await configure(shortKey));
@@ -230,7 +231,7 @@ async function cases(api, init) {
     JSON.stringify(shortProbe), 'failed replacement adds no protection inventory');
   expectedKey = key;
   const bytes = new TextEncoder().encode(key);
-  await api.poc_configure('https://inference.invalid/v1/chat/completions', 'model-a', bytes);
+  await api.poc_configure('https://127.0.0.1:9/v1/chat/completions', 'model-a', bytes);
   check(bytes.every(byte => byte === 0) && api.poc_key_is_set(), 'key transfer cleared');
 
 
@@ -244,11 +245,11 @@ async function cases(api, init) {
     check(JSON.stringify(await journal()) === JSON.stringify(beforeAdmission), 'enrollment refusal leaves authenticated journal/allocation untouched');
   }
   expectedKey = 'rotated-browser-key-9751';
-  await api.poc_configure('https://inference.invalid/v1/chat/completions','model-a',new TextEncoder().encode(expectedKey));
+  await api.poc_configure('https://127.0.0.1:9/v1/chat/completions','model-a',new TextEncoder().encode(expectedKey));
   check(Boolean(JSON.parse(await enroll({...target,machine:key})).error), 'previous configured key cannot become authority');
   check(JSON.stringify(await journal()) === JSON.stringify(beforeAdmission), 'rotation refusal has zero durable mutation');
   expectedKey = key;
-  await api.poc_configure('https://inference.invalid/v1/chat/completions','model-a',new TextEncoder().encode(key));
+  await api.poc_configure('https://127.0.0.1:9/v1/chat/completions','model-a',new TextEncoder().encode(key));
 
   for (const status of [401, 403, 402, 429]) {
     for (const body of ['', 'plain refusal', '<html>refused</html>']) {
@@ -319,7 +320,7 @@ async function cases(api, init) {
     check(!JSON.stringify(safe).includes(text), 'mixed-alphabet and escaped store output protected');
   }
   expectedKey = 'z~'.repeat(8);
-  await api.poc_configure('https://inference.invalid/v1/chat/completions', 'model-a', new TextEncoder().encode(expectedKey));
+  await api.poc_configure('https://127.0.0.1:9/v1/chat/completions', 'model-a', new TextEncoder().encode(expectedKey));
   const oddHex = 'a' + '7A7e'.repeat(8);
   mode = { status: 429, body: JSON.stringify({ error: { message: oddHex } }) };
   const oddError = await next();
@@ -330,7 +331,7 @@ async function cases(api, init) {
   const safeHex = JSON.parse(await api.test_poc_protect_output(JSON.stringify({ stdout: oddHex })));
   check(!JSON.stringify(safeHex).includes(oddHex), 'odd mixed-case hex store output protected');
   expectedKey = key;
-  await api.poc_configure('https://inference.invalid/v1/chat/completions', 'model-a', new TextEncoder().encode(key));
+  await api.poc_configure('https://127.0.0.1:9/v1/chat/completions', 'model-a', new TextEncoder().encode(key));
   const escaped = '\\u' + key.charCodeAt(0).toString(16).padStart(4, '0') + key.slice(1);
   const fragment = 'prefix: {"copy":"' + escaped + '"}';
   mode = { status: 429, body: JSON.stringify({ error: { message: fragment } }) };
@@ -572,16 +573,16 @@ async function cases(api, init) {
       check(Boolean(unknown.refused) && contacts.length===0, 'unknown stored command/collect refuses before contact');
     }
     await api.test_poc_transport('machine-a',false,'');
-    check(contacts.length===1 && contacts[0]==='wss://relay.invalid/base/v1/tcp/192.0.2.1/22', 'approved stored command reaches exact v1 contact seam');
+    check(contacts.length===1 && contacts[0]==='wss://127.0.0.1:9/base/v1/tcp/192.0.2.1/22', 'approved stored command reaches exact v1 contact seam');
   } finally { globalThis.WebSocket = originalSocket; }
   expectedKey = 'L'.repeat(4096);
-  await api.poc_configure('https://inference.invalid/v1/chat/completions', 'model-a', new TextEncoder().encode(expectedKey));
+  await api.poc_configure('https://127.0.0.1:9/v1/chat/completions', 'model-a', new TextEncoder().encode(expectedKey));
   mode = { body: JSON.stringify({ ...response(), extra: 'x'.repeat(200000) }) };
   const started = performance.now();
   const longKeyResult = await next();
   check(longKeyResult.tool?.name === 'exec' && performance.now() - started < 10000, 'maximum key and bounded response finish promptly: ' + longKeyResult.pause);
   expectedKey = key;
-  await api.poc_configure('https://inference.invalid/v1/chat/completions', 'model-a', new TextEncoder().encode(key));
+  await api.poc_configure('https://127.0.0.1:9/v1/chat/completions', 'model-a', new TextEncoder().encode(key));
   const markerKey = '<redacted>';
   const markerConfiguration = JSON.parse(await configure(markerKey));
   check(markerConfiguration.error?.includes('at least 16 bytes') && api.poc_key_is_set(),
@@ -618,7 +619,7 @@ async function pageFixture(api, init) {
   const created = JSON.parse(await api.create(new TextEncoder().encode('fixture passphrase for browser checks')));
   if (created.state !== 'unlocked') throw Error('page fixture store creation refused');
   await api.seed_backup_answer(); await api.seed_backup_skip();
-  const target = {machine:'machine-a',relay:'wss://relay.invalid/base/',profile:'v1',host:'192.0.2.1',port:22,user:'arch',elevation:'sudo -n',pin:'SHA256:' + btoa(String.fromCharCode(...new Uint8Array(32).fill(7))).replace(/=+$/, '')};
+  const target = {machine:'machine-a',relay:'wss://127.0.0.1:9/base/',profile:'v1',host:'192.0.2.1',port:22,user:'arch',elevation:'sudo -n',pin:'SHA256:' + btoa(String.fromCharCode(...new Uint8Array(32).fill(7))).replace(/=+$/, '')};
   if (JSON.parse(await api.poc_enroll(JSON.stringify({target,approve_existing:true,class_answer:'no',approve_maintained_access:true}))).error) throw Error('page fixture enrollment refused');
   return ['isolated page fixture created and target enrolled'];
 }
@@ -638,7 +639,7 @@ async function pageCases(needsDeclaration) {
   $('passphrase').value = 'fixture passphrase for browser checks'; $('unlock').click();
   await until(() => $('store').dataset.state === 'unlocked', 'operator unlock');
   await until(() => $('poc-key-status').textContent === 'Key unset.', 'worker loss clears custody');
-  $('poc-endpoint').value = 'https://inference.invalid/v1/chat/completions';
+  $('poc-endpoint').value = 'https://127.0.0.1:9/v1/chat/completions';
   $('poc-model').value = 'model-a'; $('poc-key').value = 'fixture-page-custody-key-4827';
   $('poc-inference-form').requestSubmit();
   await until(() => $('poc-key-status').textContent === 'Key set.', 'configured key reported by real page publication');
@@ -729,7 +730,7 @@ async function pageCases(needsDeclaration) {
   if(goal().value !== '')throw Error('Lock retained unsubmitted goal text');
   checks.push('Lock restores the admitted session and clears unsubmitted goal text');
   setDraft(draft);
-  $('poc-endpoint').value = 'https://inference.invalid/v1/chat/completions';
+  $('poc-endpoint').value = 'https://127.0.0.1:9/v1/chat/completions';
   $('poc-model').value = 'model-a'; $('poc-key').value = 'fixture-worker-loss-key-9751';
   $('poc-inference-form').requestSubmit();
   await until(() => $('poc-key-status').textContent === 'Key set.', 'key held before forced worker loss');
@@ -742,8 +743,11 @@ async function pageCases(needsDeclaration) {
   return {checks, session, task: started[0].id, history: history.tasks};
 }
 
+const fixtureInitializer = (init, path) => async () =>
+  init({module_or_path: await fetch(new URL(path, location.href), {redirect:'error'})});
 const workerSource = `import init, * as api from '/pkg/tau_web.js';
-(${pageOnly ? pageFixture.toString() : cases.toString()})(api, init).then(checks => postMessage({checks}), error => postMessage({error:error.stack}));`;
+const initialize = (${fixtureInitializer.toString()})(init, '/pkg/tau_web_bg.wasm');
+(${pageOnly ? pageFixture.toString() : cases.toString()})(api, initialize).then(checks => postMessage({checks}), error => postMessage({error:error.stack}));`;
 const pageSource = `window.result = new Promise((resolve, reject) => {
   const worker = new Worker('/worker.js', {type:'module'});
   const pending = new Map(), timings = [];
@@ -778,17 +782,26 @@ const pageSource = `window.result = new Promise((resolve, reject) => {
   worker.onerror = () => stop(Error('worker initialization failed'));
 });`;
 
+let startupRedirects;
 const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, 'http://localhost').pathname;
+    if (startupRedirects && path.endsWith('/tau_web_bg.wasm')) {
+      startupRedirects.requests.push(path);
+      response.writeHead(302, {Location:'/unexpected-fixture-wasm'}).end();
+      return;
+    }
+    if (startupRedirects && path === '/unexpected-fixture-wasm') startupRedirects.followed++;
     if (path === '/release-case') {
       response.setHeader('Content-Type','text/html');
       response.end('<!doctype html>');
     } else if (path === '/release-worker.js') {
       const name = new URL(request.url, 'http://localhost').searchParams.get('case');
+      const pkg = name.startsWith('b1') ? '/served-pkg/' : '/pkg/';
       response.setHeader('Content-Type','text/javascript');
-      response.end(`import init, * as api from '${name.startsWith('b1') ? '/served-pkg/' : '/pkg/'}tau_web.js';
-        (${releaseCases.toString()})(api,init,${JSON.stringify(name)}).then(result=>postMessage(result),error=>postMessage({error:error.stack}));`);
+      response.end(`import init, * as api from '${pkg}tau_web.js';
+        const initialize = (${fixtureInitializer.toString()})(init, '${pkg}tau_web_bg.wasm');
+        (${(name.startsWith('outbound-') ? outboundCases : releaseCases).toString()})(api,initialize,${JSON.stringify(name)}).then(result=>postMessage(result),error=>postMessage({error:error.stack}));`);
     } else if (/^\/served-pkg\/[a-zA-Z0-9_.-]+$/.test(path)) {
       response.setHeader('Content-Type',path.endsWith('.wasm')?'application/wasm':'text/javascript');
       response.end(await readFile(new URL('../dist/served/pkg/' + path.split('/').at(-1), import.meta.url)));
@@ -800,11 +813,12 @@ const server = createServer(async (request, response) => {
       response.end(path === '/page.js' ? pageSource : workerSource);
     } else if (path === '/app/' || /^\/app\/(boot|worker)\.js$/.test(path)) {
       const name = path === '/app/' ? 'index.html' : path.split('/').at(-1);
-      let text = await readFile(new URL('../www/' + name, import.meta.url),'utf8');
+      const directory = name === 'worker.js' ? '../dist/tracer/' : '../www/';
+      let text = await readFile(new URL(directory + name, import.meta.url),'utf8');
       // This fixture server is HTTP loopback. Remove only its response's CSP meta so
       // wasm can load over HTTP; the shipped HTTPS CSP is checked independently.
       if (name === 'index.html') text = text.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n/, '');
-      if (name === 'worker.js') text = `const fixtureFetch=globalThis.fetch.bind(globalThis);globalThis.fetch=async(input,options)=>{const url=input instanceof Request?input.url:new URL(input,location.href).href;if(url==='https://inference.invalid/v1/chat/completions'){postMessage({fixture_inference_received:true});const request=JSON.parse(options?.body??await input.clone().text());if(request.tools.length===1&&request.tools[0].function.name==='propose_declaration')return Response.json({choices:[{message:{role:'assistant',content:null,tool_calls:[{id:'page-declaration',type:'function',function:{name:'propose_declaration',arguments:JSON.stringify({machine:'machine-a',declaration:{version:2,listeners:{inbound:[{proto:'tcp',port:22,from:'any'}],outbound:[]},services:[],key_material:{spendable:false,permitted:[]},required:[],drift_checks:[],default_credentials:'none'}})}}]}}]});return new Response('',{status:503});}if(!url.startsWith(location.origin+'/'))throw Error('external request refused');return fixtureFetch(input,options);};\n` + text.replace(
+      if (name === 'worker.js') text = `const fixtureFetch=globalThis.fetch.bind(globalThis);globalThis.fetch=async(input,options)=>{const url=input instanceof Request?input.url:new URL(input,location.href).href;if(url==='https://127.0.0.1:9/v1/chat/completions'){postMessage({fixture_inference_received:true});const request=JSON.parse(options?.body??await input.clone().text());if(request.tools.length===1&&request.tools[0].function.name==='propose_declaration')return Response.json({choices:[{message:{role:'assistant',content:null,tool_calls:[{id:'page-declaration',type:'function',function:{name:'propose_declaration',arguments:JSON.stringify({machine:'machine-a',declaration:{version:2,listeners:{inbound:[{proto:'tcp',port:22,from:'any'}],outbound:[]},services:[],key_material:{spendable:false,permitted:[]},required:[],drift_checks:[],default_credentials:'none'}})}}]}}]});return new Response('',{status:503});}if(!url.startsWith(location.origin+'/'))throw Error('external request refused');return fixtureFetch(input,options);};\n` + text.replace(
         'await reportStore(report);',
         'await reportStore(report); postMessage({fixture_lifecycle_received:data.lifecycle});');
       response.setHeader('Content-Type',name === 'index.html' ? 'text/html' : 'text/javascript');
@@ -866,17 +880,43 @@ try {
     pending.clear();
   });
   const regressionNames = pageOnly ? [] : process.env.TAU_POC_CASE ? [process.env.TAU_POC_CASE] :
-    ['b1','b1-encoded','b2-first-command','b2-rotation-command','b2-first-collection','b2-rotation-collection','b2-first-held','b2-rotation-held','b2-echo-command','b2-first-freeze','b2-rotation-freeze','b2-first-end','b2-rotation-end','b2-first-append-error','b2-rotation-append-error'];
+    ['outbound-startup','outbound-local','outbound-nonlocal','outbound-unconfigured','b1','b1-encoded','b2-first-command','b2-rotation-command','b2-first-collection','b2-rotation-collection','b2-first-held','b2-rotation-held','b2-echo-command','b2-first-freeze','b2-rotation-freeze','b2-first-end','b2-rotation-end','b2-first-append-error','b2-rotation-append-error'];
   for (const name of regressionNames) {
     const {browserContextId} = await call('Target.createBrowserContext');
     try {
       const {targetId} = await call('Target.createTarget',{url:`http://127.0.0.1:${server.address().port}/release-case`,browserContextId});
       const {sessionId} = await call('Target.attachToTarget',{targetId,flatten:true});
       const start = Date.now();
+      if (name === 'outbound-startup') {
+        startupRedirects = {requests: [], followed: 0};
+        const result = await call('Runtime.evaluate',{expression:`Promise.all([
+          '/app/worker.js', '/worker.js', '/release-worker.js?case=outbound-local'
+        ].map(path => new Promise((resolve, reject) => {
+          const worker = new Worker(path, {type:'module'});
+          const timer = setTimeout(() => { worker.terminate(); reject(Error('startup watchdog: ' + path)); }, 10000);
+          worker.onmessage = ({data}) => {
+            if (!data.app_load_failed && !data.error) return;
+            clearTimeout(timer); worker.terminate(); resolve(path);
+          };
+        })))`,awaitPromise:true,returnByValue:true},sessionId);
+        console.log(JSON.stringify({regression:name, ...startupRedirects, result:result.result?.value}));
+        if (result.exceptionDetails || result.result?.value?.length !== 3 || startupRedirects.followed !== 0 ||
+            startupRedirects.requests.sort().join(' ') !== '/app/pkg/tau_web_bg.wasm /pkg/tau_web_bg.wasm /pkg/tau_web_bg.wasm')
+          throw Error('fixture worker followed a WASM redirect or failed to exercise the startup path');
+        startupRedirects = undefined;
+        continue;
+      }
       const result = await call('Runtime.evaluate',{expression:`new Promise((resolve,reject)=>{
         const worker = new Worker('/release-worker.js?case=' + ${JSON.stringify(name)}, {type:'module'});
-        const timer = setTimeout(()=>{worker.terminate();reject(Error('release case watchdog'));},15000);
-        worker.onmessage = ({data}) => {clearTimeout(timer);worker.terminate();data.error?reject(Error(data.error)):resolve(data);};
+        let stage = '';
+        const timer = setTimeout(()=>{worker.terminate();reject(Error('release case watchdog' + stage));},15000);
+        worker.onmessage = ({data}) => {
+          if (${name.startsWith('outbound-')} && !data.checks && !data.error) {
+            if (data.outboundStage) stage = ': ' + data.outboundStage;
+            return;
+          }
+          clearTimeout(timer);worker.terminate();data.error?reject(Error(data.error)):resolve(data);
+        };
         worker.onerror=()=>{clearTimeout(timer);worker.terminate();reject(Error('release worker failed'));};
       })`,awaitPromise:true,returnByValue:true},sessionId);
       console.log(JSON.stringify({regression:name,ms:Date.now()-start,...result}));

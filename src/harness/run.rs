@@ -1560,6 +1560,8 @@ async fn connect(
     };
 
     let url = target.contact_url(Some(&pinned)).map_err(Refusal::Failed)?;
+    #[cfg(feature = "tracer")]
+    crate::local_network::check(&url).map_err(|why| Refusal::Failed(why.into()))?;
     let cycle = journal.command_cycle();
     let mut retries = 0;
     let mut not_before = 0.0;

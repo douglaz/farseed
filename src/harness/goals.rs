@@ -159,6 +159,8 @@ async fn fetch_document(
     session: &crate::binding::Session,
     continuation: &crate::lifecycle::Continuation,
 ) -> Result<Option<String>, String> {
+    #[cfg(feature = "tracer")]
+    crate::local_network::check(source)?;
     use web_sys::{
         RequestCache, RequestCredentials, RequestInit, RequestMode, RequestRedirect, ResponseType,
     };

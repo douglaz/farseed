@@ -103,22 +103,26 @@ The exact accepted object is:
 
 ```json
 {
-  "provider_origin": "https://provider.example",
-  "relay_url": "wss://relay.example/",
-  "chat_endpoint": "https://credit.example/v1/chat/completions",
+  "provider_origin": "https://provider.example.invalid",
+  "relay_url": "wss://relay.example.invalid/",
+  "chat_endpoint": "https://credit.example.invalid/v1/chat/completions",
   "model": "example-model",
   "topup_sat": 1000
 }
 ```
 
-All five fields are required and no additional field is accepted. The complete object validates
+All five fields are required. The optional `relay_key` is a 64-character lowercase hexadecimal
+relay private key. The complete object validates
 against the consuming fields' URL grammars before any field changes: literal `https://` provider
 origin with no non-root path, `wss://` relay with a trailing slash and no dot segments, and a valid
 HTTPS chat endpoint. Browser URL repair does not make a malformed spelling admissible.
-Missing or invalid data retains every fallback (provider
-`https://api.lnvps.net`, empty relay/chat/model fields, and 1,000 sat), with a Details notice.
-The read is bounded to three seconds and 16 KiB and does not delay store opening. Public fields
-stay editable; late defaults cannot overwrite edited fields or a reviewed selection. No fresh
+The provider origin has no default. Missing or invalid settings leave new provider accounts
+unavailable and show a Details notice. Existing accounts and purchases retain their recorded
+origin. Relay, chat and model inputs start empty and the top-up starts at 1,000 sat.
+The test build allows service requests only to `localhost`, IPv4 loopback (`127.0.0.0/8`),
+or IPv6 loopback (`[::1]`).
+The read runs while the worker loads and is bounded to three seconds and 16 KiB. The worker applies
+deployment settings before opening the store. Defaults preserve edited fields and reviewed selections. No fresh
 class answer is preselected. Origin/price and relay remain subject to review and explicit
 approval. The file is ignored, never committed and never copied into `dist/served`; deployment
 supplies it beside the deployed page and records it in its deployment hash manifest. No example

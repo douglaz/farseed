@@ -716,7 +716,7 @@ impl<S: Storage> Store<S> {
             closed_purchases: Vec::new(),
             completed_purchases: Vec::new(),
             procurement_selection: None,
-            provider_origin: crate::poc::provisioning::default_origin(),
+            provider_origin: String::new(),
             provider_account: None,
             provider_account_source: None,
             deployment_origin: None,

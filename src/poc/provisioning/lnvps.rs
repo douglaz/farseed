@@ -5,7 +5,6 @@ use k256::schnorr::SigningKey;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-pub const ORIGIN: &str = "https://api.lnvps.net";
 pub(super) const NAME: &str = "LNVPS";
 pub(crate) const EMAIL_REQUIRED: &str = "Email verification is required before creating a VM";
 

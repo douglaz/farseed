@@ -178,10 +178,10 @@ fn provisioning_recovered_invoice_verifies_amount_hash_checksum_and_expiry() {
 fn provisioning_signs_exact_request_and_unique_read_identity() {
     let input = hex::encode([7; 32]);
     let account = Account::parse(input.as_bytes()).unwrap();
-    let url = format!("{ORIGIN}/api/v1/vm");
+    let url = "https://provider.example.invalid/api/v1/vm";
     let body = b"{\"template_id\":1}";
     let first = account
-        .authorization(&url, "POST", Some(body), 42, &[1; 32])
+        .authorization(url, "POST", Some(body), 42, &[1; 32])
         .unwrap();
     let event: Value = serde_json::from_slice(
         &STANDARD
@@ -199,7 +199,7 @@ fn provisioning_signs_exact_request_and_unique_read_identity() {
         json!(["payload", hex::encode(Sha256::digest(body))])
     );
     let second = account
-        .authorization(&url, "POST", Some(body), 42, &[2; 32])
+        .authorization(url, "POST", Some(body), 42, &[2; 32])
         .unwrap();
     assert_ne!(*first, *second);
     let mut tampered = event;

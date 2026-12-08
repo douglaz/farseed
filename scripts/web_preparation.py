@@ -117,6 +117,13 @@ def build(root, variant, lock):
             optimized.replace(wasm)
             for name in ("index.html", "boot.js", "worker.js"):
                 shutil.copyfile(root / "www" / name, stage / name)
+            if variant == "tracer":
+                worker_path = stage / "worker.js"
+                worker = worker_path.read_text()
+                original = "await fetch(wasmUrl);"
+                if worker.count(original) != 1:
+                    raise ValueError("expected one worker WASM fetch to protect from fixture redirects")
+                worker_path.write_text(worker.replace(original, 'await fetch(wasmUrl, {redirect: "error"});'))
             # Sidecars are part of the published bundle and its file manifest.
             # Deployment defaults are supplied later and must never get stale sidecars.
             for path in sorted(stage.rglob("*")):

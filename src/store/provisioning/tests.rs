@@ -1,6 +1,8 @@
 use super::*;
 use crate::poc::provisioning::tests as fixtures;
 
+const FIXTURE_ORIGIN: &str = "https://provider.example.invalid";
+
 struct Fixed;
 impl Kdf for Fixed {
     async fn derive(&self, _: LocalPassphrase, _: &Salt) -> Result<WrappingKey, String> {
@@ -13,6 +15,7 @@ fn pass() -> LocalPassphrase {
 fn ready() -> Store<MemoryStorage> {
     let mut s = block_on(create(MemoryStorage::default(), &Fixed, pass())).unwrap();
     block_on(s.seed_backup(allocation::Completion::Skipped)).unwrap();
+    s.provider_origin = FIXTURE_ORIGIN.into();
     s
 }
 fn reopen(s: &Store<MemoryStorage>) -> Store<MemoryStorage> {
@@ -432,6 +435,10 @@ impl Api for Fixture {
     }
 }
 fn approve(s: &mut Store<MemoryStorage>, api: &mut Fixture) {
+    if s.procurement_origin().is_empty() {
+        // The mock catalogue needs its fixture origin again after reopening a store without a purchase.
+        s.provider_origin = FIXTURE_ORIGIN.into();
+    }
     block_on(s.procurement_select(
         api,
         Choice {
@@ -1262,6 +1269,7 @@ fn provisioning_fresh_store_preserves_report_shape_until_selection() {
     block_on(local.unlock(pass()));
     assert!(local.report(None).get("procurement").is_none());
     assert!(local.inspect().get("procurement").is_none());
+    local.store().unwrap().provider_origin = FIXTURE_ORIGIN.into();
     let mut api = Fixture::new(false);
     block_on(local.store().unwrap().procurement_select(
         &mut api,
@@ -1277,7 +1285,7 @@ fn provisioning_fresh_store_preserves_report_shape_until_selection() {
 
 fn approval() -> Approval {
     Approval {
-        origin: protocol::ORIGIN.into(),
+        origin: FIXTURE_ORIGIN.into(),
         machine: "machine-a".into(),
         relay: "wss://relay.invalid/".into(),
         class_answer: ClassAnswer::No,
@@ -2777,7 +2785,7 @@ fn provisioning_origin_foreign_publication_refuses_replay() {
     block_on(s.procurement_resume(&mut api, false)).unwrap();
     let storage = origin_journal(&s, |event| {
         if let Some(p) = event.pointer_mut("/procurement/handoff/publication") {
-            p["origin"] = json!(protocol::ORIGIN);
+            p["origin"] = json!(FIXTURE_ORIGIN);
         }
     });
     assert!(
