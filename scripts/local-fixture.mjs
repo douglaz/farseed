@@ -42,7 +42,7 @@ export function fixtureAddresses(info, page, provider) {
     ...(provider ? {provider} : {}),
     relay: info.relay,
     inferenceService: info.inference,
-    ssh: `tcp://127.0.0.1:${info.port}`,
+    ...(info.machine ? {machineSsh: `tcp://${info.machine}`} : {ssh: `tcp://127.0.0.1:${info.port}`}),
   };
 }
 

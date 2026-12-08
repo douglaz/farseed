@@ -1,6 +1,8 @@
 """Run the loopback fixtures and own their processes, including detached SSH jobs."""
 
 import ctypes
+import hashlib
+import json
 import os
 from pathlib import Path
 import signal
@@ -12,6 +14,9 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 BANNER = 'SYNTHETIC: provider, invoice, payment, model and identities'
+USAGE = ('Usage: scripts/reproduce-local.sh [serve [--machine-ssh HOST:PORT --machine-host-key "ssh-ed25519 <base64>"'
+         ' [--machine-user NAME]] [--authorized-key-out FILE] [--no-build]]')
+WEB_OUTPUTS = ('index.html', 'boot.js', 'worker.js', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm')
 shutdown_signal = None
 SCENARIOS = (
     ('A — purchase, setup and delivery', [('check-provisioning.mjs', 'fixed')]),
@@ -75,17 +80,99 @@ def run(command, env):
         reap_descendants()
 
 
-def drive(mode, env):
-    for command in (['cargo', 'build', '--offline', '--locked', '-p', 'tracer'],
-                    ['scripts/build-web.sh', 'tracer']):
-        if run(command, env):
-            print('FAIL fixture build', flush=True)
-            if mode == 'check':
-                for label, _ in SCENARIOS:
-                    print(f'FAIL {label} (fixture build failed before launch)', flush=True)
+def build_record(env):
+    """The serve build's outputs, bound by content: the tracer's source identity (only when it
+    is the identity of the checkout now) and the SHA-256 of the tracer and of every file of
+    dist/tracer. None when the tracer was not built from the current sources."""
+    tracer = Path(env['TAU_POC_TRACER'])
+    check = subprocess.run([str(tracer), 'source-current', str(ROOT)], cwd=ROOT, env=env, timeout=300,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if check.returncode:
+        return None
+    web = ROOT / 'dist/tracer'
+    return {'source': check.stdout.strip(),
+            'tracer': hashlib.sha256(tracer.read_bytes()).hexdigest(),
+            'web': {str(path.relative_to(web)): hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in sorted(web.rglob('*')) if path.is_file() or path.is_symlink()}}
+
+
+def record_path(env):
+    return Path(env['TAU_POC_TRACER']).parent.parent / 'reproduce-local-serve.json'
+
+
+def record_build(env):
+    """After a serve build, record its outputs for a later --no-build."""
+    try:
+        record = build_record(env)
+        if record is None:
+            print('Build outputs not recorded for --no-build: the sources changed during the build', flush=True)
+            return
+        path = record_path(env)
+        temporary = path.with_name(f'.{path.name}.{os.getpid()}')
+        temporary.write_text(json.dumps(record, sort_keys=True) + '\n')
+        temporary.replace(path)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f'Build outputs not recorded for --no-build ({error})', flush=True)
+
+
+def stale_build(env):
+    """Why the build outputs cannot be used without a build, or None when they are current.
+
+    Current means: an earlier `serve` build recorded these outputs, the tracer reports that it
+    was compiled from the source set now in the checkout, and the tracer and every file of
+    dist/tracer are byte for byte the recorded ones. Anything else is stale.
+    """
+    tracer = Path(env['TAU_POC_TRACER'])
+    web = ROOT / 'dist/tracer'
+    missing = [str(path) for path in [tracer, *(web / name for name in WEB_OUTPUTS)] if not path.is_file()]
+    if missing:
+        return 'build outputs missing: ' + ', '.join(missing)
+    try:
+        recorded = json.loads(record_path(env).read_text())
+    except (OSError, ValueError):
+        return 'no serve build recorded these outputs'
+    current = build_record(env)
+    if current is None:
+        return f'{tracer} was not built from the current sources'
+    if current != recorded:
+        return 'the build outputs differ from the recorded serve build'
+    return None
+
+
+def serve_arguments(options):
+    arguments = []
+    if options['machine_ssh']:
+        arguments += ['--machine-ssh', options['machine_ssh'], '--machine-host-key', options['machine_host_key'],
+                      '--machine-user', options['machine_user']]
+    if options['authorized_key_out']:
+        arguments += ['--authorized-key-out', options['authorized_key_out']]
+    return arguments
+
+
+def drive(mode, env, options=None):
+    if options and options['no_build']:
+        try:
+            reason = stale_build(env)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            reason = f'cannot check the build outputs ({error})'
+        if reason:
+            print(f'FAIL --no-build: {reason}; run without --no-build to build', flush=True)
             return 1
+        print('Serve option --no-build: build skipped; the tracer matches the current source identity and '
+              'the tracer and dist/tracer are the ones a serve build recorded', flush=True)
+    else:
+        for command in (['cargo', 'build', '--offline', '--locked', '-p', 'tracer'],
+                        ['scripts/build-web.sh', 'tracer']):
+            if run(command, env):
+                print('FAIL fixture build', flush=True)
+                if mode == 'check':
+                    for label, _ in SCENARIOS:
+                        print(f'FAIL {label} (fixture build failed before launch)', flush=True)
+                return 1
+        if mode == 'serve':
+            record_build(env)
     if mode == 'serve':
-        code = run(['node', 'scripts/check-provisioning.mjs', 'serve'], env)
+        code = run(['node', 'scripts/check-provisioning.mjs', 'serve', *serve_arguments(options)], env)
         return code if code >= 0 else 128 - code
 
     failed = False
@@ -103,11 +190,27 @@ def drive(mode, env):
     return int(failed)
 
 
+def serve_options(arguments):
+    """Check serve's options with the fixture server's own parser, before any build or listener."""
+    try:
+        checked = subprocess.run(['node', str(ROOT / 'scripts/serve-options.mjs'), *arguments],
+                                 stdout=subprocess.PIPE, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f'serve: cannot check the options ({error})', file=sys.stderr)
+        return None
+    return json.loads(checked.stdout) if checked.returncode == 0 else None
+
+
 def main():
-    if sys.argv[1:] not in ([], ['serve']):
-        print('Usage: scripts/reproduce-local.sh [serve]', file=sys.stderr)
+    arguments = sys.argv[1:]
+    if arguments and arguments[0] != 'serve':
+        print(USAGE, file=sys.stderr)
         return 2
-    mode = sys.argv[1] if len(sys.argv) == 2 else 'check'
+    mode = 'serve' if arguments else 'check'
+    options = serve_options(arguments[1:]) if mode == 'serve' else None
+    if mode == 'serve' and options is None:
+        print(USAGE, file=sys.stderr)
+        return 2
     result = 1
     print(BANNER, flush=True)
     try:
@@ -125,13 +228,17 @@ def main():
                        TAU_POC_TRACER=str(target / 'debug/tracer'), TAU_LOCAL_REPRODUCTION='1')
             if mode == 'check' and not env.get('CHROME'):
                 raise ValueError('enter the pinned web development shell before running this check')
-            print('SSH payloads, in the fixture directory:', flush=True)
-            print((ROOT / 'tracer/testdata/reproduction-setup.sh').read_text().rstrip(), flush=True)
-            for command in ("ss -H -n -l -t -u", "systemctl is-active -- 'fixture-service'.service",
-                            "systemctl is-enabled -- 'fixture-service'.service",
-                            'while [ ! -f continue ]; do sleep 0.1; done; printf installed'):
-                print(command, flush=True)
-            result = drive(mode, env)
+            if options and options['machine_ssh']:
+                print(f'SSH commands go to the machine at {options["machine_ssh"]}; '
+                      'the fixture directory runs none.', flush=True)
+            else:
+                print('SSH payloads, in the fixture directory:', flush=True)
+                print((ROOT / 'tracer/testdata/reproduction-setup.sh').read_text().rstrip(), flush=True)
+                for command in ("ss -H -n -l -t -u", "systemctl is-active -- 'fixture-service'.service",
+                                "systemctl is-enabled -- 'fixture-service'.service",
+                                'while [ ! -f continue ]; do sleep 0.1; done; printf installed'):
+                    print(command, flush=True)
+            result = drive(mode, env, options)
     except Interrupted:
         pass
     except (OSError, ValueError) as error:

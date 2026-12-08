@@ -1,0 +1,117 @@
+// Options for `scripts/reproduce-local.sh serve`, checked before any build or listener.
+// Run directly, it prints the checked options as JSON, or the refusal and exit status 2.
+import {createHash} from 'node:crypto';
+import {statSync} from 'node:fs';
+import {dirname, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+export const SERVE_OPTIONS = ['--machine-ssh', '--machine-host-key', '--machine-user', '--authorized-key-out', '--no-build'];
+const ED25519_PREFIX = Buffer.from('0000000b7373682d6564323535313900000020', 'hex');
+
+export class OptionError extends Error {}
+
+function refuse(message) {
+  throw new OptionError(message);
+}
+
+// Only the exact loopback addresses, so a mistyped endpoint can never leave this computer.
+export function machineEndpoint(text) {
+  const match = /^(127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})$/.exec(text);
+  if (!match || Number(match[2]) > 65535) {
+    refuse(`--machine-ssh must be 127.0.0.1:PORT or [::1]:PORT, not ${JSON.stringify(text)}`);
+  }
+  return {host: match[1], port: Number(match[2]), address: text};
+}
+
+// One `ssh-ed25519 <base64>` public key: exactly two fields, canonical base64 of a framed
+// 32-byte key. Null for anything else.
+export function ed25519Line(text) {
+  const fields = typeof text === 'string' ? text.split(' ') : [];
+  if (fields.length !== 2 || fields[0] !== 'ssh-ed25519') return null;
+  const blob = Buffer.from(fields[1], 'base64');
+  if (blob.toString('base64') !== fields[1] || blob.length !== 51 || !blob.subarray(0, 19).equals(ED25519_PREFIX)) return null;
+  return {key_type: fields[0], public_key: fields[1], blob};
+}
+
+// The page pins only an Ed25519 host key (src/poc/provisioning/lnvps.rs, `published_pin`). This
+// checks the form; the fixture server also applies the page's own rule before it starts.
+export function machineHostKey(text) {
+  const key = ed25519Line(text);
+  if (!key) refuse('--machine-host-key must be "ssh-ed25519 <base64>", the type and an encoded Ed25519 key only');
+  const fingerprint = 'SHA256:' + createHash('sha256').update(key.blob).digest('base64').replace(/=+$/, '');
+  return {key_type: key.key_type, public_key: key.public_key, fingerprint_sha256: fingerprint};
+}
+
+// The page's own rule for a login user (src/poc/targets.rs, `valid_login_user`).
+export function machineUser(text) {
+  if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(text)) {
+    refuse(`--machine-user must be 1 to 32 of a-z, 0-9, _ and -, starting with a-z or _, not ${JSON.stringify(text)}`);
+  }
+  return text;
+}
+
+export function authorizedKeyOut(text, cwd) {
+  if (!text) refuse('--authorized-key-out needs a file name');
+  const path = resolve(cwd, text);
+  let parent;
+  try {
+    parent = statSync(dirname(path));
+  } catch {
+    refuse(`--authorized-key-out: the folder of ${path} does not exist`);
+  }
+  if (!parent.isDirectory()) refuse(`--authorized-key-out: the folder of ${path} is not a folder`);
+  let existing = null;
+  try {
+    existing = statSync(path);
+  } catch {}
+  if (existing?.isDirectory()) refuse(`--authorized-key-out: ${path} is a folder`);
+  return path;
+}
+
+export function parseServeOptions(args, cwd = process.cwd()) {
+  const given = new Map();
+  for (let index = 0; index < args.length; index++) {
+    const [name, inline] = args[index].startsWith('--') && args[index].includes('=')
+      ? [args[index].slice(0, args[index].indexOf('=')), args[index].slice(args[index].indexOf('=') + 1)]
+      : [args[index], undefined];
+    if (!SERVE_OPTIONS.includes(name)) refuse(`unknown serve option ${JSON.stringify(args[index])}`);
+    if (given.has(name)) refuse(`${name} given twice`);
+    if (name === '--no-build') {
+      if (inline !== undefined) refuse('--no-build takes no value');
+      given.set(name, true);
+      continue;
+    }
+    const value = inline ?? args[++index];
+    // A forgotten value must not swallow the next option; `--name=--x` still names a value.
+    if (value === undefined || (inline === undefined && value.startsWith('--'))) refuse(`${name} needs a value`);
+    given.set(name, value);
+  }
+  const options = {
+    machine_ssh: null, machine_host_key: null, machine_user: 'arch', authorized_key_out: null,
+    no_build: given.has('--no-build'),
+  };
+  if (given.has('--machine-ssh')) {
+    options.machine_ssh = machineEndpoint(given.get('--machine-ssh')).address;
+    if (!given.has('--machine-host-key')) refuse('--machine-ssh needs --machine-host-key "ssh-ed25519 <base64>"');
+  }
+  for (const name of ['--machine-host-key', '--machine-user']) {
+    if (given.has(name) && !given.has('--machine-ssh')) refuse(`${name} applies only with --machine-ssh`);
+  }
+  if (given.has('--machine-host-key')) {
+    const key = machineHostKey(given.get('--machine-host-key'));
+    options.machine_host_key = `${key.key_type} ${key.public_key}`;
+  }
+  if (given.has('--machine-user')) options.machine_user = machineUser(given.get('--machine-user'));
+  if (given.has('--authorized-key-out')) options.authorized_key_out = authorizedKeyOut(given.get('--authorized-key-out'), cwd);
+  return options;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    console.log(JSON.stringify(parseServeOptions(process.argv.slice(2))));
+  } catch (error) {
+    if (!(error instanceof OptionError)) throw error;
+    console.error(`serve: ${error.message}`);
+    process.exit(2);
+  }
+}

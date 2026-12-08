@@ -111,9 +111,15 @@ async fn main() {
             Ok(())
         }),
         ["check-csp", dir] => checks::csp(Path::new(dir)),
-        ["poc-fixtures"] => poc_fixture::run(None).await,
-        ["poc-fixtures", "purchase"] => poc_fixture::run(Some(poc_fixture::LocalCommands::Purchase)).await,
-        ["poc-fixtures", "reopen"] => poc_fixture::run(Some(poc_fixture::LocalCommands::Reopen)).await,
+        ["poc-fixtures"] => poc_fixture::run(None, None).await,
+        ["poc-fixtures", "purchase"] => poc_fixture::run(Some(poc_fixture::LocalCommands::Purchase), None).await,
+        ["poc-fixtures", "purchase", "--machine-ssh", machine] => match poc_fixture::machine_endpoint(machine) {
+            Ok(machine) => poc_fixture::run(Some(poc_fixture::LocalCommands::Purchase), Some(machine)).await,
+            Err(e) => Err(e),
+        },
+        ["poc-fixtures", "reopen"] => poc_fixture::run(Some(poc_fixture::LocalCommands::Reopen), None).await,
+        ["source-current", root] => completion::source_current(Path::new(root)).map(|hash| println!("{hash}")),
+        ["check-host-key", key] => poc_fixture::check_host_key(key).map(|pin| println!("{pin}")),
         ["list"] => {
             println!("{}", catalogue::cases());
             Ok(())

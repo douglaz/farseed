@@ -42,4 +42,45 @@ Use `scripts/reproduce-local.sh serve` to open the same purchase fixture page ma
 
 Press Ctrl-C to stop either mode. The command closes its listeners and removes the temporary stores and profiles it owns. If you opened `serve` in your own browser, you can clear its fixture site data there. Build artifacts remain in `target/` and `dist/tracer/` for subsequent runs.
 
+### Serve options
+
+`serve` takes these options, as `--name value` or `--name=value`. The default command takes none. An unknown, repeated or malformed option, or a missing value, is refused with exit status 2 before anything is built or started.
+
+| Option | Effect |
+| --- | --- |
+| `--machine-ssh HOST:PORT` | The purchased machine is a separate SSH server on this computer, `127.0.0.1:PORT` or `[::1]:PORT` only. The relay maps the machine's address, `192.0.2.10:22`, to it and refuses every other destination. The fixture's own SSH server stops listening, so a command can never fall back to this computer. |
+| `--machine-host-key "ssh-ed25519 <base64>"` | Required with `--machine-ssh`. The fake provider publishes this host key, with its SHA-256 fingerprint computed from the key bytes, instead of the fixture's pinned key. The page pins only Ed25519 host keys, so other types are refused. Give the type and the key only, without a comment. After any build and before anything starts, the key is also checked with the page's own host-key rule; a key the page would refuse stops serve with exit status 2. |
+| `--machine-user NAME` | With `--machine-ssh` only: the image's default user that the fake provider reports, `arch` unless set. The page's own user-name rule applies. |
+| `--authorized-key-out FILE` | When the page registers its SSH public key with the fake provider, the public key is also written to FILE as one `ssh-ed25519 <base64>` line, mode 0644, replacing the file in one rename. Anything but one Ed25519 public key is refused. The folder must exist. Nothing else changes. |
+| `--no-build` | Skip the build when its outputs are current, or stop with `FAIL --no-build: <reason>` and exit status 1. After its build, `serve` records the tracer's source identity and the SHA-256 of the tracer and of every file in `dist/tracer/`, in the Cargo target folder (`target/reproduce-local-serve.json` by default). Current means that record exists, the tracer reports that it was compiled from the source set now in the checkout (Git's tracked and new files, the specification's included), and the tracer and `dist/tracer/` are byte for byte the recorded ones. Run `serve` once without `--no-build` first. |
+
+The serve output names each option in force on its `Serve options` line and says where commands run. On Ctrl-C it reports the connections and commands the fixture's own SSH server received and the addresses the relay dialled. For example, with a disposable machine whose SSH server is forwarded to port 2222:
+
+```sh
+scripts/reproduce-local.sh serve --no-build --machine-ssh 127.0.0.1:2222 \
+  --machine-host-key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" \
+  --machine-user arch --authorized-key-out /tmp/machine-key.pub
+```
+
+### Model script
+
+Until a script is set, the stand-in model gives its fixed replies. To set the replies for the next session, send `POST /fixture-model-script` to the printed page address with `Content-Type: application/json`. The control has the same access rule as the synthetic payment control: it listens on loopback only, the client must trust only the printed page certificate pin, and the request must carry the page's own `Origin`. A missing or different `Origin` gets 403.
+
+```json
+{"version": 1, "replies": [
+  {"tool": "propose_declaration"},
+  {"tool": "exec", "command": "systemctl enable --now example.service"},
+  {"tool": "done"}
+]}
+```
+
+- `version` is 1. `replies` lists 1 to 32 replies, at most 65536 bytes in all. Every string must be well-formed Unicode. Any other field is refused with 400 and the reason.
+- `propose_declaration` proposes the fixture's declaration, or the JSON object given as `declaration`.
+- `exec` asks for one command on `machine-a`. The command is a nonblank string without NUL that the page can launch: the page's own size limit for its complete job wrapper with `sudo -n` is checked.
+- `done` reports the goal complete. The page then runs its own verification, which alone decides delivery.
+
+Each reply is given once, in order, whatever tools the page offers, and every reply names `machine-a`. When the script runs out, the stand-in model answers 409 with `the fixture model script is exhausted; set a new script for the next session`. The page shows this as a refused model request, and the serve output logs it. A new `POST` replaces the script and starts again from its first reply. A successful `POST` returns `{"accepted": <replies>}`. The fixture only serves these replies; it never runs anything from them.
+
+Without `--machine-ssh`, commands run on this computer in the restricted SSH server, so a script may contain only the commands that server already runs. Each `exec` command is placed in the complete job wrapper the page would send and compared whole, as the server compares every command it receives. A script with any other command is refused with 400 before anything runs.
+
 ## Real demonstration
