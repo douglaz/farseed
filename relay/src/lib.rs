@@ -292,6 +292,9 @@ pub fn read_bounded(path: &std::path::Path) -> Result<String, &'static str> {
 }
 
 pub const RELOAD_REFUSED: &str = "pass reload refused";
+/// Precedes the SHA-256 (lowercase hex) of the applied pass file in the reload success line.
+/// The deploy scripts look for this text in the running executable before relying on it.
+pub const RELOAD_APPLIED_SHA256: &str = " in force, sha256 ";
 
 /// Wait for queue space before reading a revision; pending signals may coalesce.
 pub async fn capture_pass_files(
@@ -312,13 +315,19 @@ pub async fn reload_pass_files(
     relay: Arc<Relay>,
     mut files: tokio::sync::mpsc::Receiver<Result<String, &'static str>>,
 ) {
+    use sha2::{Digest, Sha256};
     while let Some(file) = files.recv().await {
         let result = match file {
-            Ok(text) => relay.reload_passes(&text).await,
+            // The digest names the exact snapshot applied, so a caller can tell its own
+            // file's outcome from an earlier queued snapshot with the same counts.
+            Ok(text) => relay
+                .reload_passes(&text)
+                .await
+                .map(|()| hex::encode(Sha256::digest(text.as_bytes()))),
             Err(error) => Err(error),
         };
         match result {
-            Ok(()) => {
+            Ok(digest) => {
                 let passes = relay.passes.read().expect("passes lock");
                 let now = relay.clock.wall();
                 let in_force = passes
@@ -326,7 +335,7 @@ pub async fn reload_pass_files(
                     .filter(|pass| !pass.revoked && now < pass.expiry)
                     .count();
                 eprintln!(
-                    "pass reload applied: {} passes, {in_force} in force",
+                    "pass reload applied: {} passes, {in_force}{RELOAD_APPLIED_SHA256}{digest}",
                     passes.len()
                 );
             }

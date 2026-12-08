@@ -1005,16 +1005,10 @@ async fn spawned_relay_loads_reloads_and_refuses_any_address_requests_quietly() 
             .unwrap()
     };
     let expiry = wall() + DAY;
-    std::fs::write(
-        &passes,
-        any_record(7, expiry, "connections=4\n") + &host_record(8, &["8.8.8.8"], expiry),
-    )
-    .unwrap();
+    let both = any_record(7, expiry, "connections=4\n") + &host_record(8, &["8.8.8.8"], expiry);
+    std::fs::write(&passes, &both).unwrap();
     hup(&child);
-    assert_eq!(
-        outcome(&mut logged).await,
-        "pass reload applied: 2 passes, 2 in force"
-    );
+    assert_eq!(outcome(&mut logged).await, applied(2, 2, both.as_bytes()));
     attempt("127.0.0.2", 2222, 7, "destination").await;
     std::fs::write(
         &passes,
@@ -1023,11 +1017,12 @@ async fn spawned_relay_loads_reloads_and_refuses_any_address_requests_quietly() 
     .unwrap();
     hup(&child);
     assert_eq!(outcome(&mut logged).await, RELOAD_REFUSED);
-    std::fs::write(&passes, host_record(8, &["8.8.8.8"], expiry)).unwrap();
+    let machine = host_record(8, &["8.8.8.8"], expiry);
+    std::fs::write(&passes, &machine).unwrap();
     hup(&child);
     assert_eq!(
         outcome(&mut logged).await,
-        "pass reload applied: 1 passes, 1 in force"
+        applied(1, 1, machine.as_bytes())
     );
     attempt("127.0.0.1", 22, 7, "pass").await;
     attempt("127.0.0.1", 22, 8, "destination").await;
@@ -1040,6 +1035,13 @@ async fn spawned_relay_loads_reloads_and_refuses_any_address_requests_quietly() 
             .windows(ANY_HOST_REFUSED.len())
             .any(|w| w == ANY_HOST_REFUSED.as_bytes())
     );
+    // They also check it for the text that precedes the applied file's digest before they
+    // confirm a reload by that digest.
+    assert!(
+        executable
+            .windows(RELOAD_APPLIED_SHA256.len())
+            .any(|w| w == RELOAD_APPLIED_SHA256.as_bytes())
+    );
     child.0.kill().unwrap();
     child.0.wait().unwrap();
     let mut rest = String::new();
@@ -1048,7 +1050,9 @@ async fn spawned_relay_loads_reloads_and_refuses_any_address_requests_quietly() 
     assert_eq!(
         log_task.await.unwrap(),
         format!(
-            "pass reload applied: 2 passes, 2 in force\n{RELOAD_REFUSED}\npass reload applied: 1 passes, 1 in force\n"
+            "{}\n{RELOAD_REFUSED}\n{}\n",
+            applied(2, 2, both.as_bytes()),
+            applied(1, 1, machine.as_bytes())
         )
     );
     dns_task.abort();

@@ -21,8 +21,11 @@ import upgrade_ops as upgrade
 
 KEYS = [format(x, '064x') for x in range(1, 100) if ops.valid_key(format(x, '064x'))][:6]
 NOW = 2_000_000_000
-OLD = b'old executable'
-NEW = b'new executable'
+# OLD and NEW name the applied pass file's digest in their reload line; DEPLOYED, a relay
+# binary from before that, does not.
+OLD = b'old executable' + passes.DIGEST_MARKER
+NEW = b'new executable' + passes.DIGEST_MARKER
+DEPLOYED = b'deployed executable'
 UNIT = b'[Service]\nExecStart=/usr/local/bin/tau-relay /etc/tau-relay/config.toml\nExecReload=/bin/kill -HUP $MAINPID\n'
 
 
@@ -91,12 +94,17 @@ class FakeSystem(ops.System):
             index = int(args[4].split(';')[1].removeprefix('i='), 16)
             return ''.join(line + '\n' for line in self.events[index:])
         if args == ('systemctl', 'reload', ops.SERVICE):
+            # The relay applies the file as published now; '{sha256}' in a given line stands
+            # for that file's digest.
+            data = self.read(ops.PASSES)
             lines = self.reload_lines
             if lines is None:
-                current = passes.records(self.read(ops.PASSES))
+                current = passes.records(data)
                 lines = [f'pass reload applied: {len(current)} passes, '
                          f'{sum(passes.live(record, NOW) for record in current)} in force']
-            self.events.extend(lines)
+                if passes.DIGEST_MARKER in self.running_binary():
+                    lines[0] += ', sha256 {sha256}'
+            self.events.extend(line.replace('{sha256}', ops.sha(data)) for line in lines)
             return ''
         if args == ('systemctl', 'daemon-reload'):
             return ''
@@ -114,6 +122,14 @@ class FakeSystem(ops.System):
 
     def running_sha(self):
         return self.running
+
+    executables = (OLD, NEW, DEPLOYED)
+
+    def running_binary(self):
+        for data in self.executables:
+            if ops.sha(data) == self.running:
+                return data
+        raise AssertionError('unknown running executable')
 
     def assert_journal_args(self, args):
         if (len(args) != 8 or args[5:] != ('-o', 'cat', '--no-pager')
@@ -146,16 +162,16 @@ class OperationsTest(unittest.TestCase):
     def append(self, **record):
         self.system.put(ops.PASSES, passes.write_toml(self.current() + [record]), 0o640)
 
-    def issue(self):
+    def issue(self, params=None):
         try:
-            return passes.perform(self.system, self.params, self.output.append)
+            return passes.perform(self.system, params or self.params, self.output.append)
         except ops.Refused as error:
             self.output.append('NOT CONFIRMED: ' + str(error))
             return 1
 
-    def refused(self, reason):
+    def refused(self, reason, params=None):
         before = self.system.read(ops.PASSES)
-        self.assertEqual(self.issue(), 1)
+        self.assertEqual(self.issue(params), 1)
         self.assertIn('NOT CONFIRMED: ' + reason, self.output)
         self.assertEqual(self.system.read(ops.PASSES), before)
         self.assertFalse(any(call[0] == 'stage' for call in self.system.calls))
@@ -366,8 +382,12 @@ class OperationsTest(unittest.TestCase):
     def test_refusal_timeout_and_wrong_counts_do_not_restore_or_retry(self):
         for lines, reason in ((['pass reload refused'], 'relay refused reload'),
                               ([], 'reload confirmation timeout'),
-                              (['pass reload applied: 2 passes, 1 in force'], 'reload counts mismatch'),
-                              (['pass reload applied: 2 passes, 2 in force '], 'reload counts mismatch')):
+                              (['pass reload applied: 2 passes, 1 in force, sha256 {sha256}'],
+                               'reload counts mismatch'),
+                              (['pass reload applied: 2 passes, 2 in force, sha256 {sha256} '],
+                               'reload line without file digest'),
+                              (['pass reload applied: 2 passes, 2 in force'],
+                               'reload line without file digest')):
             with self.subTest(reason=reason, lines=lines):
                 self.system.put(ops.PASSES, passes.write_toml(self.system.original_records), 0o640)
                 self.system.calls.clear()
@@ -382,6 +402,172 @@ class OperationsTest(unittest.TestCase):
         self.assertEqual(self.issue(), 1)
         self.assertEqual(self.output[-1], 'NOT CONFIRMED: relay refused reload')
 
+    def other_file(self):
+        """The digest of a file another run published, with the counts this issue gives."""
+        return ops.sha(passes.write_toml(self.system.original_records + [
+            dict(key=KEYS[2], hosts=['1.1.1.1'], expiry=NOW + 3600, revoked=False)]))
+
+    def test_queued_snapshots_with_equal_counts_only_the_right_one_confirms(self):
+        other = 'pass reload applied: 2 passes, 2 in force, sha256 ' + self.other_file()
+        right = 'pass reload applied: 2 passes, 2 in force, sha256 {sha256}'
+        skipped = 'SKIPPED reload of another pass file sha256=' + self.other_file()
+        # The other file shown applying after this one replaced it, so that is not confirmed.
+        for lines, code in (([other], 1), ([other, right], 0), ([right, other], 1),
+                            ([right, other, right], 0)):
+            with self.subTest(lines=lines):
+                self.system.put(ops.PASSES, passes.write_toml(self.system.original_records), 0o640)
+                self.output.clear()
+                self.system.reload_lines = lines
+                self.assertEqual(self.issue(), code)
+                # The other snapshot is reported once, though the journal is read repeatedly.
+                self.assertEqual(self.output.count(skipped), 1)
+                if code:
+                    # Counts alone would have confirmed this run from the other file.
+                    self.assertEqual(self.output[-1], 'NOT CONFIRMED: reload confirmation timeout')
+                else:
+                    self.assertTrue(self.output[-1].startswith('CONFIRMED mode=issue'))
+                    self.assertIn('N=2 M=2', self.output[-1])
+                self.assertEqual(self.system.calls.count(('systemctl', 'reload', ops.SERVICE)), 1)
+                self.system.calls.clear()
+
+    def test_interrupted_machine_revocation_is_reapplied_not_reported_already(self):
+        # A revocation published by a run that stopped before its reload.
+        self.append(key=KEYS[1], hosts=['8.8.8.8'], expiry=NOW + 3600, revoked=True)
+        published = self.system.read(ops.PASSES)
+        self.params.update(mode='revoke', expiry_unix=None)
+        self.assertEqual(self.issue(), 0)
+        self.assertIn('REAPPLY published revocation: reload without writing', self.output)
+        self.assertTrue(self.output[-1].startswith('CONFIRMED mode=revoke'))
+        self.assertIn('N=2 M=1', self.output[-1])
+        self.assertFalse(any(line.startswith('ALREADY') for line in self.output))
+        self.assertEqual(self.system.read(ops.PASSES), published)
+        self.assertFalse(any(call[0] == 'stage' for call in self.system.calls))
+        self.assertEqual(self.system.calls.count(('systemctl', 'reload', ops.SERVICE)), 1)
+        # A refused or silent reload, or another file's, is not confirmed; nothing is written.
+        other = 'pass reload applied: 2 passes, 1 in force, sha256 ' + '0' * 64
+        for lines, reason in ((['pass reload refused'], 'relay refused reload'),
+                              ([], 'reload confirmation timeout'),
+                              ([other], 'reload confirmation timeout')):
+            with self.subTest(reason=reason, lines=lines):
+                self.output.clear()
+                self.system.reload_lines = lines
+                self.assertEqual(self.issue(), 1)
+                self.assertEqual(self.output[-1], 'NOT CONFIRMED: ' + reason)
+                self.assertEqual(self.system.read(ops.PASSES), published)
+
+    def test_revoked_record_near_expiry_is_still_reapplied_and_live_ones_still_block(self):
+        # A revocation published without its reload, with the record about to expire anyway:
+        # a revoked record is in force at no time, so its expiry does not block the re-apply.
+        self.append(key=KEYS[1], hosts=['8.8.8.8'], expiry=NOW + 20, revoked=True)
+        self.params.update(mode='revoke', expiry_unix=None)
+        self.assertEqual(self.issue(), 0)
+        self.assertIn('REAPPLY published revocation: reload without writing', self.output)
+        self.assertTrue(self.output[-1].startswith('CONFIRMED mode=revoke'))
+        self.assertIn('N=2 M=1', self.output[-1])
+        # An unrevoked record expiring inside the window still blocks, revoked or not after.
+        self.system.put(ops.PASSES, passes.write_toml(self.system.original_records), 0o640)
+        self.append(key=KEYS[1], hosts=['8.8.8.8'], expiry=NOW + 20)
+        self.system.calls.clear()
+        self.refused('expiry inside confirmation window')
+
+    def test_reapply_never_confirms_a_revocation_shown_replaced(self):
+        # A revocation published without its reload. Edits outside the scripts queued a
+        # snapshot of the same bytes ahead of one where the key is live.
+        self.append(key=KEYS[1], hosts=['8.8.8.8'], expiry=NOW + 3600, revoked=True)
+        live = ops.sha(passes.write_toml(self.system.original_records + [
+            dict(key=KEYS[1], hosts=['8.8.8.8'], expiry=NOW + 3600, revoked=False)]))
+        same = 'pass reload applied: 2 passes, 1 in force, sha256 {sha256}'
+        replaced = 'pass reload applied: 2 passes, 2 in force, sha256 ' + live
+        self.params.update(mode='revoke', expiry_unix=None)
+        for lines, code in (([same, replaced], 1), ([same, replaced, same], 0)):
+            with self.subTest(lines=lines):
+                self.output.clear()
+                self.system.reload_lines = lines
+                self.assertEqual(self.issue(), code)
+                self.assertIn('REAPPLY published revocation: reload without writing', self.output)
+                self.assertIn('SKIPPED reload of another pass file sha256=' + live, self.output)
+                if code:
+                    self.assertEqual(self.output[-1], 'NOT CONFIRMED: reload confirmation timeout')
+                else:
+                    self.assertTrue(self.output[-1].startswith('CONFIRMED mode=revoke'))
+
+    def test_reapply_of_a_near_limit_file_needs_no_room_for_a_comment(self):
+        # A valid file close to the 256 KiB limit, with a published but unapplied revocation.
+        keys = [key for key in (format(x, '064x') for x in range(1000, 3000)) if ops.valid_key(key)]
+        records = self.system.original_records + [
+            dict(key=KEYS[1], hosts=['8.8.8.8'], expiry=NOW + 3600, revoked=True)]
+        while len(records) < 128:
+            records.append(dict(key=keys.pop(), expiry=NOW + 100_000,
+                                hosts=[f'h{len(records)}-{i}.' + 'x' * 100 + '.example'
+                                       for i in range(16)]))
+        last = records[-1]['hosts']
+        last[-1] += 'y' * (256 * 1024 - 10 - len(passes.write_toml(records)))
+        data = passes.write_toml(records)
+        self.assertTrue(256 * 1024 - 47 < len(data) <= 256 * 1024)
+        with self.assertRaisesRegex(ops.Refused, '^pass file too large$'):
+            passes.publication(records)
+        self.system.put(ops.PASSES, data, 0o640)
+        self.params.update(mode='revoke', expiry_unix=None)
+        self.assertEqual(self.issue(), 0)
+        self.assertIn('REAPPLY published revocation: reload without writing', self.output)
+        self.assertTrue(self.output[-1].startswith('CONFIRMED mode=revoke'))
+        self.assertIn('N=128 M=127', self.output[-1])
+        self.assertEqual(self.system.read(ops.PASSES), data)
+
+    def test_each_publication_has_its_own_bytes(self):
+        records = self.system.original_records
+        first, second = passes.publication(records), passes.publication(records)
+        self.assertNotEqual(first, second)
+        self.assertEqual(passes.records(first), records)
+        self.assertEqual(passes.records(second), records)
+        self.assertTrue(first.startswith(passes.write_toml(records)))
+        self.assertRegex(first.decode().splitlines()[-1], r'^# publication [0-9a-f]{32}$')
+
+    def run_deployed(self):
+        self.system.put(ops.BINARY, DEPLOYED, 0o755)
+        self.system.running = ops.sha(DEPLOYED)
+        self.params['expect_binary_sha256'] = ops.sha(DEPLOYED)
+
+    def test_relay_without_digest_refused_unless_counts_only_is_named(self):
+        self.run_deployed()
+        for mode in ('issue', 'revoke'):
+            with self.subTest(mode=mode):
+                self.refused('running relay does not report the applied file digest',
+                             dict(self.params, mode=mode))
+        # Named, the narrower mode matches counts only, says so, and never prints CONFIRMED.
+        self.params['old_relay_counts_only'] = True
+        self.assertEqual(self.issue(), 0)
+        self.assertIn('COUNTS ONLY: this relay names no applied file; '
+                      'an earlier queued reload with equal counts would also match', self.output)
+        self.assertTrue(self.output[-1].startswith('COUNTS MATCHED mode=issue'))
+        self.assertIn('N=2 M=2', self.output[-1])
+        self.assertFalse(any(line.startswith('CONFIRMED') for line in self.output))
+        # The interrupted-revocation re-apply works in this mode too.
+        self.system.put(ops.PASSES, passes.write_toml(
+            self.system.original_records + [dict(self.current()[1], revoked=True)]), 0o640)
+        self.output.clear()
+        self.params.update(mode='revoke', expiry_unix=None)
+        self.assertEqual(self.issue(), 0)
+        self.assertIn('REAPPLY published revocation: reload without writing', self.output)
+        self.assertTrue(self.output[-1].startswith('COUNTS MATCHED mode=revoke'))
+        # Wrong counts, or a refusal, are still not matched.
+        for lines, reason in ((['pass reload applied: 2 passes, 2 in force'], 'reload counts mismatch'),
+                              (['pass reload refused'], 'relay refused reload')):
+            with self.subTest(reason=reason):
+                self.output.clear()
+                self.system.reload_lines = lines
+                self.assertEqual(self.issue(), 1)
+                self.assertEqual(self.output[-1], 'NOT CONFIRMED: ' + reason)
+
+    def test_counts_only_refused_on_a_digest_relay_and_for_any_address_modes(self):
+        self.params['old_relay_counts_only'] = True
+        self.refused('running relay reports the applied file digest: counts-only refused')
+        for mode in passes.ANY_MODES:
+            with self.subTest(mode=mode):
+                self.refused('counts-only confirmation is for machine passes only',
+                             dict(self.params, mode=mode, address=None))
+        self.refused('invalid counts-only flag', dict(self.params, old_relay_counts_only='yes'))
+
     def test_changed_standing_digest_not_confirmed(self):
         def change_standing():
             records = self.current()
@@ -393,7 +579,7 @@ class OperationsTest(unittest.TestCase):
 
     def test_changed_file_not_confirmed(self):
         self.system.on_journal = lambda: self.system.put(ops.PASSES, self.system.read(ops.PASSES) + b'# changed\n', 0o640)
-        self.system.reload_lines = ['pass reload applied: 2 passes, 2 in force']
+        self.system.reload_lines = ['pass reload applied: 2 passes, 2 in force, sha256 {sha256}']
         self.assertEqual(self.issue(), 1)
         self.assertEqual(self.output[-1], 'NOT CONFIRMED: pass file sha changed')
 
@@ -588,6 +774,37 @@ class OperationsTest(unittest.TestCase):
             program = run.call_args.kwargs['input'].decode()
             compile(program, '<remote>', 'exec')
             self.assertIn('sys.exit(m.remote_main(json.loads(', program)
+
+    def test_cli_names_the_counts_only_mode_explicitly(self):
+        cli = self.load_cli('issue-pass.py')
+        base = ['issue-pass.py', 'issue', '--host', 'relay.example.net',
+                '--known-hosts', '/operator/known_hosts', '--identity', '/operator/key',
+                '--key', KEYS[1], '--address', '8.8.8.8', '--standing-key', KEYS[0],
+                '--expiry-unix', str(NOW + 3600), '--expect-binary-sha256', ops.sha(DEPLOYED)]
+        for flag, sent, plan in (((), 'false', "match this file's sha256 and N/M"),
+                                 (('--old-relay-counts-only',), 'true',
+                                  'match N/M only (COUNTS MATCHED, never CONFIRMED)')):
+            with self.subTest(flag=flag):
+                with patch.object(sys, 'argv', base + list(flag)), \
+                        patch.object(ops.subprocess, 'run') as run:
+                    run.return_value.returncode = 0
+                    run.return_value.stdout = b''
+                    self.assertEqual(cli.main(), 0)
+                    program = run.call_args.kwargs['input'].decode()
+                    self.assertIn('"old_relay_counts_only": ' + sent, program)
+                output = io.StringIO()
+                with patch.object(sys, 'argv', base + list(flag) + ['--dry-run']), \
+                        patch.object(ops.subprocess, 'run') as run, \
+                        patch('time.time', return_value=NOW), contextlib.redirect_stdout(output):
+                    self.assertEqual(cli.main(), 0)
+                    run.assert_not_called()
+                self.assertIn(plan, output.getvalue())
+        # Without --address: the any-address modes take none.
+        argv = ['issue-pass.py', 'issue-any'] + base[2:10] + base[12:] + ['--old-relay-counts-only']
+        with patch.object(sys, 'argv', argv), patch.object(ops.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ops.Refused, '^counts-only confirmation is for machine passes only$'):
+                cli.main()
+            run.assert_not_called()
 
     def test_cli_max_hours_ceiling_before_transport(self):
         cli = self.load_cli('issue-pass.py')

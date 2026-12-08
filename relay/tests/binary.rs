@@ -363,23 +363,39 @@ async fn sighup_reads_bounded_files_preserves_old_passes_and_logs_exact_outcomes
             now() + 10000
         )
     };
+    // Each success line names the SHA-256 of the exact file it applied.
+    let first = applied(3, 1, &std::fs::read(&files.passes).unwrap());
     hup();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(3), logged.recv())
             .await
             .unwrap()
             .unwrap(),
-        "pass reload applied: 3 passes, 1 in force"
+        first
     );
     let new_host = "new.example.net";
     std::fs::write(&files.passes, record(new_host)).unwrap();
+    let second = applied(1, 1, record(new_host).as_bytes());
     hup();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(3), logged.recv())
             .await
             .unwrap()
             .unwrap(),
-        "pass reload applied: 1 passes, 1 in force"
+        second
+    );
+    // Equal counts from a different file: only the digest tells the two snapshots apart.
+    let other = record(new_host).replace("expiry=", "expiry=1");
+    std::fs::write(&files.passes, &other).unwrap();
+    let third = applied(1, 1, other.as_bytes());
+    assert_ne!(third, second);
+    hup();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), logged.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        third
     );
     std::fs::write(&files.passes, "[[passes]").unwrap();
     hup();
@@ -459,8 +475,7 @@ async fn sighup_reads_bounded_files_preserves_old_passes_and_logs_exact_outcomes
     assert!(rest.is_empty());
     assert_eq!(
         log_task.await.unwrap(),
-        "pass reload applied: 3 passes, 1 in force\npass reload applied: 1 passes, 1 in force\n"
-            .to_owned()
+        format!("{first}\n{second}\n{third}\n")
             + &format!("{}\n", tau_relay::RELOAD_REFUSED).repeat(refusals)
     );
     dns_task.abort();
@@ -523,7 +538,10 @@ async fn sighup_during_startup_dns_is_held_until_listening_and_applied_once() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(outcome, "pass reload applied: 3 passes, 1 in force\n");
+    assert_eq!(
+        outcome,
+        applied(3, 1, &std::fs::read(&files.passes).unwrap()) + "\n"
+    );
     assert_eq!(queries.load(Ordering::SeqCst), 12);
     assert!(process.child.try_wait().unwrap().is_none());
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/v1/tcp/{HOST}/22"))

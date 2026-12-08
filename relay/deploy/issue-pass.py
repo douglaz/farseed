@@ -24,6 +24,9 @@ def main():
         parser.add_argument('--' + name.replace('_', '-'), type=int, default=ANY_DEFAULTS[name])
     parser.add_argument('--deny-cidr', action='append', default=[])
     parser.add_argument('--timeout', type=int, default=60)
+    parser.add_argument('--old-relay-counts-only', action='store_true',
+                        help='machine passes on a relay binary that names no applied file '
+                             'digest: match counts only and report COUNTS MATCHED')
     args = parser.parse_args()
     validate_connection(parser, args)
     any_mode = args.mode in ANY_MODES
@@ -31,7 +34,7 @@ def main():
         raise Refused(args.mode + ' requires address')
     params = {name: getattr(args, name) for name in
               ('mode', 'key', 'address', 'standing_key', 'expect_binary_sha256',
-               'expiry_unix', 'max_hours', 'deny_cidr', 'timeout')}
+               'expiry_unix', 'max_hours', 'deny_cidr', 'timeout', 'old_relay_counts_only')}
     if any_mode:
         params.update(max_days=args.max_days,
                       **{name: getattr(args, name) for name, _, _ in ANY_LIMITS})
@@ -52,8 +55,10 @@ def main():
         print(f"PLAN mode={args.mode} key={params['key'][:8]} address={address} "
               f'expiry={args.expiry_unix} max-hours={args.max_hours} timeout={args.timeout}; '
               'N/M and ALREADY/tombstones require the locked remote snapshot')
+        match = ('match N/M only (COUNTS MATCHED, never CONFIRMED)' if args.old_relay_counts_only
+                 else "match this file's sha256 and N/M")
         print('PLAN: validate running build and firewall; protect standing pass; '
-              'resolve ALREADY/tombstones; publish atomically; reload once; match N/M')
+              'resolve ALREADY/tombstones; publish atomically; reload once; ' + match)
         if any_mode:
             # The any-address key is served to every user of the app, so the exact record,
             # key included, is shown.

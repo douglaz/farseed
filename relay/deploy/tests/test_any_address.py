@@ -8,12 +8,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_operations import FakeSystem, KEYS, NEW, NOW, OLD, UNIT, ops, passes, upgrade
+from test_operations import (DEPLOYED, FakeSystem, KEYS, NEW, NOW, OLD, UNIT, ops, passes,
+                             upgrade)
 
 DEFAULT_LIMITS = dict(new_destinations=30, new_destination_window=900, connections=16)
-# Relay executables that load any-address records carry the loader's refusal text.
-CAPABLE = b'relay executable: ' + passes.ANY_MARKER
-NEW_ANY = b'new executable: ' + passes.ANY_MARKER
+# Relay executables that load any-address records carry the loader's refusal text, and the
+# text before the applied file's digest in their reload line.
+CAPABLE = b'relay executable: ' + passes.ANY_MARKER + passes.DIGEST_MARKER
+NEW_ANY = b'new executable: ' + passes.ANY_MARKER + passes.DIGEST_MARKER
 
 
 def any_record(key=KEYS[1], expiry=NOW + 30 * 86400, **fields):
@@ -27,11 +29,7 @@ def any_record(key=KEYS[1], expiry=NOW + 30 * 86400, **fields):
 class AnySystem(FakeSystem):
     """The fake relay host, with the running executable's bytes for the support check."""
 
-    def running_binary(self):
-        for data in (OLD, NEW, CAPABLE, NEW_ANY):
-            if ops.sha(data) == self.running:
-                return data
-        raise AssertionError('unknown running executable')
+    executables = FakeSystem.executables + (CAPABLE, NEW_ANY)
 
     def install(self, data):
         self.put(ops.BINARY, data, 0o755)
@@ -324,11 +322,11 @@ class AnyAddressTest(unittest.TestCase):
 
     # Upgrade and rollback, files only.
 
-    def upgrade_params(self, **changes):
+    def upgrade_params(self, old=OLD, **changes):
         # The upgrade tests start from the current (old) executable.
-        self.system.install(OLD)
+        self.system.install(old)
         params = dict(standing_key=KEYS[0], rollback=False,
-                      expect_old_binary_sha256=ops.sha(OLD), expect_old_unit_sha256=ops.sha(UNIT),
+                      expect_old_binary_sha256=ops.sha(old), expect_old_unit_sha256=ops.sha(UNIT),
                       binary=base64.b64encode(NEW_ANY).decode(),
                       unit=base64.b64encode(UNIT + b'# new\n').decode(),
                       new_binary_sha256=ops.sha(NEW_ANY))
@@ -358,14 +356,100 @@ class AnyAddressTest(unittest.TestCase):
         # 4. Revoke and remove the record, then roll back to the original binary and file.
         self.assertEqual(self.run_op(self.any_params('revoke-any', expect=NEW_ANY)), 0)
         self.assertEqual(self.run_op(self.any_params('remove-any', expect=NEW_ANY)), 0)
-        self.assertEqual(self.system.read(ops.PASSES), original)
+        # The original records; each publication's own comment line makes the bytes new.
+        self.assertEqual(self.current(), passes.records(original))
         self.output.clear()
         self.assertEqual(upgrade.perform(self.system, rollback, self.output.append), 0)
         self.assertEqual(self.output[-1], 'ROLLED BACK')
         self.assertEqual(self.system.read(ops.BINARY), OLD)
         self.assertEqual(self.system.read(ops.UNIT), UNIT)
         self.assertEqual(self.system.running_sha(), ops.sha(OLD))
-        self.assertEqual(self.system.read(ops.PASSES), original)
+        self.assertEqual(self.current(), passes.records(original))
+
+    def test_upgrade_from_a_relay_binary_without_the_digest(self):
+        host = dict(mode='issue', key=KEYS[2], address='8.8.8.8', standing_key=KEYS[0],
+                    expect_binary_sha256=ops.sha(DEPLOYED), expiry_unix=NOW + 3600, max_hours=24,
+                    deny_cidr=[], timeout=4)
+        params = self.upgrade_params(old=DEPLOYED)
+        # 0. While the deployed binary runs, a machine pass needs the named counts-only mode,
+        # which never reports CONFIRMED, and the any-address pass is refused.
+        self.refused('running relay does not report the applied file digest', host)
+        self.assertEqual(self.run_op(dict(host, old_relay_counts_only=True)), 0)
+        self.assertTrue(self.output[-1].startswith('COUNTS MATCHED mode=issue'))
+        self.refused('running relay does not load any-address records',
+                     self.any_params('issue-any', expect=DEPLOYED))
+        # 1. The upgrade restarts the relay and is confirmed by its listening line, not a reload.
+        self.output.clear()
+        self.assertEqual(upgrade.perform(self.system, params, self.output.append), 0)
+        self.assertEqual(self.output[-1], 'PASS UPGRADED')
+        # 2. On the new binary the counts-only mode is refused, and every operation is
+        # confirmed by the digest of the file it published.
+        revoke = dict(host, mode='revoke', expiry_unix=None, expect_binary_sha256=ops.sha(NEW_ANY))
+        self.refused('running relay reports the applied file digest: counts-only refused',
+                     dict(revoke, old_relay_counts_only=True))
+        self.assertEqual(self.run_op(revoke), 0)
+        self.assertTrue(self.output[-1].startswith('CONFIRMED mode=revoke'))
+        self.assertEqual(self.run_op(self.any_params('issue-any', expect=NEW_ANY)), 0)
+        self.assertTrue(self.output[-1].startswith('CONFIRMED mode=issue-any'))
+        # The marker is the text the relay prints before the digest.
+        source = (Path(__file__).resolve().parents[2] / 'src/lib.rs').read_text()
+        self.assertIn('pub const RELOAD_APPLIED_SHA256: &str = "'
+                      + passes.DIGEST_MARKER.decode() + '";', source)
+
+    def test_queued_extension_with_equal_counts_never_confirms_a_later_one(self):
+        self.assertEqual(self.run_op(), 0)
+        # An extension whose reload stays queued: that run ends NOT CONFIRMED.
+        self.system.reload_lines = []
+        self.assertEqual(self.run_op(self.any_params('issue-any', expiry_unix=NOW + 20 * 86400)), 1)
+        self.assertEqual(self.output[-1], 'NOT CONFIRMED: reload confirmation timeout')
+        queued = ops.sha(self.system.read(ops.PASSES))
+        stale = 'pass reload applied: 2 passes, 2 in force, sha256 ' + queued
+        skipped = 'SKIPPED reload of another pass file sha256=' + queued
+        # A later extension, with the same counts: the queued snapshot applies first.
+        self.system.reload_lines = [stale]
+        self.assertEqual(self.run_op(self.any_params('issue-any', expiry_unix=NOW + 25 * 86400)), 1)
+        self.assertIn(skipped, self.output)
+        self.assertEqual(self.output[-1], 'NOT CONFIRMED: reload confirmation timeout')
+        # Once its own snapshot follows, the run confirms on that one.
+        self.system.reload_lines = [stale, 'pass reload applied: 2 passes, 2 in force, sha256 {sha256}']
+        self.assertEqual(self.run_op(self.any_params('issue-any', expiry_unix=NOW + 30 * 86400)), 0)
+        self.assertIn(skipped, self.output)
+        self.assertTrue(self.output[-1].startswith('CONFIRMED mode=issue-any'))
+        self.assertIn('N=2 M=2', self.output[-1])
+        self.assertEqual(self.current()[-1], any_record(expiry=NOW + 30 * 86400))
+
+    def test_republished_records_never_confirm_from_an_earlier_queued_snapshot(self):
+        self.assertEqual(self.run_op(), 0)
+        # Two extensions whose reloads stay queued: each run ends NOT CONFIRMED.
+        self.system.reload_lines = []
+        digests = []
+        for days in (20, 25):
+            self.assertEqual(self.run_op(self.any_params('issue-any', expiry_unix=NOW + days * 86400)), 1)
+            digests.append(ops.sha(self.system.read(ops.PASSES)))
+        stale = ['pass reload applied: 2 passes, 2 in force, sha256 ' + digest for digest in digests]
+        # Republishing an earlier state, record for record: the queued snapshot of that state
+        # applies first but carries another digest, so it never confirms this run.
+        for days, lines, code in ((20, stale, 1),
+                                  (25, stale + ['pass reload applied: 2 passes, 2 in force, sha256 {sha256}'], 0)):
+            with self.subTest(days=days):
+                self.system.reload_lines = lines
+                self.assertEqual(self.run_op(self.any_params('issue-any', expiry_unix=NOW + days * 86400)), code)
+                self.assertEqual(self.current()[-1], any_record(expiry=NOW + days * 86400))
+                self.assertNotIn(ops.sha(self.system.read(ops.PASSES)), digests)
+                self.assertEqual([line for line in self.output if line.startswith('SKIPPED')],
+                                 ['SKIPPED reload of another pass file sha256=' + digest for digest in digests])
+                if code:
+                    self.assertEqual(self.output[-1], 'NOT CONFIRMED: reload confirmation timeout')
+                else:
+                    self.assertTrue(self.output[-1].startswith('CONFIRMED mode=issue-any'))
+
+    def test_revoked_record_near_expiry_is_still_reapplied(self):
+        # A revocation published without its reload, with the record about to expire anyway.
+        expiry = NOW + 20
+        self.put(self.system.original_records + [any_record(expiry=expiry, revoked=True)])
+        self.assertEqual(self.run_op(self.any_params('revoke-any', expiry_unix=expiry)), 0)
+        self.assertIn('REAPPLY published revocation: reload without writing', self.output)
+        self.assertTrue(self.output[-1].startswith('CONFIRMED mode=revoke-any'))
 
     def test_upgrade_with_any_address_record_needs_a_reader_previous_binary(self):
         self.put(self.system.original_records + [any_record()])

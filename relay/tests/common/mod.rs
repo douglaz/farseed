@@ -20,6 +20,15 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 pub const URL: &str = "wss://relay.example.net/";
 pub const HOST: &str = "service.example.net";
 pub const NOW: u64 = 1_800_000_000;
+/// The relay's reload success line for a pass file with exactly these bytes.
+pub fn applied(passes: usize, in_force: usize, file: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest: [u8; 32] = Sha256::digest(file).into();
+    format!(
+        "pass reload applied: {passes} passes, {in_force} in force, sha256 {}",
+        hex::encode(digest)
+    )
+}
 pub fn signed(challenge: &str, host: &str, port: u16, now: u64, secret: u8) -> Value {
     use k256::schnorr::SigningKey;
     use sha2::{Digest, Sha256};

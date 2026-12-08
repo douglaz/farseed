@@ -149,9 +149,14 @@ curve-point keys, required expiry, duplicate checks, 128-pass/16-host caps and t
 same address policy and DNS registration checks, including own-address exclusions.
 A read or validation failure keeps the previous complete set and writes only
 `pass reload refused` to stderr, with no record values or paths. Success atomically
-replaces the whole set and writes exactly `pass reload applied: N passes, M in force`,
-where N is the number of loaded records and M excludes revoked records and records
-expired at that moment. Neither outcome includes keys, hosts or paths. An expired
+replaces the whole set and writes exactly
+`pass reload applied: N passes, M in force, sha256 H`, where N is the number of
+loaded records, M excludes revoked records and records expired at that moment, and
+H is the lowercase hex SHA-256 of the exact file snapshot applied. H tells one
+snapshot's outcome from another's when their counts are equal. Neither outcome
+includes keys, hosts or paths; the digest is of the whole file, which the deploy
+scripts already print as `file after=`. Relay binaries from before the digest wrote
+the line without `, sha256 H`. An expired
 or revoked pass may load, but admits no new session. A SIGHUP received during startup
 is held and processed as one reload after startup.
 
@@ -345,31 +350,66 @@ A live address on another pass, a key on another record, or the standing key is
 refused. The configured pass-file path must be the fixed deployed path.
 
 An exact live `(key, address)` returns `ALREADY` without writing or signaling.
+A `revoke` whose exact record is already revoked on disk writes nothing but still
+sends one reload and confirms it (`REAPPLY`), because an interrupted earlier run
+may have published the revocation without the relay applying it.
 For an address recorded on an expired or revoked pass, issuance removes that
 entire inactive record and prints a masked tombstone before appending the new
 single-address record. The standing record is never changed. The fixed TOML
 writer parses its output back to exactly the intended records, preserving even
-an omitted standing `revoked` field. A record expiry in the inclusive interval
-`[now - 5, now + timeout + 30]` blocks publication, including a record to be removed.
-This keeps the expected in-force count stable during confirmation.
+an omitted standing `revoked` field. An unrevoked record's expiry in the inclusive
+interval `[now - 5, now + timeout + 30]` blocks publication, including a record to be
+removed. This keeps the expected in-force count stable during confirmation. A
+revoked record is in force at no time, so its expiry never blocks.
+Each publication ends with a comment line `# publication <random hex>`, so its
+bytes, and the digest the relay reports for them, differ from every earlier
+publication, even one with the same records: a snapshot of an earlier publication
+still queued in the relay never carries this run's digest.
 
 The entire remote program runs under one
 `sudo -n flock -x /run/lock/tau-relay-passes.lock python3 -` SSH command.
 The lock covers preflight, read, planning, staging, cursor capture, atomic rename,
 directory fsync, the single reload and the complete confirmation wait. Preflight
 requires an active unit, the reviewed running executable hash, the exact
-`ExecReload=/bin/kill -HUP $MAINPID` line and both firewall rules. The temporary
+`ExecReload=/bin/kill -HUP $MAINPID` line, both firewall rules and a running
+executable that names the applied file's digest (below). The temporary
 pass file retains owner, group and mode, and is fsynced before rename.
 
-Only the first reload outcome after the cursor counts. Success requires an exact
-`pass reload applied: N passes, M in force` line for the computed record and
-in-force counts, plus an unchanged published file hash, standing digest, running
-binary hash and an active unit. `pass reload refused`, timeout or any mismatch
-returns nonzero with `NOT CONFIRMED: <reason>`. **Stop on NOT CONFIRMED. Do not
+Reload outcomes after the cursor are read in order. Success requires the line
+`pass reload applied: N passes, M in force, sha256 H` where H is the SHA-256 of
+the file this run published (or, for a re-apply, the file as published) and N and M
+are the computed counts, plus an unchanged published file hash, standing digest,
+running binary hash and an active unit. A success line with another digest is the
+outcome of another snapshot, typically an earlier run's reload that was still
+queued: it is printed as `SKIPPED reload of another pass file sha256=…` and never
+confirms this run, whatever its counts. The latest success line shown must be this
+run's: if another file is shown applying after this one, it replaced it, and the
+run keeps waiting for this file to apply again. A re-apply writes nothing, so it
+shares its digest with any earlier snapshot of the same published bytes; only
+edits outside these scripts can queue such a snapshot ahead of a different one.
+A line with this run's digest but other
+counts, a success line without a digest, `pass reload refused` (which names no
+file, so it counts wherever it appears), a timeout or any mismatch returns nonzero
+with `NOT CONFIRMED: <reason>`. **Stop on NOT CONFIRMED. Do not
 retry by hand.** The file remains published; the script neither restores it nor
 sends another reload. Establish the relay's actual state before an operator
 chooses a recovery action. Revocation prevents new admissions; existing sessions
 continue until they end or the relay is restarted.
+
+**A relay binary from before the digest** (any build whose executable lacks the
+`RELOAD_APPLIED_SHA256` text of `relay/src/lib.rs`, including the one deployed
+before this change) cannot be confirmed by digest. Every pass operation refuses
+it before writing anything: `NOT CONFIRMED: running relay does not report the
+applied file digest`. Counts are never taken as confirmation silently. Until such
+a relay is upgraded, a machine pass `issue` or `revoke` may instead be run with
+`--old-relay-counts-only`, a narrower mode that the operator names on each run.
+It prints `COUNTS ONLY: this relay names no applied file; an earlier queued reload
+with equal counts would also match`, takes the first reload outcome after the
+cursor as before (an exact `pass reload applied: N passes, M in force` line, or
+`pass reload refused`), and ends with `COUNTS MATCHED`, never `CONFIRMED`. Treat
+`COUNTS MATCHED` as unconfirmed if an earlier run on that relay ended NOT
+CONFIRMED. The flag is refused on a relay that prints the digest and for every
+any-address mode, which needs the new binary anyway.
 
 Normal output contains status, mode, eight key hex characters, the first two IPv4
 octets (`a.b.x.x`), expiry, counts, hashes and masked tombstones. It does not print
@@ -430,7 +470,13 @@ because a rollback would restart such a binary on that file. Revoke and remove
 the record first, or pass `--old-binary-reads-any-address` when the binary a
 rollback would restore is itself one that loads it. The upgrade to this binary,
 then, is: upgrade on the current pass file, confirm, then `issue-any`. The
-rollback is: `revoke-any`, `remove-any`, then `upgrade.py --rollback`. A restart
+upgrade itself involves no pass reload: it restarts the relay and is confirmed by
+a fresh `listening` line, the running hash and unchanged protected files. Before
+it, while the old binary runs, pass operations are refused unless a machine pass
+`issue` or `revoke` names `--old-relay-counts-only`; after it, every pass
+operation is confirmed by digest and that flag is refused. The rollback is:
+`revoke-any`, `remove-any`, then `upgrade.py --rollback`, after which the old
+binary's rule applies again. A restart
 also loses the in-memory new-destination windows and connection counts along
 with pacing, so it refunds a window.
 

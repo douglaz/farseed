@@ -4,6 +4,7 @@ import ipaddress
 import json
 import re
 import tomllib
+import uuid
 
 from relay_ops import (BINARY, CONFIG, PASSES, UNIT, SERVICE, Refused, System, check_rule,
                        hash_argument, mask, require, sha, valid_key)
@@ -42,6 +43,11 @@ ANY_MODES = ('issue-any', 'revoke-any', 'remove-any')
 # relay/src/lib.rs ANY_HOST_REFUSED: present only in a relay binary that loads any-address records.
 ANY_MARKER = b'invalid any-address pass'
 ANY_DEFAULTS = {'new_destinations': 30, 'new_destination_window': 900, 'connections': 16}
+# relay/src/lib.rs RELOAD_APPLIED_SHA256: present only in a relay binary whose reload success
+# line names the SHA-256 of the pass file it applied.
+DIGEST_MARKER = b' in force, sha256 '
+APPLIED = re.compile(r'pass reload applied: (\d+) passes, (\d+) in force, sha256 ([0-9a-f]{64})')
+COUNTS_ONLY = 'old_relay_counts_only'
 
 
 def records(data):
@@ -107,11 +113,23 @@ def write_toml(passes):
     return data
 
 
+def publication(passes):
+    """The bytes to publish: the fixed TOML and a comment unique to this publication, so no
+    earlier snapshot, queued or applied, carries the digest of this one, even with equal records."""
+    data = write_toml(passes) + b'# publication ' + uuid.uuid4().hex.encode() + b'\n'
+    require(len(data) <= 256 * 1024, 'pass file too large')
+    return data
+
+
 def validate_parameters(params):
     require(params['mode'] in HOST_MODES + ANY_MODES, 'invalid mode')
     require(valid_key(params['key']) and valid_key(params['standing_key']), 'invalid x-only key')
     require(params['key'] != params['standing_key'], 'standing key protected')
+    require(type(params.get(COUNTS_ONLY, False)) is bool, 'invalid counts-only flag')
     if params['mode'] in ANY_MODES:
+        # Any-address records need a relay built with the digest, so counts never confirm them.
+        require(not params.get(COUNTS_ONLY, False),
+                'counts-only confirmation is for machine passes only')
         return validate_any(params)
     try:
         address = ipaddress.IPv4Address(params['address'])
@@ -163,6 +181,43 @@ def check_any_support(system):
     # this reload, the installed one at the next start.
     require(ANY_MARKER in system.running_binary(), 'running relay does not load any-address records')
     require(ANY_MARKER in system.read(BINARY), 'installed relay does not load any-address records')
+
+
+def check_digest_support(system, counts_only):
+    # Counts alone cannot tell this run's snapshot from an earlier queued one with equal
+    # counts, so a relay that names the applied file's digest is confirmed by it. Counts-only
+    # confirmation is refused unless the operator names it, and only on a relay without it.
+    reports = DIGEST_MARKER in system.running_binary()
+    if counts_only:
+        require(not reports, 'running relay reports the applied file digest: counts-only refused')
+    else:
+        require(reports, 'running relay does not report the applied file digest')
+
+
+def reload_outcome(lines, expected, digest, counts_only):
+    """Read the journal lines after the cursor in order. Return whether the latest pass file
+    they show applied is this run's, and the digests of other pass files applied."""
+    others, latest = [], None
+    for line in lines:
+        # A refusal names no file, so it ends the run wherever it appears.
+        if line == 'pass reload refused':
+            raise Refused('relay refused reload')
+        if not line.startswith('pass reload applied:'):
+            continue
+        if counts_only:
+            require(line == expected, 'reload counts mismatch')
+            return True, others
+        match = APPLIED.fullmatch(line)
+        require(match, 'reload line without file digest')
+        latest = match[3]
+        if latest != digest:
+            # An earlier queued snapshot, or a file this run did not publish: not this outcome.
+            others.append(latest)
+            continue
+        require(line == f'{expected}, sha256 {digest}', 'reload counts mismatch')
+    # A snapshot shown applying after one with this digest replaced it: keep waiting for this
+    # file to apply again.
+    return latest == digest, others
 
 
 def validate_expiry(params, now):
@@ -248,6 +303,8 @@ def perform(system, params, emit=print):
     check_rule(system)
     if params['mode'] == 'issue-any':
         check_any_support(system)
+    counts_only = params.get(COUNTS_ONLY, False)
+    check_digest_support(system, counts_only)
     before_data = system.read(PASSES)
     before = records(before_data)
     now = system.now()
@@ -265,20 +322,27 @@ def perform(system, params, emit=print):
     summary = (f"mode={params['mode']} key={params['key'][:8]} address={address} "
                f'expiry={expiry} N={n} M={m}')
     emit(summary)
+    if counts_only:
+        emit('COUNTS ONLY: this relay names no applied file; '
+             'an earlier queued reload with equal counts would also match')
     emit('standing before=' + standing_before)
     emit('file before=' + sha(before_data))
     # A published revocation is not proof the running relay applied it: an interrupted run may
-    # have stopped before its reload. So an already revoked any-address record is re-applied.
-    reapply = already and params['mode'] == 'revoke-any'
+    # have stopped before its reload. So an already revoked record, machine or any-address, is
+    # re-applied.
+    reapply = already and params['mode'] in ('revoke', 'revoke-any')
     if already and not reapply:
         emit('standing after=' + standing_before)
         emit('file after=' + sha(before_data))
         emit('ALREADY ' + summary)
         return 0
-    # Include removed records too: expiry drift cannot obscure a concurrent outcome.
+    # Include removed records too: expiry drift cannot obscure a concurrent outcome. A revoked
+    # record is in force at no time, so its expiry cannot change a count and never blocks.
     require(not any(now - 5 <= record['expiry'] <= now + params['timeout'] + 30
-                    for record in before + after), 'expiry inside confirmation window')
-    data = write_toml(after)
+                    for record in before + after if not record.get('revoked', False)),
+            'expiry inside confirmation window')
+    # A re-apply writes nothing: confirm the reload against the file as published.
+    data = before_data if reapply else publication(after)
     standing_after = standing_digest(after, params['standing_key'], now)
     require(standing_after == standing_before, 'standing digest changed')
     for record in tombstones:
@@ -286,8 +350,6 @@ def perform(system, params, emit=print):
     # Refuse if another writer changed the file before publication.
     require(system.read(PASSES) == before_data, 'pass file changed before write')
     if reapply:
-        # Nothing is written: confirm the reload against the file as published.
-        data = before_data
         cursor = system.cursor()
         emit('REAPPLY published revocation: reload without writing')
     else:
@@ -297,12 +359,13 @@ def perform(system, params, emit=print):
     system.run('systemctl', 'reload', SERVICE)
     deadline = system.monotonic() + params['timeout']
     expected = f'pass reload applied: {n} passes, {m} in force'
+    reported = 0
     while system.monotonic() < deadline:
-        outcome = next((line for line in system.journal(cursor)
-                        if line == 'pass reload refused' or line.startswith('pass reload applied:')), None)
-        if outcome is not None:
-            require(outcome != 'pass reload refused', 'relay refused reload')
-            require(outcome == expected, 'reload counts mismatch')
+        applied, others = reload_outcome(system.journal(cursor), expected, sha(data), counts_only)
+        for digest in others[reported:]:
+            emit('SKIPPED reload of another pass file sha256=' + digest)
+        reported = len(others)
+        if applied:
             observed_data = system.read(PASSES)
             observed = standing_digest(records(observed_data), params['standing_key'], system.now())
             emit('standing after=' + observed)
@@ -310,7 +373,9 @@ def perform(system, params, emit=print):
             require(sha(observed_data) == sha(data), 'pass file sha changed')
             check_running(system, params['expect_binary_sha256'])
             check_rule(system)
-            emit('CONFIRMED ' + summary)
+            # A counts-only match is never reported as CONFIRMED: counts cannot name the
+            # snapshot that applied.
+            emit(('COUNTS MATCHED ' if counts_only else 'CONFIRMED ') + summary)
             return 0
         system.sleep()
     raise Refused('reload confirmation timeout')

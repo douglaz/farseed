@@ -25,6 +25,11 @@ port 22", under these limits, all enforced by the relay itself:
 - `DST-3` pacing unchanged;
 - at most one rate-limited line per tripped limit, naming only the limit.
 
+It is also an exception to payment, for this pass alone: an any-address pass is not bought, so
+`PAS-1`'s purchase does not arise for it, even on a relay offered to others, which the
+no-charge rule (`PAS-7`) does not cover. `PAS-1`, `PAS-6` and `PAS-7` say what they said
+before about every other pass.
+
 What stays forbidden: a wildcard, prefix, range or name pattern in a destination list; an
 empty list without the marker; an unbounded or over-long expiry; any port but
 `relay.any_port`; any DNS name; every address `DST-4` refuses; any other connection record.
@@ -78,6 +83,14 @@ the same checks, and `DST-4` refuses the same addresses. Hand recording is how a
 first stage enrols before the purchase flow exists; it is not a second access system.
 ```
 
+At the end of **PAS-7**, append:
+
+```markdown
+An any-address pass (`PAS-11`) is not bought, even on a relay offered to others. That exception
+is `PAS-11`'s alone, under its limits, and changes nothing this rule, `PAS-1` or `PAS-6` say
+about any other pass.
+```
+
 At the end of **PAS-8**, append:
 
 ```markdown
@@ -105,13 +118,14 @@ list. `DST-4` still refuses forbidden addresses, at check 5 with `address`. Such
 
 A relay holds at most one any-address pass per key. A relay MUST treat an any-address key as
 public: a consumer may serve it to every user, so its limits bound the whole deployment and
-not one holder. Revoking it refuses new admissions for every user of it at once. Under
-`/v1/`, as for every hand-revoked pass, connections already open continue until they end or
-the relay restarts: `PAS-5`'s immediate close needs the signed revocation of `F2`, and `PAS-9`
-governs `/v2/`. An operator MUST NOT record a revoked any-address key again, including after
-removing its revoked record. Like every hand-recorded pass (`PAS-6`), an any-address pass is
-not bought: `PAS-1`'s purchase does not arise for it, even on a relay offered to others, and it
-does not rely on `PAS-7`. An any-address pass is an exception to `PAS-1`'s purchase,
+not one holder. Revoking it by hand refuses new admissions for every user of it at once. That
+is not `PAS-5`'s signed revocation, which needs `F2`, so under `/v1/` the connections it
+already admitted continue until they end or the relay restarts; `PAS-9` governs `/v2/`. An
+operator MUST NOT record a revoked any-address key again, including after removing its
+revoked record. An any-address pass is not bought: `PAS-1`'s purchase does not arise for it,
+even on a relay offered to others, which `PAS-7` does not cover. This payment exception is the
+any-address pass's alone: `PAS-1` and `PAS-7` govern every other pass unchanged. An
+any-address pass is an exception to `PAS-1`'s purchase,
 `DST-1`'s recorded set and `DST-2`'s any-port rule, and to nothing else: `WIR-6` runs every
 check, `DST-4` refuses the same addresses, and `OPR-5` applies with only the exception it
 states. It is retired when `F2` lands (`F7`).
