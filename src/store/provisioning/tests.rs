@@ -1008,8 +1008,8 @@ fn provisioning_lost_create_and_invoice_reconcile_without_resend() {
     let mut api = Fixture::new(false);
     api.lose_create = true;
     approve(&mut s, &mut api);
-    let order_message = "The provider hasn’t confirmed your machine order. The page hasn’t sent another order. Press “Check the order again” to see if your order went through.";
-    let invoice_message = "The provider hasn’t confirmed your invoice request. The page hasn’t requested another invoice. Press “Check the order again” to see if your invoice is ready.";
+    let order_message = "The outcome of your machine order is unknown. The page asks the browser to send one request per attempt. Press “Check the order again” to see if your order went through.";
+    let invoice_message = "The outcome of your invoice request is unknown. The page asks the browser to send one request per attempt. Press “Check the order again” to see if your invoice is ready.";
     assert_eq!(
         block_on(s.procurement_resume(&mut api, false)).unwrap_err(),
         order_message

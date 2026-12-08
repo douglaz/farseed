@@ -867,9 +867,10 @@ if (${readinessCase}) {
         if(scenario.startsWith('counter-')){await message({fixture:{dispatchControl:scenario==='counter-identical'?{}:{authorization:fixtureAuthorization(secret,providerOrigin+'/api/v1/vm/11/renew?method=lightning&intervals=1','GET',Buffer.alloc(0),'fresh-invoice-counter')}}});await wait('events.some(e=>e.fixture_ack)');}
         current=localJourney||scenario==='quote-change'?await clickInitialInvoice():await action({action:'initial_invoice'});
         if (lostInvoiceJourney) {
-          check(await evaluate("document.querySelector('#tau-provider-progress').innerText.includes('hasn’t confirmed your invoice request')"),
-            'visible diagnostic reports unconfirmed invoice issuance');
-          check(current.store_error?.includes('hasn’t requested another invoice'), 'uncertain outcome prohibits reissuance');
+          check(await evaluate("document.querySelector('#tau-provider-progress').innerText.includes('The outcome of your invoice request is unknown.')"),
+            'visible diagnostic reports the unknown invoice outcome');
+          check(current.store_error?.includes('The page asks the browser to send one request per attempt.'),
+            'diagnostic describes the page dispatch without claiming a wire count');
         } else if (lostInvoice) check(/outcome.*unknown/i.test(current.store_error??''),'lost invoice diagnostic preserves unknown outcome');
         if(lostInvoice){
           const savedBilling=structuredClone(current.procurement.billing),quoteReads=count('GET /api/v1/vm/11/renew/quote?method=lightning&intervals=1');

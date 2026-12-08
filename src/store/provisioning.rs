@@ -26,8 +26,8 @@ fn close_eligible(p: &Purchase, now: u64) -> bool {
 }
 const ENTERED_REFUSED: &str = "This page no longer starts purchases on a provider account you entered yourself. Your existing machines keep working here.";
 const ENTERED_ISSUANCE_REFUSED: &str = "This page can't pay for this purchase, because it no longer issues invoices on a provider account you entered yourself. Leave it with Stop this purchase or Close purchase below. Your existing machines keep working here.";
-const ORDER_CONFIRMATION_MISSING: &str = "The provider hasn’t confirmed your machine order. The page hasn’t sent another order. Press “Check the order again” to see if your order went through.";
-const INVOICE_CONFIRMATION_MISSING: &str = "The provider hasn’t confirmed your invoice request. The page hasn’t requested another invoice. Press “Check the order again” to see if your invoice is ready.";
+const ORDER_CONFIRMATION_MISSING: &str = "The outcome of your machine order is unknown. The page asks the browser to send one request per attempt. Press “Check the order again” to see if your order went through.";
+const INVOICE_CONFIRMATION_MISSING: &str = "The outcome of your invoice request is unknown. The page asks the browser to send one request per attempt. Press “Check the order again” to see if your invoice is ready.";
 const INVOICE_TERMS_UNVERIFIED: &str = "The page couldn’t match the provider’s invoices to the price and terms you approved. This purchase is paused.";
 const INVOICE_HISTORY_INCOMPLETE: &str =
     "The page couldn’t check all of the provider’s invoices. This purchase is paused.";
