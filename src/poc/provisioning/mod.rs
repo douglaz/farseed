@@ -12,7 +12,6 @@ use zeroize::Zeroizing;
 mod lnvps;
 pub use lnvps::Account;
 pub(crate) use lnvps::{AccountRecord, AccountSource};
-pub const ORIGIN: &str = lnvps::ORIGIN;
 pub(crate) const EMAIL_REQUIRED: &str = lnvps::EMAIL_REQUIRED;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -772,10 +771,6 @@ pub(crate) fn readiness_poll_seconds() -> u64 {
 }
 pub(crate) fn readiness_wait_seconds() -> u64 {
     readiness_seconds("published_key_wait_max")
-}
-
-pub(crate) fn default_origin() -> String {
-    ORIGIN.into()
 }
 
 impl Charge {

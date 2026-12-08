@@ -105,7 +105,7 @@ class Preparation(unittest.TestCase):
             shutil.copyfile(ROOT / 'scripts' / name, self.root / 'scripts' / name)
         (self.root / 'Cargo.lock').write_text('name = "wasm-bindgen"\nversion = "0.2.127"\n')
         for name in ('index.html', 'boot.js', 'worker.js'):
-            (self.root / 'www' / name).write_text(name)
+            (self.root / 'www' / name).write_text('await fetch(wasmUrl);' if name == 'worker.js' else name)
         self.program('cargo', '''
 import os, pathlib, sys
 if os.environ.get('FAIL_CARGO'): raise SystemExit(23)
@@ -181,8 +181,10 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         self.assertEqual(root.stat().st_mode & 0o777, root.parent.stat().st_mode & 0o777)
         self.assertEqual((root / 'pkg/tau_web_bg.wasm').read_text(), variant)
         self.assertEqual((root / 'pkg/tau_web.js').read_text(), variant)
-        for name in ('index.html', 'boot.js', 'worker.js'):
+        for name in ('index.html', 'boot.js'):
             self.assertEqual((root / name).read_text(), name)
+        fetch = 'await fetch(wasmUrl, {redirect: "error"});' if variant == 'tracer' else 'await fetch(wasmUrl);'
+        self.assertEqual((root / 'worker.js').read_text(), fetch)
 
     def test_default_relative_and_absolute_roots_consume_requested_variant(self):
         for target in (None, 'custom relative', str(self.root / 'absolute target')):

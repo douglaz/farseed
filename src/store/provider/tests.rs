@@ -366,20 +366,32 @@ fn provider_generation_requires_deployment_origin_and_retains_it() {
     );
     assert_eq!(store.storage.files(), before);
     assert!(store.provider_account().is_none());
-    store.deployment_origin = Some(provider_origin("https://Deployment.INVALID:443/").unwrap());
+    assert!(store.procurement_origin().is_empty());
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    assert!(
+        local
+            .deployment_configure(Some("https://Deployment.INVALID:443/".into()), &[], "{}")
+            .unwrap()
+    );
+    block_on(local.open());
+    block_on(local.unlock(pass()));
+    let store = local.store().unwrap();
     block_on(store.provider_generate()).unwrap();
     assert_eq!(store.procurement_origin(), "https://deployment.invalid");
-    assert_ne!(store.procurement_origin(), crate::poc::provisioning::ORIGIN);
     let public = store.provider_account().unwrap().public();
+
+    let mut reopened = Local::new(store.storage.clone(), Fixed);
+    assert!(
+        reopened
+            .deployment_configure(Some("https://changed.invalid".into()), &[], "{}")
+            .unwrap()
+    );
+    block_on(reopened.open());
+    block_on(reopened.unlock(pass()));
+    let store = reopened.store().unwrap();
     block_on(store.provider_generate()).unwrap();
-    assert_eq!(
-        reopen(&store).unwrap().provider_account().unwrap().public(),
-        public
-    );
-    assert_eq!(
-        reopen(&store).unwrap().procurement_origin(),
-        "https://deployment.invalid"
-    );
+    assert_eq!(store.provider_account().unwrap().public(), public);
+    assert_eq!(store.procurement_origin(), "https://deployment.invalid");
 }
 
 fn relay_forms(key: &str) -> Vec<String> {
@@ -589,7 +601,7 @@ fn provider_entry_invalid_origin_is_atomic_before_custody() {
         assert!(store.provider_account().is_none());
         assert_eq!(store.protect_output(&json!(KEY)).unwrap(), json!(KEY));
         assert_eq!(store.storage.files(), before);
-        assert_eq!(store.provider_origin, crate::poc::provisioning::ORIGIN);
+        assert!(store.provider_origin.is_empty());
     }
 }
 

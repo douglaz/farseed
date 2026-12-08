@@ -153,19 +153,7 @@ pub(crate) fn stop_session(session: &str) {
 #[cfg(feature = "tracer")]
 #[wasm_bindgen]
 pub fn test_credit_origin(origin: String) -> Result<(), JsValue> {
-    let url =
-        js_sys::Reflect::get(&js_sys::global(), &"URL".into())?.dyn_into::<js_sys::Function>()?;
-    let args = js_sys::Array::of1(&origin.clone().into());
-    let parsed = js_sys::Reflect::construct(&url, &args)?;
-    let host = js_sys::Reflect::get(&parsed, &"hostname".into())?
-        .as_string()
-        .unwrap_or_default();
-    if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]")
-        || !origin.starts_with("https://")
-        || origin.ends_with('/')
-    {
-        return Err(JsValue::from_str("loopback credit origin required"));
-    }
+    crate::local_network::check_https_origin(&origin).map_err(JsValue::from_str)?;
     ORIGIN.with_borrow_mut(|current| *current = Some(origin));
     Ok(())
 }
@@ -268,6 +256,8 @@ impl Exchange {
         })
     }
     async fn finish(&self, request: &Request) -> Result<(u16, ClearedValue), String> {
+        #[cfg(feature = "tracer")]
+        crate::local_network::check(&request.url())?;
         let stopped = self.pending.notify.notified();
         let work = async {
             let response: Response = JsFuture::from(self.worker.fetch_with_request(request))
@@ -418,6 +408,14 @@ async fn exchange(
     fence.check()?;
     exchange.finish(&request).await
 }
+fn exchange_error(why: String, fallback: &str) -> String {
+    #[cfg(feature = "tracer")]
+    if why == crate::local_network::REFUSED {
+        return why;
+    }
+    let _ = why;
+    fallback.into()
+}
 async fn read_balance(fence: &Fence) -> Result<f64, String> {
     let response = exchange(fence, "POST", "/credits/balance", Auth::Balance, None).await;
     let local = crate::worker::local();
@@ -430,7 +428,12 @@ async fn read_balance(fence: &Fence) -> Result<f64, String> {
             .flatten()
     });
     store.credit_balance(amount);
-    amount.ok_or_else(|| "Couldn't read inference credit balance.".into())
+    amount.ok_or_else(|| {
+        exchange_error(
+            response.err().unwrap_or_default(),
+            "Couldn't read inference credit balance.",
+        )
+    })
 }
 async fn append(fence: &Fence, record: Record) -> Result<(), String> {
     let local = crate::worker::local();
@@ -466,7 +469,7 @@ async fn fund(fence: &Fence, amount: u64) -> Result<(), String> {
     if needs_account {
         let (status, value) = exchange(fence, "POST", "/accounts/create", Auth::None, None)
             .await
-            .map_err(|_| ACCOUNT_FAILED)?;
+            .map_err(|why| exchange_error(why, ACCOUNT_FAILED))?;
         let account = AccountRecord::from_response(status, &value.0)?;
         let local = crate::worker::local();
         let mut local = local.lock().await;
@@ -486,7 +489,7 @@ async fn fund(fence: &Fence, amount: u64) -> Result<(), String> {
         Some(serde_json::json!({"amount":amount,"currency":"SATS"})),
     )
     .await
-    .map_err(|_| INVOICE_FAILED)?;
+    .map_err(|why| exchange_error(why, INVOICE_FAILED))?;
     fence.check()?;
     if status != 201 {
         return Err(INVOICE_FAILED.into());

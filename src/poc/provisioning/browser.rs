@@ -18,8 +18,6 @@ thread_local! {
     static VISIBLE: Cell<bool> = const {Cell::new(true)};
     static VISIBILITY: Cell<u64> = const {Cell::new(0)};
     static LAST: Cell<Option<f64>> = const {Cell::new(None)};
-    #[cfg(feature="tracer")]
-    static TEST_ORIGIN: RefCell<Option<String>> = const {RefCell::new(None)};
 }
 pub(crate) fn freeze() {
     PENDING.with_borrow(|p| {
@@ -92,17 +90,6 @@ pub fn test_provider_clear() {
     end();
 }
 
-#[cfg(feature = "tracer")]
-#[wasm_bindgen]
-pub fn test_procurement_origin(origin: String) -> Result<(), JsValue> {
-    let port = origin
-        .strip_prefix("https://127.0.0.1:")
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|p| *p != 0)
-        .ok_or("loopback HTTPS origin required")?;
-    TEST_ORIGIN.with_borrow_mut(|o| *o = Some(format!("https://127.0.0.1:{port}")));
-    Ok(())
-}
 struct Active;
 impl Active {
     fn acquire() -> Result<Self, String> {
@@ -137,8 +124,6 @@ pub async fn provider_configure(bytes: js_sys::Uint8Array, origin: String) -> St
         let store = local
             .store()
             .ok_or("Unlock before setting the provider account.")?;
-        #[cfg(feature = "tracer")]
-        let origin = TEST_ORIGIN.with_borrow(Clone::clone).unwrap_or(origin);
         store.procurement_configure(&account, &secret, &origin).await?;
         continuation.check()?;
         ACCOUNT.with_borrow_mut(|a| *a = Some(account));
@@ -465,6 +450,8 @@ impl Api for Browser {
     ) -> Result<Value, ReadError> {
         // A request that never starts carries no answer.
         self.response_status = 0;
+        #[cfg(feature = "tracer")]
+        crate::local_network::check(url)?;
         self.current()?;
         if self.read_only && method != "GET" {
             return Err(REFUSED.into());

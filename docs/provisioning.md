@@ -297,11 +297,9 @@ occurrences without exporting entries or secrets.
 
 Each run creates a fresh isolated profile and self-signed certificate below `target/`, pins only
 that certificate's SPKI for that browser process, and removes exactly its own temporary directory.
-No system trust is changed. Only the `tracer` build exports `test_procurement_origin`, which accepts
-loopback HTTPS origins for older controls. Origin-entry scenarios omit that hook, enter the
-field through the ordinary page and observe an independent second loopback stub for wrong-origin
-non-contact. The fixture retains actual browser fetch and the provider adapter. Release absence checks reject the hook and test hold markers. The ordinary
-`served` build has none of those capabilities or fixture credentials.
+No system trust is changed. Fixtures supply their loopback provider through deployment defaults.
+Origin-entry scenarios use the ordinary page and observe an independent second loopback stub for
+wrong-origin non-contact. The fixture retains actual browser fetch and the provider adapter.
 
 The local relay fixture maps only the documentation address `192.0.2.10:22` to its own ephemeral
 loopback sshd. It separately enrolls the public relay key, checks the actual host pin and executes
@@ -312,8 +310,8 @@ the approved elevation without changing the product's emitted bytes. No external
 
 The page reads a same-directory, same-origin deployment defaults object at boot. Its exact
 format, fallback behavior and absence from served build artifacts are documented in
-[inference credit](inference-credit.md#deployment-defaults). Provider fallback remains
-`https://api.lnvps.net`. Public origin and relay fields stay editable; the review shows the
+[inference credit](inference-credit.md#deployment-defaults). The deployment file supplies the required
+origin for a new provider account. The review shows the
 bound origin and exact price, and the approval shows the relay being approved. A fresh class
 question has no answer preselected. A later defaults response cannot replace operator edits
 or a reviewed selection. The saved purchase's origin and review-snapshot checks still govern.

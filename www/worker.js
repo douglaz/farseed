@@ -38,7 +38,8 @@ const lockWait = new AbortController();
 // application/wasm MIME type and cacheable no-cache/ETag headers, later loads can
 // revalidate and reuse compiled code; eligibility does not guarantee a cache hit.
 const wasmReady = (async () => {
-  const response = await fetch(new URL('./pkg/tau_web_bg.wasm', import.meta.url));
+  const wasmUrl = new URL('./pkg/tau_web_bg.wasm', import.meta.url);
+  const response = await fetch(wasmUrl);
   if (!response.ok) throw Error('The app download failed.');
   const length = Number(response.headers.get('Content-Length'));
   const total = !response.headers.has('Content-Encoding') && Number.isSafeInteger(length) && length > 0 ? length : null;

@@ -485,6 +485,8 @@ async fn exchange(task: &crate::store::poc::Task, session: &str) -> Result<Model
             if revision != REVISION.get() || pending.stopped.get() {
                 return Err(INCOMPLETE.into());
             }
+            #[cfg(feature = "tracer")]
+            crate::local_network::check(&config.endpoint)?;
             let is_credit = uses_credit(store.credit_session(session));
             break with_request_key(session, is_credit, |key| {
                 let body = request_for_task(store, &config, task, &[key])?;
