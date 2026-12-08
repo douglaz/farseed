@@ -2637,6 +2637,17 @@ never skips it. The tracer stops only the processes it started.
 
 ### Building and checking it locally
 
+On x86_64 Linux with Nix, clone over HTTPS with submodules and enter the web development shell:
+
+```sh
+git clone --recurse-submodules https://github.com/douglaz/farseed.git
+cd farseed
+nix --extra-experimental-features 'nix-command flakes' develop .#web
+```
+
+Both development shells provide Git, Python 3, Node.js, OpenSSL, Chromium and `setsid` for the
+local fixtures. They set `CHROME` to Chromium's executable when the caller leaves it unset.
+
 `check-absence dist/served` includes the host fixture's root-password row as well as fixture
 keys, pins and test switches; host tests plant that password to exercise the refusal.
 
@@ -2652,7 +2663,7 @@ scripts/check-adr-0024.sh                               # the wasm32 graph holds
 scripts/build-web.sh served                             # -> dist/served
 cargo run --locked -p tracer -- check-absence dist/served
 cargo run --locked -p tracer -- check-csp dist/served
-CHROME=/path/to/chrome scripts/tracer.sh                # builds both directories, runs every case
+scripts/tracer.sh                                      # builds both directories, runs every case
 ```
 
 - `check-absence` reads every byte of the directory. It fails on any fixture-derived key, private or

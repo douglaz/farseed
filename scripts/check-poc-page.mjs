@@ -496,7 +496,7 @@ if (name === 'layout-credit') {
 }
 if (name === 'layout-purchase') {
  for (const scenario of ['fixed', 'custom-caps-network', 'custom-caps-uncapped', 'fixed-terms', 'custom-terms']) {
-  const result=spawnSync('nix',['shell','nixpkgs#openssl','-c',process.execPath,new URL('./check-provisioning.mjs',import.meta.url).pathname,scenario],{stdio:'inherit',env:{...process.env,TAU_LAYOUT_PROOF:'1'}});
+  const result=spawnSync(process.execPath,[new URL('./check-provisioning.mjs',import.meta.url).pathname,scenario],{stdio:'inherit',env:{...process.env,TAU_LAYOUT_PROOF:'1'}});
   if(result.status!==0)process.exit(result.status??1);
  }
  process.exit(0);
