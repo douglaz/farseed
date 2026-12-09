@@ -6,7 +6,21 @@ export const creditCases = ['credit-restart-history','credit-approval-mint','cre
 creditCases.push('credit-stop-during-mint','credit-byo-wake','credit-configure-admitted',...edgeCases);
 export const creditId = 'synthetic-credit-identity-482700';
 export const defaultKey = 'synthetic-default-credential-482700';
-export function fixtureCredit() {
+// standIn: the credit stand-in of `scripts/reproduce-local.sh serve --credit`. The page is not
+// instrumented there, so no journal evidence header is required; each invoice keeps its own status
+// (New, Settled once `settle` marks it, Expired after its expiry); and a key mint answers the limits
+// the page asked for, a session key or an AI key, instead of the fixed cap the scenarios assert.
+export function fixtureCredit({standIn = false} = {}) {
+ const settled = new Map();
+ // Marks the newest unexpired unpaid invoice paid in full and credits its sats at the given rate.
+ const settle = usdPerSat => {
+  const now = Math.floor(Date.now() / 1000);
+  const invoice = state.invoices.findLast(i => !settled.has(i.invoice_id) && now <= i.expires_at);
+  if (!invoice) return null;
+  settled.set(invoice.invoice_id, invoice.amount / 1e8);
+  state.balance = Math.round((state.balance + invoice.amount * usdPerSat) * 1e6) / 1e6;
+  return invoice;
+ };
  const state={balance:0,accountCalls:0,invoiceCalls:0,statusCalls:0,mintCalls:0,listCalls:0,deletes:[],requests:[],invoices:[],keys:[],status:'New',amountPaid:0,mode:'normal',mintMode:'normal',delay:0,onMint:null,orderingFailures:[],defaultsPaths:[],releaseDefaults:null};
  const handler=async(req,res,path)=>{
   if(!path.startsWith('/credit/'))return false;
@@ -44,8 +58,11 @@ export function fixtureCredit() {
   else assert.equal(req.headers['x-credit-id'],creditId);
   if(route==='/topup/create/btc-lightning'){
    assert.equal(method,'POST');state.invoiceCalls++;assert.equal(body.currency,'SATS');
-   assert.equal(evidence?.account_records,1,'account record committed before invoice dispatch');
-   assert.equal(evidence?.account_contains,true,'account pair is already readable before invoice dispatch');
+   if(standIn)assert.ok(Number.isSafeInteger(body.amount)&&body.amount>0,'a whole positive number of sats');
+   else{
+    assert.equal(evidence?.account_records,1,'account record committed before invoice dispatch');
+    assert.equal(evidence?.account_contains,true,'account pair is already readable before invoice dispatch');
+   }
    if(state.mode==='invoice-lost'){res.destroy();return true;}
    if(state.mode==='invoice-fail'){answer(503,{error:'private-prefix'});return true;}
    const invoice={invoice_id:'invoice-'+state.invoiceCalls,amount:body.amount,currency:'SATS',created_at:Math.floor(Date.now()/1000),expires_at:Math.floor(Date.now()/1000)+(state.mode==='past-expiry'?-1:state.invoiceLifetime??120),lightning_invoice:'lnbc1000synthetic'+state.invoiceCalls,checkout_url:'https://checkout.example/unused'};
@@ -57,6 +74,11 @@ export function fixtureCredit() {
    if(state.mode==='status-fail'){answer(503,{error:'private-prefix'});return true;}
    const invoice=state.invoices.find(i=>route.endsWith('/'+i.invoice_id));assert.ok(invoice);
    const value={...invoice,status:state.status,amount_paid:state.amountPaid,amount_due:0.00001,payment_method:'btc-lightning'};
+   if(standIn){
+    const paid=settled.get(invoice.invoice_id);
+    Object.assign(value,{status:paid!==undefined?'Settled':Math.floor(Date.now()/1000)>invoice.expires_at?'Expired':'New',
+     amount_paid:paid??0,amount_due:paid!==undefined?0:invoice.amount/1e8});
+   }
    if(state.mode==='mismatch')value.invoice_id='unrelated-invoice';
    if(state.mode==='missing-paid')delete value.amount_paid;
    if(state.mode==='malformed-paid')value.amount_paid='0';
@@ -74,11 +96,30 @@ export function fixtureCredit() {
   if(route.startsWith('/keys/')){
    assert.equal(method,'DELETE');state.deletes.push(route.slice(6));
    if(state.onDelete)await state.onDelete(route.slice(6));
-   const key=state.keys.find(k=>k._id===route.slice(6));if(key)key.deleted_at='2026-11-10T00:00:00Z';
+   const key=state.keys.find(k=>k._id===route.slice(6));
+   if(standIn){
+    if(!key){answer(404,{status:'error',message:'Key not found'});return true;}
+    key.deleted_at??=new Date().toISOString();answer(200,{status:'success',message:'Key deleted'});return true;
+   }
+   if(key)key.deleted_at='2026-11-10T00:00:00Z';
    answer(state.mintMode==='revoke-fail'?503:200,{status:'success',message:'Key deleted'});return true;
   }
   if(route==='/keys'){
    assert.equal(method,'POST');state.mintCalls++;
+   if(standIn){
+    // The two key forms the page asks for: a session key (a cap and an expiry within a day) and an
+    // AI key (a cap renewed monthly, no expiry). The answer repeats the requested limits.
+    assert.equal(typeof body.name,'string');assert.ok(body.name.length>0&&body.name.length<=64);
+    assert.ok(Number.isFinite(body.usage_limit_usd)&&body.usage_limit_usd>0);
+    const reset=body.reset_period??null,expiry=body.expire_at??null;
+    if(reset===null){
+     assert.equal(typeof expiry,'string');
+     const ahead=Date.parse(expiry)-Date.now();assert.ok(ahead>0&&ahead<=86400000+60000,'a session key expires within a day');
+    }else{assert.equal(reset,'monthly');assert.equal(expiry,null);}
+    const key={_id:'key-'+state.mintCalls,name:body.name,api_key:'synthetic-session-credential-'+state.mintCalls+'-482700',created_at:new Date().toISOString(),usage_limit_usd:body.usage_limit_usd,reset_period:reset,expire_at:expiry,deleted_at:null};
+    state.keys.push(key);
+    answer(201,{status:'success',data:key});return true;
+   }
    if(!evidence?.mint_names?.includes(body.name))state.orderingFailures.push('mint name was not committed before request');
    const cap=state.mintCap??0.25;
    assert.equal(body.usage_limit_usd,cap);assert.equal(body.name.length,25);
@@ -97,7 +138,7 @@ export function fixtureCredit() {
   }
   throw Error('unexpected credit fixture request '+method+' '+route);
  };
- return {state,handler};
+ return {state,handler,settle,isSettled:id=>settled.has(id)};
 }
 
 function assertRetainedTaskAfterEnd(report, original) {

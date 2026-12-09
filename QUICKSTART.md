@@ -52,6 +52,9 @@ Press Ctrl-C to stop either mode. The command closes its listeners and removes t
 | `--machine-host-key "ssh-ed25519 <base64>"` | Required with `--machine-ssh`. The fake provider publishes this host key, with its SHA-256 fingerprint computed from the key bytes, instead of the fixture's pinned key. The page pins only Ed25519 host keys, so other types are refused. Give the type and the key only, without a comment. After any build and before anything starts, the key is also checked with the page's own host-key rule; a key the page would refuse stops serve with exit status 2. |
 | `--machine-user NAME` | With `--machine-ssh` only: the image's default user that the fake provider reports, `arch` unless set. The page's own user-name rule applies. |
 | `--authorized-key-out FILE` | When the page registers its SSH public key with the fake provider, the public key is also written to FILE as one `ssh-ed25519 <base64>` line, mode 0644, replacing the file in one rename. Anything but one Ed25519 public key is refused. The folder must exist. Nothing else changes. |
+| `--credit` | Start a stand-in credit service on its own loopback port and point the page's credit origin at it (test build only). The page can create its credit account, request a top-up invoice, read the invoice status and balance, mint, list and delete keys. Model requests made with a key it minted reach the stand-in model until the key is deleted; a deleted key gets 401. A credit invoice is settled only by its own control, described below, never by **Mark synthetic invoice paid**. |
+| `--custom-offer` | The fake provider offers custom sizes in the shape the public provider's catalogue uses: offer 7, monthly, in a Dublin region, with its CPU, memory, disk, transfer and network ranges, and offer 9, the same but hourly, which the page refuses. Any size inside offer 7 is priced and can be ordered once. The price is in EUR cents per month: 200 per CPU, 150 per GiB of memory, and 4 per GiB of SSD or 1 per GiB of HDD, each GiB term rounded up. The first-period Lightning quote converts it at 10,000 millisats per EUR cent, with no tax or processing fee, for 2,678,400 seconds. The page records that quote and asks for its review before the invoice. |
+| `--extra-page-origin ORIGIN` | The fake provider also answers requests from this page origin, so a page served elsewhere on this computer can use it. Give it as the browser sends it: `http://` or `https://`, then `127.0.0.1`, `[::1]` or `localhost`, then a port other than the scheme's default, for example `https://127.0.0.1:8443`. The credit stand-in and the controls still answer only the printed page address. |
 | `--no-build` | Skip the build when its outputs are current, or stop with `FAIL --no-build: <reason>` and exit status 1. After its build, `serve` records the tracer's source identity and the SHA-256 of the tracer and of every file in `dist/tracer/`, in the Cargo target folder (`target/reproduce-local-serve.json` by default). Current means that record exists, the tracer reports that it was compiled from the source set now in the checkout (Git's tracked and new files, the specification's included), and the tracer and `dist/tracer/` are byte for byte the recorded ones. Run `serve` once without `--no-build` first. |
 
 The serve output names each option in force on its `Serve options` line and says where commands run. On Ctrl-C it reports the connections and commands the fixture's own SSH server received and the addresses the relay dialled. For example, with a disposable machine whose SSH server is forwarded to port 2222:
@@ -61,6 +64,23 @@ scripts/reproduce-local.sh serve --no-build --machine-ssh 127.0.0.1:2222 \
   --machine-host-key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" \
   --machine-user arch --authorized-key-out /tmp/machine-key.pub
 ```
+
+### Credit and custom offer
+
+With `--credit`, the `Fixture listeners` line also names the credit stand-in as `credit`, and serve prints:
+
+```text
+Credit stand-in https://127.0.0.1:<port>; the page's credit origin is set to it. Model requests with a key it mints go to the stand-in model at https://127.0.0.1:<provider-port>/inference
+Credit settlement control POST https://127.0.0.1:<page-port>/fixture-credit-payment, or the page's "Mark synthetic credit invoice paid" button; it settles the newest unpaid credit invoice at 0.001 USD per sat
+```
+
+To settle a credit invoice, press **Mark synthetic credit invoice paid** on the fixture page, or send `POST /fixture-credit-payment` to the printed page address with the page's own `Origin`, under the same access rule as the model script control. It marks the newest credit invoice that is unpaid and unexpired as paid in full, adds 0.001 USD of credit per sat to the balance, and answers 200 with `{"invoice_id": ..., "amount_sat": ..., "balance_usd": ...}`. With no such invoice it answers 409; a missing or different `Origin` gets 403. A credit invoice stays payable for 15 minutes; after that its status reads `Expired`. The page notices the payment at its next status read, or at once when you press its **Check now** button.
+
+Serve logs each credit account, invoice, settlement, key mint and deletion, and each model request made with a minted key. On Ctrl-C it adds one line, `Fixture credit on this computer {...}`, with the counts of accounts, invoices, settlements, keys minted and deleted, the balance and the model requests per key.
+
+The stand-in imitates only these exchanges. Every account it creates has the same synthetic identity and shares one balance until serve stops. It does not meter usage or enforce a key's limit, a balance never goes down, keys never expire on their own, the invoice text is not a real Lightning invoice, and the conversion rate is fixed. The custom offer's prices and rate are synthetic too, and its quote never moves between reads.
+
+With `--custom-offer`, serve prints `Custom offer: 7 (main_2026_2, Dublin, per month), ...` and logs the order with its size, its monthly price and its quote in millisats.
 
 ### Model script
 
