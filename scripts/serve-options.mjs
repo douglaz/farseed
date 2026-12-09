@@ -5,7 +5,10 @@ import {statSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-export const SERVE_OPTIONS = ['--machine-ssh', '--machine-host-key', '--machine-user', '--authorized-key-out', '--no-build'];
+export const SERVE_OPTIONS = ['--machine-ssh', '--machine-host-key', '--machine-user', '--authorized-key-out', '--no-build',
+  '--credit', '--custom-offer', '--extra-page-origin'];
+// Options that take no value.
+const FLAGS = ['--no-build', '--credit', '--custom-offer'];
 const ED25519_PREFIX = Buffer.from('0000000b7373682d6564323535313900000020', 'hex');
 
 export class OptionError extends Error {}
@@ -50,6 +53,18 @@ export function machineUser(text) {
   return text;
 }
 
+// One more page origin the fake provider answers: a loopback origin exactly as a browser sends it
+// in the Origin header, so with an explicit port that is not the scheme's default.
+export function extraPageOrigin(text) {
+  const match = /^(https?):\/\/(127\.0\.0\.1|\[::1\]|localhost):([1-9][0-9]{0,4})$/.exec(text);
+  const port = Number(match?.[3]);
+  if (!match || port > 65535 || port === (match[1] === 'https' ? 443 : 80)) {
+    refuse('--extra-page-origin must be http:// or https:// with 127.0.0.1, [::1] or localhost and a port other than '
+      + `the scheme's default, as the browser sends it, for example https://127.0.0.1:8443, not ${JSON.stringify(text)}`);
+  }
+  return text;
+}
+
 export function authorizedKeyOut(text, cwd) {
   if (!text) refuse('--authorized-key-out needs a file name');
   const path = resolve(cwd, text);
@@ -76,8 +91,8 @@ export function parseServeOptions(args, cwd = process.cwd()) {
       : [args[index], undefined];
     if (!SERVE_OPTIONS.includes(name)) refuse(`unknown serve option ${JSON.stringify(args[index])}`);
     if (given.has(name)) refuse(`${name} given twice`);
-    if (name === '--no-build') {
-      if (inline !== undefined) refuse('--no-build takes no value');
+    if (FLAGS.includes(name)) {
+      if (inline !== undefined) refuse(`${name} takes no value`);
       given.set(name, true);
       continue;
     }
@@ -88,7 +103,8 @@ export function parseServeOptions(args, cwd = process.cwd()) {
   }
   const options = {
     machine_ssh: null, machine_host_key: null, machine_user: 'arch', authorized_key_out: null,
-    no_build: given.has('--no-build'),
+    no_build: given.has('--no-build'), credit: given.has('--credit'), custom_offer: given.has('--custom-offer'),
+    extra_page_origin: given.has('--extra-page-origin') ? extraPageOrigin(given.get('--extra-page-origin')) : null,
   };
   if (given.has('--machine-ssh')) {
     options.machine_ssh = machineEndpoint(given.get('--machine-ssh')).address;

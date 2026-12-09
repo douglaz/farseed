@@ -96,7 +96,43 @@ class RefusedOptions(unittest.TestCase):
                                     cwd=temporary, stdout=subprocess.PIPE, text=True, check=True)
             self.assertEqual(result.stdout.strip(), (
                 '{"machine_ssh":"[::1]:2222","machine_host_key":"%s","machine_user":"arch",'
-                '"authorized_key_out":"%s","no_build":true}' % (HOST_KEY, Path(temporary).resolve() / 'key')))
+                '"authorized_key_out":"%s","no_build":true,"credit":false,"custom_offer":false,'
+                '"extra_page_origin":null}' % (HOST_KEY, Path(temporary).resolve() / 'key')))
+
+    def test_credit_custom_offer_and_extra_origin_are_normalized(self):
+        result = subprocess.run(['node', str(ROOT / 'scripts/serve-options.mjs'), '--credit', '--custom-offer',
+                                 '--extra-page-origin=http://[::1]:8080'],
+                                stdout=subprocess.PIPE, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), (
+            '{"machine_ssh":null,"machine_host_key":null,"machine_user":"arch","authorized_key_out":null,'
+            '"no_build":false,"credit":true,"custom_offer":true,"extra_page_origin":"http://[::1]:8080"}'))
+
+
+class CreditAndOfferOptions(unittest.TestCase):
+    refused = RefusedOptions.refused
+
+    def test_flags_take_no_value_and_are_given_once(self):
+        for flag in ('--credit', '--custom-offer'):
+            with self.subTest(flag=flag):
+                self.refused(f'{flag} given twice', flag, flag)
+                self.refused(f'{flag} takes no value', f'{flag}=yes')
+                self.refused('unknown serve option "yes"', flag, 'yes')
+
+    def test_extra_page_origin_needs_one_value(self):
+        self.refused('--extra-page-origin needs a value', '--extra-page-origin')
+        self.refused('--extra-page-origin needs a value', '--extra-page-origin', '--credit')
+        self.refused('--extra-page-origin given twice', '--extra-page-origin', 'https://127.0.0.1:8443',
+                     '--extra-page-origin', 'https://127.0.0.1:8444')
+
+    def test_extra_page_origin_must_be_a_loopback_origin_as_sent(self):
+        for origin in ('https://example.org:8443', 'https://10.0.0.5:8443', 'https://127.0.0.2:8443',
+                       'https://0.0.0.0:8443', 'https://[::]:8443', 'https://127.0.0.1', 'https://127.0.0.1:443',
+                       'http://127.0.0.1:80', 'https://127.0.0.1:0', 'https://127.0.0.1:65536', 'https://127.0.0.1:08443',
+                       'https://127.0.0.1:8443/', 'https://127.0.0.1:8443/path', 'ftp://127.0.0.1:8443',
+                       'https://user@127.0.0.1:8443', 'HTTPS://127.0.0.1:8443', 'https://LOCALHOST:8443',
+                       '127.0.0.1:8443', ''):
+            with self.subTest(origin=origin):
+                self.refused('--extra-page-origin must be http:// or https://', '--extra-page-origin', origin)
 
 
 class NoBuild(unittest.TestCase):

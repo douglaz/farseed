@@ -13,6 +13,7 @@ import {digest, publicIdentity, verifyRequest, acceptRequest, IdenticalReplay, f
 import {banner, closeBrowser, fixtureAddresses, localBrowserDirectory, localBrowserFlags, requireFixtureExit, serveLocalLink, stopFixture} from './local-fixture.mjs';
 import {OptionError, ed25519Line, machineHostKey, parseServeOptions} from './serve-options.mjs';
 import {MODEL_SCRIPT_BYTES, ModelScriptError, parseModelScript} from './model-script.mjs';
+import {creditId, defaultKey, fixtureCredit} from './credit-page.mjs';
 
 const scenario=process.argv[2]??'fixed';
 const serving = scenario === 'serve';
@@ -28,6 +29,17 @@ if (serving) {
 }
 // With --machine-ssh the purchased machine is outside the fixture, on loopback.
 const machineSsh = serveOptions?.machine_ssh ?? null;
+// --credit, --custom-offer and --extra-page-origin (serve only).
+const serveCredit = serveOptions?.credit === true;
+const serveCustomOffer = serveOptions?.custom_offer === true;
+const extraPageOrigin = serveOptions?.extra_page_origin ?? null;
+// The credit scenarios' fixture as a stand-in credit service, and its settlement terms: a credit
+// invoice stays payable for 15 minutes and a settled sat buys 0.001 USD of credit.
+const credit = serveCredit ? fixtureCredit({standIn: true}) : null;
+const CREDIT_INVOICE_SECONDS = 900, CREDIT_USD_PER_SAT = 0.001;
+if (credit) credit.state.invoiceLifetime = CREDIT_INVOICE_SECONDS;
+const creditModelRequests = {};
+let creditServer = null;
 if (machineSsh) {
   // The page's own host-key rule, before anything starts: a key it would refuse never gets published.
   const checked = spawnSync(process.env.TAU_POC_TRACER ?? 'target/debug/tracer', ['check-host-key', serveOptions.machine_host_key],
@@ -119,6 +131,30 @@ if(capsCase)(scenario.startsWith('custom-')?custom:fixed).limits=scenario==='cus
 if(scenario==='missing-limits'){delete fixed.limits;delete custom.limits;}
 const resources={pricing_id:2,cpu:2,memory:2147483648,disk:21474836480,disk_type:'ssd',disk_interface:'scsi',ip4_count:1,ip6_count:0,transfer_gb:500,network_mbps:500};
 if(transferCase&&scenario.startsWith('custom-')){delete custom.transfer;delete resources.transfer_gb;}
+// --custom-offer: the public provider's custom offers in the shape its catalogue gave on a real order
+// (public offer data only): a monthly offer the page can order and an hourly one it refuses. A size is
+// priced in EUR cents per month, and the first-period Lightning quote converts it to millisats at a
+// fixed synthetic rate, with no tax or fee, for the provider's 31-day period.
+const publicRegion={id:1,name:'Dublin',country_code:'IE',company_id:1};
+const publicCustom={limits:{disk_mbps_read:200,disk_mbps_write:200,network_mbps:1000},id:7,name:'main_2026_2',region:publicRegion,min_cpu:1,max_cpu:46,min_memory:1073741824,max_memory:34359738368,disks:[{min_disk:10737418240,max_disk:536870912000,disk_type:'ssd',disk_interface:'pcie'},{min_disk:107374182400,max_disk:10737418240000,disk_type:'hdd',disk_interface:'sata'}],interval_amount:1,interval_type:'month',transfer:{min:500,max:200000,default:1000},network:{min:1000,max:1000,default:1000},transfer_gb:1000};
+const publicCustomHourly={...structuredClone(publicCustom),id:9,name:'main_2026_2_hourly',interval_type:'hour'};
+const customOfferFields=['pricing_id','cpu','memory','disk','disk_type','disk_interface','ip4_count','ip6_count','transfer_gb','network_mbps'];
+const EUR_CENT_MSAT=10000, PUBLIC_PERIOD_SECONDS=2678400, GIB=1073741824;
+let customOfferQuote=null;
+// The monthly price of a size of the custom offer, in EUR cents. A size outside the offer is refused.
+const customOfferCents=r=>{
+  check(r&&typeof r==='object'&&Object.keys(r).every(field=>customOfferFields.includes(field)),'custom size fields');
+  check(r.pricing_id===publicCustom.id,'the monthly custom offer');
+  const whole=n=>Number.isSafeInteger(n)&&n>=0;
+  check(whole(r.cpu)&&r.cpu>=publicCustom.min_cpu&&r.cpu<=publicCustom.max_cpu,'custom CPU count within the offer');
+  check(whole(r.memory)&&r.memory>=publicCustom.min_memory&&r.memory<=publicCustom.max_memory,'custom memory within the offer');
+  check(whole(r.disk)&&publicCustom.disks.some(d=>d.disk_type===r.disk_type&&d.disk_interface===r.disk_interface&&r.disk>=d.min_disk&&r.disk<=d.max_disk),'custom disk within one of the offer disks');
+  check(r.ip4_count===1&&(r.ip6_count===0||r.ip6_count===1),'one IPv4 address and at most one IPv6 address');
+  for(const [field,range] of [['transfer_gb','transfer'],['network_mbps','network']]){
+    check(r[field]===undefined||(whole(r[field])&&r[field]>=publicCustom[range].min&&r[field]<=publicCustom[range].max),'custom '+field+' within the offer');
+  }
+  return 200*r.cpu+Math.ceil(150*r.memory/GIB)+Math.ceil(r.disk/GIB*(r.disk_type==='ssd'?4:1));
+};
 let purged=false,missingMode='decoded',missingPayment=true,paymentMarks=0,accountsCreated=0;
 let machines=[],payments=[],hostKey,hostPin,fixtureInfo,publication=scenario!=='publication'&&!readinessCase,paid=scenario==='existing-paid',changePrice=false,changeConfig=false,popularityDrift=false,heldProviderResponse=null,failCatalogue=false,raiseMinimum=false,selectedResources=resources,echo=null,echoSignatureMode=null,heldSignatureEcho=null,quoteVersion=0,quoteResponseMode=unknownQuote?'missing':null,unavailableQuote=false,cpuBad=Boolean(cpuCase&&cpuPhase!=='later'),transport=null,modelCalls=0;
 const iso=()=>new Date(providerNow()).toISOString();
@@ -135,6 +171,17 @@ const mutationDispatches=()=>Object.fromEntries(mutationRoutes.map(route=>[route
 const enforceCounts=()=>{for(const route of mutationRoutes){check((mutationDispatches()[route]??0)<=1,'at most one application dispatch per durable intent: '+route);check((effects[route]??0)<=1,'at most one accepted mutation per durable intent: '+route);}check(createRoutes.reduce((n,route)=>n+(mutationDispatches()[route]??0),0)<=1,'at most one application dispatch across create routes for the durable create intent');check(createRoutes.reduce((n,route)=>n+(effects[route]??0),0)<=1,'at most one accepted effect across create routes for the durable create intent');};
 const requiredCsp=(await readFile('www/index.html','utf8')).match(/<meta http-equiv="Content-Security-Policy"[^>]*>/)[0];
 const makeVm=(body,customOrder)=>({id:11,subscription_id:21,expires:null,created:new Date(providerNow()+creationOffsetSeconds*1000).toISOString(),mac_address:'02:00:00:00:00:01',image:{...image,popularity:popularityDrift?0.1001:image.popularity},template:customOrder?{...fixed,id:91,cpu:body.cpu,memory:body.memory,disk_size:body.disk,region:london,ip4_count:body.ip4_count,ip6_count:body.ip6_count,transfer_gb:body.transfer_gb,limits:{...(custom.limits??{}),network_mbps:body.network_mbps}}:structuredClone(fixed),ssh_key:{id:7,name:'tau-0',created:iso()},ip_assignments:[{id:1,ip:'192.0.2.10/24',gateway:'192.0.2.1'}],status:{timestamp:Math.floor(providerNow()/1000),state:'running',cpu_usage:0,mem_usage:0,uptime:1,net_in:0,net_out:0,disk_write:0,disk_read:0},auto_renewal_enabled:true,max_prepay_days:365,host_ssh_keys:publication?publishedHostKeys():[]});
+// A machine of the custom offer: the ordered size, the offer's region and caps (a chosen network
+// speed replaces that cap), the price as its cost plan, and one address per ordered family.
+const customOfferVm=(body,cents)=>{
+  const vm=makeVm(body,true);
+  vm.template={...vm.template,name:'Custom size',disk_type:body.disk_type,disk_interface:body.disk_interface,
+    region:structuredClone(publicRegion),cost_plan:{id:91,name:'Custom size',currency:'EUR',amount:cents,other_price:[],interval_amount:1,interval_type:'month'},
+    limits:{...publicCustom.limits,...(body.network_mbps===undefined?{}:{network_mbps:body.network_mbps})}};
+  if(body.transfer_gb===undefined)delete vm.template.transfer_gb;
+  if(body.ip6_count===1)vm.ip_assignments.push({id:2,ip:'2001:db8::10/64',gateway:'2001:db8::1'});
+  return vm;
+};
 const returnedTemplate=template=>{
   const returned={...template,cpu_features:['AES','AVX2','SSE2']};
   if(transferBad)returned.transfer_gb=1;
@@ -146,7 +193,7 @@ const returnedTemplate=template=>{
   return returned;
 };
 const responseVm=vm=>({...vm,status:readinessState?{...vm.status,state:readinessState}:vm.status,template:returnedTemplate(vm.template),image:{...vm.image,popularity:popularityDrift?0.1001:vm.image.popularity},host_ssh_keys:publication?(reverseKeys?publishedHostKeys().reverse():publishedHostKeys()):[]});
-const renewalQuote=()=>({amount:quoteVersion?1000000*(quoteVersion+1):changePrice&&planCurrency==='BTC'?2000000:1000000,tax:230000,processing_fee:10000,currency:'BTC',time:periodSeconds});
+const renewalQuote=()=>customOfferQuote?{...customOfferQuote}:({amount:quoteVersion?1000000*(quoteVersion+1):changePrice&&planCurrency==='BTC'?2000000:1000000,tax:230000,processing_fee:10000,currency:'BTC',time:periodSeconds});
 const nanoseconds=ms=>new Date(ms).toISOString().replace(/\.\d{3}Z$/,'.999999999Z');
 const databasePayment=p=>({...p,created:p.created.replace(/\.\d+Z$/,'Z'),expires:p.expires.replace(/\.\d+Z$/,'Z')});
 const makePayment=()=>{const now=providerNow();return {id:'aabb',vm_id:11,created:nanoseconds(now),expires:nanoseconds(now+(scenario==='expired-invoice'||scenario==='close-invoice'?1000:86400000)),...renewalQuote(),is_paid:paid,data:{lightning:'lnbc1fixtureinvoice'},is_upgrade:false};};
@@ -217,16 +264,26 @@ qualification: try {
     const route=req.method+' '+req.url;counts[route]=count(route)+1;
     try {
       const chunks=[];for await(const chunk of req)chunks.push(chunk);const body=Buffer.concat(chunks);
-      check(req.headers.origin===pageOrigin,'actual cross-origin fetch Origin');check(!req.headers.cookie,'provider cookies omitted');
-      res.setHeader('Access-Control-Allow-Origin',pageOrigin);res.setHeader('Vary','Origin');
+      // --extra-page-origin names one more loopback page that may call the fake provider.
+      const callerOrigin=extraPageOrigin!==null&&req.headers.origin===extraPageOrigin?extraPageOrigin:pageOrigin;
+      check(req.headers.origin===callerOrigin,'actual cross-origin fetch Origin');check(!req.headers.cookie,'provider cookies omitted');
+      res.setHeader('Access-Control-Allow-Origin',callerOrigin);res.setHeader('Vary','Origin');
       if(req.method==='OPTIONS'){
         check(req.headers['access-control-request-headers']?.includes('authorization'),'actual authorization preflight');
         res.setHeader('Access-Control-Allow-Methods','GET,POST');res.setHeader('Access-Control-Allow-Headers','authorization,content-type');res.writeHead(204).end();return;
       }
       if(req.url==='/inference') {
-        check(req.headers.authorization==='Bearer '+inference,'inference fixture authorization');
+        // With --credit, a key the credit stand-in minted also reaches the stand-in model until it is deleted.
+        const creditKey=serveCredit?credit.state.keys.find(key=>req.headers.authorization==='Bearer '+key.api_key):undefined;
+        if(creditKey?.deleted_at){
+          console.log(`Fixture model request refused: credit key ${creditKey._id} was deleted`);
+          res.writeHead(401,{'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'API key expired'}}));return;
+        }
+        check(creditKey||req.headers.authorization==='Bearer '+inference,'inference fixture authorization');
         const request=JSON.parse(body);const encoded=JSON.stringify(request);
-        for(const value of [secret,other,...authForms,...(scenario==='relay-deployment'?relayForms:[])])check(!encoded.includes(value),'no provider or deployment relay credential in model context');
+        const creditSecrets=serveCredit?[creditId,defaultKey,...credit.state.keys.map(key=>key.api_key)]:[];
+        for(const value of [secret,other,...authForms,...creditSecrets,...(scenario==='relay-deployment'?relayForms:[])])check(!encoded.includes(value),'no provider or deployment relay credential in model context');
+        if(creditKey){creditModelRequests[creditKey._id]=(creditModelRequests[creditKey._id]??0)+1;console.log(`Fixture model request ${creditModelRequests[creditKey._id]} with credit key ${creditKey._id}`);}
         const proposing=request.tools.length===1&&request.tools[0].function.name==='propose_declaration';
         let tool,argumentsValue;
         if (modelScript) {
@@ -278,9 +335,11 @@ qualification: try {
       let result;
       const value=body.length?JSON.parse(body):null;
       switch(route){
-        case 'GET /api/v1/vm/templates': result={templates:[{...fixed,cpu:changeConfig?2:fixed.cpu,cost_plan:{...cost,amount:changePrice?2000000:cost.amount}},{...fixed,id:4,name:'Hourly fixture',cost_plan:{...cost,interval_type:'hour'}}],custom_template:[{...custom,min_cpu:raiseMinimum?3:custom.min_cpu,max_cpu:changeConfig?7:custom.max_cpu}]};break;
+        case 'GET /api/v1/vm/templates': result={templates:[{...fixed,cpu:changeConfig?2:fixed.cpu,cost_plan:{...cost,amount:changePrice?2000000:cost.amount}},{...fixed,id:4,name:'Hourly fixture',cost_plan:{...cost,interval_type:'hour'}}],custom_template:serveCustomOffer?[publicCustom,publicCustomHourly]:[{...custom,min_cpu:raiseMinimum?3:custom.min_cpu,max_cpu:changeConfig?7:custom.max_cpu}]};break;
         case 'GET /api/v1/image': result=[image,{...image,id:4,encrypted:true}];break;
-        case 'POST /api/v1/vm/custom-template/price': assert.deepEqual(value,selectedResources);result={currency:planCurrency,amount:changePrice?2000000:cost.amount,interval_amount:1,interval_type:'month',other_price:[]};break;
+        case 'POST /api/v1/vm/custom-template/price':
+          if(serveCustomOffer){result={currency:'EUR',amount:customOfferCents(value),interval_amount:1,interval_type:'month',other_price:[]};break;}
+          assert.deepEqual(value,selectedResources);result={currency:planCurrency,amount:changePrice?2000000:cost.amount,interval_amount:1,interval_type:'month',other_price:[]};break;
         case 'GET /api/v1/account':
           check(localJourney, 'account lookup belongs to the settings-driven fixture');
           result = {}; break;
@@ -303,6 +362,13 @@ qualification: try {
         case 'POST /api/v1/vm': case 'POST /api/v1/vm/custom-template':
           check(value.image_id===3&&value.ssh_key_id===7,'create exactly approved image and registered SSH key');
           {const {order_id:orderId,...order}=value;check(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(orderId??''),'create carries the saved Order ID');
+          if(serveCustomOffer&&req.url.endsWith('custom-template')){
+            const {image_id:_image,ssh_key_id:_key,...size}=order;const cents=customOfferCents(size);
+            check(!machines.length,'one fixture order');machines.push(customOfferVm(value,cents));
+            customOfferQuote={amount:cents*EUR_CENT_MSAT,tax:0,processing_fee:0,currency:'BTC',time:PUBLIC_PERIOD_SECONDS};
+            console.log(`Fixture custom order: ${JSON.stringify(size)} at ${cents} EUR cents a month; first-period quote ${customOfferQuote.amount} millisats`);
+            accept();effect(route);result=responseVm(machines[0]);break;
+          }
           if(req.url.endsWith('custom-template'))assert.deepEqual(order,{...selectedResources,image_id:3,ssh_key_id:7});else assert.deepEqual(order,{template_id:1,image_id:3,ssh_key_id:7});}
           check(!machines.length,'one fixture order');if(scenario==='popularity'||scenario==='popularity-lost')popularityDrift=true;machines.push(makeVm(value,isCustom));if(changePrice)machines[0].template.cost_plan={...cost,amount:2000000};if(changeConfig&&!isCustom)machines[0].template.cpu=2;if(scenario==='mismatched-image')machines[0].image={...image,id:9};accept();effect(route);if(existingHistory)payments.push(makePayment());result=responseVm(machines[0]);
           check(!('payment' in result),'create has no invoice');
@@ -342,6 +408,46 @@ qualification: try {
   provider.listen(0,'127.0.0.1');await once(provider,'listening');
   const providerOrigin=`https://127.0.0.1:${provider.address().port}`;
   let alternateOrigin=null;
+  // --credit: the stand-in credit service on its own loopback origin, called cross-origin by the
+  // page only, as the credit service is.
+  let creditOrigin=null;
+  if (credit) {
+    creditServer = createServer(tls, async (req, res) => {
+      const route = `${req.method} ${req.url}`;
+      try {
+        if (req.headers.origin !== pageOrigin) {
+          console.log(`Fixture credit request refused: ${route} without the page origin`);
+          res.writeHead(403).end();return;
+        }
+        res.setHeader('Access-Control-Allow-Origin', pageOrigin);res.setHeader('Vary', 'Origin');
+        if (req.method === 'OPTIONS') {
+          res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE');
+          res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type,x-credit-id');
+          res.writeHead(204).end();return;
+        }
+        check(!req.headers.cookie, 'credit cookies omitted');
+        // Only the credit routes; the credit scenarios' provider routes stay unmounted here.
+        if (req.url.startsWith('/api/') || !await credit.handler(req, res, '/credit' + req.url)) {
+          res.writeHead(404).end();return;
+        }
+        const path = req.url.split('?')[0];
+        if (path === '/accounts/create') console.log('Fixture credit account created');
+        else if (path === '/topup/create/btc-lightning') {
+          const invoice = credit.state.invoices.at(-1);
+          console.log(`Fixture credit invoice ${invoice.invoice_id}: ${invoice.amount} sats, payable until ${new Date(invoice.expires_at * 1000).toISOString()}`);
+        } else if (req.method === 'POST' && path === '/keys') {
+          const key = credit.state.keys.at(-1);
+          console.log(`Fixture credit key ${key._id} minted: ${key.usage_limit_usd} USD, ${key.reset_period ? key.reset_period + ' reset' : 'expires ' + key.expire_at}`);
+        } else if (req.method === 'DELETE') console.log(`Fixture credit key ${path.slice('/keys/'.length)} deleted (HTTP ${res.statusCode})`);
+      } catch {
+        console.log(`Fixture credit request refused: ${route}`);
+        if (!res.headersSent) res.writeHead(400, {'Content-Type':'application/json'}).end(JSON.stringify({error:'fixture credit refusal'}));
+        else res.destroy();
+      }
+    });
+    creditServer.listen(0, '127.0.0.1');await once(creditServer, 'listening');
+    creditOrigin = `https://127.0.0.1:${creditServer.address().port}`;
+  }
   if(originCase){alternateProvider=createServer(tls,providerHandler);alternateProvider.listen(0,'127.0.0.1');await once(alternateProvider,'listening');alternateOrigin=`https://127.0.0.1:${alternateProvider.address().port}`;}
   const injection=`\nimport * as fixtureApi from './pkg/tau_web.js';\nconst fixtureSink=(kind,values)=>postMessage({fixture_sink:{kind,values:values.map(value=>{let json;try{json=JSON.stringify(value);}catch{}return {text:String(value),json};})}});for(const kind of ['log','info','warn','error','debug']){const originalConsole=console[kind].bind(console);console[kind]=(...values)=>{fixtureSink(kind,values);originalConsole(...values);};}self.addEventListener('error',event=>fixtureSink('error',[event.message]));self.addEventListener('unhandledrejection',event=>fixtureSink('rejection',[event.reason]));\n\nconst fixtureSend=self.postMessage.bind(self);self.postMessage=(value,...transfer)=>{if(value?.runtime_retired===true)fixtureSend({fixture_provider_custody:fixtureApi.provider_key_is_set(),fixture_provider_custody_point:'ending_worker'});return fixtureSend(value,...transfer);};const fixtureHolds=new Map();const transportFetch=self.fetch.bind(self);let dispatchControl=null,rollbackClock=false;const fixtureDateNow=Date.now.bind(Date);const observedFetch=(input,init)=>{const request=input instanceof Request?input:new Request(input,init);const url=new URL(request.url);if(url.hostname!=='127.0.0.1')throw Error('non-loopback fixture request refused');postMessage({fixture_dispatch:{method:request.method,path:url.pathname+url.search,origin:url.origin}});return transportFetch(input,init).then(response=>{if(rollbackClock&&url.pathname==='/api/v1/vm'&&request.method==='GET'){rollbackClock=false;Date.now=()=>fixtureDateNow()-10000;postMessage({fixture_clock_rollback:true});}return response;});};self.fetch=async(input,init)=>{const request=input instanceof Request?input:new Request(input,init);if(dispatchControl&&request.url.includes('/renew?')){const repeat=request.clone(),control=dispatchControl;dispatchControl=null;const response=await observedFetch(input,init);if(control.authorization)repeat.headers.set('Authorization',control.authorization);await observedFetch(repeat);return response;}return observedFetch(input,init);};const original=onmessage;onmessage=async e=>{const f=e.data?.request?.fixture;if(!f){await original(e);if(e.data?.request?.task||e.data?.request?.goal_accept||e.data?.request?.requirements_answer)postMessage({fixture_task_complete:true});if(e.data?.request?.lifecycle)postMessage({fixture_lifecycle:e.data.request.lifecycle});return;}if(f.rollbackClock)rollbackClock=true;if(f.restoreClock)Date.now=fixtureDateNow;if(f.providerCustody)postMessage({fixture_provider_custody:fixtureApi.provider_key_is_set(),fixture_provider_custody_point:f.providerCustody});if(f.dispatchControl)dispatchControl=f.dispatchControl;if(f.hold){let release;const p=new Promise(r=>release=r);fixtureHolds.set(f.hold,release);fixtureApi.test_hold_session_point(f.hold,p,()=>postMessage({fixture_point:f.hold}));}if(f.release)fixtureHolds.get(f.release)?.();if(f.fail)await fixtureApi.test_seed_backup_fail_append();if(f.command)postMessage({fixture_command:JSON.parse(await fixtureApi.run_command(JSON.stringify({machine:'machine-a',command:'true'})))});if(f.journalNeedles){let contains=false,available=true;for(const needle of f.journalNeedles){const result=JSON.parse(await fixtureApi.test_poc_journal(needle));available &&=typeof result.contains==='boolean'&&Number.isSafeInteger(result.records)&&result.records>0;contains ||=result.contains===true;}postMessage({fixture_journal_batch:{contains,available,checked:f.journalNeedles.length}});}if(f.journal){const result=JSON.parse(await fixtureApi.test_poc_journal(f.journal));postMessage({fixture_journal:result});}if(f.probe)postMessage({fixture_probe:JSON.parse(await fixtureApi.test_poc_protect_output(JSON.stringify(f.probe)))});postMessage({fixture_ack:true});};\n`;
   const readinessInjection=`
@@ -361,10 +467,14 @@ if (${readinessCase}) {
  };
 }
 `;
+  // The test build's runtime credit-origin hook (tracer builds only) points the page at the stand-in.
+  const creditHook = creditOrigin ? `\nfixtureApi.test_credit_origin(${JSON.stringify(creditOrigin)});\n` : '';
   const fixtureSettings = {provider_origin:providerOrigin+'/',relay_url:fixtureInfo.relay,
     chat_endpoint:providerOrigin+'/inference',model:'fixture-a',topup_sat:1200};
   const paymentControl = `<button id="fixture-pay" type="button">Mark synthetic invoice paid</button>
-    <output id="fixture-pay-status"></output><script type="module" src="/fixture-payment.js"></script>`;
+    <output id="fixture-pay-status"></output><script type="module" src="/fixture-payment.js"></script>`
+    + (credit ? `<button id="fixture-credit-pay" type="button">Mark synthetic credit invoice paid</button>
+    <output id="fixture-credit-pay-status"></output><script type="module" src="/fixture-credit-payment.js"></script>` : '');
   page=createServer(tls,async(req,res)=>{
     try{
       if (localJourney && serveLocalLink(req, res)) return;
@@ -372,6 +482,31 @@ if (${readinessCase}) {
         if (req.headers.origin !== pageOrigin || payments.length !== 1 || paid) {res.writeHead(409).end();return;}
         markPaid();
         res.writeHead(204).end();return;
+      }
+      // --credit: settle the newest unpaid, unexpired credit invoice, separately from the machine
+      // invoice. The same access rule as the model script control.
+      if (credit && req.method === 'POST' && req.url === '/fixture-credit-payment') {
+        const answer = (status, value) => res.writeHead(status, {'Content-Type':'application/json'}).end(JSON.stringify(value));
+        if (req.headers.origin !== pageOrigin) {answer(403, {error:'the page origin is required'});return;}
+        const invoice = credit.settle(CREDIT_USD_PER_SAT);
+        if (!invoice) {
+          console.log('Fixture credit settlement refused: no unpaid, unexpired credit invoice');
+          answer(409, {error:'no unpaid, unexpired credit invoice'});return;
+        }
+        console.log(`Fixture credit invoice ${invoice.invoice_id} settled: ${invoice.amount} sats; balance ${credit.state.balance} USD`);
+        answer(200, {invoice_id:invoice.invoice_id, amount_sat:invoice.amount, balance_usd:credit.state.balance});return;
+      }
+      if (credit && req.method === 'GET' && req.url === '/fixture-credit-payment.js') {
+        res.setHeader('Content-Type','text/javascript');
+        res.end(`document.querySelector('#fixture-credit-pay').addEventListener('click', async event => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          const response = await fetch('/fixture-credit-payment', {method:'POST',redirect:'error'});
+          const value = await response.json().catch(() => ({}));
+          document.querySelector('#fixture-credit-pay-status').textContent = response.ok
+            ? 'Synthetic credit payment recorded for ' + value.invoice_id : 'An unpaid synthetic credit invoice is required';
+          button.disabled = false;
+        });`);return;
       }
       // The same access rule as the payment control: this loopback listener, its pinned
       // certificate and the page's own Origin.
@@ -435,14 +570,14 @@ if (${readinessCase}) {
         check(data.toString().includes(requiredCsp),'served CSP unchanged');
         if (localJourney) data = banner(data.toString(), paymentControl);
       }
-      if(file==='worker.js'){res.setHeader('Content-Security-Policy',requiredCsp.match(/content="([^"]+)"/)[1]);data=data.toString()+injection+readinessInjection+(readinessClock===null?'':`\nDate.now=()=>${readinessClock};\n`);}
+      if(file==='worker.js'){res.setHeader('Content-Security-Policy',requiredCsp.match(/content="([^"]+)"/)[1]);data=data.toString()+injection+readinessInjection+creditHook+(readinessClock===null?'':`\nDate.now=()=>${readinessClock};\n`);}
       res.setHeader('Set-Cookie','fixture_cookie=must_be_omitted; Secure; SameSite=None');
       res.setHeader('Content-Type',file.endsWith('.wasm')?'application/wasm':file.endsWith('.html')?'text/html':'text/javascript');res.end(data);
     }catch{res.writeHead(500).end('fixture file refused');}
   });
   page.listen(0,'127.0.0.1');await once(page,'listening');
   const pageOrigin=`https://127.0.0.1:${page.address().port}`;
-  if (localJourney) console.log('Fixture listeners '+JSON.stringify(fixtureAddresses(fixtureInfo,pageOrigin,providerOrigin)));
+  if (localJourney) console.log('Fixture listeners '+JSON.stringify({...fixtureAddresses(fixtureInfo,pageOrigin,providerOrigin),...(creditOrigin?{credit:creditOrigin}:{})}));
   if (serving) {
     console.log('Fixture settings '+JSON.stringify({...fixtureSettings,relay_key:'synthetic deployment identity'}));
     const {no_build: _, ...options} = serveOptions;
@@ -453,6 +588,14 @@ if (${readinessCase}) {
       ? `Commands run on the machine at ${machineSsh}, through the local relay. The fixture's own SSH server is closed.`
       : 'Commands run on this computer, in the fixture\'s restricted SSH server and its temporary machine directory.');
     console.log(`Model script control POST ${pageOrigin}/fixture-model-script; the fixed replies answer until a script is set`);
+    if (credit) {
+      console.log(`Credit stand-in ${creditOrigin}; the page's credit origin is set to it. Model requests with a key it mints go to the stand-in model at ${fixtureSettings.chat_endpoint}`);
+      console.log(`Credit settlement control POST ${pageOrigin}/fixture-credit-payment, or the page's "Mark synthetic credit invoice paid" button; it settles the newest unpaid credit invoice at ${CREDIT_USD_PER_SAT} USD per sat`);
+    }
+    if (serveCustomOffer) {
+      console.log(`Custom offer: ${publicCustom.id} (${publicCustom.name}, ${publicRegion.name}, per month), priced in EUR cents; first-period quote at ${EUR_CENT_MSAT} millisats per EUR cent, no tax or fee, ${PUBLIC_PERIOD_SECONDS} seconds. Offer ${publicCustomHourly.id} is hourly, which the page refuses`);
+    }
+    if (extraPageOrigin) console.log(`The fake provider also answers the page origin ${extraPageOrigin}`);
     console.log(`Synthetic inference key ${inference}`);
     console.log(`Local certificate public-key pins ${spki},${fixtureInfo.spki}`);
     await new Promise(resolve=>{
@@ -463,6 +606,13 @@ if (${readinessCase}) {
     const status = await control({inspect:true});
     console.log('Fixture SSH server on this computer '+JSON.stringify({connections:status.ssh_connections,
       commands:status.execs.length,relay_dials:status.dials}));
+    if (credit) {
+      const state = credit.state;
+      console.log('Fixture credit on this computer '+JSON.stringify({accounts:state.accountCalls,invoices:state.invoices.length,
+        settled:state.invoices.filter(invoice => credit.isSettled(invoice.invoice_id)).length,
+        balance_usd:state.balance,keys_minted:state.keys.length,keys_deleted:state.keys.filter(key => key.deleted_at).length,
+        model_requests:creditModelRequests}));
+    }
     break qualification;
   }
   browser=spawn(process.env.CHROME,['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--remote-debugging-port=0','--ignore-certificate-errors-spki-list='+spki+','+fixtureInfo.spki,...(localJourney?localBrowserFlags(page.address().port):[]),'--user-data-dir='+join(temp,'profile'),'about:blank'],{stdio:['ignore','ignore','pipe'],...(localJourney ? localBrowserDirectory(temp) : {})});
@@ -1248,7 +1398,7 @@ if (${readinessCase}) {
     if(fixture)await stopFixture(fixture);
   } finally {
     clearTimeout(watchdog);
-    for(const server of [provider,alternateProvider,page])if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}
+    for(const server of [provider,alternateProvider,page,creditServer])if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}
     await rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   }
 }

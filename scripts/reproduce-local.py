@@ -15,7 +15,8 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 BANNER = 'SYNTHETIC: provider, invoice, payment, model and identities'
 USAGE = ('Usage: scripts/reproduce-local.sh [serve [--machine-ssh HOST:PORT --machine-host-key "ssh-ed25519 <base64>"'
-         ' [--machine-user NAME]] [--authorized-key-out FILE] [--no-build]]')
+         ' [--machine-user NAME]] [--authorized-key-out FILE] [--credit] [--custom-offer]'
+         ' [--extra-page-origin ORIGIN] [--no-build]]')
 WEB_OUTPUTS = ('index.html', 'boot.js', 'worker.js', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm')
 shutdown_signal = None
 SCENARIOS = (
@@ -146,6 +147,12 @@ def serve_arguments(options):
                       '--machine-user', options['machine_user']]
     if options['authorized_key_out']:
         arguments += ['--authorized-key-out', options['authorized_key_out']]
+    if options['credit']:
+        arguments += ['--credit']
+    if options['custom_offer']:
+        arguments += ['--custom-offer']
+    if options['extra_page_origin']:
+        arguments += ['--extra-page-origin', options['extra_page_origin']]
     return arguments
 
 

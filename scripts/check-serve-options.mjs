@@ -116,7 +116,10 @@ const modelRequest = (serve, tools) => pinned(serve.addresses.provider, '/infere
 
 async function hostMode() {
   const serve = await startServe([]);
-  assert.deepEqual(serve.options, {machine_ssh: null, machine_host_key: null, machine_user: null, authorized_key_out: null});
+  assert.deepEqual(serve.options, {machine_ssh: null, machine_host_key: null, machine_user: null, authorized_key_out: null,
+    credit: false, custom_offer: false, extra_page_origin: null});
+  assert.equal(serve.addresses.credit, undefined, 'no credit stand-in without --credit');
+  assert.ok(!serve.lines.some(line => line.startsWith('Credit ') || line.startsWith('Custom offer')));
   assert.ok(serve.lines.includes('Commands run on this computer, in the fixture\'s restricted SSH server and its temporary machine directory.'));
   assert.ok(!serve.lines.some(line => line.startsWith('Serve option --no-build')), 'this run builds and records its outputs');
   pass('host mode: serve banner names the options in force and where commands run');
@@ -262,8 +265,9 @@ async function browserFor(serve, profile) {
   return {call, sessionId, evaluate, invoke, wait, report, close, click: selector => invoke(s => document.querySelector(s).click(), selector)};
 }
 
-// Buys the fixture machine through the page and waits for the handoff to its target.
-async function purchase(page, serve) {
+// Buys the fixture machine through the page and waits for the handoff to its target: the fixed
+// offer, or with `custom` the custom offer at that size.
+async function purchase(page, serve, custom = null) {
   await page.call('Page.navigate', {url: serve.addresses.page + '/'}, page.sessionId);
   await page.wait("reports.at(-1)?.store_state==='none'");
   await page.invoke(() => {document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = 'serve options passphrase';document.querySelector('#tau-create').click();});
@@ -280,17 +284,21 @@ async function purchase(page, serve) {
     return current;
   };
   await step(() => page.click('#tau-provider-catalogue'), current => current.provider_catalogue);
-  await step(() => page.invoke(() => {
-    document.querySelector('#tau-provider-offer').value = 'fixed:1';document.querySelector('#tau-provider-image').value = '3';
-    document.querySelector('#tau-provider-resources').value = '{}';document.querySelector('#tau-provider-selection-form').requestSubmit();
-  }), current => current.procurement?.selection);
+  await step(() => page.invoke(custom => {
+    document.querySelector('#tau-provider-offer').value = custom ? `custom:${custom.pricing_id}` : 'fixed:1';document.querySelector('#tau-provider-image').value = '3';
+    document.querySelector('#tau-provider-resources').value = JSON.stringify(custom ?? {});document.querySelector('#tau-provider-selection-form').requestSubmit();
+  }, custom), current => current.procurement?.selection);
   await step(() => page.invoke(relay => {
     for (const [name, value] of Object.entries({machine: 'machine-a', relay, class: 'no'})) document.querySelector('#tau-provider-' + name).value = value;
     document.querySelector('#tau-provider-approve-charge').checked = document.querySelector('#tau-provider-approve-access').checked = true;
     document.querySelector('#tau-provider-approval-form').requestSubmit();
   }, serve.settings.relay_url), current => current.procurement?.phase === 'initial_invoice');
+  // The first-period quote the page records and asks the user to review before the invoice.
+  const quoted = await page.report();
+  const quoteText = await page.evaluate("document.body.innerText.split('\\n').find(line=>line.startsWith('Initial Lightning quote: '))??null");
   await step(() => page.click('#tau-provider-invoice'));
   await page.wait("reports.at(-1)?.procurement?.payment?.id==='aabb'");
+  if (custom) Object.assign(serve, {quoted, quoteText});
   await page.click('#fixture-pay');
   await page.wait("document.querySelector('#fixture-pay-status').textContent==='Synthetic payment recorded'");
   await page.wait('reports.at(-1)?.procurement?.phase==="handed_off"', 120000);
@@ -353,7 +361,7 @@ async function machineMode() {
   assert.ok(serve.lines.some(line => line.startsWith('Serve option --no-build: build skipped')));
   const published = machineHostKey(machine.key);
   assert.deepEqual(serve.options, {machine_ssh: machine.endpoint, machine_host_key: `${machine.key} (${published.fingerprint_sha256})`,
-    machine_user: 'tracer', authorized_key_out: keyFile});
+    machine_user: 'tracer', authorized_key_out: keyFile, credit: false, custom_offer: false, extra_page_origin: null});
   assert.ok(serve.lines.includes(`Commands run on the machine at ${machine.endpoint}, through the local relay. The fixture's own SSH server is closed.`));
   assert.equal(serve.addresses.machineSsh, `tcp://${machine.endpoint}`);
   assert.equal(serve.addresses.ssh, undefined, 'the fixture publishes no SSH port of its own');
@@ -434,10 +442,134 @@ async function machineMode() {
   assert.equal(machine.child.exitCode, 0);
 }
 
+// 3. With --credit, --custom-offer and --extra-page-origin: the page buys a custom size of the
+//    public-shaped custom offer, reviews its millisat quote, tops up credit through the stand-in
+//    credit service, settles that invoice with the credit control, runs a session whose model
+//    requests carry the minted key, and Ends it, which deletes the key.
+async function creditMode() {
+  const extra = 'https://127.0.0.1:9443';
+  const serve = await startServe(['--no-build', '--credit', '--custom-offer', '--extra-page-origin', extra]);
+  assert.deepEqual(serve.options, {machine_ssh: null, machine_host_key: null, machine_user: null, authorized_key_out: null,
+    credit: true, custom_offer: true, extra_page_origin: extra});
+  const creditOrigin = serve.addresses.credit;
+  assert.match(creditOrigin, /^https:\/\/127\.0\.0\.1:[0-9]+$/);
+  assert.notEqual(creditOrigin, serve.addresses.page);
+  assert.ok(serve.lines.includes(`Credit stand-in ${creditOrigin}; the page's credit origin is set to it. Model requests with a key it mints go to the stand-in model at ${serve.settings.chat_endpoint}`));
+  assert.ok(serve.lines.includes(`Credit settlement control POST ${serve.addresses.page}/fixture-credit-payment, or the page's "Mark synthetic credit invoice paid" button; it settles the newest unpaid credit invoice at 0.001 USD per sat`));
+  assert.ok(serve.lines.some(line => line.startsWith('Custom offer: 7 (main_2026_2, Dublin, per month)')));
+  assert.ok(serve.lines.includes(`The fake provider also answers the page origin ${extra}`));
+  pass('credit mode: serve names the credit stand-in, its settlement control, the custom offer and the extra origin');
+
+  // Access rules. The settlement control: the page's own Origin, and an unpaid invoice.
+  const settle = origin => pinned(serve.addresses.page, '/fixture-credit-payment', {headers: origin ? {Origin: origin} : {}}, serve.pins[0]);
+  assert.equal((await settle(null)).status, 403);
+  assert.equal((await settle(serve.addresses.provider)).status, 403);
+  assert.equal((await settle(serve.addresses.page)).status, 409, 'no credit invoice yet');
+  // The credit stand-in answers the page's Origin only, cross-origin, and only its own routes.
+  const creditCall = (path, headers, method = 'POST') => pinned(creditOrigin, path, {method, headers}, serve.pins[0]);
+  assert.equal((await creditCall('/accounts/create', {})).status, 403);
+  assert.equal((await creditCall('/accounts/create', {Origin: extra})).status, 403);
+  const preflight = await creditCall('/keys', {Origin: serve.addresses.page, 'Access-Control-Request-Method': 'POST'}, 'OPTIONS');
+  assert.equal(preflight.status, 204);
+  assert.equal((await creditCall('/api/v1/vm/templates', {Origin: serve.addresses.page}, 'GET')).status, 404);
+  // The fake provider answers the extra page origin as it answers the page, and no other.
+  const providerPreflight = origin => new Promise((done, fail) => {
+    const url = new URL('/api/v1/vm/templates', serve.addresses.provider);
+    const socket = tlsConnect({host: url.hostname, port: Number(url.port), rejectUnauthorized: false});
+    socket.once('error', fail);
+    socket.once('secureConnect', () => {
+      const der = socket.getPeerX509Certificate().publicKey.export({type: 'spki', format: 'der'});
+      if (createHash('sha256').update(der).digest('base64') !== serve.pins[0]) {socket.destroy();fail(Error('pin'));return;}
+      request({host: url.hostname, port: url.port, path: url.pathname, method: 'OPTIONS', createConnection: () => socket,
+        headers: {Origin: origin, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization'}},
+      response => {response.resume();response.on('end', () => done({status: response.statusCode, allow: response.headers['access-control-allow-origin']}));}).end();
+    });
+  });
+  assert.deepEqual(await providerPreflight(extra), {status: 204, allow: extra});
+  assert.deepEqual(await providerPreflight(serve.addresses.page), {status: 204, allow: serve.addresses.page});
+  assert.equal((await providerPreflight('https://127.0.0.1:9444')).status, 400);
+  pass('credit mode: the settlement control, the credit stand-in and the extra provider origin keep their access rules');
+
+  const page = await browserFor(serve, join(temp, 'credit-profile'));
+  const size = {pricing_id: 7, cpu: 2, memory: 2147483648, disk: 21474836480, disk_type: 'ssd', disk_interface: 'pcie',
+    ip4_count: 1, ip6_count: 0, transfer_gb: 1000, network_mbps: 1000};
+  // 2 CPUs, 2 GiB and 20 GiB of SSD: 200*2 + 150*2 + 4*20 = 780 EUR cents a month, 7,800,000 millisats.
+  const handed = await purchase(page, serve, size);
+  assert.deepEqual(handed.procurement.approved_selection.resources, size);
+  assert.deepEqual(handed.procurement.approved_selection.charge, {currency: 'EUR', amount: 780, interval_amount: 1, interval_type: 'month'});
+  assert.deepEqual(serve.quoted.procurement.billing.terms, {amount: 7800000, tax: 0, processing_fee: 0, currency: 'BTC', time: 2678400});
+  assert.equal(serve.quoteText, 'Initial Lightning quote: 7800000, plus tax 0 and processing fee 0 (millisats), covering 2678400 seconds. Review these terms before requesting the invoice. Refresh may update the quote.');
+  const ordered = serve.lines.filter(line => line.startsWith('Fixture custom order: '));
+  assert.equal(ordered.length, 1, 'one custom order');
+  const orderLine = /^Fixture custom order: (\{.*\}) at 780 EUR cents a month; first-period quote 7800000 millisats$/.exec(ordered[0]);
+  assert.deepEqual(JSON.parse(orderLine[1]), size);
+  assert.equal(handed.poc_targets[0].host, '192.0.2.10');
+  pass('credit mode: a custom size was priced, ordered once, quoted in millisats for review, paid and handed off');
+
+  // Top up: the page creates the credit account and one invoice for the default amount.
+  const creditWait = async (expression, limit) => {
+    try {
+      return await page.wait(expression, limit);
+    } catch (error) {
+      console.log('Credit diagnostic ' + JSON.stringify(await page.evaluate(`({credit:reports.at(-1)?.credit,creditError:reports.at(-1)?.credit_error,
+        storeError:reports.at(-1)?.store_error,invoiceDisabled:document.querySelector('#tau-credit-invoice')?.disabled,
+        text:document.querySelector('#tau-credit')?.innerText})`)));
+      throw error;
+    }
+  };
+  await creditWait("!document.querySelector('#tau-credit-invoice').disabled");
+  await page.click('#tau-credit-invoice');
+  await creditWait('reports.at(-1)?.credit?.invoices?.length===1');
+  await serve.next(line => line.startsWith('Fixture credit invoice invoice-1: 1200 sats, payable until '));
+  assert.ok(serve.lines.includes('Fixture credit account created'));
+  await page.click('#fixture-credit-pay');
+  await page.wait("document.querySelector('#fixture-credit-pay-status').textContent==='Synthetic credit payment recorded for invoice-1'");
+  assert.ok(serve.lines.includes('Fixture credit invoice invoice-1 settled: 1200 sats; balance 1.2 USD'));
+  assert.equal((await settle(serve.addresses.page)).status, 409, 'a settled invoice is not settled again');
+  await page.click('#tau-credit-check');
+  await creditWait('reports.at(-1)?.credit?.can_start===true && reports.at(-1)?.credit?.balance===1.2', 60000);
+  await creditWait("reports.at(-1)?.credit?.invoices?.[0]?.outcome==='paid'", 60000);
+  const funded = (await page.report()).credit;
+  assert.deepEqual({id: funded.invoices[0].id, amount: funded.invoices[0].amount_sat, status: funded.invoices[0].last_status},
+    {id: 'invoice-1', amount: 1200, status: 'Settled'});
+  assert.deepEqual(funded.last_topup, {sat: 1200, usd: 1.2});
+  pass('credit mode: a credit invoice was created, settled by the credit control and read back as a positive balance');
+
+  // A session on credit: the page mints a key, and its model requests reach the stand-in model with it.
+  const script = {version: 1, replies: [{tool: 'propose_declaration'}, {tool: 'exec', command: setupCommand}, {tool: 'done'}]};
+  assert.deepEqual(JSON.parse((await scriptRequest(serve, script)).body), {accepted: 3});
+  const one = await session(page, 'Install the fixture service on credit');
+  assert.equal(one.status, 'complete', JSON.stringify({pause: one.pause_reason}));
+  assert.equal(one.verdict, delivered);
+  assert.ok(serve.lines.some(line => /^Fixture credit key key-1 minted: 1 USD, expires /.test(line)), 'a session key of 1 USD for 24 hours');
+  assert.ok(serve.lines.includes('Fixture model request 3 with credit key key-1'), 'every scripted reply went to the minted key');
+  assert.ok(serve.lines.includes('Fixture model script reply 3 of 3: done'));
+  pass('credit mode: the session minted a key and its model requests carried it to the stand-in model, delivered');
+
+  await endSession(page, one.id);
+  await serve.next(line => line === 'Fixture credit key key-1 deleted (HTTP 200)', 60000);
+  const expired = await pinned(serve.addresses.provider, '/inference', {
+    headers: {Origin: serve.addresses.page, Authorization: 'Bearer synthetic-session-credential-1-482700', 'Content-Type': 'application/json'},
+    body: JSON.stringify({model: 'fixture-a', messages: [], tools: [{type: 'function', function: {name: 'done'}}]}),
+  }, serve.pins[0]);
+  assert.equal(expired.status, 401, 'a deleted credit key no longer reaches the model');
+  pass('credit mode: End deleted the session key, and the deleted key is refused');
+
+  await page.close();
+  const {code, status} = await stopServe(serve);
+  assert.equal(code, 130);
+  assert.ok(status.relay_dials.length >= 1, JSON.stringify(status));
+  const summary = JSON.parse(serve.lines.find(line => line.startsWith('Fixture credit on this computer ')).slice('Fixture credit on this computer '.length));
+  assert.deepEqual({...summary, model_requests: undefined}, {accounts: 1, invoices: 1, settled: 1, balance_usd: 1.2, keys_minted: 1, keys_deleted: 1, model_requests: undefined});
+  assert.ok(summary.model_requests['key-1'] >= 3);
+  pass('credit mode: the shutdown summary counts one account, invoice, settlement, key mint and deletion');
+}
+
 try {
   if (!process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
   await hostMode();
   await machineMode();
+  await creditMode();
   console.log(`check-serve-options: ${passed} checks passed`);
 } finally {
   for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
