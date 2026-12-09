@@ -892,7 +892,17 @@ async fn status_carriers(
             }
             let generation =
                 module(run, worker, "return String(m.publication_generation());").await?;
+            if kind == "ended" {
+                // Since f48035f, retiring the session also spawns its own status refresh
+                // (src/store/authority.rs). Park it at the same writer point, so the first status
+                // post captured below can only be the queued carrier publication's.
+                module(run,worker,"self.retireReady=new Promise(ready=>m.test_hold_session_point('publication_writer',new Promise(release=>self.retireRelease=release),ready));return true;").await?;
+            }
             transition(run, worker, &session, kind).await?;
+            // A hold nothing visited is replaced by an open one, so no later publication parks.
+            let retirement_parked = kind == "ended"
+                && module(run,worker,"const parked=await Promise.race([self.retireReady.then(()=>true),new Promise(done=>setTimeout(()=>done(false),10000))]);if(!parked)m.test_hold_session_point('publication_writer',Promise.resolve(),()=>{});return parked;").await?
+                    == true;
             module(run, worker, "self.raceRelease();return true;").await?;
             let mut posted = Value::Null;
             {
@@ -923,29 +933,85 @@ async fn status_carriers(
                     "queued actual {carrier} publication refreshes current controls after individual session {kind}"
                 ),
             );
+            let current_generation =
+                module(run, worker, "return String(m.publication_generation());").await?;
+            let dom=run.browser.evaluate(&tab.session,"({lock:!document.getElementById('tau-lock').hidden,target:!!document.querySelector('[data-machine=fixture] [data-goal-card]'),other:!!document.querySelector('[data-machine=fixture-other] [data-goal-card]'),verify:!!document.querySelector('[data-machine=fixture] [data-verify-clock]'),delivery:!!document.querySelector('[data-delivery-check=fixture]')})").await?;
+            let listed = posted["sessions"]
+                .as_array()
+                .and_then(|ss| ss.iter().find(|s| s["identity"] == session));
+            let final_status = if kind == "ended" {
+                // Since f48035f the routine publication lists only sessions that are not
+                // ended. The ended session must leave `sessions` and be counted in its
+                // machine's `earlier_session_count`, and its final status is read through the
+                // protected session history page. That page answers only at the generation of
+                // a routine report built after the session index last changed, and the newest
+                // ended session is the last row of the last page.
+                const PAGE_SIZE: u64 = 20; // SESSION_HISTORY_PAGE_SIZE in src/store.rs
+                let count = posted["setup"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|row| row["entry"]["machine"] == "fixture"))
+                    .and_then(|row| row["earlier_session_count"].as_u64())
+                    .filter(|count| *count > 0);
+                let page = count.map_or(0, |count| (count - 1) / PAGE_SIZE);
+                let reply = if let (None, Some(_)) = (listed, count) {
+                    module(
+                        run,
+                        worker,
+                        &format!(
+                            "self.carrierPosts=[];await m.publish_task_details(m.publication_generation(),undefined,{page},'fixture',undefined,'tracer-a036');return self.carrierPosts.find(p=>p.task_details?.request==='tracer-a036')?.task_details??null;"
+                        ),
+                    )
+                    .await?
+                } else {
+                    Value::Null
+                };
+                let rows = reply["sessions"].as_array();
+                println!(
+                    "   retirement refresh parked: {retirement_parked}; ended session in routine sessions: {}; earlier_session_count: {count:?}; history page {page}: generation {}, count {}, rows {:?}",
+                    listed.is_some(),
+                    reply["generation"],
+                    reply["count"],
+                    rows.map(|rows| rows
+                        .iter()
+                        .map(|s| format!("{}={}", s["identity"], s["session_state"]))
+                        .collect::<Vec<_>>())
+                );
+                retirement_parked
+                    && listed.is_none()
+                    && count.is_some_and(|count| {
+                        reply["generation"] == generation
+                            && reply["machine"] == "fixture"
+                            && reply["page"] == page
+                            && reply["count"] == count
+                            && rows.is_some_and(|rows| {
+                                rows.len() as u64 == count - page * PAGE_SIZE
+                                    && rows.last().is_some_and(|s| {
+                                        s["identity"] == session
+                                            && s["session_state"] == "ended"
+                                            && s["bound_set"] == json!(["fixture"])
+                                    })
+                            })
+                    })
+            } else {
+                listed.is_some_and(|s| {
+                    s["session_state"]
+                        == if kind == "uncertain" {
+                            "waiting"
+                        } else {
+                            "running"
+                        }
+                        && (kind != "uncertain"
+                            || (s["readiness_reason"] == "clock uncertain; verification required"
+                                && s["inference_limits"]["state"] == "clock-withheld"))
+                })
+            };
             case.check(
                 "lifecycle_repairs.a036",
                 "final status uses current affected session without a global generation change",
-                module(run, worker, "return String(m.publication_generation());").await?
-                    == generation
+                current_generation == generation
                     && posted["store_state"] == "unlocked"
-                    && posted["sessions"].as_array().is_some_and(|ss| {
-                        ss.iter().any(|s| {
-                            s["identity"] == session
-                                && s["session_state"]
-                                    == match kind {
-                                        "ended" => "ended",
-                                        "uncertain" => "waiting",
-                                        _ => "running",
-                                    }
-                                && (kind != "uncertain"
-                                    || (s["readiness_reason"]
-                                        == "clock uncertain; verification required"
-                                        && s["inference_limits"]["state"] == "clock-withheld"))
-                        })
-                    }),
+                    && final_status,
             );
-            let dom=run.browser.evaluate(&tab.session,"({lock:!document.getElementById('tau-lock').hidden,target:!!document.querySelector('[data-machine=fixture] [data-goal-card]'),other:!!document.querySelector('[data-machine=fixture-other] [data-goal-card]'),verify:!!document.querySelector('[data-machine=fixture] [data-verify-clock]'),delivery:!!document.querySelector('[data-delivery-check=fixture]')})").await?;
             case.check(
                 "lifecycle_repairs.a037",
                 "Lock and another eligible session remain operable",
@@ -989,6 +1055,10 @@ async fn status_carriers(
                         && full["value"]["verdict_is_historical"] == true
                         && full["value"]["placement_eligible"] == false,
                 );
+            }
+            if retirement_parked {
+                let refreshed = module(run,worker,"self.carrierPosts=[];self.retireRelease();for(let i=0;i<200&&!self.carrierPosts.some(p=>p.store);i++)await new Promise(done=>setTimeout(done,20));return self.carrierPosts.some(p=>p.store);").await?;
+                println!("   retirement refresh posted after its release: {refreshed}");
             }
             case.finish(cases);
         }
