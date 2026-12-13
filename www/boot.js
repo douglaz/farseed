@@ -176,6 +176,13 @@ const restoreMainActions = (retained) => {
     mainHomes.delete(button);
   }
 };
+const machineStepStatus = store => {
+  const purchase = store.procurement ?? {};
+  return store.readiness?.expired ? 'Published host-key wait expired after three hours. First contact is stopped.'
+    : store.readiness?.inactive ? 'Machine checks are paused. Open the machine step for details.'
+    : payReadiness(purchase) ? `${readinessWait(store)} ${store.readiness?.checked_at ? `Last check: ${localTime(store.readiness.checked_at)}.` : 'The machine has not been checked yet.'}`
+    : purchase.phase ? purchaseStatus(purchase) : store.poc_targets?.length ? 'Machine saved. Review it before Start session.' : 'Choose a new or existing machine.';
+};
 const renderSteps = store => {
   const unlocked = store.state === 'unlocked';
   const active = unlocked && !ceremony;
@@ -190,10 +197,7 @@ const renderSteps = store => {
   const messages = {
     store: texts[store.state] ?? store.state,
     credit: store.credit_error || creditBalanceText(store.credit) || (!store.credit?.account ? 'No inference credit yet.' : 'Inference credit balance not read yet.'),
-    machine: store.readiness?.expired ? 'Published host-key wait expired after three hours. First contact is stopped.'
-      : store.readiness?.inactive ? 'Machine checks are paused. Open the machine step for details.'
-      : payReadiness(store.procurement ?? {}) ? `${readinessWait(store)} ${store.readiness?.checked_at ? `Last check: ${localTime(store.readiness.checked_at)}.` : 'The machine has not been checked yet.'}`
-      : store.procurement?.phase ? purchaseStatus(store.procurement) : store.poc_targets?.length ? 'Machine saved. Review it before Start session.' : 'Choose a new or existing machine.',
+    machine: machineStepStatus(store),
     task: store.tasks?.map(task => `${task.machine}: ${taskStatus(task.status, task)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
   };
   if (!active) for (const name of ['credit', 'machine', 'task'].filter(name => name !== 'credit' || !unlocked)) messages[name] = unlocked ? 'Record the seed backup to continue.' : name === 'machine' && store.state === 'locked' ? 'Unlock to continue checking the machine.' : 'Open the local store to view this step.';
@@ -620,7 +624,7 @@ const renderProgress = (store) => {
     } else if (current === 3) {
       line = purchase.stop ? 'Waiting for you: decide below whether to stop this purchase.'
         : purchase.candidates?.length ? 'Waiting for you: choose below which machine this purchase uses.'
-        : purchase.payment?.is_paid === false && invoiceDeadline(purchase) <= Date.now()
+        : purchase.payment?.is_paid === false && invoiceExpired(invoiceDeadline(purchase))
           ? "The machine's invoice has expired. See the machine step below."
         : ({
           approved: 'Waiting for you: order the machine below.',
@@ -842,8 +846,9 @@ const operatorLink = link => {
 };
 const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
 const routineTask = task => ['running', 'waiting', 'verifying'].includes(task.status) && !awaitingAiKey(task) && !awaitingOperator(task);
-const invoiceDeadline = purchase => purchase.recovered_invoice_deadline_ms ?? Date.parse(purchase.payment?.expires);
-const recoveredInvoiceExpired = purchase => purchase.recovered_invoice_deadline_ms !== undefined && invoiceDeadline(purchase) <= Date.now();
+const providerInvoiceDeadline = purchase => Math.floor(Date.parse(purchase.payment?.expires) / 1000) * 1000;
+const invoiceDeadline = purchase => purchase.recovered_invoice_deadline_ms ?? providerInvoiceDeadline(purchase);
+const invoiceExpired = deadline => deadline <= Date.now();
 const purchaseStatus = purchase => ({
   approved: "Purchase approved; the machine hasn't been ordered yet. Press Create the server to order it.",
   registration_uncertain: 'Waiting to confirm that the provider saved the access key. The page will check before continuing.',
@@ -853,7 +858,7 @@ const purchaseStatus = purchase => ({
   initial_invoice: 'Machine ordered. Review the price for the first period.',
   invoice_uncertain: purchase.confirmation_message,
   payment_readiness: purchase.payment?.is_paid ? 'Payment received; the provider is starting the machine.'
-    : recoveredInvoiceExpired(purchase) ? 'This invoice has expired. Press “Check now” if you already paid.'
+    : invoiceExpired(invoiceDeadline(purchase)) ? 'This invoice has expired. Press “Check now” if you already paid.'
     : 'Waiting for payment of the machine invoice.',
   handed_off: 'Machine ready.',
   terms_changed: 'The price or setup changed. Review the updated plan before approving it.'
@@ -2757,12 +2762,11 @@ const lightningMillisats = invoice => {
   if (invoice.currency !== 'BTC' || ![invoice.amount, invoice.tax].every(part => Number.isSafeInteger(part) && part >= 0)) return null;
   return {millisats: BigInt(invoice.amount) + BigInt(invoice.tax), currency: invoice.currency};
 };
-const invoiceControls = (parent, savedInvoice, expires, total, recoveredDeadline) => {
+const invoiceControls = (parent, savedInvoice, expires, total, machineDeadline) => {
   const wallet = document.createElement('a'); wallet.textContent = 'Open in wallet'; wallet.href = `lightning:${savedInvoice}`;
-  if (recoveredDeadline !== undefined) {
-    wallet.dataset.recoveredInvoiceDeadline = String(recoveredDeadline);
+  if (machineDeadline !== undefined) {
     const guardExpired = event => {
-      if (Date.now() >= recoveredDeadline) event.preventDefault();
+      if (invoiceExpired(machineDeadline)) event.preventDefault();
     };
     for (const event of ['click', 'auxclick', 'contextmenu', 'dragstart']) wallet.addEventListener(event, guardExpired);
   }
@@ -2789,7 +2793,7 @@ const invoiceControls = (parent, savedInvoice, expires, total, recoveredDeadline
   }
   const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Copy';
   copy.addEventListener('click', async () => {
-    if (Date.now() >= recoveredDeadline) return;
+    if (invoiceExpired(machineDeadline)) return;
     try { await navigator.clipboard.writeText(savedInvoice); copy.textContent = 'Copied'; }
     catch { copy.textContent = 'Copy unavailable'; }
   });
@@ -2799,20 +2803,17 @@ const invoiceControls = (parent, savedInvoice, expires, total, recoveredDeadline
   if (guidance) paragraph(parent, guidance);
 };
 let providerCloseState = {purchase: {}, enabled: false};
+let refreshProviderInvoice;
 const updateProviderClose = () => {
   const {purchase, enabled} = providerCloseState;
-  const closeEligible = Boolean(purchase.vm_id) && !purchase.target && !purchase.invoice_recovery_blocked && (!purchase.payment || (purchase.payment.is_paid === false && Math.floor(Date.parse(purchase.payment.expires) / 1000) <= Math.floor(Date.now() / 1000)));
+  const closeEligible = Boolean(purchase.vm_id) && !purchase.target && !purchase.invoice_recovery_blocked && (!purchase.payment || (purchase.payment.is_paid === false && invoiceExpired(providerInvoiceDeadline(purchase))));
   $('provider-close').hidden = !closeEligible;
   $('provider-close').disabled = !enabled || !closeEligible;
   $('provider-stop').hidden = !purchase.stop;
   $('provider-stop').disabled = !enabled || !purchase.stop;
 };
 setInterval(() => {
-  const recoveredWallet = document.querySelector('[data-recovered-invoice-deadline]');
-  if (recoveredWallet && Date.now() >= Number(recoveredWallet.dataset.recoveredInvoiceDeadline)) {
-    render(renderedReport, true);
-    return;
-  }
+  refreshProviderInvoice?.();
   for (const node of document.querySelectorAll('[data-invoice-expires]')) node.textContent = `${Math.max(0, Math.ceil((Number(node.dataset.invoiceExpires) - Date.now() / 1000) / 60))} minutes left`;
   updateProviderClose();
   // Unchanged payment-timer reports skip render, so time-based progress lines (an invoice expiring) refresh here.
@@ -3123,6 +3124,7 @@ const renderProvider = (store, enabled) => {
     rawDetails(selection, purchase.selection, ['purchase', purchase.origin, purchase.account ?? null]);
   }
   const progress = $('provider-progress'); progress.replaceChildren();
+  refreshProviderInvoice = undefined;
   if (purchase.closed) {
     paragraph(progress, purchase.closed.startsWith('Stopped:') ? purchase.closed : 'The provider no longer has the earlier machine or its payment records, and this purchase recorded no payment. You can approve a new purchase. If you paid, keep your proof of payment; these checks cannot establish whether you paid.');
     rawDetails(progress, {closed: purchase.closed}, ['purchase-closed']);
@@ -3149,7 +3151,7 @@ const renderProvider = (store, enabled) => {
         choose.addEventListener('click', () => providerRequest({action: 'choose', vm_id: candidate.id})); progress.append(choose);
       }
     }
-    paragraph(progress, `${purchase.machine}: ${purchaseStatus(purchase)}`);
+    const purchaseLine = paragraph(progress, `${purchase.machine}: ${purchaseStatus(purchase)}`);
     rawDetails(progress, purchase, ['purchase-progress', purchase.machine]);
     paragraph(progress, `Machine provider: ${purchase.origin}`);
     paragraph(progress, `Automatic renewal: ${purchase.auto_renewal_enabled === true ? 'on' : purchase.auto_renewal_enabled === false ? 'off' : 'unknown'}. This page does not change it.`);
@@ -3163,17 +3165,29 @@ const renderProvider = (store, enabled) => {
     if (purchase.payment) {
       const pay = purchase.payment;
       const recovered = purchase.recovered_invoice_deadline_ms !== undefined;
-      const expired = recoveredInvoiceExpired(purchase);
       const deadline = invoiceDeadline(purchase);
+      const expired = invoiceExpired(deadline);
       paragraph(progress, `Price, before any account credit: ${readableMoney(boundInvoiceTotal(pay), pay.currency)} (amount ${readableMoney(pay.amount, pay.currency)}, tax ${readableMoney(pay.tax, pay.currency)}).`);
       if (pay.processing_fee !== 0) paragraph(progress, `Its processing fee of ${readableMoney(pay.processing_fee, pay.currency)} is not part of the Lightning invoice.`);
       const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'awaiting payment';
       const expiry = recovered ? (deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '') : `; expires ${pay.expires}`;
-      paragraph(progress, `Invoice ${invoiceStatus}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`);
+      const invoiceText = status => `Invoice ${status}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`;
+      const invoiceLine = paragraph(progress, invoiceText(invoiceStatus));
       if (!pay.is_paid) {
+        const warning = !expired || !recovered ? paragraph(progress, $('provider-approval-unpaid').textContent) : undefined;
         if (!expired) {
-          const expires = recovered ? deadline / 1000 : Math.floor(deadline / 1000);
-          invoiceControls(progress, pay.data.lightning, expires, lightningMillisats(pay), purchase.recovered_invoice_deadline_ms);
+          const controls = document.createElement('div');
+          invoiceControls(controls, pay.data.lightning, deadline / 1000, lightningMillisats(pay), deadline);
+          progress.append(controls);
+          refreshProviderInvoice = () => {
+            if (!invoiceExpired(deadline)) return;
+            refreshProviderInvoice = undefined;
+            purchaseLine.textContent = `${purchase.machine}: ${purchaseStatus(purchase)}`;
+            invoiceLine.textContent = invoiceText('expired');
+            if (store.state === 'unlocked' && !ceremony) $('step-machine-status').textContent = machineStepStatus(store);
+            controls.remove();
+            if (recovered) warning.remove();
+          };
         }
         const check = document.createElement('button'); check.type = 'button'; check.textContent = 'Check now'; check.disabled = !enabled;
         check.addEventListener('click', () => providerRequest({action:'payment_check'})); progress.append(check);
@@ -3271,6 +3285,7 @@ const clearPocInputs = () => {
   $('provider-catalogue-view').replaceChildren();
   $('provider-selection-view').replaceChildren();
   $('provider-progress').replaceChildren();
+  refreshProviderInvoice = undefined;
   $('provider-key').value = '';
   $('provider-email-address').value = '';
   creditGoalDrafts.clear();

@@ -50,7 +50,8 @@ if (machineSsh) {
   }
 }
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
-const localJourney = serving || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney));
+const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
+const localJourney = serving || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
 const setupCommand = localJourney
   ? (await readFile(new URL('../tracer/testdata/reproduction-setup.sh', import.meta.url), 'utf8')).trimEnd() : 'true';
 const declaration = structuredClone(minimum);
@@ -81,7 +82,7 @@ const closeScenarios=['close-no-invoice','close-invoice','close-intent','close-s
 const closeCase=closeScenarios.includes(scenario);
 const readinessScenarios=['readiness-wait','readiness-reload','readiness-reordered'];
 const readinessCase=readinessScenarios.includes(scenario);
-const scenarios=[...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','payment-poll','pending-custody','custom','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
+const scenarios=['invoice-expiry-display',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','payment-poll','pending-custody','custom','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
 if(scenario==='list'){console.log(JSON.stringify(scenarios));process.exit(0);}
 if(!serving && !scenarios.includes(scenario))throw Error('unknown provisioning case');
 const deadlineCase=scenario.startsWith('custom-deadline-');
@@ -818,6 +819,10 @@ if (${readinessCase}) {
     await sleep(1100);let submitted=await evaluate('reports.length');
     await invoke((choice,kind)=>{document.querySelector('#tau-provider-offer').value=kind+':'+choice.offer_id;document.querySelector('#tau-provider-image').value=String(choice.image_id);document.querySelector('#tau-provider-resources').value=JSON.stringify(choice.resources??{});document.querySelector('#tau-provider-selection-form').requestSubmit();},choice,isCustom?'custom':'fixed');await wait(`reports.length>${submitted}`);current=await report();check(!current.store_error&&current.procurement.selection,'selected current price');await layout(current,'review');
     const approval={origin:current.procurement.origin,machine:'machine-a',relay:fixtureInfo.relay,class_answer:'no',approve_charge:true,approve_maintained_access:true};
+    const approvalWait = invoiceExpiryDisplay ? await invoke(() => {
+      const warning = document.querySelector('#tau-provider-approval-unpaid');
+      return {text:warning.textContent, visible:warning.checkVisibility()};
+    }) : null;
     if(originCase){
       check(await invoke(origin=>document.querySelector('#tau-provider-selection-view').textContent.includes(origin),providerOrigin),'plan review names normalized origin');
       if(scenario==='origin-validation'){
@@ -1240,7 +1245,58 @@ if (${readinessCase}) {
             const paidReads=count('GET /api/v1/payment/aabb');await message({lifecycle:'hidden'});await message({lifecycle:'visible'});await wait("events.some(e=>e.fixture_lifecycle==='visible')");check(count('GET /api/v1/payment/aabb')===paidReads,'paid automatic readiness never rereads payment');
             assert.deepEqual(mutationDispatches(),mutations,'paid observation has no mutation');
           }
-          if(scenario==='expired-invoice') {await sleep(1100);current=await action({action:'resume'});check(current.store_error.includes('expired'),'expired invoice pauses without reissue');}
+          if (invoiceExpiryDisplay) {
+            check(current.procurement.payment.is_paid === false && current.procurement.recovered_invoice_deadline_ms === undefined,
+              'normal unpaid invoice is saved before testing expiry');
+            const display = () => invoke(() => {
+              const panel = document.querySelector('#tau-provider-progress');
+              const buttons = [...panel.querySelectorAll('button')];
+              return {
+                text:panel.innerText,
+                wallet:!!panel.querySelector('a[href^="lightning:"]'),
+                copy:buttons.some(button=>button.textContent==='Copy'),
+                countdown:!!panel.querySelector('[data-invoice-expires]'),
+                checkNow:buttons.some(button=>button.textContent==='Check now' && !button.disabled),
+              };
+            });
+            const deadline = Date.parse(current.procurement.payment.expires);
+            await click('#tau-redisplay');
+            await wait("document.querySelector('#tau-store').dataset.state==='locked'");
+            await invoke(now => { Date.now = () => now; }, deadline - 1);
+            await invoke(() => {
+              document.querySelector('#tau-passphrase').value = 'provisioning fixture passphrase';
+              document.querySelector('#tau-unlock').click();
+            });
+            const seedWordsVisible = "document.querySelectorAll('#tau-seed-backup-words > li').length===12";
+            await wait(seedWordsVisible);
+            const before = await display();
+            check(before.text.includes('Invoice awaiting payment') && before.wallet && before.copy && before.countdown,
+              'normal invoice offers payment before expiry');
+            check(await evaluate("document.querySelector('#tau-provider-close').hidden"), 'Close is hidden before expiry');
+            await invoke(now => { Date.now = () => now; }, deadline);
+            await wait("!document.querySelector('#tau-provider-close').hidden");
+            const after = await display();
+            check(after.text.includes('Invoice expired'), 'normal unpaid invoice displays expired at the Close eligibility boundary');
+            check(!after.wallet && !after.copy && !after.countdown, 'expired invoice loses payment controls');
+            check(await evaluate(seedWordsVisible), 'invoice expiry leaves the seed backup words visible');
+            await invoke(now => { Date.now = () => now; }, deadline - 1);
+            await click('#tau-seed-backup-answer');
+            await wait("!document.querySelector('#tau-seed-backup-skip').disabled");
+            await click('#tau-seed-backup-skip');
+            await wait("document.querySelector('#tau-seed-backup').hidden");
+            const machineHeading = () => evaluate("document.querySelector('#tau-step-machine-status').textContent");
+            check((await machineHeading()).includes('Waiting for payment'), 'the machine step shows payment pending before expiry');
+            await invoke(now => { Date.now = () => now; }, deadline);
+            await wait("!document.querySelector('#tau-provider-close').hidden");
+            check((await machineHeading()).includes('invoice has expired'), 'the machine step shows invoice expiry at the Close eligibility boundary');
+            check((await display()).checkNow, 'expired invoice keeps Check now after seed backup');
+            check(approvalWait.visible && approvalWait.text.includes('expires unpaid') && approvalWait.text.includes('purchase stays open') &&
+              approvalWait.text.includes('provider deletes the machine') && approvalWait.text.includes('about an hour after') &&
+              approvalWait.text.includes('Close purchase'),
+              'purchase approval visibly explains the deletion wait');
+            check(before.text.includes(approvalWait.text) && after.text.includes(approvalWait.text),
+              'invoice panel repeats the approval warning before and after expiry');
+          } else if(scenario==='expired-invoice') {await sleep(1100);current=await action({action:'resume'});check(current.store_error.includes('expired'),'expired invoice pauses without reissue');}
           else{
             if (localJourney) {
               check(await evaluate("document.querySelector('#tau-provider-progress [href=\"lightning:lnbc1fixtureinvoice\"]')?.checkVisibility()"), 'synthetic invoice visibly awaits payment');
@@ -1364,10 +1420,10 @@ if (${readinessCase}) {
   const beforeLock=await report();
   if (localJourney) {
     const totals = {accounts:accountsCreated,purchases:effects[createRoute],invoices:effects[invoiceRoute],paymentMarks};
-    assert.deepEqual(totals,{accounts:1,purchases:1,invoices:1,paymentMarks:1});
+    assert.deepEqual(totals,{accounts:1,purchases:1,invoices:1,paymentMarks:invoiceExpiryDisplay?0:1});
     assert.equal(count(createRoute), 1, 'one create transmission');
     assert.equal(count(invoiceRoute), 1, 'one invoice transmission');
-    assert.equal((await journalMetadata(1)).providerAccounts, 1, 'reopen preserves one durable provider account');
+    assert.equal((await journalMetadata(invoiceExpiryDisplay ? 0 : 1)).providerAccounts, 1, 'one durable provider account');
     console.log(JSON.stringify({providerTotals:totals}));
   }
   await evaluate('events=events.filter(e=>!Object.hasOwn(e,"fixture_provider_custody"))');
