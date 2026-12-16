@@ -3011,12 +3011,16 @@ const renderProvider = (store, enabled) => {
   $('provider-key-status').textContent = recorded
     ? (/^[0-9a-f]{64}$/.test(account ?? '') ? `Provider account public identity: ${account}` : 'Provider account recorded; public identity unavailable.')
     : configured ? 'The first provider action creates and keeps one provider account.' : 'The provider is not configured.';
+  const fixed = recorded || Boolean(purchase.phase || purchase.closed);
+  $('provider-existing').hidden = true;
+  $('provider-existing').inert = true;
+  $('provider-existing').open = false;
   $('provider-key').value = '';
   for (const control of $('provider-key-form').elements) control.disabled = true;
-  $('provider-key-form').hidden = true;
+  $('provider-key-form').hidden = fixed;
   const entered = store.provider_configuration?.entered === true;
   $('provider-entered-note').hidden = !entered;
-  $('provider-account-fixed').hidden = true;
+  $('provider-account-fixed').hidden = !fixed;
   const deployed = store.provider_configuration?.relay_deployed === true;
   const relayFold = $('provider-relay-fold');
   relayFold.hidden = !deployed;

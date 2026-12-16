@@ -15,7 +15,10 @@ export async function commandHistoryProof({evaluate, invoke, wait, click, messag
       await wait(panel);
     }
   };
+  await click('#m2-home-machines [data-machine-name="machine-a"]');
+  await click('#m2-task-logs > summary');
   await openDelivery();
+  await wait(`${panel}?.checkVisibility()`);
   await wait(includes('Show commands (0)'));
   await click(toggle);
   await wait(includes('No commands recorded at the last read.'));

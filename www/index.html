@@ -213,11 +213,10 @@
 <div class="requires-store" hidden>
 
 
-<details id="tau-provider-existing"><summary>Manual provider account</summary>
-<p>Adding a provider key is unavailable. Farseed uses the account it creates for this vault.</p>
-
+<p>Farseed creates a provider account for this vault. Manual provider key entry is unavailable.</p>
+<details id="tau-provider-existing" hidden inert><summary>Use an existing provider account</summary>
 <p id="tau-provider-account-fixed" hidden>This store’s provider account is fixed. Existing-account entry is unavailable.</p>
-<form id="tau-provider-key-form" novalidate hidden>
+<form id="tau-provider-key-form" novalidate>
 <label>Provider HTTPS origin <input id="tau-provider-origin" type="text" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
 <label>Provider account private key (64 hex) <input id="tau-provider-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" disabled></label>
 <button type="submit">Set provider account</button>
