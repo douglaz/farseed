@@ -12,6 +12,8 @@ import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import {request} from 'node:https';
+import {createServer} from 'node:http';
+import {createConnection} from 'node:net';
 import {connect as tlsConnect} from 'node:tls';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
@@ -190,7 +192,8 @@ async function standIn() {
 // Buys the fixture machine through the page and waits for the handoff to its target: the fixed
 // offer, or with `custom` the custom offer at that size.
 async function purchase(page, serve, custom = null) {
-  await page.call('Page.navigate', {url: serve.addresses.page + '/'}, page.sessionId);
+  const navigation = await page.call('Page.navigate', {url: serve.addresses.page + '/'}, page.sessionId);
+  assert.equal(navigation.errorText, undefined);
   await page.wait("reports.at(-1)?.store_state==='none'");
   await page.invoke(() => {document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = 'serve options passphrase';document.querySelector('#tau-create').click();});
   await page.wait("!document.querySelector('#tau-seed-backup-answer').disabled");await page.click('#tau-seed-backup-answer');
@@ -538,15 +541,44 @@ async function liveMode() {
   }
 }
 
+async function publicProxy(serve) {
+  const authorities = new Map();
+  for (const [service, setting] of [['page', 'public_page_origin'], ['provider', 'public_provider_origin'], ['relay', 'public_relay_url']]) {
+    const alias = new URL(serve.options[setting]);
+    const local = new URL(serve.addresses[service]);
+    assert.match(alias.hostname, /\.test$/);
+    assert.equal(local.hostname, '127.0.0.1');
+    authorities.set(`${alias.hostname}:${alias.port || 443}`, Number(local.port));
+  }
+  const proxy = createServer((_, response) => response.writeHead(403).end());
+  proxy.on('connect', (request, client, head) => {
+    const port = authorities.get(request.url);
+    if (!port) {client.destroy(); return;}
+    const upstream = createConnection({host: '127.0.0.1', port});
+    upstream.once('connect', () => {
+      client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      client.pipe(upstream).pipe(client);
+    });
+    upstream.once('error', () => client.destroy());
+    client.once('error', () => upstream.destroy());
+    client.once('close', () => upstream.destroy());
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  return proxy;
+}
+
 async function publicMode() {
   const pageOrigin = 'https://page.example.test';
   const providerOrigin = 'https://provider.example.test:8443';
   const relayUrl = 'wss://relay.example.test:9443/relay/';
   const serve = await startServe(['--no-build', '--public-page-origin', pageOrigin,
     '--public-provider-origin', providerOrigin, '--public-relay-url', relayUrl]);
+  const proxy = await publicProxy(serve);
   let page;
   try {
-    page = await browserFor(serve, join(temp, 'public-profile'), {publicAliases: true});
+    page = await browserFor(serve, join(temp, 'public-profile'), {proxyPort: proxy.address().port});
     const handed = await purchase(page, {...serve, addresses: {...serve.addresses, page: pageOrigin}});
     assert.equal(handed.poc_targets[0].relay, relayUrl);
     assert.equal(serve.settings.provider_origin, providerOrigin + '/');
@@ -561,8 +593,12 @@ async function publicMode() {
     assert.equal((await session(page, 'Install test service')).verdict, delivered);
     pass('reverse-proxy URLs work for page defaults, signed provider requests and relay authentication');
   } finally {
-    if (page) await page.close();
-    assert.equal((await stopServe(serve)).code, 130);
+    try {
+      if (page) await page.close();
+    } finally {
+      proxy.close();
+      assert.equal((await stopServe(serve)).code, 130);
+    }
   }
 }
 

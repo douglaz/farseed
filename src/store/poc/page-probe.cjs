@@ -37,6 +37,9 @@ class Element {
 const all = element => [element, ...element.children.flatMap(all)];
 const elements = new Map();
 const document = {
+  body: new Element('body'),
+  documentElement: new Element('html'),
+  addEventListener() {},
   getElementById(id) {
     if (!elements.has(id)) {
       const element = new Element(id.endsWith('-fold') ? 'details' : 'section');
@@ -54,6 +57,7 @@ const prefix = source.slice(0, source.indexOf('\nlet worker;'));
 const messages = [];
 const context = { document, payload, messages, AbortController, URL, performance,
   Worker: class { postMessage(value) { messages.push(value); } },
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
   location: {href:'https://page.example/path/index.html',origin:'https://page.example'},
   fetch: async () => ({ok:false}), setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0,
 };
@@ -63,7 +67,16 @@ const page = new vm.SourceTextModule(`${prefix}\nconst worker = firstWorker; ren
   context,
   initializeImportMeta(meta) { meta.url = 'https://page.example/path/boot.js'; },
 });
-await page.link(() => { throw new Error('Unexpected page import'); });
+const uiModules = new Map([
+  ['./ui/workspace.js', 'www/ui/workspace.js'],
+  ['./goals.js', 'www/ui/goals.js'],
+  ['./pairing.js', 'www/ui/pairing.js'],
+]);
+await page.link(specifier => {
+  const path = uiModules.get(specifier);
+  assert(path, 'Unexpected page import');
+  return new vm.SourceTextModule(fs.readFileSync(path, 'utf8'), {context});
+});
 await page.evaluate();
 if (payload.renewalProbe) {
   const tasks = all(elements.get('tau-tasks'));

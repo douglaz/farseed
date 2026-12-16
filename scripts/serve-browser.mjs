@@ -60,23 +60,9 @@ export function serveBrowserHarness(root, temp, children) {
     return {code, status: final && JSON.parse(final.slice('Fixture SSH server on this computer '.length))};
   }
 
-  async function browserFor(serve, profile, {captureIssues = false, publicAliases = false} = {}) {
+  async function browserFor(serve, profile, {captureIssues = false, proxyPort} = {}) {
     const pagePort = Number(new URL(serve.addresses.page).port);
-    const browserFlags = localBrowserFlags(pagePort);
-    if (publicAliases) {
-      const hosts = [];
-      const mappings = [];
-      for (const [service, field] of [['page', 'public_page_origin'], ['provider', 'public_provider_origin'], ['relay', 'public_relay_url']]) {
-        const alias = new URL(serve.options[field]);
-        const upstream = new URL(serve.addresses[service]);
-        assert.match(alias.hostname, /\.test$/);
-        assert.equal(upstream.hostname, '127.0.0.1');
-        hosts.push(alias.hostname);
-        mappings.push(`MAP ${alias.hostname}:${alias.port || 443} 127.0.0.1:${upstream.port}`);
-      }
-      browserFlags.push(`--proxy-bypass-list=${hosts.join(';')}`,
-        `--host-resolver-rules=${mappings.join(', ')}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`);
-    }
+    const browserFlags = localBrowserFlags(proxyPort ?? pagePort);
     const browser = spawn(process.env.CHROME, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
       '--disable-component-update', '--disable-sync', '--disable-default-apps', '--no-first-run', '--remote-debugging-port=0',
       `--ignore-certificate-errors-spki-list=${serve.pins.join(',')}`, ...browserFlags, `--user-data-dir=${profile}`,

@@ -48,7 +48,7 @@ pub fn test_public_fixture_endpoints(
 ) -> Result<(), wasm_bindgen::JsValue> {
     if provider.as_deref().is_some_and(|origin| {
         !crate::poc::provisioning::provider_origin(origin)
-            .is_ok_and(|canonical| canonical.strip_suffix('/') == Some(origin))
+            .is_ok_and(|canonical| canonical == origin)
     }) || relay
         .as_deref()
         .is_some_and(|url| !crate::poc::targets::valid_relay(url))
