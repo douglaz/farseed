@@ -6,9 +6,9 @@ import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 export const SERVE_OPTIONS = ['--machine-ssh', '--machine-host-key', '--machine-user', '--authorized-key-out', '--no-build',
-  '--credit', '--custom-offer', '--extra-page-origin'];
+  '--credit', '--custom-offer', '--extra-page-origin', '--live-www'];
 // Options that take no value.
-const FLAGS = ['--no-build', '--credit', '--custom-offer'];
+const FLAGS = ['--no-build', '--credit', '--custom-offer', '--live-www'];
 const ED25519_PREFIX = Buffer.from('0000000b7373682d6564323535313900000020', 'hex');
 
 export class OptionError extends Error {}
@@ -105,6 +105,7 @@ export function parseServeOptions(args, cwd = process.cwd()) {
     machine_ssh: null, machine_host_key: null, machine_user: 'arch', authorized_key_out: null,
     no_build: given.has('--no-build'), credit: given.has('--credit'), custom_offer: given.has('--custom-offer'),
     extra_page_origin: given.has('--extra-page-origin') ? extraPageOrigin(given.get('--extra-page-origin')) : null,
+    live_www: given.has('--live-www'),
   };
   if (given.has('--machine-ssh')) {
     options.machine_ssh = machineEndpoint(given.get('--machine-ssh')).address;

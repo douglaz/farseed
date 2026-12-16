@@ -16,8 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 BANNER = 'SYNTHETIC: provider, invoice, payment, model and identities'
 USAGE = ('Usage: scripts/reproduce-local.sh [serve [--machine-ssh HOST:PORT --machine-host-key "ssh-ed25519 <base64>"'
          ' [--machine-user NAME]] [--authorized-key-out FILE] [--credit] [--custom-offer]'
-         ' [--extra-page-origin ORIGIN] [--no-build]]')
-WEB_OUTPUTS = ('index.html', 'boot.js', 'worker.js', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm')
+         ' [--extra-page-origin ORIGIN] [--no-build] [--live-www]]')
+PACKAGE_OUTPUTS = ('pkg/tau_web.js', 'pkg/tau_web_bg.wasm')
+WEB_OUTPUTS = ('index.html', 'boot.js', 'worker.js', *PACKAGE_OUTPUTS)
 shutdown_signal = None
 SCENARIOS = (
     ('A — purchase, setup and delivery', [('check-provisioning.mjs', 'fixed')]),
@@ -81,34 +82,39 @@ def run(command, env):
         reap_descendants()
 
 
-def build_record(env):
+def build_record(env, live_www=False):
     """The serve build's outputs, bound by content: the tracer's source identity (only when it
     is the identity of the checkout now) and the SHA-256 of the tracer and of every file of
     dist/tracer. None when the tracer was not built from the current sources."""
     tracer = Path(env['TAU_POC_TRACER'])
-    check = subprocess.run([str(tracer), 'source-current', str(ROOT)], cwd=ROOT, env=env, timeout=300,
+    command = [str(tracer), 'source-current']
+    if live_www:
+        command.append('--live-www')
+    check = subprocess.run([*command, str(ROOT)], cwd=ROOT, env=env, timeout=300,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     if check.returncode:
         return None
     web = ROOT / 'dist/tracer'
+    outputs = web / 'pkg' if live_www else web
     return {'source': check.stdout.strip(),
             'tracer': hashlib.sha256(tracer.read_bytes()).hexdigest(),
             'web': {str(path.relative_to(web)): hashlib.sha256(path.read_bytes()).hexdigest()
-                    for path in sorted(web.rglob('*')) if path.is_file() or path.is_symlink()}}
+                    for path in sorted(outputs.rglob('*')) if path.is_file() or path.is_symlink()}}
 
 
-def record_path(env):
-    return Path(env['TAU_POC_TRACER']).parent.parent / 'reproduce-local-serve.json'
+def record_path(env, live_www=False):
+    name = 'reproduce-local-live-www.json' if live_www else 'reproduce-local-serve.json'
+    return Path(env['TAU_POC_TRACER']).parent.parent / name
 
 
-def record_build(env):
+def record_build(env, live_www=False):
     """After a serve build, record its outputs for a later --no-build."""
     try:
-        record = build_record(env)
+        record = build_record(env, live_www)
         if record is None:
             print('Build outputs not recorded for --no-build: the sources changed during the build', flush=True)
             return
-        path = record_path(env)
+        path = record_path(env, live_www)
         temporary = path.with_name(f'.{path.name}.{os.getpid()}')
         temporary.write_text(json.dumps(record, sort_keys=True) + '\n')
         temporary.replace(path)
@@ -116,7 +122,7 @@ def record_build(env):
         print(f'Build outputs not recorded for --no-build ({error})', flush=True)
 
 
-def stale_build(env):
+def stale_build(env, live_www=False):
     """Why the build outputs cannot be used without a build, or None when they are current.
 
     Current means: an earlier `serve` build recorded these outputs, the tracer reports that it
@@ -125,15 +131,18 @@ def stale_build(env):
     """
     tracer = Path(env['TAU_POC_TRACER'])
     web = ROOT / 'dist/tracer'
-    missing = [str(path) for path in [tracer, *(web / name for name in WEB_OUTPUTS)] if not path.is_file()]
+    outputs = PACKAGE_OUTPUTS if live_www else WEB_OUTPUTS
+    missing = [str(path) for path in [tracer, *(web / name for name in outputs)] if not path.is_file()]
     if missing:
         return 'build outputs missing: ' + ', '.join(missing)
     try:
-        recorded = json.loads(record_path(env).read_text())
+        recorded = json.loads(record_path(env, live_www).read_text())
     except (OSError, ValueError):
         return 'no serve build recorded these outputs'
-    current = build_record(env)
+    current = build_record(env, live_www)
     if current is None:
+        if live_www:
+            return 'build inputs outside www/ have changed since the tracer was compiled'
         return f'{tracer} was not built from the current sources'
     if current != recorded:
         return 'the build outputs differ from the recorded serve build'
@@ -153,20 +162,25 @@ def serve_arguments(options):
         arguments += ['--custom-offer']
     if options['extra_page_origin']:
         arguments += ['--extra-page-origin', options['extra_page_origin']]
+    if options['live_www']:
+        arguments.append('--live-www')
     return arguments
 
 
 def drive(mode, env, options=None):
     if options and options['no_build']:
         try:
-            reason = stale_build(env)
+            reason = stale_build(env, options['live_www'])
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             reason = f'cannot check the build outputs ({error})'
         if reason:
             print(f'FAIL --no-build: {reason}; run without --no-build to build', flush=True)
             return 1
-        print('Serve option --no-build: build skipped; the tracer matches the current source identity and '
-              'the tracer and dist/tracer are the ones a serve build recorded', flush=True)
+        print('Serve option --no-build: build skipped; ' +
+              ('the recorded tracer and pkg/ match the build inputs outside www/'
+               if options['live_www'] else
+               'the tracer matches the current source identity and the tracer and dist/tracer are the ones '
+               'a serve build recorded'), flush=True)
     else:
         for command in (['cargo', 'build', '--offline', '--locked', '-p', 'tracer'],
                         ['scripts/build-web.sh', 'tracer']):
@@ -178,6 +192,7 @@ def drive(mode, env, options=None):
                 return 1
         if mode == 'serve':
             record_build(env)
+            record_build(env, live_www=True)
     if mode == 'serve':
         code = run(['node', 'scripts/check-provisioning.mjs', 'serve', *serve_arguments(options)], env)
         return code if code >= 0 else 128 - code

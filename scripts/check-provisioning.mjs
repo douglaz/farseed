@@ -14,6 +14,7 @@ import {banner, closeBrowser, fixtureAddresses, localBrowserDirectory, localBrow
 import {OptionError, ed25519Line, machineHostKey, parseServeOptions} from './serve-options.mjs';
 import {MODEL_SCRIPT_BYTES, ModelScriptError, parseModelScript} from './model-script.mjs';
 import {creditId, defaultKey, fixtureCredit} from './credit-page.mjs';
+import {readLiveAsset} from './live-www.mjs';
 
 const scenario=process.argv[2]??'fixed';
 const serving = scenario === 'serve';
@@ -33,6 +34,7 @@ const machineSsh = serveOptions?.machine_ssh ?? null;
 const serveCredit = serveOptions?.credit === true;
 const serveCustomOffer = serveOptions?.custom_offer === true;
 const extraPageOrigin = serveOptions?.extra_page_origin ?? null;
+const liveWww = serveOptions?.live_www === true;
 // The credit scenarios' fixture as a stand-in credit service, and its settlement terms: a credit
 // invoice stays payable for 15 minutes and a settled sat buys 0.001 USD of credit.
 const credit = serveCredit ? fixtureCredit({standIn: true}) : null;
@@ -170,7 +172,12 @@ const createRoutes=['POST /api/v1/vm','POST /api/v1/vm/custom-template'];
 const mutationRoutes=['POST /api/v1/ssh-key',...createRoutes,invoiceRoute];
 const mutationDispatches=()=>Object.fromEntries(mutationRoutes.map(route=>[route,dispatches.filter(d=>d.method+' '+d.path===route).length]));
 const enforceCounts=()=>{for(const route of mutationRoutes){check((mutationDispatches()[route]??0)<=1,'at most one application dispatch per durable intent: '+route);check((effects[route]??0)<=1,'at most one accepted mutation per durable intent: '+route);}check(createRoutes.reduce((n,route)=>n+(mutationDispatches()[route]??0),0)<=1,'at most one application dispatch across create routes for the durable create intent');check(createRoutes.reduce((n,route)=>n+(effects[route]??0),0)<=1,'at most one accepted effect across create routes for the durable create intent');};
-const requiredCsp=(await readFile('www/index.html','utf8')).match(/<meta http-equiv="Content-Security-Policy"[^>]*>/)[0];
+const policySource = liveWww
+  ? spawnSync('git', ['show', 'HEAD:www/index.html'], {encoding: 'utf8'})
+  : {status: 0, stdout: await readFile('www/index.html', 'utf8')};
+check(policySource.status === 0, 'fixture policy source is readable');
+const requiredCsp = policySource.stdout.match(/<meta http-equiv="Content-Security-Policy"[^>]*>/)[0];
+const pagePolicy = requiredCsp.match(/content="([^"]+)"/)[1];
 const makeVm=(body,customOrder)=>({id:11,subscription_id:21,expires:null,created:new Date(providerNow()+creationOffsetSeconds*1000).toISOString(),mac_address:'02:00:00:00:00:01',image:{...image,popularity:popularityDrift?0.1001:image.popularity},template:customOrder?{...fixed,id:91,cpu:body.cpu,memory:body.memory,disk_size:body.disk,region:london,ip4_count:body.ip4_count,ip6_count:body.ip6_count,transfer_gb:body.transfer_gb,limits:{...(custom.limits??{}),network_mbps:body.network_mbps}}:structuredClone(fixed),ssh_key:{id:7,name:'tau-0',created:iso()},ip_assignments:[{id:1,ip:'192.0.2.10/24',gateway:'192.0.2.1'}],status:{timestamp:Math.floor(providerNow()/1000),state:'running',cpu_usage:0,mem_usage:0,uptime:1,net_in:0,net_out:0,disk_write:0,disk_read:0},auto_renewal_enabled:true,max_prepay_days:365,host_ssh_keys:publication?publishedHostKeys():[]});
 // A machine of the custom offer: the ordered size, the offer's region and caps (a chosen network
 // speed replaces that cap), the price as its cost plan, and one address per ordered family.
@@ -478,6 +485,7 @@ if (${readinessCase}) {
     <output id="fixture-credit-pay-status"></output><script type="module" src="/fixture-credit-payment.js"></script>` : '');
   page=createServer(tls,async(req,res)=>{
     try{
+      if (liveWww) res.setHeader('Cache-Control', 'no-store');
       if (localJourney && serveLocalLink(req, res)) return;
       if (localJourney && req.method === 'POST' && req.url === '/fixture-payment') {
         if (req.headers.origin !== pageOrigin || payments.length !== 1 || paid) {res.writeHead(409).end();return;}
@@ -564,16 +572,26 @@ if (${readinessCase}) {
         res.setHeader('Content-Type','application/json');res.end(JSON.stringify({...fixtureSettings,...(useDeploymentRelay?{relay_key:deploymentRelay}:{})}));return;
       }
       if(req.url==='/credential-trap'){errors.push('redirect reached credential trap');res.writeHead(400).end();return;}
-      const path=new URL(req.url,'https://fixture.invalid').pathname;const file=path==='/'?'index.html':path.slice(1);
-      if(!/^(index.html|boot.js|worker.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)){res.writeHead(404).end();return;}
-      let data=await readFile(join('dist/tracer',file));
+      const path = new URL(req.url, 'https://fixture.invalid').pathname;
+      let file = path === '/' ? 'index.html' : path.slice(1);
+      let data, contentType;
+      if (liveWww) {
+        const asset = await readLiveAsset(req.url);
+        if (!asset) {res.writeHead(404).end();return;}
+        ({file, data, contentType} = asset);
+        res.setHeader('Content-Security-Policy', pagePolicy);
+      } else {
+        if (!/^(index.html|boot.js|worker.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)) {res.writeHead(404).end();return;}
+        data = await readFile(join('dist/tracer', file));
+        contentType = file.endsWith('.wasm') ? 'application/wasm' : file.endsWith('.html') ? 'text/html' : 'text/javascript';
+      }
       if(file==='index.html'){
         check(data.toString().includes(requiredCsp),'served CSP unchanged');
         if (localJourney) data = banner(data.toString(), paymentControl);
       }
-      if(file==='worker.js'){res.setHeader('Content-Security-Policy',requiredCsp.match(/content="([^"]+)"/)[1]);data=data.toString()+injection+readinessInjection+creditHook+(readinessClock===null?'':`\nDate.now=()=>${readinessClock};\n`);}
+      if(file==='worker.js'){res.setHeader('Content-Security-Policy',pagePolicy);data=data.toString()+injection+readinessInjection+creditHook+(readinessClock===null?'':`\nDate.now=()=>${readinessClock};\n`);}
       res.setHeader('Set-Cookie','fixture_cookie=must_be_omitted; Secure; SameSite=None');
-      res.setHeader('Content-Type',file.endsWith('.wasm')?'application/wasm':file.endsWith('.html')?'text/html':'text/javascript');res.end(data);
+      res.setHeader('Content-Type',contentType);res.end(data);
     }catch{res.writeHead(500).end('fixture file refused');}
   });
   page.listen(0,'127.0.0.1');await once(page,'listening');
@@ -581,8 +599,8 @@ if (${readinessCase}) {
   if (localJourney) console.log('Fixture listeners '+JSON.stringify({...fixtureAddresses(fixtureInfo,pageOrigin,providerOrigin),...(creditOrigin?{credit:creditOrigin}:{})}));
   if (serving) {
     console.log('Fixture settings '+JSON.stringify({...fixtureSettings,relay_key:'synthetic deployment identity'}));
-    const {no_build: _, ...options} = serveOptions;
-    console.log('Serve options '+JSON.stringify({...options,
+    const {no_build: _, live_www: __, ...options} = serveOptions;
+    console.log('Serve options '+JSON.stringify({...options, ...(liveWww ? {live_www: true} : {}),
       machine_host_key:machineSsh?`${serveOptions.machine_host_key} (${hostPin})`:null,
       machine_user:machineSsh?serveOptions.machine_user:null}));
     console.log(machineSsh

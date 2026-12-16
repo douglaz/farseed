@@ -231,6 +231,14 @@ pub fn source_current(root: &Path) -> Result<&'static str, String> {
     Ok(env!("TRACER_SOURCE_SHA256"))
 }
 
+pub fn live_www_source_current(root: &Path) -> Result<&'static str, String> {
+    let compiled = env!("TRACER_LIVE_WWW_SOURCE_SHA256");
+    if identity::live_www_source(root, &identity::source_paths(root)?)? != compiled {
+        return Err("build inputs outside www differ from the compiled tracer".into());
+    }
+    Ok(compiled)
+}
+
 pub fn provenance(served: &Path, tracer: &Path) -> Result<Value, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let (source, paths) = identity::source(root)?;

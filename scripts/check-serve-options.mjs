@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import {request} from 'node:https';
 import {connect as tlsConnect} from 'node:tls';
 import {tmpdir} from 'node:os';
@@ -18,6 +18,7 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {localBrowserDirectory, localBrowserFlags, stopFixture} from './local-fixture.mjs';
 import {machineHostKey, parseServeOptions} from './serve-options.mjs';
+import {readLiveAsset} from './live-www.mjs';
 
 const args = process.argv.slice(2);
 const quick = args.length === 1 && args[0] === '--quick';
@@ -99,7 +100,7 @@ function pinned(origin, path, {method = 'POST', headers = {}, body = ''} = {}, p
         createConnection: () => socket}, response => {
         const chunks = [];
         response.on('data', chunk => chunks.push(chunk));
-        response.on('end', () => done({status: response.statusCode, body: Buffer.concat(chunks).toString()}));
+        response.on('end', () => done({status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString()}));
       });
       outgoing.on('error', fail);
       outgoing.end(body);
@@ -572,16 +573,64 @@ async function creditMode() {
   pass('credit mode: the shutdown summary counts one account, invoice, settlement, key mint and deletion');
 }
 
+async function liveAssets() {
+  await mkdir(join(temp, 'www'));
+  await mkdir(join(temp, 'dist/tracer/pkg'), {recursive: true});
+  await writeFile(join(temp, 'dist/tracer/pkg/tau_web.js'), 'compiled');
+  await writeFile(join(temp, 'www/site.css'), 'body {}');
+  await symlink(join(temp, 'dist/tracer/pkg/tau_web.js'), join(temp, 'www/out.js'));
+  assert.equal((await readLiveAsset('/pkg/tau_web.js', temp)).data.toString(), 'compiled');
+  assert.equal((await readLiveAsset('/site.css', temp)).contentType, 'text/css');
+  await writeFile(join(temp, 'www/site.css'), 'main {}');
+  assert.equal((await readLiveAsset('/site.css?reload', temp)).data.toString(), 'main {}');
+  for (const path of ['/out.js', '/pkg/../site.css', '/%2e%2e/site.css']) {
+    assert.equal(await readLiveAsset(path, temp), null);
+  }
+  pass('live assets come from disk, with compiled package routing and checkout boundaries');
+}
+
+async function liveMode() {
+  const assets = await mkdtemp(join(root, 'www/m1-check-'));
+  const file = join(assets, 'page.css');
+  try {
+    await writeFile(file, 'body {}');
+    const serve = await startServe(['--no-build', '--live-www']);
+    assert.equal(serve.options.live_www, true);
+    const get = path => pinned(serve.addresses.page, path, {method: 'GET'}, serve.pins[0]);
+    const path = '/' + file.slice(join(root, 'www').length + 1);
+    assert.equal((await get(path)).body, 'body {}');
+    await writeFile(file, 'main {}');
+    const asset = await get(path);
+    assert.equal(asset.body, 'main {}');
+    assert.equal(asset.headers['cache-control'], 'no-store');
+    const index = await get('/');
+    assert.match(index.headers['content-security-policy'], /script-src 'self'/);
+    assert.match(index.body, /SYNTHETIC/);
+    const worker = await get('/worker.js');
+    assert.match(worker.body, /fetch\(wasmUrl, \{redirect: "error"\}\)/);
+    assert.equal(worker.headers['content-security-policy'], index.headers['content-security-policy']);
+    const pkg = await get('/pkg/tau_web.js');
+    assert.equal(pkg.body, await readFile(join(root, 'dist/tracer/pkg/tau_web.js'), 'utf8'));
+    assert.equal((await stopServe(serve)).code, 130);
+    pass('live serve reloads edited CSS with no-store and keeps its policy and compiled package');
+  } finally {
+    await rm(assets, {recursive: true, force: true});
+  }
+}
+
 try {
   assert.equal(parseServeOptions([]).no_build, false);
   assert.equal(parseServeOptions(['--no-build']).no_build, true);
   assert.throws(() => parseServeOptions(['--no-build=yes']), /takes no value/);
+  assert.equal(parseServeOptions(['--live-www']).live_www, true);
   pass('serve flags parse without a build or browser');
+  await liveAssets();
   if (!quick) {
     if (!process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
     await hostMode();
     await machineMode();
     await creditMode();
+    await liveMode();
   }
   console.log(`check-serve-options: ${passed} checks passed`);
 } finally {

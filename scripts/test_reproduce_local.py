@@ -97,7 +97,7 @@ class RefusedOptions(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), (
                 '{"machine_ssh":"[::1]:2222","machine_host_key":"%s","machine_user":"arch",'
                 '"authorized_key_out":"%s","no_build":true,"credit":false,"custom_offer":false,'
-                '"extra_page_origin":null}' % (HOST_KEY, Path(temporary).resolve() / 'key')))
+                '"extra_page_origin":null,"live_www":false}' % (HOST_KEY, Path(temporary).resolve() / 'key')))
 
     def test_credit_custom_offer_and_extra_origin_are_normalized(self):
         result = subprocess.run(['node', str(ROOT / 'scripts/serve-options.mjs'), '--credit', '--custom-offer',
@@ -105,14 +105,14 @@ class RefusedOptions(unittest.TestCase):
                                 stdout=subprocess.PIPE, text=True, check=True)
         self.assertEqual(result.stdout.strip(), (
             '{"machine_ssh":null,"machine_host_key":null,"machine_user":"arch","authorized_key_out":null,'
-            '"no_build":false,"credit":true,"custom_offer":true,"extra_page_origin":"http://[::1]:8080"}'))
+            '"no_build":false,"credit":true,"custom_offer":true,"extra_page_origin":"http://[::1]:8080","live_www":false}'))
 
 
 class CreditAndOfferOptions(unittest.TestCase):
     refused = RefusedOptions.refused
 
     def test_flags_take_no_value_and_are_given_once(self):
-        for flag in ('--credit', '--custom-offer'):
+        for flag in ('--credit', '--custom-offer', '--live-www'):
             with self.subTest(flag=flag):
                 self.refused(f'{flag} given twice', flag, flag)
                 self.refused(f'{flag} takes no value', f'{flag}=yes')
@@ -136,6 +136,13 @@ class CreditAndOfferOptions(unittest.TestCase):
 
 
 class NoBuild(unittest.TestCase):
+    def test_live_www_only_applies_to_serve(self):
+        for arguments in [('--live-www',), ('check', '--live-www')]:
+            with self.subTest(arguments=arguments):
+                result = serve(*arguments)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertNotIn(BANNER, result.stdout)
+
     def test_missing_outputs_are_refused_before_the_stack(self):
         with tempfile.TemporaryDirectory() as temporary:
             result = serve('serve', '--no-build', env=dict(os.environ, CARGO_TARGET_DIR=temporary))
@@ -144,8 +151,8 @@ class NoBuild(unittest.TestCase):
         self.assertIn('run without --no-build to build', result.stdout)
         self.assertNotIn('Fixture listeners', result.stdout)
 
-    def stale(self, message, env=None):
-        result = serve('serve', '--no-build', env=env)
+    def stale(self, message, env=None, *options):
+        result = serve('serve', '--no-build', *options, env=env)
         self.assertEqual(result.returncode, 1, result.stdout)
         failure = next((line for line in result.stdout.splitlines() if line.startswith('FAIL --no-build: ')), '')
         self.assertIn(message, failure, result.stdout)
@@ -166,9 +173,23 @@ class NoBuild(unittest.TestCase):
             os.write(descriptor, b'a source file the tracer was not built from\n')
             os.close(descriptor)
             self.stale('was not built from the current sources')
+            if (TARGET / 'reproduce-local-live-www.json').is_file():
+                self.stale('build inputs outside www/ have changed', None, '--live-www')
         finally:
             # mkstemp created this exact path; nothing else is removed.
             os.unlink(name)
+
+    @unittest.skipUnless(RECORDED, 'needs a recorded serve build')
+    def test_live_www_refuses_changed_package(self):
+        if not (TARGET / 'reproduce-local-live-www.json').is_file():
+            self.skipTest('needs the recorded live package')
+        bundle = ROOT / 'dist/tracer/pkg/tau_web.js'
+        original = bundle.read_bytes()
+        try:
+            bundle.write_bytes(original + b'\n')
+            self.stale('the build outputs differ from the recorded serve build', None, '--live-www')
+        finally:
+            bundle.write_bytes(original)
 
     @unittest.skipUnless(RECORDED, 'needs a recorded serve build')
     def test_a_changed_web_file_makes_the_outputs_stale(self):
