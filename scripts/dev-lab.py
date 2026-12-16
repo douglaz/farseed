@@ -23,6 +23,7 @@ DOCKER = ('docker', '--host', 'unix:///var/run/docker.sock')
 IMAGE = 'farseed-dev-lab:local'
 LABEL = 'org.farseed.dev-lab'
 CONTROL = '/usr/local/bin/lab-control'
+FAULT_ACTIONS = ('break-config', 'break-service', 'restore-check', 'status')
 ED25519 = bytes.fromhex('0000000b7373682d6564323535313900000020')
 stop_signal = 0
 
@@ -45,7 +46,7 @@ def parse_args(arguments):
     start.add_argument('--extra-page-origin')
     fault = modes.add_parser('fault', allow_abbrev=False, help='Change or inspect the target')
     fault.add_argument('container')
-    fault.add_argument('kind', choices=('break-config', 'break-service', 'restore-check', 'status'))
+    fault.add_argument('kind', choices=FAULT_ACTIONS)
     modes.add_parser('smoke', allow_abbrev=False, help='Check the cached lab with loopback traffic')
     return parser.parse_args(arguments)
 
@@ -194,7 +195,7 @@ def print_summary(name, page, pins, directory):
                '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
                f'--proxy-server={page}', '--disable-quic', '--disable-features=MediaRouter', page]
     print(f'Page {page}\nBrowser {shlex.join(command)}\nContainer {name}', flush=True)
-    for action in ('break-config', 'break-service', 'restore-check', 'status'):
+    for action in FAULT_ACTIONS:
         print(f'  scripts/dev-lab.sh fault {name} {action}', flush=True)
 
 

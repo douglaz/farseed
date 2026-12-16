@@ -49,11 +49,13 @@ class RefusedOptions(unittest.TestCase):
         self.refused('--machine-ssh needs a value', '--machine-ssh', '--machine-host-key', HOST_KEY)
 
     def test_options_outside_serve_are_refused(self):
-        for arguments in (['--no-build'], ['check', '--no-build'], ['--machine-ssh', '127.0.0.1:2222']):
-            result = serve(*arguments)
-            self.assertEqual(result.returncode, 2, result.stdout)
-            self.assertIn('Usage: scripts/reproduce-local.sh [serve', result.stdout)
-            self.assertNotIn(BANNER, result.stdout)
+        for arguments in (('--no-build',), ('check', '--no-build'), ('--machine-ssh', '127.0.0.1:2222'),
+                          ('--live-www',), ('check', '--live-www')):
+            with self.subTest(arguments=arguments):
+                result = serve(*arguments)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn('Usage: scripts/reproduce-local.sh [serve', result.stdout)
+                self.assertNotIn(BANNER, result.stdout)
 
     def test_machine_endpoint_must_be_loopback(self):
         for endpoint in ('10.0.0.5:22', '192.0.2.10:22', '0.0.0.0:2222', '127.0.0.2:2222', 'localhost:2222',
@@ -136,13 +138,6 @@ class CreditAndOfferOptions(unittest.TestCase):
 
 
 class NoBuild(unittest.TestCase):
-    def test_live_www_only_applies_to_serve(self):
-        for arguments in [('--live-www',), ('check', '--live-www')]:
-            with self.subTest(arguments=arguments):
-                result = serve(*arguments)
-                self.assertEqual(result.returncode, 2, result.stdout)
-                self.assertNotIn(BANNER, result.stdout)
-
     def test_missing_outputs_are_refused_before_the_stack(self):
         with tempfile.TemporaryDirectory() as temporary:
             result = serve('serve', '--no-build', env=dict(os.environ, CARGO_TARGET_DIR=temporary))

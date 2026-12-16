@@ -647,21 +647,22 @@ async function devLabSmoke() {
 }
 
 try {
-  assert.equal(parseServeOptions([]).no_build, false);
-  assert.equal(parseServeOptions(['--no-build']).no_build, true);
-  assert.throws(() => parseServeOptions(['--no-build=yes']), /takes no value/);
-  assert.equal(parseServeOptions(['--live-www']).live_www, true);
-  pass('serve flags parse without a build or browser');
-  await liveAssets();
+  if (!quick && !process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
   if (devLab) {
-    if (!process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
     await devLabSmoke();
-  } else if (!quick) {
-    if (!process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
-    await hostMode();
-    await machineMode();
-    await creditMode();
-    await liveMode();
+  } else {
+    assert.equal(parseServeOptions([]).no_build, false);
+    assert.equal(parseServeOptions(['--no-build']).no_build, true);
+    assert.throws(() => parseServeOptions(['--no-build=yes']), /takes no value/);
+    assert.equal(parseServeOptions(['--live-www']).live_www, true);
+    pass('serve flags parse without a build or browser');
+    await liveAssets();
+    if (!quick) {
+      await hostMode();
+      await machineMode();
+      await creditMode();
+      await liveMode();
+    }
   }
   console.log(`check-serve-options: ${passed} checks passed`);
 } finally {
