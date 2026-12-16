@@ -1,0 +1,13 @@
+#!/usr/bin/python3
+import http.client
+import sys
+
+connection = http.client.HTTPConnection('127.0.0.1', 8080, timeout=0.5)
+try:
+    connection.request('GET', '/')
+    response = connection.getresponse()
+    sys.exit(0 if response.status == 200 and response.read(64) == b'demo-harness ready\n' else 1)
+except OSError:
+    sys.exit(1)
+finally:
+    connection.close()

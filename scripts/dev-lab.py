@@ -1,0 +1,333 @@
+"""Own a local SSH target and connect it to the purchase fixture."""
+
+import argparse
+import base64
+import binascii
+from contextlib import ExitStack, contextmanager, suppress
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+from threading import Event
+import time
+from uuid import uuid4
+
+
+ROOT = Path(__file__).resolve().parent.parent
+DOCKER = ('docker', '--host', 'unix:///var/run/docker.sock')
+IMAGE = 'farseed-dev-lab:local'
+LABEL = 'org.farseed.dev-lab'
+CONTROL = '/usr/local/bin/lab-control'
+ED25519 = bytes.fromhex('0000000b7373682d6564323535313900000020')
+STOP = Event()
+stop_signal = 0
+
+
+class LabError(Exception):
+    pass
+
+
+def interrupt(signum, _frame):
+    global stop_signal
+    stop_signal = stop_signal or signum
+    STOP.set()
+
+
+def parse_args(arguments):
+    parser = argparse.ArgumentParser(prog='scripts/dev-lab.sh', allow_abbrev=False)
+    modes = parser.add_subparsers(dest='mode', required=True)
+    start = modes.add_parser('start', allow_abbrev=False, help='Start the local page and SSH target')
+    start.add_argument('--no-build', action='store_true')
+    start.add_argument('--live-www', action='store_true')
+    start.add_argument('--extra-page-origin')
+    fault = modes.add_parser('fault', allow_abbrev=False, help='Change or inspect the target')
+    fault.add_argument('container')
+    fault.add_argument('kind', choices=('break-config', 'break-service', 'restore-check', 'status'))
+    modes.add_parser('smoke', allow_abbrev=False, help='Check the cached lab with loopback traffic')
+    return parser.parse_args(arguments)
+
+
+def public_key(text, *, host=False):
+    lines = text.splitlines()
+    fields = lines[0].split() if len(lines) == 1 else []
+    if len(fields) not in ((2, 3) if host else (2,)) or fields[0] != 'ssh-ed25519':
+        raise LabError('expected one Ed25519 public key')
+    try:
+        blob = base64.b64decode(fields[1], validate=True)
+    except (ValueError, binascii.Error):
+        raise LabError('invalid Ed25519 public key') from None
+    if len(blob) != len(ED25519) + 32 or not blob.startswith(ED25519) or base64.b64encode(blob).decode() != fields[1]:
+        raise LabError('invalid Ed25519 public key')
+    return ' '.join(fields[:2])
+
+
+def docker(*arguments, input=None, check=True):
+    result = subprocess.run([*DOCKER, *arguments], input=input, text=True, capture_output=True, timeout=25)
+    if check and result.returncode:
+        raise LabError(f'Docker {arguments[0]} failed ({result.returncode}): {result.stderr.strip()}')
+    return result
+
+
+def owned_containers():
+    return docker('ps', '--all', '--filter', f'label={LABEL}=1', '--format', '{{.Names}}').stdout.splitlines()
+
+
+def stop_if_requested():
+    if STOP.is_set():
+        raise InterruptedError
+
+
+@contextmanager
+def process(command, **kwargs):
+    stop_if_requested()
+    with subprocess.Popen(command, cwd=ROOT, start_new_session=True, **kwargs) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+
+
+def ensure_image(build):
+    if docker('image', 'inspect', '--format', '{{.Id}}', IMAGE, check=False).returncode == 0:
+        return
+    if not build:
+        raise LabError(f'local image missing; prepare it with docker build -t {IMAGE} scripts/dev-lab')
+    with process([*DOCKER, 'build', '--tag', IMAGE, 'scripts/dev-lab']) as child:
+        while child.poll() is None:
+            STOP.wait(0.2)
+            stop_if_requested()
+        if child.returncode:
+            raise LabError(f'Docker build exited {child.returncode}')
+
+
+def ssh_port(publication):
+    match = re.fullmatch(r'127\.0\.0\.1:([1-9][0-9]{0,4})\n?', publication)
+    if not match or int(match[1]) > 65535:
+        raise LabError('Docker did not publish exactly one loopback SSH port')
+    return int(match[1])
+
+
+def wait_for_ssh(port):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        stop_if_requested()
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.5) as peer:
+                if peer.makefile('rb').readline(256).startswith(b'SSH-2.0-'):
+                    return
+        except OSError:
+            pass
+        STOP.wait(0.15)
+    raise LabError('SSH target did not become ready')
+
+
+@contextmanager
+def container(build):
+    ensure_image(build)
+    stop_if_requested()
+    name = f'farseed-dev-lab-{uuid4().hex[:12]}'
+    try:
+        docker('run', '--detach', '--rm', '--init', '--pull', 'never',
+               '--label', f'{LABEL}=1', '--name', name, '--publish', '127.0.0.1::22', IMAGE)
+        port = ssh_port(docker('port', name, '22/tcp').stdout)
+        wait_for_ssh(port)
+        key = public_key(docker('exec', name, 'cat', '/run/dev-lab/host_key.pub').stdout, host=True)
+        yield name, port, key
+    finally:
+        if name in owned_containers():
+            docker('stop', '--time', '3', name, check=False)
+            if name in owned_containers():
+                docker('rm', '--force', name, check=False)
+        if name in owned_containers():
+            raise LabError(f'could not remove {name}')
+
+
+def sync_key(name, path, previous):
+    try:
+        with path.open('rb') as stream:
+            key = public_key(stream.read(512).decode('ascii'))
+    except FileNotFoundError:
+        return previous
+    except UnicodeError:
+        raise LabError('expected an ASCII Ed25519 public key') from None
+    if key != previous:
+        docker('exec', '-i', name, CONTROL, 'install-key', input=key + '\n')
+    return key
+
+
+def serve_command(port, key, path, options):
+    command = ['scripts/reproduce-local.sh', 'serve', '--machine-ssh', f'127.0.0.1:{port}',
+               '--machine-host-key', key, '--machine-user', 'farseed',
+               '--authorized-key-out', str(path), '--credit', '--custom-offer']
+    if options.mode == 'start':
+        if options.no_build:
+            command.append('--no-build')
+        if options.live_www:
+            command.append('--live-www')
+        if options.extra_page_origin is not None:
+            command.extend(['--extra-page-origin', options.extra_page_origin])
+    return command
+
+
+def print_summary(name, page, pins, directory):
+    command = [os.environ.get('CHROME') or 'chromium', f'--user-data-dir={directory / "browser"}',
+               f'--ignore-certificate-errors-spki-list={",".join(pins)}', '--disable-background-networking',
+               '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+               f'--proxy-server={page}', '--disable-quic', '--disable-features=MediaRouter', page]
+    print(f'Page {page}\nBrowser {shlex.join(command)}\nContainer {name}', flush=True)
+    print(f'Faults  scripts/dev-lab.sh fault {name} break-config|break-service|restore-check|status', flush=True)
+
+
+def serve(name, port, key, path, options, installed):
+    smoke = options.mode == 'smoke'
+    details = {}
+    prefixes = {'Fixture listeners ': json.loads, 'Fixture settings ': json.loads,
+                'Local certificate public-key pins ': lambda value: value.split(','),
+                'Synthetic inference key ': str, 'Fixture SSH server on this computer ': json.loads}
+    with ExitStack() as stack:
+        child = stack.enter_context(process(serve_command(port, key, path, options),
+                                            env=dict(os.environ, TAU_DEV_LAB='1'),
+                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE))
+        with selectors.DefaultSelector() as output:
+            output.register(child.stdout, selectors.EVENT_READ)
+            pending = b''
+            browser = None
+            browser_result = None
+            deadline = time.monotonic() + 1800
+            while True:
+                stop_if_requested()
+                if time.monotonic() > deadline and (smoke or 'Local certificate public-key pins ' not in details):
+                    raise LabError('fixture did not finish before its deadline')
+                installed = sync_key(name, path, installed)
+                if browser is not None and browser_result is None and browser.poll() is not None:
+                    browser_result = browser.returncode
+                    if browser_result:
+                        raise LabError(f'browser smoke exited {browser_result}')
+                    child.terminate()
+                if not output.select(timeout=0.2):
+                    continue
+                data = os.read(child.stdout.fileno(), 65536)
+                if not data:
+                    break
+                *lines, pending = (pending + data).split(b'\n')
+                for raw in lines:
+                    line = raw.decode('utf8', errors='replace')
+                    for prefix, parse in prefixes.items():
+                        if line.startswith(prefix):
+                            details[prefix] = parse(line[len(prefix):])
+                            break
+                    if line.startswith(('FAIL ', 'Serve option --no-build:')):
+                        print(line, flush=True)
+                    if line.startswith('Local certificate public-key pins '):
+                        page = details['Fixture listeners ']['page']
+                        pins = details['Local certificate public-key pins ']
+                        if smoke:
+                            browser = stack.enter_context(process(['node', 'scripts/check-serve-options.mjs',
+                                                                   '--dev-lab-smoke'], stdin=subprocess.PIPE, text=True))
+                            json.dump({'addresses': details['Fixture listeners '], 'pins': pins,
+                                       'settings': details['Fixture settings '],
+                                       'inference': details['Synthetic inference key '], 'key': key}, browser.stdin)
+                            browser.stdin.close()
+                        else:
+                            print_summary(name, page, pins, path.parent)
+        code = child.wait(timeout=10)
+        if smoke:
+            expected = {'connections': 0, 'commands': 0}
+            observed = details.get('Fixture SSH server on this computer ', {})
+            dials = observed.get('relay_dials', [])
+            if (code != 143 or browser_result != 0 or any(observed.get(k) != v for k, v in expected.items())
+                    or not dials or set(dials) != {f'127.0.0.1:{port}'}):
+                raise LabError('the fixture did not report verified relay use and clean shutdown')
+            print('PASS local relay reached only the lab target', flush=True)
+            return 0
+        return code if code >= 0 else 128 - code
+
+
+def pinned_ssh(name, port, key, directory, path):
+    identity = directory / 'ssh'
+    subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(identity)],
+                   check=True, timeout=10)
+    output = public_key(identity.with_suffix('.pub').read_text(), host=True)
+    path.write_text(output + '\n')
+    sync_key(name, path, None)
+    known = directory / 'known-hosts'
+    known.write_text(f'[127.0.0.1]:{port} {key}\n')
+    subprocess.run(['ssh', '-F', '/dev/null', '-p', str(port), '-i', str(identity),
+                    '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
+                    '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlgorithms=ssh-ed25519',
+                    '-o', f'UserKnownHostsFile={known}', '-o', 'GlobalKnownHostsFile=/dev/null',
+                    'farseed@127.0.0.1',
+                    'test "$(id -un)" = farseed && test "$(sudo -n id -u)" = 0 && '
+                    'test "$(stat -c "%a %U" ~/.ssh)" = "700 farseed" && '
+                    'test "$(stat -c "%a %U" ~/.ssh/authorized_keys)" = "600 farseed"'],
+                   check=True, timeout=15)
+    print('PASS pinned Ed25519 SSH, authorized key permissions and sudo -n', flush=True)
+    return output
+
+
+def smoke_faults(name):
+    active = ('exec', name, 'systemctl', 'is-active', 'demo-harness.service')
+    docker(*active)
+    for kind in ('break-config', 'break-service'):
+        docker('exec', name, CONTROL, kind)
+        failed = docker(*active, check=False)
+        if (failed.returncode, failed.stdout.strip()) != (3, 'inactive'):
+            raise LabError(f'{kind} did not fail the service health check')
+        docker('exec', name, CONTROL, 'restore-check')
+        docker(*active)
+        print(f'PASS {kind} failed health and restore-check recovered it', flush=True)
+
+
+def main(arguments):
+    args = parse_args(arguments)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, interrupt)
+    try:
+        if args.mode == 'fault':
+            if args.container not in owned_containers():
+                raise LabError('specify a running dev-lab container')
+            result = docker('exec', args.container, CONTROL, args.kind, check=False)
+            print(result.stdout, end='')
+            print(result.stderr, end='', file=sys.stderr)
+            return result.returncode
+        smoke = args.mode == 'smoke'
+        if not smoke and args.extra_page_origin is not None:
+            checked = subprocess.run(['node', 'scripts/serve-options.mjs',
+                                      f'--extra-page-origin={args.extra_page_origin}'],
+                                     cwd=ROOT, stdout=subprocess.DEVNULL, timeout=10)
+            if checked.returncode:
+                return checked.returncode
+        with tempfile.TemporaryDirectory(prefix='farseed-lab-') as temp, container(build=not smoke) as target:
+            name, port, key = target
+            directory = Path(temp)
+            path = directory / 'authorized-key.pub'
+            installed = pinned_ssh(name, port, key, directory, path) if smoke else None
+            result = serve(name, port, key, path, args, installed)
+            if smoke:
+                smoke_faults(name)
+        if smoke:
+            print('PASS disposable container removed (0 sat)', flush=True)
+        return result
+    except InterruptedError:
+        return 128 + stop_signal
+    except (LabError, OSError, subprocess.SubprocessError) as error:
+        print(f'FAIL dev lab: {error}', file=sys.stderr, flush=True)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

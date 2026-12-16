@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+service=demo-harness.service
+keys=/home/farseed/.ssh
+
+case "${1:-}" in
+    boot)
+        install -d -m 0700 /run/dev-lab
+        install -d -m 0755 /run/sshd
+        ssh-keygen -q -t ed25519 -N '' -f /run/dev-lab/host_key
+        runsv /etc/sv/demo-harness &
+        exec /usr/sbin/sshd -D -e -f /etc/ssh/dev-lab.conf
+        ;;
+    install-key)
+        install -d -o farseed -g farseed -m 0700 "$keys"
+        temporary=$(mktemp "$keys/.authorized_keys.XXXXXX")
+        trap 'rm -f -- "$temporary"' EXIT
+        cat > "$temporary"
+        chown farseed:farseed "$temporary"
+        chmod 0600 "$temporary"
+        mv -T -- "$temporary" "$keys/authorized_keys"
+        ;;
+    break-config)
+        printf 'invalid\n' > /etc/demo-harness/port
+        systemctl stop "$service"
+        if systemctl start "$service"; then
+            echo 'broken configuration unexpectedly started' >&2
+            exit 1
+        fi
+        systemctl stop "$service"
+        ;;
+    break-service)
+        systemctl stop "$service"
+        ;;
+    restore-check)
+        printf '8080\n' > /etc/demo-harness/port
+        systemctl restart "$service"
+        systemctl is-active "$service"
+        ;;
+    status)
+        systemctl status "$service"
+        ;;
+    *)
+        exit 2
+        ;;
+esac

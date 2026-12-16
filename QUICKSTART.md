@@ -66,6 +66,27 @@ scripts/reproduce-local.sh serve --no-build --machine-ssh 127.0.0.1:2222 \
   --machine-user arch --authorized-key-out /tmp/machine-key.pub
 ```
 
+### Disposable Docker lab
+
+In the pinned web shell on Linux with local Docker and OpenSSH installed, run:
+
+```sh
+scripts/dev-lab.sh start
+```
+
+The first start downloads free public packages for the local image. Open the printed browser command in a terminal and name the machine `machine-a`. Approve the local order, mark its synthetic invoice paid, and use the separate credit control for a synthetic top-up. Ask to install `demo-harness`. The page registers its SSH public key automatically and verifies the service and TCP listener on the container. All charges in this lab are simulated.
+
+Use `start --no-build --live-www` after the first build to reload UI edits. The runner prints its container name. In another terminal, use it to run:
+
+```sh
+scripts/dev-lab.sh fault CONTAINER break-config
+scripts/dev-lab.sh fault CONTAINER break-service
+scripts/dev-lab.sh fault CONTAINER status
+scripts/dev-lab.sh fault CONTAINER restore-check
+```
+
+Ctrl-C stops the fixture and removes its container. Once the image and pinned web dependencies are cached, `scripts/dev-lab.sh smoke` verifies the SSH pin, key handoff, privileged command, browser delivery through the local relay, both faults, recovery and teardown with loopback traffic.
+
 ### Credit and custom offer
 
 With `--credit`, the `Fixture listeners` line also names the credit stand-in as `credit`, and serve prints:

@@ -1,0 +1,10 @@
+HostKey /run/dev-lab/host_key
+AuthorizedKeysFile .ssh/authorized_keys
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers farseed
+DisableForwarding yes
+UsePAM yes
+UseDNS no

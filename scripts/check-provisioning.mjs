@@ -30,6 +30,7 @@ if (serving) {
 }
 // With --machine-ssh the purchased machine is outside the fixture, on loopback.
 const machineSsh = serveOptions?.machine_ssh ?? null;
+const devLab = Boolean(machineSsh && serveOptions.machine_user === 'farseed' && process.env.TAU_DEV_LAB === '1');
 // --credit, --custom-offer and --extra-page-origin (serve only).
 const serveCredit = serveOptions?.credit === true;
 const serveCustomOffer = serveOptions?.custom_offer === true;
@@ -54,12 +55,12 @@ if (machineSsh) {
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
 const localJourney = serving || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
-const setupCommand = localJourney
+const setupCommand = devLab ? 'systemctl enable --now demo-harness.service' : localJourney
   ? (await readFile(new URL('../tracer/testdata/reproduction-setup.sh', import.meta.url), 'utf8')).trimEnd() : 'true';
 const declaration = structuredClone(minimum);
 if (localJourney) {
   declaration.listeners.inbound.push({proto:'tcp',port:8080,from:'none'});
-  declaration.services.push({name:'fixture-service',scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
+  declaration.services.push({name:devLab?'demo-harness':'fixture-service',scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
 }
 if(scenario==='protocol-controls'){
   const key='31'.repeat(32),account=publicIdentity(key),url='https://127.0.0.1:12345/api/v1/vm',body=Buffer.from('{"template_id":1}'),accepted=new Map();

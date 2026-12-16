@@ -22,8 +22,9 @@ import {readLiveAsset} from './live-www.mjs';
 
 const args = process.argv.slice(2);
 const quick = args.length === 1 && args[0] === '--quick';
-if (args.length && !quick) {
-  console.error('Usage: node scripts/check-serve-options.mjs [--quick]');
+const devLab = args.length === 1 && args[0] === '--dev-lab-smoke';
+if (args.length && !quick && !devLab) {
+  console.error('Usage: node scripts/check-serve-options.mjs [--quick] [--dev-lab-smoke]');
   process.exit(2);
 }
 
@@ -618,6 +619,32 @@ async function liveMode() {
   }
 }
 
+async function devLabSmoke() {
+  const serve = JSON.parse(await readFile('/dev/stdin', 'utf8'));
+  const page = await browserFor(serve, join(temp, 'profile'));
+  try {
+    const handed = await purchase(page, serve);
+    const published = machineHostKey(serve.key);
+    assert.deepEqual(handed.procurement.publication.selected_key, published);
+    assert.equal(handed.poc_targets[0].pin, published.fingerprint_sha256);
+    assert.equal(handed.poc_targets[0].user, 'farseed');
+    await page.wait("!document.querySelector('#tau-poc-inference-form button').disabled");
+    await page.invoke((url, key) => {
+      document.querySelector('#tau-poc-endpoint').value = url;
+      document.querySelector('#tau-poc-model').value = 'fixture-a';
+      document.querySelector('#tau-poc-key').value = key;
+      document.querySelector('#tau-poc-inference-form').requestSubmit();
+    }, serve.settings.chat_endpoint, serve.inference);
+    await page.wait('reports.at(-1)?.poc_configuration?.key_set');
+    const finished = await session(page, 'Install demo-harness');
+    assert.equal(finished.status, 'complete', finished.pause_reason);
+    assert.equal(finished.verdict, delivered);
+    pass('the browser pinned the lab target and verified its service and TCP listener');
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   assert.equal(parseServeOptions([]).no_build, false);
   assert.equal(parseServeOptions(['--no-build']).no_build, true);
@@ -625,7 +652,10 @@ try {
   assert.equal(parseServeOptions(['--live-www']).live_www, true);
   pass('serve flags parse without a build or browser');
   await liveAssets();
-  if (!quick) {
+  if (devLab) {
+    if (!process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
+    await devLabSmoke();
+  } else if (!quick) {
     if (!process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
     await hostMode();
     await machineMode();

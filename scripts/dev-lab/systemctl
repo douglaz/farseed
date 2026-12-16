@@ -1,0 +1,57 @@
+#!/bin/bash
+set -eu
+unit=/etc/sv/demo-harness
+action=${1:-}
+shift
+now=false
+for word in "$@"; do
+    case "$word" in
+        --now) now=true ;;
+        --) ;;
+        demo-harness|demo-harness.service) name=$word ;;
+        *) echo "unsupported service argument: $word" >&2; exit 2 ;;
+    esac
+done
+if [[ ! ${name:-} ]]; then
+    echo 'specify demo-harness.service' >&2
+    exit 2
+fi
+
+case "$action" in
+    start) sv start "$unit" ;;
+    stop) sv stop "$unit" ;;
+    restart) sv restart "$unit" ;;
+    enable)
+        rm -f -- /etc/sv/demo-harness/down
+        if "$now"; then sv start "$unit"; fi
+        ;;
+    disable)
+        touch /etc/sv/demo-harness/down
+        if "$now"; then sv stop "$unit"; fi
+        ;;
+    is-active)
+        if sv status "$unit" | grep -q '^run:' && "$unit/check"; then
+            echo active
+        else
+            echo inactive
+            exit 3
+        fi
+        ;;
+    is-enabled)
+        if [[ ! -e "$unit/down" ]]; then
+            echo enabled
+        else
+            echo disabled
+            exit 1
+        fi
+        ;;
+    status)
+        printf 'demo-harness.service '
+        if [[ -e "$unit/down" ]]; then printf '(disabled) '; else printf '(enabled) '; fi
+        sv status "$unit"
+        ;;
+    *)
+        echo "unsupported service operation: $action" >&2
+        exit 2
+        ;;
+esac
