@@ -177,8 +177,14 @@
 <p id="m2-selected-machine" hidden></p>
 <section id="tau-existing-machine" aria-label="Connect your machine">
 <h3>Connect your machine</h3>
-<p>Use the connection details from the person who set up your machine. Get its fingerprint from a trusted source, such as your server console.</p>
+<p>Run this command on your machine from a trusted console or an SSH connection you already trust.</p>
+<pre id="m2-pair-command">curl -fsS https://raw.githubusercontent.com/douglaz/farseed/main/scripts/pair-machine.sh -o farseed-pair-machine.sh &amp;&amp; sh farseed-pair-machine.sh</pre>
+<button id="m2-copy-pair-command" type="button">Copy pairing command</button>
+<p id="m2-pair-copy-status" role="status"></p>
+<p>Paste the output below or enter your connection details manually. Get the Ed25519 fingerprint from your trusted console or operator.</p>
 <form id="tau-poc-target-form">
+<p><label>Paste pairing code <input id="tau-poc-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="m2-pair-status" maxlength="1024"></label></p>
+<p id="m2-pair-status" class="step-error" role="status"></p>
 <p><label>Machine name <input id="tau-poc-machine" required autocomplete="off"></label></p>
 <p><label>Host <input id="tau-poc-host" required autocomplete="off"></label></p>
 <p><label>Port <input id="tau-poc-port" type="number" required min="1" max="65535" value="22"></label></p>
@@ -191,7 +197,7 @@
 <details class="advanced"><summary>Technical details &amp; connection helper</summary>
 <p><label>Relay URL (wss://, ending in /) <input id="tau-poc-relay" type="url" required autocomplete="off"></label></p>
 <p><label>Relay profile <select id="tau-poc-profile"><option value="v1">v1</option></select></label></p>
-<p>Each name is tied to these details and the trusted fingerprint. Keep this vault for its history. To change an enrolled machine’s details, use a fresh vault and a new name.</p>
+<p>Each name is tied to these details and the trusted fingerprint. Keep this vault for its history. To enroll the machine with new connection details, use a new name.</p>
 <pre id="m2-connection-summary"></pre>
 <button id="m2-copy-connection" type="button">Copy connection summary</button>
 <p id="m2-copy-status" role="status"></p>

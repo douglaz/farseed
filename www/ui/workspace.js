@@ -1,4 +1,5 @@
 import {actions, goalText, tools} from './goals.js';
+import {parsePairingCode} from './pairing.js';
 
 const id = name => document.getElementById(name);
 const tau = name => id('tau-' + name);
@@ -38,6 +39,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   const body = document.body;
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
   const custom = id('m2-custom-goal');
+  const pairingCode = tau('poc-pairing-code');
+  const pairingStatus = id('m2-pair-status');
   let report = {};
   let machines = new Map();
   let machine;
@@ -140,6 +143,37 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   });
   custom.addEventListener('input', refresh);
 
+  id('m2-copy-pair-command').addEventListener('click', async () => {
+    const command = id('m2-pair-command');
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      if (ready) id('m2-pair-copy-status').textContent = 'Pairing command copied.';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(command);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      if (ready) id('m2-pair-copy-status').textContent = 'Copy the selected command.';
+    }
+  });
+  pairingCode.addEventListener('input', () => {
+    pairingCode.setCustomValidity('');
+    pairingStatus.textContent = '';
+    if (!pairingCode.value.trim()) return;
+    try {
+      for (const [field, value] of Object.entries(parsePairingCode(pairingCode.value))) {
+        tau('poc-' + field).value = value;
+      }
+      tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
+    } catch {
+      const message = 'Check the pairing code or clear it to enter the details manually.';
+      pairingCode.setCustomValidity(message);
+      pairingStatus.textContent = message;
+    }
+  });
+  const machineName = tau('poc-machine');
+  machineName.addEventListener('input', () => machineName.setCustomValidity(''));
+
   const connectionSummary = () => [
     ['Machine', tau('poc-machine').value], ['Host', tau('poc-host').value], ['Port', tau('poc-port').value],
     ['Login', tau('poc-user').value], ['Ed25519 fingerprint', tau('poc-pin').value],
@@ -185,6 +219,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         machine = enrollment;
         draft = {action: 'bundle', machine};
         enrollment = undefined;
+        pairingCode.value = '';
+        pairingCode.dispatchEvent(new Event('input'));
+        for (const field of ['machine', 'host', 'user', 'pin', 'class', 'elevation']) tau('poc-' + field).value = '';
+        tau('poc-port').value = tau('poc-port').defaultValue;
+        tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
         if (view === 'setup') go('plan');
       }
       if (store.page_error_step === 'machine' && store.error) enrollment = undefined;
@@ -208,6 +247,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       rentalDraft = undefined;
       purchaseReview = false;
       custom.value = '';
+      machineName.setCustomValidity('');
+      pairingCode.setCustomValidity('');
+      pairingStatus.textContent = '';
+      id('m2-pair-copy-status').textContent = '';
       if (!['starting', 'none', 'working'].includes(store.state)) {
         draft = undefined;
         go('home', false);
@@ -376,7 +419,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       }
     },
     enroll(name) {
-      if (view === 'setup' && mode === 'existing') enrollment = name;
+      if (machines.has(name)) {
+        machineName.setCustomValidity('Machine name already in use. Choose a new name.');
+        machineName.reportValidity();
+        return false;
+      }
+      if (view === 'setup' && mode === 'existing') {
+        if (enrollment) return false;
+        enrollment = name;
+      }
+      return true;
     },
     startWork(name) {
       machine = name;

@@ -6,6 +6,7 @@
 //    three scripted sessions run: one, a replacement, and an exhausted script.
 // Every listener is on loopback. Run it in the web development shell with CHROME set.
 import assert from 'node:assert/strict';
+import {parsePairingCode} from '../www/ui/pairing.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
@@ -537,6 +538,25 @@ async function liveMode() {
   }
 }
 
+async function pairingCode() {
+  const pub = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
+  const path = join(temp, 'machine.pub');
+  await writeFile(path, pub + ' pairing test\n');
+  const result = spawnSync('scripts/pair-machine.sh', ['--host', 'machine.example', '--port', '2222', '--user', 'operator', '--host-key', path], {encoding: 'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  const pin = machineHostKey(pub).fingerprint_sha256;
+  assert.deepEqual(parsePairingCode(result.stdout), {host:'machine.example', port:2222, user:'operator', pin});
+  const encode = json => 'farseed-pair-v1:' + Buffer.from(json).toString('base64url');
+  const code = result.stdout.trim();
+  const json = Buffer.from(code.split(':')[1], 'base64url').toString();
+  for (const malformed of [code + '=', code.replace('v1:', 'v2:'), encode(json.replace('2222', '65536')),
+    encode(json.replace('machine.example', 'machine.example/path')), encode(json.replace(pin, pin + '=')),
+    encode(json.replace('}', ',"port":22}')), encode(json.replace('"port":2222', '"other":2222'))]) {
+    assert.throws(() => parsePairingCode(malformed));
+  }
+  pass('pairing command and form agree on the trusted fingerprint and reject malformed codes');
+}
+
 async function devLabSmoke() {
   const serve = JSON.parse(await readFile('/dev/stdin', 'utf8'));
   const page = await browserFor(serve, join(temp, 'profile'));
@@ -574,6 +594,7 @@ try {
     assert.equal(parseServeOptions(['--live-www']).live_www, true);
     pass('serve flags parse without a build or browser');
     await liveAssets();
+    await pairingCode();
     if (!quick) {
       await hostMode();
       await machineMode();

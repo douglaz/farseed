@@ -3540,7 +3540,7 @@ $('poc-inference-form').addEventListener('submit', event => {
 });
 $('poc-target-form').addEventListener('submit', event => {
   event.preventDefault();
-  workspace.enroll($('poc-machine').value);
+  if (!workspace.enroll($('poc-machine').value)) return;
   worker.postMessage({ poc_enroll: {
     target: {
       machine: $('poc-machine').value, relay: $('poc-relay').value,
