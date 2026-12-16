@@ -15,7 +15,7 @@ pub struct MeasuredCalls(BTreeMap<u64, Call>);
 impl MeasuredCalls {
     pub fn get(&self, call: &u64) -> Option<&Call> {
         self.0.get(call).inspect(|_| {
-            COMMAND_INTENT_VISITS.update(|count| count + 1);
+            COMMAND_INTENT_VISITS.with(|count| count.set(count.get() + 1));
         })
     }
 
@@ -27,7 +27,7 @@ impl MeasuredCalls {
         &self,
     ) -> impl DoubleEndedIterator<Item = (&u64, &Call)> + ExactSizeIterator + Clone {
         self.0.iter().inspect(|_| {
-            COMMAND_INTENT_VISITS.update(|count| count + 1);
+            COMMAND_INTENT_VISITS.with(|count| count.set(count.get() + 1));
         })
     }
 }
@@ -36,7 +36,7 @@ impl std::ops::Index<&u64> for MeasuredCalls {
     type Output = Call;
 
     fn index(&self, call: &u64) -> &Self::Output {
-        COMMAND_INTENT_VISITS.update(|count| count + 1);
+        COMMAND_INTENT_VISITS.with(|count| count.set(count.get() + 1));
         &self.0[call]
     }
 }
@@ -75,7 +75,7 @@ impl MeasuredTerminals {
 
     pub fn iter(&self) -> impl Iterator<Item = &TerminalRecord> {
         self.0.iter().inspect(|_| {
-            TERMINAL_RECORD_VISITS.update(|count| count + 1);
+            TERMINAL_RECORD_VISITS.with(|count| count.set(count.get() + 1));
         })
     }
 }
@@ -84,7 +84,7 @@ impl std::ops::Index<usize> for MeasuredTerminals {
     type Output = TerminalRecord;
 
     fn index(&self, index: usize) -> &Self::Output {
-        TERMINAL_RECORD_VISITS.update(|count| count + 1);
+        TERMINAL_RECORD_VISITS.with(|count| count.set(count.get() + 1));
         &self.0[index]
     }
 }
