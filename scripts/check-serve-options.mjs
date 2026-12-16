@@ -578,13 +578,14 @@ async function liveAssets() {
   await mkdir(join(temp, 'www'));
   await mkdir(join(temp, 'dist/tracer/pkg'), {recursive: true});
   await writeFile(join(temp, 'dist/tracer/pkg/tau_web.js'), 'compiled');
-  await writeFile(join(temp, 'www/site.css'), 'body {}');
+  const css = join(temp, 'www/site style.css');
+  await writeFile(css, 'body {}');
   await symlink(join(temp, 'dist/tracer/pkg/tau_web.js'), join(temp, 'www/out.js'));
   assert.equal((await readLiveAsset('/pkg/tau_web.js', temp)).data.toString(), 'compiled');
-  assert.equal((await readLiveAsset('/site.css', temp)).contentType, 'text/css');
-  await writeFile(join(temp, 'www/site.css'), 'main {}');
-  assert.equal((await readLiveAsset('/site.css?reload', temp)).data.toString(), 'main {}');
-  for (const path of ['/out.js', '/pkg/../site.css', '/%2e%2e/site.css']) {
+  assert.equal((await readLiveAsset('/site%20style.css', temp)).contentType, 'text/css');
+  await writeFile(css, 'main {}');
+  assert.equal((await readLiveAsset('/site%20style.css?reload', temp)).data.toString(), 'main {}');
+  for (const path of ['/out.js', '/pkg/../site%20style.css', '/%2e%2e/site%20style.css', '/%5csite%20style.css', '/%ZZ']) {
     assert.equal(await readLiveAsset(path, temp), null);
   }
   pass('live assets come from disk, with compiled package routing and checkout boundaries');
@@ -592,13 +593,13 @@ async function liveAssets() {
 
 async function liveMode() {
   const assets = await mkdtemp(join(root, 'www/m1-check-'));
-  const file = join(assets, 'page.css');
+  const file = join(assets, 'page style.css');
   try {
     await writeFile(file, 'body {}');
     const serve = await startServe(['--no-build', '--live-www']);
     assert.equal(serve.options.live_www, true);
     const get = path => pinned(serve.addresses.page, path, {method: 'GET'}, serve.pins[0]);
-    const path = '/' + file.slice(join(root, 'www').length + 1);
+    const path = '/' + encodeURI(file.slice(join(root, 'www').length + 1));
     assert.equal((await get(path)).body, 'body {}');
     await writeFile(file, 'main {}');
     const asset = await get(path);

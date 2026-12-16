@@ -573,15 +573,15 @@ if (${readinessCase}) {
         res.setHeader('Content-Type','application/json');res.end(JSON.stringify({...fixtureSettings,...(useDeploymentRelay?{relay_key:deploymentRelay}:{})}));return;
       }
       if(req.url==='/credential-trap'){errors.push('redirect reached credential trap');res.writeHead(400).end();return;}
-      const path = new URL(req.url, 'https://fixture.invalid').pathname;
-      let file = path === '/' ? 'index.html' : path.slice(1);
-      let data, contentType;
+      let file, data, contentType;
       if (liveWww) {
         const asset = await readLiveAsset(req.url);
         if (!asset) {res.writeHead(404).end();return;}
         ({file, data, contentType} = asset);
         res.setHeader('Content-Security-Policy', pagePolicy);
       } else {
+        const path = new URL(req.url, 'https://fixture.invalid').pathname;
+        file = path === '/' ? 'index.html' : path.slice(1);
         if (!/^(index.html|boot.js|worker.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)) {res.writeHead(404).end();return;}
         data = await readFile(join('dist/tracer', file));
         contentType = file.endsWith('.wasm') ? 'application/wasm' : file.endsWith('.html') ? 'text/html' : 'text/javascript';

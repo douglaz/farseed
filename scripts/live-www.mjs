@@ -7,14 +7,21 @@ const types = new Map(Object.entries({
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
   '.gif': 'image/gif', '.ico': 'image/x-icon', '.avif': 'image/avif',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+  '.txt': 'text/plain', '.webmanifest': 'application/manifest+json',
 }));
 
 export async function readLiveAsset(url, checkout = process.cwd()) {
   const path = url.split('?', 1)[0];
-  const file = path === '/' ? 'index.html' : path.slice(1);
-  if (!path.startsWith('/') || !file.split('/').every(part => /^[\w-][\w.-]*$/.test(part))) return null;
-  const contentType = types.get(extname(file));
-  if (!contentType || file === 'poc-defaults.json') return null;
+  if (!path.startsWith('/')) return null;
+  let file;
+  try {
+    file = decodeURIComponent(path.slice(1)) || 'index.html';
+  } catch {
+    return null;
+  }
+  if (file.split('/').some(part => !part || part.startsWith('.') || /[\\\x00-\x1f\x7f]/.test(part) ||
+      part === 'poc-defaults.json')) return null;
+  const contentType = types.get(extname(file).toLowerCase()) ?? 'application/octet-stream';
   const root = file.startsWith('pkg/') ? 'dist/tracer' : 'www';
   const candidate = resolve(checkout, root, file);
   try {
