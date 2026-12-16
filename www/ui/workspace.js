@@ -95,7 +95,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   }
 
   document.querySelectorAll('[data-go]').forEach(button => button.addEventListener('click', () => {
-    if (button.dataset.go === 'setup' && !draft) draft = {action: 'bundle', machine: mode === 'existing' ? machine : undefined};
+    if (button.dataset.go === 'setup' && draft?.action !== 'bundle') draft = {action: 'bundle', machine: mode === 'existing' ? machine : undefined};
     go(button.dataset.go);
     refresh();
   }));
@@ -107,6 +107,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     draft = {action: 'bundle'};
     refresh();
   }));
+  id('m2-continue').addEventListener('click', () => {
+    setMode('existing');
+    if (draft?.machine !== machine) draft = undefined;
+    go('plan');
+    refresh();
+  });
   id('m2-review-saved').addEventListener('click', () => {
     draft = {action: 'bundle', machine};
     go('plan');
@@ -257,7 +263,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       id('m2-active-work').textContent = '';
       return;
     }
-    const {session, tasks} = work(machine);
+    const {session, task, tasks} = work(machine);
+    id('m2-continue').hidden = !session && !task;
     id('m2-machine-name').textContent = machine;
     id('m2-machine-summary').textContent = item.bought ? 'Rented server' : 'Your existing machine';
     const [text, tone] = machineBadge(machine, item);
@@ -304,11 +311,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
           : 'Approve the connection, then review what will be installed and the checks that confirm it.';
     id('m2-plan-approvals').textContent = pendingDraft && session ? `End the current work session before starting this plan. ${approvals}` : approvals;
     id('m2-open-setup').hidden = Boolean(confirmed(target) || reviewedPurchase || currentPurchase());
-    id('m2-goal-text').textContent = actual && !pendingDraft ? actual : draftGoal();
+    id('m2-plan-goal').hidden = !draft && !actual;
+    id('m2-goal-text').textContent = actual && !pendingDraft ? actual : draft ? draftGoal() : '';
     id('m2-plan-goal').firstElementChild.textContent = actual && !pendingDraft ? 'Saved goal' : 'Goal sent when you start';
     const observed = pendingDraft && session ? undefined : task;
     const progress = [
-      confirmed(target) ? (session || task ? ['Ready', 'ok'] : ['Machine saved', 'ok'])
+      observed?.pause_reason?.includes('host-key') ? ['Check fingerprint', 'err']
+        : confirmed(target) ? ['Machine saved', 'ok']
         : currentPurchase() ? ['Waiting for server', 'warn'] : ['To do', ''],
       observed?.verdict || observed?.status === 'verifying' ? ['Finished', 'ok']
         : observed?.status === 'paused' ? ['Paused', 'warn'] : observed?.status === 'abandoned' ? ['Stopped', 'warn']
@@ -328,6 +337,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         : report.state === 'lost' || report.state === 'refused' ? 'Vault unavailable' : 'Opening vault';
     pill(badge, vaultText, ready ? 'ok' : report.state === 'lost' || report.state === 'refused' ? 'err' : 'warn');
     tau('store').hidden = ready && view !== 'home';
+    tau('step-task-status').hidden = view === 'machines' || Boolean(machine && report.tasks?.some(task => task.machine !== machine));
     id('m2-review-saved').hidden = !ready || !confirmed(machine);
     tau('existing-machine').hidden = confirmed(machine);
     const saved = id('m2-selected-machine');

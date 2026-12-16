@@ -3301,10 +3301,9 @@ const clearPocInputs = () => {
   startDrafts.clear();
   taskLimitDrafts.clear();
   pocKeyRefusal = '';
-  for (const field of $('poc').querySelectorAll('input')) {
-    if (field.closest('#tau-setup, #tau-task-setup, #tau-task-progress, #tau-session-controls')) continue;
+  for (const field of $('poc').querySelectorAll('input[id^="tau-"]')) {
     if (field.type === 'checkbox') field.checked = false;
-    else if (!defaultsInputs.includes(field.id.replace('tau-', ''))) field.value = '';
+    else if (!defaultsInputs.includes(field.id.slice(4))) field.value = field.id === 'tau-poc-port' ? field.defaultValue : '';
   }
   $('poc-elevation').value = $('poc-class').value = '';
   $('poc-public-keys').replaceChildren();

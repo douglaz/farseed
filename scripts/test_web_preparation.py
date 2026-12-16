@@ -310,6 +310,11 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 with patch.object(preparation.ctypes, 'get_errno', return_value=errno.EIO):
                     with self.assertRaises(OSError): preparation.build(self.root, 'served', lock)
             self.bundle('served')
+        source = self.root / 'www/index.html'
+        source.unlink()
+        self.finish(self.start(), 1)
+        self.bundle('served')
+        source.write_text('index.html')
         self.finish(self.start())
 
     def test_foreign_inherited_descriptor_refused(self):

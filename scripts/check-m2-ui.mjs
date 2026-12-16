@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {serveBrowserHarness} from './serve-browser.mjs';
 
@@ -15,13 +16,15 @@ let serve;
 let page;
 
 async function tap(selector) {
-  await page.invoke(selector => {
-    const target = document.querySelector(selector);
-    if (!target?.checkVisibility() || target.matches(':disabled') || target.closest('[inert]')) {
-      throw Error('Unavailable control ' + selector);
-    }
-    target.click();
-  }, selector);
+  const target = `document.querySelector(${JSON.stringify(selector)})`;
+  await page.wait(`${target}?.checkVisibility() && !${target}.matches(':disabled') && !${target}.closest('[inert]')`, 15000)
+    .catch(() => { throw Error('Unavailable control ' + selector); });
+  await page.click(selector);
+}
+
+async function providerTap(selector) {
+  await delay(1100);
+  await tap(selector);
 }
 
 async function view(name) {
@@ -71,8 +74,7 @@ try {
   await view('setup');
   assert(await page.evaluate("document.querySelector('#tau-poc-target-form').checkVisibility()"));
   assert(!(await page.evaluate("document.querySelector('#tau-provider-catalogue').checkVisibility()")));
-  await tap('.view-nav [data-go=home]');
-  await tap('#m2-new');
+  await tap('[name=m2-destination][value=rent]');
   assert(await page.evaluate("document.querySelector('#tau-provider-catalogue').checkVisibility()"));
   assert(!(await page.evaluate("document.querySelector('#tau-poc-target-form').checkVisibility()")));
   const tools = "Array.from(document.querySelectorAll('#m2-plan-tools li'), item => item.textContent)";
@@ -101,7 +103,7 @@ try {
       select.dispatchEvent(new Event('input', {bubbles: true}));
     }
   });
-  await tap('#tau-provider-selection-form button[type=submit]');
+  await providerTap('#tau-provider-selection-form button[type=submit]');
   await view('plan');
   await page.invoke(() => {
     for (const [id, value] of Object.entries({'provider-machine': 'machine-a', 'provider-class': 'no'})) {
@@ -110,9 +112,9 @@ try {
   });
   await tap('#tau-provider-approve-charge');
   await tap('#tau-provider-approve-access');
-  await tap('#tau-provider-approval-form button[type=submit]');
+  await providerTap('#tau-provider-approval-form button[type=submit]');
   await page.wait("reports.at(-1)?.procurement?.phase === 'initial_invoice'");
-  await tap('#tau-provider-invoice');
+  await providerTap('#tau-provider-invoice');
   await page.wait("reports.at(-1)?.procurement?.payment?.data?.lightning");
   await tap('#fixture-pay');
   await page.wait("reports.at(-1)?.poc_targets?.some(target => target.machine === 'machine-a')");

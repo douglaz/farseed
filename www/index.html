@@ -58,7 +58,6 @@
 <p id="tau-lifecycle-disclosure">Switching apps or locking the screen can leave your keys and account unlocked in memory indefinitely. Approved work, including disk wipes, may continue unseen or after a reload without asking again. End stops new work; Lock pauses it and keeps each session’s machine. Remote work already accepted can continue after End. Your phone can freeze or close this page without warning.</p>
 </details>
 
-
 <section id="tau-seed-backup" hidden aria-label="Seed-backup ceremony">
 <p id="tau-seed-backup-state"></p>
 <div id="tau-seed-backup-words-slot"></div>
@@ -90,11 +89,11 @@
 <ul id="m2-bundle-tools" class="chips" aria-label="Selected tools"></ul>
 <details id="m2-customize"><summary>Customize included tools (optional)</summary>
 <fieldset><legend>Include at least one tool</legend>
-<label class="tool-option"><input type="checkbox" name="bundle-tool" value="hermes" checked>Hermes</label>
-<label class="tool-option"><input type="checkbox" name="bundle-tool" value="openclaw" checked>OpenClaw</label>
-<label class="tool-option"><input type="checkbox" name="bundle-tool" value="claude-code" checked>Claude Code</label>
-<label class="tool-option"><input type="checkbox" name="bundle-tool" value="codex" checked>Codex</label>
-<label class="tool-option"><input type="checkbox" name="bundle-tool" value="antigravity" checked>Antigravity</label>
+<label><input type="checkbox" name="bundle-tool" value="hermes" checked>Hermes</label>
+<label><input type="checkbox" name="bundle-tool" value="openclaw" checked>OpenClaw</label>
+<label><input type="checkbox" name="bundle-tool" value="claude-code" checked>Claude Code</label>
+<label><input type="checkbox" name="bundle-tool" value="codex" checked>Codex</label>
+<label><input type="checkbox" name="bundle-tool" value="antigravity" checked>Antigravity</label>
 </fieldset>
 <label>Anything else you’d like set up? <textarea id="m2-custom-goal" maxlength="1200" placeholder="Optional"></textarea></label>
 <p id="m2-bundle-notice" class="step-error" role="status"></p>
@@ -137,6 +136,7 @@
 <h2 id="m2-machine-name"></h2>
 <p id="m2-machine-summary"></p>
 <p id="m2-machine-live" class="pill"></p>
+<div><button id="m2-continue" type="button" hidden>Open work plan</button></div>
 <h3>Bundle tools</h3>
 <ul id="m2-machine-tools" class="tool-status"></ul>
 <h3>Maintenance</h3>
@@ -181,7 +181,7 @@
 <form id="tau-poc-target-form">
 <p><label>Machine name <input id="tau-poc-machine" required autocomplete="off"></label></p>
 <p><label>Host <input id="tau-poc-host" required autocomplete="off"></label></p>
-<p><label>Port <input id="tau-poc-port" type="number" required min="1" max="65535"></label></p>
+<p><label>Port <input id="tau-poc-port" type="number" required min="1" max="65535" value="22"></label></p>
 <p><label>Login name <input id="tau-poc-user" required autocomplete="off"></label></p>
 <p><label>Administrator access <select id="tau-poc-elevation" required><option value="">Choose access</option><option value="none">Use the login’s normal access</option><option value="sudo -n">Allow passwordless sudo</option></select></label></p>
 <p><label>Trusted Ed25519 fingerprint <input id="tau-poc-pin" required autocomplete="off" placeholder="SHA256:…"></label></p>
@@ -211,7 +211,6 @@
 </div>
 <div id="tau-setup-facts"></div>
 <div class="requires-store" hidden>
-
 
 
 <details id="tau-provider-existing"><summary>Manual provider account</summary>
