@@ -1,7 +1,7 @@
 """Checks selected by the dev lab quick gate."""
 
-import os
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -66,5 +66,8 @@ class DevLab(unittest.TestCase):
             self.assertEqual(lab.sync_key('lab', path, current), ROTATED)
             path.write_text(ROTATED + ' extra\n')
             with self.assertRaises(lab.LabError):
+                lab.sync_key('lab', path, ROTATED)
+            path.write_text(ROTATED + ' ' * 512 + '\nunexpected\n')
+            with self.assertRaisesRegex(lab.LabError, 'exceeds 512 bytes'):
                 lab.sync_key('lab', path, ROTATED)
             self.assertEqual(docker.call_count, 2)

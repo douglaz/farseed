@@ -1,7 +1,6 @@
 """Run the loopback fixtures and own their processes, including detached SSH jobs."""
 
 import ctypes
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from tracer_identity import file_hash, source_paths, tree_hash
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,23 +83,27 @@ def run(command, env):
         reap_descendants()
 
 
+def live_source():
+    www = ROOT / 'www'
+    return tree_hash(ROOT, [path for path in source_paths(ROOT) if not path.is_relative_to(www)], source=True)
+
+
 def build_record(env, live_www=False):
-    """The serve build's outputs, bound by content: the tracer's source identity (only when it
-    is the identity of the checkout now) and the SHA-256 of the tracer and of every file of
-    dist/tracer. None when the tracer was not built from the current sources."""
+    """Hash the build outputs with the applicable current source identity."""
     tracer = Path(env['TAU_POC_TRACER'])
-    command = [str(tracer), 'source-current']
     if live_www:
-        command.append('--live-www')
-    check = subprocess.run([*command, str(ROOT)], cwd=ROOT, env=env, timeout=300,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    if check.returncode:
-        return None
+        source = live_source()
+    else:
+        check = subprocess.run([str(tracer), 'source-current', str(ROOT)], cwd=ROOT, env=env, timeout=300,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if check.returncode:
+            return None
+        source = check.stdout.strip()
     web = ROOT / 'dist/tracer'
     outputs = web / 'pkg' if live_www else web
-    return {'source': check.stdout.strip(),
-            'tracer': hashlib.sha256(tracer.read_bytes()).hexdigest(),
-            'web': {str(path.relative_to(web)): hashlib.sha256(path.read_bytes()).hexdigest()
+    return {'source': source,
+            'tracer': file_hash(tracer),
+            'web': {str(path.relative_to(web)): file_hash(path)
                     for path in sorted(outputs.rglob('*')) if path.is_file() or path.is_symlink()}}
 
 
@@ -107,18 +112,24 @@ def record_path(env, live_www=False):
     return Path(env['TAU_POC_TRACER']).parent.parent / name
 
 
-def record_build(env, live_www=False):
+def write_record(path, record):
+    temporary = path.with_name(f'.{path.name}.{os.getpid()}')
+    temporary.write_text(json.dumps(record, sort_keys=True) + '\n')
+    temporary.replace(path)
+
+
+def record_build(env, before):
     """After a serve build, record its outputs for a later --no-build."""
     try:
-        record = build_record(env, live_www)
+        record = build_record(env)
         if record is None:
             print('Build outputs not recorded for --no-build: the sources changed during the build', flush=True)
             return
-        path = record_path(env, live_www)
-        temporary = path.with_name(f'.{path.name}.{os.getpid()}')
-        temporary.write_text(json.dumps(record, sort_keys=True) + '\n')
-        temporary.replace(path)
-    except (OSError, subprocess.SubprocessError) as error:
+        write_record(record_path(env), record)
+        if before is not None and before == live_source():
+            package = {name: digest for name, digest in record['web'].items() if name.startswith('pkg/')}
+            write_record(record_path(env, live_www=True), {**record, 'source': before, 'web': package})
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Build outputs not recorded for --no-build ({error})', flush=True)
 
 
@@ -141,9 +152,9 @@ def stale_build(env, live_www=False):
         return 'no serve build recorded these outputs'
     current = build_record(env, live_www)
     if current is None:
-        if live_www:
-            return 'build inputs outside www/ have changed since the tracer was compiled'
         return f'{tracer} was not built from the current sources'
+    if live_www and isinstance(recorded, dict) and current['source'] != recorded.get('source'):
+        return 'build inputs outside www/ have changed since the tracer was compiled'
     if current != recorded:
         return 'the build outputs differ from the recorded serve build'
     return None
@@ -182,6 +193,12 @@ def drive(mode, env, options=None):
                'the tracer matches the current source identity and the tracer and dist/tracer are the ones '
                'a serve build recorded'), flush=True)
     else:
+        before = None
+        if mode == 'serve':
+            try:
+                before = live_source()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f'Cannot record live-www build inputs ({error})', flush=True)
         for command in (['cargo', 'build', '--offline', '--locked', '-p', 'tracer'],
                         ['scripts/build-web.sh', 'tracer']):
             if run(command, env):
@@ -191,8 +208,7 @@ def drive(mode, env, options=None):
                         print(f'FAIL {label} (fixture build failed before launch)', flush=True)
                 return 1
         if mode == 'serve':
-            record_build(env)
-            record_build(env, live_www=True)
+            record_build(env, before)
     if mode == 'serve':
         code = run(['node', 'scripts/check-provisioning.mjs', 'serve', *serve_arguments(options)], env)
         return code if code >= 0 else 128 - code

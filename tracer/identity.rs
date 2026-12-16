@@ -13,21 +13,6 @@ pub fn file(path: &Path) -> Result<String, String> {
 }
 
 pub fn source(root: &Path) -> Result<(String, Vec<PathBuf>), String> {
-    let paths = source_paths(root)?;
-    Ok((tree(root, &paths, true)?, paths))
-}
-
-pub fn live_www_source(root: &Path, paths: &[PathBuf]) -> Result<String, String> {
-    let www = root.join("www");
-    let build_inputs: Vec<_> = paths
-        .iter()
-        .filter(|path| !path.starts_with(&www))
-        .cloned()
-        .collect();
-    tree(root, &build_inputs, true)
-}
-
-pub fn source_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
     for args in [
         vec!["ls-files", "-z", "--cached", "--recurse-submodules"],
@@ -54,7 +39,7 @@ pub fn source_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
             if !name.starts_with(".beads/") {
                 let path = root.join(name);
                 if path.is_dir() && name == "spec" {
-                    paths.extend(source_paths(&path)?);
+                    paths.extend(source(&path)?.1);
                 } else {
                     paths.push(path);
                 }
@@ -63,7 +48,7 @@ pub fn source_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     }
     paths.sort();
     paths.dedup();
-    Ok(paths)
+    Ok((tree(root, &paths, true)?, paths))
 }
 
 /// Broad source-enumerated contracts, including tracked absences and new inputs.

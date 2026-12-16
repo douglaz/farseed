@@ -119,7 +119,6 @@ async fn main() {
         },
         ["poc-fixtures", "reopen"] => poc_fixture::run(Some(poc_fixture::LocalCommands::Reopen), None).await,
         ["source-current", root] => completion::source_current(Path::new(root)).map(|hash| println!("{hash}")),
-        ["source-current", "--live-www", root] => completion::live_www_source_current(Path::new(root)).map(|hash| println!("{hash}")),
         ["check-host-key", key] => poc_fixture::check_host_key(key).map(|pin| println!("{pin}")),
         ["list"] => {
             println!("{}", catalogue::cases());

@@ -2,7 +2,6 @@
 
 import argparse
 import base64
-import binascii
 from contextlib import ExitStack, contextmanager, suppress
 import json
 import os
@@ -61,7 +60,7 @@ def public_key(text, *, host=False):
         raise LabError('expected one Ed25519 public key')
     try:
         blob = base64.b64decode(fields[1], validate=True)
-    except (ValueError, binascii.Error):
+    except ValueError:
         raise LabError('invalid Ed25519 public key') from None
     if len(blob) != len(ED25519) + 32 or not blob.startswith(ED25519) or base64.b64encode(blob).decode() != fields[1]:
         raise LabError('invalid Ed25519 public key')
@@ -69,7 +68,8 @@ def public_key(text, *, host=False):
 
 
 def docker(*arguments, input=None, check=True):
-    result = subprocess.run([*DOCKER, *arguments], input=input, text=True, capture_output=True, timeout=25)
+    result = subprocess.run([*DOCKER, *arguments], input=input, text=True, capture_output=True,
+                            start_new_session=True, timeout=25)
     if check and result.returncode:
         raise LabError(f'Docker {arguments[0]} failed ({result.returncode}): {result.stderr.strip()}')
     return result
@@ -92,7 +92,8 @@ def process(command, **kwargs):
             yield child
         finally:
             if child.poll() is None:
-                child.terminate()
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGTERM)
                 try:
                     child.wait(timeout=8)
                 except subprocess.TimeoutExpired:
@@ -159,7 +160,10 @@ def container(build):
 def sync_key(name, path, previous):
     try:
         with path.open('rb') as stream:
-            key = public_key(stream.read(512).decode('ascii'))
+            data = stream.read(513)
+            if len(data) > 512:
+                raise LabError('public key handoff exceeds 512 bytes')
+            key = public_key(data.decode('ascii'))
     except FileNotFoundError:
         return previous
     except UnicodeError:
@@ -189,7 +193,8 @@ def print_summary(name, page, pins, directory):
                '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
                f'--proxy-server={page}', '--disable-quic', '--disable-features=MediaRouter', page]
     print(f'Page {page}\nBrowser {shlex.join(command)}\nContainer {name}', flush=True)
-    print(f'Faults  scripts/dev-lab.sh fault {name} break-config|break-service|restore-check|status', flush=True)
+    for action in ('break-config', 'break-service', 'restore-check', 'status'):
+        print(f'  scripts/dev-lab.sh fault {name} {action}', flush=True)
 
 
 def serve(name, port, key, path, options, installed):
