@@ -44,6 +44,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   let mode = 'rent';
   let view = 'home';
   let ready = false;
+  let reopening = true;
   let draft;
   let enrollment;
   let purchaseReview = false;
@@ -172,6 +173,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       if (currentPurchase() && store.procurement.machine && !machines.has(store.procurement.machine)) {
         machines.set(store.procurement.machine, {pending: true, bought: true});
       }
+      if (reopening && !['suspended', 'reconciling'].includes(store.lifecycle_state)) {
+        reopening = false;
+        if (view === 'home' && currentPurchase()) {
+          setMode('rent');
+          machine = store.procurement.machine;
+          go('plan', false);
+        }
+      }
       if (enrollment && confirmed(enrollment)) {
         machine = enrollment;
         draft = {action: 'bundle', machine};
@@ -192,6 +201,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       return;
     }
     if (store.state !== 'unlocked') {
+      reopening = true;
       machine = undefined;
       enrollment = undefined;
       reviewedPurchase = undefined;
