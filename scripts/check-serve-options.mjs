@@ -17,7 +17,14 @@ import {dirname, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {localBrowserDirectory, localBrowserFlags, stopFixture} from './local-fixture.mjs';
-import {machineHostKey} from './serve-options.mjs';
+import {machineHostKey, parseServeOptions} from './serve-options.mjs';
+
+const args = process.argv.slice(2);
+const quick = args.length === 1 && args[0] === '--quick';
+if (args.length && !quick) {
+  console.error('Usage: node scripts/check-serve-options.mjs [--quick]');
+  process.exit(2);
+}
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tracer = process.env.TAU_POC_TRACER ?? join(root, process.env.CARGO_TARGET_DIR || 'target', 'debug/tracer');
@@ -566,10 +573,16 @@ async function creditMode() {
 }
 
 try {
-  if (!process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
-  await hostMode();
-  await machineMode();
-  await creditMode();
+  assert.equal(parseServeOptions([]).no_build, false);
+  assert.equal(parseServeOptions(['--no-build']).no_build, true);
+  assert.throws(() => parseServeOptions(['--no-build=yes']), /takes no value/);
+  pass('serve flags parse without a build or browser');
+  if (!quick) {
+    if (!process.env.CHROME) throw Error('CHROME is not set: enter the web development shell');
+    await hostMode();
+    await machineMode();
+    await creditMode();
+  }
   console.log(`check-serve-options: ${passed} checks passed`);
 } finally {
   for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
