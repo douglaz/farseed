@@ -13,7 +13,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-import web_preparation as preparation
+if __package__:
+    from . import web_preparation as preparation
+else:
+    import web_preparation as preparation
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -155,7 +158,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         path.chmod(0o755)
 
     def start(self, variant='served', **changes):
-        child = subprocess.Popen(['/bin/bash', 'scripts/build-web.sh', variant], cwd=self.root,
+        child = subprocess.Popen(['bash', 'scripts/build-web.sh', variant], cwd=self.root,
                                  env=self.env | changes, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.children.append(child)
         return child
@@ -258,7 +261,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         for name in ('scripts', 'www'):
             shutil.copytree(self.root / name, other / name)
         shutil.copyfile(self.root / 'Cargo.lock', other / 'Cargo.lock')
-        child = subprocess.Popen(['/bin/bash', 'scripts/build-web.sh', 'served'], cwd=other,
+        child = subprocess.Popen(['bash', 'scripts/build-web.sh', 'served'], cwd=other,
                                  env=self.env | {'CARGO_TARGET_DIR': str(self.root / 'shared')},
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.children.append(child)
@@ -271,7 +274,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
 
     def test_driver_descriptor_holds_publication_until_consumer_finishes(self):
         with preparation.preparation_lock(self.root) as lock:
-            child = subprocess.Popen(['/bin/bash', 'scripts/build-web.sh', 'served'], cwd=self.root,
+            child = subprocess.Popen(['bash', 'scripts/build-web.sh', 'served'], cwd=self.root,
                                      env=self.env | {preparation.LOCK_FD: str(lock)}, pass_fds=(lock,),
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.children.append(child)
@@ -299,7 +302,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
 
     def test_foreign_inherited_descriptor_refused(self):
         with (self.root / 'foreign').open('w') as foreign:
-            child = subprocess.Popen(['/bin/bash', 'scripts/build-web.sh', 'served'], cwd=self.root,
+            child = subprocess.Popen(['bash', 'scripts/build-web.sh', 'served'], cwd=self.root,
                                      env=self.env | {preparation.LOCK_FD: str(foreign.fileno())},
                                      pass_fds=(foreign.fileno(),), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.children.append(child)
