@@ -12,6 +12,7 @@ assert(CHROME && TMPDIR, 'enter the web development shell with a temporary direc
 const scratch = await mkdtemp(join(TMPDIR, 'mobile-ui-'));
 const children = new Set();
 const {startServe, stopServe, browserFor} = serveBrowserHarness(root, scratch, children);
+const passphrase = 'mobile test phrase';
 let serve;
 let page;
 
@@ -64,9 +65,8 @@ try {
   await tap('#m2-theme');
   assert.equal(await page.evaluate("getComputedStyle(document.documentElement).colorScheme"), 'light');
 
-  await page.invoke(() => { document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = 'mobile test phrase'; });
+  await page.invoke(value => { document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = value; }, passphrase);
   await tap('#tau-create');
-  await page.wait("document.querySelector('#tau-seed-backup-answer').checkVisibility()");
   await tap('#tau-seed-backup-answer');
   await tap('#tau-seed-backup-skip');
   await page.wait("reports.at(-1)?.seed_backup_stage === 'inactive'");
@@ -74,13 +74,22 @@ try {
   await view('setup');
   assert(await page.evaluate("document.querySelector('#tau-poc-target-form').checkVisibility()"));
   assert(!(await page.evaluate("document.querySelector('#tau-provider-catalogue').checkVisibility()")));
+  const selectedTools = selector => page.invoke(selector => Array.from(document.querySelectorAll(selector), item => item.textContent), selector);
+  assert.deepEqual(await selectedTools('#m2-bundle-tools li'), ['Hermes', 'OpenClaw', 'Claude Code', 'Codex', 'Antigravity']);
+  await tap('#m2-customize summary');
+  await tap('[value=openclaw]');
+  assert(await page.evaluate("document.querySelector('.top-bar #tau-store-state').textContent === 'Vault open'"));
+  await tap('.top-bar #tau-lock');
+  await page.wait("document.querySelector('.top-bar #tau-store-state').textContent === 'Vault locked'");
+  await page.invoke(value => { document.querySelector('#tau-passphrase').value = value; }, passphrase);
+  await tap('#tau-unlock');
+  await page.wait("document.querySelector('.top-bar #tau-store-state').textContent === 'Vault open'");
+  await tap('.view-nav [data-go=setup]');
+  assert(await page.evaluate("document.querySelector('[name=m2-destination][value=existing]').checked"));
+  assert.deepEqual(await selectedTools('#m2-bundle-tools li'), ['Hermes', 'Claude Code', 'Codex', 'Antigravity']);
   await tap('[name=m2-destination][value=rent]');
   assert(await page.evaluate("document.querySelector('#tau-provider-catalogue').checkVisibility()"));
   assert(!(await page.evaluate("document.querySelector('#tau-poc-target-form').checkVisibility()")));
-  const tools = "Array.from(document.querySelectorAll('#m2-plan-tools li'), item => item.textContent)";
-  assert.deepEqual(await page.evaluate(tools), ['Hermes', 'OpenClaw', 'Claude Code', 'Codex', 'Antigravity']);
-  await tap('#m2-customize summary');
-  await tap('[value=openclaw]');
   await page.invoke(() => {
     const field = document.querySelector('#m2-custom-goal');
     field.value = 'Keep the current service settings.';
@@ -88,7 +97,7 @@ try {
   });
   await tap('.view-nav [data-go=plan]');
   await view('plan');
-  assert.deepEqual(await page.evaluate(tools), ['Hermes', 'Claude Code', 'Codex', 'Antigravity']);
+  assert.deepEqual(await selectedTools('#m2-plan-tools li'), ['Hermes', 'Claude Code', 'Codex', 'Antigravity']);
   const bundle = await page.evaluate("document.querySelector('#m2-goal-text').textContent");
   assert.match(bundle, /Hermes, Claude Code, Codex, Antigravity/);
   assert.match(bundle, /Keep the current service settings/);

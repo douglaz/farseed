@@ -53,7 +53,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   let machineListSignature;
   let bundleSignature;
 
-  const selectTools = () => tools.filter((_, index) => checkboxes[index].checked);
+  const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
   const draftGoal = () => goalText(draft?.action ?? 'bundle', selectTools(), custom.value.trim());
   const confirmed = name => machines.get(name)?.target !== undefined;
   const currentPurchase = () => report.procurement?.phase && report.procurement.phase !== 'handed_off';
@@ -215,8 +215,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     }
   }
 
-  function machineBadge(name, item) {
-    const {session, task} = work(name);
+  function machineBadge(item, {session, task}) {
     if (item.pending) return ['Purchase in progress', 'warn'];
     if (task?.status === 'verifying' && session) return ['Checking health', 'rec'];
     if (task?.status === 'paused' && session) return ['Paused', 'warn'];
@@ -227,7 +226,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   }
 
   function machineList() {
-    const rows = Array.from(machines, ([name, item]) => [name, machineBadge(name, item), item.pending === true]);
+    const rows = Array.from(machines, ([name, item]) => [name, machineBadge(item, work(name)), item.pending === true]);
     const signature = JSON.stringify([rows, machine, ready, Boolean(currentPurchase())]);
     if (signature === machineListSignature) return;
     machineListSignature = signature;
@@ -244,7 +243,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
           button.dataset.machineName = name;
           if (slot.id === 'm2-machine-picker') button.setAttribute('aria-pressed', String(machine === name));
           pill(appendText(button, 'span', ''), text, tone);
-          button.classList.add('machine-choice');
           button.addEventListener('click', () => {
             if (pending) {
               setMode('rent');
@@ -277,7 +275,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     id('m2-continue').hidden = !session && !task;
     id('m2-machine-name').textContent = machine;
     id('m2-machine-summary').textContent = item.bought ? 'Rented server' : 'Your existing machine';
-    const [text, tone] = machineBadge(machine, item);
+    const [text, tone] = machineBadge(item, {session, task});
     pill(id('m2-machine-live'), session ? `Work session open · ${text}` : text, tone);
     const services = tasks.find(checksPassed)?.read_plan.filter(read => read.kind === 'running').map(read => read.service.name) ?? [];
     const slot = id('m2-machine-tools');
@@ -348,11 +346,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     pill(badge, vaultText, ready ? 'ok' : report.state === 'lost' || report.state === 'refused' ? 'err' : 'warn');
     tau('store').hidden = ready && view !== 'home';
     tau('step-task-status').hidden = view === 'machines' || Boolean(machine && report.tasks?.some(task => task.machine !== machine));
-    id('m2-review-saved').hidden = !ready || !confirmed(machine);
-    tau('existing-machine').hidden = confirmed(machine);
+    const savedMachine = confirmed(machine);
+    id('m2-review-saved').hidden = !ready || !savedMachine;
+    tau('existing-machine').hidden = savedMachine;
     const saved = id('m2-selected-machine');
-    saved.hidden = !confirmed(machine);
-    saved.textContent = confirmed(machine) ? `Using ${machine}` : '';
+    saved.hidden = !savedMachine;
+    saved.textContent = savedMachine ? `Using ${machine}` : '';
     id('m2-connection-summary').textContent = ready ? connectionSummary() : '';
     if (!ready) id('m2-copy-status').textContent = '';
     id('m2-work').hidden = !ready;

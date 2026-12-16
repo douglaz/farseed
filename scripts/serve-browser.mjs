@@ -15,20 +15,30 @@ export function serveBrowserHarness(root, temp, children) {
     const child = spawn(join(root, 'scripts/reproduce-local.sh'), ['serve', ...args],
       {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
     children.add(child);
-    const serve = {child, lines: [], waiters: []};
+    const serve = {child, lines: []};
+    const waiters = new Set();
     const record = line => {
       if (!line.startsWith('Synthetic inference key ')) console.log(`  serve | ${line}`);
       serve.lines.push(line);
-      for (const waiter of [...serve.waiters]) if (waiter.test(line)) {serve.waiters.splice(serve.waiters.indexOf(waiter), 1);waiter.done(line);}
+      for (const waiter of waiters) waiter(line);
     };
     lineReader(child.stdout, record);
     lineReader(child.stderr, record);
     serve.next = (test, limit = 120000) => new Promise((done, fail) => {
       const found = serve.lines.find(test);
       if (found) return done(found);
-      const timer = setTimeout(() => fail(Error('serve output did not arrive')), limit);
-      serve.waiters.push({test, done: line => {clearTimeout(timer);done(line);}});
-      child.once('exit', code => fail(Error(`serve exited early (${code})`)));
+      const finish = (complete, value) => {
+        clearTimeout(timer);
+        waiters.delete(onLine);
+        child.off('exit', onExit);
+        complete(value);
+      };
+      const onLine = line => { if (test(line)) finish(done, line); };
+      const onExit = (code, signal) => finish(fail, Error(`serve exited early (${code ?? signal})`));
+      const timer = setTimeout(() => finish(fail, Error('serve output did not arrive')), limit);
+      waiters.add(onLine);
+      child.once('exit', onExit);
+      if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode, child.signalCode);
     });
     const field = prefix => serve.lines.find(line => line.startsWith(prefix))?.slice(prefix.length);
     // Without --no-build the wrapper builds first.
