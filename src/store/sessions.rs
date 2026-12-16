@@ -90,7 +90,7 @@ impl<S: Storage> Store<S> {
             approved.identity = allocation
                 .issue(crate::allocation::Family::Machines)
                 .map_err(|_| "fixture machine identity")?;
-            self.dispatch.apply_poc_purchase(
+            self.dispatch.apply_poc_machine(
                 &mut allocation,
                 approved,
                 crate::dispatch::ClassAnswer::No,

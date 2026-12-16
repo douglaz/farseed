@@ -209,7 +209,7 @@ def print_summary(name, page, pins, directory, addresses, options):
         print(f'  scripts/dev-lab.sh fault {name} {action}', flush=True)
 
 
-def serve(name, port, key, path, options, installed):
+def serve(name, port, key, path, options, installed, day2=False):
     smoke = options.mode == 'smoke'
     details = {}
     prefixes = {'Fixture listeners ': json.loads, 'Fixture settings ': json.loads,
@@ -253,11 +253,13 @@ def serve(name, port, key, path, options, installed):
                         page = details['Fixture listeners ']['page']
                         pins = details['Local certificate public-key pins ']
                         if smoke:
-                            browser = stack.enter_context(process(['node', 'scripts/check-serve-options.mjs',
-                                                                   '--dev-lab-smoke'], stdin=subprocess.PIPE, text=True))
+                            check = ['scripts/check-m3-day2.mjs', '--browser'] if day2 else [
+                                'scripts/check-serve-options.mjs', '--dev-lab-smoke']
+                            browser = stack.enter_context(process(['node', *check], stdin=subprocess.PIPE, text=True))
                             json.dump({'addresses': details['Fixture listeners '], 'pins': pins,
                                        'settings': details['Fixture settings '],
-                                       'inference': details['Synthetic inference key '], 'key': key}, browser.stdin)
+                                       'inference': details['Synthetic inference key '], 'key': key,
+                                       'container': name}, browser.stdin)
                             browser.stdin.close()
                         else:
                             print_summary(name, page, pins, path.parent, details['Fixture listeners '], options)
@@ -322,18 +324,19 @@ def main(arguments):
             print(result.stderr, end='', file=sys.stderr)
             return result.returncode
         smoke = args.mode == 'smoke'
+        day2 = smoke and os.environ.get('TAU_DEV_LAB_DAY2') == '1'
         if not smoke and (origins := origin_arguments(args)):
             checked = subprocess.run(['node', 'scripts/serve-options.mjs', *origins],
                                      cwd=ROOT, stdout=subprocess.DEVNULL, timeout=10)
             if checked.returncode:
                 return checked.returncode
-        with tempfile.TemporaryDirectory(prefix='farseed-lab-') as temp, container(build=not smoke) as target:
+        with tempfile.TemporaryDirectory(prefix='farseed-lab-') as temp, container(build=not smoke or day2) as target:
             name, port, key = target
             directory = Path(temp)
             path = directory / 'authorized-key.pub'
-            installed = pinned_ssh(name, port, key, directory, path) if smoke else None
-            result = serve(name, port, key, path, args, installed)
-            if smoke:
+            installed = pinned_ssh(name, port, key, directory, path) if smoke and not day2 else None
+            result = serve(name, port, key, path, args, installed, day2)
+            if smoke and not day2:
                 smoke_faults(name)
         if smoke:
             print('PASS disposable container removed (0 sat)', flush=True)

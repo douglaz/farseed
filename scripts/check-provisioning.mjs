@@ -69,6 +69,39 @@ if (localJourney) {
   declaration.listeners.inbound.push({proto:'tcp',port:8080,from:'none'});
   declaration.services.push({name:devLab?'demo-harness':'fixture-service',scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
 }
+function labReply(request, proposing) {
+  const [, machine, goal] = /^Machine: ([A-Za-z0-9_-]+)\nGoal: ([\s\S]*)$/.exec(request.messages[1]?.content ?? '') ?? [];
+  check(machine, 'lab request names the machine');
+  if (proposing) return {tool:'propose_declaration', argumentsValue:{machine,declaration}};
+  const exec = command => ({tool:'exec', argumentsValue:{machine,command}});
+  const done = {tool:'done', argumentsValue:{machine}};
+  const outcome = (name, field, value) => {
+    const call = request.messages.flatMap(message => message.tool_calls ?? [])
+      .findLast(call => call.function.name === name && JSON.parse(call.function.arguments)[field] === value);
+    const result = call && request.messages.find(message => message.role === 'tool' && message.tool_call_id === call.id);
+    return result && JSON.parse(result.content);
+  };
+  const ran = command => outcome('exec', 'command', command);
+  if (goal.startsWith('Diagnose broken services or configuration')) {
+    const inspect = 'cat /etc/demo-harness/port && (systemctl is-active demo-harness.service || true)';
+    const diagnosis = ran(inspect);
+    if (!diagnosis) return exec(inspect);
+    const [port, state] = (diagnosis.content?.stdout ?? '').trim().split('\n');
+    if (port !== 'invalid' && (port !== '8080' || state === 'active')) return done;
+    const purpose = port === 'invalid'
+      ? 'The port is invalid. Back up /etc/demo-harness/port, set it to 8080 and restart demo-harness.service?'
+      : 'The listener is configured on port 8080 but the service is stopped. Start demo-harness.service?';
+    const decision = outcome('ask_operator', 'purpose', purpose);
+    if (!decision) return {tool:'ask_operator', argumentsValue:{purpose, choices:['Approve repair', 'Leave as is']}};
+    const repair = port === 'invalid'
+      ? "backup=$(mktemp /etc/demo-harness/port.before-repair.XXXXXX) && cp -p /etc/demo-harness/port \"$backup\" && printf '%s\\n' 8080 > /etc/demo-harness/port && systemctl restart demo-harness.service"
+      : 'systemctl start demo-harness.service';
+    return decision.answer === 'Approve repair' && !ran(repair) ? exec(repair) : done;
+  }
+  const command = goal.startsWith('Check this machine') ? 'systemctl status demo-harness.service; df -Pk /'
+    : goal.startsWith('Review these tools') ? 'systemctl status demo-harness.service' : setupCommand;
+  return ran(command) ? done : exec(command);
+}
 if(scenario==='protocol-controls'){
   const key='31'.repeat(32),account=publicIdentity(key),url='https://127.0.0.1:12345/api/v1/vm',body=Buffer.from('{"template_id":1}'),accepted=new Map();
   const header=fixtureAuthorization(key,url,'POST',body);
@@ -246,6 +279,7 @@ qualification: try {
   const control=async value=>{fixture.stdin.write(JSON.stringify(value)+'\n');return read();};
   fixtureInfo=await read();await control({provisioning:true});
   if (localJourney) await control({reads:{active:'inactive',enabled:'disabled'}});
+  if (serving && machineSsh) await control({relay_pass:publicIdentity(deploymentRelay)});
   const markPaid = () => {
     check(payments.length === 1 && !paid, 'mark the one synthetic invoice paid once');
     paid = true;
@@ -325,6 +359,9 @@ qualification: try {
           argumentsValue=tool==='propose_declaration'?{machine:'machine-a',declaration:reply.declaration??declaration}
             :tool==='exec'?{machine:'machine-a',command:reply.command}:{machine:'machine-a'};
           console.log(`Fixture model script reply ${modelScript.next} of ${modelScript.replies.length}: ${tool}`);
+        } else if (devLab) {
+          ({tool, argumentsValue} = labReply(request, proposing));
+          modelCalls++;
         } else {
           tool=proposing?'propose_declaration':modelCalls++===0?'exec':'done';
           argumentsValue=proposing?{machine:'machine-a',declaration}:tool==='exec'?{machine:'machine-a',command:setupCommand}:{machine:'machine-a'};

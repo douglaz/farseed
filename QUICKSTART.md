@@ -87,6 +87,20 @@ scripts/dev-lab.sh fault CONTAINER restore-check
 
 Ctrl-C stops the fixture and removes its container. Once the image and pinned web dependencies are cached, `scripts/dev-lab.sh smoke` verifies the SSH pin, key handoff, privileged command, browser delivery through the local relay, both faults, recovery and teardown with loopback traffic.
 
+### Pair a machine and return for maintenance
+
+Choose **Connect an existing machine** and copy the pairing command. Run it from your machine's trusted console or a verified SSH connection, then paste its output into **Paste pairing code**. Confirm the address, login and Ed25519 fingerprint before saving. The command uses Python 3 and the local public host key. If the machine is reached through a different address or SSH port, run the downloaded script with `--host` or `--port`. Use `--host-key` for a configured Ed25519 public key at a different path.
+
+Use **Show public keys** to get the machine's SSH line and add it to the login's `authorized_keys`. After setup, end the work session. Open the machine in **Your machines** to check health, diagnose and repair, or manage tools. Its earlier tasks stay in the vault.
+
+`node scripts/check-m3-day2.mjs` pairs the disposable Docker machine, delivers its demo service, breaks the port configuration, and approves and verifies a repair. It runs a fresh health check and checks container cleanup. The lab simulates charges and uses 0 sat.
+
+### Tailnet proxy support
+
+`scripts/dev-lab.sh start` and `scripts/reproduce-local.sh serve` accept `--public-page-origin`, `--public-provider-origin`, and `--public-relay-url`. Supply canonical HTTPS origins for the page and provider and a WSS base URL ending in `/` for the relay. The page and provider use distinct origins. Map them to the printed local listeners with a reverse proxy, preserving the provider's request path and query. For a relay base path, the proxy can forward it or strip it. When enabled, the credit stand-in also uses the advertised provider origin.
+
+The fixture listeners bind to loopback. Configure the proxy separately within your Tailnet. These options are for the disposable fixture.
+
 ### Credit and custom offer
 
 With `--credit`, the `Fixture listeners` line also names the credit stand-in as `credit`, and serve prints:

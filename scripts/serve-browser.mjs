@@ -120,6 +120,12 @@ export function serveBrowserHarness(root, temp, children) {
     const invoke = (fn, ...args) => evaluate(`(${fn.toString()})(...${JSON.stringify(args)})`);
     const wait = (expression, limit = 60000) => evaluate(`new Promise((resolve,reject)=>{const started=performance.now();const poll=()=>{const result=(${expression});if(result)return resolve(result);if(performance.now()-started>${limit})return reject(Error('fixture wait'));setTimeout(poll,25);};poll();})`);
     const report = () => evaluate('reports.at(-1)');
+    const tap = async selector => {
+      const target = `document.querySelector(${JSON.stringify(selector)})`;
+      await wait(`${target}?.checkVisibility() && !${target}.matches(':disabled') && !${target}.closest('[inert]')`)
+        .catch(() => { throw Error('Unavailable control ' + selector); });
+      await invoke(s => document.querySelector(s).click(), selector);
+    };
     const close = async () => {
       const exited = once(browser, 'exit');
       await Promise.race([call('Browser.close').catch(() => {}), exited]);
@@ -127,7 +133,7 @@ export function serveBrowserHarness(root, temp, children) {
       children.delete(browser);
       socket.close();
     };
-    return {call, sessionId, evaluate, invoke, wait, report, close, issues, click: selector => invoke(s => document.querySelector(s).click(), selector)};
+    return {call, sessionId, evaluate, invoke, wait, report, close, issues, tap, click: selector => invoke(s => document.querySelector(s).click(), selector)};
   }
 
   return {startServe, stopServe, browserFor};

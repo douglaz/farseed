@@ -1040,6 +1040,16 @@ impl<S: Storage> Store<S> {
     fn procurement_can_start(&self) -> bool {
         self.procurement.as_ref().is_none_or(|p| p.target.is_some())
             && self
+                .completed_purchases
+                .iter()
+                .chain(self.procurement.iter())
+                .all(|p| {
+                    p.target
+                        .as_ref()
+                        .is_some_and(|target| self.poc_target(&p.machine) == Some(target))
+                        && self.poc_target_matches_identity(&p.machine, &p.identity)
+                })
+            && self
                 .dispatch
                 .approved_entries
                 .iter()

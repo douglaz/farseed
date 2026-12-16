@@ -350,15 +350,21 @@ pub async fn run(
             sshd.present_other
                 .store(wrong, std::sync::atomic::Ordering::SeqCst);
             json!({"changed":true})
-        } else if let Some(keys) = value.get("keys") {
-            let authorized = keys["authorized_keys"].as_str().ok_or("SSH public key")?;
-            // A machine installs the key itself; the fixture's own sshd admits nobody.
-            if machine.is_none() {
-                std::fs::write(sshd.machine.root.join("authorized_keys"), authorized)
-                    .map_err(|e| e.to_string())?;
-            }
+        } else if value.get("keys").is_some()
+            || (machine.is_some() && value.get("relay_pass").is_some())
+        {
+            let relay_key = if let Some(keys) = value.get("keys") {
+                let authorized = keys["authorized_keys"].as_str().ok_or("SSH public key")?;
+                if machine.is_none() {
+                    std::fs::write(sshd.machine.root.join("authorized_keys"), authorized)
+                        .map_err(|e| e.to_string())?;
+                }
+                &keys["relay_pubkey"]
+            } else {
+                &value["relay_pass"]
+            };
             relay.passes.lock().unwrap().push(fixtures::Pass {
-                key: hex::decode(keys["relay_pubkey"].as_str().ok_or("relay public key")?)
+                key: hex::decode(relay_key.as_str().ok_or("relay public key")?)
                     .map_err(|e| e.to_string())?
                     .try_into()
                     .map_err(|_| "relay key length")?,

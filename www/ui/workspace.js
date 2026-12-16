@@ -81,10 +81,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     document.querySelector(`[name="m2-destination"][value="${next}"]`).checked = true;
   }
 
-  function setup(next, target) {
+  function setup(next, target, action = 'bundle') {
     setMode(next);
     machine = target;
-    draft = {action: 'bundle', machine: target};
+    draft = {action, machine: target};
     reviewedPurchase = undefined;
     enrollment = undefined;
     go('setup');
@@ -99,7 +99,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   }
 
   document.querySelectorAll('[data-go]').forEach(button => button.addEventListener('click', () => {
-    if (button.dataset.go === 'setup' && draft?.action !== 'bundle') draft = {action: 'bundle', machine: mode === 'existing' ? machine : undefined};
+    if (button.dataset.go === 'setup' && !['bundle', 'manage'].includes(draft?.action)) {
+      draft = {action: 'bundle', machine: mode === 'existing' ? machine : undefined};
+    }
     go(button.dataset.go);
     refresh();
   }));
@@ -118,7 +120,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     refresh();
   });
   id('m2-review-saved').addEventListener('click', () => {
-    draft = {action: 'bundle', machine};
+    draft = {action: draft?.action === 'manage' ? 'manage' : 'bundle', machine};
     go('plan');
     refresh();
   });
@@ -126,7 +128,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     if (!ready || !confirmed(machine)) return;
     const action = button.dataset.maintenance;
     if (action === 'bundle') {
-      setup('existing', machine);
+      setup('existing', machine, 'manage');
       id('m2-customize').open = true;
       return;
     }
@@ -236,6 +238,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         rentalDraft.machine = rentalDraft.name;
       }
       if (rentalDraft?.machine && confirmed(rentalDraft.machine) && draft === rentalDraft) machine = rentalDraft.machine;
+      if (draft?.starting && work(draft.machine).session?.goal?.text === draftGoal()) {
+        draft.starting = false;
+        draft.started = true;
+      }
       if (!machine && view === 'machines') machine = machines.keys().next().value;
       return;
     }
@@ -263,8 +269,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     if (task?.status === 'verifying' && session) return ['Checking health', 'rec'];
     if (task?.status === 'paused' && session) return ['Paused', 'warn'];
     if (task && !task.verdict && task.status !== 'abandoned' && session) return ['Work in progress', 'rec'];
-    if (task?.verdict?.startsWith('Delivered (')) return ['Checks passed', 'ok'];
-    if (task?.verdict) return ['Review findings', 'warn'];
+    const verdict = task?.verdict ?? (!session ? item.target?.latest_work?.verdict : undefined);
+    if (verdict?.startsWith('Delivered (')) return ['Checks passed', 'ok'];
+    if (verdict) return ['Review findings', 'warn'];
     return item.target ? ['Connected profile', 'ok'] : ['Setup pending', 'warn'];
   }
 
@@ -309,13 +316,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     const dashboard = id('m2-dashboard');
     const item = machines.get(machine);
     dashboard.hidden = !item || item.pending;
+    const latest = id('m2-machine-latest');
+    latest.hidden = true;
+    latest.textContent = '';
     if (dashboard.hidden) {
       for (const name of ['name', 'summary', 'live', 'tools']) id(`m2-machine-${name}`).replaceChildren();
       id('m2-active-work').textContent = '';
       return;
     }
     const {session, task, tasks} = work(machine);
-    id('m2-continue').hidden = !session && !task;
+    const outcome = item.target?.latest_work ?? task;
+    id('m2-continue').hidden = !session && !outcome;
+    if (outcome?.verdict) {
+      latest.textContent = `Latest check · ${outcome.verdict}`;
+      latest.hidden = false;
+    } else if (outcome && !session) {
+      latest.textContent = outcome.status === 'abandoned' ? 'Latest work stopped.' : 'Latest work ended before checks finished.';
+      latest.hidden = false;
+    }
     id('m2-machine-name').textContent = machine;
     id('m2-machine-summary').textContent = item.bought ? 'Rented server' : 'Your existing machine';
     const [text, tone] = machineBadge(item, {session, task});
@@ -338,7 +356,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     const target = draft?.machine ?? machine ?? (mode === 'rent' ? purchase.machine : undefined);
     const {session, task} = work(target);
     const actual = session?.goal?.text ?? (typeof task?.goal === 'string' ? task.goal : undefined);
-    const pendingDraft = draft && draftGoal() !== actual;
+    const pendingDraft = draft && (session ? draftGoal() !== actual : !draft.started);
+    const toolPlan = action === 'bundle' || action === 'manage';
     const selected = selectTools();
     if (bundleSignature !== selected.map(tool => tool.id).join(',')) {
       bundleSignature = selected.map(tool => tool.id).join(',');
@@ -352,20 +371,21 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         : 'Choose or connect a machine to continue.';
     const list = id('m2-plan-tools');
     list.replaceChildren();
-    if (action === 'bundle' && (!actual || pendingDraft)) {
+    if (toolPlan && (!actual || pendingDraft)) {
       for (const tool of selected) pill(appendText(list, 'li', ''), tool.name, tool.id === 'hermes' ? 'rec' : 'ok');
     }
     const approvals = mode === 'rent' && !confirmed(target)
       ? 'Review the server price and approve the order. You pay its invoice in your wallet. You also review access and what will be installed.'
       : action === 'repair' ? 'Review the diagnosis and proposed fix before approving any change or restart.'
         : action === 'health' ? 'Start with your approval for read-only checks. The goal asks for a report of anything that needs attention.'
-          : 'Approve the connection, then review what will be installed and the checks that confirm it.';
+          : action === 'manage' ? 'Review the selected tools and any proposed changes before approving them.'
+            : 'Approve the connection, then review what will be installed and the checks that confirm it.';
     id('m2-plan-approvals').textContent = pendingDraft && session ? `End the current work session before starting this plan. ${approvals}` : approvals;
     id('m2-open-setup').hidden = Boolean(confirmed(target) || reviewedPurchase || currentPurchase());
     id('m2-plan-goal').hidden = !draft && !actual;
     id('m2-goal-text').textContent = actual && !pendingDraft ? actual : draft ? draftGoal() : '';
     id('m2-plan-goal').firstElementChild.textContent = actual && !pendingDraft ? 'Saved goal' : 'Goal sent when you start';
-    const observed = pendingDraft && session ? undefined : task;
+    const observed = pendingDraft ? undefined : task ?? machines.get(target)?.target?.latest_work;
     const progress = [
       observed?.pause_reason?.includes('host-key') ? ['Check fingerprint', 'err']
         : confirmed(target) ? ['Machine saved', 'ok']
@@ -377,7 +397,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         : observed?.status === 'verifying' && session ? ['Checking', 'rec'] : ['To do', ''],
     ];
     const rows = [...id('m2-progress').children];
-    rows[1].firstChild.textContent = (action === 'bundle' ? 'Install & Configure' : action === 'repair' ? 'Diagnose & Repair' : 'Inspect machine') + ' ';
+    rows[1].firstChild.textContent = (action === 'bundle' ? 'Install & Configure' : actions[action]) + ' ';
     rows.forEach((row, index) => pill(row.lastElementChild, ...progress[index]));
   }
 
@@ -388,7 +408,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         : report.state === 'lost' || report.state === 'refused' ? 'Vault unavailable' : 'Opening vault';
     pill(badge, vaultText, ready ? 'ok' : report.state === 'lost' || report.state === 'refused' ? 'err' : 'warn');
     tau('store').hidden = ready && view !== 'home';
-    tau('step-task-status').hidden = view === 'machines' || Boolean(machine && report.tasks?.some(task => task.machine !== machine));
+    tau('step-task-status').hidden = view === 'machines';
     const savedMachine = confirmed(machine);
     id('m2-review-saved').hidden = !ready || !savedMachine;
     tau('existing-machine').hidden = savedMachine;
@@ -411,6 +431,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
 
   return {
     sync, render,
+    selectedMachine() { return machine; },
     reviewPurchase() { purchaseReview = true; },
     approvePurchase(name) {
       if (draft?.action === 'bundle' && mode === 'rent' && view === 'plan' && !confirmed(name)) {
@@ -431,6 +452,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       return true;
     },
     startWork(name) {
+      if (draft?.machine === name) draft.starting = true;
       machine = name;
       go('plan', view !== 'plan');
     },

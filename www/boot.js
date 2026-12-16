@@ -570,7 +570,8 @@ const renderProgress = (store) => {
         ?? (session ? undefined : tasks[0]);
       return {session, task};
     };
-    const draft = Boolean(purchase.selection) && (!purchase.phase || purchase.phase === 'handed_off');
+    const selected = workspace.selectedMachine();
+    const draft = !selected && Boolean(purchase.selection) && (!purchase.phase || purchase.phase === 'handed_off');
     const setupSession = draft ? liveSessions.find(session => {
       if (session.bound_set?.length !== 1) return false;
       const {task} = setupFor(session.bound_set[0]);
@@ -578,7 +579,7 @@ const renderProgress = (store) => {
     }) : undefined;
     const followDraft = draft && !setupSession;
     // A new draft takes over unless a live session still has a setup in progress.
-    const machine = followDraft ? undefined : setupSession?.bound_set[0] ?? purchase.machine
+    const machine = followDraft ? undefined : selected ?? setupSession?.bound_set[0] ?? purchase.machine
       ?? liveSessions.find(session => session.bound_set?.length === 1)?.bound_set[0]
       ?? (targets.length === 1 ? targets[0].machine : undefined);
     const {session, task} = followDraft ? {} : setupFor(machine);
