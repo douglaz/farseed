@@ -111,10 +111,11 @@ class Preparation(unittest.TestCase):
         for name in ('index.html', 'boot.js', 'worker.js'):
             (self.root / 'www' / name).write_text('await fetch(wasmUrl);' if name == 'worker.js' else name)
         (self.root / 'www/ui').mkdir()
-        (self.root / 'www/ui/view.js').write_text('export {};')
+        (self.root / 'www/ui/workspace.js').write_text('export {};')
+        (self.root / 'www/ui/goals.js').write_text('export {};')
         (self.root / 'www/styles.css').write_text('body {}')
         (self.root / 'www/poc-defaults.json').write_text('{}')
-        (self.root / 'www/ui/alias.js').symlink_to('view.js')
+        (self.root / 'www/ui/alias.js').symlink_to('workspace.js')
         self.program('cargo', '''
 import os, pathlib, sys
 if os.environ.get('FAIL_CARGO'): raise SystemExit(23)
@@ -192,7 +193,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         self.assertEqual((root / 'pkg/tau_web.js').read_text(), variant)
         for name in ('index.html', 'boot.js'):
             self.assertEqual((root / name).read_text(), name)
-        for name, content in (('ui/view.js', b'export {};'), ('styles.css', b'body {}')):
+        for name, content in (('ui/workspace.js', b'export {};'), ('styles.css', b'body {}')):
             self.assertEqual((root / name).read_bytes(), content)
             self.assertEqual(gzip.decompress((root / (name + '.gz')).read_bytes()), content)
             self.assertTrue((root / (name + '.br')).is_file())
@@ -310,12 +311,16 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 with patch.object(preparation.ctypes, 'get_errno', return_value=errno.EIO):
                     with self.assertRaises(OSError): preparation.build(self.root, 'served', lock)
             self.bundle('served')
-        source = self.root / 'www/index.html'
-        source.unlink()
-        self.finish(self.start(), 1)
-        self.bundle('served')
-        source.write_text('index.html')
-        self.finish(self.start())
+        for name in ('index.html', 'styles.css', 'ui/workspace.js', 'ui/goals.js'):
+            with self.subTest(missing=name):
+                source = self.root / 'www' / name
+                content = source.read_bytes()
+                source.unlink()
+                try:
+                    self.finish(self.start(), 1)
+                    self.assertEqual((self.root / 'dist/served' / name).read_bytes(), content)
+                finally:
+                    source.write_bytes(content)
 
     def test_foreign_inherited_descriptor_refused(self):
         with (self.root / 'foreign').open('w') as foreign:
