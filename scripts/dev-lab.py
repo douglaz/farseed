@@ -14,7 +14,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-from threading import Event
 import time
 from uuid import uuid4
 
@@ -25,7 +24,6 @@ IMAGE = 'farseed-dev-lab:local'
 LABEL = 'org.farseed.dev-lab'
 CONTROL = '/usr/local/bin/lab-control'
 ED25519 = bytes.fromhex('0000000b7373682d6564323535313900000020')
-STOP = Event()
 stop_signal = 0
 
 
@@ -36,7 +34,6 @@ class LabError(Exception):
 def interrupt(signum, _frame):
     global stop_signal
     stop_signal = stop_signal or signum
-    STOP.set()
 
 
 def parse_args(arguments):
@@ -80,7 +77,7 @@ def owned_containers():
 
 
 def stop_if_requested():
-    if STOP.is_set():
+    if stop_signal:
         raise InterruptedError
 
 
@@ -108,11 +105,15 @@ def ensure_image(build):
     if not build:
         raise LabError(f'local image missing; prepare it with docker build -t {IMAGE} scripts/dev-lab')
     with process([*DOCKER, 'build', '--tag', IMAGE, 'scripts/dev-lab']) as child:
-        while child.poll() is None:
-            STOP.wait(0.2)
+        while True:
             stop_if_requested()
-        if child.returncode:
-            raise LabError(f'Docker build exited {child.returncode}')
+            try:
+                status = child.wait(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if status:
+            raise LabError(f'Docker build exited {status}')
 
 
 def ssh_port(publication):
@@ -132,7 +133,7 @@ def wait_for_ssh(port):
                     return
         except OSError:
             pass
-        STOP.wait(0.15)
+        time.sleep(0.15)
     raise LabError('SSH target did not become ready')
 
 
