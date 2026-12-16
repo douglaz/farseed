@@ -2,14 +2,19 @@
 import assert from 'node:assert/strict';
 import {readFile, writeFile, mkdtemp, rm} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
-import {join, resolve} from 'node:path';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 
 const boot = await readFile('www/boot.js', 'utf8');
-const prefix = boot.slice(0, boot.indexOf('\nlet worker;'));
+const prefix = boot.slice(0, boot.indexOf('\nlet worker;')).replace(/^import .*;\n/m, '');
+const workspace = (await Promise.all(['goals', 'workspace'].map(name => readFile(`www/ui/${name}.js`, 'utf8'))))
+  .map(source => source.replace(/^import .*;\n/m, '').replace(/^export /gm, '')).join('\n');
+const styles = await readFile('www/styles.css', 'utf8');
 const html = (await readFile('www/index.html', 'utf8'))
   .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '')
-  .replace('<script type="module" src="boot.js"></script>', '');
+  .replace('<script type="module" src="boot.js"></script>', '')
+  .replace('<link rel="stylesheet" href="styles.css">', () => `<style>${styles}</style>`);
 function checkCard(expectedWidth) {
   if (innerWidth !== expectedWidth) throw Error(`wrong phone viewport: ${innerWidth}`);
   const check = (ok, label) => { if (!ok) throw Error(label); };
@@ -29,6 +34,8 @@ function checkCard(expectedWidth) {
   const card = () => document.querySelector('[data-task="task-a"]');
   const rows = () => [...card().querySelectorAll('p')].map(p => p.textContent);
   const button = text => [...card().querySelectorAll('button')].find(b=>b.textContent===text);
+  document.querySelector('.view-nav [data-go="plan"]').click();
+  $('progress').closest('details').open = true;
   const renderCard = () => render(store, true);
   const measure = () => ({nodes:card().querySelectorAll('*').length, status:card().querySelector('[data-task-status]').getBoundingClientRect().height,
     help:button('What if I close this page?').getBoundingClientRect().top, resume:button('Resume').getBoundingClientRect().top});
@@ -192,9 +199,11 @@ function checkDemoPage() {
   const decisions = () => sent.filter(request => request.requirements_answer);
   try {
     report();
+    document.querySelector('.view-nav [data-go="setup"]').click();
     const fetchButton = $('provider-catalogue');
     check(!$('step-machine-fold').open && !fetchButton.closest('details') && fetchButton.checkVisibility(),
       'fetch is visible with no offers and Machine options closed, even when another machine action is offered');
+    document.querySelector('.view-nav [data-go="plan"]').click();
     const first = approval(), firstReject = rejection();
     report();
     check(approval() === first && rejection() === firstReject, 'identical reports keep both requirements button nodes');
@@ -275,10 +284,10 @@ function checkDemoPage() {
     worker.generation = originalGeneration;
   }
 }
-const directory = await mkdtemp(resolve('.quietprog-card-'));
+const directory = await mkdtemp(join(tmpdir(), 'quietprog-card-'));
 try {
   // A file URL, stubbed fetch and Worker, and disabled browser networking keep this check offline.
-  const script = `globalThis.setInterval=()=>0; globalThis.Worker=class {postMessage(){}}; globalThis.fetch=async()=>({ok:false});\n${prefix}\nconst worker=firstWorker;\n${checkCard.toString()}\n${checkDemoPage.toString()}\nglobalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage()});`;
+  const script = `globalThis.setInterval=()=>0; globalThis.Worker=class {postMessage(){}}; globalThis.fetch=async()=>({ok:false});\n${workspace}\n${prefix}\nconst worker=firstWorker;\n${checkCard.toString()}\n${checkDemoPage.toString()}\nglobalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage()});`;
   const file = join(directory,'card.html');
   await writeFile(file,html.replace('</body>',()=>`<script type="module">${script.replace(/<\/script/gi,'<\\/script')}</script></body>`));
   const failures=[];
