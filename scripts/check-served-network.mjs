@@ -34,6 +34,9 @@ async function observe(tls, settings) {
   const files = new Map([
     ['/', ['index.html', 'text/html']],
     ['/boot.js', ['boot.js', 'text/javascript']],
+    ['/styles.css', ['styles.css', 'text/css']],
+    ['/ui/workspace.js', ['ui/workspace.js', 'text/javascript']],
+    ['/ui/goals.js', ['ui/goals.js', 'text/javascript']],
     ['/worker.js', ['worker.js', 'text/javascript']],
     ['/pkg/tau_web.js', ['pkg/tau_web.js', 'text/javascript']],
     ['/pkg/tau_web_bg.wasm', ['pkg/tau_web_bg.wasm', 'application/wasm']],

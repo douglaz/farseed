@@ -1,3 +1,5 @@
+import {createWorkspace} from './ui/workspace.js';
+
 // The page sends passphrase and re-entry bytes once and clears fields immediately. The only
 // mnemonic display is the dedicated seed-backup ceremony; lock removes its words and inputs.
 // Begin module loading before page setup or deployment-default reads.
@@ -450,6 +452,7 @@ const render = (store, forceRender = false) => {
   if (['locked', 'none', 'refused'].includes(state)) ceremony = false;
   // The storage note belongs to an open store, after the seed words: nothing on the create or locked screens.
   $('persist').hidden = state !== 'unlocked' || ceremony;
+  workspace.sync(store, ceremony);
   $('session-controls').replaceChildren();
   renderSetup(store);
   renderPoc(store);
@@ -462,10 +465,8 @@ const render = (store, forceRender = false) => {
     unlockPageMarks.card_nodes = slot?.querySelectorAll('*').length ?? 0;
   } else renderTasks(store);
   $('store').dataset.state = state;
-  $('store-state').textContent = texts[state] ?? state;
   $('store-explanation').textContent = state === 'refused'
     ? `The local store is refused: ${store.reason}. Reload the page to try again.` : '';
-  if (store.lifecycle_state) $('store-state').textContent += ` Session state: ${store.lifecycle_state}.`;
   $('create-help').hidden = $('create').hidden = state !== 'none';
   updateCreatePassphrase(state, store.error);
   $('passphrase-field').hidden = state !== 'none' && state !== 'locked';
@@ -473,8 +474,6 @@ const render = (store, forceRender = false) => {
   $('passphrase').enterKeyHint = state === 'none' ? 'next' : 'go';
   $('unlock').hidden = state !== 'locked';
   $('lock').hidden = state !== 'unlocked';
-  if ($('lock').hidden) $('store-disclosure-slot').append($('lifecycle-disclosure'));
-  else $('lifecycle-line').after($('lifecycle-disclosure'));
   const stage = store.seed_backup_stage;
   const active = state === 'unlocked' && typeof stage === 'string' && stage !== 'inactive';
   clearWords();
@@ -527,6 +526,7 @@ const render = (store, forceRender = false) => {
     (button && !button.disabled ? button : history?.querySelector('[data-delivery-details="commands"]'))?.focus({preventScroll: true});
   }
   renderProgress(store);
+  workspace.render();
 };
 
 const progressView = {result: null, rows: new Map(), more: null};
@@ -1165,9 +1165,12 @@ const renderSetup = (store) => {
     end.type = 'button'; end.textContent = 'End session'; end.dataset.endSession = identity;
     end.addEventListener('click', () => { end.disabled = true; worker.postMessage({task: {action: 'end-session', session: identity}}); });
     const binding = [...(store.sessions ?? []), ...(store.endable_sessions ?? [])].find(session => session.identity === identity);
-    paragraph($('session-controls'), `Session for ${(binding?.bound_set ?? []).join(', ')}.`);
-    rawDetails($('session-controls'), {session: identity}, ['session-control', identity]);
-    $('session-controls').append(end);
+    const controls = document.createElement('div');
+    controls.dataset.workMachine = binding?.bound_set?.[0] ?? '';
+    paragraph(controls, `Session for ${(binding?.bound_set ?? []).join(', ')}.`);
+    rawDetails(controls, {session: identity}, ['session-control', identity]);
+    controls.append(end);
+    $('session-controls').append(controls);
   };
   if (store.lifecycle_state === 'reconciling') {
     for (const session of store.endable_sessions ?? []) {
@@ -1208,7 +1211,7 @@ const renderSetup = (store) => {
   }
   for (const machine of approved) {
     const section = document.createElement('section');
-    section.dataset.machine = machine.entry.machine;
+    section.dataset.machine = section.dataset.workMachine = machine.entry.machine;
     paragraph(section, `Machine: ${machine.entry.machine}.`);
     rawDetails(section, {family: machine.family, index: machine.index}, ['machine', machine.entry.machine, 'identity']);
     if (machine.class === null) {
@@ -2167,6 +2170,7 @@ const renderTasks = (store) => {
       !task.proposal.call_id.startsWith('$');
     const card = document.createElement('section');
     card.dataset.task = task.id;
+    card.dataset.workMachine = task.machine;
     card.dataset.cycleTimings = JSON.stringify(task.cycle_timings ?? []);
     card.dataset.replyTools = JSON.stringify(task.reply_tools ?? []);
     const open = entry.summary ? document.createElement('button') : null;
@@ -2574,7 +2578,7 @@ const renderDelivery = (section, machine, store) => {
   const isLive = !delivery.summary && (store.poc_targets ?? []).some(target => target.machine === machine);
   const fixtureBreak = isLive ? (delivery.fixture_limit ?? '').indexOf('. ') : -1;
   const card = document.createElement('section');
-  card.dataset.deliveryCard = machine;
+  card.dataset.deliveryCard = card.dataset.workMachine = machine;
   const heading = document.createElement('h3');
   heading.textContent = `Delivery for ${machine}`;
   card.append(heading);
@@ -2902,7 +2906,9 @@ let providerDisplayedSelection = null;
 let providerDisplayedOrigin = null;
 const providerRequest = action => worker.postMessage({provider_request: action});
 const updateProviderResources = () => {
-  $('provider-resources-field').hidden = !$('provider-offer').value.startsWith('custom:');
+  const custom = $('provider-offer').value.startsWith('custom:');
+  $('provider-resources-field').hidden = !custom;
+  $('provider-resources-field').closest('details').hidden = !custom;
 };
 const readableMoney = (amount, currency) => {
   const unit = currency === 'BTC' ? 'millisats' : `${currency} cents`;
@@ -3005,16 +3011,12 @@ const renderProvider = (store, enabled) => {
   $('provider-key-status').textContent = recorded
     ? (/^[0-9a-f]{64}$/.test(account ?? '') ? `Provider account public identity: ${account}` : 'Provider account recorded; public identity unavailable.')
     : configured ? 'The first provider action creates and keeps one provider account.' : 'The provider is not configured.';
-  const fixed = recorded || Boolean(purchase.phase || purchase.closed);
-  $('provider-existing').hidden = true;
-  $('provider-existing').inert = true;
-  $('provider-existing').open = false;
   $('provider-key').value = '';
   for (const control of $('provider-key-form').elements) control.disabled = true;
-  $('provider-key-form').hidden = fixed;
+  $('provider-key-form').hidden = true;
   const entered = store.provider_configuration?.entered === true;
   $('provider-entered-note').hidden = !entered;
-  $('provider-account-fixed').hidden = !fixed;
+  $('provider-account-fixed').hidden = true;
   const deployed = store.provider_configuration?.relay_deployed === true;
   const relayFold = $('provider-relay-fold');
   relayFold.hidden = !deployed;
@@ -3110,6 +3112,7 @@ const renderProvider = (store, enabled) => {
     }
     providerSelectionDirty = true; $('provider-approve-charge').checked = false;
   }
+  $('provider-selection-form').hidden = !providerCatalogue;
   updateProviderResources();
   if (store.provider_selection_reviewed || renewal) providerSelectionDirty = false;
   const selection = $('provider-selection-view'); selection.replaceChildren();
@@ -3252,11 +3255,14 @@ $('provider-selection-form').addEventListener('submit', event => {
   event.preventDefault();
   try {
     const [kind, id] = $('provider-offer').value.split(':');
-    providerRequest({action: 'select', choice: {offer_id: Number(id), image_id: Number($('provider-image').value), resources: kind === 'custom' ? JSON.parse($('provider-resources').value) : null}});
+    const resources = kind === 'custom' ? JSON.parse($('provider-resources').value) : null;
+    workspace.reviewPurchase();
+    providerRequest({action: 'select', choice: {offer_id: Number(id), image_id: Number($('provider-image').value), resources}});
   } catch { $('step-machine-error').textContent = 'Enter valid custom resource JSON.'; }
 });
 $('provider-approval-form').addEventListener('submit', event => {
   event.preventDefault(); if (providerSelectionDirty) return;
+  workspace.approvePurchase($('provider-machine').value);
   providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: $('provider-relay').value, class_answer: $('provider-class').value, approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
 });
 $('provider-close').addEventListener('click', () => providerRequest({action: 'close'}));
@@ -3334,7 +3340,14 @@ const templateControls = (parent, template, draft) => {
 
 const startInputs = (row, machine, initialGoal = '', documentSource = true, creditMode = false, templates = [], defaultTemplateSelected = false, controlCenterStarted = false) => {
   const goal = document.createElement('textarea'); if (creditMode) goal.dataset.creditGoal = machine; goal.dataset.startGoal = machine;
-  goal.setAttribute('aria-label', 'Goal before Start session'); goal.value = creditGoalDrafts.get(machine) ?? initialGoal;
+  const suggested = workspace.goalFor(machine);
+  goal.setAttribute('aria-label', 'Goal before Start session');
+  goal.value = suggested ?? creditGoalDrafts.get(machine) ?? initialGoal;
+  if (suggested !== undefined) {
+    goal.readOnly = true;
+    detailFold(row, 'Review the goal for this work', ['start-goal', machine]).append(goal);
+    return () => ({goal: goal.value, document_source: null});
+  }
   goal.addEventListener('input', () => creditGoalDrafts.set(machine, goal.value));
   const source = document.createElement('input'); source.type = 'url'; source.dataset.documentSource = '';
   source.setAttribute('aria-label', 'Optional document source (https URL)');
@@ -3392,10 +3405,12 @@ const renderPoc = (store) => {
   targets.replaceChildren();
   for (const target of store.poc_targets ?? []) {
     const row = document.createElement('section');
+    row.dataset.workMachine = target.machine;
     paragraph(row, `${target.machine} is ready for setup.`);
-    paragraph(row, `Connect to ${target.host} on port ${target.port} as ${target.user}. ${target.elevation === 'sudo -n' ? 'Commands can use administrator access without a password.' : target.elevation === 'none' ? 'Commands use this login’s normal access.' : 'Open Details for command access settings.'}`);
-    paragraph(row, `Trusted machine host key: ${target.pin}`);
-    rawDetails(row, target, ['target', target.machine]);
+    const connection = detailFold(row, 'Connection details', ['target-connection', target.machine]);
+    paragraph(connection, `Connect to ${target.host} on port ${target.port} as ${target.user}. ${target.elevation === 'sudo -n' ? 'Commands can use administrator access without a password.' : target.elevation === 'none' ? 'Commands use this login’s normal access.' : 'Open Details for command access settings.'}`);
+    paragraph(connection, `Trusted machine host key: ${target.pin}`);
+    rawDetails(connection, target, ['target', target.machine]);
     if (target.file_access_available) renderMachineFiles(row, target.machine, enabled, worker);
     else if (target.file_access_unavailable_message) paragraph(row, target.file_access_unavailable_message);
     const liveSession = (store.sessions ?? []).find(session => session.session_state !== 'ended' && (session.bound_set ?? []).includes(target.machine));
@@ -3449,14 +3464,16 @@ const renderPoc = (store) => {
       button.type = 'button';
       button.disabled = !enabled || (kind === 'poc_bind' && (useCredit ? !store.credit?.can_start : !store.poc_configuration?.configuration));
       button.textContent = `${label} ${target.machine}`;
+      if (kind === 'poc_bind') button.dataset.m2Start = '';
       button.addEventListener('click', () => {
         button.disabled = true;
+        if (kind === 'poc_bind') workspace.startWork(target.machine);
+        else foldChoices.set('task', true);
         if (kind === 'poc_bind' && useCredit) worker.postMessage({credit_request:{action:'start',machine:target.machine,...inputs(),endpoint:$('poc-endpoint').value,model:$('poc-model').value}});
         else worker.postMessage({ [kind]: { machine: target.machine, ...(kind === 'poc_bind' ? inputs() : {}) } });
       });
       if (kind === 'poc_bind') startDisclosure(row);
-      const actions = kind === 'poc_public_keys' ? detailFold(row, `More for ${target.machine}`, ['target-more', target.machine]) : row;
-      actions.append(button);
+      row.append(button);
     }
     for (const session of store.sessions ?? []) {
       if (!session.credit_backed || session.session_state === 'ended' || !(session.bound_set ?? []).includes(target.machine)) continue;
@@ -3520,6 +3537,7 @@ $('poc-inference-form').addEventListener('submit', event => {
 });
 $('poc-target-form').addEventListener('submit', event => {
   event.preventDefault();
+  workspace.enroll($('poc-machine').value);
   worker.postMessage({ poc_enroll: {
     target: {
       machine: $('poc-machine').value, relay: $('poc-relay').value,
@@ -3531,6 +3549,11 @@ $('poc-target-form').addEventListener('submit', event => {
     class_answer: $('poc-class').value,
     approve_maintained_access: $('poc-approve-access').checked,
   } });
+});
+const workspace = createWorkspace({
+  refresh: () => render(taskDetailsStore ?? {state: 'starting'}, true),
+  newestFirst: newerTaskFirst,
+  checksPassed: deliveryTaskChecksPassed,
 });
 let worker;
 let firstStart = true;

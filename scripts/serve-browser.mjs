@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import {localBrowserDirectory, localBrowserFlags} from './local-fixture.mjs';
+
+export function serveBrowserHarness(root, temp, children) {
+  function lineReader(stream, onLine) {
+    createInterface({input: stream}).on('line', onLine);
+  }
+
+  // The stack, through the documented entry point, until its ready line.
+  async function startServe(args) {
+    const child = spawn(join(root, 'scripts/reproduce-local.sh'), ['serve', ...args],
+      {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
+    children.add(child);
+    const serve = {child, lines: [], waiters: []};
+    const record = line => {
+      if (!line.startsWith('Synthetic inference key ')) console.log(`  serve | ${line}`);
+      serve.lines.push(line);
+      for (const waiter of [...serve.waiters]) if (waiter.test(line)) {serve.waiters.splice(serve.waiters.indexOf(waiter), 1);waiter.done(line);}
+    };
+    lineReader(child.stdout, record);
+    lineReader(child.stderr, record);
+    serve.next = (test, limit = 120000) => new Promise((done, fail) => {
+      const found = serve.lines.find(test);
+      if (found) return done(found);
+      const timer = setTimeout(() => fail(Error('serve output did not arrive')), limit);
+      serve.waiters.push({test, done: line => {clearTimeout(timer);done(line);}});
+      child.once('exit', code => fail(Error(`serve exited early (${code})`)));
+    });
+    const field = prefix => serve.lines.find(line => line.startsWith(prefix))?.slice(prefix.length);
+    // Without --no-build the wrapper builds first.
+    await serve.next(line => line.startsWith('Local certificate public-key pins '), 900000);
+    serve.addresses = JSON.parse(field('Fixture listeners '));
+    serve.settings = JSON.parse(field('Fixture settings '));
+    serve.options = JSON.parse(field('Serve options '));
+    serve.inference = field('Synthetic inference key ');
+    serve.pins = field('Local certificate public-key pins ').split(',');
+    return serve;
+  }
+
+  async function stopServe(serve) {
+    const exited = once(serve.child, 'exit');
+    serve.child.kill('SIGINT');
+    const [code] = await exited;
+    children.delete(serve.child);
+    const final = serve.lines.find(line => line.startsWith('Fixture SSH server on this computer '));
+    return {code, status: final && JSON.parse(final.slice('Fixture SSH server on this computer '.length))};
+  }
+
+  async function browserFor(serve, profile, {captureIssues = false} = {}) {
+    const pagePort = Number(new URL(serve.addresses.page).port);
+    const browser = spawn(process.env.CHROME, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
+      '--disable-component-update', '--disable-sync', '--disable-default-apps', '--no-first-run', '--remote-debugging-port=0',
+      `--ignore-certificate-errors-spki-list=${serve.pins.join(',')}`, ...localBrowserFlags(pagePort), `--user-data-dir=${profile}`,
+      'about:blank'], {stdio: ['ignore', 'ignore', 'pipe'], ...localBrowserDirectory(temp)});
+    children.add(browser);
+    const endpoint = await new Promise((done, fail) => {
+      let output = '';
+      browser.stderr.on('data', chunk => {output = (output + chunk).slice(-8192);const found = output.match(/DevTools listening on (ws:\/\/\S+)/);if (found) done(found[1]);});
+      browser.once('exit', code => fail(Error(`browser exited (${code})`)));
+    });
+    assert.equal(new URL(endpoint).hostname, '127.0.0.1');
+    const socket = new WebSocket(endpoint);
+    await once(socket, 'open');
+    let sequence = 0;
+    const issues = [];
+    const calls = new Map();
+    socket.addEventListener('message', event => {
+      const message = JSON.parse(event.data), call = calls.get(message.id);
+      if (call) {calls.delete(message.id);message.error ? call.fail(Error(`browser command failed: ${message.error.message}`)) : call.done(message.result);}
+      if (captureIssues && message.method === 'Runtime.exceptionThrown') issues.push('uncaught page error');
+      if (captureIssues && message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') issues.push('console error');
+      if (captureIssues && message.method === 'Log.entryAdded' && message.params.entry.level === 'error') issues.push('browser error');
+    });
+    const call = (method, params = {}, sessionId) => new Promise((done, fail) => {
+      const id = ++sequence;calls.set(id, {done, fail});socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}));
+    });
+    const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
+    const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
+    await call('Page.enable', {}, sessionId);
+    if (captureIssues) {
+      await call('Runtime.enable', {}, sessionId);
+      await call('Log.enable', {}, sessionId);
+    }
+    // The same page-side capture the provisioning check uses: worker reports and fixture events.
+    await call('Page.addScriptToEvaluateOnNewDocument', {source: `window.reports=[];window.events=[];window.workers=[];const Original=Worker;window.Worker=class extends Original{constructor(...args){super(...args);workers.push(this);this.addEventListener('message',e=>{if(e.data.store)reports.push(e.data.store);else if(Object.keys(e.data).some(k=>k.startsWith('fixture_'))){events.push(e.data);e.stopImmediatePropagation();}});}};`}, sessionId);
+    const evaluate = async expression => {
+      const result = await call('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true}, sessionId);
+      if (result.exceptionDetails) throw Error(`page evaluation failed: ${result.exceptionDetails.exception?.description?.split('\n', 1)[0]}`);
+      return result.result.value;
+    };
+    const invoke = (fn, ...args) => evaluate(`(${fn.toString()})(...${JSON.stringify(args)})`);
+    const wait = (expression, limit = 60000) => evaluate(`new Promise((resolve,reject)=>{const started=performance.now();const poll=()=>{const result=(${expression});if(result)return resolve(result);if(performance.now()-started>${limit})return reject(Error('fixture wait'));setTimeout(poll,25);};poll();})`);
+    const report = () => evaluate('reports.at(-1)');
+    const close = async () => {
+      const exited = once(browser, 'exit');
+      await Promise.race([call('Browser.close').catch(() => {}), exited]);
+      await exited;
+      children.delete(browser);
+      socket.close();
+    };
+    return {call, sessionId, evaluate, invoke, wait, report, close, issues, click: selector => invoke(s => document.querySelector(s).click(), selector)};
+  }
+
+  return {startServe, stopServe, browserFor};
+}

@@ -16,7 +16,8 @@ import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {localBrowserDirectory, localBrowserFlags, stopFixture} from './local-fixture.mjs';
+import {stopFixture} from './local-fixture.mjs';
+import {serveBrowserHarness} from './serve-browser.mjs';
 import {machineHostKey, parseServeOptions} from './serve-options.mjs';
 import {readLiveAsset} from './live-www.mjs';
 
@@ -29,59 +30,16 @@ if (args.length && !quick && !devLab) {
 }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const tracer = process.env.TAU_POC_TRACER ?? join(root, process.env.CARGO_TARGET_DIR || 'target', 'debug/tracer');
+const tracer = process.env.TAU_POC_TRACER ?? resolve(root, process.env.CARGO_TARGET_DIR || 'target', 'debug/tracer');
 const setupCommand = (await readFile(join(root, 'tracer/testdata/reproduction-setup.sh'), 'utf8')).trimEnd();
 const listeners = 'ss -H -n -l -t -u';
 const delivered = 'Delivered (service and TCP checks only)';
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const temp = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'serve-options-'));
 const children = new Set();
+const {startServe, stopServe, browserFor} = serveBrowserHarness(root, temp, children);
 let passed = 0;
 const pass = label => {passed++;console.log(`PASS ${label}`);};
-
-function lineReader(stream, onLine) {
-  createInterface({input: stream}).on('line', onLine);
-}
-
-// The stack, through the documented entry point, until its ready line.
-async function startServe(args) {
-  const child = spawn(join(root, 'scripts/reproduce-local.sh'), ['serve', ...args],
-    {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
-  children.add(child);
-  const serve = {child, lines: [], waiters: []};
-  const record = line => {
-    console.log(`  serve | ${line}`);
-    serve.lines.push(line);
-    for (const waiter of [...serve.waiters]) if (waiter.test(line)) {serve.waiters.splice(serve.waiters.indexOf(waiter), 1);waiter.done(line);}
-  };
-  lineReader(child.stdout, record);
-  lineReader(child.stderr, record);
-  serve.next = (test, limit = 120000) => new Promise((done, fail) => {
-    const found = serve.lines.find(test);
-    if (found) return done(found);
-    const timer = setTimeout(() => fail(Error('serve output did not arrive')), limit);
-    serve.waiters.push({test, done: line => {clearTimeout(timer);done(line);}});
-    child.once('exit', code => fail(Error(`serve exited early (${code})`)));
-  });
-  const field = prefix => serve.lines.find(line => line.startsWith(prefix))?.slice(prefix.length);
-  // Without --no-build the wrapper builds first.
-  await serve.next(line => line.startsWith('Local certificate public-key pins '), 900000);
-  serve.addresses = JSON.parse(field('Fixture listeners '));
-  serve.settings = JSON.parse(field('Fixture settings '));
-  serve.options = JSON.parse(field('Serve options '));
-  serve.inference = field('Synthetic inference key ');
-  serve.pins = field('Local certificate public-key pins ').split(',');
-  return serve;
-}
-
-async function stopServe(serve) {
-  const exited = once(serve.child, 'exit');
-  serve.child.kill('SIGINT');
-  const [code] = await exited;
-  children.delete(serve.child);
-  const final = serve.lines.find(line => line.startsWith('Fixture SSH server on this computer '));
-  return {code, status: final && JSON.parse(final.slice('Fixture SSH server on this computer '.length))};
-}
 
 // HTTPS to a fixture listener as the lane tooling sends it: the TLS socket's certificate is
 // compared with the printed public-key pin before any request byte is written.
@@ -207,6 +165,7 @@ async function hostMode() {
 }
 
 async function standIn() {
+  const lineReader = (stream, onLine) => createInterface({input: stream}).on('line', onLine);
   const child = spawn(tracer, ['poc-fixtures', 'purchase'], {stdio: ['pipe', 'pipe', 'inherit']});
   children.add(child);
   const responses = [], pending = [];
@@ -225,53 +184,6 @@ async function standIn() {
   const key = scanned.split(' ').slice(1, 3).join(' ');
   assert.notEqual(key, info.host_key, 'the stand-in presents its own key, not the fixture pin');
   return {child, control, info, key, endpoint: `127.0.0.1:${info.port}`};
-}
-
-async function browserFor(serve, profile) {
-  const pagePort = Number(new URL(serve.addresses.page).port);
-  const browser = spawn(process.env.CHROME, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
-    '--disable-component-update', '--disable-sync', '--disable-default-apps', '--no-first-run', '--remote-debugging-port=0',
-    `--ignore-certificate-errors-spki-list=${serve.pins.join(',')}`, ...localBrowserFlags(pagePort), `--user-data-dir=${profile}`,
-    'about:blank'], {stdio: ['ignore', 'ignore', 'pipe'], ...localBrowserDirectory(temp)});
-  children.add(browser);
-  const endpoint = await new Promise((done, fail) => {
-    let output = '';
-    browser.stderr.on('data', chunk => {output = (output + chunk).slice(-8192);const found = output.match(/DevTools listening on (ws:\/\/\S+)/);if (found) done(found[1]);});
-    browser.once('exit', code => fail(Error(`browser exited (${code})`)));
-  });
-  assert.equal(new URL(endpoint).hostname, '127.0.0.1');
-  const socket = new WebSocket(endpoint);
-  await once(socket, 'open');
-  let sequence = 0;
-  const calls = new Map();
-  socket.addEventListener('message', event => {
-    const message = JSON.parse(event.data), call = calls.get(message.id);
-    if (call) {calls.delete(message.id);message.error ? call.fail(Error(`browser command failed: ${message.error.message}`)) : call.done(message.result);}
-  });
-  const call = (method, params = {}, sessionId) => new Promise((done, fail) => {
-    const id = ++sequence;calls.set(id, {done, fail});socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}));
-  });
-  const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
-  const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
-  await call('Page.enable', {}, sessionId);
-  // The same page-side capture the provisioning check uses: worker reports and fixture events.
-  await call('Page.addScriptToEvaluateOnNewDocument', {source: `window.reports=[];window.events=[];window.workers=[];const Original=Worker;window.Worker=class extends Original{constructor(...args){super(...args);workers.push(this);this.addEventListener('message',e=>{if(e.data.store)reports.push(e.data.store);else if(Object.keys(e.data).some(k=>k.startsWith('fixture_'))){events.push(e.data);e.stopImmediatePropagation();}});}};`}, sessionId);
-  const evaluate = async expression => {
-    const result = await call('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true}, sessionId);
-    if (result.exceptionDetails) throw Error(`page evaluation failed: ${result.exceptionDetails.exception?.description?.split('\n', 1)[0]}`);
-    return result.result.value;
-  };
-  const invoke = (fn, ...args) => evaluate(`(${fn.toString()})(...${JSON.stringify(args)})`);
-  const wait = (expression, limit = 60000) => evaluate(`new Promise((resolve,reject)=>{const started=performance.now();const poll=()=>{const result=(${expression});if(result)return resolve(result);if(performance.now()-started>${limit})return reject(Error('fixture wait'));setTimeout(poll,25);};poll();})`);
-  const report = () => evaluate('reports.at(-1)');
-  const close = async () => {
-    const exited = once(browser, 'exit');
-    await Promise.race([call('Browser.close').catch(() => {}), exited]);
-    await exited;
-    children.delete(browser);
-    socket.close();
-  };
-  return {call, sessionId, evaluate, invoke, wait, report, close, click: selector => invoke(s => document.querySelector(s).click(), selector)};
 }
 
 // Buys the fixture machine through the page and waits for the handoff to its target: the fixed
@@ -580,9 +492,14 @@ async function liveAssets() {
   await writeFile(join(temp, 'dist/tracer/pkg/tau_web.js'), 'compiled');
   const css = join(temp, 'www/site style.css');
   await writeFile(css, 'body {}');
+  await mkdir(join(temp, 'www/ui'));
+  await writeFile(join(temp, 'www/ui/view.js'), 'export {};');
   await symlink(join(temp, 'dist/tracer/pkg/tau_web.js'), join(temp, 'www/out.js'));
   assert.equal((await readLiveAsset('/pkg/tau_web.js', temp)).data.toString(), 'compiled');
   assert.equal((await readLiveAsset('/site%20style.css', temp)).contentType, 'text/css');
+  const module = await readLiveAsset('/ui/view.js', temp);
+  assert.equal(module.contentType, 'text/javascript');
+  assert.equal(module.data.toString(), 'export {};');
   await writeFile(css, 'main {}');
   assert.equal((await readLiveAsset('/site%20style.css?reload', temp)).data.toString(), 'main {}');
   for (const path of ['/out.js', '/pkg/../site%20style.css', '/%2e%2e/site%20style.css', '/%5csite%20style.css', '/%ZZ']) {
