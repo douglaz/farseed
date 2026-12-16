@@ -138,11 +138,15 @@ fn poc_targets_atomic_encrypted_enrollment_replay_and_public_identity() {
 }
 
 #[test]
-fn poc_targets_idempotent_immutable_and_replayed_rebinding() {
+fn poc_targets_refuse_duplicate_names_and_preserve_replayed_binding() {
     let mut store = ready();
     enroll(&mut store);
     let before = store.storage.files();
-    enroll(&mut store);
+    assert!(
+        block_on(store.poc_enroll(enrollment()))
+            .unwrap_err()
+            .contains("name already in use")
+    );
     assert_eq!(store.storage.files(), before);
     for field in [
         "host",
@@ -175,11 +179,61 @@ fn poc_targets_idempotent_immutable_and_replayed_rebinding() {
     }
     let first = block_on(store.poc_bind("machine-a")).unwrap();
     let mut successor = reopen(&store).unwrap();
-    enroll(&mut successor);
+    assert!(block_on(successor.poc_enroll(enrollment())).is_err());
     let next = block_on(successor.poc_bind("machine-a")).unwrap();
     assert_eq!(first, next);
     assert_eq!(successor.allocation().next_unused().machines, 1);
     assert_eq!(successor.allocation().next_unused().passes, 1);
+}
+
+#[test]
+fn poc_targets_multi_machine_reentry_preserves_authority_and_history() {
+    let mut store = ready();
+    let first_approval = store.records().end;
+    enroll(&mut store);
+    let begin = |store: &mut Store<MemoryStorage>, machine, goal: &str| {
+        let session = block_on(store.poc_bind(machine)).unwrap();
+        block_on(store.enter_goal(&session, goal.into(), None)).unwrap();
+        block_on(store.poc_start(&session)).unwrap()
+    };
+    let first = begin(&mut store, "machine-a", "Check health");
+    block_on(store.end_session(&first.start_session)).unwrap();
+    let mut second = enrollment();
+    second.target.machine = "machine-b".into();
+    second.target.pin = format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode([4; 32])
+    );
+    second.class_answer = ClassAnswer::NotSure;
+    let second_approval = store.records().end;
+    block_on(store.poc_enroll(second)).unwrap();
+    let other = begin(&mut store, "machine-b", "Manage tools");
+    let mut store = reopen(&store).unwrap();
+    let repair = begin(&mut store, "machine-a", "Diagnose and repair");
+    assert_ne!(first.start_session, repair.start_session);
+    assert_eq!(store.poc_task(&first.id).unwrap().goal, first.goal);
+    assert_eq!(store.poc_task(&other.id).unwrap().goal, other.goal);
+    assert_eq!(store.exposure_ledger.len(), 3);
+    assert_eq!(store.allocation().next_unused().machines, 2);
+    assert_eq!(store.allocation().next_unused().passes, 1);
+    let mut public_keys = Vec::new();
+    for (machine, approval, class) in [
+        ("machine-a", first_approval, ClassAnswer::No),
+        ("machine-b", second_approval, ClassAnswer::NotSure),
+    ] {
+        assert_eq!(store.dispatch.entry_setup_approval(machine), Some(approval));
+        assert_eq!(store.dispatch.approved_entries[machine].answer, Some(class));
+        public_keys.push(store.poc_public_keys(machine).unwrap());
+        assert!(crate::poc::targets::resolve(&store, machine).is_ok());
+    }
+    assert_ne!(
+        public_keys[0]["authorized_keys"],
+        public_keys[1]["authorized_keys"]
+    );
+    assert_ne!(
+        store.poc_target("machine-a").unwrap().pin,
+        store.poc_target("machine-b").unwrap().pin
+    );
 }
 
 #[test]
@@ -202,11 +256,13 @@ fn poc_targets_prerequisites_collision_and_pass_reuse() {
     assert_eq!(store.allocation().next_unused().passes, 1);
     let mut fixture = ready();
     block_on(fixture.approve_setup(crate::dispatch::fixture_setup())).unwrap();
+    let mut duplicate = enrollment();
+    duplicate.target.machine = "fixture".into();
     let before = fixture.storage.files();
     assert!(
-        block_on(fixture.poc_enroll(enrollment()))
+        block_on(fixture.poc_enroll(duplicate))
             .unwrap_err()
-            .contains("another setup approval")
+            .contains("name already in use")
     );
     assert_eq!(fixture.storage.files(), before);
     let mut history = ready();
@@ -244,7 +300,11 @@ fn poc_targets_append_failure_and_interrupted_enrollment_recover_without_realloc
             "failed append latches"
         );
         let mut successor = reopen(&store).unwrap();
-        enroll(&mut successor);
+        if successor.poc_target("machine-a").is_some() {
+            assert!(block_on(successor.poc_enroll(enrollment())).is_err());
+        } else {
+            enroll(&mut successor);
+        }
         assert_eq!(successor.allocation().next_unused().machines, 1);
         assert_eq!(successor.allocation().next_unused().passes, 1);
         block_on(successor.poc_bind("machine-a")).unwrap();
@@ -463,7 +523,7 @@ fn poc_targets_access_snapshot_revision_is_preserved_and_conflicts_refuse() {
     );
     assert_eq!(recovered.poc_targets["machine-a"].access, access);
     let before = recovered.storage.files();
-    enroll(&mut recovered);
+    assert!(block_on(recovered.poc_enroll(enrollment())).is_err());
     assert_eq!(recovered.storage.files(), before);
     let mut conflict = record;
     conflict.access.revision += 1;

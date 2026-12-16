@@ -3464,16 +3464,33 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             let mut ranks = std::collections::BTreeMap::new();
             let mut latest_on_in_use_machines = std::collections::BTreeMap::new();
             let mut progress_task = None;
+            let mut latest_on_targets = std::collections::BTreeMap::new();
             for (rank, id) in store.poc_creation_order.iter().enumerate() {
                 ranks.insert(id.as_str(), rank);
                 if let Some(task) = store.poc.get(id) {
                     if in_use.contains(task.machine.as_str()) {
                         latest_on_in_use_machines.insert(task.machine.as_str(), id.as_str());
                     }
-                    if progress_machine == Some(task.machine.as_str())
-                        && !crate::poc::key_renewal::is_renewal(task)
+                    if !crate::poc::key_renewal::is_renewal(task) {
+                        if progress_machine == Some(task.machine.as_str()) {
+                            progress_task = Some(id.as_str());
+                        }
+                        if store.poc_targets.contains_key(&task.machine) {
+                            latest_on_targets.insert(task.machine.as_str(), task);
+                        }
+                    }
+                }
+            }
+            if !latest_on_targets.is_empty()
+                && let Some(targets) = report["poc_targets"].as_array_mut()
+            {
+                for target in targets {
+                    if let Some(task) = target["machine"]
+                        .as_str()
+                        .and_then(|name| latest_on_targets.get(name))
                     {
-                        progress_task = Some(id.as_str());
+                        target["latest_work"] =
+                            json!({"status":task.status,"verdict":task.verdict});
                     }
                 }
             }

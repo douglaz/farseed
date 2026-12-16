@@ -1036,7 +1036,7 @@ impl<S: Storage> Store<S> {
         })
         .await
     }
-    // Only completed procurements may precede another purchase in this store.
+    // An outstanding purchase still owns the purchase flow. Enrolled targets can coexist.
     fn procurement_can_start(&self) -> bool {
         self.procurement.as_ref().is_none_or(|p| p.target.is_some())
             && self
@@ -1044,15 +1044,7 @@ impl<S: Storage> Store<S> {
                 .approved_entries
                 .iter()
                 .all(|(machine, entry)| {
-                    self.completed_purchases
-                        .iter()
-                        .chain(self.procurement.iter())
-                        .any(|p| {
-                            p.machine == *machine
-                                && p.identity == entry.approved.identity
-                                && p.target.as_ref() == self.poc_target(machine)
-                                && p.target.is_some()
-                        })
+                    self.poc_target_matches_identity(machine, &entry.approved.identity)
                 })
             && self
                 .poc_targets
@@ -2248,7 +2240,7 @@ impl<S: Storage> Store<S> {
             self.dispatch.associations.retain(|a| a.entry != p.machine);
             self.dispatch.current_installations.remove(&p.machine);
             self.dispatch.setup_approval = None;
-            self.dispatch.purchase_approvals.remove(&p.machine);
+            self.dispatch.poc_approvals.remove(&p.machine);
             self.provider_origin = p.origin.clone();
             self.procurement = None;
             self.procurement_selection = None;
@@ -2360,7 +2352,7 @@ impl<S: Storage> Store<S> {
         approved: ApprovedEntry,
     ) -> Result<(), String> {
         if matches!(record, Record::Approved(_)) {
-            dispatch.apply_poc_purchase(allocation, approved, purchase.class_answer)?;
+            dispatch.apply_poc_machine(allocation, approved, purchase.class_answer)?;
         } else {
             let old = dispatch
                 .approved_entries
@@ -2385,7 +2377,7 @@ impl<S: Storage> Store<S> {
         }
         dispatch.setup_approval = Some(number);
         dispatch
-            .purchase_approvals
+            .poc_approvals
             .insert(purchase.machine.clone(), number);
         Ok(())
     }

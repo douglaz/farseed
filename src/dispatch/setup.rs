@@ -197,13 +197,13 @@ pub enum BindingRefusal {
 
 impl Dispatch {
     pub(crate) fn entry_setup_approval(&self, machine: &str) -> Option<u64> {
-        self.purchase_approvals
+        self.poc_approvals
             .get(machine)
             .copied()
             .or(self.setup_approval)
     }
-    /// Procurement has its own exact charge approval and no satoshi conversion or totals.
-    pub(crate) fn apply_poc_purchase(
+    /// PoC machines have individual approvals with their own cost terms.
+    pub(crate) fn apply_poc_machine(
         &mut self,
         allocation: &mut Metadata,
         approved: ApprovedEntry,
@@ -212,7 +212,7 @@ impl Dispatch {
         if self.approved_entries.contains_key(&approved.entry.machine)
             || approved.identity.family != Family::Machines
         {
-            return Err("purchase requires a new machine name and identity".into());
+            return Err("setup requires a new machine name and identity".into());
         }
         approved
             .access

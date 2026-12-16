@@ -1790,7 +1790,7 @@ fn provisioning_unpaid_unknown_payment_and_boot_cannot_handoff_or_overwrite_a_ta
 }
 
 #[test]
-fn provisioning_existing_enrolled_machine_cannot_be_replaced_by_a_purchase() {
+fn poc_targets_existing_machine_coexists_with_purchase_without_name_collision() {
     let mut s = ready();
     let mut api = Fixture::new(false);
     let target = TargetRecord {
@@ -1813,23 +1813,48 @@ fn provisioning_existing_enrolled_machine_cannot_be_replaced_by_a_purchase() {
         approve_maintained_access: true,
     }))
     .unwrap();
+    let original_approval = s.dispatch.entry_setup_approval("existing");
     let mut loaded = reopen(&s);
-    assert!(
-        block_on(loaded.procurement_select(
-            &mut api,
-            Choice {
-                offer_id: 1,
-                image_id: 3,
-                resources: None
-            }
-        ))
-        .is_err()
-    );
-    assert!(block_on(loaded.procurement_approve(&mut api, approval())).is_err());
+    loaded.provider_origin = FIXTURE_ORIGIN.into();
+    block_on(loaded.procurement_select(
+        &mut api,
+        Choice {
+            offer_id: 1,
+            image_id: 3,
+            resources: None,
+        },
+    ))
+    .unwrap();
+    let mut collision = approval();
+    collision.machine = "existing".into();
+    assert!(block_on(loaded.procurement_approve(&mut api, collision)).is_err());
     assert!(loaded.procurement.is_none());
-    assert_eq!(loaded.poc_target("existing"), Some(&target));
-    assert_eq!(api.count("POST /api/v1/ssh-key"), 0);
     assert_eq!(api.count("POST /api/v1/vm"), 0);
+    block_on(loaded.procurement_approve(&mut api, approval())).unwrap();
+    let mut another = target.clone();
+    another.machine = "another".into();
+    block_on(loaded.poc_enroll(super::super::poc_targets::Enrollment {
+        target: another.clone(),
+        approve_existing: true,
+        class_answer: ClassAnswer::No,
+        approve_maintained_access: true,
+    }))
+    .unwrap();
+    assert!(issue_invoice(&mut loaded, &mut api).is_err());
+    api.payments[0]["is_paid"] = true.into();
+    block_on(loaded.procurement_resume(&mut api, false)).unwrap();
+    let loaded = reopen(&loaded);
+    assert!(loaded.poc_target("machine-a").is_some());
+    assert_eq!(loaded.poc_target("existing"), Some(&target));
+    assert_eq!(loaded.poc_target("another"), Some(&another));
+    assert_eq!(
+        loaded.dispatch.entry_setup_approval("existing"),
+        original_approval
+    );
+    assert_ne!(
+        loaded.dispatch.entry_setup_approval("machine-a"),
+        original_approval
+    );
 }
 
 #[test]
@@ -6964,8 +6989,8 @@ fn assert_approval_state(store: &Store<MemoryStorage>, expected: &Store<MemorySt
         expected.dispatch.setup_approval
     );
     assert_eq!(
-        store.dispatch.purchase_approvals,
-        expected.dispatch.purchase_approvals
+        store.dispatch.poc_approvals,
+        expected.dispatch.poc_approvals
     );
     assert_eq!(
         store.dispatch.approved_entries,

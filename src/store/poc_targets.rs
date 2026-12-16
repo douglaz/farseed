@@ -1,8 +1,7 @@
 //! Atomic existing-machine enrollment, replay and public connection identities.
 use super::*;
 use crate::dispatch::{
-    Access, ApprovedEntry, ClassAnswer, ClassRecord, MachineEntry, Period, RecurringCost,
-    SetupApproval, SetupRecord, Unit,
+    Access, ApprovedEntry, ClassAnswer, MachineEntry, Period, RecurringCost, Unit,
 };
 use crate::poc::targets::TargetRecord;
 
@@ -108,6 +107,12 @@ impl<S: Storage> Store<S> {
 
     pub fn poc_target(&self, machine: &str) -> Option<&TargetRecord> {
         self.poc_targets.get(machine).map(|record| &record.target)
+    }
+
+    pub(super) fn poc_target_matches_identity(&self, machine: &str, identity: &Identity) -> bool {
+        self.poc_targets
+            .get(machine)
+            .is_some_and(|record| &record.machine_identity == identity)
     }
 
     pub(crate) fn hermes_key_installed(&self, key: &super::ai_keys::MachineKey) -> bool {
@@ -310,9 +315,12 @@ impl<S: Storage> Store<S> {
                 Err("stored target is immutable; use a fresh store and a new machine name".into())
             };
         }
-        if let Some(purchase) = &self.procurement {
+        if let Some(purchase) = self
+            .procurement
+            .as_ref()
+            .filter(|p| p.machine == record.target.machine)
+        {
             if purchase.target.as_ref() != Some(&record.target)
-                || purchase.machine != record.target.machine
                 || purchase.identity != record.machine_identity
                 || purchase.relay_identity != record.relay_identity
                 || purchase.class_answer != record.class_answer
@@ -321,12 +329,6 @@ impl<S: Storage> Store<S> {
                 return Err("purchase handoff identity conflicts".into());
             }
             return Ok((self.measured_dispatch_copy(), self.allocation().clone()));
-        }
-        if !self.dispatch.approved_entries.is_empty() || !self.poc_targets.is_empty() {
-            return Err(
-                "existing-machine setup requires a fresh store without another setup approval"
-                    .into(),
-            );
         }
         if self
             .commands
@@ -364,22 +366,7 @@ impl<S: Storage> Store<S> {
             identity: record.machine_identity.clone(),
             access: Some(record.access.clone()),
         };
-        dispatch.apply_setup(
-            &mut allocation,
-            &SetupRecord::Approval(SetupApproval {
-                entries: vec![approved],
-                monthly_sat: 0,
-                annual_sat: 0,
-            }),
-        )?;
-        dispatch.apply_setup(
-            &mut allocation,
-            &SetupRecord::Class(ClassRecord {
-                machine: record.target.machine.clone(),
-                answer: record.class_answer,
-                class: record.class_answer.class(),
-            }),
-        )?;
+        dispatch.apply_poc_machine(&mut allocation, approved, record.class_answer)?;
         if let Some(existing) = eligible_pass(&allocation) {
             if existing != &record.relay_identity {
                 return Err("enrollment relay identity differs from eligible pass".into());
@@ -397,9 +384,6 @@ impl<S: Storage> Store<S> {
 
     pub async fn poc_enroll(&mut self, enrollment: Enrollment) -> Result<(), String> {
         self.authority.ordinary()?;
-        if self.procurement.is_some() {
-            return Err("A purchase already owns this store; Resume that machine.".into());
-        }
         if self.inference.ended {
             return Err("sessions ended".into());
         }
@@ -418,13 +402,12 @@ impl<S: Storage> Store<S> {
         if !enrollment.approve_existing || !enrollment.approve_maintained_access {
             return Err("existing-machine and maintained-access approvals are required".into());
         }
-        if let Some(old) = self.poc_targets.get(&enrollment.target.machine) {
-            if old.target != enrollment.target || old.class_answer != enrollment.class_answer {
-                return Err("stored target and class are immutable; use a fresh store and a new machine name".into());
-            }
-            self.check_bindable_identity(&old.machine_identity, "existing-machine enrollment")?;
-            self.check_bindable_identity(&old.relay_identity, "relay-pass enrollment")?;
-            return Ok(());
+        if self
+            .dispatch
+            .approved_entries
+            .contains_key(&enrollment.target.machine)
+        {
+            return Err("Machine name already in use. Choose a new name.".into());
         }
         let machine_identity = self
             .allocation()
@@ -447,8 +430,10 @@ impl<S: Storage> Store<S> {
             key_card_class: None,
         };
         let (mut dispatch, allocation) = self.poc_projections(&record)?;
-        dispatch.setup_approval = Some(self.next);
-        self.commit(&Event::PocTarget(record.clone())).await?;
+        let number = self.commit(&Event::PocTarget(record.clone())).await?;
+        dispatch
+            .poc_approvals
+            .insert(record.target.machine.clone(), number);
         self.dispatch = dispatch;
         self.allocation = Some(allocation);
         self.poc_targets
@@ -459,12 +444,16 @@ impl<S: Storage> Store<S> {
     pub(super) fn replay_poc_target(&mut self, number: u64, record: &Record) -> Result<(), String> {
         let (mut dispatch, allocation) = self.poc_projections(record)?;
         if !self.poc_targets.contains_key(&record.target.machine) {
-            dispatch.setup_approval = Some(number);
-            if self.procurement.is_some() {
-                dispatch
-                    .purchase_approvals
-                    .insert(record.target.machine.clone(), number);
+            if self
+                .procurement
+                .as_ref()
+                .is_some_and(|p| p.machine == record.target.machine)
+            {
+                dispatch.setup_approval = Some(number);
             }
+            dispatch
+                .poc_approvals
+                .insert(record.target.machine.clone(), number);
         }
         self.dispatch = dispatch;
         self.allocation = Some(allocation);
