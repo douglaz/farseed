@@ -130,16 +130,41 @@ pub fn model_command_fits(command: &str) -> bool {
     ))
 }
 
+pub async fn serve(args: &[&str]) -> Result<(), String> {
+    let mut machine = None;
+    let mut relay_alias = None;
+    let mut pairs = args.chunks_exact(2);
+    for pair in &mut pairs {
+        match pair {
+            ["--machine-ssh", value] if machine.is_none() => {
+                machine = Some(machine_endpoint(value)?)
+            }
+            ["--relay-alias", value]
+                if relay_alias.is_none() && tau_web::poc::targets::valid_relay(value) =>
+            {
+                relay_alias = Some(*value)
+            }
+            _ => return Err("invalid serve fixture option".into()),
+        }
+    }
+    if !pairs.remainder().is_empty() {
+        return Err("missing serve fixture option value".into());
+    }
+    run(Some(LocalCommands::Purchase), machine, relay_alias).await
+}
+
 pub async fn run(
     commands: Option<LocalCommands>,
     machine: Option<SocketAddr>,
+    relay_alias: Option<&str>,
 ) -> Result<(), String> {
     let seen = fixtures::Observed::default();
     let tls = fixtures::tls();
     let inference =
         crate::aggregator::Aggregator::start(tls.acceptor.clone(), tls.cert.clone()).await;
     let sshd = fixtures::sshd_with_commands(seen.clone(), commands).await;
-    let relay = fixtures::relay(seen.clone(), tls.acceptor, vec![], false).await;
+    let relay =
+        fixtures::relay_with_alias(seen.clone(), tls.acceptor, vec![], false, relay_alias).await;
     if matches!(commands, Some(LocalCommands::Reopen)) {
         *relay.fixture_port.lock().unwrap() = Some(sshd.port);
     }

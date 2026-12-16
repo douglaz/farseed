@@ -6,10 +6,66 @@ pub(crate) const REFUSED: &str = "Test build refused a non-local network address
 
 pub(crate) fn check(url: &str) -> Result<(), &'static str> {
     if is_loopback_url(url) {
-        Ok(())
-    } else {
-        Err(REFUSED)
+        return Ok(());
     }
+    #[cfg(all(feature = "tracer", target_arch = "wasm32"))]
+    if plain_url(url) && PUBLIC_FIXTURE.with(|urls| urls.get().is_some_and(|urls| urls.allows(url)))
+    {
+        return Ok(());
+    }
+    Err(REFUSED)
+}
+
+#[cfg(all(feature = "tracer", target_arch = "wasm32"))]
+struct PublicFixture {
+    provider: Option<String>,
+    relay_jobs: Option<String>,
+}
+
+#[cfg(all(feature = "tracer", target_arch = "wasm32"))]
+impl PublicFixture {
+    fn allows(&self, url: &str) -> bool {
+        self.provider.as_deref().is_some_and(|origin| {
+            url.strip_prefix(origin)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }) || self
+            .relay_jobs
+            .as_deref()
+            .is_some_and(|prefix| url.starts_with(prefix))
+    }
+}
+
+#[cfg(all(feature = "tracer", target_arch = "wasm32"))]
+thread_local! {
+    static PUBLIC_FIXTURE: std::cell::OnceCell<PublicFixture> = const { std::cell::OnceCell::new() };
+}
+
+#[cfg(all(feature = "tracer", target_arch = "wasm32"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn test_public_fixture_endpoints(
+    provider: Option<String>,
+    relay: Option<String>,
+) -> Result<(), wasm_bindgen::JsValue> {
+    if provider.as_deref().is_some_and(|origin| {
+        !crate::poc::provisioning::provider_origin(origin)
+            .is_ok_and(|canonical| canonical.strip_suffix('/') == Some(origin))
+    }) || relay
+        .as_deref()
+        .is_some_and(|url| !crate::poc::targets::valid_relay(url))
+    {
+        return Err("Invalid public fixture endpoint.".into());
+    }
+    PUBLIC_FIXTURE.with(|urls| {
+        urls.set(PublicFixture {
+            provider,
+            relay_jobs: relay.map(|url| format!("{url}v1/tcp/")),
+        })
+        .map_err(|_| "Public fixture endpoints already set.".into())
+    })
+}
+
+fn plain_url(url: &str) -> bool {
+    !url.contains('\\') && !url.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 #[cfg(all(feature = "tracer", target_arch = "wasm32"))]
@@ -28,7 +84,7 @@ pub(crate) fn check_https_origin(origin: &str) -> Result<(), &'static str> {
 fn is_loopback_url(url: &str) -> bool {
     // Check the spelling before the browser can repair it. In particular, a
     // backslash, whitespace or userinfo must not change which host is contacted.
-    if url.contains('\\') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if !plain_url(url) {
         return false;
     }
     let Some((scheme, rest)) = url.split_once("://") else {

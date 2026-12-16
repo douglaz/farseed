@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BANNER = 'SYNTHETIC: provider, invoice, payment, model and identities'
 USAGE = ('Usage: scripts/reproduce-local.sh [serve [--machine-ssh HOST:PORT --machine-host-key "ssh-ed25519 <base64>"'
          ' [--machine-user NAME]] [--authorized-key-out FILE] [--credit] [--custom-offer]'
-         ' [--extra-page-origin ORIGIN] [--no-build] [--live-www]]')
+         ' [--extra-page-origin ORIGIN] [--public-page-origin ORIGIN] [--public-provider-origin ORIGIN]'
+         ' [--public-relay-url URL] [--no-build] [--live-www]]')
 PACKAGE_OUTPUTS = ('pkg/tau_web.js', 'pkg/tau_web_bg.wasm')
 WEB_OUTPUTS = ('index.html', 'boot.js', 'worker.js', *PACKAGE_OUTPUTS)
 shutdown_signal = None
@@ -171,8 +172,9 @@ def serve_arguments(options):
         arguments += ['--credit']
     if options['custom_offer']:
         arguments += ['--custom-offer']
-    if options['extra_page_origin']:
-        arguments += ['--extra-page-origin', options['extra_page_origin']]
+    for name in ('extra_page_origin', 'public_page_origin', 'public_provider_origin', 'public_relay_url'):
+        if options.get(name):
+            arguments += ['--' + name.replace('_', '-'), options[name]]
     if options['live_www']:
         arguments.append('--live-www')
     return arguments

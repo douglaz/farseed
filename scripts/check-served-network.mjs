@@ -168,5 +168,5 @@ try {
     model: 'fixture', topup_sat: 1000,
   });
 } finally {
-  await rm(scratch, { recursive: true, force: true });
+  await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
 }

@@ -5,8 +5,9 @@ import {statSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+const PUBLIC_OPTIONS = ['--public-page-origin', '--public-provider-origin', '--public-relay-url'];
 export const SERVE_OPTIONS = ['--machine-ssh', '--machine-host-key', '--machine-user', '--authorized-key-out', '--no-build',
-  '--credit', '--custom-offer', '--extra-page-origin', '--live-www'];
+  '--credit', '--custom-offer', '--extra-page-origin', '--live-www', ...PUBLIC_OPTIONS];
 // Options that take no value.
 const FLAGS = ['--no-build', '--credit', '--custom-offer', '--live-www'];
 const ED25519_PREFIX = Buffer.from('0000000b7373682d6564323535313900000020', 'hex');
@@ -65,6 +66,20 @@ export function extraPageOrigin(text) {
   return text;
 }
 
+function publicEndpoint(name, text) {
+  const relay = name === '--public-relay-url';
+  const scheme = relay ? 'wss:' : 'https:';
+  const url = URL.parse(text);
+  const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  if (!url || url.protocol !== scheme || url.username || url.password || /[?#]/.test(text) || url.hostname.length > 253 ||
+      !url.hostname.split('.').every(part => label.test(part)) || url.port === '0' ||
+      (relay ? url.href !== text || text.length > 2048 || !/^\/(?:[A-Za-z0-9_.-]+\/)*$/.test(url.pathname) :
+        url.origin !== text)) {
+    refuse(`${name} needs a canonical ${relay ? 'WSS URL ending in /' : 'HTTPS origin'} without credentials, query or fragment`);
+  }
+  return text;
+}
+
 export function authorizedKeyOut(text, cwd) {
   if (!text) refuse('--authorized-key-out needs a file name');
   const path = resolve(cwd, text);
@@ -107,6 +122,12 @@ export function parseServeOptions(args, cwd = process.cwd()) {
     extra_page_origin: given.has('--extra-page-origin') ? extraPageOrigin(given.get('--extra-page-origin')) : null,
     live_www: given.has('--live-www'),
   };
+  for (const name of PUBLIC_OPTIONS) {
+    if (given.has(name)) options[name.slice(2).replaceAll('-', '_')] = publicEndpoint(name, given.get(name));
+  }
+  if (options.public_page_origin && options.public_page_origin === options.public_provider_origin) {
+    refuse('public page and provider origins must differ');
+  }
   if (given.has('--machine-ssh')) {
     options.machine_ssh = machineEndpoint(given.get('--machine-ssh')).address;
     if (!given.has('--machine-host-key')) refuse('--machine-ssh needs --machine-host-key "ssh-ed25519 <base64>"');

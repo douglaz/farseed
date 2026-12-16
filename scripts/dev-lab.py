@@ -24,6 +24,7 @@ IMAGE = 'farseed-dev-lab:local'
 LABEL = 'org.farseed.dev-lab'
 CONTROL = '/usr/local/bin/lab-control'
 FAULT_ACTIONS = ('break-config', 'break-service', 'restore-check', 'status')
+ORIGIN_OPTIONS = ('extra_page_origin', 'public_page_origin', 'public_provider_origin', 'public_relay_url')
 ED25519 = bytes.fromhex('0000000b7373682d6564323535313900000020')
 stop_signal = 0
 
@@ -43,7 +44,8 @@ def parse_args(arguments):
     start = modes.add_parser('start', allow_abbrev=False, help='Start the local page and SSH target')
     start.add_argument('--no-build', action='store_true')
     start.add_argument('--live-www', action='store_true')
-    start.add_argument('--extra-page-origin')
+    for name in ORIGIN_OPTIONS:
+        start.add_argument('--' + name.replace('_', '-'))
     fault = modes.add_parser('fault', allow_abbrev=False, help='Change or inspect the target')
     fault.add_argument('container')
     fault.add_argument('kind', choices=FAULT_ACTIONS)
@@ -175,6 +177,11 @@ def sync_key(name, path, previous):
     return key
 
 
+def origin_arguments(options):
+    return [f'--{name.replace("_", "-")}={value}' for name in ORIGIN_OPTIONS
+            if (value := getattr(options, name, None)) is not None]
+
+
 def serve_command(port, key, path, options):
     command = ['scripts/reproduce-local.sh', 'serve', '--machine-ssh', f'127.0.0.1:{port}',
                '--machine-host-key', key, '--machine-user', 'farseed',
@@ -184,17 +191,20 @@ def serve_command(port, key, path, options):
             command.append('--no-build')
         if options.live_www:
             command.append('--live-www')
-        if options.extra_page_origin is not None:
-            command.extend(['--extra-page-origin', options.extra_page_origin])
+        command.extend(origin_arguments(options))
     return command
 
 
-def print_summary(name, page, pins, directory):
+def print_summary(name, page, pins, directory, addresses, options):
     command = [os.environ.get('CHROME') or 'chromium', f'--user-data-dir={directory / "browser"}',
                f'--ignore-certificate-errors-spki-list={",".join(pins)}', '--disable-background-networking',
                '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
                f'--proxy-server={page}', '--disable-quic', '--disable-features=MediaRouter', page]
     print(f'Page {page}\nBrowser {shlex.join(command)}\nContainer {name}', flush=True)
+    for service, advertised in (('page', options.public_page_origin), ('provider', options.public_provider_origin),
+                                ('relay', options.public_relay_url)):
+        if advertised:
+            print(f'Proxy {advertised} to {addresses[service]}', flush=True)
     for action in FAULT_ACTIONS:
         print(f'  scripts/dev-lab.sh fault {name} {action}', flush=True)
 
@@ -250,7 +260,7 @@ def serve(name, port, key, path, options, installed):
                                        'inference': details['Synthetic inference key '], 'key': key}, browser.stdin)
                             browser.stdin.close()
                         else:
-                            print_summary(name, page, pins, path.parent)
+                            print_summary(name, page, pins, path.parent, details['Fixture listeners '], options)
         code = child.wait(timeout=10)
         if smoke:
             expected = {'connections': 0, 'commands': 0}
@@ -312,9 +322,8 @@ def main(arguments):
             print(result.stderr, end='', file=sys.stderr)
             return result.returncode
         smoke = args.mode == 'smoke'
-        if not smoke and args.extra_page_origin is not None:
-            checked = subprocess.run(['node', 'scripts/serve-options.mjs',
-                                      f'--extra-page-origin={args.extra_page_origin}'],
+        if not smoke and (origins := origin_arguments(args)):
+            checked = subprocess.run(['node', 'scripts/serve-options.mjs', *origins],
                                      cwd=ROOT, stdout=subprocess.DEVNULL, timeout=10)
             if checked.returncode:
                 return checked.returncode

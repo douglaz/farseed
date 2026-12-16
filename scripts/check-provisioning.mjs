@@ -18,6 +18,10 @@ import {fixtureAssetType, readLiveAsset} from './live-www.mjs';
 
 const scenario=process.argv[2]??'fixed';
 const serving = scenario === 'serve';
+if (!serving && process.argv.slice(3).some(option => option.startsWith('--public-'))) {
+  console.error('Public endpoints apply only to serve.');
+  process.exit(2);
+}
 let serveOptions = null;
 if (serving) {
   try {
@@ -35,6 +39,9 @@ const devLab = Boolean(machineSsh && serveOptions.machine_user === 'farseed' && 
 const serveCredit = serveOptions?.credit === true;
 const serveCustomOffer = serveOptions?.custom_offer === true;
 const extraPageOrigin = serveOptions?.extra_page_origin ?? null;
+const publicPageOrigin = serveOptions?.public_page_origin ?? null;
+const publicProviderOrigin = serveOptions?.public_provider_origin ?? null;
+const publicRelayUrl = serveOptions?.public_relay_url ?? null;
 const liveWww = serveOptions?.live_www === true;
 // The credit scenarios' fixture as a stand-in credit service, and its settlement terms: a credit
 // invoice stays payable for 15 minutes and a settled sat buys 0.001 USD of credit.
@@ -226,7 +233,12 @@ qualification: try {
   const pem=spawnSync('openssl',['x509','-in',cert,'-pubkey','-noout'],{encoding:'utf8'});check(pem.status===0,'certificate public key');
   const der=spawnSync('openssl',['pkey','-pubin','-outform','DER'],{input:pem.stdout});check(der.status===0,'certificate public encoding');
   const spki=digest(der.stdout).toString('base64');
-  const fixtureArgs = localJourney ? ['poc-fixtures', 'purchase', ...(machineSsh ? ['--machine-ssh', machineSsh] : [])] : ['poc-fixtures'];
+  const fixtureArgs = ['poc-fixtures'];
+  if (serving) {
+    fixtureArgs.push('serve');
+    if (machineSsh) fixtureArgs.push('--machine-ssh', machineSsh);
+    if (publicRelayUrl) fixtureArgs.push('--relay-alias', publicRelayUrl);
+  } else if (localJourney) fixtureArgs.push('purchase');
   fixture=spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer',fixtureArgs,{stdio:['pipe','pipe','inherit']});
   const lines=createInterface({input:fixture.stdout}),responses=[],pending=[];
   lines.on('line',line=>{const value=JSON.parse(line),r=pending.shift();r?r(value):responses.push(value);});
@@ -267,15 +279,20 @@ qualification: try {
     console.log(`Fixture wrote the registered SSH public key to ${path}`);
   };
   let modelScript = null;
+  let creditHandler;
+  const pageCaller = origin => typeof origin === 'string' && (origin === pageOrigin || origin === publicPageOrigin);
   const providerHandler=async(req,res)=>{
+    if (publicProviderOrigin && creditHandler && !req.url.startsWith('/api/') && req.url !== '/inference') {
+      return creditHandler(req, res);
+    }
     if(req.socket.localPort!==provider.address().port)alternateContacts++;
-    const requestOrigin=`https://127.0.0.1:${req.socket.localPort}`;
+    const requestOrigin=publicProviderOrigin ?? `https://127.0.0.1:${req.socket.localPort}`;
     const route=req.method+' '+req.url;counts[route]=count(route)+1;
     try {
       const chunks=[];for await(const chunk of req)chunks.push(chunk);const body=Buffer.concat(chunks);
-      // --extra-page-origin names one more loopback page that may call the fake provider.
-      const callerOrigin=extraPageOrigin!==null&&req.headers.origin===extraPageOrigin?extraPageOrigin:pageOrigin;
-      check(req.headers.origin===callerOrigin,'actual cross-origin fetch Origin');check(!req.headers.cookie,'provider cookies omitted');
+      const callerOrigin = req.headers.origin;
+      check(pageCaller(callerOrigin) || callerOrigin === extraPageOrigin,'actual cross-origin fetch Origin');
+      check(!req.headers.cookie,'provider cookies omitted');
       res.setHeader('Access-Control-Allow-Origin',callerOrigin);res.setHeader('Vary','Origin');
       if(req.method==='OPTIONS'){
         check(req.headers['access-control-request-headers']?.includes('authorization'),'actual authorization preflight');
@@ -421,14 +438,14 @@ qualification: try {
   // page only, as the credit service is.
   let creditOrigin=null;
   if (credit) {
-    creditServer = createServer(tls, async (req, res) => {
+    creditHandler = async (req, res) => {
       const route = `${req.method} ${req.url}`;
       try {
-        if (req.headers.origin !== pageOrigin) {
+        if (!pageCaller(req.headers.origin)) {
           console.log(`Fixture credit request refused: ${route} without the page origin`);
           res.writeHead(403).end();return;
         }
-        res.setHeader('Access-Control-Allow-Origin', pageOrigin);res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Origin', req.headers.origin);res.setHeader('Vary', 'Origin');
         if (req.method === 'OPTIONS') {
           res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE');
           res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type,x-credit-id');
@@ -453,12 +470,14 @@ qualification: try {
         if (!res.headersSent) res.writeHead(400, {'Content-Type':'application/json'}).end(JSON.stringify({error:'fixture credit refusal'}));
         else res.destroy();
       }
-    });
+    };
+    creditServer = createServer(tls, creditHandler);
     creditServer.listen(0, '127.0.0.1');await once(creditServer, 'listening');
     creditOrigin = `https://127.0.0.1:${creditServer.address().port}`;
   }
+  const advertisedCredit = creditOrigin && (publicProviderOrigin ?? creditOrigin);
   if(originCase){alternateProvider=createServer(tls,providerHandler);alternateProvider.listen(0,'127.0.0.1');await once(alternateProvider,'listening');alternateOrigin=`https://127.0.0.1:${alternateProvider.address().port}`;}
-  const injection=`\nimport * as fixtureApi from './pkg/tau_web.js';\nconst fixtureSink=(kind,values)=>postMessage({fixture_sink:{kind,values:values.map(value=>{let json;try{json=JSON.stringify(value);}catch{}return {text:String(value),json};})}});for(const kind of ['log','info','warn','error','debug']){const originalConsole=console[kind].bind(console);console[kind]=(...values)=>{fixtureSink(kind,values);originalConsole(...values);};}self.addEventListener('error',event=>fixtureSink('error',[event.message]));self.addEventListener('unhandledrejection',event=>fixtureSink('rejection',[event.reason]));\n\nconst fixtureSend=self.postMessage.bind(self);self.postMessage=(value,...transfer)=>{if(value?.runtime_retired===true)fixtureSend({fixture_provider_custody:fixtureApi.provider_key_is_set(),fixture_provider_custody_point:'ending_worker'});return fixtureSend(value,...transfer);};const fixtureHolds=new Map();const transportFetch=self.fetch.bind(self);let dispatchControl=null,rollbackClock=false;const fixtureDateNow=Date.now.bind(Date);const observedFetch=(input,init)=>{const request=input instanceof Request?input:new Request(input,init);const url=new URL(request.url);if(url.hostname!=='127.0.0.1')throw Error('non-loopback fixture request refused');postMessage({fixture_dispatch:{method:request.method,path:url.pathname+url.search,origin:url.origin}});return transportFetch(input,init).then(response=>{if(rollbackClock&&url.pathname==='/api/v1/vm'&&request.method==='GET'){rollbackClock=false;Date.now=()=>fixtureDateNow()-10000;postMessage({fixture_clock_rollback:true});}return response;});};self.fetch=async(input,init)=>{const request=input instanceof Request?input:new Request(input,init);if(dispatchControl&&request.url.includes('/renew?')){const repeat=request.clone(),control=dispatchControl;dispatchControl=null;const response=await observedFetch(input,init);if(control.authorization)repeat.headers.set('Authorization',control.authorization);await observedFetch(repeat);return response;}return observedFetch(input,init);};const original=onmessage;onmessage=async e=>{const f=e.data?.request?.fixture;if(!f){await original(e);if(e.data?.request?.task||e.data?.request?.goal_accept||e.data?.request?.requirements_answer)postMessage({fixture_task_complete:true});if(e.data?.request?.lifecycle)postMessage({fixture_lifecycle:e.data.request.lifecycle});return;}if(f.rollbackClock)rollbackClock=true;if(f.restoreClock)Date.now=fixtureDateNow;if(f.providerCustody)postMessage({fixture_provider_custody:fixtureApi.provider_key_is_set(),fixture_provider_custody_point:f.providerCustody});if(f.dispatchControl)dispatchControl=f.dispatchControl;if(f.hold){let release;const p=new Promise(r=>release=r);fixtureHolds.set(f.hold,release);fixtureApi.test_hold_session_point(f.hold,p,()=>postMessage({fixture_point:f.hold}));}if(f.release)fixtureHolds.get(f.release)?.();if(f.fail)await fixtureApi.test_seed_backup_fail_append();if(f.command)postMessage({fixture_command:JSON.parse(await fixtureApi.run_command(JSON.stringify({machine:'machine-a',command:'true'})))});if(f.journalNeedles){let contains=false,available=true;for(const needle of f.journalNeedles){const result=JSON.parse(await fixtureApi.test_poc_journal(needle));available &&=typeof result.contains==='boolean'&&Number.isSafeInteger(result.records)&&result.records>0;contains ||=result.contains===true;}postMessage({fixture_journal_batch:{contains,available,checked:f.journalNeedles.length}});}if(f.journal){const result=JSON.parse(await fixtureApi.test_poc_journal(f.journal));postMessage({fixture_journal:result});}if(f.probe)postMessage({fixture_probe:JSON.parse(await fixtureApi.test_poc_protect_output(JSON.stringify(f.probe)))});postMessage({fixture_ack:true});};\n`;
+  const injection=`\nimport * as fixtureApi from './pkg/tau_web.js';\nconst fixtureSink=(kind,values)=>postMessage({fixture_sink:{kind,values:values.map(value=>{let json;try{json=JSON.stringify(value);}catch{}return {text:String(value),json};})}});for(const kind of ['log','info','warn','error','debug']){const originalConsole=console[kind].bind(console);console[kind]=(...values)=>{fixtureSink(kind,values);originalConsole(...values);};}self.addEventListener('error',event=>fixtureSink('error',[event.message]));self.addEventListener('unhandledrejection',event=>fixtureSink('rejection',[event.reason]));\n\nconst fixtureSend=self.postMessage.bind(self);self.postMessage=(value,...transfer)=>{if(value?.runtime_retired===true)fixtureSend({fixture_provider_custody:fixtureApi.provider_key_is_set(),fixture_provider_custody_point:'ending_worker'});return fixtureSend(value,...transfer);};const fixtureHolds=new Map();const transportFetch=self.fetch.bind(self);let dispatchControl=null,rollbackClock=false;const fixtureDateNow=Date.now.bind(Date);const observedFetch=(input,init)=>{const request=input instanceof Request?input:new Request(input,init);const url=new URL(request.url);if(url.hostname!=='127.0.0.1'&&url.origin!==${JSON.stringify(publicProviderOrigin)})throw Error('fixture request origin refused');postMessage({fixture_dispatch:{method:request.method,path:url.pathname+url.search,origin:url.origin}});return transportFetch(input,init).then(response=>{if(rollbackClock&&url.pathname==='/api/v1/vm'&&request.method==='GET'){rollbackClock=false;Date.now=()=>fixtureDateNow()-10000;postMessage({fixture_clock_rollback:true});}return response;});};self.fetch=async(input,init)=>{const request=input instanceof Request?input:new Request(input,init);if(dispatchControl&&request.url.includes('/renew?')){const repeat=request.clone(),control=dispatchControl;dispatchControl=null;const response=await observedFetch(input,init);if(control.authorization)repeat.headers.set('Authorization',control.authorization);await observedFetch(repeat);return response;}return observedFetch(input,init);};const original=onmessage;onmessage=async e=>{const f=e.data?.request?.fixture;if(!f){await original(e);if(e.data?.request?.task||e.data?.request?.goal_accept||e.data?.request?.requirements_answer)postMessage({fixture_task_complete:true});if(e.data?.request?.lifecycle)postMessage({fixture_lifecycle:e.data.request.lifecycle});return;}if(f.rollbackClock)rollbackClock=true;if(f.restoreClock)Date.now=fixtureDateNow;if(f.providerCustody)postMessage({fixture_provider_custody:fixtureApi.provider_key_is_set(),fixture_provider_custody_point:f.providerCustody});if(f.dispatchControl)dispatchControl=f.dispatchControl;if(f.hold){let release;const p=new Promise(r=>release=r);fixtureHolds.set(f.hold,release);fixtureApi.test_hold_session_point(f.hold,p,()=>postMessage({fixture_point:f.hold}));}if(f.release)fixtureHolds.get(f.release)?.();if(f.fail)await fixtureApi.test_seed_backup_fail_append();if(f.command)postMessage({fixture_command:JSON.parse(await fixtureApi.run_command(JSON.stringify({machine:'machine-a',command:'true'})))});if(f.journalNeedles){let contains=false,available=true;for(const needle of f.journalNeedles){const result=JSON.parse(await fixtureApi.test_poc_journal(needle));available &&=typeof result.contains==='boolean'&&Number.isSafeInteger(result.records)&&result.records>0;contains ||=result.contains===true;}postMessage({fixture_journal_batch:{contains,available,checked:f.journalNeedles.length}});}if(f.journal){const result=JSON.parse(await fixtureApi.test_poc_journal(f.journal));postMessage({fixture_journal:result});}if(f.probe)postMessage({fixture_probe:JSON.parse(await fixtureApi.test_poc_protect_output(JSON.stringify(f.probe)))});postMessage({fixture_ack:true});};\n`;
   const readinessInjection=`
 if (${readinessCase}) {
  const fixtureSetTimeout=self.setTimeout.bind(self), fixtureClearTimeout=self.clearTimeout.bind(self);
@@ -477,9 +496,10 @@ if (${readinessCase}) {
 }
 `;
   // The test build's runtime credit-origin hook (tracer builds only) points the page at the stand-in.
-  const creditHook = creditOrigin ? `\nfixtureApi.test_credit_origin(${JSON.stringify(creditOrigin)});\n` : '';
-  const fixtureSettings = {provider_origin:providerOrigin+'/',relay_url:fixtureInfo.relay,
-    chat_endpoint:providerOrigin+'/inference',model:'fixture-a',topup_sat:1200};
+  const creditHook = advertisedCredit ? `\nfixtureApi.test_credit_origin(${JSON.stringify(advertisedCredit)});\n` : '';
+  const advertisedProvider = publicProviderOrigin ?? providerOrigin;
+  const fixtureSettings = {provider_origin:advertisedProvider+'/',relay_url:publicRelayUrl ?? fixtureInfo.relay,
+    chat_endpoint:advertisedProvider+'/inference',model:'fixture-a',topup_sat:1200};
   const paymentControl = `<button id="fixture-pay" type="button">Mark synthetic invoice paid</button>
     <output id="fixture-pay-status"></output><script type="module" src="/fixture-payment.js"></script>`
     + (credit ? `<button id="fixture-credit-pay" type="button">Mark synthetic credit invoice paid</button>
@@ -489,7 +509,7 @@ if (${readinessCase}) {
       if (liveWww) res.setHeader('Cache-Control', 'no-store');
       if (localJourney && serveLocalLink(req, res)) return;
       if (localJourney && req.method === 'POST' && req.url === '/fixture-payment') {
-        if (req.headers.origin !== pageOrigin || payments.length !== 1 || paid) {res.writeHead(409).end();return;}
+        if (!pageCaller(req.headers.origin) || payments.length !== 1 || paid) {res.writeHead(409).end();return;}
         markPaid();
         res.writeHead(204).end();return;
       }
@@ -497,7 +517,7 @@ if (${readinessCase}) {
       // invoice. The same access rule as the model script control.
       if (credit && req.method === 'POST' && req.url === '/fixture-credit-payment') {
         const answer = (status, value) => res.writeHead(status, {'Content-Type':'application/json'}).end(JSON.stringify(value));
-        if (req.headers.origin !== pageOrigin) {answer(403, {error:'the page origin is required'});return;}
+        if (!pageCaller(req.headers.origin)) {answer(403, {error:'the page origin is required'});return;}
         const invoice = credit.settle(CREDIT_USD_PER_SAT);
         if (!invoice) {
           console.log('Fixture credit settlement refused: no unpaid, unexpired credit invoice');
@@ -590,7 +610,15 @@ if (${readinessCase}) {
         check(data.toString().includes(requiredCsp),'served CSP unchanged');
         if (localJourney) data = banner(data.toString(), paymentControl);
       }
-      if(file==='worker.js'){res.setHeader('Content-Security-Policy',pagePolicy);data=data.toString()+injection+readinessInjection+creditHook+(readinessClock===null?'':`\nDate.now=()=>${readinessClock};\n`);}
+      if (file === 'worker.js') {
+        res.setHeader('Content-Security-Policy', pagePolicy);
+        data = data.toString() + injection + readinessInjection + creditHook +
+          (readinessClock === null ? '' : `\nDate.now=()=>${readinessClock};\n`);
+        if (publicProviderOrigin || publicRelayUrl) {
+          data = data.replace('  identify_execution(incarnation);',
+            `  fixtureApi.test_public_fixture_endpoints(${JSON.stringify(publicProviderOrigin)}, ${JSON.stringify(publicRelayUrl)});\n  identify_execution(incarnation);`);
+        }
+      }
       res.setHeader('Set-Cookie','fixture_cookie=must_be_omitted; Secure; SameSite=None');
       res.setHeader('Content-Type',contentType);res.end(data);
     }catch{res.writeHead(500).end('fixture file refused');}
@@ -609,7 +637,7 @@ if (${readinessCase}) {
       : 'Commands run on this computer, in the fixture\'s restricted SSH server and its temporary machine directory.');
     console.log(`Model script control POST ${pageOrigin}/fixture-model-script; the fixed replies answer until a script is set`);
     if (credit) {
-      console.log(`Credit stand-in ${creditOrigin}; the page's credit origin is set to it. Model requests with a key it mints go to the stand-in model at ${fixtureSettings.chat_endpoint}`);
+      console.log(`Credit stand-in ${advertisedCredit}; the page's credit origin is set to it. Model requests with a key it mints go to the stand-in model at ${fixtureSettings.chat_endpoint}`);
       console.log(`Credit settlement control POST ${pageOrigin}/fixture-credit-payment, or the page's "Mark synthetic credit invoice paid" button; it settles the newest unpaid credit invoice at ${CREDIT_USD_PER_SAT} USD per sat`);
     }
     if (serveCustomOffer) {

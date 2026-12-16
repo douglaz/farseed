@@ -136,6 +136,7 @@ pub fn needles() -> Vec<(String, Vec<u8>)> {
         "credit_mint_writer",
         "credit_mint_return",
         "test_credit_origin",
+        "test_public_fixture_endpoints",
         "test_credit_append_probe",
         "test_procurement_origin",
         "procurement_create_intent",
@@ -490,6 +491,7 @@ mod tests {
         assert!(super::absence(&dir).is_ok());
         for needle in [
             "test_credit_origin",
+            "test_public_fixture_endpoints",
             "test_credit_append_probe",
             "credit_mint_writer",
             "credit_mint_return",

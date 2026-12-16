@@ -785,6 +785,7 @@ struct RelayState {
     machine: Arc<Mutex<Option<SocketAddr>>>,
     session_gate: Arc<SessionGate>,
     url: String,
+    path_prefix: Option<String>,
     passes: Arc<Mutex<Vec<Pass>>>,
     limits: Limits,
     pace: Arc<Mutex<Pace>>,
@@ -796,6 +797,16 @@ struct RelayState {
 /// `hold` keeps every connection between its dial and OK until the test releases it, one
 /// permit of `Relay::release` per connection.
 pub async fn relay(seen: Observed, tls: TlsAcceptor, passes: Vec<Pass>, hold: bool) -> Relay {
+    relay_with_alias(seen, tls, passes, hold, None).await
+}
+
+pub async fn relay_with_alias(
+    seen: Observed,
+    tls: TlsAcceptor,
+    passes: Vec<Pass>,
+    hold: bool,
+    alias: Option<&str>,
+) -> Relay {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("relay bind");
     let url = format!(
         "wss://127.0.0.1:{}/",
@@ -815,7 +826,11 @@ pub async fn relay(seen: Observed, tls: TlsAcceptor, passes: Vec<Pass>, hold: bo
         fixture_port: fixture_port.clone(),
         machine: machine.clone(),
         session_gate: session_gate.clone(),
-        url: url.clone(),
+        url: alias.unwrap_or(&url).into(),
+        path_prefix: alias.and_then(|url| {
+            let (_, path) = url.strip_prefix("wss://")?.split_once('/')?;
+            (!path.is_empty()).then(|| format!("/{}", path.trim_end_matches('/')))
+        }),
         passes: Arc::new(Mutex::new(passes)),
         limits,
         pace: pace.clone(),
@@ -1064,7 +1079,13 @@ fn dial_address(
 
 async fn relay_connection(mut ws: Ws, path: &str, state: &RelayState, log: &Log) {
     use base64::Engine;
-    let Some(path) = destination(path) else {
+    let destination_path = state
+        .path_prefix
+        .as_deref()
+        .and_then(|prefix| path.strip_prefix(prefix))
+        .and_then(destination)
+        .or_else(|| destination(path));
+    let Some(path) = destination_path else {
         log.refused("path", "paid-tcp-relay 844e834 WIR-2", 1008);
         close(&mut ws, 1008, log).await;
         return;

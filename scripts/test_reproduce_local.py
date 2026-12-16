@@ -120,6 +120,19 @@ class CreditAndOfferOptions(unittest.TestCase):
                 self.refused(f'{flag} takes no value', f'{flag}=yes')
                 self.refused('unknown serve option "yes"', flag, 'yes')
 
+    def test_public_endpoints_refused_before_launch(self):
+        for flag, values in (
+            ('--public-page-origin', ('http://page.example.test', 'https://page.example.test/', 'https://page.example.test:0')),
+            ('--public-provider-origin', ('https://name@provider.example.test', 'https://provider.example.test?')),
+            ('--public-relay-url', ('https://relay.example.test/', 'wss://relay.example.test', 'wss://relay.example.test/#')),
+        ):
+            for value in values:
+                with self.subTest(flag=flag, value=value):
+                    self.refused('needs a canonical', f'{flag}={value}')
+        result = serve('--public-page-origin=https://page.example.test')
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertNotIn(BANNER, result.stdout)
+
     def test_extra_page_origin_needs_one_value(self):
         self.refused('--extra-page-origin needs a value', '--extra-page-origin')
         self.refused('--extra-page-origin needs a value', '--extra-page-origin', '--credit')

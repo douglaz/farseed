@@ -538,6 +538,34 @@ async function liveMode() {
   }
 }
 
+async function publicMode() {
+  const pageOrigin = 'https://page.example.test';
+  const providerOrigin = 'https://provider.example.test:8443';
+  const relayUrl = 'wss://relay.example.test:9443/relay/';
+  const serve = await startServe(['--no-build', '--public-page-origin', pageOrigin,
+    '--public-provider-origin', providerOrigin, '--public-relay-url', relayUrl]);
+  let page;
+  try {
+    page = await browserFor(serve, join(temp, 'public-profile'), {publicAliases: true});
+    const handed = await purchase(page, {...serve, addresses: {...serve.addresses, page: pageOrigin}});
+    assert.equal(handed.poc_targets[0].relay, relayUrl);
+    assert.equal(serve.settings.provider_origin, providerOrigin + '/');
+    assert.equal(serve.settings.chat_endpoint, providerOrigin + '/inference');
+    await page.invoke((url, key) => {
+      document.querySelector('#tau-poc-endpoint').value = url;
+      document.querySelector('#tau-poc-model').value = 'fixture-a';
+      document.querySelector('#tau-poc-key').value = key;
+      document.querySelector('#tau-poc-inference-form').requestSubmit();
+    }, serve.settings.chat_endpoint, serve.inference);
+    await page.wait('reports.at(-1)?.poc_configuration?.key_set');
+    assert.equal((await session(page, 'Install test service')).verdict, delivered);
+    pass('reverse-proxy URLs work for page defaults, signed provider requests and relay authentication');
+  } finally {
+    if (page) await page.close();
+    assert.equal((await stopServe(serve)).code, 130);
+  }
+}
+
 async function pairingCode() {
   const pub = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
   const path = join(temp, 'machine.pub');
@@ -592,6 +620,8 @@ try {
     assert.equal(parseServeOptions(['--no-build']).no_build, true);
     assert.throws(() => parseServeOptions(['--no-build=yes']), /takes no value/);
     assert.equal(parseServeOptions(['--live-www']).live_www, true);
+    assert.equal(parseServeOptions(['--public-relay-url=wss://relay.example.test/ssh/']).public_relay_url,
+      'wss://relay.example.test/ssh/');
     pass('serve flags parse without a build or browser');
     await liveAssets();
     await pairingCode();
@@ -600,6 +630,7 @@ try {
       await machineMode();
       await creditMode();
       await liveMode();
+      await publicMode();
     }
   }
   console.log(`check-serve-options: ${passed} checks passed`);

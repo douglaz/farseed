@@ -27,12 +27,21 @@ class QuickSelection(unittest.TestCase):
 
 class DevLab(unittest.TestCase):
     def test_start_forwards_its_options(self):
-        options = lab.parse_args(['start', '--no-build', '--live-www', '--extra-page-origin=https://localhost:8443'])
+        options = lab.parse_args(['start', '--no-build', '--live-www', '--extra-page-origin=https://localhost:8443',
+                                  '--public-page-origin=https://page.example.test',
+                                  '--public-provider-origin=https://provider.example.test:8443',
+                                  '--public-relay-url=wss://page.example.test/relay/'])
         command = lab.serve_command(2222, KEY, Path('out'), options)
         self.assertEqual(command, ['scripts/reproduce-local.sh', 'serve', '--machine-ssh', '127.0.0.1:2222',
                                    '--machine-host-key', KEY, '--machine-user', 'farseed',
                                    '--authorized-key-out', 'out', '--credit', '--custom-offer',
-                                   '--no-build', '--live-www', '--extra-page-origin', 'https://localhost:8443'])
+                                   '--no-build', '--live-www', '--extra-page-origin=https://localhost:8443',
+                                   '--public-page-origin=https://page.example.test',
+                                   '--public-provider-origin=https://provider.example.test:8443',
+                                   '--public-relay-url=wss://page.example.test/relay/'])
+        with patch('sys.stderr'), self.assertRaises(SystemExit) as failed:
+            lab.parse_args(['smoke', '--public-page-origin=https://page.example.test'])
+        self.assertEqual(failed.exception.code, 2)
 
     def test_fault_refuses_unknown_operations(self):
         with patch('sys.stderr'), self.assertRaises(SystemExit) as failed:
