@@ -1332,6 +1332,7 @@ async fn serve(
         Some(body) => {
             let kind = match path.rsplit('.').next() {
                 Some("html") => "text/html; charset=utf-8",
+                Some("css") => "text/css",
                 Some("js") => "text/javascript",
                 Some("wasm") => "application/wasm",
                 _ => "application/octet-stream",

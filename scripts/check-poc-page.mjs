@@ -1,3 +1,4 @@
+import {fixtureAssetType} from './live-www.mjs';
 import {createServer} from 'node:http';
 import assert from 'node:assert/strict';
 import {readFile, mkdtemp, rm} from 'node:fs/promises';
@@ -610,7 +611,8 @@ const server=createServer(async(req,res)=>{
     res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));return;
   }
   const file=path==='/'?'index.html':path.slice(1);
-  if(!/^(index.html|boot.js|worker.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)){res.writeHead(404).end();return;}
+  const contentType=fixtureAssetType(file);
+  if(!contentType){res.writeHead(404).end();return;}
   let data=await readFile(new URL('../'+(file==='worker.js'||file.startsWith('pkg/')||name.startsWith('edge-')||layoutCases.includes(name)||process.env.TAU_LAYOUT_CREDIT==='1'?'dist/tracer/':'www/')+file,import.meta.url));
   if(name.startsWith('edge-'))console.log(JSON.stringify({artifact:file,sha256:createHash('sha256').update(data).digest('hex')}));
   if(file==='index.html'){
@@ -636,7 +638,7 @@ const server=createServer(async(req,res)=>{
    .replace('const finalGeneration = publication_generation();','await fixturePoint("worker_return"); const finalGeneration = publication_generation();')
    .replace('await publication.publish(generation, session, report);','await fixturePoint("worker_return"); await publication.publish(generation, session, report);')+hook;
   }
-  res.setHeader('Content-Type',file.endsWith('.wasm')?'application/wasm':file.endsWith('.html')?'text/html':'text/javascript');res.end(data);
+  res.setHeader('Content-Type',contentType);res.end(data);
  }catch(error){res.writeHead(500).end(String(error));}
 });
 let browser,socket,profile;

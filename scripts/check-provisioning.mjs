@@ -14,7 +14,7 @@ import {banner, closeBrowser, fixtureAddresses, localBrowserDirectory, localBrow
 import {OptionError, ed25519Line, machineHostKey, parseServeOptions} from './serve-options.mjs';
 import {MODEL_SCRIPT_BYTES, ModelScriptError, parseModelScript} from './model-script.mjs';
 import {creditId, defaultKey, fixtureCredit} from './credit-page.mjs';
-import {readLiveAsset} from './live-www.mjs';
+import {fixtureAssetType, readLiveAsset} from './live-www.mjs';
 
 const scenario=process.argv[2]??'fixed';
 const serving = scenario === 'serve';
@@ -582,9 +582,9 @@ if (${readinessCase}) {
       } else {
         const path = new URL(req.url, 'https://fixture.invalid').pathname;
         file = path === '/' ? 'index.html' : path.slice(1);
-        if (!/^(index.html|boot.js|worker.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)) {res.writeHead(404).end();return;}
+        contentType = fixtureAssetType(file);
+        if (!contentType) {res.writeHead(404).end();return;}
         data = await readFile(join('dist/tracer', file));
-        contentType = file.endsWith('.wasm') ? 'application/wasm' : file.endsWith('.html') ? 'text/html' : 'text/javascript';
       }
       if(file==='index.html'){
         check(data.toString().includes(requiredCsp),'served CSP unchanged');

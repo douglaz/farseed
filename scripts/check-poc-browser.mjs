@@ -1,3 +1,4 @@
+import {fixtureAssetType} from './live-www.mjs';
 import { createServer } from 'node:http';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -811,8 +812,8 @@ const server = createServer(async (request, response) => {
     } else if (path === '/page.js' || path === '/worker.js') {
       response.setHeader('Content-Type', 'text/javascript');
       response.end(path === '/page.js' ? pageSource : workerSource);
-    } else if (path === '/app/' || /^\/app\/(boot|worker)\.js$/.test(path)) {
-      const name = path === '/app/' ? 'index.html' : path.split('/').at(-1);
+    } else if (path === '/app/' || (path.startsWith('/app/') && !path.startsWith('/app/pkg/') && fixtureAssetType(path.slice(5)))) {
+      const name = path === '/app/' ? 'index.html' : path.slice(5);
       const directory = name === 'worker.js' ? '../dist/tracer/' : '../www/';
       let text = await readFile(new URL(directory + name, import.meta.url),'utf8');
       // This fixture server is HTTP loopback. Remove only its response's CSP meta so
@@ -821,7 +822,7 @@ const server = createServer(async (request, response) => {
       if (name === 'worker.js') text = `const fixtureFetch=globalThis.fetch.bind(globalThis);globalThis.fetch=async(input,options)=>{const url=input instanceof Request?input.url:new URL(input,location.href).href;if(url==='https://127.0.0.1:9/v1/chat/completions'){postMessage({fixture_inference_received:true});const request=JSON.parse(options?.body??await input.clone().text());if(request.tools.length===1&&request.tools[0].function.name==='propose_declaration')return Response.json({choices:[{message:{role:'assistant',content:null,tool_calls:[{id:'page-declaration',type:'function',function:{name:'propose_declaration',arguments:JSON.stringify({machine:'machine-a',declaration:{version:2,listeners:{inbound:[{proto:'tcp',port:22,from:'any'}],outbound:[]},services:[],key_material:{spendable:false,permitted:[]},required:[],drift_checks:[],default_credentials:'none'}})}}]}}]});return new Response('',{status:503});}if(!url.startsWith(location.origin+'/'))throw Error('external request refused');return fixtureFetch(input,options);};\n` + text.replace(
         'await reportStore(report);',
         'await reportStore(report); postMessage({fixture_lifecycle_received:data.lifecycle});');
-      response.setHeader('Content-Type',name === 'index.html' ? 'text/html' : 'text/javascript');
+      response.setHeader('Content-Type',fixtureAssetType(name));
       response.end(text);
     } else if (/^\/app\/pkg\/[a-zA-Z0-9_.-]+$/.test(path)) {
       response.setHeader('Content-Type',path.endsWith('.wasm')?'application/wasm':'text/javascript');

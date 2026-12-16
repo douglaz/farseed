@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build/publication regression controls; compiled controls are recorded separately."""
 import errno
+import gzip
 import json
 import os
 from pathlib import Path
@@ -109,6 +110,11 @@ class Preparation(unittest.TestCase):
         (self.root / 'Cargo.lock').write_text('name = "wasm-bindgen"\nversion = "0.2.127"\n')
         for name in ('index.html', 'boot.js', 'worker.js'):
             (self.root / 'www' / name).write_text('await fetch(wasmUrl);' if name == 'worker.js' else name)
+        (self.root / 'www/ui').mkdir()
+        (self.root / 'www/ui/view.js').write_text('export {};')
+        (self.root / 'www/styles.css').write_text('body {}')
+        (self.root / 'www/poc-defaults.json').write_text('{}')
+        (self.root / 'www/ui/alias.js').symlink_to('view.js')
         self.program('cargo', '''
 import os, pathlib, sys
 if os.environ.get('FAIL_CARGO'): raise SystemExit(23)
@@ -186,6 +192,12 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         self.assertEqual((root / 'pkg/tau_web.js').read_text(), variant)
         for name in ('index.html', 'boot.js'):
             self.assertEqual((root / name).read_text(), name)
+        for name, content in (('ui/view.js', b'export {};'), ('styles.css', b'body {}')):
+            self.assertEqual((root / name).read_bytes(), content)
+            self.assertEqual(gzip.decompress((root / (name + '.gz')).read_bytes()), content)
+            self.assertTrue((root / (name + '.br')).is_file())
+        self.assertFalse((root / 'poc-defaults.json').exists())
+        self.assertFalse((root / 'ui/alias.js').exists())
         fetch = 'await fetch(wasmUrl, {redirect: "error"});' if variant == 'tracer' else 'await fetch(wasmUrl);'
         self.assertEqual((root / 'worker.js').read_text(), fetch)
 
@@ -259,7 +271,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         other = self.root / 'other'
         other.mkdir()
         for name in ('scripts', 'www'):
-            shutil.copytree(self.root / name, other / name)
+            shutil.copytree(self.root / name, other / name, symlinks=True)
         shutil.copyfile(self.root / 'Cargo.lock', other / 'Cargo.lock')
         child = subprocess.Popen(['bash', 'scripts/build-web.sh', 'served'], cwd=other,
                                  env=self.env | {'CARGO_TARGET_DIR': str(self.root / 'shared')},

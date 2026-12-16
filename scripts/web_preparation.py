@@ -76,6 +76,17 @@ def command(arguments, descriptors=()):
         raise subprocess.CalledProcessError(code, arguments)
 
 
+def copy_assets(source, stage):
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        if (any(part.startswith(".") for part in relative.parts) or relative.parts[0] == "pkg" or
+                path.name == "poc-defaults.json" or path.is_symlink() or not path.is_file()):
+            continue
+        destination = stage / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+
+
 def build(root, variant, lock):
     optimizer = shutil.which(os.environ.get("WASM_OPT", "wasm-opt"))
     brotli = shutil.which(os.environ.get("BROTLI", "brotli"))
@@ -115,8 +126,7 @@ def build(root, variant, lock):
                      "--enable-reference-types", str(wasm), "-o", str(optimized)],
                     (lock, consumption.fileno()))
             optimized.replace(wasm)
-            for name in ("index.html", "boot.js", "worker.js"):
-                shutil.copyfile(root / "www" / name, stage / name)
+            copy_assets(root / "www", stage)
             if variant == "tracer":
                 worker_path = stage / "worker.js"
                 worker = worker_path.read_text()

@@ -10,6 +10,11 @@ const types = new Map(Object.entries({
   '.txt': 'text/plain', '.webmanifest': 'application/manifest+json',
 }));
 
+export function fixtureAssetType(file) {
+  if (!/^(index\.html|boot\.js|worker\.js|styles\.css|ui\/[a-z-]+\.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)) return null;
+  return types.get(extname(file)) ?? 'application/octet-stream';
+}
+
 export async function readLiveAsset(url, checkout = process.cwd()) {
   const path = url.split('?', 1)[0];
   if (!path.startsWith('/')) return null;
