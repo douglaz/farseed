@@ -31,13 +31,16 @@ export function serveBrowserHarness(root, temp, children) {
         clearTimeout(timer);
         waiters.delete(onLine);
         child.off('exit', onExit);
+        child.off('error', onError);
         complete(value);
       };
       const onLine = line => { if (test(line)) finish(done, line); };
       const onExit = (code, signal) => finish(fail, Error(`serve exited early (${code ?? signal})`));
+      const onError = error => finish(fail, error);
       const timer = setTimeout(() => finish(fail, Error('serve output did not arrive')), limit);
       waiters.add(onLine);
       child.once('exit', onExit);
+      child.once('error', onError);
       if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode, child.signalCode);
     });
     const field = prefix => serve.lines.find(line => line.startsWith(prefix))?.slice(prefix.length);
@@ -72,6 +75,7 @@ export function serveBrowserHarness(root, temp, children) {
       let output = '';
       browser.stderr.on('data', chunk => {output = (output + chunk).slice(-8192);const found = output.match(/DevTools listening on (ws:\/\/\S+)/);if (found) done(found[1]);});
       browser.once('exit', code => fail(Error(`browser exited (${code})`)));
+      browser.once('error', fail);
     });
     assert.equal(new URL(endpoint).hostname, '127.0.0.1');
     const socket = new WebSocket(endpoint);

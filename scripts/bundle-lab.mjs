@@ -46,14 +46,22 @@ export function relayBinary() {
 const image = distro => run('scripts/dev-lab.sh', ['prepare', '--distro', distro], {timeout: 900000});
 
 // A child whose stderr and stdout lines are kept and can be awaited.
-function watched(children, program, args, secret) {
+function watched(children, program, args, secrets) {
   const child = spawn(program, args, {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
   children.add(child);
   child.lines = [];
   const waiters = new Set();
+  let stopped;
+  const onStop = error => {
+    stopped = error;
+    for (const waiter of waiters) waiter();
+  };
+  child.once('error', onStop);
+  child.once('exit', (status, signal) => onStop(Error(`${args[0]} exited (${status ?? signal})`)));
   for (const stream of [child.stdout, child.stderr]) {
     createInterface({input: stream}).on('line', line => {
-      console.log(`  ${args[0]} | ${line.replaceAll(secret, '[redacted]')}`);
+      const safe = secrets.reduce((output, secret) => output.replaceAll(secret, '[redacted]'), line);
+      console.log(`  ${args[0]} | ${safe}`);
       child.lines.push(line);
       for (const waiter of waiters) waiter();
     });
@@ -62,6 +70,7 @@ function watched(children, program, args, secret) {
     const check = () => {
       const found = child.lines.find(test);
       if (found) { clearTimeout(timer); waiters.delete(check); done(found); }
+      else if (stopped) { clearTimeout(timer); waiters.delete(check); fail(stopped); }
     };
     const timer = setTimeout(() => { waiters.delete(check); fail(Error(`${args[0]} output did not arrive`)); }, limit);
     waiters.add(check);
@@ -71,12 +80,12 @@ function watched(children, program, args, secret) {
 }
 
 async function stopChild(child, children) {
-  if (child.exitCode === null && child.signalCode === null) {
+  if (child.pid && child.exitCode === null && child.signalCode === null) {
     const exited = once(child, 'exit');
     child.kill('SIGTERM');
-    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-    await exited;
-    clearTimeout(timer);
+    // The fixture runner can spend five seconds stopping its own children before reaping them.
+    const timer = setTimeout(() => child.kill('SIGKILL'), 10000);
+    try { await exited; } finally { clearTimeout(timer); }
   }
   children.delete(child);
 }
@@ -87,7 +96,7 @@ async function leftovers(scratch) {
   for (const pid of (await readdir('/proc')).filter(name => /^\d+$/.test(name) && Number(name) !== process.pid)) {
     try {
       const command = (await readFile(`/proc/${pid}/cmdline`)).toString().replaceAll('\0', ' ');
-      if (command.includes(scratch)) found.push(`${pid} ${command.slice(0, 120)}`);
+      if (command.includes(scratch)) found.push(pid);
     } catch { /* The process ended while we looked. */ }
   }
   return found;
@@ -98,37 +107,42 @@ export async function withBundleLab(name, body) {
   process.env.CHROME = chrome();
   const ownLabel = `${label}.run=${randomBytes(6).toString('hex')}`;
   const containers = () => run('docker', [...docker, 'ps', '--all', '--quiet', '--filter', `label=${ownLabel}`]).split('\n').filter(Boolean);
-  const removeContainers = () => {
-    const found = containers();
-    if (found.length) spawnSync('docker', [...docker, 'rm', '--force', ...found], {encoding: 'utf8', timeout: 60000});
-  };
   const children = new Set();
   const scratch = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), `${name}-`));
-  const interrupted = signal => {
-    for (const child of children) child.kill('SIGTERM');
-    removeContainers();
-    process.exit(signal === 'SIGINT' ? 130 : 143);
-  };
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, interrupted);
-  const lab = createLab(scratch, children, ownLabel);
-  try {
-    await body(lab);
-  } finally {
+  let cleanup;
+  const checkActive = () => assert.ok(!cleanup, 'the lab is shutting down');
+  const close = () => cleanup ??= (async () => {
     try {
-      await lab.close();
+      try {
+        await Promise.all([...children].map(child => stopChild(child, children)));
+      } finally {
+        const found = containers();
+        if (found.length) spawnSync('docker', [...docker, 'rm', '--force', ...found], {timeout: 60000});
+        assert.deepEqual(containers(), [], 'disposable containers were left behind');
+        assert.deepEqual(await leftovers(scratch), [], 'child processes were left behind');
+      }
     } finally {
-      removeContainers();
-      const remaining = await leftovers(scratch);
       await rm(scratch, {recursive: true, force: true, maxRetries: 5});
+    }
+    pass('no containers or child processes were left behind (0 sat)');
+  })();
+  const interrupted = signal => {
+    close().then(() => process.exit(signal === 'SIGINT' ? 130 : 143), error => {
+      console.error(error);
+      process.exit(1);
+    });
+  };
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, interrupted);
+  try {
+    await body(createLab(scratch, children, ownLabel, checkActive));
+  } finally {
+    try { await close(); } finally {
       for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, interrupted);
-      assert.deepEqual(containers(), [], 'disposable containers were left behind');
-      assert.deepEqual(remaining, [], 'child processes were left behind');
     }
   }
-  pass('no containers or child processes were left behind (0 sat)');
 }
 
-function createLab(scratch, children, ownLabel) {
+function createLab(scratch, children, ownLabel, checkActive) {
   const harness = serveBrowserHarness(root, scratch, children);
   let serve;
   let page;
@@ -141,6 +155,7 @@ function createLab(scratch, children, ownLabel) {
   // A machine whose sshd is published on loopback for its connector only. The relay has no direct
   // route, so every session has to come through the reverse connector.
   async function machine(distro = 'debian') {
+    checkActive();
     const container = `farseed-dev-lab-${randomBytes(6).toString('hex')}`;
     run('docker', [...docker, 'run', '--detach', '--rm', '--init', '--pull', 'never', '--label', `${label}=1`, '--label', ownLabel,
       '--dns', '127.0.0.1', '--name', container, '--publish', '127.0.0.1::22', image(distro)]);
@@ -188,13 +203,16 @@ function createLab(scratch, children, ownLabel) {
     await writeFile(config, `url = "wss://127.0.0.1:0/"\nlisten = "127.0.0.1:0"\ntls_cert = "${cert}"\ntls_key = "${key}"\n` +
       `[[client]]\npubkey = "${clientKey}"\ndestinations = ${list}\n` +
       routes.map(route => `[[agent]]\npubkey = "${route.key.pubkey}"\ntargets = ["${route.target}"]\n`).join(''));
-    const relay = watched(children, binary, ['serve', '--config', config], routes[0].key.secret);
+    checkActive();
+    const secrets = routes.map(route => route.key.secret);
+    const relay = watched(children, binary, ['serve', '--config', config], secrets);
     const listening = /^farseed-relay: listening on (127\.0\.0\.1:[1-9]\d{0,4}) for (wss:\/\/\1\/)$/;
     const [, , url] = listening.exec(await relay.next(line => listening.test(line)));
     const agents = [];
     for (const {target, sshPort, key: agentKey} of routes) {
+      checkActive();
       agents.push(watched(children, binary, ['agent', '--relay', url, '--key-file', agentKey.file, '--target', target,
-        '--local', `127.0.0.1:${sshPort}`, '--ca-file', cert], agentKey.secret));
+        '--local', `127.0.0.1:${sshPort}`, '--ca-file', cert], secrets));
       await relay.next(line => line.includes(`holds ${target}`), 60000);
     }
     return {url, relay, agents, async stop() {
@@ -207,9 +225,11 @@ function createLab(scratch, children, ownLabel) {
   // The page on a phone-sized screen with a new vault and a first enrollment, whose saved relay key
   // is vault-wide and shown without any SSH work. `replies` names the scripted model.
   async function openPage(lab, replies) {
+    checkActive();
     process.env.TAU_DEV_LAB = '1';
     process.env.TAU_DEV_LAB_BUNDLE = replies;
     serve = await harness.startServe(['--machine-ssh', `127.0.0.1:${lab.sshPort}`, '--machine-host-key', lab.hostKey, '--machine-user', 'farseed']);
+    checkActive();
     page = await harness.browserFor({...serve, pins: [...serve.pins, relayPin]}, join(scratch, 'profile'), {captureIssues: true});
     await page.call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true}, page.sessionId);
     await page.call('Page.navigate', {url: serve.addresses.page + '/'}, page.sessionId);
@@ -318,12 +338,6 @@ function createLab(scratch, children, ownLabel) {
     assert.equal(final.status?.relay_dials?.length ?? 0, 0, 'the fixture relay was never used');
   }
 
-  async function close() {
-    if (page) await page.close().catch(() => {});
-    if (serve) await harness.stopServe(serve).catch(() => {});
-    for (const child of children) await stopChild(child, children);
-  }
-
   return {scratch, machine, certificate, connectorKey, startRelay, openPage, publicKeys, pair, addMachine, startUntil, wait, taskFor,
-    taskIds, newTask, endSession, toolPills, finish, close};
+    taskIds, newTask, endSession, toolPills, finish};
 }
