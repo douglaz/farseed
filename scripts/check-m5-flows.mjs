@@ -395,7 +395,8 @@ const scenarios = {
     const failed = detail => `transport or authentication failed; check connection configuration: ${detail}`;
     const refused = reason => `relay refused the connection: ${reason}`;
     for (const [reason, pill, advice, link] of [
-      [failed('relay websocket: The connection was closed'), 'Relay unreachable', 'certificate warning', true],
+      [failed('relay websocket: The connection was closed. The command has not been sent; Resume will try connecting again.'),
+        'Relay unreachable', 'certificate warning', true],
       [failed('relay verdict: the relay closed the connection'), 'Relay unreachable', 'farseed-relay serve', true],
       [refused('destination'), 'Server offline', 'farseed-relay agent with --target home-lab:22'],
       [`collection record read failed: unreachable: ${refused('destination')} for pending call 3 job abc; pending identity retained`,

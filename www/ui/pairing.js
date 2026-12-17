@@ -94,7 +94,8 @@ export function connectionProblem(reason, target = {}) {
       steps: [`If this lasts, check that the relay is running. ${connector}`]};
   })();
   if (!problem) return;
-  const pending = /for pending call \d+/.test(reason) ? ' The earlier command will not be run twice.' : '';
+  const pending = /for pending call \d+/.test(reason) ? ' The earlier command will not be run twice.'
+    : reason.includes('The command has not been sent') ? ' The next command was not sent.' : '';
   return {tone: 'warn', ...problem, text: problem.text + pending};
 }
 

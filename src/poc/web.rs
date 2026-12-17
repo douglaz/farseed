@@ -666,26 +666,31 @@ impl<P: PinSource> Runtime for Web<'_, P> {
                 Ok(_) => return Ok(()),
                 Err(why) => why,
             };
-            {
+            let reason = {
                 let local = local();
                 let mut writer = local.lock().await;
                 self.continuation.check()?;
                 let store = writer.store().ok_or(crate::poc::wait::LOCKED)?;
                 let current = store.poc_task(&task.id)?;
+                let reason = store.poc_refusal(&why.to_json());
                 if !matches!(&why, crate::harness::Refusal::Transport(_))
                     || current.pending.is_some()
                     || current.revision != task.revision
                     || current.proposal != task.proposal
                 {
-                    return Err(store.poc_refusal(&why.to_json()));
+                    return Err(reason);
                 }
-            }
+                reason
+            };
             // Hidden/offline failures and the wait consume no visible attempt.
             if PAGE_READY.get() {
                 transport_failures += 1;
             }
             if transport_failures >= TRANSPORT_FAILURE_LIMIT {
-                return Err("The machine or connection could not be reached. The command has not been sent; Resume will try connecting again.".into());
+                // The page tells a stopped relay from a dropped machine by the saved cause.
+                return Err(format!(
+                    "{reason}. The command has not been sent; Resume will try connecting again."
+                ));
             }
             wait_for_return(&self.continuation).await?;
         }

@@ -28,14 +28,15 @@ if args.target is not None:
         parser.error("use --target instead of --host and --port, not with them")
     if args.relay is None:
         parser.error("use --target together with --relay wss://host[:port]/path/")
-    # The relay compares names in lowercase.
-    host, colon, port = args.target.lower().partition(":")
+    host, colon, port = args.target.partition(":")
     port = port if colon else "22"
     if port.startswith("0"):
         port = ""
 else:
     host = args.host if args.host is not None else connection[2] if len(connection) == 4 else socket.gethostname()
     port = args.port if args.port is not None else sshd_port
+# The relay compares names in lowercase.
+host = host.lower()
 label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 if len(host) > 253 or not all(re.fullmatch(label, part) for part in host.split(".")):
     parser.error("use --target with a name such as home-lab or home-lab:22" if args.target is not None else
