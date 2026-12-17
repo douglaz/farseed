@@ -32,6 +32,9 @@ const MAX_UNAUTHENTICATED: usize = 64;
 const DIAL_SPACING: Duration = Duration::from_secs(1);
 const DIAL_WINDOW: Duration = Duration::from_secs(10);
 const DIAL_LIMIT: usize = 8;
+/// How long a session waits for a listed connector that isn't connected. After a relay restart the
+/// browser can be back before the connector's first retry.
+const CONNECTOR_GRACE: Duration = Duration::from_secs(5);
 /// The largest request head read while telling a health check from a WebSocket upgrade.
 const HEAD_LIMIT: usize = 16 * 1024;
 const HEALTHY: &[u8] =
@@ -404,7 +407,12 @@ impl Relay {
         let mut state = self.lock();
         let route = if let Some(direct) = self.config.direct.iter().find(|d| d.target == *target) {
             Route::Direct(direct.address.clone())
-        } else if state.agents.contains_key(target) {
+        } else if self
+            .config
+            .agents
+            .iter()
+            .any(|a| a.targets.contains(target))
+        {
             Route::Reverse
         } else {
             return Err(Refusal::Destination);
@@ -419,6 +427,16 @@ impl Relay {
     }
 
     async fn dial(&self, route: &Route, target: &Target) -> Result<Box<dyn Io>, Refusal> {
+        if matches!(route, Route::Reverse) {
+            let wait = async {
+                while !self.is_registered(target) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            };
+            tokio::time::timeout(CONNECTOR_GRACE, wait)
+                .await
+                .map_err(|_| Refusal::Destination)?;
+        }
         self.lock()
             .dials
             .entry(target.clone())

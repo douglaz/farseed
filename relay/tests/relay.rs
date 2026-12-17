@@ -928,21 +928,16 @@ async fn a_connector_reconnects_by_itself_after_the_relay_restarts() {
         local: service,
         roots: roots.clone(),
     }));
-    // A session once the connector holds its target; until then the relay refuses `destination`.
+    // Opened at once, before the connector is back: the relay waits for it instead of refusing.
     let session = async || {
-        for _ in 0..40 {
-            if let Ok(mut ws) = net::connect(&format!("{url}v1/tcp/home-lab/22"), &roots).await {
-                let challenge = text(&mut ws).await;
-                let auth = browser_auth(&BROWSER, &url, "home-lab", 22);
-                let auth = auth(challenge["challenge"].as_str().unwrap());
-                ws.send(Message::text(auth.to_string())).await.unwrap();
-                if text(&mut ws).await["ok"] == json!(true) {
-                    return ws;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        panic!("no session through the connector");
+        let path = format!("{url}v1/tcp/home-lab/22");
+        let mut ws = net::connect(&path, &roots).await.unwrap();
+        let challenge = text(&mut ws).await;
+        let auth = browser_auth(&BROWSER, &url, "home-lab", 22);
+        let auth = auth(challenge["challenge"].as_str().unwrap());
+        ws.send(Message::text(auth.to_string())).await.unwrap();
+        assert_eq!(text(&mut ws).await, json!({"ok": true}));
+        ws
     };
     let mut before = session().await;
     echo_round(&mut before).await;

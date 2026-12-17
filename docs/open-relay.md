@@ -57,7 +57,8 @@ farseed-relay serve --config /etc/farseed-relay/relay.toml
 `check-config` prints one line and exits 0, or names the first problem. It also checks that the TLS
 key is readable by its owner only (`chmod 600`) and that every listed browser key has a route to
 each of its destinations. Changes to the file or the certificate take effect when you restart the
-relay. Connectors come back by themselves, usually within 30 seconds.
+relay. Connectors come back by themselves, and work in progress in
+the page continues after a quick restart.
 
 Keep `idle_timeout_secs` above 300: the page can wait five minutes on a command that prints nothing.
 

@@ -123,7 +123,7 @@ async fn control(options: &Arc<Options>) -> Result<(), String> {
                 }
                 Some(Ok(Message::Binary(_))) => return Err("unexpected binary frame".into()),
                 Some(Ok(Message::Close(_))) | None => return Ok(()),
-                Some(Err(error)) => return Err(error.to_string()),
+                Some(Err(_)) => return Err("lost the connection to the relay; reconnecting".into()),
                 Some(Ok(_)) => {}
             },
             Some(id) = failures.recv() => {
