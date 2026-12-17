@@ -2927,7 +2927,10 @@ const invoiceControls = (parent, savedInvoice, expires, total, machineDeadline, 
       const actual = exactInvoiceSats(requested);
       wallet.textContent = `Pay ${actual} sat in your wallet`;
       guidance = `This invoice asks for ${actual} sat, less than the ${expected} sat price shown above.`;
-    } else guidance = `This invoice asks for ${exactInvoiceSats(requested)} sat, more than the ${expected} sat shown here. Don't pay it.`;
+    } else {
+      paragraph(parent, `Payment unavailable. This invoice asks for ${exactInvoiceSats(requested)} sat. You approved ${expected} sat.`);
+      return;
+    }
   }
   const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Copy'; copy.setAttribute('aria-label', 'Copy invoice');
   copy.addEventListener('click', async () => {

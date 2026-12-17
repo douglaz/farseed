@@ -349,9 +349,16 @@ function checkDemoPage() {
     }]};
     report();
     const creditInvoice = $('credit-invoices');
-    const payable = () => creditInvoice.querySelector('.invoice-qr, a[href^="lightning:"]');
+    const payable = () => creditInvoice.querySelector('.invoice-qr, a[href^="lightning:"], [aria-label="Copy invoice"]');
     check(payable()?.checkVisibility(), 'live credit invoice offers payment');
     assertMobileLayout();
+    store.credit.invoices[0].bolt11 = 'lnbc20u1fixtureinvoice';
+    report();
+    check(!payable() && creditInvoice.textContent.includes('You approved 1,000 sat.'),
+      'an invoice for 2,000 sats cannot be paid from the page after approving 1,000 sats');
+    store.credit.invoices[0].bolt11 = 'lnbc10u1fixtureinvoice';
+    report();
+    check(payable()?.checkVisibility(), 'an invoice with the approved amount is payable');
     const now = Date.now;
     try {
       Date.now = () => expiry * 1000;
