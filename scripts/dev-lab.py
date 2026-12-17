@@ -23,18 +23,20 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCKER = ('docker', '--host', 'unix:///var/run/docker.sock')
 
 
-def image_tag(directory=ROOT / 'scripts/dev-lab'):
-    """The lab image's tag, named after its build context, so a stale image is never reused."""
+def image_tag(directory=ROOT / 'scripts/dev-lab', distro='debian'):
+    """The lab image's tag, named after its build context and distribution, so a stale image is
+    never reused."""
     digest = hashlib.sha256()
     for path in sorted(directory.iterdir()):
         digest.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
-    return f'farseed-dev-lab:src-{digest.hexdigest()[:12]}'
+    return f'farseed-dev-lab:src-{digest.hexdigest()[:12]}' + ('' if distro == 'debian' else f'-{distro}')
 
 
+DISTROS = ('debian', 'ubuntu', 'arch')
 IMAGE = image_tag()
 LABEL = 'org.farseed.dev-lab'
 CONTROL = '/usr/local/bin/lab-control'
-FAULT_ACTIONS = ('break-config', 'break-service', 'restore-check', 'status')
+FAULT_ACTIONS = ('break-config', 'break-service', 'break-binary', 'restore-check', 'status')
 FAULT_SERVICES = ('demo-harness', 'hermes', 'openclaw')
 BUNDLE = ('hermes', 'openclaw', 'claude-code', 'codex', 'antigravity')
 BUNDLE_COMMANDS = ('hermes', 'openclaw', 'claude', 'codex', 'agy')
@@ -52,6 +54,13 @@ def interrupt(signum, _frame):
     stop_signal = stop_signal or signum
 
 
+def fault_targets(kind):
+    """The services and tools a fault action applies to."""
+    if kind in ('break-config', 'break-service'):
+        return FAULT_SERVICES
+    return BUNDLE if kind == 'break-binary' else (*FAULT_SERVICES, *BUNDLE[2:])
+
+
 def parse_args(arguments):
     parser = argparse.ArgumentParser(prog='scripts/dev-lab.sh', allow_abbrev=False)
     modes = parser.add_subparsers(dest='mode', required=True)
@@ -63,9 +72,15 @@ def parse_args(arguments):
     fault = modes.add_parser('fault', allow_abbrev=False, help='Change or inspect the target')
     fault.add_argument('container')
     fault.add_argument('kind', choices=FAULT_ACTIONS)
-    fault.add_argument('service', nargs='?', default='demo-harness', choices=FAULT_SERVICES)
-    modes.add_parser('smoke', allow_abbrev=False, help='Check the cached lab with loopback traffic')
-    return parser.parse_args(arguments)
+    fault.add_argument('service', nargs='?', default='demo-harness', choices=fault_targets('status'))
+    smoke = modes.add_parser('smoke', allow_abbrev=False, help='Check the cached lab with loopback traffic')
+    prepare = modes.add_parser('prepare', allow_abbrev=False, help='Build the image when missing and print its tag')
+    for mode in (start, smoke, prepare):
+        mode.add_argument('--distro', choices=DISTROS, default='debian', help='The target distribution')
+    args = parser.parse_args(arguments)
+    if args.mode == 'fault' and args.service not in fault_targets(args.kind):
+        fault.error(f'{args.kind} takes one of: {", ".join(fault_targets(args.kind))}')
+    return args
 
 
 def public_key(text, *, host=False):
@@ -117,13 +132,15 @@ def process(command, **kwargs):
                     child.wait()
 
 
-def ensure_image(build):
-    if docker('image', 'inspect', '--format', '{{.Id}}', IMAGE, check=False).returncode == 0:
-        return
+def ensure_image(build, distro='debian'):
+    image = image_tag(distro=distro)
+    if docker('image', 'inspect', '--format', '{{.Id}}', image, check=False).returncode == 0:
+        return image
     if not build:
-        raise LabError(f'local image {IMAGE} missing; prepare it with scripts/dev-lab.sh start, '
-                       f'or docker build -t {IMAGE} scripts/dev-lab')
-    with process([*DOCKER, 'build', '--tag', IMAGE, 'scripts/dev-lab']) as child:
+        raise LabError(f'local image {image} missing; prepare it with scripts/dev-lab.sh prepare --distro {distro}')
+    # Build output goes to stderr: prepare's stdout is the tag alone.
+    with process([*DOCKER, 'build', '--tag', image, '--build-arg', f'DISTRO={distro}', 'scripts/dev-lab'],
+                 stdout=sys.stderr) as child:
         while True:
             stop_if_requested()
             try:
@@ -133,6 +150,7 @@ def ensure_image(build):
                 continue
         if status:
             raise LabError(f'Docker build exited {status}')
+    return image
 
 
 def ssh_port(publication):
@@ -157,13 +175,13 @@ def wait_for_ssh(port):
 
 
 @contextmanager
-def container(build):
-    ensure_image(build)
+def container(build, distro='debian'):
+    image = ensure_image(build, distro)
     stop_if_requested()
     name = f'farseed-dev-lab-{uuid4().hex[:12]}'
     try:
-        docker('run', '--detach', '--rm', '--init', '--pull', 'never',
-               '--label', f'{LABEL}=1', '--name', name, '--publish', '127.0.0.1::22', IMAGE)
+        docker('run', '--detach', '--rm', '--init', '--pull', 'never', '--dns', '127.0.0.1',
+               '--label', f'{LABEL}=1', '--name', name, '--publish', '127.0.0.1::22', image)
         port = ssh_port(docker('port', name, '22/tcp').stdout)
         wait_for_ssh(port)
         key = public_key(docker('exec', name, 'cat', '/run/dev-lab/host_key.pub').stdout, host=True)
@@ -222,7 +240,7 @@ def print_summary(name, page, pins, directory, addresses, options):
         if advertised:
             print(f'Proxy {advertised} to {addresses[service]}', flush=True)
     for action in FAULT_ACTIONS:
-        print(f'  scripts/dev-lab.sh fault {name} {action} [{"|".join(FAULT_SERVICES)}]', flush=True)
+        print(f'  scripts/dev-lab.sh fault {name} {action} {"|".join(fault_targets(action))}', flush=True)
 
 
 def serve(name, port, key, path, options, installed, day2=False):
@@ -327,8 +345,13 @@ def smoke_faults(name, service='demo-harness'):
         print(f'PASS {kind} failed {service} health and restore-check recovered it', flush=True)
 
 
-def smoke_bundle(name):
+def smoke_bundle(name, distro):
     """The offline bundle probes: install, version and health checks, gateways and their faults."""
+    identity = docker('exec', name, 'sh', '-c', '. /etc/os-release && echo "$ID"').stdout.strip()
+    managers = docker('exec', name, 'sh', '-c', 'for name in apt-get dpkg pacman; do command -v $name; done', check=False).stdout.split()
+    expected = ['/usr/bin/pacman'] if distro == 'arch' else ['/usr/bin/apt-get', '/usr/bin/dpkg']
+    if identity != distro or managers != expected:
+        raise LabError(f'the {distro} lab reports {identity} with {managers}')
     for command in BUNDLE_COMMANDS:
         if docker('exec', name, 'sh', '-c', f'command -v {command}', check=False).returncode == 0:
             raise LabError(f'{command} exists before the install')
@@ -353,6 +376,11 @@ def smoke_bundle(name):
             time.sleep(0.2)
     print('PASS offline bundle probes installed, kept settings and passed their checks', flush=True)
     smoke_faults(name, 'hermes')
+    docker('exec', name, CONTROL, 'break-binary', 'codex')
+    if docker('exec', name, 'codex', '--version', check=False).returncode == 0:
+        raise LabError('break-binary left codex working')
+    docker('exec', name, CONTROL, 'restore-check', 'codex')
+    print('PASS break-binary removed codex and restore-check recovered it', flush=True)
 
 
 def main(arguments):
@@ -367,6 +395,9 @@ def main(arguments):
             print(result.stdout, end='')
             print(result.stderr, end='', file=sys.stderr)
             return result.returncode
+        if args.mode == 'prepare':
+            print(ensure_image(True, args.distro))
+            return 0
         smoke = args.mode == 'smoke'
         day2 = smoke and os.environ.get('TAU_DEV_LAB_DAY2') == '1'
         if not smoke and (origins := origin_arguments(args)):
@@ -374,7 +405,7 @@ def main(arguments):
                                      cwd=ROOT, stdout=subprocess.DEVNULL, timeout=10)
             if checked.returncode:
                 return checked.returncode
-        with tempfile.TemporaryDirectory(prefix='farseed-lab-') as temp, container(build=not smoke or day2) as target:
+        with tempfile.TemporaryDirectory(prefix='farseed-lab-') as temp, container(build=not smoke or day2, distro=args.distro) as target:
             name, port, key = target
             directory = Path(temp)
             path = directory / 'authorized-key.pub'
@@ -382,7 +413,7 @@ def main(arguments):
             result = serve(name, port, key, path, args, installed, day2)
             if smoke and not day2:
                 smoke_faults(name)
-                smoke_bundle(name)
+                smoke_bundle(name, args.distro)
         if smoke:
             print('PASS disposable container removed (0 sat)', flush=True)
         return result

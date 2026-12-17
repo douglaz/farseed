@@ -1,0 +1,34 @@
+#!/bin/sh
+# Offline package manager for the lab: apt-get and dpkg on Debian and Ubuntu, pacman on Arch. It
+# records installs of the bundle's prerequisites and never reaches a network.
+set -eu
+state=/var/lib/farseed-lab
+manager=$(basename "$0")
+sync=false install=false query=false names=
+for word in "$@"; do
+    case "$manager $word" in
+        'apt-get update') sync=true ;;
+        'apt-get install') install=true ;;
+        'pacman -Sy') sync=true install=true ;;
+        'pacman -S') install=true ;;
+        'dpkg -s'|'pacman -Q') query=true ;;
+        'apt-get -y'|'pacman --noconfirm'|'pacman --needed') ;;
+        *' -'*) echo "$manager: unsupported option $word in the offline lab" >&2; exit 2 ;;
+        *) names="$names $word" ;;
+    esac
+done
+if "$sync"; then : > "$state/synced"; fi
+for name in $names; do
+    if "$query"; then
+        grep -qx "$name" "$state/installed" 2>/dev/null || { echo "$manager: $name is not installed" >&2; exit 1; }
+        echo "$name installed"
+        continue
+    fi
+    "$install" || { echo "$manager: unsupported operation $name in the offline lab" >&2; exit 2; }
+    case "$name" in
+        curl|ca-certificates|git|nodejs|npm) ;;
+        *) echo "$manager: unable to find package $name" >&2; exit 1 ;;
+    esac
+    [ -e "$state/synced" ] || { echo "$manager: no package lists; refresh them first" >&2; exit 1; }
+    grep -qx "$name" "$state/installed" 2>/dev/null || echo "$name" >> "$state/installed"
+done

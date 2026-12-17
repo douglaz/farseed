@@ -1,28 +1,225 @@
-#!/bin/bash
-# Offline stand-in for the official installers in the disposable lab: installs the probe under each
-# tool's command name and writes first-run settings only where none exist, so existing data and
-# configuration are kept. Usage: farseed-lab-install TOOL... (hermes openclaw claude-code codex antigravity)
-set -euo pipefail
-home=/home/farseed
-[[ $# -gt 0 ]] || { echo 'usage: farseed-lab-install TOOL...' >&2; exit 2; }
-first_run() {
-    local path=$1 content=$2
-    install -d -o farseed -g farseed -m 0700 "$(dirname "$path")"
-    if [[ ! -e $path ]]; then
-        printf '%s\n' "$content" > "$path"
-        chown farseed:farseed "$path"
-        chmod 0600 "$path"
-    fi
+#!/usr/bin/python3
+"""Offline stand-in for the official installers in the disposable lab.
+
+It installs the probe under each tool's command name where the distribution puts it, writes settings
+and units, and follows the recipes' rules: nothing existing is edited without a timestamped backup
+beside it, user values stay, and a rejected update is rolled back. A re-run changes only what is
+missing. Usage: farseed-lab-install [--repair | --reject-update config|unit] TOOL...
+"""
+
+import argparse
+import importlib.util
+from importlib.machinery import SourceFileLoader
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+LAB = Path(__file__).resolve().parent
+loader = SourceFileLoader('probe', str(LAB / 'probe'))
+probe = importlib.util.module_from_spec(importlib.util.spec_from_loader('probe', loader))
+loader.exec_module(probe)
+
+ROOT = Path('/')
+COMMANDS = {'hermes': 'hermes', 'openclaw': 'openclaw', 'claude-code': 'claude', 'codex': 'codex', 'antigravity': 'agy'}
+NPM = ('openclaw', 'codex')
+SERVICES = ('hermes', 'openclaw')
+GATEWAY = {'mode': 'local', 'bind': 'loopback'}
+FIRST_RUN = {
+    'hermes': 'model: farseed-lab\n',
+    'openclaw': json.dumps({'gateway': {**GATEWAY, 'port': 18789}}) + '\n',
+    'claude-code': '{}\n', 'codex': '# offline lab\n', 'antigravity': '{}\n',
 }
-for tool in "$@"; do
-    case "$tool" in
-        hermes) command=hermes; first_run "$home/.hermes/config.yaml" 'model: farseed-lab' ;;
-        openclaw) command=openclaw; first_run "$home/.openclaw/openclaw.json" '{"gateway": {"mode": "local", "bind": "loopback", "port": 18789}}' ;;
-        claude-code) command=claude; first_run "$home/.claude.json" '{}' ;;
-        codex) command=codex; first_run "$home/.codex/config.toml" '# offline lab' ;;
-        antigravity) command=agy; first_run "$home/.antigravity/settings.json" '{}' ;;
-        *) echo "unknown tool: $tool" >&2; exit 2 ;;
-    esac
-    install -m 0755 /opt/farseed-lab/probe "/usr/local/bin/$command"
-    echo "installed $tool: $("/usr/local/bin/$command" --version)"
-done
+
+
+class Rejected(Exception):
+    pass
+
+
+def distro():
+    fields = dict(line.split('=', 1) for line in (ROOT / 'etc/os-release').read_text().splitlines() if '=' in line)
+    name = fields.get('ID', '').strip('"')
+    if name not in ('debian', 'ubuntu', 'arch'):
+        raise SystemExit(f'unsupported distribution: {name or "unknown"}')
+    return name
+
+
+def prerequisites(name, tools):
+    packages = ['curl', 'ca-certificates', 'git'] + (['nodejs', 'npm'] if set(tools) & set(NPM) else [])
+    query, installs = (['pacman', '-Q'], [['pacman', '--noconfirm', '-Sy', '--needed']]) if name == 'arch' else (
+        ['dpkg', '-s'], [['apt-get', 'update'], ['apt-get', 'install', '-y']])
+    if subprocess.run([*query, *packages], capture_output=True).returncode:
+        for command in installs[:-1]:
+            subprocess.run(command, check=True)
+        subprocess.run([*installs[-1], *packages], check=True)
+
+
+def backups(path):
+    return sorted(path.parent.glob(f'{path.name}.bak-*'))
+
+
+def backup(path):
+    """Keep the file as a timestamped copy beside it, unless the newest copy already holds it."""
+    kept = backups(path)
+    if kept and kept[-1].read_bytes() == path.read_bytes():
+        return kept[-1]
+    while True:
+        copy = path.with_name(f'{path.name}.bak-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}')
+        if not copy.exists():
+            break
+        time.sleep(0.1)
+    shutil.copy2(path, copy)
+    shutil.chown(copy, path.stat().st_uid, path.stat().st_gid)
+    return copy
+
+
+def put(path, text, owner, mode):
+    """Replace a file in one rename; an existing file keeps its owner and mode."""
+    for part in reversed([part for part in path.parents if not part.exists()]):
+        part.mkdir(mode=0o700 if owner == 'farseed' else 0o755)
+        shutil.chown(part, owner, owner)
+    group = owner
+    if path.exists():
+        status = path.stat()
+        owner, group, mode = status.st_uid, status.st_gid, status.st_mode & 0o7777
+    temporary = path.with_name(f'.{path.name}.new')
+    temporary.write_text(text)
+    shutil.chown(temporary, owner, group)
+    temporary.chmod(mode)
+    temporary.replace(path)
+
+
+def edit(path, text, changed, owner='farseed', mode=0o600):
+    """Write `text` unless the file already holds it, keeping a backup and recording the undo."""
+    if path.exists() and path.read_text() == text:
+        return
+    changed.append((path, backup(path) if path.exists() else None))
+    put(path, text, owner, mode)
+
+
+def roll_back(changed):
+    for path, kept in reversed(changed):
+        if kept:
+            put(path, kept.read_text(), 'root', 0o600)
+        else:
+            path.unlink()
+
+
+class Tool:
+    def __init__(self, name, system):
+        self.name, self.command = name, COMMANDS[name]
+        home = probe.HOME
+        npm = ROOT / ('usr/bin' if system == 'arch' else 'usr/local/bin')
+        self.binary = (npm if name in NPM else home / '.local/bin') / self.command
+        self.link = None if name in NPM else ROOT / 'usr/local/bin' / self.command
+        self.shell_profile = home / ('.bash_profile' if system == 'arch' else '.profile')
+        self.config = probe.TOOLS[self.command][2]
+        self.unit = ROOT / f'etc/systemd/system/{name}.service' if name in SERVICES else None
+
+    def valid(self, path=None):
+        return probe.config_ok(self.command, path or self.config)[0]
+
+    def settings(self):
+        """The settings an update wants: the user's own, plus any required value they lack."""
+        if not self.config.exists():
+            return FIRST_RUN[self.name]
+        text = self.config.read_text()
+        if self.name == 'hermes' and not any(line.startswith('model:') for line in text.splitlines()):
+            return text.rstrip('\n') + '\n' + FIRST_RUN['hermes'] if text.strip() else FIRST_RUN['hermes']
+        if self.name == 'openclaw' and not self.valid():
+            try:
+                data = json.loads(text)
+                return json.dumps({**data, 'gateway': {**data.get('gateway', {}), **GATEWAY}}) + '\n'
+            except (ValueError, TypeError, AttributeError):
+                return text
+        return text
+
+    def unit_text(self):
+        wanted = f'ExecStart={self.binary} gateway run'
+        if self.unit.exists() and wanted in self.unit.read_text().splitlines():
+            return self.unit.read_text()
+        return (f'[Unit]\nDescription={self.command} gateway\nAfter=network-online.target\n\n[Service]\nUser=farseed\n'
+                f'{wanted}\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n')
+
+    def place_binary(self, changed):
+        if not os.access(self.binary, os.X_OK):
+            put(self.binary, (LAB / 'probe').read_text(), 'root' if self.name in NPM else 'farseed', 0o755)
+        if self.link and not self.link.exists():
+            self.link.unlink(missing_ok=True)
+            self.link.symlink_to(self.binary)
+        if self.link:
+            text = self.shell_profile.read_text() if self.shell_profile.exists() else ''
+            if '.local/bin' not in text:
+                edit(self.shell_profile, text + 'export PATH="$HOME/.local/bin:$PATH"\n', changed, mode=0o644)
+
+    def activate(self):
+        systemctl('daemon-reload')
+        if systemctl('restart', self.unit.name) or systemctl('is-active', self.unit.name):
+            raise Rejected(f'{self.unit.name} did not start')
+
+    def install(self, reject=None):
+        changed = []
+        running = self.unit and not systemctl('is-active', self.unit.name)
+        try:
+            self.place_binary(changed)
+            # An update may rewrite settings, so they are kept even when this one leaves them alone.
+            if self.config.exists():
+                backup(self.config)
+            edit(self.config, '{"gateway": "invalid"\n' if reject == 'config' else self.settings(), changed)
+            if not self.valid():
+                raise Rejected(f'{self.config} fails its check')
+            if self.unit:
+                text = self.unit_text()
+                edit(self.unit, text.replace(str(self.binary), '/nonexistent/gateway') if reject == 'unit' else text,
+                     changed, owner='root', mode=0o644)
+            if running and any(path in (self.config, self.unit) for path, _ in changed):
+                self.activate()
+        except Rejected as error:
+            roll_back(changed)
+            if running:
+                self.activate()
+            raise Rejected(f'{error}; {"rolled back" if changed else "nothing changed"}') from None
+
+    def repair(self):
+        """Fix only what is broken, from the newest valid backup when the settings are."""
+        changed = []
+        self.place_binary(changed)
+        if not self.valid():
+            good = next((copy for copy in reversed(backups(self.config)) if self.valid(copy)), None)
+            edit(self.config, good.read_text() if good else FIRST_RUN[self.name], changed)
+        if self.unit:
+            edit(self.unit, self.unit_text(), changed, owner='root', mode=0o644)
+            if systemctl('is-active', self.unit.name):
+                self.activate()
+
+
+def systemctl(*words):
+    return subprocess.run(['systemctl', *words], stdout=subprocess.DEVNULL, env=dict(os.environ, SVWAIT='3')).returncode
+
+
+def main(arguments):
+    parser = argparse.ArgumentParser(prog='farseed-lab-install', allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--repair', action='store_true', help='fix only the broken parts of each tool')
+    mode.add_argument('--reject-update', choices=('config', 'unit'), help='simulate an update that must be rolled back')
+    parser.add_argument('tools', nargs='+', choices=COMMANDS, metavar='TOOL')
+    args = parser.parse_args(arguments)
+    system = distro()
+    prerequisites(system, args.tools)
+    failed = 0
+    for name in args.tools:
+        tool = Tool(name, system)
+        try:
+            tool.repair() if args.repair else tool.install(args.reject_update)
+            print(f'{"repaired" if args.repair else "installed"} {name} on {system}', flush=True)
+        except Rejected as error:
+            failed = 1
+            print(f'failed {name} on {system}: {error}', file=sys.stderr, flush=True)
+    return failed
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -76,6 +76,8 @@ scripts/dev-lab.sh start
 
 The first start downloads free public packages for the local image. Open the printed browser command in a terminal and name the machine `machine-a`. Approve the local order, mark its synthetic invoice paid, and use the separate credit control for a synthetic top-up. Ask to install `demo-harness`. The page registers its SSH public key automatically and verifies the service and TCP listener on the container. All charges in this lab are simulated.
 
+`start`, `smoke` and `prepare` take `--distro debian`, `ubuntu` or `arch`, with `debian` as the default. All three images share the same cached base layers. Each has its distribution's `/etc/os-release`, login files and package manager, and the package manager is an offline stand-in that knows only the bundle's prerequisites. `prepare` builds an image when it is missing and prints its tag.
+
 Use `start --no-build --live-www` after the first build to reload UI edits. The runner prints its container name. In another terminal, use it to run:
 
 ```sh
@@ -83,7 +85,12 @@ scripts/dev-lab.sh fault CONTAINER break-config
 scripts/dev-lab.sh fault CONTAINER break-service
 scripts/dev-lab.sh fault CONTAINER status
 scripts/dev-lab.sh fault CONTAINER restore-check
+scripts/dev-lab.sh fault CONTAINER break-binary codex
 ```
+
+A fault applies to the demo service unless you name `hermes` or `openclaw`. `break-binary` removes the command of any bundle tool, and `restore-check` and `status` also take any of them.
+
+Inside the lab, `farseed-lab-install TOOL...` stands in for the official installers. It keeps user settings, copies an existing file to `FILE.bak-YYYYMMDDTHHMMSSZ` before changing it, and rolls back an update that fails its check. `--repair` fixes only what is broken, from the newest valid backup.
 
 Ctrl-C stops the fixture and removes its container. Once the image and pinned web dependencies are cached, `scripts/dev-lab.sh smoke` verifies the SSH pin, key handoff, privileged command, browser delivery through the local relay, both faults, recovery and teardown with loopback traffic.
 
@@ -95,7 +102,7 @@ To reach a machine through a relay you run yourself, including one behind NAT, s
 
 Use **Show public keys** to get the machine's SSH line and add it to the login's `authorized_keys`. After setup, end the work session. Open the machine in **Your machines** to check health, diagnose and repair, or manage tools. Its earlier tasks stay in the vault.
 
-`node scripts/check-m5-bundle.mjs` pairs the disposable Docker machine through a local `farseed-relay` and its reverse connector (see [Self-host the relay](docs/open-relay.md)), installs the Standard AI Bundle as offline probes, checks each tool's status on the machine page, breaks and repairs Hermes twice and confirms a wrong host-key pin is refused. `node scripts/check-m5-flows.mjs` walks the page's screens offline in both themes at phone size and fails on errors, overflow, low contrast, competing primary actions or dead ends. `scripts/dev-lab.sh fault <container> <action> hermes` (or `openclaw`) breaks a bundle service instead of the demo service.
+`node scripts/check-m5-bundle.mjs` pairs the disposable Docker machine through a local `farseed-relay` and its reverse connector (see [Self-host the relay](docs/open-relay.md)), installs the Standard AI Bundle as offline probes, checks each tool's status on the machine page, breaks and repairs Hermes twice and confirms a wrong host-key pin is refused. `node scripts/check-m5-flows.mjs` walks the page's screens offline in both themes at phone size and fails on errors, overflow, low contrast, competing primary actions or dead ends.
 
 `node scripts/check-m3-day2.mjs` pairs the disposable Docker machine, delivers its demo service, breaks the port configuration, and approves and verifies a repair. It runs a fresh health check and checks container cleanup. The lab simulates charges and uses 0 sat.
 

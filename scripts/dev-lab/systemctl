@@ -3,6 +3,8 @@
 set -eu
 action=${1:-}
 shift
+# gateway-run reads the unit at every start, so there is nothing to reload.
+if [[ $action == daemon-reload && $# == 0 ]]; then exit 0; fi
 now=false
 for word in "$@"; do
     case "$word" in

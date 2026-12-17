@@ -1,9 +1,12 @@
 """Checks selected by the dev lab quick gate."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -88,6 +91,28 @@ class DevLab(unittest.TestCase):
             lab.parse_args(['fault', 'lab', 'break-config', 'sshd'])
         self.assertEqual(failed.exception.code, 2)
 
+    def test_break_binary_takes_bundle_tools_and_service_faults_take_services(self):
+        self.assertEqual(lab.parse_args(['fault', 'lab', 'break-binary', 'codex']).service, 'codex')
+        self.assertEqual(lab.parse_args(['fault', 'lab', 'restore-check', 'antigravity']).service, 'antigravity')
+        for arguments in (['break-binary'], ['break-binary', 'demo-harness'], ['break-config', 'codex'],
+                          ['break-service', 'claude-code']):
+            with self.subTest(arguments=arguments), patch('sys.stderr'), self.assertRaises(SystemExit) as failed:
+                lab.parse_args(['fault', 'lab', *arguments])
+            self.assertEqual(failed.exception.code, 2)
+
+    def test_each_mode_selects_its_distribution(self):
+        for mode in ('start', 'smoke', 'prepare'):
+            self.assertEqual(lab.parse_args([mode]).distro, 'debian')
+            for distro in ('debian', 'ubuntu', 'arch'):
+                self.assertEqual(lab.parse_args([mode, '--distro', distro]).distro, distro)
+        with patch('sys.stderr'), self.assertRaises(SystemExit) as failed:
+            lab.parse_args(['smoke', '--distro', 'fedora'])
+        self.assertEqual(failed.exception.code, 2)
+        with patch.object(lab, 'docker', return_value=subprocess.CompletedProcess([], 0)) as docker:
+            tags = [lab.ensure_image(False, distro) for distro in lab.DISTROS]
+        self.assertEqual(tags, [lab.IMAGE, f'{lab.IMAGE}-ubuntu', f'{lab.IMAGE}-arch'])
+        self.assertEqual([call.args[-1] for call in docker.call_args_list], tags)
+
     def test_image_tag_follows_the_build_context(self):
         with tempfile.TemporaryDirectory() as temporary:
             context = Path(temporary)
@@ -148,8 +173,39 @@ class Probe(unittest.TestCase):
         self.assertEqual(self.run_probe('openclaw', 'config', 'validate')[0], 1)
         self.assertEqual(self.run_probe('openclaw', 'gateway', 'run')[0], 1, 'a broken gateway exits')
 
+    def test_updates_keep_user_settings_and_roll_back(self):
+        with patch.object(sys, 'dont_write_bytecode', True):
+            installer = runpy.run_path(str(ROOT / 'scripts/dev-lab/farseed-lab-install'))
+        shared = installer['Tool'].install.__globals__
+        shared['probe'].HOME = self.home
+        for command, (name, version, path) in probe.TOOLS.items():
+            shared['probe'].TOOLS[command] = (name, version, path)
+        shared['ROOT'] = self.home / 'root'
+        shared['systemctl'] = lambda *words: 1  # The service is not running.
+        settings = self.home / '.openclaw/openclaw.json'
+        settings.parent.mkdir()
+        original = '{"user": "kept", "gateway": {"port": 19000}}'
+        settings.write_text(original)
+        tool = installer['Tool']('openclaw', 'arch')
+        with patch('shutil.chown'):
+            tool.install()
+            merged = settings.read_text()
+            self.assertEqual(json.loads(merged), {'user': 'kept', 'gateway': {'port': 19000, 'mode': 'local', 'bind': 'loopback'}})
+            self.assertEqual([copy.read_text() for copy in installer['backups'](settings)], [original])
+            tool.install()
+            tool.install()
+            self.assertEqual([copy.read_text() for copy in installer['backups'](settings)], [original, merged])
+            with self.assertRaisesRegex(installer['Rejected'], 'rolled back'):
+                tool.install('config')
+            self.assertEqual(settings.read_text(), merged)
+            settings.write_text('{"gateway": "invalid"}')
+            shared['systemctl'] = lambda *words: 0
+            tool.repair()
+            self.assertEqual(settings.read_text(), merged, 'repair restores the newest valid backup')
+        self.assertTrue((self.home / 'root/usr/bin/openclaw').exists())
+
     def test_lab_shell_scripts_parse(self):
-        for name in ('farseed-lab-install', 'lab-control', 'systemctl', 'gateway-run', 'gateway-check'):
+        for name in ('lab-control', 'systemctl', 'gateway-run', 'gateway-check', 'distro-profile', 'packages'):
             path = ROOT / 'scripts/dev-lab' / name
             shell = 'bash' if path.read_text().startswith('#!/bin/bash') else 'sh'
             result = subprocess.run([shell, '-n', str(path)], capture_output=True, text=True, timeout=5)

@@ -1,6 +1,8 @@
 #!/bin/sh
-# runit service for an offline gateway probe; the service directory's name is the tool's command.
+# runit service for an offline gateway probe: runs the ExecStart line of the unit named after the
+# service directory, as the login user.
 set -eu
-tool=$(basename "$(pwd)")
-[ -x "/usr/local/bin/$tool" ] || exit 1
-exec chpst -u farseed env HOME=/home/farseed "/usr/local/bin/$tool" gateway run
+command=$(sed -n 's/^ExecStart=//p' "/etc/systemd/system/$(basename "$(pwd)").service" 2>/dev/null)
+[ -x "${command%% *}" ] || exit 1
+# The line is plain words: an absolute path and its arguments.
+exec chpst -u farseed env HOME=/home/farseed $command

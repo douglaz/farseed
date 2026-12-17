@@ -1,0 +1,24 @@
+#!/bin/sh
+# Run once while the image builds: gives the lab its distribution's identity, package manager and
+# login files. The real package manager goes, so nothing in a running lab can download a package.
+# Usage: distro-profile debian|ubuntu|arch
+set -eu
+lab=/opt/farseed-lab
+rm -f /usr/bin/apt /usr/bin/apt-* /usr/bin/dpkg /usr/bin/dpkg-*
+case "$1" in
+    debian) ;;
+    ubuntu) cp "$lab/os-release.ubuntu" /usr/lib/os-release ;;
+    arch)
+        cp "$lab/os-release.arch" /usr/lib/os-release
+        rm -f /etc/debian_version /home/farseed/.profile
+        : > /etc/arch-release
+        printf '[[ -f ~/.bashrc ]] && . ~/.bashrc\n' > /home/farseed/.bash_profile
+        chown farseed:farseed /home/farseed/.bash_profile
+        ;;
+    *) echo "unknown distribution: $1" >&2; exit 2 ;;
+esac
+case "$1" in
+    arch) ln -s "$lab/packages" /usr/bin/pacman ;;
+    *) ln -s "$lab/packages" /usr/bin/apt-get; ln -s "$lab/packages" /usr/bin/dpkg ;;
+esac
+mkdir -p /var/lib/farseed-lab

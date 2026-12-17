@@ -1,12 +1,20 @@
 #!/bin/bash
-# The lab's control: boot, key handoff and fault injection. Faults take an optional service:
-# demo-harness (the default), hermes or openclaw.
+# The lab's control: boot, key handoff and fault injection. Faults take an optional service or tool:
+# demo-harness (the default), hermes, openclaw, claude-code, codex or antigravity.
 set -euo pipefail
 keys=/home/farseed/.ssh
 name=${2:-demo-harness}
 service=$name.service
+command=$name
+case "$name" in
+    demo-harness|hermes|openclaw) ;;
+    claude-code) command=claude service= ;;
+    codex) service= ;;
+    antigravity) command=agy service= ;;
+    *) echo "unknown service or tool: $name" >&2; exit 2 ;;
+esac
 
-# The configuration each fault breaks and restore-check restores, per service.
+# The settings break-config writes; only the services' health depends on their settings.
 broken() {
     case "$name" in
         demo-harness) printf 'invalid\n' > /etc/demo-harness/port ;;
@@ -14,18 +22,20 @@ broken() {
         openclaw) printf '{"gateway": "invalid"}\n' > /home/farseed/.openclaw/openclaw.json ;;
     esac
 }
-restored() {
-    case "$name" in
-        demo-harness) printf '8080\n' > /etc/demo-harness/port ;;
-        hermes) printf 'model: farseed-lab\n' > /home/farseed/.hermes/config.yaml ;;
-        openclaw) printf '{"gateway": {"mode": "local", "bind": "loopback", "port": 18789}}\n' > /home/farseed/.openclaw/openclaw.json ;;
-    esac
+# The fault must keep the service down, so a later start has to repair it.
+must_stay_down() {
+    systemctl stop "$service"
+    SVWAIT=2 systemctl start "$service" || true
+    sleep 1
+    if systemctl is-active "$service" > /dev/null; then
+        echo "$name unexpectedly started" >&2
+        exit 1
+    fi
+    systemctl stop "$service"
 }
-
-case "$name" in
-    demo-harness|hermes|openclaw) ;;
-    *) echo "unknown service: $name" >&2; exit 2 ;;
-esac
+needs_service() {
+    [[ $service ]] || { echo "$name has no service: use break-binary" >&2; exit 2; }
+}
 
 case "${1:-}" in
     boot)
@@ -45,27 +55,34 @@ case "${1:-}" in
         mv -T -- "$temporary" "$keys/authorized_keys"
         ;;
     break-config)
+        needs_service
         broken
-        systemctl stop "$service"
-        systemctl start "$service" || true
-        sleep 1
-        if systemctl is-active "$service" > /dev/null; then
-            echo 'broken configuration unexpectedly started' >&2
-            exit 1
-        fi
-        systemctl stop "$service"
+        must_stay_down
         ;;
     break-service)
+        needs_service
         systemctl stop "$service"
         ;;
+    break-binary)
+        [[ $name != demo-harness ]] || { echo 'demo-harness has no tool binary' >&2; exit 2; }
+        binary=$(readlink -f "$(command -v "$command")") || { echo "$name is not installed" >&2; exit 1; }
+        rm -- "$binary"
+        if [[ $service ]]; then must_stay_down; fi
+        ;;
     restore-check)
-        restored
-        systemctl restart "$service"
-        sleep 1
-        systemctl is-active "$service"
+        if [[ $name == demo-harness ]]; then
+            printf '8080\n' > /etc/demo-harness/port
+            systemctl restart "$service"
+            sleep 1
+        else
+            farseed-lab-install --repair "$name"
+            "$command" --version
+        fi
+        if [[ $service ]]; then systemctl is-active "$service"; fi
         ;;
     status)
-        systemctl status "$service"
+        if [[ $name != demo-harness ]]; then "$command" --version; fi
+        if [[ $service ]]; then systemctl status "$service"; fi
         ;;
     *)
         exit 2

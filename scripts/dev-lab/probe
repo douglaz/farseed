@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Offline stand-in for the Standard AI Bundle's command-line tools in the disposable lab.
 
-Installed by farseed-lab-install under each tool's command name. It answers the recipes' version
+Installed by farseed-lab-install under each tool's command name, where the distribution puts it. It answers the recipes' version
 and health checks and runs the two gateways as long-lived services. It never reaches a network,
 an account or a model: the lab costs 0 sat. Data lives under the lab login's home.
 """
@@ -12,6 +12,7 @@ from pathlib import Path
 import signal
 import sys
 import time
+import tomllib
 
 HOME = Path('/home/farseed')
 TOOLS = {
@@ -32,11 +33,11 @@ def config_ok(command, path):
         values = dict(line.split(':', 1) for line in text.splitlines() if ':' in line)
         model = values.get('model', '').strip()
         return (model not in ('', 'invalid')), f'model {model or "unset"} in {path}'
+    try:
+        data = tomllib.loads(text) if command == 'codex' else json.loads(text)
+    except ValueError:
+        return False, f'{path} does not parse'
     if command == 'openclaw':
-        try:
-            data = json.loads(text)
-        except ValueError:
-            return False, f'{path} is not JSON'
         gateway = data.get('gateway') if isinstance(data, dict) else None
         ok = isinstance(gateway, dict) and gateway.get('mode') == 'local' and gateway.get('bind') == 'loopback'
         return ok, f'gateway settings in {path}'

@@ -1,10 +1,12 @@
 #!/bin/sh
-# Health of an offline gateway probe: installed, and its settings pass the tool's own check.
+# Health of an offline gateway probe: its unit's executable is there and its settings pass the
+# tool's own check.
 set -eu
 # sv runs ./check from the service directory; systemctl runs it by its full path.
 tool=$(basename "$(cd "$(dirname "$0")" && pwd)")
-[ -x "/usr/local/bin/$tool" ] || exit 1
+binary=$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "/etc/systemd/system/$tool.service" 2>/dev/null)
+[ -x "$binary" ] || exit 1
 case "$tool" in
-    hermes) exec "/usr/local/bin/$tool" config check > /dev/null ;;
-    openclaw) exec "/usr/local/bin/$tool" config validate > /dev/null ;;
+    hermes) exec "$binary" config check > /dev/null ;;
+    openclaw) exec "$binary" config validate > /dev/null ;;
 esac
