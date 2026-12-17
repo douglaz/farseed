@@ -34,7 +34,7 @@ export async function edgePaidInvoices(c, {request, report}) {
     await pageReport(c, value);
     const actual = await c.evaluate(`(() => {const row=document.querySelector('[data-credit-invoice]');return {text:row.textContent,wallet:row.querySelectorAll('a[href^="lightning:"]').length,copy:[...row.querySelectorAll('button')].filter(n=>n.textContent==='Copy').length,countdown:row.querySelectorAll('[data-invoice-expires]').length,check:document.querySelector('#tau-credit-check').disabled};})()`);
     assert.ok(actual.text.includes('1000 sat. ' + sentence));
-    const controls = ['paid', 'seen'].includes(outcome) ? 0 : 1;
+    const controls = ['paid', 'seen', 'expired_unpaid', 'abandoned'].includes(outcome) ? 0 : 1;
     assert.deepEqual([actual.wallet, actual.copy, actual.countdown], [controls, controls, controls], outcome + ' invoice controls');
     assert.equal(actual.check, false, 'account-wide checking stays available');
   }

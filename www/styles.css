@@ -92,6 +92,9 @@ progress::-moz-progress-bar { background: var(--accent); }
 }
 .sticky-cta > :is(button, a) { display: block; width: 100%; margin: 0; text-align: center; }
 .sticky-cta:not(:has(> :is(button,a):not([hidden]))) { display: none; }
+#m4-credit-invoice-bar:not(.sticky-cta) button { width: 100%; margin: 10px 0 6px; }
+#tau-credit-invoices details { margin-bottom: 10px; }
+#tau-credit-invoices details .hint { margin: 6px 0; }
 .step { margin: 14px 0; padding: 16px; min-width: 0; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
 .step-error { color: var(--err); font-weight: 650; }
 :is(.step-error, #tau-session-controls, #m2-active-work, #tau-step-machine-action, #tau-seed-backup-words-slot):empty { display: none; }

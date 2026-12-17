@@ -390,8 +390,8 @@ const updateCreatePassphrase = (state, error) => {
   warning.hidden = state !== 'none' || [...value].length >= 16 ||
     (value === '' && error === 'The two passphrases differ.');
   warning.textContent = value === ''
-    ? "No passphrase: anyone using this browser can access your keys and accounts."
-    : "Short passphrase: use 16+ characters if others could copy this browser’s data.";
+    ? "With no passphrase, anyone using this browser can access your keys and accounts."
+    : "A passphrase shorter than 16 characters can be guessed by anyone with this browser’s data.";
 };
 const render = (store, forceRender = false) => {
   let report;
@@ -493,7 +493,10 @@ const render = (store, forceRender = false) => {
       ? 'Write these 12 words on paper in order and keep them private.'
       : stage === 'answering' ? 'Type all 12 words to confirm your copy, or skip.'
       : stage === 'append_failed' ? 'Your seed backup could not be saved. Reload this page to try again.' : 'Seed backup.',
-    stage === 'showing_words' || !store.error ? null : '', store.error].filter(Boolean).join(' ')
+    store.seed_backup_owed
+      ? 'Until this is recorded, no new machine, relay pass or handover is allowed.'
+      : stage !== 'append_failed' && 'You asked to see the words again: confirm all 12 words or skip.',
+    store.error].filter(Boolean).join(' ')
     : '';
   if (state === 'locked' && redisplay) $('store-explanation').textContent += ' Enter the local passphrase again to show the seed backup.';
   renderSteps(store);
@@ -3036,17 +3039,33 @@ const renderCredit = (store, enabled) => {
     }
     slot.append(row);
   }
-  for (const invoice of invoices) {
-    const row = document.createElement('section'); row.className = 'step'; row.dataset.creditInvoice = invoice.id;
-    paragraph(row, `${invoice.amount_sat} sat. ${({abandoned:'Invoice marked abandoned.',pending:'Waiting for external payment.',paid:'Payment seen; inference credit read.',expired_unpaid:'This invoice expired unpaid, according to the credit service.',unknown:'Payment status unknown.',seen:'Payment seen; balance not read yet.'})[invoice.outcome]}`);
-    if (creditInvoicePending(invoice) && invoice.outcome !== 'seen') {
-      const deadline = invoice.expires_at * 1000;
+  const creditOutcomeText = outcome => ({
+    abandoned: 'Invoice marked abandoned.',
+    pending: 'Waiting for external payment.',
+    paid: 'Payment seen; inference credit read.',
+    expired_unpaid: 'This invoice expired unpaid, according to the credit service.',
+    unknown: 'Payment status unknown.',
+    seen: 'Payment seen; balance not read yet.',
+  })[outcome];
+  const earlier = invoices.slice(0, -1);
+  if (earlier.length) {
+    const history = detailFold(slot, `Earlier invoices (${earlier.length})`, ['credit-history']);
+    for (const invoice of earlier) {
+      const item = paragraph(history, `${invoice.amount_sat} sat. ${creditOutcomeText(invoice.outcome)}`);
+      item.className = 'hint';
+    }
+  }
+  if (latest) {
+    const row = document.createElement('section'); row.className = 'step'; row.dataset.creditInvoice = latest.id;
+    paragraph(row, `${latest.amount_sat} sat. ${creditOutcomeText(latest.outcome)}`);
+    if (creditInvoicePending(latest) && latest.outcome !== 'seen') {
+      const deadline = latest.expires_at * 1000;
       if (invoiceExpired(deadline)) paragraph(row, expiredCreditInvoice);
       else {
         const controls = document.createElement('div');
         controls.dataset.creditPayUntil = String(deadline);
-        invoiceControls(controls, invoice.bolt11, invoice.expires_at, {millisats: BigInt(invoice.amount_sat) * 1000n, currency: 'BTC'},
-          deadline, invoice === latest);
+        invoiceControls(controls, latest.bolt11, latest.expires_at, {millisats: BigInt(latest.amount_sat) * 1000n, currency: 'BTC'},
+          deadline, true);
         row.append(controls);
       }
     }
@@ -3373,7 +3392,7 @@ const renderProvider = (store, enabled) => {
         status,
         !pay.is_paid && pay.tax > 0 ? `${shortMoney(pay.amount, pay.currency)} + ${shortMoney(pay.tax, pay.currency)} tax` : null,
       ].filter(Boolean).join(' · ');
-      purchaseLine = paragraph(progress, payMeta(pay.is_paid ? 'Paid' : expired ? 'Invoice expired' : 'Waiting for payment'));
+      purchaseLine = paragraph(progress, payMeta(pay.is_paid ? 'Paid' : expired ? 'Invoice expired' : 'Invoice awaiting payment'));
       purchaseLine.className = 'pay-meta';
       if (!pay.is_paid) {
         if (!expired) {
@@ -3428,15 +3447,16 @@ const renderProvider = (store, enabled) => {
       const expired = invoiceExpired(deadline);
       paragraph(billingFold, `Price, before any account credit: ${readableMoney(boundInvoiceTotal(pay), pay.currency)} (amount ${readableMoney(pay.amount, pay.currency)}, tax ${readableMoney(pay.tax, pay.currency)}).`);
       if (pay.processing_fee !== 0) paragraph(billingFold, `Its processing fee of ${readableMoney(pay.processing_fee, pay.currency)} is not part of the Lightning invoice.`);
-      const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'awaiting payment';
+      const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'payment pending';
       const expiry = recovered ? (deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '') : `; expires ${pay.expires}`;
-      invoiceText = status => `Invoice ${status}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`;
+      invoiceText = status => `Payment ${pay.id} for VM ${pay.vm_id}: ${status}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`;
       invoiceLine = paragraph(billingFold, invoiceText(invoiceStatus));
-      if (!pay.is_paid && (!expired || !recovered)) {
-        warning = paragraph(billingFold, $('provider-approval-unpaid').textContent);
-      }
     }
     rawDetails(billingFold, purchase, ['purchase-progress', purchase.machine]);
+    if (purchase.payment && !purchase.payment.is_paid && (!invoiceExpired(invoiceDeadline(purchase)) || purchase.recovered_invoice_deadline_ms === undefined)) {
+      warning = paragraph(progress, $('provider-approval-unpaid').textContent);
+      warning.className = 'hint';
+    }
     if (payReadiness(purchase)) {
       const readiness = store.readiness;
       if (readiness?.expired) paragraph(progress, 'Published host-key wait expired after three hours from recorded payment. First contact is stopped; this page cannot reinstall or abandon a paid purchase.');
@@ -3801,6 +3821,10 @@ const workspace = createWorkspace({
   refresh: () => render(taskDetailsStore ?? {state: 'starting'}, true),
   newestFirst: newerTaskFirst,
   checksPassed: deliveryTaskChecksPassed,
+  openFold: (name, open) => {
+    foldChoices.set(name, open);
+    $(`step-${name}-fold`).open = open;
+  },
 });
 let worker;
 let firstStart = true;

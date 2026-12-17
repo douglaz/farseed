@@ -49,7 +49,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -71,6 +71,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   let reviewRequested = false;
   let reopening = true;
   let topUp = false;
+  let topUpBaseline = 0;
   let restoringInference = false;
   let catalogueRequested = false;
   let startFrom = 'home';
@@ -188,7 +189,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   id('m4-back').addEventListener('click', () => {
     const next = backScreen();
     if (view === 'rent-confirm' && !purchaseOpen()) catalogueRequested = true;
-    if (view === 'ai-credit') { topUp = false; restoringInference = false; }
+    if (view === 'ai-credit') { topUp = false; topUpBaseline = 0; restoringInference = false; }
     go(next);
   });
   id('m4-add').addEventListener('click', () => go('add-server'));
@@ -209,11 +210,22 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     }
     prepareWork();
   });
-  id('m4-top-up').addEventListener('click', () => { topUp = true; go('ai-credit'); });
+  id('m4-top-up').addEventListener('click', () => {
+    topUp = true;
+    topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
+    go('ai-credit');
+  });
   id('m4-restore-inference').addEventListener('click', () => {
     restoringInference = true;
     go('ai-credit');
-    tau('step-credit-fold').open = true;
+    openFold?.('credit', true);
+  });
+  id('m4-credit-continue').addEventListener('click', () => {
+    const next = topUp ? 'machine-detail' : 'installing';
+    topUp = false;
+    topUpBaseline = 0;
+    restoringInference = false;
+    go(next);
   });
   id('m4-pair-goal-next').addEventListener('click', () => {
     setGoal(document.querySelector('[name="pair-goal"]:checked').value);
@@ -364,6 +376,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         activeSessionIdentity = undefined;
         reviewRequested = false;
         topUp = false;
+        topUpBaseline = 0;
         restoringInference = false;
         custom.value = '';
         pairingCode.value = '';
@@ -421,6 +434,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         !startAttempt.session && !startAttempt.previous.has(session.identity)) {
       startAttempt.session = session.identity;
     }
+    if (restoringInference && !session) restoringInference = false;
     const inferenceRestored = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
     if (view === 'ai-credit' && !topUp && (restoringInference ? inferenceRestored : funded())) {
       restoringInference = false;
@@ -634,6 +648,72 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       ?? [...document.querySelectorAll('#m2-work button.main-action:not([data-end-session])')].find(available);
   }
 
+  function renderCreditState(screen) {
+    const section = tau('credit');
+    const configure = tau('credit-configure');
+    const continueButton = id('m4-credit-continue');
+    const note = id('m4-credit-note');
+    const invoiceBar = id('m4-credit-invoice-bar');
+    const invoiceButton = tau('credit-invoice');
+    if (screen !== 'ai-credit') {
+      section.hidden = false;
+      configure.hidden = false;
+      continueButton.hidden = true;
+      note.hidden = true;
+      invoiceBar.classList.add('sticky-cta');
+      invoiceButton.classList.add('primary');
+      return;
+    }
+    const invoices = report.credit?.invoices ?? [];
+    const latest = invoices.at(-1);
+    const unresolved = creditInvoicePending(latest);
+    const {session} = work(machine);
+    const byoRestore = Boolean(restoringInference && session && !session.credit_backed && !report.poc_configuration?.key_set);
+    const paidCount = invoices.filter(item => item.outcome === 'paid').length;
+    const topUpDone = topUp && paidCount > topUpBaseline;
+    const canContinue = !unresolved && (topUp ? topUpDone : funded());
+    const balanceUnread = !unresolved && !byoRestore && Boolean(report.credit?.account)
+      && report.credit.balance === null && latest?.outcome === 'paid';
+    if (byoRestore) {
+      section.hidden = true;
+      configure.hidden = true;
+      openFold?.('credit', true);
+      note.hidden = false;
+      note.textContent = 'This session uses your own API key. Re-enter it below, or go back and end the session to use AI credit instead.';
+      continueButton.hidden = false;
+      continueButton.classList.remove('primary');
+      continueButton.textContent = 'Back to setup';
+      return;
+    }
+    section.hidden = false;
+    configure.hidden = false;
+    if (canContinue) {
+      continueButton.hidden = false;
+      continueButton.classList.add('primary');
+      continueButton.textContent = topUp ? 'Done — back to server' : 'Continue to setup';
+      invoiceBar.classList.remove('sticky-cta');
+      invoiceButton.classList.remove('primary');
+      invoiceButton.textContent = 'Add more credit';
+      note.hidden = false;
+      note.textContent = topUpDone
+        ? 'Credit added. Return to your server or add more below.'
+        : 'Your AI credit is ready. Continue to setup or add more below.';
+      return;
+    }
+    continueButton.hidden = true;
+    invoiceBar.classList.add('sticky-cta');
+    invoiceButton.classList.toggle('primary', !unresolved);
+    if (balanceUnread) {
+      note.hidden = false;
+      note.textContent = 'Previous payment recorded. Tap Check now to refresh your credit balance before creating another invoice.';
+    } else if (topUp && !topUpDone && !unresolved) {
+      note.hidden = false;
+      note.textContent = 'Add more credit below, or tap Back when finished.';
+    } else {
+      note.hidden = true;
+    }
+  }
+
   function renderAction(action) {
     if (stickyAction?.firstElementChild === action) return;
     if (stickyAction?.isConnected) {
@@ -687,6 +767,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       approvalVisible = false;
       document.querySelector('.focused-approval')?.classList.remove('focused-approval');
     }
+    renderCreditState(screen);
     renderAction(screen === 'installing' ? installingAction() : dashboardAction);
     if (ready) updateOffers();
     id('m2-connection-summary').textContent = ready ? connectionSummary() : '';

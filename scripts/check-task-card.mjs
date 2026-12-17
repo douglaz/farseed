@@ -335,7 +335,14 @@ function checkDemoPage() {
     delete store.poc_configuration;
     report();
     document.getElementById('m4-restore-inference').click();
-    check(assertMobileLayout() === 'ai-credit' && $('step-credit-fold').open, 'resume opens the inference configuration');
+    report();
+    check(assertMobileLayout() === 'ai-credit' && $('step-credit-fold').open && $('credit').hidden
+      && document.getElementById('m4-credit-note').textContent.includes('own API key')
+      && document.getElementById('m4-credit-continue').checkVisibility(),
+      'BYO restore keeps configuration open, hides credit purchase, and offers Back to setup');
+    document.getElementById('m4-credit-continue').click();
+    check(assertMobileLayout() === 'installing' && checks() === 'todo', 'Back to setup returns to installing');
+    document.getElementById('m4-restore-inference').click();
     document.getElementById('m4-back').click();
     check(assertMobileLayout() === 'installing' && checks() === 'todo', 'back from inference returns to the same unfinished session');
     current.status = 'complete';
@@ -380,6 +387,13 @@ function checkDemoPage() {
       check(!payable() && creditInvoice.textContent.includes('Invoice expired'), 'an expired invoice reopens with its reason');
       assertMobileLayout();
     } finally { Date.now = now; }
+    store.credit = {account:true, can_start:false, balance:null, invoices:[{
+      id:'paid-unread', outcome:'paid', amount_sat:800, bolt11:'lnbc8u1fixture', expires_at:expiry,
+    }]};
+    report();
+    check(document.getElementById('m4-credit-note').textContent.includes('Previous payment recorded')
+      && document.getElementById('m4-credit-continue').hidden,
+      'paid invoice with unread balance explains to tap Check now');
     delete store.credit.invoices;
     document.getElementById('m4-back').click();
     document.querySelector('[data-machine-name="paired-new"]').click();
@@ -391,6 +405,30 @@ function checkDemoPage() {
     document.querySelector('[data-machine-name="quote-pending"]').click();
     check(assertMobileLayout() === 'rent-pay' && $('provider-resume').checkVisibility() && !$('provider-resume').disabled
       && $('provider-invoice').hidden, 'a purchase awaiting its quote offers one safe retry');
+    document.getElementById('m4-back').click();
+    const paidHistory = [
+      {id:'inv-0', outcome:'expired_unpaid', amount_sat:1200, bolt11:'lnbc12u1hist', expires_at:1},
+      ...Array.from({length:6}, (_, i) => ({id:`inv-${i + 1}`, outcome:'paid', amount_sat:800, bolt11:`lnbc8u1hist${i}`, expires_at:expiry})),
+    ];
+    store.credit = {account:true, can_start:true, balance:4.8, balance_text:'Inference credit: 4.80 USD', invoices:paidHistory};
+    report();
+    document.querySelector('[data-machine-name="rented-new"]').click();
+    document.getElementById('m4-top-up').click();
+    check(assertMobileLayout() === 'ai-credit'
+      && document.querySelector('#tau-credit-invoices details summary')?.textContent === 'Earlier invoices (6)'
+      && document.querySelector('#tau-credit-invoices details')?.open === false
+      && document.querySelectorAll('#tau-credit-invoices [data-credit-invoice]').length === 1,
+      'top-up collapses earlier credit invoices into one details fold');
+    store.credit.invoices = [...paidHistory, {id:'inv-7', outcome:'paid', amount_sat:800, bolt11:'lnbc8u1hist7', expires_at:expiry}];
+    store.credit.balance = 5.6;
+    report();
+    check(document.getElementById('m4-credit-continue').textContent === 'Done — back to server'
+      && Boolean(document.getElementById('m4-credit-continue').closest('.sticky-cta'))
+      && !document.getElementById('tau-credit-invoice').closest('.sticky-cta')
+      && document.getElementById('tau-credit-invoice').textContent === 'Add more credit',
+      'paid top-up promotes Done CTA and demotes Add more credit');
+    document.getElementById('m4-credit-continue').click();
+    check(assertMobileLayout() === 'machine-detail', 'Done returns from top-up to machine detail');
     return {requirements:'passed',fetch:'passed',t3_hint:'passed',decisions:decisions().length};
   } finally {
     worker.postMessage = originalPost;

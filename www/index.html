@@ -36,7 +36,7 @@
 <div id="tau-step-store-action"></div>
 <p id="tau-seed-completion"></p>
 <p id="tau-store-explanation"></p>
-<p id="tau-create-help" hidden>Protects your keys on this phone (16+ characters recommended, or leave blank).</p>
+<p id="tau-create-help" class="hint" hidden>Use 16 characters or more (a password manager helps), or leave it empty.</p>
 <p id="tau-passphrase-field" hidden><label>Passphrase <input id="tau-passphrase" type="password" autocomplete="current-password" enterkeyhint="go"></label></p>
 <p id="tau-confirm-field" hidden><label>Confirm <input id="tau-confirm" type="password" autocomplete="new-password" enterkeyhint="go"></label></p>
 <p id="tau-passphrase-warning" hidden></p>
@@ -134,8 +134,8 @@
 </fieldset>
 <p><label><input id="tau-provider-approve-charge" type="checkbox" required>I approve buying this machine exactly as shown above: its offer, region, system image, resources and recurring charge.</label></p>
 <p><label><input id="tau-provider-approve-access" type="checkbox" required>I let Farseed's AI log in to this machine whenever it needs to, now and later, as the image's login user, and run whole scripts on it as administrator without a password (sudo -n).</label></p>
+<p id="tau-provider-approval-unpaid" class="hint">One invoice per purchase. If it expires unpaid, the purchase stays open until the provider deletes the machine (about an hour after ordering); then use Close purchase.</p>
 <details id="m4-purchase-terms"><summary>Read terms &amp; limits</summary>
-<p id="tau-provider-approval-unpaid">This page can issue only one invoice per purchase. If it expires unpaid, the purchase stays open until the provider deletes the machine and its payment records, usually about an hour after you order. Then you can use Close purchase and start again.</p>
 <p id="tau-provider-approval-note">Approving orders this machine from the provider now. Nothing is charged until you pay its first invoice yourself, in your wallet.</p>
 <p id="tau-provider-approval-limits">After payment, the machine runs for the period you paid unless the provider ends it early. This page can't cancel or refund the purchase.</p>
 <details id="tau-provider-approval-more" data-fold-key='["purchase-change-mind"]'><summary>What if I change my mind?</summary>
@@ -258,6 +258,7 @@
 <p id="tau-credit-status" class="step-status" role="status">No inference credit yet.</p>
 <p id="tau-step-credit-error" class="step-error" role="status"></p>
 <div id="tau-step-credit-action"></div>
+<p id="m4-credit-note" class="hint" hidden></p>
 <div class="requires-store" hidden><section id="tau-credit" aria-label="Inference credit">
 
 <div id="m4-credit-presets">
@@ -276,7 +277,7 @@
 <p id="tau-credit-rate"></p>
 </details>
 </div>
-<div class="sticky-cta"><button class="primary" id="tau-credit-invoice" type="button">Get payment invoice</button></div>
+<div id="m4-credit-invoice-bar" class="sticky-cta"><button class="primary" id="tau-credit-invoice" type="button">Get payment invoice</button></div>
 <div><button id="tau-credit-check" type="button" hidden>Check now</button></div>
 <div id="tau-credit-invoices"></div>
 <details><summary>Details</summary><p id="tau-credit-details"></p></details>
@@ -297,6 +298,7 @@
 </form>
 </div>
 </details>
+<div class="sticky-cta"><button class="primary" id="m4-credit-continue" type="button" hidden>Continue to setup</button></div>
 </section>
 <section id="m2-work" data-step="task" data-on="installing ready machine-detail">
 <div id="m4-installing" data-on="installing">
