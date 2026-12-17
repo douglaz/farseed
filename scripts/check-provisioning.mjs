@@ -62,12 +62,46 @@ if (machineSsh) {
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
 const localJourney = serving || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
+// The Standard AI Bundle in the lab: offline probes stand in for the official installers.
+const bundleLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === '1';
+const bundleTools = {Hermes:['hermes','hermes'], OpenClaw:['openclaw','openclaw'], 'Claude Code':['claude-code','claude'],
+  Codex:['codex','codex'], Antigravity:['antigravity','agy']};
 const setupCommand = devLab ? 'systemctl enable --now demo-harness.service' : localJourney
   ? (await readFile(new URL('../tracer/testdata/reproduction-setup.sh', import.meta.url), 'utf8')).trimEnd() : 'true';
 const declaration = structuredClone(minimum);
-if (localJourney) {
+if (bundleLab) {
+  for (const name of ['hermes', 'openclaw']) declaration.services.push({name,scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
+} else if (localJourney) {
   declaration.listeners.inbound.push({proto:'tcp',port:8080,from:'none'});
   declaration.services.push({name:devLab?'demo-harness':'fixture-service',scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
+}
+// The bundle lab's scripted turns: the next command not yet run, then done.
+function bundleReply(goal, ran, exec, done, outcome) {
+  const next = commands => { const command = commands.find(command => !ran(command)); return command ? exec(command) : done; };
+  if (goal.startsWith('Diagnose broken services or configuration')) {
+    const inspect = 'cat /home/farseed/.hermes/config.yaml && (systemctl is-active hermes.service || true)';
+    const diagnosis = ran(inspect);
+    if (!diagnosis) return exec(inspect);
+    const [setting, state] = (diagnosis.content?.stdout ?? '').trim().split('\n');
+    if (setting !== 'model: invalid' && state === 'active') return done;
+    const purpose = setting === 'model: invalid'
+      ? 'The Hermes configuration names an invalid model. Back up ~/.hermes/config.yaml, set model: farseed-lab and restart hermes.service?'
+      : 'The Hermes configuration is valid but hermes.service is stopped. Start hermes.service?';
+    const decision = outcome('ask_operator', 'purpose', purpose);
+    if (!decision) return {tool:'ask_operator', argumentsValue:{purpose, choices:['Approve repair', 'Leave as is']}};
+    const repair = setting === 'model: invalid'
+      ? "backup=$(mktemp /home/farseed/.hermes/config.yaml.before-repair.XXXXXX) && cp -p /home/farseed/.hermes/config.yaml \"$backup\" && printf '%s\\n' 'model: farseed-lab' > /home/farseed/.hermes/config.yaml && systemctl restart hermes.service"
+      : 'systemctl start hermes.service';
+    return decision.answer === 'Approve repair' ? next([repair, 'hermes config check']) : done;
+  }
+  const chosen = Object.entries(bundleTools).filter(([name]) => goal.split('\n', 1)[0].includes(name)).map(([, tool]) => tool);
+  const versions = chosen.map(([, command]) => `${command} --version`);
+  if (goal.startsWith('Check this machine')) {
+    return next(['systemctl status hermes.service', 'systemctl status openclaw.service', 'hermes --version', 'claude --version', 'df -Pk /']);
+  }
+  if (goal.startsWith('Review these tools')) return next(versions);
+  const services = chosen.filter(([id]) => ['hermes', 'openclaw'].includes(id)).map(([id]) => `systemctl enable --now ${id}.service`);
+  return next([`farseed-lab-install ${chosen.map(([id]) => id).join(' ')}`, ...services, ...versions]);
 }
 function labReply(request, proposing) {
   const [, machine, goal] = /^Machine: ([A-Za-z0-9_-]+)\nGoal: ([\s\S]*)$/.exec(request.messages[1]?.content ?? '') ?? [];
@@ -82,6 +116,7 @@ function labReply(request, proposing) {
     return result && JSON.parse(result.content);
   };
   const ran = command => outcome('exec', 'command', command);
+  if (bundleLab) return bundleReply(goal, ran, exec, done, outcome);
   if (goal.startsWith('Diagnose broken services or configuration')) {
     const inspect = 'cat /etc/demo-harness/port && (systemctl is-active demo-harness.service || true)';
     const diagnosis = ran(inspect);
