@@ -434,17 +434,21 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   function updateOffers() {
     const select = tau('provider-offer');
     const slot = id('m4-offer-cards');
-    const options = [...select.options].filter(option => option.value);
-    const signature = JSON.stringify(options.map(option => [option.value, option.text, option.disabled]));
+    const options = [...select.options].filter(option => option.value && !option.disabled);
+    const signature = JSON.stringify(options.map(option => [option.value, option.dataset.title ?? option.text, option.dataset.price ?? '', option.dataset.meta ?? '', option.disabled]));
     if (signature !== offersSignature) {
       offersSignature = signature;
       slot.replaceChildren();
       for (const option of options) {
-        const button = appendText(slot, 'button', option.text);
+        const button = appendText(slot, 'button', '');
         button.className = 'action-card';
         button.type = 'button';
         button.value = option.value;
         button.disabled = option.disabled;
+        const head = appendText(button, 'strong', '');
+        appendText(head, 'span', option.dataset.title || option.text);
+        if (option.dataset.price) pill(appendText(head, 'span', ''), option.dataset.price, 'ok');
+        if (option.dataset.meta) appendText(button, 'span', option.dataset.meta);
         button.addEventListener('click', () => {
           select.value = button.value;
           select.dispatchEvent(new Event('input', {bubbles: true}));

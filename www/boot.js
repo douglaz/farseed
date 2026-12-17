@@ -217,7 +217,9 @@ const renderSteps = store => {
     const waitingInvoice = store.procurement?.payment && !store.procurement.payment.is_paid
       && !invoiceExpired(invoiceDeadline(store.procurement))
       && store.error === 'Waiting for external payment of the displayed initial invoice; Refresh later.';
-    const actionError = name === 'machine' && (messages.machine === store.error || waitingInvoice) ? '' : store.error;
+    const reviewQuote = store.procurement?.phase === 'initial_invoice' && store.procurement?.billing && !store.procurement?.payment
+      && store.error === 'Review the current initial Lightning quote and explicitly approve issuance for the first approved billing period.';
+    const actionError = name === 'machine' && (messages.machine === store.error || waitingInvoice || reviewQuote) ? '' : store.error;
     const errors = [name === (store.page_error_step ?? 'store') ? actionError : '', name === 'task' ? pocKeyRefusal : ''];
     $(`step-${name}-error`).textContent = [...new Set(errors.filter(Boolean))].join(' ');
     $(`step-${name}-fold`).open = foldChoices.get(name) ?? false;
@@ -388,8 +390,8 @@ const updateCreatePassphrase = (state, error) => {
   warning.hidden = state !== 'none' || [...value].length >= 16 ||
     (value === '' && error === 'The two passphrases differ.');
   warning.textContent = value === ''
-    ? "With no passphrase, anyone who can open this browser on this phone, or who has a copy of its data, can open Farseed: your machines' keys, your provider account (which can buy machines with your money) and your AI credit."
-    : "A passphrase shorter than 16 characters can be guessed by anyone who has a copy of this browser's data.";
+    ? "No passphrase: anyone using this browser can access your keys and accounts."
+    : "Short passphrase: use 16+ characters if others could copy this browser’s data.";
 };
 const render = (store, forceRender = false) => {
   let report;
@@ -488,13 +490,10 @@ const render = (store, forceRender = false) => {
   }
   $('seed-backup-state').textContent = active
     ? [stage === 'showing_words'
-      ? 'Your seed backup: write these 12 words on paper, in order, and keep them private. They back up the keys this store uses for your machines. Your AI credit and provider account are not in them: those are kept only in this browser.'
-      : stage === 'answering' ? 'Type all 12 words to check your copy, or skip the check.'
+      ? 'Write these 12 words on paper in order and keep them private.'
+      : stage === 'answering' ? 'Type all 12 words to confirm your copy, or skip.'
       : stage === 'append_failed' ? 'Your seed backup could not be saved. Reload this page to try again.' : 'Seed backup.',
-    store.seed_backup_owed
-      ? 'Until this is recorded, no new machine, relay pass or handover is allowed.'
-      : stage !== 'append_failed' && 'You asked to see the words again: record a new full re-entry, or skip.',
-    'No commands are sent while this is open.', store.error].filter(Boolean).join(' ')
+    stage === 'showing_words' || !store.error ? null : '', store.error].filter(Boolean).join(' ')
     : '';
   if (state === 'locked' && redisplay) $('store-explanation').textContent += ' Enter the local passphrase again to show the seed backup.';
   renderSteps(store);
@@ -3091,6 +3090,23 @@ const readableMoney = (amount, currency) => {
   const decimal = `${value < 0n ? '-' : ''}${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')}`;
   return `${decimal} ${currency} (${raw})`;
 };
+const shortMoney = (amount, currency) => {
+  if (!Number.isSafeInteger(amount) && typeof amount !== 'bigint') return `${amount} ${currency === 'BTC' ? 'msat' : currency}`;
+  const value = BigInt(amount);
+  if (currency === 'BTC') {
+    const sat = value / 1000n + (value % 1000n > 0n ? 1n : 0n);
+    return `${sat.toLocaleString('en-US')} sat`;
+  }
+  const absolute = value < 0n ? -value : value;
+  return `${value < 0n ? '-' : ''}${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')} ${currency}`;
+};
+const shortInterval = (amount, type) => {
+  const unit = ({ month: 'mo', day: 'day', hour: 'hr' })[type];
+  if (unit && Number.isSafeInteger(amount) && amount >= 1) {
+    return amount === 1 ? `/ ${unit}` : `/ ${amount} ${type}s`;
+  }
+  return `${amount} ${type}`;
+};
 const boundInvoiceTotal = invoice => {
   const parts = [invoice.amount, invoice.tax];
   if (!parts.every(Number.isSafeInteger)) return parts.join(' + ');
@@ -3265,7 +3281,15 @@ const renderProvider = (store, enabled) => {
         const hourly = terms.interval_type === 'hour';
         const label = `${kind === 'fixed' ? `${offer.name}, ${offer.region?.name}: ${readableCpus(offer.cpu)}, ${readableSize(offer.memory)} memory, ${readableSize(offer.disk_size)} disk, ${readableMoney(terms.amount, terms.currency)}` : `Custom size, ${offer.region?.name}: choose resources and request a price,`} ${readableInterval(terms.interval_amount, terms.interval_type)}${hourly ? ' — unsupported credit-only hourly plan' : ''}`;
         paragraph(catalogue, label);
-        const option = new Option(label, `${kind}:${offer.id}`); option.disabled = hourly; offerSelect.add(option);
+        const option = new Option(label, `${kind}:${offer.id}`); option.disabled = hourly;
+        option.dataset.title = `${kind === 'fixed' ? offer.name : 'Custom size'}${offer.region?.name ? ` · ${offer.region.name}` : ''}`;
+        option.dataset.price = kind === 'fixed'
+          ? `${shortMoney(terms.amount, terms.currency)} ${shortInterval(terms.interval_amount, terms.interval_type)}`
+          : `Custom ${shortInterval(terms.interval_amount, terms.interval_type)}`;
+        option.dataset.meta = kind === 'fixed'
+          ? `${readableCpus(offer.cpu)} · ${readableSize(offer.memory)} RAM · ${readableSize(offer.disk_size)} disk`
+          : 'Choose custom CPU, RAM, and disk';
+        offerSelect.add(option);
         if (kind === 'custom') { readableFacts(catalogue, offer); rawDetails(catalogue, offer); }
       }
     }
@@ -3292,7 +3316,7 @@ const renderProvider = (store, enabled) => {
     for (const [label, text] of [
       ['Server', `${selected.offer.name} · ${selected.offer.region?.name ?? 'Region unavailable'} · ${selected.image.distribution} ${selected.image.flavour} ${selected.image.version}`],
       ['Specs', `${readableCpus(resources.cpu)} · ${readableSize(resources.memory)} memory · ${readableSize(resources.disk_size ?? resources.disk)} disk`],
-      ['Price', `${readableMoney(c.amount, c.currency)} ${readableInterval(c.interval_amount, c.interval_type)}`],
+      ['Price', `${shortMoney(c.amount, c.currency)} ${readableInterval(c.interval_amount, c.interval_type)}`],
     ]) {
       const term = document.createElement('dt'); term.textContent = label;
       const value = document.createElement('dd'); value.textContent = text;
@@ -3332,14 +3356,25 @@ const renderProvider = (store, enabled) => {
         choose.addEventListener('click', () => providerRequest({action: 'choose', vm_id: candidate.id})); progress.append(choose);
       }
     }
-    const purchaseLine = paragraph(progress, `${purchase.machine}: ${purchaseStatus(purchase)}`);
+    let purchaseLine;
+    let controls;
+    let invoiceLine;
+    let invoiceText;
+    let warning;
     if (purchase.payment) {
       const pay = purchase.payment;
       const recovered = purchase.recovered_invoice_deadline_ms !== undefined;
       const deadline = invoiceDeadline(purchase);
       const expired = invoiceExpired(deadline);
-      paragraph(progress, `Price, before any account credit: ${readableMoney(boundInvoiceTotal(pay), pay.currency)} (amount ${readableMoney(pay.amount, pay.currency)}, tax ${readableMoney(pay.tax, pay.currency)}).`);
-      let controls;
+      const amountLine = paragraph(progress, shortMoney(boundInvoiceTotal(pay), pay.currency));
+      amountLine.className = 'pay-amount';
+      const payMeta = status => [
+        purchase.machine,
+        status,
+        !pay.is_paid && pay.tax > 0 ? `${shortMoney(pay.amount, pay.currency)} + ${shortMoney(pay.tax, pay.currency)} tax` : null,
+      ].filter(Boolean).join(' · ');
+      purchaseLine = paragraph(progress, payMeta(pay.is_paid ? 'Paid' : expired ? 'Invoice expired' : 'Waiting for payment'));
+      purchaseLine.className = 'pay-meta';
       if (!pay.is_paid) {
         if (!expired) {
           controls = document.createElement('div');
@@ -3349,36 +3384,59 @@ const renderProvider = (store, enabled) => {
         const check = document.createElement('button'); check.type = 'button'; check.textContent = 'Check now'; check.disabled = !enabled;
         check.addEventListener('click', () => providerRequest({action:'payment_check'})); progress.append(check);
       }
-      if (pay.processing_fee !== 0) paragraph(progress, `Its processing fee of ${readableMoney(pay.processing_fee, pay.currency)} is not part of the Lightning invoice.`);
-      const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'awaiting payment';
-      const expiry = recovered ? (deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '') : `; expires ${pay.expires}`;
-      const invoiceText = status => `Invoice ${status}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`;
-      const invoiceLine = paragraph(progress, invoiceText(invoiceStatus));
-      if (!pay.is_paid) {
-        const warning = !expired || !recovered ? paragraph(progress, $('provider-approval-unpaid').textContent) : undefined;
-        if (!expired) {
-          refreshProviderInvoice = () => {
-            if (!invoiceExpired(deadline)) return;
-            refreshProviderInvoice = undefined;
-            purchaseLine.textContent = `${purchase.machine}: ${purchaseStatus(purchase)}`;
-            invoiceLine.textContent = invoiceText('expired');
-            if (store.state === 'unlocked' && !ceremony) $('step-machine-status').textContent = machineStepStatus(store);
-            controls.remove();
-            if (recovered && warning) warning.remove();
-          };
-        }
+      if (!pay.is_paid && !expired) {
+        refreshProviderInvoice = () => {
+          if (!invoiceExpired(deadline)) return;
+          refreshProviderInvoice = undefined;
+          purchaseLine.textContent = payMeta('Invoice expired');
+          if (invoiceLine && invoiceText) invoiceLine.textContent = invoiceText('expired');
+          if (store.state === 'unlocked' && !ceremony) $('step-machine-status').textContent = machineStepStatus(store);
+          controls?.remove();
+          if (recovered && warning) warning.remove();
+        };
       }
+    } else if (purchase.billing && purchase.phase === 'initial_invoice') {
+      const quote = purchase.billing.terms;
+      const amountLine = paragraph(progress, shortMoney(boundInvoiceTotal(quote), quote.currency));
+      amountLine.className = 'pay-amount';
+      purchaseLine = paragraph(progress, [
+        purchase.machine,
+        readableDuration(quote.time),
+        quote.tax > 0 ? `${shortMoney(quote.amount, quote.currency)} + ${shortMoney(quote.tax, quote.currency)} tax` : null,
+        purchase.auto_renewal_enabled === true ? 'auto-renews' : purchase.auto_renewal_enabled === false ? 'no auto-renew' : null,
+        quote.processing_fee !== 0 ? `+${shortMoney(quote.processing_fee, quote.currency)} fee` : null,
+      ].filter(Boolean).join(' · '));
+      purchaseLine.className = 'pay-meta';
+    } else {
+      purchaseLine = paragraph(progress, `${purchase.machine}: ${purchaseStatus(purchase)}`);
     }
-    rawDetails(progress, purchase, ['purchase-progress', purchase.machine]);
-    paragraph(progress, `Machine provider: ${purchase.origin}`);
-    paragraph(progress, `Automatic renewal: ${purchase.auto_renewal_enabled === true ? 'on' : purchase.auto_renewal_enabled === false ? 'off' : 'unknown'}. This page does not change it.`);
+    const billingFold = detailFold(progress, purchase.payment ? 'Billing & invoice details' : 'Billing & quote details', ['purchase-billing', purchase.machine ?? null]);
+    billingFold.dataset.billingDetails = '';
+    paragraph(billingFold, `Machine provider: ${purchase.origin}`);
+    paragraph(billingFold, `Automatic renewal: ${purchase.auto_renewal_enabled === true ? 'on' : purchase.auto_renewal_enabled === false ? 'off' : 'unknown'}. This page does not change it.`);
     if (purchase.billing) {
       const quote = purchase.billing.terms;
-      paragraph(progress, `Price for the first period, before any account credit: ${readableMoney(boundInvoiceTotal(quote), quote.currency)} for ${readableDuration(quote.time)} (${readableMoney(quote.amount, quote.currency)}, tax ${readableMoney(quote.tax, quote.currency)}).`);
-      if (quote.processing_fee !== 0) paragraph(progress, `Its processing fee of ${readableMoney(quote.processing_fee, quote.currency)} is not part of the Lightning invoice.`);
-      if (purchase.selection && purchase.selection.charge.currency !== quote.currency) paragraph(progress, `This machine is priced in ${purchase.selection.charge.currency}: the provider converted the price into the sat amounts above at its own rate.`);
-      paragraph(progress, `Initial Lightning quote: ${quote.amount}, plus tax ${quote.tax} and processing fee ${quote.processing_fee} (${quote.currency === 'BTC' ? 'millisats' : quote.currency + ' cents'}), covering ${quote.time} seconds. Review these terms before requesting the invoice. Refresh may update the quote.`);
+      paragraph(billingFold, `Price for the first period, before any account credit: ${readableMoney(boundInvoiceTotal(quote), quote.currency)} for ${readableDuration(quote.time)} (${readableMoney(quote.amount, quote.currency)}, tax ${readableMoney(quote.tax, quote.currency)}).`);
+      if (quote.processing_fee !== 0) paragraph(billingFold, `Its processing fee of ${readableMoney(quote.processing_fee, quote.currency)} is not part of the Lightning invoice.`);
+      if (purchase.selection && purchase.selection.charge.currency !== quote.currency) paragraph(billingFold, `This machine is priced in ${purchase.selection.charge.currency}: the provider converted the price into the sat amounts above at its own rate.`);
+      paragraph(billingFold, `Initial Lightning quote: ${quote.amount}, plus tax ${quote.tax} and processing fee ${quote.processing_fee} (${quote.currency === 'BTC' ? 'millisats' : quote.currency + ' cents'}), covering ${quote.time} seconds. Review these terms before requesting the invoice. Refresh may update the quote.`);
     }
+    if (purchase.payment) {
+      const pay = purchase.payment;
+      const recovered = purchase.recovered_invoice_deadline_ms !== undefined;
+      const deadline = invoiceDeadline(purchase);
+      const expired = invoiceExpired(deadline);
+      paragraph(billingFold, `Price, before any account credit: ${readableMoney(boundInvoiceTotal(pay), pay.currency)} (amount ${readableMoney(pay.amount, pay.currency)}, tax ${readableMoney(pay.tax, pay.currency)}).`);
+      if (pay.processing_fee !== 0) paragraph(billingFold, `Its processing fee of ${readableMoney(pay.processing_fee, pay.currency)} is not part of the Lightning invoice.`);
+      const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'awaiting payment';
+      const expiry = recovered ? (deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '') : `; expires ${pay.expires}`;
+      invoiceText = status => `Invoice ${status}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`;
+      invoiceLine = paragraph(billingFold, invoiceText(invoiceStatus));
+      if (!pay.is_paid && (!expired || !recovered)) {
+        warning = paragraph(billingFold, $('provider-approval-unpaid').textContent);
+      }
+    }
+    rawDetails(billingFold, purchase, ['purchase-progress', purchase.machine]);
     if (payReadiness(purchase)) {
       const readiness = store.readiness;
       if (readiness?.expired) paragraph(progress, 'Published host-key wait expired after three hours from recorded payment. First contact is stopped; this page cannot reinstall or abandon a paid purchase.');
@@ -3872,7 +3930,7 @@ const start = () => {
       }
       $('seed-backup-words-slot').append(list);
     }
-    else show('failed', `Harness failed: ${data.harness_error}`);
+    else if (typeof data.harness_error === 'string') show('failed', `Harness failed: ${data.harness_error}`);
   };
   worker.onerror = (event) => {
     if (worker !== current) return;

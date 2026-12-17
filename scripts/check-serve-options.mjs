@@ -220,7 +220,7 @@ async function purchase(page, serve, custom = null) {
   }, serve.settings.relay_url), current => current.procurement?.phase === 'initial_invoice');
   // The first-period quote the page records and asks the user to review before the invoice.
   const quoted = await page.report();
-  const quoteText = await page.evaluate("document.body.innerText.split('\\n').find(line=>line.startsWith('Initial Lightning quote: '))??null");
+  const quoteText = await page.evaluate("(() => { const f = document.querySelector('#tau-provider-progress details[data-billing-details]'); if (f) f.open = true; return document.querySelector('#tau-provider-progress').innerText.split('\\n').find(line=>line.startsWith('Initial Lightning quote: '))??null; })()");
   await step(() => page.click('#tau-provider-invoice'));
   await page.wait("reports.at(-1)?.procurement?.payment?.id==='aabb'");
   if (custom) Object.assign(serve, {quoted, quoteText});

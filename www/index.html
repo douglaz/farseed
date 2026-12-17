@@ -36,10 +36,10 @@
 <div id="tau-step-store-action"></div>
 <p id="tau-seed-completion"></p>
 <p id="tau-store-explanation"></p>
-<p id="tau-create-help" hidden>We recommend a passphrase of 16 characters or more, kept in a password manager. It opens Farseed on this phone. In this version it can't be reset or changed later. You can also leave it empty.</p>
+<p id="tau-create-help" hidden>Protects your keys on this phone (16+ characters recommended, or leave blank).</p>
 <p id="tau-passphrase-field" hidden><label>Passphrase <input id="tau-passphrase" type="password" autocomplete="current-password" enterkeyhint="go"></label></p>
-<p id="tau-passphrase-warning" hidden></p>
 <p id="tau-confirm-field" hidden><label>Confirm <input id="tau-confirm" type="password" autocomplete="new-password" enterkeyhint="go"></label></p>
+<p id="tau-passphrase-warning" hidden></p>
 <div class="sticky-cta">
 <button class="primary" id="tau-create" type="button" hidden>Create vault</button>
 <button class="primary" id="tau-unlock" type="button" hidden>Unlock vault</button>
@@ -55,6 +55,7 @@
 <section id="tau-seed-backup" hidden aria-label="Seed-backup ceremony">
 <p id="tau-seed-backup-state"></p>
 <div id="tau-seed-backup-words-slot"></div>
+<details id="m4-seed-about"><summary>What this phrase backs up</summary><p>These words back up the keys for your servers. Your AI credit and provider account stay only in this browser. No commands run while this screen is open.</p></details>
 <div class="sticky-cta"><button class="primary" id="tau-seed-backup-answer" type="button" hidden>I wrote them down: hide the words</button></div>
 <div id="tau-seed-backup-entry" hidden>
 <label>Re-enter all twelve words <textarea id="tau-seed-backup-input" autocomplete="OFF" spellcheck="FALSE" autocapitalize="none"></textarea></label>
@@ -120,7 +121,7 @@
 <p><label>Existing v1 relay URL (wss://, ending in /) <input id="tau-provider-relay" type="url" required autocomplete="off"></label></p>
 </details>
 <p><label>Machine name <input id="tau-provider-machine" required autocomplete="off"></label></p>
-<p>Use letters, digits, - and _, starting with a letter or digit. You can change it.</p>
+<small class="hint">Letters, digits, - and _</small>
 
 <fieldset class="audience"><legend>Will strangers use this server?</legend>
 <div class="segments">
@@ -133,8 +134,8 @@
 </fieldset>
 <p><label><input id="tau-provider-approve-charge" type="checkbox" required>I approve buying this machine exactly as shown above: its offer, region, system image, resources and recurring charge.</label></p>
 <p><label><input id="tau-provider-approve-access" type="checkbox" required>I let Farseed's AI log in to this machine whenever it needs to, now and later, as the image's login user, and run whole scripts on it as administrator without a password (sudo -n).</label></p>
-<p id="tau-provider-approval-unpaid">This page can issue only one invoice per purchase. If it expires unpaid, the purchase stays open until the provider deletes the machine and its payment records, usually about an hour after you order. Then you can use Close purchase and start again.</p>
 <details id="m4-purchase-terms"><summary>Read terms &amp; limits</summary>
+<p id="tau-provider-approval-unpaid">This page can issue only one invoice per purchase. If it expires unpaid, the purchase stays open until the provider deletes the machine and its payment records, usually about an hour after you order. Then you can use Close purchase and start again.</p>
 <p id="tau-provider-approval-note">Approving orders this machine from the provider now. Nothing is charged until you pay its first invoice yourself, in your wallet.</p>
 <p id="tau-provider-approval-limits">After payment, the machine runs for the period you paid unless the provider ends it early. This page can't cancel or refund the purchase.</p>
 <details id="tau-provider-approval-more" data-fold-key='["purchase-change-mind"]'><summary>What if I change my mind?</summary>
@@ -166,7 +167,7 @@
 <button id="tau-provider-close" type="button" hidden>Close purchase</button>
 <div class="sticky-cta">
 <button id="tau-provider-resume" type="button" hidden>Create the server</button>
-<button id="tau-provider-invoice" type="button" hidden>Issue initial Lightning invoice for one approved period</button>
+<button id="tau-provider-invoice" type="button" hidden>Get Lightning invoice</button>
 </div>
 </div>
 <section id="tau-setup" data-on="installing" hidden aria-label="Setup machines"></section>

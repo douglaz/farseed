@@ -116,6 +116,10 @@ try {
   await screen('rent-pay');
   assert.equal(await visible('#tau-provider-approval-form'), false);
   await wait("reports.at(-1)?.procurement?.phase === 'initial_invoice'");
+  assert(await visible('#tau-provider-progress .pay-amount'));
+  assert.equal(await evaluate("document.querySelector('#tau-provider-progress details[data-billing-details]')?.open"), false);
+  assert.equal(await evaluate("document.querySelector('#tau-status').textContent.includes('Harness failed')"), false);
+  assert.equal(await evaluate("document.querySelector('#tau-step-machine-error').textContent"), '');
   await providerTap('#tau-provider-invoice');
   await wait("reports.at(-1)?.procurement?.payment?.data?.lightning");
   await screen('rent-pay');

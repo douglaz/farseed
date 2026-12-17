@@ -118,7 +118,12 @@ dialog form button { width: 100%; }
 .focused-approval { margin: 14px 0; padding: 14px; border: 1px solid var(--warn); border-radius: 14px; background: var(--warn-soft); }
 .focused-approval::before { content: 'Approval needed'; display: block; color: var(--warn); font-weight: 750; }
 body:not([data-screen="home"]) #tau-lock { display: none; }
+body[data-screen="vault-create"] #tau-step-store-status { display: none; }
+body[data-screen="rent-server"]:has(#m4-offer-cards > button) #tau-provider-catalogue { display: none; }
 #tau-provider-progress:empty { display: none; }
+.pay-amount { font-size: 2rem; font-weight: 800; letter-spacing: -.03em; text-align: center; margin: 4px 0 2px; }
+.pay-meta { color: var(--muted); font-size: .92rem; text-align: center; margin: 0 0 12px; }
+.hint { display: block; color: var(--muted); font-size: .85rem; margin: -4px 0 10px; }
 body[data-screen="installing"] #tau-setup:not(.focused-approval, :has(.focused-approval)) { display: none; }
 body[data-screen="installing"] #m4-machine:not(:has(.focused-approval, .step-error:not(:empty))) { display: none; }
 #tau-provider-progress details, #tau-provider-selection-view details { margin-bottom: 0; }
@@ -210,6 +215,6 @@ section section { min-width: 0; }
 [hidden], [data-off-screen],
 body:not([data-vault-state]) [data-on]:not([data-on~="vault-unlock"]) { display: none !important; }
 
-.invoice-qr { display: block; width: min(100%, 260px); height: auto; margin: 14px auto; image-rendering: pixelated; }
+.invoice-qr { display: block; width: min(100%, 220px); height: auto; margin: 10px auto; image-rendering: pixelated; }
 
 [data-m4-superseded] { display: none; }
