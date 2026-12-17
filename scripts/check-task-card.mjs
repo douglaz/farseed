@@ -1,11 +1,10 @@
 // Offline page render regression: real DOM/CSS at phone widths, no worker or service calls.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFile, writeFile, mkdtemp, rm} from 'node:fs/promises';
-import {spawn} from 'node:child_process';
+import {readFile, mkdtemp, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {pathToFileURL} from 'node:url';
+import {launchBrowser, pageSources, writePage} from './offline-page.mjs';
 import {assertMobileLayout} from './serve-browser.mjs';
 
 const boot = await readFile('www/boot.js', 'utf8');
@@ -14,12 +13,9 @@ const qrSource = boot.slice(boot.indexOf('const invoiceQrMatrix ='), boot.indexO
 const qr = new Function(`${qrSource} return invoiceQrMatrix('lnbc1fixtureinvoice');`)();
 assert.equal(createHash('sha256').update(Buffer.from(qr.flat().map(Number))).digest('hex'),
   'a3208c61a6e68a9dc60b00669d1fd8cd848e62486eb31cb43ef6f5f3df56ef2e', 'QR encodes the complete invoice');
-const prefix = boot.slice(0, boot.indexOf('\nlet worker;')).replace(/^import .*;\n/m, '').replaceAll('import.meta.url', 'location.href');
-const workspace = (await Promise.all(['recipes', 'goals', 'pairing', 'workspace'].map(name => readFile(`www/ui/${name}.js`, 'utf8'))))
-  .map(source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
-const styles = await readFile('www/styles.css', 'utf8');
-const html = (await readFile('www/index.html', 'utf8'))
-  .replace('<script type="module" src="boot.js"></script>', '');
+const sources = await pageSources();
+const prefix = sources.boot.slice(0, sources.boot.indexOf('\nlet worker;'));
+const workspace = sources.ui;
 function checkCard(expectedWidth) {
   if (innerWidth !== expectedWidth) throw Error(`wrong phone viewport: ${innerWidth}`);
   const check = (ok, label) => { if (!ok) throw Error(label); };
@@ -477,6 +473,7 @@ function checkRecipes() {
   return 'passed';
 }
 const directory = await mkdtemp(join(tmpdir(), 'quietprog-card-'));
+const browser = await launchBrowser(directory);
 try {
   // A file URL, stubbed fetch and Worker, and disabled browser networking keep this check offline.
   const script = `window.addEventListener('securitypolicyviolation', () => console.error('CSP violation'));
@@ -493,51 +490,21 @@ ${checkRecipes.toString()}
 ${assertMobileLayout.toString()}
     globalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage(),recipes:checkRecipes(),layout:assertMobileLayout()});
   });`;
-  const file = join(directory,'card.html');
-  await writeFile(file,html);
-  await writeFile(join(directory,'styles.css'),styles);
-  const failures=[];
-  for (const width of [320,390,430]) {
-    const args=['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND','--user-data-dir='+join(directory,'profile-'+width),'--remote-debugging-pipe','about:blank'];
-    const child=spawn(process.env.CHROME??'/var/tmp/tau-web-manager/ggw14/tools/chromium/bin/chromium',args,{stdio:['ignore','ignore','ignore','pipe','pipe']});
-    const stopped=new Promise(resolve=>child.once('exit',resolve));
-    let sequence=0, buffer=''; const calls=new Map();
-    const issues=[];
-    const timeout=setTimeout(()=>child.kill('SIGKILL'),20000);
-    child.stdio[4].on('data',chunk=>{
-      buffer+=chunk;
-      let end;
-      while ((end=buffer.indexOf('\0'))!==-1) {
-        const message=JSON.parse(buffer.slice(0,end)); buffer=buffer.slice(end+1);
-        if (message.method === 'Runtime.exceptionThrown' || message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error'
-            || message.method === 'Log.entryAdded' && message.params.entry.level === 'error') issues.push(message.params?.exceptionDetails?.exception?.description?.split('\n', 1)[0] ?? message.method);
-        if (calls.has(message.id)) {
-          const {resolve,reject}=calls.get(message.id); calls.delete(message.id);
-          message.error?reject(Error(JSON.stringify(message.error))):resolve(message.result);
-        }
-      }
-    });
-    child.once('exit',()=>{for(const {reject} of calls.values())reject(Error('browser exited'));});
-    const call=(method,params={},sessionId)=>new Promise((resolve,reject)=>{
-      const id=++sequence; calls.set(id,{resolve,reject});
-      child.stdio[3].write(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})})+'\0');
-    });
+  const url = await writePage(directory, sources);
+  const failures = [];
+  for (const width of [320, 390, 430]) {
+    const page = await browser.open({url, script, width});
     try {
-      const {targetId}=await call('Target.createTarget',{url:'about:blank'});
-      const {sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
-      await call('Page.enable',{},sessionId);
-      await call('Runtime.enable',{},sessionId);
-      await call('Log.enable',{},sessionId);
-      await call('Page.addScriptToEvaluateOnNewDocument',{source:script},sessionId);
-      await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true},sessionId);
-      await call('Page.navigate',{url:pathToFileURL(file).href},sessionId);
-      const result=await call('Runtime.evaluate',{expression:`new Promise(resolve=>{const run=()=>{try{resolve(runQuietCardCheck(${width}));}catch(error){resolve({error:error.stack});}};if(document.readyState==='complete')run();else addEventListener('load',run,{once:true});})`,awaitPromise:true,returnByValue:true},sessionId);
-      assert.equal(result.exceptionDetails,undefined,JSON.stringify(result.exceptionDetails));
-      if (result.result.value?.error) failures.push({width,error:result.result.value.error});
-      if (issues.length) failures.push({width,issues});
-      console.log(JSON.stringify({width,...result.result.value}));
-    } finally {child.kill('SIGTERM'); await stopped; clearTimeout(timeout);}
-
+      const result = await page.afterLoad(`runQuietCardCheck(${width})`);
+      if (result?.error) failures.push({width, error: result.error});
+      if (page.issues.length) failures.push({width, issues: page.issues});
+      console.log(JSON.stringify({width, ...result}));
+    } finally {
+      await page.close();
+    }
   }
-  assert.deepEqual(failures,[],JSON.stringify(failures));
-} finally {await rm(directory,{recursive:true,force:true});}
+  assert.deepEqual(failures, [], JSON.stringify(failures));
+} finally {
+  await browser.close();
+  await rm(directory, {recursive: true, force: true});
+}

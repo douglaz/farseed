@@ -1,0 +1,500 @@
+// The page's flows as a state machine, at 390x844 in the dark and the light theme. Each scenario
+// opens a fresh page (the real HTML, CSS, boot.js and UI modules, with a stand-in worker) and
+// drives it with synthetic worker reports and taps. Every transition is guarded: no console,
+// uncaught or CSP error, no "Harness failed:", no horizontal overflow, text and controls at 4.5:1
+// contrast or better, one sticky primary action at most, and a forward action or a way back.
+// Usage: node scripts/check-m5-flows.mjs [scenario...] (web shell; offline, about a minute).
+import assert from 'node:assert/strict';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {launchBrowser, pageSources, writePage} from './offline-page.mjs';
+import {assertMobileLayout} from './serve-browser.mjs';
+
+// ---------------------------------------------------------------------------------------------
+// In-page helpers. These functions are serialized into the page and share its scope.
+// ---------------------------------------------------------------------------------------------
+
+function flowKit() {
+  const q = selector => document.querySelector(selector);
+  const visible = node => Boolean(node?.checkVisibility());
+  const screen = () => document.body.dataset.screen;
+  const log = [];
+  const fail = message => { throw Error(`${message} [after: ${log.slice(-3).join(' > ')}]`); };
+  const check = (ok, label) => { if (!ok) fail(label); };
+  const delivered = 'Delivered (service and TCP checks only)';
+  const expiry = () => Math.floor(Date.now() / 1000) + 600;
+
+  const parse = text => {
+    let match = /^rgba?\(([^)]+)\)$/.exec(text);
+    if (match) {
+      const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      return [parts[0], parts[1], parts[2], parts[3] ?? 1];
+    }
+    match = /^color\(srgb ([^)]+)\)$/.exec(text);
+    if (match) {
+      const parts = match[1].split(/[\s/]+/).filter(Boolean).map(Number);
+      return [parts[0] * 255, parts[1] * 255, parts[2] * 255, parts[3] ?? 1];
+    }
+    return null;
+  };
+  const over = (top, bottom) => [0, 1, 2].map(i => top[i] * top[3] + bottom[i] * (1 - top[3])).concat(1);
+  const luminance = color => {
+    const [r, g, b] = color.slice(0, 3).map(value => {
+      const c = value / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  // The colour behind `node`: its own and its ancestors' backgrounds, composed over white.
+  const backdrop = node => {
+    const layers = [];
+    for (let current = node; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.backgroundImage !== 'none') return null;
+      const colour = parse(style.backgroundColor);
+      if (colour === null) return null;
+      if (colour[3] > 0) layers.push(colour);
+      if (colour[3] >= 1) break;
+    }
+    return layers.reverse().reduce((below, layer) => over(layer, below), [255, 255, 255, 1]);
+  };
+  const contrastIssues = () => {
+    const issues = [];
+    for (const node of document.body.querySelectorAll('*')) {
+      const text = ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) ? node.value
+        : [...node.childNodes].filter(child => child.nodeType === Node.TEXT_NODE).map(child => child.textContent).join('');
+      if (!text.trim() || node.matches(':disabled, :disabled *, option, script, style') || !visible(node)) continue;
+      if (['checkbox', 'radio', 'hidden'].includes(node.type)) continue;
+      const box = node.getBoundingClientRect();
+      if (box.width <= 1 || box.height <= 1) continue;
+      const style = getComputedStyle(node);
+      const background = backdrop(node), foreground = parse(style.color);
+      if (!background || !foreground) continue;
+      const [light, dark] = [luminance(over(foreground, background)), luminance(background)].sort((a, b) => b - a);
+      const ratio = (light + 0.05) / (dark + 0.05);
+      if (ratio < 4.5) issues.push(`${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''} "${text.trim().slice(0, 40)}" ${ratio.toFixed(2)}:1`);
+    }
+    return issues;
+  };
+  const controls = root => [...root.querySelectorAll('button, a[href], summary, input:not([type=hidden]), select')]
+    .filter(node => visible(node) && !node.matches(':disabled') && !node.closest('[inert]'));
+
+  // The guard after every transition.
+  const describe = node => `${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''} "${node.textContent.trim().slice(0, 30)}"`;
+  const guard = label => {
+    log.push(label);
+    const primaries = [...document.querySelectorAll('button.primary, .sticky-cta a[href^="lightning:"]')].filter(visible);
+    check(primaries.length <= 1, `${label}: ${primaries.length} primary actions on ${screen()}: ${primaries.map(describe).join(', ')}`);
+    const current = assertMobileLayout();
+    check(document.documentElement.scrollWidth <= 390, `${label}: horizontal overflow on ${current}`);
+    const sticky = [...document.querySelectorAll('.sticky-cta button.primary, .sticky-cta a.primary')].filter(visible);
+    check(sticky.length <= 1, `${label}: ${sticky.length} sticky primary actions on ${current}`);
+    check(!document.body.innerText.includes('Harness failed:'), `${label}: Harness failed on ${current}`);
+    check(window.pageIssues.length === 0, `${label}: ${window.pageIssues.join('; ')}`);
+    const low = contrastIssues();
+    check(low.length === 0, `${label}: contrast below 4.5:1 on ${current} (${document.documentElement.dataset.theme ?? 'dark'}): ${low.slice(0, 4).join(', ')}`);
+    const header = q('header');
+    const forward = controls(document.body).filter(node => !header?.contains(node));
+    check(forward.length > 0 || visible(q('#m4-back')), `${label}: dead end on ${current}`);
+    return current;
+  };
+  const expect = (name, label) => {
+    const current = guard(label);
+    check(current === name, `${label}: expected screen ${name}, found ${current}`);
+  };
+  const tap = (selector, label = `tap ${selector}`) => {
+    const node = typeof selector === 'string' ? q(selector) : selector;
+    check(visible(node) && !node.matches(':disabled') && !node.closest('[inert]'), `${label}: control unavailable on ${screen()}`);
+    node.click();
+  };
+  const tapText = (text, label) => tap([...document.querySelectorAll('button')].find(button => visible(button) && button.textContent === text), label ?? `tap "${text}"`);
+
+  // Reports go through the page's real worker message path.
+  const send = report => {
+    const {state, ...rest} = structuredClone(report);
+    firstWorker.onmessage({data: {store: {store_state: state, ...rest}}});
+  };
+  const message = data => firstWorker.onmessage({data});
+  const posted = () => window.postedToWorker;
+  const base = () => ({state: 'unlocked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1',
+    credit: {can_start: false}, poc_targets: [], tasks: [], sessions: []});
+  const exec = (command, exit_status, stdout = '') => [`call-${command}`, {name: 'exec', arguments: {machine: 'machine-a', command}},
+    {content: {exit_status, stdout, stderr: '', job: `job-${command}`}}];
+  // A finished bundle install: both gateways verified running, the CLIs by their version checks.
+  const bundleTask = (machine, id = `install-${machine}`, session = `session-${id}`) => ({
+    id, machine, start_session: session, status: 'complete', verdict: delivered, findings: [],
+    goal: 'Install and configure these selected tools on this machine: Hermes, OpenClaw, Claude Code, Codex, Antigravity.',
+    requests: 4, steps: 9, limits: {requests: 100, steps: 200}, template: null, block_origins: {}, cycle_timings: [],
+    read_plan: [{kind: 'running', service: {name: 'hermes'}}, {kind: 'running', service: {name: 'openclaw'}}, {kind: 'listeners'}],
+    verification: [
+      {command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value: true}},
+      {command: "systemctl is-active -- 'openclaw'.service", observation: {kind: 'running', value: true}},
+      {command: 'ss -H -n -l -t -u', observation: {kind: 'sockets', value: []}},
+    ],
+    completed: [exec('farseed-lab-install hermes openclaw claude-code codex antigravity', 0, 'installed'),
+      exec('claude --version', 0, '2.0.14 (Claude Code)'), exec('codex --version', 0, 'codex-cli 0.46.0'),
+      exec('agy --version', 1, '')].map(([id, tool, outcome]) => [id, {...tool, arguments: {...tool.arguments, machine}}, outcome]),
+  });
+  const session = (identity, machine, extra = {}) => ({identity, session_state: 'active', bound_set: [machine],
+    goal: {text: 'Install and configure these selected tools on this machine: Hermes.', source: 'operator_session_goal_card'},
+    standing_modes: [], ...extra});
+
+  // Presses Back until home, refusing a press that keeps the screen or revisits one (a loop).
+  const backToHome = label => {
+    const seen = [screen()];
+    for (let presses = 0; screen() !== 'home'; presses++) {
+      check(presses < 8 && visible(q('#m4-back')), `${label}: no way back from ${screen()} (path ${seen.join(' > ')})`);
+      tap('#m4-back', `${label}: back from ${screen()}`);
+      guard(`${label}: back to ${screen()}`);
+      check(!seen.includes(screen()), `${label}: Back loops to ${screen()} (path ${seen.join(' > ')})`);
+      seen.push(screen());
+    }
+    return seen;
+  };
+  const payControls = root => root.querySelectorAll('.invoice-qr, a[href^="lightning:"], [aria-label="Copy invoice"], [data-invoice-expires]').length
+    + [...root.querySelectorAll('button')].filter(button => button.textContent === 'Copy').length;
+
+  // The stand-in worker reports a loaded harness, as the real one does before any store.
+  message({harness_ready: 'flows'});
+  return {q, visible, screen, check, fail, guard, expect, tap, tapText, send, message, posted, base, bundleTask, session, exec,
+    backToHome, payControls, delivered, expiry, contrastIssues, log};
+}
+
+// Each scenario receives the kit; it runs in the page after the boot code.
+const scenarios = {
+  // Vault creation, the seed backup ceremony and the empty home screen; CNF-82's help and warnings.
+  vault({q, send, base, expect, check, tap, visible}) {
+    send({state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
+    expect('vault-create', 'no vault');
+    const help = q('#tau-create-help').textContent;
+    check(help.includes('16 characters or more') && help.includes('password manager') && help.includes('leave it empty'), 'CNF-82 help copy');
+    const warning = q('#tau-passphrase-warning');
+    const type = value => { q('#tau-passphrase').value = value; q('#tau-passphrase').dispatchEvent(new Event('input', {bubbles: true})); };
+    type('fifteen chars!!');
+    check(visible(warning) && warning.textContent.includes('shorter than 16 characters'), 'short passphrase warning');
+    type('');
+    check(visible(warning) && warning.textContent.includes('With no passphrase'), 'empty passphrase warning');
+    expect('vault-create', 'warnings shown');
+    send({...base(), seed_backup_stage: 'showing_words', seed_backup_owed: true});
+    expect('vault-seed', 'seed words');
+    send({...base(), seed_backup_stage: 'answering', seed_backup_owed: true});
+    expect('vault-seed', 'seed check');
+    send(base());
+    expect('home', 'vault open');
+    check(visible(q('#m4-empty-hero')) && visible(q('#m2-new')) && visible(q('#m2-existing')), 'an empty home offers both paths');
+    send({...base(), state: 'locked'});
+    expect('vault-unlock', 'locked');
+    send(base());
+    expect('home', 'unlocked again');
+    tap('#m2-theme');
+    const theme = document.documentElement.dataset.theme ?? 'dark';
+    expect('home', `theme switched to ${theme}`);
+    tap('#m2-theme');
+    expect('home', 'theme switched back');
+  },
+
+  // Renting: the purchase invoice, its countdown and expiry, the handoff into AI credit.
+  rent({q, send, base, expect, check, tap, payControls, backToHome}) {
+    const report = base();
+    send(report);
+    expect('home', 'home');
+    tap('#m2-new');
+    expect('rent-server', 'rent chosen');
+    backToHome('rent server');
+    // After issuance the purchase waits for payment with its saved invoice.
+    const invoice = seconds => ({phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, payment: {id: 8, vm_id: 7, is_paid: false,
+      expires: new Date(Date.now() + seconds * 1000).toISOString(), amount: 100000, tax: 0, processing_fee: 0, currency: 'BTC',
+      data: {lightning: 'lnbc1000synthetic'}}});
+    send({...report, procurement: invoice(900)});
+    tap('[data-machine-name="rented-a"]');
+    expect('rent-pay', 'purchase invoice');
+    const progress = q('#tau-provider-progress');
+    check(progress.querySelector('a[href^="lightning:"]') && progress.querySelector('[data-invoice-expires]')?.textContent.includes('minutes left'),
+      'invoice-expiry-display: wallet link and countdown');
+    send({...report, procurement: invoice(-60)});
+    expect('rent-pay', 'purchase invoice expired');
+    check(progress.innerText.includes('Invoice expired') && payControls(progress) === 0, 'an expired purchase invoice has no pay controls');
+    send({...report, procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a', host: '192.0.2.10', port: 22, user: 'arch', pin: 'SHA256:' + 'A'.repeat(43)}]});
+    expect('ai-credit', 'a handed-off purchase continues to AI credit');
+    backToHome('credit');
+    tap('[data-machine-name="rented-a"]');
+    expect('machine-detail', 'purchased machine');
+    tap('#m2-continue');
+    expect('ai-credit', 'purchased machine resumes at AI credit');
+  },
+
+  // AI credit: a pending invoice's QR, then payment advances to setup by itself.
+  creditPending({q, send, base, expect, check, tap, expiry, visible}) {
+    const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}]};
+    send(report);
+    tap('[data-machine-name="rented-a"]');
+    tap('#m2-continue');
+    expect('ai-credit', 'credit needed');
+    const pending = {id: 'pending', outcome: 'pending', amount_sat: 1000, bolt11: 'lnbc10u1fixtureinvoice', expires_at: expiry()};
+    send({...report, credit: {account: true, can_start: false, invoices: [pending]}});
+    expect('ai-credit', 'credit invoice pending');
+    check(visible(q('#tau-credit-invoices .invoice-qr')) || visible(q('#tau-credit-invoices a[href^="lightning:"]')), 'pending invoice shows its QR or wallet link');
+    send({...report, credit: {account: true, can_start: true, balance: 1, balance_text: 'Inference credit: 1.00 USD',
+      invoices: [{...pending, outcome: 'paid'}]}});
+    expect('installing', 'paid credit advances to setup');
+  },
+
+  // Seven invoices: six earlier ones folded above the latest card; expired or abandoned ones pay nothing.
+  creditHistory({q, send, base, expect, check, tap, expiry, payControls}) {
+    const paid = Array.from({length: 6}, (_, i) => ({id: `inv-${i}`, outcome: i ? 'paid' : 'expired_unpaid', amount_sat: 800,
+      bolt11: `lnbc8u1hist${i}`, expires_at: expiry()}));
+    const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}],
+      tasks: [], credit: {account: true, can_start: false, invoices: [...paid, {id: 'inv-6', outcome: 'pending', amount_sat: 800,
+        bolt11: 'lnbc8u1hist6', expires_at: expiry()}]}};
+    send(report);
+    tap('[data-machine-name="rented-a"]');
+    tap('#m2-continue');
+    expect('ai-credit', 'seven invoices');
+    const fold = q('#tau-credit-invoices details');
+    check(fold?.querySelector('summary')?.textContent === 'Earlier invoices (6)' && fold.open === false, 'six earlier invoices folded');
+    const cards = q('#tau-credit-invoices').querySelectorAll(':scope [data-credit-invoice]');
+    const shown = [...cards].filter(card => !fold.contains(card));
+    check(shown.length === 1 && (fold.compareDocumentPosition(shown[0]) & Node.DOCUMENT_POSITION_FOLLOWING), 'one latest card below the fold');
+    for (const outcome of ['expired_unpaid', 'abandoned']) {
+      const invoices = structuredClone(report.credit.invoices);
+      invoices.at(-1).outcome = outcome;
+      send({...report, credit: {...report.credit, invoices}});
+      expect('ai-credit', `latest invoice ${outcome}`);
+      const latest = [...q('#tau-credit-invoices').querySelectorAll('[data-credit-invoice]')].filter(card => !card.closest('details'));
+      check(latest.length === 1 && payControls(latest[0]) === 0, `${outcome} invoice offers no payment`);
+    }
+  },
+
+  // A paid invoice whose balance is unread asks for Check now; a top-up ends with Done.
+  creditTopUp({q, send, base, expect, check, tap, expiry, bundleTask, visible}) {
+    const paid = {id: 'paid-unread', outcome: 'paid', amount_sat: 800, bolt11: 'lnbc8u1fixture', expires_at: expiry()};
+    const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}]};
+    send({...report, credit: {account: true, can_start: false, balance: null, invoices: [paid]}});
+    tap('[data-machine-name="rented-a"]');
+    tap('#m2-continue');
+    expect('ai-credit', 'paid, balance unread');
+    check(q('#m4-credit-note').textContent.includes('Check now') && visible(q('#tau-credit-check')) && !q('#tau-credit-check').disabled,
+      'unread balance asks to Check now');
+    const funded = {...report, tasks: [bundleTask('rented-a')], credit: {account: true, can_start: true, balance: 0.8,
+      balance_text: 'Inference credit: 0.80 USD', invoices: [paid]}};
+    send(funded);
+    tap('#m4-back');
+    send(funded);
+    tap('[data-machine-name="rented-a"]');
+    expect('machine-detail', 'funded server');
+    tap('#m2-task-logs summary');
+    tap('#m4-top-up');
+    expect('ai-credit', 'top-up');
+    send({...funded, credit: {...funded.credit, invoices: [paid, {...paid, id: 'top-up'}], balance: 1.6}});
+    expect('ai-credit', 'top-up paid');
+    const done = q('#m4-credit-continue');
+    check(done.textContent === 'Done — back to server' && done.classList.contains('primary') && done.closest('.sticky-cta'), 'Done is the primary action');
+    const more = q('#tau-credit-invoice');
+    check(more.textContent === 'Add more credit' && !more.classList.contains('primary') && !more.closest('.sticky-cta'), 'Add more credit is secondary');
+    tap(done);
+    expect('machine-detail', 'back to the server');
+  },
+
+  // Restoring a session's own inference key, and a restore left stale when the session ends.
+  creditRestore({q, send, base, expect, check, tap, session, visible}) {
+    const live = session('live', 'paired-a');
+    const task = {id: 'running', machine: 'paired-a', start_session: 'live', status: 'running', goal: live.goal.text, requests: 1, steps: 1,
+      limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []};
+    const report = {...base(), credit: {account: true, can_start: true}, poc_targets: [{machine: 'paired-a'}], sessions: [live], tasks: [task]};
+    send(report);
+    expect('installing', 'an open session reopens setup');
+    tap('#m4-restore-inference');
+    expect('ai-credit', 'restore own key');
+    check(q('#tau-step-credit-fold').open && q('#tau-credit').hidden && q('#m4-credit-continue').textContent === 'Back to setup'
+      && visible(q('#m4-credit-continue')), 'BYO restore keeps the fold open, hides credit and offers Back to setup');
+    tap('#m4-credit-continue');
+    expect('installing', 'Back to setup');
+    tap('#m4-restore-inference');
+    expect('ai-credit', 'restore again');
+    send({...report, sessions: [{...live, session_state: 'ended'}], tasks: [{...task, status: 'complete', verdict: 'Handed over with findings'}]});
+    // The restore is cleared: funded credit moves on to setup instead of asking for the old key.
+    expect('installing', 'an ended session clears a stale restore');
+    tap('#m4-back');
+    expect('machine-detail', 'back to the server');
+    tap('#m2-task-logs summary');
+    tap('#m4-top-up');
+    expect('ai-credit', 'credit after the stale restore');
+    check(!q('#tau-credit').hidden && !(visible(q('#m4-credit-continue')) && q('#m4-credit-continue').textContent === 'Back to setup'),
+      'credit opens normally once the restore is cleared');
+  },
+
+  // Pairing an existing machine: the pairing code fills the form, including a self-hosted relay.
+  pair({q, send, base, expect, check, tap, posted, backToHome}) {
+    const report = base();
+    send(report);
+    tap('#m2-existing');
+    expect('pair-connect', 'pair');
+    const relay = q('#tau-poc-relay');
+    relay.value = 'wss://default.example/';
+    const enter = code => {
+      q('#tau-poc-pairing-code').value = code;
+      q('#tau-poc-pairing-code').dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    const code = fields => 'farseed-pair-v1:' + btoa(JSON.stringify(fields)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+    const machine = {host: 'home-lab', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)};
+    enter(code({...machine, relay: 'wss://relay.example.org/'}));
+    check(relay.value === 'wss://relay.example.org/' && q('#tau-poc-host').value === 'home-lab', 'a relay code fills the relay');
+    enter(code(machine));
+    check(relay.value === 'wss://default.example/', 'a code without a relay restores the earlier relay');
+    enter('farseed-pair-v1:broken');
+    check(q('#m2-pair-status').textContent.includes('Check the pairing code'), 'a malformed code is explained');
+    expect('pair-connect', 'malformed code');
+    enter(code(machine));
+    q('#tau-poc-machine').value = 'paired-a';
+    q('#tau-poc-elevation').value = 'sudo -n';
+    tap('#m4-pair-next');
+    expect('pair-confirm', 'confirm the machine');
+    tap('[name=poc-audience][value=no]');
+    tap('#tau-poc-approve-existing');
+    tap('#tau-poc-approve-access');
+    tap('#tau-poc-target-form button[type=submit]');
+    check(posted().some(request => request?.request?.poc_enroll?.target?.machine === 'paired-a' || request?.poc_enroll?.target?.machine === 'paired-a'),
+      'saving posts the enrollment');
+    send({...report, poc_targets: [{machine: 'paired-a', host: 'home-lab', port: 22, user: 'farseed', pin: machine.pin}]});
+    expect('pair-goal', 'machine saved');
+    tap('#m4-pair-goal-next');
+    expect('ai-credit', 'goal chosen without credit');
+    tap('#m4-back');
+    expect('pair-goal', 'back to the goal');
+    backToHome('pairing');
+  },
+
+  // Day-2 on a machine with the bundle: proven tools, repair and health plans, and back again.
+  day2({q, send, base, expect, check, tap, bundleTask, backToHome}) {
+    const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
+      poc_targets: [{machine: 'machine-a', host: 'home-lab', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)}]};
+    send(report);
+    tap('[data-machine-name="machine-a"]');
+    expect('machine-detail', 'machine with the bundle');
+    const tools = Object.fromEntries([...document.querySelectorAll('#m2-machine-tools li')].map(li => [li.dataset.tool, li.dataset.verified]));
+    check(JSON.stringify(tools) === JSON.stringify({hermes: 'service', openclaw: 'service', 'claude-code': 'cli', codex: 'cli', antigravity: ''}),
+      `tools follow their proof: ${JSON.stringify(tools)}`);
+    for (const [action, prefix] of [['repair', 'Diagnose broken services'], ['health', 'Check this machine’s health']]) {
+      const button = q(`[data-maintenance="${action}"]`);
+      if (button.hidden) continue;
+      tap(button, action);
+      expect('installing', `${action} plan`);
+      const goal = q('#m2-goal-text').textContent;
+      check(goal.startsWith(prefix) && goal.includes('hermes.service') && goal.includes('agy --version'), `${action} goal carries the recipes`);
+      tap('#m4-back');
+      expect('machine-detail', `back from ${action}`);
+    }
+    backToHome('day-2');
+  },
+
+  // Reopening: an interrupted lifecycle, then the open session's setup screen.
+  reopen({q, send, base, expect, check, session}) {
+    const live = session('reopened', 'machine-a');
+    const task = {id: 'reopened-task', machine: 'machine-a', start_session: 'reopened', status: 'paused', pause_reason: 'interrupted',
+      goal: live.goal.text, requests: 1, steps: 1, limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []};
+    const report = {...base(), credit: {account: true, can_start: true}, poc_targets: [{machine: 'machine-a'}], sessions: [live], tasks: [task]};
+    send({...report, lifecycle_state: 'suspended'});
+    check(['installing', 'home'].includes(document.body.dataset.screen), 'a suspended lifecycle waits');
+    send(report);
+    expect('installing', 'reopened into the open session');
+    check(q('#m2-plan-approvals').textContent === 'machine-a', 'the reopened session names its machine');
+  },
+
+  // Two machines: each detail page shows its own work and tools, and Start names the selected one.
+  multiMachine({q, send, base, expect, check, tap, bundleTask, posted}) {
+    const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
+      poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)},
+        {machine: 'machine-b', host: 'b.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'B'.repeat(43)}]};
+    send(report);
+    expect('home', 'two machines');
+    const rows = [...document.querySelectorAll('[data-machine-name]')].map(button => button.textContent);
+    check(rows.some(text => text.includes('a.lan · 4 AI tools verified')) && rows.some(text => text.includes('b.lan · 0 AI tools verified')),
+      `server list counts proven tools: ${rows.join(' | ')}`);
+    tap('[data-machine-name="machine-a"]');
+    expect('machine-detail', 'machine-a');
+    check(q('#m2-machine-name').textContent === 'machine-a' && q('#m2-machine-tools [data-tool="hermes"]').dataset.verified === 'service', 'machine-a tools');
+    tap('#m4-back');
+    tap('[data-machine-name="machine-b"]');
+    expect('machine-detail', 'machine-b');
+    check(q('#m2-machine-name').textContent === 'machine-b' && q('#m2-machine-tools [data-tool="hermes"]').dataset.verified === '', 'machine-b tools');
+    tap('#m2-continue');
+    expect('pair-goal', 'machine-b resumes at its goal');
+    tap('#m4-pair-goal-next');
+    expect('installing', 'machine-b setup');
+    check(q('#m2-plan-approvals').textContent === 'machine-b', 'setup names machine-b');
+    tap('[data-work-machine="machine-b"] [data-m2-start]');
+    const last = posted().at(-1);
+    const started = last?.request?.credit_request;
+    check(started?.action === 'start' && started.machine === 'machine-b' && started.goal.startsWith('Install and configure these selected tools')
+      && started.goal.includes('Recipes (official sources):'), `Start names machine-b with the recipe goal: ${JSON.stringify(last).slice(0, 200)}`);
+    tap('#m4-back');
+    tap('[data-machine-name="machine-a"]');
+    expect('machine-detail', 'back to machine-a');
+    check(q('#m2-machine-name').textContent === 'machine-a', 'switching back shows machine-a');
+  },
+
+  // Worker messages that are not errors leave no failure text; a harness error still shows.
+  workerEvents({q, send, base, message, expect, check}) {
+    send(base());
+    for (const data of [{app_loading: {loaded: 1, total: 2}}, {unlock_timings: {}}, {poc_configure_status: 'waiting'},
+      {credit_leftover: null}, {fixture_progress: 3}, {surprise: true}, {}]) {
+      message(data);
+      expect('home', `non-error worker event ${JSON.stringify(data)}`);
+    }
+    message({harness_error: 'boom'});
+    check(document.body.innerText.includes('Harness failed: boom'), 'a harness error is still shown');
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// The runner.
+// ---------------------------------------------------------------------------------------------
+
+const chosen = process.argv.slice(2);
+for (const name of chosen) assert.ok(scenarios[name], `unknown scenario ${name}; known: ${Object.keys(scenarios).join(', ')}`);
+const names = chosen.length ? chosen : Object.keys(scenarios);
+const directory = await mkdtemp(join(tmpdir(), 'm5-flows-'));
+const browser = await launchBrowser(directory);
+const failures = [];
+try {
+  const sources = await pageSources();
+  const url = await writePage(directory, sources);
+  for (const theme of ['dark', 'light']) {
+    for (const name of names) {
+      const script = `window.pageIssues = [];
+window.postedToWorker = [];
+addEventListener('securitypolicyviolation', event => pageIssues.push('CSP violation: ' + event.violatedDirective));
+addEventListener('error', event => pageIssues.push('page error: ' + event.message));
+addEventListener('unhandledrejection', event => pageIssues.push('unhandled rejection: ' + event.reason));
+try { ${theme === 'light' ? "localStorage.setItem('farseed-theme', 'light')" : "localStorage.removeItem('farseed-theme')"}; } catch {}
+globalThis.Worker = class { postMessage(message) { postedToWorker.push(message); } terminate() {} addEventListener() {} };
+globalThis.fetch = async () => ({ok: false});
+addEventListener('DOMContentLoaded', () => {
+${sources.ui}
+${sources.boot}
+${assertMobileLayout.toString()}
+const kit = (${flowKit.toString()})();
+const scenario = ${scenarios[name].toString().replace(/^(\w+)\(/, 'function (')};
+globalThis.runFlow = () => { scenario(kit); return {steps: kit.log.length, theme: document.documentElement.dataset.theme ?? 'dark'}; };
+});`;
+      const page = await browser.open({url, script, width: 390});
+      try {
+        const result = await page.afterLoad('runFlow()');
+        if (result?.error) failures.push(`${theme} ${name}: ${result.error.split('\n').slice(0, 2).join(' ')}`);
+        else if (page.issues.length) failures.push(`${theme} ${name}: ${page.issues.join('; ')}`);
+        else {
+          assert.equal(result.theme, theme === 'light' ? 'light' : 'dark');
+          console.log(`PASS ${theme} ${name} (${result.steps} guarded transitions)`);
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  }
+} finally {
+  await browser.close();
+  await rm(directory, {recursive: true, force: true});
+}
+assert.deepEqual(failures, [], failures.join('\n'));
+console.log(`check-m5-flows: ${names.length} scenarios passed in both themes`);

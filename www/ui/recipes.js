@@ -45,7 +45,7 @@ export const recipes = [
     checks: ['codex --version'],
   },
   {
-    id: 'antigravity', name: 'Antigravity', role: 'agent CLI (agy)',
+    id: 'antigravity', name: 'Antigravity', role: 'agent CLI, command agy',
     docs: 'https://antigravity.google/docs/cli/install',
     install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash (installs agy to ~/.local/bin)',
     configure: 'Install for the login user; leave sign-in to the operator.',
