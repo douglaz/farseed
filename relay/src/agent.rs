@@ -31,7 +31,10 @@ fn log(line: std::fmt::Arguments) {
 
 /// Opens `path` below the relay URL and answers its challenge with an AUTH carrying `purpose`.
 async fn authenticate(options: &Options, path: &str, purpose: Vec<&str>) -> Result<Ws, String> {
-    let mut ws = net::connect(&format!("{}{path}", options.relay), &options.roots).await?;
+    let url = format!("{}{path}", options.relay);
+    let mut ws = tokio::time::timeout(STEP_TIMEOUT, net::connect(&url, &options.roots))
+        .await
+        .map_err(|_| "the relay handshake timed out")??;
     let challenge = match tokio::time::timeout(STEP_TIMEOUT, net::next_text(&mut ws)).await {
         Ok(Next::Json(value)) => value["challenge"].as_str().map(str::to_string),
         _ => None,
@@ -43,10 +46,7 @@ async fn authenticate(options: &Options, path: &str, purpose: Vec<&str>) -> Resu
     }
     match tokio::time::timeout(STEP_TIMEOUT, net::next_text(&mut ws)).await {
         Ok(Next::Json(verdict)) if verdict["ok"] == json!(true) => Ok(ws),
-        Ok(Next::Json(verdict)) => Err(format!(
-            "the relay refused: {}",
-            verdict["reason"].as_str().unwrap_or("unknown")
-        )),
+        Ok(Next::Json(_)) => Err("the relay refused authentication".into()),
         _ => Err("the relay sent no verdict".into()),
     }
 }

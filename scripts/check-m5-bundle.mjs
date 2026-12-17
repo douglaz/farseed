@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash, randomBytes, X509Certificate} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {chmod, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
@@ -34,14 +34,14 @@ const labContainers = () => run('docker', [...docker, 'ps', '--all', '--filter',
   .split('\n').filter(Boolean).sort();
 
 // A child whose stderr and stdout lines are kept and can be awaited.
-function watched(children, program, args) {
+function watched(children, program, args, secret) {
   const child = spawn(program, args, {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
   children.add(child);
   child.lines = [];
   const waiters = new Set();
   for (const stream of [child.stdout, child.stderr]) {
     createInterface({input: stream}).on('line', line => {
-      console.log(`  ${args[0]} | ${line}`);
+      console.log(`  ${args[0]} | ${line.replaceAll(secret, '[redacted]')}`);
       child.lines.push(line);
       for (const waiter of waiters) waiter();
     });
@@ -117,6 +117,14 @@ try {
   const agentKey = join(scratch, 'agent.key');
   const agentPublic = run(relayBinary, ['keygen', '--out', agentKey]);
   assert.match(agentPublic, /^[0-9a-f]{64}$/);
+  assert.equal((await stat(agentKey)).mode & 0o777, 0o600);
+  const secret = (await readFile(agentKey, 'utf8')).trim();
+  assert.equal(secret.length, 64, 'keygen wrote a secret');
+  await chmod(agentKey, 0o640);
+  const modeRefusal = spawnSync(relayBinary, ['pubkey', '--key-file', agentKey], {encoding: 'utf8', timeout: 5000});
+  assert.equal(modeRefusal.status, 2, 'group-readable connector keys are refused');
+  assert.ok(modeRefusal.stderr.includes('owner-only permissions') && !modeRefusal.stderr.includes(secret));
+  await chmod(agentKey, 0o600);
   const pairCode = (...args) => inside(['sh', '-s', '--', '--host', 'home-lab', '--port', '22', '--user', 'farseed',
     '--host-key', '/run/dev-lab/host_key.pub', ...args], pairingScript);
   const pairingScript = await readFile(join(root, 'scripts/pair-machine.sh'));
@@ -202,11 +210,11 @@ try {
   await writeFile(config, `url = "wss://127.0.0.1:0/"\nlisten = "127.0.0.1:0"\ntls_cert = "${cert}"\ntls_key = "${key}"\n` +
     `[[client]]\npubkey = "${relayKeys.relay_pubkey}"\ndestinations = ["${target}"]\n` +
     `[[agent]]\npubkey = "${agentPublic}"\ntargets = ["${target}"]\n`);
-  const relay = watched(children, relayBinary, ['serve', '--config', config]);
+  const relay = watched(children, relayBinary, ['serve', '--config', config], secret);
   const listening = /^farseed-relay: listening on (127\.0\.0\.1:[1-9]\d{0,4}) for (wss:\/\/\1\/)$/;
   const [, , relayUrl] = listening.exec(await relay.next(line => listening.test(line)));
   const agent = watched(children, relayBinary, ['agent', '--relay', relayUrl, '--key-file', agentKey, '--target', target,
-    '--local', `127.0.0.1:${sshPort}`, '--ca-file', cert]);
+    '--local', `127.0.0.1:${sshPort}`, '--ca-file', cert], secret);
   await relay.next(line => line.includes(`holds ${target}`), 60000);
 
   const pairing = pairCode('--relay', relayUrl);
@@ -308,8 +316,6 @@ try {
   assert.equal(final.status?.relay_dials?.length ?? 0, 0, 'the fixture relay was never used');
   await stop(agent, children);
   await stop(relay, children);
-  const secret = (await readFile(agentKey, 'utf8')).trim();
-  assert.match(secret, /^[0-9a-f]{64}$/);
   assert.ok(![...relay.lines, ...agent.lines].some(line => line.includes(secret)), 'the connector secret is never logged');
 } finally {
   try {

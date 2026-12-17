@@ -484,5 +484,5 @@ ${assertMobileLayout.toString()}
   assert.deepEqual(failures, [], JSON.stringify(failures));
 } finally {
   await browser.close();
-  await rm(directory, {recursive: true, force: true});
+  await rm(directory, {recursive: true, force: true, maxRetries: 5});
 }

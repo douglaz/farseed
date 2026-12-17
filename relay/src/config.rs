@@ -49,14 +49,12 @@ impl fmt::Display for Target {
 
 /// An x-only BIP-340 public key, hex encoded, checked to be a curve point.
 pub fn public_key(text: &str) -> Result<String, String> {
-    let bytes = hex::decode(text).map_err(|_| format!("public key {text:?} is not hex"))?;
+    let bytes = hex::decode(text).map_err(|_| "public key is not hex")?;
     if text.len() != 64 || text.bytes().any(|b| b.is_ascii_uppercase()) {
-        return Err(format!(
-            "public key {text:?} must be 64 lowercase hex digits"
-        ));
+        return Err("public key must be 64 lowercase hex digits".into());
     }
     k256::schnorr::VerifyingKey::from_bytes(&bytes)
-        .map_err(|_| format!("public key {text:?} is not a valid BIP-340 key"))?;
+        .map_err(|_| "public key is not a valid BIP-340 key")?;
     Ok(text.to_string())
 }
 
@@ -197,7 +195,13 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Config, String> {
-        let file: File = toml::from_str(text).map_err(|e| format!("config: {e}"))?;
+        let file: File = toml::from_str(text).map_err(|error: toml::de::Error| {
+            // TOML errors can include the original line, including its value.
+            match error.span() {
+                Some(span) => format!("invalid relay configuration at byte {}", span.start),
+                None => "invalid relay configuration".into(),
+            }
+        })?;
         let tls = match (file.tls_cert, file.tls_key) {
             (Some(cert), Some(key)) => Some(Tls { cert, key }),
             (None, None) => None,
@@ -228,7 +232,7 @@ impl Config {
         for client in &file.client {
             let pubkey = public_key(&client.pubkey)?;
             if !keys.insert(pubkey.clone()) {
-                return Err(format!("key {pubkey} is listed twice"));
+                return Err("a public key is listed twice".into());
             }
             let destinations = targets(&client.destinations, "client destination")?;
             clients.push(Client {
@@ -253,7 +257,7 @@ impl Config {
         for agent in &file.agent {
             let pubkey = public_key(&agent.pubkey)?;
             if !keys.insert(pubkey.clone()) {
-                return Err(format!("key {pubkey} is listed twice"));
+                return Err("a public key is listed twice".into());
             }
             let targets = targets(&agent.targets, "agent target")?;
             for target in &targets {
@@ -334,7 +338,9 @@ mod tests {
                 .err()
                 .unwrap_or_else(|| panic!("accepted {text}"))
         };
-        assert!(refused("surprise = 1").contains("unknown field"));
+        let unknown = refused("surprise = \"fixture-only-value\"");
+        assert!(unknown.contains("invalid relay configuration"));
+        assert!(!unknown.contains("fixture-only-value"));
         assert!(refused("tls_cert = \"c.pem\"").contains("go together"));
         assert!(
             refused(&format!(

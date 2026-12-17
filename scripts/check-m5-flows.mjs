@@ -376,9 +376,7 @@ const scenarios = {
     check(JSON.stringify(tools) === JSON.stringify({hermes: 'service', openclaw: 'service', 'claude-code': 'cli', codex: 'cli', antigravity: ''}),
       `tools follow their proof: ${JSON.stringify(tools)}`);
     for (const [action, prefix] of [['repair', 'Diagnose broken services'], ['health', 'Check this machine’s health']]) {
-      const button = q(`[data-maintenance="${action}"]`);
-      if (button.hidden) continue;
-      tap(button, action);
+      tap(`[data-maintenance="${action}"]`, action);
       expect('installing', `${action} plan`);
       const goal = q('#m2-goal-text').textContent;
       check(goal.startsWith(prefix) && goal.includes('hermes.service') && goal.includes('agy --version'), `${action} goal carries the recipes`);
@@ -501,7 +499,7 @@ globalThis.runFlow = () => { scenario(kit); return {steps: kit.log.length, theme
   }
 } finally {
   await browser.close();
-  await rm(directory, {recursive: true, force: true});
+  await rm(directory, {recursive: true, force: true, maxRetries: 5});
 }
 assert.deepEqual(failures, [], failures.join('\n'));
 console.log(`check-m5-flows: ${names.length} scenarios passed in both themes`);
