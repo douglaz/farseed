@@ -120,6 +120,8 @@ try {
   await wait("reports.at(-1)?.procurement?.payment?.data?.lightning");
   await screen('rent-pay');
   assert(await visible('#tau-provider-progress a[href^="lightning:"]'));
+  assert.equal(await evaluate("document.querySelector('#tau-step-machine-error').textContent"), '');
+  assert.equal(await evaluate("(() => { const qr = document.querySelector('#tau-provider-progress .invoice-qr'); return Boolean(qr?.checkVisibility() && qr.getBoundingClientRect().bottom <= innerHeight - 60); })()"), true);
   await tap('#fixture-pay');
   await screen('ai-credit');
   assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"), '1200');

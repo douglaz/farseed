@@ -214,7 +214,10 @@ const renderSteps = store => {
       statusLine.dataset.taskHeading = store.tasks.map(task => `${task.machine}: ${routineTask(task) ? 'waiting for the machine' : taskStatus(task.status, task)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ');
       const text = document.createElement('span'); text.textContent = messages[name]; statusLine.replaceChildren(text);
     } else delete statusLine.dataset.taskHeading;
-    const actionError = name === 'machine' && messages.machine === store.error ? '' : store.error;
+    const waitingInvoice = store.procurement?.payment && !store.procurement.payment.is_paid
+      && !invoiceExpired(invoiceDeadline(store.procurement))
+      && store.error === 'Waiting for external payment of the displayed initial invoice; Refresh later.';
+    const actionError = name === 'machine' && (messages.machine === store.error || waitingInvoice) ? '' : store.error;
     const errors = [name === (store.page_error_step ?? 'store') ? actionError : '', name === 'task' ? pocKeyRefusal : ''];
     $(`step-${name}-error`).textContent = [...new Set(errors.filter(Boolean))].join(' ');
     $(`step-${name}-fold`).open = foldChoices.get(name) ?? false;
@@ -3330,6 +3333,42 @@ const renderProvider = (store, enabled) => {
       }
     }
     const purchaseLine = paragraph(progress, `${purchase.machine}: ${purchaseStatus(purchase)}`);
+    if (purchase.payment) {
+      const pay = purchase.payment;
+      const recovered = purchase.recovered_invoice_deadline_ms !== undefined;
+      const deadline = invoiceDeadline(purchase);
+      const expired = invoiceExpired(deadline);
+      paragraph(progress, `Price, before any account credit: ${readableMoney(boundInvoiceTotal(pay), pay.currency)} (amount ${readableMoney(pay.amount, pay.currency)}, tax ${readableMoney(pay.tax, pay.currency)}).`);
+      let controls;
+      if (!pay.is_paid) {
+        if (!expired) {
+          controls = document.createElement('div');
+          invoiceControls(controls, pay.data.lightning, deadline / 1000, lightningMillisats(pay), deadline);
+          progress.append(controls);
+        }
+        const check = document.createElement('button'); check.type = 'button'; check.textContent = 'Check now'; check.disabled = !enabled;
+        check.addEventListener('click', () => providerRequest({action:'payment_check'})); progress.append(check);
+      }
+      if (pay.processing_fee !== 0) paragraph(progress, `Its processing fee of ${readableMoney(pay.processing_fee, pay.currency)} is not part of the Lightning invoice.`);
+      const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'awaiting payment';
+      const expiry = recovered ? (deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '') : `; expires ${pay.expires}`;
+      const invoiceText = status => `Invoice ${status}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`;
+      const invoiceLine = paragraph(progress, invoiceText(invoiceStatus));
+      if (!pay.is_paid) {
+        const warning = !expired || !recovered ? paragraph(progress, $('provider-approval-unpaid').textContent) : undefined;
+        if (!expired) {
+          refreshProviderInvoice = () => {
+            if (!invoiceExpired(deadline)) return;
+            refreshProviderInvoice = undefined;
+            purchaseLine.textContent = `${purchase.machine}: ${purchaseStatus(purchase)}`;
+            invoiceLine.textContent = invoiceText('expired');
+            if (store.state === 'unlocked' && !ceremony) $('step-machine-status').textContent = machineStepStatus(store);
+            controls.remove();
+            if (recovered && warning) warning.remove();
+          };
+        }
+      }
+    }
     rawDetails(progress, purchase, ['purchase-progress', purchase.machine]);
     paragraph(progress, `Machine provider: ${purchase.origin}`);
     paragraph(progress, `Automatic renewal: ${purchase.auto_renewal_enabled === true ? 'on' : purchase.auto_renewal_enabled === false ? 'off' : 'unknown'}. This page does not change it.`);
@@ -3339,37 +3378,6 @@ const renderProvider = (store, enabled) => {
       if (quote.processing_fee !== 0) paragraph(progress, `Its processing fee of ${readableMoney(quote.processing_fee, quote.currency)} is not part of the Lightning invoice.`);
       if (purchase.selection && purchase.selection.charge.currency !== quote.currency) paragraph(progress, `This machine is priced in ${purchase.selection.charge.currency}: the provider converted the price into the sat amounts above at its own rate.`);
       paragraph(progress, `Initial Lightning quote: ${quote.amount}, plus tax ${quote.tax} and processing fee ${quote.processing_fee} (${quote.currency === 'BTC' ? 'millisats' : quote.currency + ' cents'}), covering ${quote.time} seconds. Review these terms before requesting the invoice. Refresh may update the quote.`);
-    }
-    if (purchase.payment) {
-      const pay = purchase.payment;
-      const recovered = purchase.recovered_invoice_deadline_ms !== undefined;
-      const deadline = invoiceDeadline(purchase);
-      const expired = invoiceExpired(deadline);
-      paragraph(progress, `Price, before any account credit: ${readableMoney(boundInvoiceTotal(pay), pay.currency)} (amount ${readableMoney(pay.amount, pay.currency)}, tax ${readableMoney(pay.tax, pay.currency)}).`);
-      if (pay.processing_fee !== 0) paragraph(progress, `Its processing fee of ${readableMoney(pay.processing_fee, pay.currency)} is not part of the Lightning invoice.`);
-      const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'awaiting payment';
-      const expiry = recovered ? (deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '') : `; expires ${pay.expires}`;
-      const invoiceText = status => `Invoice ${status}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`;
-      const invoiceLine = paragraph(progress, invoiceText(invoiceStatus));
-      if (!pay.is_paid) {
-        const warning = !expired || !recovered ? paragraph(progress, $('provider-approval-unpaid').textContent) : undefined;
-        if (!expired) {
-          const controls = document.createElement('div');
-          invoiceControls(controls, pay.data.lightning, deadline / 1000, lightningMillisats(pay), deadline);
-          progress.append(controls);
-          refreshProviderInvoice = () => {
-            if (!invoiceExpired(deadline)) return;
-            refreshProviderInvoice = undefined;
-            purchaseLine.textContent = `${purchase.machine}: ${purchaseStatus(purchase)}`;
-            invoiceLine.textContent = invoiceText('expired');
-            if (store.state === 'unlocked' && !ceremony) $('step-machine-status').textContent = machineStepStatus(store);
-            controls.remove();
-            if (recovered) warning.remove();
-          };
-        }
-        const check = document.createElement('button'); check.type = 'button'; check.textContent = 'Check now'; check.disabled = !enabled;
-        check.addEventListener('click', () => providerRequest({action:'payment_check'})); progress.append(check);
-      }
     }
     if (payReadiness(purchase)) {
       const readiness = store.readiness;

@@ -106,7 +106,6 @@ progress::-moz-progress-bar { background: var(--accent); }
 #tau-seed-backup-words { display: grid; grid-auto-flow: column; grid-template: repeat(6, auto) / repeat(2, minmax(0, 1fr)); gap: 6px 12px; padding: 0; counter-reset: word; list-style: none; }
 #tau-seed-backup-words li { counter-increment: word; border-radius: 8px; padding: 8px; background: var(--surface); }
 #tau-seed-backup-words li::before { content: counter(word) ". "; color: var(--muted); }
-#m2-pair-command { white-space: pre; }
 #m2-connection-summary, #m4-server-connection { white-space: pre-wrap; }
 .goal-choices { margin-top: 18px; }
 .goal-choices label { margin: 0; }
@@ -211,6 +210,6 @@ section section { min-width: 0; }
 [hidden], [data-off-screen],
 body:not([data-vault-state]) [data-on]:not([data-on~="vault-unlock"]) { display: none !important; }
 
-.invoice-qr { display: block; width: min(100%, 320px); height: auto; margin: 14px auto; image-rendering: pixelated; }
+.invoice-qr { display: block; width: min(100%, 260px); height: auto; margin: 14px auto; image-rendering: pixelated; }
 
 [data-m4-superseded] { display: none; }
