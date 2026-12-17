@@ -15,6 +15,7 @@ import {OptionError, ed25519Line, machineHostKey, parseServeOptions} from './ser
 import {MODEL_SCRIPT_BYTES, ModelScriptError, parseModelScript} from './model-script.mjs';
 import {creditId, defaultKey, fixtureCredit} from './credit-page.mjs';
 import {fixtureAssetType, readLiveAsset} from './live-www.mjs';
+import {distroReply} from './distro-replies.mjs';
 
 const scenario=process.argv[2]??'fixed';
 const serving = scenario === 'serve';
@@ -63,7 +64,8 @@ const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
 const localJourney = serving || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
 // The Standard AI Bundle in the lab: offline probes stand in for the official installers.
-const bundleLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === '1';
+const distroLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === 'distros';
+const bundleLab = distroLab || (devLab && process.env.TAU_DEV_LAB_BUNDLE === '1');
 const bundleTools = {Hermes:['hermes','hermes'], OpenClaw:['openclaw','openclaw'], 'Claude Code':['claude-code','claude'],
   Codex:['codex','codex'], Antigravity:['antigravity','agy']};
 const setupCommand = devLab ? 'systemctl enable --now demo-harness.service' : localJourney
@@ -115,6 +117,12 @@ function labReply(request, proposing) {
     const result = call && request.messages.find(message => message.role === 'tool' && message.tool_call_id === call.id);
     return result && JSON.parse(result.content);
   };
+  if (distroLab) {
+    const results = new Map(request.messages.filter(message => message.role === 'tool').map(message => [message.tool_call_id, JSON.parse(message.content)]));
+    const calls = request.messages.flatMap(message => message.tool_calls ?? [])
+      .map(call => ({name:call.function.name, arguments:JSON.parse(call.function.arguments), result:results.get(call.id)}));
+    return distroReply(goal, calls, exec, done);
+  }
   const ran = command => outcome('exec', 'command', command);
   if (bundleLab) return bundleReply(goal, ran, exec, done, outcome);
   if (goal.startsWith('Diagnose broken services or configuration')) {

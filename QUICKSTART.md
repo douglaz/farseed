@@ -104,6 +104,8 @@ Use **Show public keys** to get the machine's SSH line and add it to the login's
 
 `node scripts/check-m5-bundle.mjs` pairs the disposable Docker machine through a local `farseed-relay` and its reverse connector (see [Self-host the relay](docs/open-relay.md)), installs the Standard AI Bundle as offline probes, checks each tool's status on the machine page, breaks and repairs Hermes twice and confirms a wrong host-key pin is refused. `node scripts/check-m5-flows.mjs` walks the page's screens offline in both themes at phone size and fails on errors, overflow, low contrast, competing primary actions or dead ends.
 
+`node scripts/check-m6-distros.mjs` runs disposable Debian, Ubuntu and Arch machines behind one relay. On each it installs the bundle over existing user settings, checks backups, re-runs and rollback, breaks settings, services and binaries, and confirms that a health check withdraws only the broken tools and that an approved repair restores them. It also fails one lab on purpose to check the teardown. It takes about six minutes.
+
 `node scripts/check-m3-day2.mjs` pairs the disposable Docker machine, delivers its demo service, breaks the port configuration, and approves and verifies a repair. It runs a fresh health check and checks container cleanup. The lab simulates charges and uses 0 sat.
 
 ### Tailnet proxy support
