@@ -555,15 +555,7 @@ const renderProgress = (store) => {
     const target = machine => targets.find(t => t.machine === machine);
     const liveSessions = (store.sessions ?? []).filter(session => session.session_state !== 'ended');
     const inLiveSession = task => liveSessions.some(session => session.identity === task.start_session);
-    const setupFor = machine => {
-      const tasks = (store.tasks ?? []).filter(task => !task.ai_key_renewal && machine !== undefined && task.machine === machine)
-        .sort(newerTaskFirst);
-      const session = liveSessions.find(session => session.bound_set?.length === 1 && session.bound_set[0] === machine);
-      // A live session or a fresh plan owns progress. A saved outcome can outlive its task card.
-      const task = tasks.find(task => !task.summary && inLiveSession(task)) ?? tasks.find(inLiveSession)
-        ?? (session || workspace.hasUnstartedPlan(machine) ? undefined : tasks[0] ?? target(machine)?.latest_work);
-      return {session, task};
-    };
+    const setupFor = workspace.workOutcome;
     const selected = workspace.selectedMachine();
     const draft = !selected && Boolean(purchase.selection) && (!purchase.phase || purchase.phase === 'handed_off');
     const setupSession = draft ? liveSessions.find(session => {

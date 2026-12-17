@@ -64,6 +64,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   let machine;
   let path;
   let draft;
+  let startAttempt;
   let enrollment;
   let reviewRequested = false;
   let reopening = true;
@@ -93,12 +94,25 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     return {session, task, tasks};
   };
 
+  function workOutcome(name) {
+    if (name === undefined) return {};
+    const {session, task, tasks} = work(name);
+    if (startAttempt?.machine === name) {
+      return {session, task: tasks.find(task => task.start_session && task.start_session === startAttempt.session)};
+    }
+    if (session) {
+      return {session, task: tasks.find(task => !task.summary && task.start_session === session.identity) ?? task};
+    }
+    return {task: draft?.machine === name ? undefined : task ?? target(name)?.latest_work};
+  }
+
   function go(next) {
     view = next;
     refresh();
   }
 
   function setGoal(action) {
+    startAttempt = undefined;
     draft = {action, machine, tools: selectTools(), extra: custom.value.trim()};
   }
 
@@ -109,6 +123,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   function showServer(name) {
     machine = name;
     draft = undefined;
+    startAttempt = undefined;
     topUp = false;
     restoringInference = false;
     if (purchaseOpen() && purchase().machine === name) {
@@ -146,6 +161,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     startFrom = view;
     machine = undefined;
     draft = undefined;
+    startAttempt = undefined;
     topUp = false;
     restoringInference = false;
     path = next;
@@ -176,6 +192,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   id('m4-open-server').addEventListener('click', () => showServer(machine));
   id('m2-continue').addEventListener('click', () => {
     draft = undefined;
+    startAttempt = undefined;
     if (needsInitialGoal()) {
       path = rented(machine) ? 'rent' : 'pair';
       if (path === 'pair') {
@@ -342,6 +359,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         path = undefined;
         machine = undefined;
         draft = undefined;
+        startAttempt = undefined;
         enrollment = undefined;
         activeSessionIdentity = undefined;
         reviewRequested = false;
@@ -397,18 +415,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       }
     }
     const {session, task} = work(machine);
-    if (draft?.starting && session?.goal?.text === draftGoal()) {
-      draft.starting = false;
-      draft.started = true;
+    if (startAttempt?.machine && startAttempt.machine === machine && !startAttempt.session && store.page_start_session &&
+        task?.start_session === store.page_start_session) {
+      startAttempt.session = store.page_start_session;
     }
     const inferenceRestored = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
     if (view === 'ai-credit' && !topUp && (restoringInference ? inferenceRestored : funded())) {
       restoringInference = false;
       view = 'installing';
     }
-    if (view === 'installing' && machine && !hasUnstartedPlan(machine)) {
-      const observed = task ?? (!session ? target(machine)?.latest_work : undefined);
-      if (observed?.verdict?.startsWith('Delivered (')) view = 'ready';
+    if (view === 'installing' && workOutcome(machine).task?.verdict?.startsWith('Delivered (')) {
+      view = 'ready';
     }
   }
 
@@ -533,13 +550,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       verified.includes(tool) ? 'Verified' : 'Not yet verified', verified.includes(tool) ? 'ok' : '');
   }
 
-  function hasUnstartedPlan(name) {
-    return Boolean(draft?.machine === name && draft && !work(name).session && !draft.started);
-  }
-
   function renderWork() {
-    const {session, task, tasks} = work(machine);
-    const latest = hasUnstartedPlan(machine) ? undefined : task ?? (!session ? target(machine)?.latest_work : undefined);
+    const {session, task: latest} = workOutcome(machine);
     const passed = latest?.verdict?.startsWith('Delivered (');
     id('installing-title').textContent = ({
       repair: 'Diagnose & repair', health: 'Check server health', manage: 'Manage tools',
@@ -548,7 +560,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     id('m4-restore-inference').hidden = !session || inferenceReady;
     id('m2-plan-approvals').textContent = waiting() ? 'Checking saved work after an interruption…'
       : machine ? machine : '';
-    const goal = session?.goal?.text ?? draftGoal() ?? task?.goal;
+    const goal = session?.goal?.text ?? draftGoal() ?? latest?.goal;
     id('m2-plan-goal').hidden = !goal;
     id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
     const rows = id('m2-progress').children;
@@ -567,7 +579,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     const verified = id('m4-verified-tools');
     if (view === 'ready') {
       verified.replaceChildren();
-      for (const tool of verifiedTools(tasks, checksPassed)) pill(appendText(verified, 'li', ''), tool.name, 'ok');
+      for (const tool of verifiedTools(latest ? [latest] : [], checksPassed)) pill(appendText(verified, 'li', ''), tool.name, 'ok');
     }
     const controls = id('m2-task-controls');
     const parent = view === 'machine-detail' ? id('m4-dashboard-logs') : id('m4-work-slot');
@@ -662,7 +674,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   }
 
   return {
-    sync, render, hasUnstartedPlan,
+    sync, render, workOutcome,
     selectedMachine() { return machine; },
     reviewPurchase() { path = 'rent'; reviewRequested = true; },
     approvePurchase(name) {
@@ -684,7 +696,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       return true;
     },
     startWork(name) {
-      if (draft?.machine === name) draft.starting = true;
+      startAttempt = {machine: name};
       machine = name;
       // The next report updates the screen without rebuilding the start inputs mid-submit.
       view = 'installing';

@@ -289,6 +289,7 @@ function checkDemoPage() {
     task.completed[0][1].arguments.urls = [{url:'https://service.example',label:'Service'}]; report();
     check(!taskCard().textContent.includes(hint), 'other delivered services keep their wording');
     store.credit = {can_start:true};
+    store.poc_configuration = {key_set:true, configuration:{endpoint:'https://inference.example', model:'fixture'}};
     store.sessions = [];
     store.procurement = {machine:'demo-machine',phase:'handed_off'};
     store.poc_targets = [{machine:'demo-machine'}, {machine:'saved-machine',latest_work:{
@@ -305,16 +306,37 @@ function checkDemoPage() {
     document.getElementById('m4-open-server').click();
     document.querySelector('[data-maintenance="repair"]').click();
     check(checks() === 'todo', 'a fresh repair plan does not reuse the selected machine’s old result');
-    workspace.startWork('saved-machine');
+    document.getElementById('m4-back').click();
+    document.getElementById('m4-back').click();
+    document.querySelector('[data-machine-name="saved-machine"]').click();
+    const start = () => document.querySelector('[data-work-machine="saved-machine"] [data-m2-start]').click();
+    start();
+    check(sent.at(-1).poc_bind?.machine === 'saved-machine', 'the canonical Start posts the selected machine');
+    store.error = 'Start refused';
     report();
     check(assertMobileLayout() === 'installing' && checks() === 'todo',
       'a requested start without a matching session cannot show an earlier Delivered verdict');
+    delete store.error;
+    start();
+    const current = {...task, id:'current', start_session:'accepted-start', verdict:undefined, status:'running'};
+    store.sessions = [{...session, identity:current.start_session, bound_set:['saved-machine']}];
+    current.machine = 'saved-machine';
+    store.tasks = [current];
+    store.page_start_session = current.start_session;
+    report();
+    delete store.page_start_session;
+    current.status = 'complete';
+    current.verdict = 'Delivered (service and TCP checks only)';
+    store.sessions[0].session_state = 'ended';
+    report();
+    check(assertMobileLayout() === 'ready' && checks() === 'done', 'only the accepted start can supply its Ready verdict');
     store.state = 'locked'; report();
     check(!approval(), 'locking leaves no requirements controls');
     store.state = 'unlocked';
     store.procurement = {machine:'rented-new',phase:'handed_off'};
     store.poc_targets = [{machine:'rented-new'}, {machine:'paired-new'}];
     store.credit = {can_start:false};
+    delete store.poc_configuration;
     store.tasks = [];
     report();
     document.querySelector('[data-machine-name="rented-new"]').click();
