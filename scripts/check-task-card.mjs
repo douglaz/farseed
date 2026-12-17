@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 const boot = await readFile('www/boot.js', 'utf8');
 const prefix = boot.slice(0, boot.indexOf('\nlet worker;')).replace(/^import .*;\n/m, '');
 const workspace = (await Promise.all(['goals', 'pairing', 'workspace'].map(name => readFile(`www/ui/${name}.js`, 'utf8'))))
-  .map(source => source.replace(/^import .*;\n/m, '').replace(/^export /gm, '')).join('\n');
+  .map(source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
 const styles = await readFile('www/styles.css', 'utf8');
 const html = (await readFile('www/index.html', 'utf8'))
   .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '')
