@@ -133,21 +133,22 @@ pub fn model_command_fits(command: &str) -> bool {
 pub async fn serve(args: &[&str]) -> Result<(), String> {
     let mut machine = None;
     let mut relay_alias = None;
-    let mut pairs = args.chunks_exact(2);
-    for pair in &mut pairs {
-        match pair {
-            ["--machine-ssh", value] if machine.is_none() => {
+    let mut rest = args;
+    while let [flag, value, tail @ ..] = rest {
+        match (*flag, *value) {
+            ("--machine-ssh", value) if machine.is_none() => {
                 machine = Some(machine_endpoint(value)?)
             }
-            ["--relay-alias", value]
+            ("--relay-alias", value)
                 if relay_alias.is_none() && tau_web::poc::targets::valid_relay(value) =>
             {
-                relay_alias = Some(*value)
+                relay_alias = Some(value)
             }
             _ => return Err("invalid serve fixture option".into()),
         }
+        rest = tail;
     }
-    if !pairs.remainder().is_empty() {
+    if !rest.is_empty() {
         return Err("missing serve fixture option value".into());
     }
     run(Some(LocalCommands::Purchase), machine, relay_alias).await
