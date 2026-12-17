@@ -86,12 +86,14 @@ const loginRule = 'as the login user, with sudo -u LOGIN -H and each tool’s ab
 function distroLines(chosen) {
   const local = chosen.map(item => item.localBin).filter(Boolean);
   const services = chosen.some(item => item.service);
+  const npm = chosen.some(item => item.npm);
   const lines = distros.map(distro => `- ${distro.name} (${distro.hint}): prerequisites with ${distro.prereqs}${
-    chosen.some(item => item.npm) ? `; ${distro.node}` : ''}${
+    npm ? `; ${distro.node}` : ''}${
     services ? `; units in ${distro.units}` : ''}${
     local.length ? `; PATH in ${distro.shellProfile}` : ''}.`);
   const wiring = [
     services && 'After writing a unit run systemctl daemon-reload, then systemctl enable --now for it.',
+    npm && 'Use the login user’s writable npm prefix. If the default prefix requires root, pass --prefix "$HOME/.local" to npm install -g and use that prefix’s bin directory for checks and service commands.',
     local.length && `The installers put ${local.join(', ')} in the login user’s ~/.local/bin: add that directory to the login user’s PATH when it is missing, and use absolute executable paths for non-login shells.`,
     `If commands run as root, run the installers and tool checks ${loginRule}`,
   ].filter(Boolean).join(' ');

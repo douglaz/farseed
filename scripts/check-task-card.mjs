@@ -431,6 +431,7 @@ function checkRecipes() {
   check(bundle.includes('hermes, claude, agy in the login user’s ~/.local/bin') && /daemon-reload/.test(bundle), 'PATH and unit wiring follow the selection');
   check(bundle.includes('use absolute executable paths for non-login shells') && !bundle.includes('/usr/local/bin'), 'user-owned binaries stay off the system PATH');
   check(!bundle.includes('pacman --noconfirm -Sy') && bundle.includes('ask before a full pacman -Syu upgrade'), 'Arch avoids partial upgrades');
+  check(bundle.includes('--prefix "$HOME/.local"') && bundle.includes('to npm install -g'), 'npm installs have a login-writable fallback');
   const claude = goalText('bundle', [{id:'claude-code', name:'Claude Code'}], '');
   check(!/daemon-reload|nodejs|nodesource/.test(claude), 'a CLI without npm or a service needs neither Node nor units');
   check(repair.startsWith('Diagnose broken services or configuration') && /approve the exact change/.test(repair) && /Repair only the broken tools/.test(repair), 'repair prefix');
