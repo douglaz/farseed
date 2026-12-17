@@ -5,6 +5,7 @@ const id = name => document.getElementById(name);
 const tau = name => id('tau-' + name);
 
 function pill(node, text, tone) {
+  node.classList.add('pill');
   if (node.textContent !== text) node.textContent = text;
   if (node.dataset.tone !== tone) node.dataset.tone = tone;
 }
@@ -343,7 +344,19 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     for (const slot of [id('m2-home-machines'), id('m2-machine-picker')]) {
       const focusedName = slot.contains(document.activeElement) ? document.activeElement.dataset.machineName : undefined;
       slot.replaceChildren();
-      if (!rows.length) appendText(slot, 'p', ready ? 'No machines yet. Set up a server or connect one you already have.' : 'Open your vault to see your machines.');
+      if (!rows.length) {
+        appendText(slot, 'p', ready ? 'No machines yet. Set up a server or connect one you already have.' : 'Open your vault to see your machines.');
+        if (ready && slot.id === 'm2-machine-picker') {
+          const actions = appendText(slot, 'div', '');
+          actions.className = 'quick-actions';
+          for (const [label, targetMode, primary] of [['Set up my AI server', 'rent', true], ['Connect an existing machine', 'existing', false]]) {
+            const button = appendText(actions, 'button', label);
+            button.type = 'button';
+            if (primary) button.className = 'primary';
+            button.addEventListener('click', () => setup(targetMode));
+          }
+        }
+      }
       else {
         const list = appendText(slot, 'ul', '');
         list.className = 'machine-list';
@@ -477,7 +490,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     saved.textContent = savedMachine ? `Using ${machine}` : '';
     id('m2-connection-summary').textContent = ready ? connectionSummary() : '';
     if (!ready) id('m2-copy-status').textContent = '';
-    id('m2-work').hidden = !ready;
+    id('m2-work').hidden = !ready || (view === 'machines' && !machines.size);
     const controls = id('m2-task-controls');
     const home = view === 'machines' ? id('m2-task-logs') : id('m2-work');
     if (controls.parentElement !== home) home.append(controls);

@@ -75,7 +75,20 @@ try {
   assert(await page.evaluate("document.querySelector('#tau-poc-target-form').checkVisibility()"));
   assert(!(await page.evaluate("document.querySelector('#tau-provider-catalogue').checkVisibility()")));
   const selectedTools = selector => page.invoke(selector => Array.from(document.querySelectorAll(selector), item => item.textContent), selector);
+  const assertChipsStyled = selector => page.invoke(selector => {
+    const items = [...document.querySelectorAll(selector)];
+    if (!items.length) throw Error(`Missing chips for ${selector}`);
+    for (const item of items) {
+      const style = getComputedStyle(item);
+      if (!item.classList.contains('pill')) throw Error(`${item.textContent} missing pill class`);
+      if (style.backgroundColor === 'rgba(0, 0, 0, 0)' || style.backgroundColor === 'transparent') {
+        throw Error(`${item.textContent} missing pill background`);
+      }
+      if (parseFloat(style.borderTopWidth) <= 0) throw Error(`${item.textContent} missing pill border`);
+    }
+  }, selector);
   assert.deepEqual(await selectedTools('#m2-bundle-tools li'), ['Hermes', 'OpenClaw', 'Claude Code', 'Codex', 'Antigravity']);
+  await assertChipsStyled('#m2-bundle-tools li');
   await tap('#m2-customize summary');
   await tap('[value=openclaw]');
   assert(await page.evaluate("document.querySelector('.top-bar #tau-store-state').textContent === 'Vault open'"));
@@ -108,6 +121,11 @@ try {
   assert.match(bundle, /Hermes, Claude Code, Codex, Antigravity/);
   assert.match(bundle, /Keep the current service settings/);
   assert.doesNotMatch(bundle, /OpenClaw/);
+  await assertChipsStyled('#m2-plan-tools li');
+  await tap('.view-nav [data-go=machines]');
+  await view('machines');
+  assert(!(await page.evaluate("document.querySelector('#m2-work').checkVisibility()")), 'empty machines hides work card');
+  assert(await page.evaluate("document.querySelector('#m2-machine-picker .quick-actions')?.checkVisibility()"), 'empty machines shows quick actions');
   await tap('.view-nav [data-go=setup]');
   await tap('#tau-provider-catalogue');
   await page.wait("reports.at(-1)?.provider_catalogue && document.querySelector('#tau-provider-selection-form').checkVisibility()");

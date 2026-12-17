@@ -80,12 +80,12 @@ p { margin: 10px 0; }
 .bundle { border-color: var(--accent); }
 .step-error { color: var(--err); font-weight: 650; }
 .step-error:empty, #tau-session-controls:empty, #m2-active-work:empty { display: none; }
-.pill { display: inline-block; font-size: .8125rem; line-height: 1.25; font-weight: 700; border-radius: 6px; padding: .32em .55em; color: var(--muted); background: var(--surface); }
-.pill[data-tone="ok"] { color: var(--ok); }
-.pill[data-tone="warn"] { color: var(--warn); }
-.pill[data-tone="err"] { color: var(--err); }
-.pill[data-tone="rec"] { color: var(--rec); }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 12px 0; padding: 0; }
+.pill { display: inline-block; font-size: .8125rem; line-height: 1.25; font-weight: 700; border: 1px solid var(--line); border-radius: 999px; padding: .3em .7em; color: var(--muted); background: var(--surface); }
+.pill[data-tone="ok"] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.pill[data-tone="warn"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
+.pill[data-tone="err"] { color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, var(--line)); }
+.pill[data-tone="rec"] { color: var(--rec); border-color: color-mix(in srgb, var(--rec) 40%, var(--line)); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 12px 0; padding: 0; }
 .chips:empty { display: none; }
 details { min-width: 0; margin: 8px 0; }
 details > summary { cursor: pointer; min-height: 44px; padding-block: 10px; font-weight: 650; color: var(--accent); }
@@ -129,6 +129,7 @@ button.primary, button.main-action { background: var(--accent); border-color: va
 button:disabled { opacity: .6; cursor: default; }
 button:not(:disabled):hover { box-shadow: inset 0 0 0 1px currentColor; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+h1[tabindex="-1"]:focus { outline: none; }
 button, a, summary, label, input, select, textarea { touch-action: manipulation; }
 a { color: var(--accent); }
 a[data-operator-link], a[data-delivered-url], [data-missing-record] button { display: block; width: 100%; margin-inline: 0; }
