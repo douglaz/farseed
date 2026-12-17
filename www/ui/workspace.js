@@ -76,6 +76,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   let startFrom = 'home';
   let activeSessionIdentity;
   let stickyAction;
+  let approvalVisible = false;
   let listSignature;
   let offersSignature;
 
@@ -606,8 +607,21 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     const approval = [...document.querySelectorAll(`${cardSelector}, ${buttons}`)].find(visible);
     const card = approval?.matches(cardSelector) ? approval : approval?.closest('#m4-task-action')?.parentElement ?? approval?.parentElement;
     for (const node of document.querySelectorAll('.focused-approval')) node.classList.toggle('focused-approval', node === card);
+    const newApproval = card && !approvalVisible;
+    approvalVisible = Boolean(card);
     if (card) {
       card.classList.add('focused-approval');
+      const panel = card.closest('#m2-task-controls, #tau-setup');
+      if (panel) {
+        const focused = document.activeElement;
+        // Keep the original decision controls and their container relationships within the flow.
+        for (let node = card; node !== panel; node = node.parentElement) {
+          const parent = node.parentElement;
+          if (parent.firstElementChild !== node) parent.prepend(node);
+        }
+        if (card.contains(focused) && document.activeElement !== focused) focused.focus({preventScroll: true});
+      }
+      if (newApproval) window.scrollTo(0, 0);
       return approval.matches(cardSelector)
         ? card.querySelector('[data-requirements-decision="approve"], [data-ai-key-decision="create"]') : approval;
     }
@@ -619,8 +633,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   function renderAction(action) {
     if (stickyAction?.firstElementChild === action) return;
     if (stickyAction?.isConnected) {
-      stickyAction.firstElementChild.classList.remove('primary');
-      stickyAction.replaceWith(stickyAction.firstElementChild);
+      const previous = stickyAction.firstElementChild;
+      if (previous) {
+        previous.classList.remove('primary');
+        stickyAction.replaceWith(previous);
+      } else stickyAction.remove();
     }
     stickyAction = undefined;
     if (action) {
@@ -662,7 +679,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     renderBundle();
     const dashboardAction = screen === 'machine-detail' ? renderDashboard() : undefined;
     renderWork();
-    if (screen !== 'installing') document.querySelector('.focused-approval')?.classList.remove('focused-approval');
+    if (screen !== 'installing') {
+      approvalVisible = false;
+      document.querySelector('.focused-approval')?.classList.remove('focused-approval');
+    }
     renderAction(screen === 'installing' ? installingAction() : dashboardAction);
     if (ready) updateOffers();
     id('m2-connection-summary').textContent = ready ? connectionSummary() : '';

@@ -203,7 +203,6 @@ function checkDemoPage() {
   const rejection = () => document.querySelector('[data-requirements-decision="reject"]');
   const decisions = () => sent.filter(request => request.requirements_answer);
   try {
-    const procurement = store.procurement;
     store.procurement = {};
     report();
     if (document.body.dataset.screen !== 'home') document.getElementById('m4-back').click();
@@ -213,10 +212,14 @@ function checkDemoPage() {
     const fetchButton = $('provider-catalogue');
     check(!$('step-machine-fold').open && !fetchButton.closest('details') && fetchButton.checkVisibility(),
       'fetch is visible when offers are unavailable and provider options are closed');
-    store.procurement = procurement;
-    workspace.approvePurchase('demo-machine');
-    report();
+    document.getElementById('m4-back').click();
+    document.getElementById('m4-back').click();
+    document.querySelector('[data-machine-name="demo-machine"]').click();
     const first = approval(), firstReject = rejection();
+    const facts = first.closest('[data-requirements-card]');
+    check(assertMobileLayout() === 'installing' && facts.checkVisibility()
+      && facts.getBoundingClientRect().top < Math.min(innerHeight, $('session-controls').getBoundingClientRect().top),
+      'approval facts appear in the first viewport before session logs');
     report();
     check(approval() === first && rejection() === firstReject, 'identical reports keep both requirements button nodes');
     first.click();
@@ -274,6 +277,15 @@ function checkDemoPage() {
     delete store.store_error; delete store.page_error_step;
     session.session_state = 'ended'; report();
     check(!approval(), 'ending the session removes the requirements controls');
+    const setup = store.setup;
+    store.setup = [];
+    store.setup_offer = [setup[0].entry];
+    report();
+    check($('setup-approve').checkVisibility() && $('setup-approve').closest('.sticky-cta'),
+      'direct setup approval remains visible when its containing section is the focused card');
+    assertMobileLayout();
+    store.setup = setup;
+    delete store.setup_offer;
     session.session_state = 'active'; session.pending_requirements = null;
     const task = {id:'t3-delivery',machine:'demo-machine',start_session:session.identity,status:'complete',goal:session.goal.text,
       requests:1,steps:1,limits:{requests:100,steps:200},verification:[],verdict:'Delivered',
