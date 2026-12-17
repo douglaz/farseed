@@ -22,6 +22,7 @@ TARGET = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'target')
 if not TARGET.is_absolute():
     TARGET = ROOT / TARGET
 BUILT = (TARGET / 'debug/tracer').is_file() and (ROOT / 'dist/tracer/pkg/tau_web_bg.wasm').is_file()
+BUILD_ENV = dict(os.environ, TAU_POC_TRACER=str(TARGET / 'debug/tracer'))
 
 
 def serve(*arguments, env=None, cwd=ROOT):
@@ -176,20 +177,31 @@ class NoBuild(unittest.TestCase):
             (Path(temporary) / 'debug/tracer').symlink_to(TARGET / 'debug/tracer')
             self.stale('no serve build recorded these outputs', env=dict(os.environ, CARGO_TARGET_DIR=temporary))
 
+    def test_live_www_refuses_changed_package(self):
+        # The live package remains current through edits in www/ alone.
+        if reason := runner.stale_build(BUILD_ENV, live_www=True):
+            self.skipTest(f'needs a current live package: {reason}')
+        bundle = ROOT / 'dist/tracer/pkg/tau_web.js'
+        original = bundle.read_bytes()
+        try:
+            bundle.write_bytes(original + b'\n')
+            self.stale('the build outputs differ from the recorded serve build', None, '--live-www')
+        finally:
+            bundle.write_bytes(original)
+
 
 class RecordedNoBuild(unittest.TestCase):
     stale = NoBuild.stale
-    env = dict(os.environ, TAU_POC_TRACER=str(TARGET / 'debug/tracer'))
 
     @classmethod
     def setUpClass(cls):
         # check-serve-options.mjs records a current build in CI. A previous local build
         # can still exist after a source edit, so check it before changing any files.
-        if reason := runner.stale_build(cls.env):
+        if reason := runner.stale_build(BUILD_ENV):
             raise unittest.SkipTest(f'needs a current serve build: {reason}')
 
     def test_a_new_source_file_makes_the_outputs_stale(self):
-        live_current = runner.stale_build(self.env, live_www=True) is None
+        live_current = runner.stale_build(BUILD_ENV, live_www=True) is None
         descriptor, name = tempfile.mkstemp(prefix='serve-no-build-', suffix='.txt', dir=ROOT)
         try:
             os.write(descriptor, b'a source file the tracer was not built from\n')
@@ -200,17 +212,6 @@ class RecordedNoBuild(unittest.TestCase):
         finally:
             # mkstemp created this exact path; nothing else is removed.
             os.unlink(name)
-
-    def test_live_www_refuses_changed_package(self):
-        if reason := runner.stale_build(self.env, live_www=True):
-            self.skipTest(f'needs a current live package: {reason}')
-        bundle = ROOT / 'dist/tracer/pkg/tau_web.js'
-        original = bundle.read_bytes()
-        try:
-            bundle.write_bytes(original + b'\n')
-            self.stale('the build outputs differ from the recorded serve build', None, '--live-www')
-        finally:
-            bundle.write_bytes(original)
 
     def test_a_changed_web_file_makes_the_outputs_stale(self):
         # Same sources, fresh times: only the recorded bytes can tell.
