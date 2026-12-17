@@ -140,10 +140,12 @@ class Probe(unittest.TestCase):
         self.assertEqual(self.run_probe('hermes', 'config', 'check')[0], 1)
         settings = self.home / '.openclaw/openclaw.json'
         settings.parent.mkdir(parents=True)
+        settings.write_text('{"gateway": {"mode": "local", "bind": "loopback"}}')
+        self.assertEqual(self.run_probe('openclaw', 'config', 'validate')[0], 0)
         settings.write_text('{"gateway": {"bind": "loopback"}}')
-        self.assertEqual(self.run_probe('openclaw', 'doctor')[0], 0)
+        self.assertEqual(self.run_probe('openclaw', 'gateway', 'run')[0], 1, 'local mode is required')
         settings.write_text('{"gateway": "invalid"}')
-        self.assertEqual(self.run_probe('openclaw', 'doctor')[0], 1)
+        self.assertEqual(self.run_probe('openclaw', 'config', 'validate')[0], 1)
         self.assertEqual(self.run_probe('openclaw', 'gateway', 'run')[0], 1, 'a broken gateway exits')
 
     def test_lab_shell_scripts_parse(self):

@@ -18,7 +18,7 @@ restored() {
     case "$name" in
         demo-harness) printf '8080\n' > /etc/demo-harness/port ;;
         hermes) printf 'model: farseed-lab\n' > /home/farseed/.hermes/config.yaml ;;
-        openclaw) printf '{"gateway": {"bind": "loopback", "port": 18789}}\n' > /home/farseed/.openclaw/openclaw.json ;;
+        openclaw) printf '{"gateway": {"mode": "local", "bind": "loopback", "port": 18789}}\n' > /home/farseed/.openclaw/openclaw.json ;;
     esac
 }
 

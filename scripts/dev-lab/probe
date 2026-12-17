@@ -38,7 +38,8 @@ def config_ok(command, path):
         except ValueError:
             return False, f'{path} is not JSON'
         gateway = data.get('gateway') if isinstance(data, dict) else None
-        return isinstance(gateway, dict) and gateway.get('bind') == 'loopback', f'gateway settings in {path}'
+        ok = isinstance(gateway, dict) and gateway.get('mode') == 'local' and gateway.get('bind') == 'loopback'
+        return ok, f'gateway settings in {path}'
     return True, f'{path} present'
 
 
@@ -64,7 +65,8 @@ def main(argv):
     if words == ['--version']:
         print(f'{command} {version} ({name}, offline lab probe)')
         return 0
-    if words in (['config', 'check'], ['doctor']):
+    check = {'hermes': ['config', 'check'], 'openclaw': ['config', 'validate'], 'claude': ['doctor']}.get(command)
+    if words == check:
         ok, why = config_ok(command, path)
         print(('ok: ' if ok else 'problem: ') + why)
         return 0 if ok else 1

@@ -1,7 +1,7 @@
 // The Standard AI Bundle end to end through a self-hosted relay and its reverse connector:
 // the real browser harness -> farseed-relay serve -> farseed-relay agent -> a disposable Docker
-// sshd that publishes no port to the relay. The model is the lab's scripted stand-in and the tools
-// are offline probes: 0 sat, no internet. Usage: node scripts/check-m5-bundle.mjs (web shell).
+// sshd reached via the registered connector. The lab uses scripted responses and offline tool
+// probes: 0 sat, no internet. Usage: node scripts/check-m5-bundle.mjs (web shell).
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash, randomBytes, X509Certificate} from 'node:crypto';
@@ -276,9 +276,13 @@ try {
   assert.equal(inside(['sh', '-c', 'cat /home/farseed/.hermes/config.yaml.before-repair.*']), 'model: invalid', 'the repair kept a backup');
 
   // A pairing code whose pin is not the machine's key: the page refuses the presented key.
-  const logins = () => spawnSync('docker', [...docker, 'logs', container], {encoding: 'utf8', timeout: 30000}).stderr
-    .split('\n').filter(line => line.includes('Accepted publickey')).length;
+  const logins = () => {
+    const logs = spawnSync('docker', [...docker, 'logs', container], {encoding: 'utf8', timeout: 30000});
+    assert.equal(logs.status, 0, 'reading the disposable sshd logs');
+    return (logs.stdout + logs.stderr).split('\n').filter(line => line.includes('Accepted publickey')).length;
+  };
   const loginsBefore = logins();
+  assert.ok(loginsBefore > 0, 'the sshd logs show the earlier authenticated connections');
   await page.tap('#m4-back');
   await page.screen('home');
   await page.tap('#m4-add');

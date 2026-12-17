@@ -17,7 +17,7 @@ first_run() {
 for tool in "$@"; do
     case "$tool" in
         hermes) command=hermes; first_run "$home/.hermes/config.yaml" 'model: farseed-lab' ;;
-        openclaw) command=openclaw; first_run "$home/.openclaw/openclaw.json" '{"gateway": {"bind": "loopback", "port": 18789}}' ;;
+        openclaw) command=openclaw; first_run "$home/.openclaw/openclaw.json" '{"gateway": {"mode": "local", "bind": "loopback", "port": 18789}}' ;;
         claude-code) command=claude; first_run "$home/.claude.json" '{}' ;;
         codex) command=codex; first_run "$home/.codex/config.toml" '# offline lab' ;;
         antigravity) command=agy; first_run "$home/.antigravity/settings.json" '{}' ;;

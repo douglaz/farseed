@@ -10,7 +10,7 @@ export const recipes = [
     id: 'hermes', name: 'Hermes', role: 'default mobile assistant',
     docs: 'https://hermes-agent.nousresearch.com/docs/getting-started/installation',
     install: 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash',
-    configure: 'Run its gateway as the login user under the system unit hermes.service (ExecStart: hermes gateway run), enabled at boot. Change settings with hermes config set; keys belong in ~/.hermes/.env only after operator approval.',
+    configure: 'Run its gateway as the login user with hermes gateway run under the system unit hermes.service, enabled at boot. Use the absolute path to the login user’s hermes executable in ExecStart. Change settings with hermes config set; keys belong in ~/.hermes/.env only after operator approval.',
     upgrade: 'hermes update, then hermes config check and hermes config migrate if the check asks for it.',
     preserve: ['~/.hermes/config.yaml', '~/.hermes/.env', '~/.hermes/'],
     service: 'hermes.service',
@@ -20,11 +20,11 @@ export const recipes = [
     id: 'openclaw', name: 'OpenClaw', role: 'messaging gateway assistant',
     docs: 'https://docs.openclaw.ai/install',
     install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard',
-    configure: 'Run its gateway as the login user under the system unit openclaw.service (ExecStart: openclaw gateway run), enabled at boot and bound to loopback.',
-    upgrade: 'npm install -g openclaw@latest, then openclaw doctor.',
+    configure: 'Run its gateway as the login user with openclaw gateway run under the system unit openclaw.service, enabled at boot. Set gateway.mode to local and gateway.bind to loopback in openclaw.json. Use the absolute path to the login user’s openclaw executable in ExecStart.',
+    upgrade: 'npm install -g openclaw@latest, then openclaw config validate.',
     preserve: ['~/.openclaw/openclaw.json', '~/.openclaw/workspace/', '~/.openclaw/'],
     service: 'openclaw.service',
-    checks: ['openclaw --version', 'openclaw doctor'],
+    checks: ['openclaw --version', 'openclaw config validate'],
   },
   {
     id: 'claude-code', name: 'Claude Code', role: 'coding agent CLI',
@@ -60,7 +60,7 @@ export const recipeFor = id => recipes.find(item => item.id === id);
 const recipeBackup = 'Before editing any existing configuration, copy it to a timestamped backup next to it and keep that copy.';
 
 function toolLines(selected, part) {
-  return selected.map(tool => recipeFor(tool.id)).filter(Boolean).map(item => part(item)).filter(Boolean)
+  return selected.map(tool => recipeFor(tool.id)).filter(Boolean).map(part)
     .map(line => `- ${line}`).join('\n');
 }
 
@@ -99,8 +99,8 @@ function matchesCheck(command, check) {
   return new RegExp(`^(?:(?:~|/)[A-Za-z0-9._/-]*/)?${binary} ${escaped}(?: 2>&1)?$`).test(command.trim());
 }
 
-// The newest evidence a finished task holds about `item`: true for a proven install, false for a
-// failed check, undefined for none. Only tasks whose delivery checks passed can prove an install;
+// A finished task can prove a running service or a CLI install, or withdraw prior proof.
+// Only tasks whose delivery checks passed can prove an install;
 // any finished task can disprove one.
 function taskEvidence(task, item, checksPassed) {
   if (!task?.verdict) return undefined;
@@ -111,7 +111,7 @@ function taskEvidence(task, item, checksPassed) {
       if (read?.kind !== 'running' || ![item.id, item.service].includes(read.service?.name)) return;
       const observation = task.verification?.[index]?.observation;
       if (observation?.kind === 'running' && observation.value === false) evidence = false;
-      else if (evidence === undefined && passed && observation?.value === true) evidence = true;
+      else if (evidence === undefined && passed && observation?.kind === 'running' && observation.value === true) evidence = 'service';
     });
   }
   if (evidence !== undefined) return evidence;
@@ -122,7 +122,7 @@ function taskEvidence(task, item, checksPassed) {
     const content = outcome?.content;
     if (!Number.isInteger(content?.exit_status)) continue;
     if (content.exit_status !== 0) return false;
-    if (versionOutput.test(content.stdout ?? '')) return passed ? true : undefined;
+    if (versionOutput.test(content.stdout ?? '')) return passed ? 'cli' : undefined;
   }
   return undefined;
 }
@@ -135,8 +135,7 @@ export function provenTools(tasks, checksPassed) {
     for (const task of tasks) {
       const evidence = taskEvidence(task, item, checksPassed);
       if (evidence === undefined) continue;
-      if (evidence) proven.push({id: item.id, name: item.name, how: item.service && task.read_plan?.some(read =>
-        read?.kind === 'running' && [item.id, item.service].includes(read.service?.name)) ? 'service' : 'cli'});
+      if (evidence) proven.push({id: item.id, name: item.name, how: evidence});
       break;
     }
   }

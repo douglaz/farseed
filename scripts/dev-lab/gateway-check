@@ -6,5 +6,5 @@ tool=$(basename "$(cd "$(dirname "$0")" && pwd)")
 [ -x "/usr/local/bin/$tool" ] || exit 1
 case "$tool" in
     hermes) exec "/usr/local/bin/$tool" config check > /dev/null ;;
-    *) exec "/usr/local/bin/$tool" doctor > /dev/null ;;
+    openclaw) exec "/usr/local/bin/$tool" config validate > /dev/null ;;
 esac

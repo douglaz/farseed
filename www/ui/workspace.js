@@ -40,8 +40,6 @@ function setupTheme() {
 const rentSteps = ['rent-server', 'rent-confirm', 'rent-pay', 'ai-credit', 'installing'];
 const pairSteps = ['pair-connect', 'pair-confirm', 'pair-goal'];
 const waitingStates = ['suspended', 'reconciling'];
-// Bundle tools proven by finished tasks: a verified running unit, or a successful version check.
-const verifiedTools = (tasks, checksPassed) => provenTools(tasks, checksPassed);
 export const creditInvoicePending = invoice => Boolean(invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome));
 export const creditUsdPerSat = credit => {
   const rate = credit?.last_topup?.usd / credit?.last_topup?.sat;
@@ -510,7 +508,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     ].filter(name => name !== undefined));
     const rows = [...names].map(name => {
       const server = target(name);
-      const count = verifiedTools(work(name).tasks, checksPassed).length;
+      const count = provenTools(work(name).tasks, checksPassed).length;
       return [name, server?.host, count, serverStatus(name)];
     });
     const signature = JSON.stringify(rows);
@@ -567,7 +565,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
       button.hidden = !maintenance || (button === health && needsRepair);
       button.disabled = !maintenance;
     }
-    const verified = verifiedTools(tasks, checksPassed);
+    const verified = provenTools(tasks, checksPassed);
     const slot = id('m2-machine-tools');
     slot.replaceChildren();
     for (const tool of tools) {
@@ -611,7 +609,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     const verified = id('m4-verified-tools');
     if (view === 'ready') {
       verified.replaceChildren();
-      for (const tool of verifiedTools(latest ? [latest] : [], checksPassed)) pill(appendText(verified, 'li', ''), tool.name, 'ok');
+      for (const tool of provenTools(latest ? [latest] : [], checksPassed)) pill(appendText(verified, 'li', ''), tool.name, 'ok');
     }
     const controls = id('m2-task-controls');
     const parent = view === 'machine-detail' ? id('m4-dashboard-logs') : id('m4-work-slot');
