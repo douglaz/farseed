@@ -193,9 +193,8 @@
 <p><label>Login name <input id="tau-poc-user" required autocomplete="off"></label></p>
 <p><label>Administrator access <select id="tau-poc-elevation" required><option value="">Choose access</option><option value="none">Use the login’s normal access</option><option value="sudo -n">Allow passwordless sudo</option></select></label></p>
 <p><label>Trusted Ed25519 fingerprint <input id="tau-poc-pin" required autocomplete="off" placeholder="SHA256:…"></label></p>
-<p>Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts?</p>
+<p><label>Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts? <select id="tau-poc-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label></p>
 <p>Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone.</p>
-<p><label>Who will use this machine? <select id="tau-poc-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label></p>
 <details class="advanced"><summary>Technical details &amp; connection helper</summary>
 <p><label>Relay URL (wss://, ending in /) <input id="tau-poc-relay" type="url" required autocomplete="off"></label></p>
 <p><label>Relay profile <select id="tau-poc-profile"><option value="v1">v1</option></select></label></p>
@@ -245,8 +244,8 @@
 <p><label>Machine name <input id="tau-provider-machine" required autocomplete="off"></label></p>
 <p>Use letters, digits, - and _, starting with a letter or digit. You can change it.</p>
 
-<p>Will this machine serve people you have never met?</p>
-<p><label>Who will use this machine? <select id="tau-provider-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label></p>
+<p><label>Will this machine serve people you have never met? <select id="tau-provider-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label></p>
+<p>Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone.</p>
 <p><label><input id="tau-provider-approve-charge" type="checkbox" required>I approve buying this machine exactly as shown above: its offer, region, system image, resources and recurring charge.</label></p>
 <p><label><input id="tau-provider-approve-access" type="checkbox" required>I let Farseed's AI log in to this machine whenever it needs to, now and later, as the image's login user, and run whole scripts on it as administrator without a password (sudo -n).</label></p>
 <p id="tau-provider-approval-note">Approving orders this machine from the provider now. Nothing is charged until you pay its first invoice yourself, in your wallet.</p>

@@ -73,6 +73,11 @@ try {
   await tap('#m2-existing');
   await view('setup');
   assert(await page.evaluate("document.querySelector('#tau-poc-target-form').checkVisibility()"));
+  for (const id of ['#tau-poc-class', '#tau-provider-class']) {
+    const label = await page.invoke(selector => document.querySelector(selector).closest('label').textContent, id);
+    assert.match(label, /Will this machine serve people you have never met/);
+    assert.doesNotMatch(label, /Who will use this machine/);
+  }
   assert(!(await page.evaluate("document.querySelector('#tau-provider-catalogue').checkVisibility()")));
   const selectedTools = selector => page.invoke(selector => Array.from(document.querySelectorAll(selector), item => item.textContent), selector);
   const assertChipsStyled = selector => page.invoke(selector => {
