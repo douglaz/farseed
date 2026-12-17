@@ -40,6 +40,8 @@ pipe reports the pipeline's status rather than the check's.
 - `cargo test --locked <filter>` for the behaviour you changed, with the tests for that change added
   in the same edit
 - `scripts/check-adr-0024.sh`
+- `cargo test --locked -p farseed-relay` for relay changes, and `node scripts/check-m5-flows.mjs` for page
+  changes (offline, a few seconds)
 - `scripts/build-web.sh served`, then `cargo run --locked -p tracer -- check-absence dist/served`
   and `cargo run --locked -p tracer -- check-csp dist/served`
 - the browser smoke, `CHROME=<chrome> scripts/tracer.sh targeted TAU_TRACER_HOLD_CASE=drop`, plus

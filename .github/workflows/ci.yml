@@ -43,6 +43,9 @@ jobs:
       - name: the PoC's narrow tests (runs build.rs, so the pin and bundle gates run here)
         if: ${{ github.event_name != 'workflow_dispatch' }}
         run: cargo test --locked poc
+      - name: the self-hostable relay's tests (WIR-5 to WIR-10, CHN-8, the reverse connector)
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        run: cargo test --locked -p farseed-relay
 
   # The browser harness (twr-ggw.2), from a clean checkout with nothing manual (CNF-1): the wasm32
   # build on ADR-0024's configuration and its checks, the served build (ARC-32) and its checks,

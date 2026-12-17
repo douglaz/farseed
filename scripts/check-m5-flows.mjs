@@ -401,6 +401,13 @@ const scenarios = {
     check(q('#m2-plan-approvals').textContent === 'machine-a', 'the reopened session names its machine');
   },
 
+  // Reopening a purchase whose terms changed returns to its review, not to payment.
+  reopenPurchase({send, base, expect, backToHome}) {
+    send({...base(), procurement: {phase: 'terms_changed', machine: 'rented-a'}});
+    expect('rent-confirm', 'reopened purchase with changed terms');
+    backToHome('changed terms');
+  },
+
   // Two machines: each detail page shows its own work and tools, and Start names the selected one.
   multiMachine({q, send, base, expect, check, tap, bundleTask, posted}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
