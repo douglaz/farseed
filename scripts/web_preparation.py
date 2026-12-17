@@ -85,7 +85,8 @@ def copy_assets(source, stage):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)
-    for name in ("index.html", "boot.js", "worker.js", "styles.css", "ui/workspace.js", "ui/goals.js", "ui/pairing.js"):
+    for name in ("index.html", "boot.js", "worker.js", "styles.css", "ui/workspace.js", "ui/goals.js", "ui/pairing.js",
+                 "ui/recipes.js"):
         if not (stage / name).is_file():
             raise ValueError(f"missing required web asset: {name}")
 

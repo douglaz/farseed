@@ -114,6 +114,7 @@ class Preparation(unittest.TestCase):
         (self.root / 'www/ui/workspace.js').write_text('export {};')
         (self.root / 'www/ui/goals.js').write_text('export {};')
         (self.root / 'www/ui/pairing.js').write_text('export {};')
+        (self.root / 'www/ui/recipes.js').write_text('export const recipes = [];')
         (self.root / 'www/styles.css').write_text('body {}')
         (self.root / 'www/poc-defaults.json').write_text('{}')
         (self.root / 'www/ui/alias.js').symlink_to('workspace.js')
@@ -194,7 +195,8 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         self.assertEqual((root / 'pkg/tau_web.js').read_text(), variant)
         for name in ('index.html', 'boot.js'):
             self.assertEqual((root / name).read_text(), name)
-        for name, content in (('ui/workspace.js', b'export {};'), ('ui/pairing.js', b'export {};'), ('styles.css', b'body {}')):
+        for name, content in (('ui/workspace.js', b'export {};'), ('ui/pairing.js', b'export {};'),
+                              ('ui/recipes.js', b'export const recipes = [];'), ('styles.css', b'body {}')):
             self.assertEqual((root / name).read_bytes(), content)
             self.assertEqual(gzip.decompress((root / (name + '.gz')).read_bytes()), content)
             self.assertTrue((root / (name + '.br')).is_file())
@@ -312,7 +314,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 with patch.object(preparation.ctypes, 'get_errno', return_value=errno.EIO):
                     with self.assertRaises(OSError): preparation.build(self.root, 'served', lock)
             self.bundle('served')
-        for name in ('index.html', 'styles.css', 'ui/workspace.js', 'ui/goals.js', 'ui/pairing.js'):
+        for name in ('index.html', 'styles.css', 'ui/workspace.js', 'ui/goals.js', 'ui/pairing.js', 'ui/recipes.js'):
             with self.subTest(missing=name):
                 source = self.root / 'www' / name
                 content = source.read_bytes()

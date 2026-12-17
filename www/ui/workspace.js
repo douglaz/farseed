@@ -1,4 +1,5 @@
 import {goalText, tools} from './goals.js';
+import {provenTools} from './recipes.js';
 import {parsePairingCode} from './pairing.js';
 
 const id = name => document.getElementById(name);
@@ -39,10 +40,8 @@ function setupTheme() {
 const rentSteps = ['rent-server', 'rent-confirm', 'rent-pay', 'ai-credit', 'installing'];
 const pairSteps = ['pair-connect', 'pair-confirm', 'pair-goal'];
 const waitingStates = ['suspended', 'reconciling'];
-const verifiedTools = (tasks, checksPassed) => {
-  const services = tasks.find(checksPassed)?.read_plan?.filter(read => read.kind === 'running') ?? [];
-  return tools.filter(tool => services.some(read => [tool.id, tool.id + '.service'].includes(read.service.name)));
-};
+// Bundle tools proven by finished tasks: a verified running unit, or a successful version check.
+const verifiedTools = (tasks, checksPassed) => provenTools(tasks, checksPassed);
 export const creditInvoicePending = invoice => Boolean(invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome));
 export const creditUsdPerSat = credit => {
   const rate = credit?.last_topup?.usd / credit?.last_topup?.sat;
@@ -567,8 +566,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     const verified = verifiedTools(tasks, checksPassed);
     const slot = id('m2-machine-tools');
     slot.replaceChildren();
-    for (const tool of tools) pill(appendText(appendText(slot, 'li', tool.name), 'span', ''),
-      verified.includes(tool) ? 'Verified' : 'Not yet verified', verified.includes(tool) ? 'ok' : '');
+    for (const tool of tools) {
+      const proof = verified.find(item => item.id === tool.id);
+      const row = appendText(slot, 'li', tool.name);
+      row.dataset.tool = tool.id;
+      row.dataset.verified = proof ? proof.how : '';
+      pill(appendText(row, 'span', ''), proof ? (proof.how === 'service' ? 'Running · verified' : 'Installed · verified') : 'Not yet verified',
+        proof ? 'ok' : '');
+    }
     if (initial || session) return resume;
     if (maintenance) return needsRepair ? repair : health;
   }

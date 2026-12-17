@@ -15,7 +15,7 @@ const qr = new Function(`${qrSource} return invoiceQrMatrix('lnbc1fixtureinvoice
 assert.equal(createHash('sha256').update(Buffer.from(qr.flat().map(Number))).digest('hex'),
   'a3208c61a6e68a9dc60b00669d1fd8cd848e62486eb31cb43ef6f5f3df56ef2e', 'QR encodes the complete invoice');
 const prefix = boot.slice(0, boot.indexOf('\nlet worker;')).replace(/^import .*;\n/m, '').replaceAll('import.meta.url', 'location.href');
-const workspace = (await Promise.all(['goals', 'pairing', 'workspace'].map(name => readFile(`www/ui/${name}.js`, 'utf8'))))
+const workspace = (await Promise.all(['recipes', 'goals', 'pairing', 'workspace'].map(name => readFile(`www/ui/${name}.js`, 'utf8'))))
   .map(source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
 const styles = await readFile('www/styles.css', 'utf8');
 const html = (await readFile('www/index.html', 'utf8'))
@@ -435,6 +435,47 @@ function checkDemoPage() {
     worker.generation = originalGeneration;
   }
 }
+// Recipe goals and tool proof are pure functions of the UI modules; checked once per width.
+function checkRecipes() {
+  const check = (ok, label) => { if (!ok) throw Error(label); };
+  const chosen = tools.filter(tool => tool.id !== 'openclaw');
+  const bundle = goalText('bundle', chosen, 'Keep the current service settings.');
+  check(bundle.startsWith('Install and configure these selected tools on this machine: Hermes, Claude Code, Codex, Antigravity. Configure Hermes as the default mobile assistant.'), 'bundle goal prefix');
+  check(bundle.endsWith('\n\nAdditional instructions: Keep the current service settings.'), 'additional instructions come last');
+  for (const item of recipes) {
+    const selected = chosen.some(tool => tool.id === item.id);
+    check(bundle.includes(item.install) === selected && item.checks.every(command => bundle.includes(command) === selected),
+      `bundle recipe for ${item.id} only when selected`);
+    check(item.preserve.length > 0 && item.docs.startsWith('https://'), `recipe ${item.id} names data and source`);
+  }
+  check(bundle.includes('hermes.service') && !bundle.includes('openclaw.service'), 'service units follow the selection');
+  check(/copy it to a timestamped backup/.test(bundle) && /Ask the operator before any sign-in, API key/.test(bundle), 'backup and approval rules');
+  const repair = goalText('repair', chosen, 'ignored');
+  check(repair.startsWith('Diagnose broken services or configuration') && /approve the exact change/.test(repair), 'repair prefix');
+  check(repair.includes('openclaw.service') && !repair.includes('ignored'), 'repair compares every recipe and drops extra');
+  const health = goalText('health', [], 'ignored');
+  check(health.startsWith('Check this machine’s health using only read-only commands') && health.includes('agy --version') &&
+    !/install with/.test(health) && !health.includes('ignored'), 'health runs read-only recipe checks');
+  check(goalText('manage', chosen, '').startsWith('Review these tools already on this machine: Hermes, Claude Code'), 'manage prefix');
+
+  const passed = task => task.passed;
+  const exec = (command, exit, stdout, machine = 'm') => ['c', {name:'exec', arguments:{machine, command}}, {content:{exit_status:exit, stdout}}];
+  const running = (name, value) => [{kind:'running', service:{name}}, {observation:{kind:'running', value}}];
+  const task = (passedChecks, reads, completed, verdict = 'Delivered (service and TCP checks only)') => ({
+    machine:'m', verdict, passed:passedChecks, read_plan:reads.map(([read]) => read), verification:reads.map(([, seen]) => seen), completed});
+  const ids = tasks => provenTools(tasks, passed).map(tool => `${tool.id}:${tool.how}`).join(',');
+  const installed = task(true, [running('hermes', true), running('openclaw.service', true)], [
+    exec('claude --version', 0, '2.0.14 (Claude Code)'), exec('codex --version', 1, ''),
+    exec('/home/farseed/.local/bin/agy --version 2>&1', 0, 'agy 1.2.0'), exec('echo codex --version', 0, '9.9.9'),
+    exec('codex --version', 0, 'codex-cli 0.46.0', 'other')]);
+  check(ids([installed]) === 'hermes:service,openclaw:service,claude-code:cli,antigravity:cli', `proof from services and version checks: ${ids([installed])}`);
+  const broken = task(false, [running('hermes', false)], [exec('claude --version', 127, '')], 'Handed over with findings');
+  check(ids([broken, installed]) === 'openclaw:service,antigravity:cli', 'a newer failed check withdraws the proof');
+  check(ids([task(false, [], [exec('codex --version', 0, 'codex-cli 0.46.0')], 'Handed over with findings')]) === '', 'unverified tasks prove nothing');
+  check(ids([{...installed, verdict:undefined}]) === '', 'unfinished tasks prove nothing');
+  check(ids([task(true, [], [exec('claude doctor', 1, '')]), installed]).includes('claude-code:cli'), 'a failed doctor check does not hide an install');
+  return 'passed';
+}
 const directory = await mkdtemp(join(tmpdir(), 'quietprog-card-'));
 try {
   // A file URL, stubbed fetch and Worker, and disabled browser networking keep this check offline.
@@ -448,8 +489,9 @@ ${prefix}
 const worker=firstWorker;
     ${checkCard.toString()}
 ${checkDemoPage.toString()}
+${checkRecipes.toString()}
 ${assertMobileLayout.toString()}
-    globalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage(),layout:assertMobileLayout()});
+    globalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage(),recipes:checkRecipes(),layout:assertMobileLayout()});
   });`;
   const file = join(directory,'card.html');
   await writeFile(file,html);
