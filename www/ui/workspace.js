@@ -153,6 +153,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   function backScreen() {
     if (view === 'rent-server' || view === 'pair-connect') return startFrom;
     if (view === 'rent-confirm' && purchaseOpen()) return 'home';
+    if (view === 'ai-credit' && restoringInference) return 'installing';
     if (view === 'ai-credit' && path === 'pair') return 'pair-goal';
     if (['ai-credit', 'installing', 'ready'].includes(view)) return path ? 'home' : 'machine-detail';
     return backTo[view];
@@ -184,9 +185,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   }
 
   id('m4-back').addEventListener('click', () => {
+    const next = backScreen();
     if (view === 'rent-confirm' && !purchaseOpen()) catalogueRequested = true;
     if (view === 'ai-credit') { topUp = false; restoringInference = false; }
-    go(backScreen());
+    go(next);
   });
   id('m4-add').addEventListener('click', () => go('add-server'));
   id('m2-new').addEventListener('click', () => start('rent'));
@@ -414,7 +416,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       }
     }
     const {session} = work(machine);
-    if (startAttempt && startAttempt.machine === machine && session && !startAttempt.session && !startAttempt.previous.has(session.identity)) {
+    if (startAttempt && startAttempt.machine === machine && session?.bound_set.length === 1 &&
+        !startAttempt.session && !startAttempt.previous.has(session.identity)) {
       startAttempt.session = session.identity;
     }
     const inferenceRestored = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);

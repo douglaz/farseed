@@ -320,6 +320,12 @@ function checkDemoPage() {
     current.machine = 'saved-machine';
     store.tasks = [current];
     report();
+    delete store.poc_configuration;
+    report();
+    document.getElementById('m4-restore-inference').click();
+    check(assertMobileLayout() === 'ai-credit' && $('step-credit-fold').open, 'resume opens the inference configuration');
+    document.getElementById('m4-back').click();
+    check(assertMobileLayout() === 'installing' && checks() === 'todo', 'back from inference returns to the same unfinished session');
     current.status = 'complete';
     current.verdict = 'Delivered (service and TCP checks only)';
     store.sessions[0].session_state = 'ended';
