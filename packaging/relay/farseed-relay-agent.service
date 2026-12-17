@@ -1,0 +1,42 @@
+# The connector on a machine behind NAT (docs/open-relay.md). Setup: create the farseed-relay user
+# and its key, owned by that user with mode 0600:
+#   sudo -u farseed-relay farseed-relay keygen --out /etc/farseed-relay/agent.key
+# Set --relay and --target below to the values the pairing command printed, then enable this unit.
+[Unit]
+Description=Farseed relay connector
+Documentation=https://github.com/douglaz/farseed/blob/main/docs/open-relay.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=farseed-relay
+Group=farseed-relay
+ExecStart=/usr/local/bin/farseed-relay agent --relay wss://relay.example.org/ --target home-lab:22 --local 127.0.0.1:22 --key-file /etc/farseed-relay/agent.key
+Restart=always
+RestartSec=5
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

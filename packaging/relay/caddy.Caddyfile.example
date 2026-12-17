@@ -1,0 +1,6 @@
+# Caddy in front of the relay: it obtains and renews the certificate and forwards WebSocket
+# upgrades by itself. In relay.toml use url = "wss://relay.example.org/" and
+# listen = "127.0.0.1:8443", without tls_cert and tls_key.
+relay.example.org {
+	reverse_proxy 127.0.0.1:8443
+}

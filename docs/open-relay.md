@@ -6,11 +6,21 @@ the browser keys you list, and the SSH session inside it runs end to end between
 machine's `sshd`. The page pins the machine's Ed25519 host key from its pairing code and refuses any
 other key; the relay never sees the session's plaintext and cannot vouch for a host key.
 
-Build it from this repository in the pinned shell:
+Build it from this repository with Nix, which needs nothing else installed:
 
 ```sh
-cargo build --locked --release -p farseed-relay
+nix --extra-experimental-features 'nix-command flakes' build .#farseed-relay
+sudo install -m 0755 result/bin/farseed-relay /usr/local/bin/
 ```
+
+Or use Cargo in the pinned shell: `cargo build --locked --release -p farseed-relay`.
+
+[`packaging/relay/`](../packaging/relay/) holds templates to copy and edit:
+[`relay.toml.example`](../packaging/relay/relay.toml.example), hardened systemd units for
+[the relay](../packaging/relay/farseed-relay.service) and
+[the connector](../packaging/relay/farseed-relay-agent.service), and reverse-proxy settings for
+[Caddy](../packaging/relay/caddy.Caddyfile.example) and
+[nginx](../packaging/relay/nginx.conf.example). Each starts with its setup steps.
 
 ## Run the relay
 
@@ -23,6 +33,7 @@ tls_cert = "/etc/farseed-relay/fullchain.pem"
 tls_key = "/etc/farseed-relay/privkey.pem"
 auth_skew_secs = 120                  # how far a signed AUTH's clock may be off, default 120
 max_sessions_per_client = 16          # open sessions per browser key, default 16
+idle_timeout_secs = 600               # close a session after this long without data, 30 to 3600
 
 [[client]]                            # one per browser
 pubkey = "<the page's relay AUTH public key, 64 hex digits>"
@@ -36,7 +47,25 @@ pubkey = "<the connector's public key>"
 targets = ["home-lab:22"]
 ```
 
-Then run `farseed-relay serve --config /etc/farseed-relay/relay.toml`. Without `tls_cert` and
+Check it, then run it:
+
+```sh
+farseed-relay check-config --config /etc/farseed-relay/relay.toml
+farseed-relay serve --config /etc/farseed-relay/relay.toml
+```
+
+`check-config` prints one line and exits 0, or names the first problem. It also checks that the TLS
+key is readable by its owner only (`chmod 600`) and that every listed browser key has a route to
+each of its destinations. Changes to the file or the certificate take effect when you restart the
+relay. Connectors come back by themselves, usually within 30 seconds.
+
+Keep `idle_timeout_secs` above 300: the page can wait five minutes on a command that prints nothing.
+
+`GET https://relay.example.org/healthz` answers `ok` while the relay accepts connections, and says
+nothing about keys or destinations. Open it in the phone's browser to see whether the phone reaches
+the relay and trusts its certificate.
+
+Without `tls_cert` and
 `tls_key` the relay listens on loopback only, for a TLS reverse proxy in front of it that forwards
 WebSocket upgrades. The URL's path, for example `wss://example.org/farseed/`, is the prefix every
 request uses. The startup line reports the actual bound address. For a local TLS test, set
@@ -57,6 +86,16 @@ A refusal sends `{"ok": false, "reason": …}` and closes 1008 before anything i
 and frames are limited to 64 KiB. The relay holds at most 64 connections through the TLS,
 WebSocket and AUTH steps. It closes excess connections before starting a handshake.
 
+### Behind Tailscale Serve
+
+When the phone and the relay are in the same Tailnet, the relay needs no public address. Run it
+with `listen = "127.0.0.1:8443"`, without the TLS lines, and with the machine's Tailnet name as
+`url = "wss://<machine>.<tailnet>.ts.net/"`, then publish it inside the Tailnet:
+
+```sh
+tailscale serve --bg 8443
+```
+
 ## A machine behind NAT
 
 On the machine, or a computer on its network, create a key for the connector and run it:
@@ -69,7 +108,8 @@ farseed-relay agent --relay wss://relay.example.org/ --key-file /etc/farseed-rel
 
 Add the printed key under `[[agent]]` with the target it may hold. The connector dials out only:
 the machine needs no open port. It authenticates with its own key, holds `home-lab:22` while
-connected, and reconnects with a back-off if the relay goes away. For each session the relay offers,
+connected, and reconnects with a back-off if the relay goes away, including when it vanishes without
+closing the connection. If the relay refuses it, the log says what to change. For each session the relay offers,
 it connects to `--local` first, then opens a data connection signed for that session. The key can
 come from `FARSEED_RELAY_KEY_HEX` instead of a file; it is never printed or logged. Use
 `--ca-file <pem>` when the relay's certificate is not in the system bundle (`SSL_CERT_FILE` is read
@@ -78,8 +118,20 @@ too). `farseed-relay pubkey --key-file <path>` prints a key file's public key ag
 Pair the machine with the relay in its pairing code:
 
 ```sh
-scripts/pair-machine.sh --host home-lab --port 22 --relay wss://relay.example.org/
+scripts/pair-machine.sh --relay wss://relay.example.org/ --target home-lab:22
 ```
 
 The code fills the page's host, port, user, host-key fingerprint and relay. Run the command on the
-machine itself, so the fingerprint comes from its own host key file.
+machine itself, so the fingerprint comes from its own host key file. It also prints the matching
+`farseed-relay agent` command. In the page, **Behind home Wi-Fi / NAT** builds this command for you.
+
+## When the page can't connect
+
+| The page says | Check |
+| --- | --- |
+| Relay unreachable | Open the relay check it links to. `ok` means the relay works. A certificate warning means the certificate expired or isn't trusted. Anything else means `farseed-relay serve` is stopped or the address is wrong. |
+| Server offline | `farseed-relay agent` runs on the home machine with the same `--target`, and the browser's key lists that destination. |
+| SSH not answering | `sshd` runs, and the connector's `--local` points at it. |
+| Relay access needed | The browser's relay AUTH public key is under `[[client]]`, and the phone's clock is right. |
+| Sign-in refused | The page's SSH line is in the login's `authorized_keys`. |
+| Check fingerprint | The machine presented another host key. Pair it again only if you know why it changed. |

@@ -1,5 +1,5 @@
 {
-  description = "Development shells with the toolchains CI's build and web jobs use";
+  description = "The self-hostable relay, and development shells with the toolchains CI's build and web jobs use";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -67,6 +67,29 @@
       '';
     in
     {
+      # `nix build .#farseed-relay`: the relay and its connector (docs/open-relay.md), offline from
+      # Cargo.lock's pinned crates. The other members are in the source only because the workspace
+      # names them. CI runs the relay's tests.
+      packages.${system}.farseed-relay = pkgs.rustPlatform.buildRustPackage {
+        pname = "farseed-relay";
+        version = "0.0.0";
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./build.rs
+            ./src
+            ./relay
+            ./tracer
+          ];
+        };
+        cargoLock.lockFile = ./Cargo.lock;
+        cargoBuildFlags = [ "-p" "farseed-relay" ];
+        doCheck = false;
+        meta.mainProgram = "farseed-relay";
+      };
+
       devShells.${system} = {
         # `nix develop -c cargo clippy --locked --all-targets -- -D warnings`
         default = pkgs.mkShell {

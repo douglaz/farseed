@@ -98,7 +98,7 @@ Ctrl-C stops the fixture and removes its container. Once the image and pinned we
 
 Choose **Connect an existing machine** and copy the pairing command. Run it from your machine's trusted console or a verified SSH connection, then paste its output into **Paste pairing code**. Confirm the address, login and Ed25519 fingerprint before saving. The command uses Python 3 and the local public host key. If the machine is reached through a different address or SSH port, run the downloaded script with `--host` or `--port`. Use `--host-key` for a configured Ed25519 public key at a different path.
 
-To reach a machine through a relay you run yourself, including one behind NAT, see [Self-host the relay](docs/open-relay.md) and add `--relay wss://…/` to the pairing command.
+A machine behind home Wi-Fi or NAT needs no public IP. Set up a relay you run yourself with [Self-host the relay](docs/open-relay.md) and the templates in [`packaging/relay/`](packaging/relay/), then choose **Behind home Wi-Fi / NAT** on the pairing screen: the command gains `--relay wss://…/ --target home-lab:22` and also prints the `farseed-relay agent` command to keep running on that machine. When a connection fails, the page says which part is offline and what to do next.
 
 Use **Show public keys** to get the machine's SSH line and add it to the login's `authorized_keys`. After setup, end the work session. Open the machine in **Your machines** to check health, diagnose and repair, or manage tools. Its earlier tasks stay in the vault.
 

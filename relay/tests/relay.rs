@@ -1,5 +1,5 @@
 //! The relay end to end on loopback, over TLS: browser sessions signed the way the harness signs
-//! them (`tau_web::relay_auth::auth_event`), a reverse connector, and every refusal.
+//! them (`farseed_relay::relay_auth::auth_event`), a reverse connector, and every refusal.
 
 use farseed_relay::agent;
 use farseed_relay::auth::Secret;
@@ -180,7 +180,7 @@ fn browser_auth(
 ) -> impl FnOnce(&str) -> Value {
     let (secret, relay, host) = (*secret, relay.to_string(), host.to_string());
     move |challenge| {
-        tau_web::relay_auth::auth_event(
+        farseed_relay::relay_auth::auth_event(
             &secret,
             &relay,
             challenge,
@@ -288,7 +288,7 @@ async fn refusals_come_before_any_dial() {
             22,
             Box::new(|challenge: &str| {
                 let at = farseed_relay::auth::now() - 3600;
-                tau_web::relay_auth::auth_event(
+                farseed_relay::relay_auth::auth_event(
                     &BROWSER,
                     &url,
                     challenge,
@@ -730,6 +730,18 @@ fn check_config_accepts_a_sound_setup_and_names_each_fault() {
     assert!(summary.contains("is valid: wss://relay.example.org/"));
     assert!(summary.contains("destinations behind NAT: 1; idle sessions close after 600 s"));
     assert!(!summary.contains(&browser) && !summary.contains(&agent));
+
+    // The shipped example is refused until its keys are filled in, then accepted.
+    let example = include_str!("../../packaging/relay/relay.toml.example")
+        .replace("/etc/farseed-relay/fullchain.pem", cert.to_str().unwrap())
+        .replace("/etc/farseed-relay/privkey.pem", key.to_str().unwrap());
+    std::fs::write(&path, &example).unwrap();
+    assert!(check_config(&path).1.contains("[[client]] public key"));
+    let filled = example
+        .replace("BROWSER_PUBLIC_KEY", &browser)
+        .replace("CONNECTOR_PUBLIC_KEY", &agent);
+    std::fs::write(&path, filled).unwrap();
+    assert_eq!(check_config(&path).0, Some(0));
 
     let twice = routes.replace("targets = [", "targets = [\"home-lab:22\", ");
     let faults = [

@@ -308,7 +308,7 @@ impl Config {
         let mut keys = BTreeSet::new();
         let mut clients = Vec::new();
         for client in &file.client {
-            let pubkey = public_key(&client.pubkey)?;
+            let pubkey = public_key(&client.pubkey).map_err(|e| format!("[[client]] {e}"))?;
             if !keys.insert(pubkey.clone()) {
                 return Err("a public key is listed twice".into());
             }
@@ -333,7 +333,7 @@ impl Config {
         }
         let mut agents = Vec::new();
         for agent in &file.agent {
-            let pubkey = public_key(&agent.pubkey)?;
+            let pubkey = public_key(&agent.pubkey).map_err(|e| format!("[[agent]] {e}"))?;
             if !keys.insert(pubkey.clone()) {
                 return Err("a public key is listed twice".into());
             }

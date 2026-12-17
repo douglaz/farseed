@@ -1,0 +1,20 @@
+# Copy to /etc/farseed-relay/relay.toml, replace the example values and test the result with
+#   farseed-relay check-config --config /etc/farseed-relay/relay.toml
+# which refuses it until both public keys below are real ones.
+
+url = "wss://relay.example.org/"   # the address browsers use; must match the pairing code exactly
+listen = "0.0.0.0:443"             # behind a reverse proxy: "127.0.0.1:8443", without the tls_ lines
+tls_cert = "/etc/farseed-relay/fullchain.pem"
+tls_key = "/etc/farseed-relay/privkey.pem"     # mode 0600, owned by the relay's user
+idle_timeout_secs = 600            # keep above 300: a silent command can hold its session that long
+
+[[client]]                         # one per browser: its Relay AUTH public key from Show public keys
+pubkey = "BROWSER_PUBLIC_KEY"
+destinations = ["home-lab:22", "203.0.113.7:22"]
+
+[[agent]]                          # a machine behind NAT: the key `farseed-relay keygen` printed there
+pubkey = "CONNECTOR_PUBLIC_KEY"
+targets = ["home-lab:22"]
+
+[[direct]]                         # a machine the relay reaches itself
+target = "203.0.113.7:22"

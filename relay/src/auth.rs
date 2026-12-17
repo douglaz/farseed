@@ -2,10 +2,10 @@
 //! connection's challenge and one purpose tag, with its NIP-01 id and a BIP-340 signature.
 //! Browsers name a `destination`; reverse connectors name a `register` target or a `session`.
 
+use crate::relay_auth::{AUTH_KIND, event_id, verify_signature};
 use k256::schnorr::SigningKey;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tau_web::relay_auth::{AUTH_KIND, event_id, verify_signature};
 
 /// A fresh, single-use challenge: 32 random bytes, base64url.
 pub fn challenge() -> String {
@@ -171,7 +171,7 @@ mod tests {
     fn a_browser_auth_from_the_harness_verifies() {
         let secret = Secret::from_hex(&"07".repeat(32)).unwrap();
         let auth =
-            tau_web::relay_auth::auth_event(&[7; 32], URL, "c1", "home-lab", 22, now(), &[0; 32])
+            crate::relay_auth::auth_event(&[7; 32], URL, "c1", "home-lab", 22, now(), &[0; 32])
                 .unwrap();
         assert_eq!(
             verify(&auth, URL, "c1", 60, "destination"),
