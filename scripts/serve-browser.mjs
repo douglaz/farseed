@@ -141,9 +141,14 @@ export function serveBrowserHarness(root, temp, children) {
 export function assertMobileLayout() {
   const screen = document.body.dataset.screen;
   if (document.documentElement.scrollWidth > innerWidth) throw Error(`Horizontal overflow on ${screen}`);
-  const primary = [...document.querySelectorAll('.sticky-cta :is(button.primary, a[href^="lightning:"])')]
+  const primary = [...document.querySelectorAll('button.primary, .sticky-cta a[href^="lightning:"]')]
     .filter(node => node.checkVisibility());
-  if (primary.length > 1) throw Error(`Competing primary actions on ${screen}`);
+  if (primary.length > 1 || primary.some(node => {
+    const bar = node.closest('.sticky-cta');
+    return !bar || getComputedStyle(bar).position !== 'fixed';
+  })) {
+    throw Error(`Expected one sticky primary action at most on ${screen}`);
+  }
   for (const badge of document.querySelectorAll('.pill')) {
     if (!badge.checkVisibility()) continue;
     const style = getComputedStyle(badge);

@@ -40,7 +40,7 @@
 <p id="tau-passphrase-field" hidden><label>Passphrase <input id="tau-passphrase" type="password" autocomplete="current-password" enterkeyhint="go"></label></p>
 <p id="tau-passphrase-warning" hidden></p>
 <p id="tau-confirm-field" hidden><label>Confirm <input id="tau-confirm" type="password" autocomplete="new-password" enterkeyhint="go"></label></p>
-<div class="sticky-cta" id="vault-actions">
+<div class="sticky-cta">
 <button class="primary" id="tau-create" type="button" hidden>Create vault</button>
 <button class="primary" id="tau-unlock" type="button" hidden>Unlock vault</button>
 </div>
@@ -164,7 +164,7 @@
 <button id="tau-provider-stop" type="button" hidden>Stop this purchase</button>
 <div id="tau-provider-progress" class="step" aria-live="polite"></div>
 <button id="tau-provider-close" type="button" hidden>Close purchase</button>
-<div class="sticky-cta" id="m4-purchase-action">
+<div class="sticky-cta">
 <button id="tau-provider-resume" type="button" hidden>Create the server</button>
 <button id="tau-provider-invoice" type="button" hidden>Issue initial Lightning invoice for one approved period</button>
 </div>
@@ -179,8 +179,6 @@
 </div>
 <div id="tau-setup-facts"></div>
 <div class="requires-store" hidden>
-
-
 <p>Farseed creates a provider account for this vault. Manual provider key entry is unavailable.</p>
 <details id="tau-provider-existing" hidden inert><summary>Use an existing provider account</summary>
 <p id="tau-provider-account-fixed" hidden>This store’s provider account is fixed. Existing-account entry is unavailable.</p>
@@ -261,7 +259,8 @@
 <div id="tau-step-credit-action"></div>
 <div class="requires-store" hidden><section id="tau-credit" aria-label="Inference credit">
 
-<div id="m4-credit-presets" class="segments presets" aria-label="Credit amount">
+<div id="m4-credit-presets">
+<div class="segments presets" role="group" aria-label="Credit amount">
 <label><input type="radio" name="credit-preset" value="0.5">$0.50 <small>Recommended</small></label>
 <label><input type="radio" name="credit-preset" value="1">$1.00</label>
 <label><input type="radio" name="credit-preset" value="2">$2.00</label>
@@ -275,8 +274,9 @@
 <p id="tau-credit-guidance"></p>
 <p id="tau-credit-rate"></p>
 </details>
-<div class="sticky-cta" id="m4-credit-invoice-action"><button class="primary" id="tau-credit-invoice" type="button">Get payment invoice</button></div>
-<button id="tau-credit-check" type="button" hidden>Check now</button>
+</div>
+<div class="sticky-cta"><button class="primary" id="tau-credit-invoice" type="button">Get payment invoice</button></div>
+<div><button id="tau-credit-check" type="button" hidden>Check now</button></div>
 <div id="tau-credit-invoices"></div>
 <details><summary>Details</summary><p id="tau-credit-details"></p></details>
 </section></div>
@@ -315,7 +315,7 @@
 <h1 id="ready-title" tabindex="-1"></h1>
 <p id="m4-verdict" class="pill" data-tone="ok"></p>
 <ul id="m4-verified-tools" class="chips" aria-label="Verified tools"></ul>
-<div class="sticky-cta" id="m4-ready-action"><button class="primary" id="m4-open-server" type="button">Open server</button></div>
+<div class="sticky-cta"><button class="primary" id="m4-open-server" type="button">Open server</button></div>
 </section>
 <section id="m2-dashboard" data-on="machine-detail">
 <h1 id="m2-machine-name" tabindex="-1"></h1>

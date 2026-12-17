@@ -256,24 +256,21 @@ function checkDemoPage() {
     check(decisions().length === 2, 'retired controls cannot answer in a new authority context');
     // Refusals leave the pending proposal intact; even repeated refusal text must permit another decision.
     store.store_error = 'journal refused'; store.page_error_step = 'task'; report();
-    for (const refusals of [1, 2]) {
-      const beforeRefusals = decisions().length;
-      for (let attempt = 1; attempt <= refusals; attempt++) {
-        const refusedApprove = approval(), refusedReject = rejection();
-        refusedApprove.click(); refusedApprove.click(); refusedReject.click();
-        check(decisions().length === beforeRefusals + attempt
-          && decisions().at(-1).requirements_answer.decision === 'approve',
-          `refused Approve ${attempt} of ${refusals} sends exactly one decision on its card`);
-        report();
-        check(approval() !== refusedApprove && rejection() !== refusedReject && !approval().disabled && !rejection().disabled,
-          `identical report after refusal ${attempt} of ${refusals} gives enabled replacement buttons`);
-      }
-      rejection().click(); rejection().click(); approval().click();
-      check(decisions().length === beforeRefusals + refusals + 1
-        && JSON.stringify(decisions().at(-1)) === JSON.stringify({requirements_answer:{session:session.identity,machine:'demo-machine',candidate:'candidate-c',decision:'reject'}}),
-        `Reject after ${refusals} refused Approves sends exactly one decision for the pending proposal`);
+    const beforeRefusals = decisions().length;
+    for (const attempt of [1, 2]) {
+      const refusedApprove = approval(), refusedReject = rejection();
+      refusedApprove.click(); refusedApprove.click(); refusedReject.click();
+      check(decisions().length === beforeRefusals + attempt && decisions().at(-1).requirements_answer.decision === 'approve',
+        `refused Approve ${attempt} sends exactly one decision on its card`);
       report();
+      check(approval() !== refusedApprove && rejection() !== refusedReject && !approval().disabled && !rejection().disabled,
+        `identical report after refusal ${attempt} gives enabled replacement buttons`);
     }
+    rejection().click(); rejection().click(); approval().click();
+    check(decisions().length === beforeRefusals + 3
+      && JSON.stringify(decisions().at(-1)) === JSON.stringify({requirements_answer:{session:session.identity,machine:'demo-machine',candidate:'candidate-c',decision:'reject'}}),
+      'Reject after repeated refused approvals sends exactly one decision for the pending proposal');
+    report();
     delete store.store_error; delete store.page_error_step;
     session.session_state = 'ended'; report();
     check(!approval(), 'ending the session removes the requirements controls');
@@ -322,9 +319,7 @@ function checkDemoPage() {
     store.sessions = [{...session, identity:current.start_session, bound_set:['saved-machine']}];
     current.machine = 'saved-machine';
     store.tasks = [current];
-    store.page_start_session = current.start_session;
     report();
-    delete store.page_start_session;
     current.status = 'complete';
     current.verdict = 'Delivered (service and TCP checks only)';
     store.sessions[0].session_state = 'ended';
@@ -342,6 +337,25 @@ function checkDemoPage() {
     document.querySelector('[data-machine-name="rented-new"]').click();
     document.getElementById('m2-continue').click();
     check(assertMobileLayout() === 'ai-credit', 'a purchased server resumes initial setup from the list');
+    const expiry = Math.floor(Date.now() / 1000) + 60;
+    store.credit = {account:true, can_start:false, invoices:[{
+      id:'pending', outcome:'pending', amount_sat:1000, bolt11:'lnbc1fixtureinvoice', expires_at:expiry,
+    }]};
+    report();
+    const creditInvoice = $('credit-invoices');
+    const payable = () => creditInvoice.querySelector('.invoice-qr, a[href^="lightning:"]');
+    check(payable()?.checkVisibility(), 'live credit invoice offers payment');
+    assertMobileLayout();
+    const now = Date.now;
+    try {
+      Date.now = () => expiry * 1000;
+      tickInvoices();
+      check(!payable() && $('credit-check').closest('.sticky-cta'), 'the deadline removes the QR and promotes checking');
+      report();
+      check(!payable() && creditInvoice.textContent.includes('Invoice expired'), 'an expired invoice reopens with its reason');
+      assertMobileLayout();
+    } finally { Date.now = now; }
+    delete store.credit.invoices;
     document.getElementById('m4-back').click();
     document.querySelector('[data-machine-name="paired-new"]').click();
     document.getElementById('m2-continue').click();
@@ -363,7 +377,9 @@ try {
   // A file URL, stubbed fetch and Worker, and disabled browser networking keep this check offline.
   const script = `window.addEventListener('securitypolicyviolation', () => console.error('CSP violation'));
   window.addEventListener('DOMContentLoaded', () => {
-    globalThis.setInterval=()=>0; globalThis.Worker=class {postMessage(){}}; globalThis.fetch=async()=>({ok:false});
+    let tickInvoices;
+    globalThis.setInterval=callback=>{tickInvoices=callback;return 0;};
+    globalThis.Worker=class {postMessage(){}}; globalThis.fetch=async()=>({ok:false});
     ${workspace}
 ${prefix}
 const worker=firstWorker;

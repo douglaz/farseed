@@ -68,13 +68,13 @@ progress::-webkit-progress-value { background: var(--accent); }
 progress::-moz-progress-bar { background: var(--accent); }
 .intro { margin-bottom: 22px; }
 .subtitle, .intro p, .step-status, small { color: var(--muted); }
-body[data-screen="home"]:has(#m4-empty-hero:not([hidden])) #m2-home,
-#tau-store { padding-top: clamp(22px, 11dvh, 100px); }
-.home-actions, .stack { display: grid; gap: 10px; }
-.home-actions button, .stack button, #m2-home-machines button { width: 100%; margin-inline: 0; }
-.action-card { text-align: start; padding: 15px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
-.action-card strong { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
-.action-card > span { color: var(--muted); font-size: .9rem; }
+#m4-empty-hero, #tau-store { padding-top: clamp(22px, 11dvh, 100px); }
+#m4-empty-hero { text-align: center; }
+.home-actions, .stack, .quick-actions { display: grid; gap: 10px; }
+:is(.home-actions, .stack, #m2-home-machines, .quick-actions) button { width: 100%; margin-inline: 0; }
+.action-card { text-align: start; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+.action-card strong { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; font-size: 1.1rem; }
+.action-card > span { display: block; color: var(--muted); font-size: .9rem; }
 .action-card.featured, .action-card[aria-pressed="true"], .action-card:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .action-card .pill { flex-shrink: 0; }
 .compact-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -92,7 +92,7 @@ body[data-screen="home"]:has(#m4-empty-hero:not([hidden])) #m2-home,
 }
 .sticky-cta > :is(button, a) { display: block; width: 100%; margin: 0; text-align: center; }
 .sticky-cta:not(:has(> :is(button,a):not([hidden]))) { display: none; }
-.step { margin: 14px 0; padding: 14px; min-width: 0; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
+.step { margin: 14px 0; padding: 16px; min-width: 0; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
 .step-error { color: var(--err); font-weight: 650; }
 :is(.step-error, #tau-session-controls, #m2-active-work, #tau-step-machine-action, #tau-seed-backup-words-slot):empty { display: none; }
 .sr-only {
@@ -110,7 +110,7 @@ body[data-screen="home"]:has(#m4-empty-hero:not([hidden])) #m2-home,
 #m2-connection-summary, #m4-server-connection { white-space: pre-wrap; }
 .goal-choices { margin-top: 18px; }
 .goal-choices label { margin: 0; }
-.presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.segments.presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .presets label { flex-wrap: wrap; padding: 8px; margin-bottom: 0; }
 .presets small { width: 100%; }
 dialog { position: fixed; inset: auto 0 0; width: min(440px, 100%); max-width: 100%; max-height: 90dvh; margin: 0 auto; padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); border: 1px solid var(--border); border-radius: 18px 18px 0 0; background: var(--card); color: var(--ink); }
@@ -128,16 +128,6 @@ h1 { font-size: clamp(1.8rem, 5vw, 2.6rem); letter-spacing: -.035em; margin: 0; 
 h2 { font-size: 1.2rem; margin: 0; letter-spacing: -.015em; }
 h3 { font-size: 1.05rem; margin-block: 16px 8px; }
 p { margin: 10px 0; }
-.intro p, .step-status { color: var(--muted); }
-.home-actions, .quick-actions { display: grid; gap: 10px; }
-.home-actions button, .quick-actions button { width: 100%; margin: 0; }
-.action-card { text-align: left; padding: 16px; }
-.action-card strong, .action-card span { display: block; }
-.action-card strong { font-size: 1.1rem; }
-.step { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin: 14px 0; min-width: 0; }
-.bundle { border-color: var(--accent); }
-.step-error { color: var(--err); font-weight: 650; }
-.step-error:empty, #tau-session-controls:empty, #m2-active-work:empty { display: none; }
 .pill { display: inline-block; font-size: .8125rem; line-height: 1.25; font-weight: 700; border: 1px solid var(--border); border-radius: 999px; padding: .3em .7em; color: var(--muted); background: var(--surface); }
 .pill[data-tone="ok"] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
 .pill[data-tone="warn"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); }
@@ -217,22 +207,8 @@ section section { min-width: 0; }
 #tau-progress [data-progress-strip] > span { width: 12px; height: 8px; border: 1px solid var(--accent); }
 #tau-progress [data-progress-strip] > span[data-filled] { background: var(--accent); }
 
-[hidden] { display: none !important; }
-body[data-screen="vault-unlock"] [data-on]:not([data-on~="vault-unlock"]),
-body[data-screen="vault-create"] [data-on]:not([data-on~="vault-create"]),
-body[data-screen="vault-seed"] [data-on]:not([data-on~="vault-seed"]),
-body[data-screen="home"] [data-on]:not([data-on~="home"]),
-body[data-screen="add-server"] [data-on]:not([data-on~="add-server"]),
-body[data-screen="rent-server"] [data-on]:not([data-on~="rent-server"]),
-body[data-screen="rent-confirm"] [data-on]:not([data-on~="rent-confirm"]),
-body[data-screen="rent-pay"] [data-on]:not([data-on~="rent-pay"]),
-body[data-screen="pair-connect"] [data-on]:not([data-on~="pair-connect"]),
-body[data-screen="pair-confirm"] [data-on]:not([data-on~="pair-confirm"]),
-body[data-screen="pair-goal"] [data-on]:not([data-on~="pair-goal"]),
-body[data-screen="ai-credit"] [data-on]:not([data-on~="ai-credit"]),
-body[data-screen="installing"] [data-on]:not([data-on~="installing"]),
-body[data-screen="ready"] [data-on]:not([data-on~="ready"]),
-body[data-screen="machine-detail"] [data-on]:not([data-on~="machine-detail"]) { display: none !important; }
+[hidden], [data-off-screen],
+body:not([data-vault-state]) [data-on]:not([data-on~="vault-unlock"]) { display: none !important; }
 
 .invoice-qr { display: block; width: min(100%, 320px); height: auto; margin: 14px auto; image-rendering: pixelated; }
 

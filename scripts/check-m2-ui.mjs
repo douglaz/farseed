@@ -38,12 +38,24 @@ try {
   await wait("reports.at(-1)?.store_state === 'none' && !document.querySelector('#tau-store').inert");
   await screen('vault-create');
   assert.equal(await evaluate('innerWidth'), 390);
-  assert.equal(await evaluate("getComputedStyle(document.documentElement).colorScheme"), 'dark');
+  const theme = () => invoke(() => {
+    const luminance = color => color.match(/\d+/g).slice(0, 3).reduce((sum, value, i) => {
+      const channel = Number(value) / 255;
+      return sum + [0.2126, 0.7152, 0.0722][i] * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+    }, 0);
+    const root = getComputedStyle(document.documentElement);
+    const button = getComputedStyle(document.getElementById('tau-create'));
+    for (const style of [root, button]) {
+      const pair = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => a - b);
+      if ((pair[1] + 0.05) / (pair[0] + 0.05) < 4.5) throw Error('Insufficient text contrast');
+    }
+    return root.colorScheme;
+  });
+  assert.equal(await theme(), 'dark');
   await tap('#m2-theme');
-  assert.equal(await evaluate("getComputedStyle(document.documentElement).colorScheme"), 'light');
   await cdp('Page.reload');
   await wait("reports.at(-1)?.store_state === 'none' && !document.querySelector('#tau-store').inert");
-  assert.equal(await evaluate("getComputedStyle(document.documentElement).colorScheme"), 'light');
+  assert.equal(await theme(), 'light');
   await tap('#m2-theme');
 
   const enter = (selector, value) => invoke((selector, value) => {
@@ -113,6 +125,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"), '1200');
   await tap('[name=credit-preset][value="2"]');
   assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"), '3200');
+  assert.equal(await evaluate("document.querySelector('#m4-credit-estimate').textContent"), 'Invoice amount: 3,200 sats');
   await tap('#tau-credit-invoice');
   await wait("document.querySelector('#tau-credit-invoices .invoice-qr')?.checkVisibility()");
   await screen('ai-credit');

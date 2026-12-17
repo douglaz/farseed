@@ -1,4 +1,4 @@
-import {createWorkspace} from './ui/workspace.js';
+import {createWorkspace, creditInvoicePending, creditUsdPerSat} from './ui/workspace.js';
 
 // The page sends passphrase and re-entry bytes once and clears fields immediately. The only
 // mnemonic display is the dedicated seed-backup ceremony; lock removes its words and inputs.
@@ -2945,6 +2945,13 @@ const invoiceControls = (parent, savedInvoice, expires, total, machineDeadline, 
 };
 let providerCloseState = {purchase: {}, enabled: false};
 let refreshProviderInvoice;
+const expiredCreditInvoice = 'Invoice expired. Check the payment status.';
+const updateCreditCheckAction = () => {
+  const button = $('credit-check');
+  const primary = $('credit-invoice').hidden && !$('credit-invoices').querySelector('.sticky-cta');
+  button.classList.toggle('primary', primary);
+  button.parentElement.classList.toggle('sticky-cta', primary);
+};
 const updateProviderClose = () => {
   const {purchase, enabled} = providerCloseState;
   const closeEligible = Boolean(purchase.vm_id) && !purchase.target && !purchase.invoice_recovery_blocked && (!purchase.payment || (purchase.payment.is_paid === false && invoiceExpired(providerInvoiceDeadline(purchase))));
@@ -2957,8 +2964,9 @@ setInterval(() => {
   refreshProviderInvoice?.();
   for (const controls of $('credit-invoices').querySelectorAll('[data-credit-pay-until]')) {
     if (invoiceExpired(Number(controls.dataset.creditPayUntil))) {
-      controls.textContent = 'Invoice expired. Check the payment status.';
+      controls.textContent = expiredCreditInvoice;
       delete controls.dataset.creditPayUntil;
+      updateCreditCheckAction();
     }
   }
   for (const node of document.querySelectorAll('[data-invoice-expires]')) node.textContent = `${Math.max(0, Math.ceil((Number(node.dataset.invoiceExpires) - Date.now() / 1000) / 60))} minutes left`;
@@ -2969,11 +2977,6 @@ setInterval(() => {
 // Measured by the test side on 2026-11-18 with the default model: 0.14-0.17 USD per setup
 // on older builds, 0.07 USD on the build that runs every block by name. Update when that changes.
 const setupCreditUsd = {low: '0.10', high: '0.20', suggested: '0.50'};
-const creditUsdPerSat = credit => {
-  const topup = credit?.last_topup;
-  const rate = topup?.usd / topup?.sat;
-  return Number.isFinite(rate) && rate > 0 ? rate : null;
-};
 const wholeSats = amount => Math.round(amount).toLocaleString('en-US');
 const creditBalanceText = credit => {
   const rate = creditUsdPerSat(credit);
@@ -2985,7 +2988,9 @@ const updateCreditAmount = credit => {
   const output = $('credit-amount-value');
   const rate = creditUsdPerSat(credit);
   const sat = input.valueAsNumber;
-  output.hidden = rate === null || !input.validity.valid || !Number.isFinite(sat);
+  const valid = input.validity.valid && Number.isFinite(sat);
+  document.getElementById('m4-credit-estimate').textContent = valid ? `Invoice amount: ${wholeSats(sat)} sats` : '';
+  output.hidden = rate === null || !valid;
   output.textContent = output.hidden ? '' : `${wholeSats(sat)} sat ≈ ${(sat * rate).toFixed(2)} USD`;
 };
 const renderCredit = (store, enabled) => {
@@ -2998,7 +3003,10 @@ const renderCredit = (store, enabled) => {
   updateCreditAmount(credit);
   const invoices = credit?.invoices ?? [];
   const latest = invoices.at(-1);
-  const unresolved = latest && !['paid', 'expired_unpaid', 'abandoned'].includes(latest.outcome);
+  const unresolved = creditInvoicePending(latest);
+  document.getElementById('m4-credit-presets').hidden = unresolved;
+  document.getElementById('ai-credit-title').textContent = unresolved ? 'AI credit payment' : 'Add AI credit';
+  $('credit-invoice').hidden = unresolved;
   $('credit-invoice').disabled = !enabled || Boolean(unresolved);
   $('credit-invoice').textContent = ['expired_unpaid','abandoned'].includes(latest?.outcome) ? 'Get a new invoice' : 'Get payment invoice';
   $('credit-check').hidden = !credit?.account;
@@ -3026,16 +3034,20 @@ const renderCredit = (store, enabled) => {
   for (const invoice of invoices) {
     const row = document.createElement('section'); row.className = 'step'; row.dataset.creditInvoice = invoice.id;
     paragraph(row, `${invoice.amount_sat} sat. ${({abandoned:'Invoice marked abandoned.',pending:'Waiting for external payment.',paid:'Payment seen; inference credit read.',expired_unpaid:'This invoice expired unpaid, according to the credit service.',unknown:'Payment status unknown.',seen:'Payment seen; balance not read yet.'})[invoice.outcome]}`);
-    if (!['paid', 'seen', 'expired_unpaid', 'abandoned'].includes(invoice.outcome) && !invoiceExpired(invoice.expires_at * 1000)) {
-      const controls = document.createElement('div');
+    if (creditInvoicePending(invoice) && invoice.outcome !== 'seen') {
       const deadline = invoice.expires_at * 1000;
-      controls.dataset.creditPayUntil = String(deadline);
-      invoiceControls(controls, invoice.bolt11, invoice.expires_at, {millisats: BigInt(invoice.amount_sat) * 1000n, currency: 'BTC'},
-        deadline, invoice === latest);
-      row.append(controls);
+      if (invoiceExpired(deadline)) paragraph(row, expiredCreditInvoice);
+      else {
+        const controls = document.createElement('div');
+        controls.dataset.creditPayUntil = String(deadline);
+        invoiceControls(controls, invoice.bolt11, invoice.expires_at, {millisats: BigInt(invoice.amount_sat) * 1000n, currency: 'BTC'},
+          deadline, invoice === latest);
+        row.append(controls);
+      }
     }
     slot.append(row);
   }
+  updateCreditCheckAction();
 };
 $('credit-amount').addEventListener('input', () => updateCreditAmount(renderedReport?.credit));
 $('credit-invoice').addEventListener('click', () => {

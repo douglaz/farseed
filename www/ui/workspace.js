@@ -43,13 +43,15 @@ const verifiedTools = (tasks, checksPassed) => {
   const services = tasks.find(checksPassed)?.read_plan?.filter(read => read.kind === 'running') ?? [];
   return tools.filter(tool => services.some(read => [tool.id, tool.id + '.service'].includes(read.service.name)));
 };
-const pendingInvoice = credit => {
-  const invoice = credit?.invoices?.at(-1);
-  return invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome);
+export const creditInvoicePending = invoice => Boolean(invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome));
+export const creditUsdPerSat = credit => {
+  const rate = credit?.last_topup?.usd / credit?.last_topup?.sat;
+  return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
 export function createWorkspace({refresh, newestFirst, checksPassed}) {
   const body = document.body;
+  const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
   const custom = id('m2-custom-goal');
   const pairingCode = tau('poc-pairing-code');
@@ -171,6 +173,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       pairingForm.reset();
       tau('poc-relay').value = relay;
       clearPairing();
+      updatePairAccess();
       go('pair-connect');
     } else if (purchaseOpen()) showServer(purchase().machine);
     else {
@@ -268,13 +271,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     id('m2-pair-copy-status').textContent = '';
     id('m2-copy-status').textContent = '';
     id('m4-pair-error').textContent = '';
-    updatePairAccess();
   }
   pairingCode.addEventListener('input', () => {
     clearPairing();
-    if (!pairingCode.value.trim()) { updatePairAccess(); return; }
     try {
-      for (const [field, value] of Object.entries(parsePairingCode(pairingCode.value))) tau('poc-' + field).value = value;
+      if (pairingCode.value.trim()) {
+        for (const [field, value] of Object.entries(parsePairingCode(pairingCode.value))) tau('poc-' + field).value = value;
+      }
       tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
     } catch {
       const message = 'Check the pairing code or clear it to enter the details manually.';
@@ -333,18 +336,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   const creditAmount = tau('credit-amount');
   const setCreditAmount = () => {
     const amount = Number(document.querySelector('[name="credit-preset"]:checked')?.value);
-    const topup = report.credit?.last_topup;
-    const rate = topup?.usd / topup?.sat;
     // Before the first top-up only the sat amount is known. The presets are estimates.
-    creditAmount.value = Math.min(Number(creditAmount.max), Math.max(Number(creditAmount.min),
-      Math.round(Number.isFinite(rate) && rate > 0 ? amount / rate : amount * 1600)));
+    const sat = Math.round(amount / (creditUsdPerSat(report.credit) ?? 1 / 1600));
+    creditAmount.value = Math.min(Number(creditAmount.max), Math.max(Number(creditAmount.min), sat));
     creditAmount.dispatchEvent(new Event('input', {bubbles: true}));
   };
   document.querySelectorAll('[name="credit-preset"]').forEach(radio => radio.addEventListener('change', setCreditAmount));
-  function renderCreditAmount() {
-    id('m4-credit-estimate').textContent = creditAmount.value ? `Invoice amount: ${creditAmount.value} sats` : '';
-  }
-  creditAmount.addEventListener('input', renderCreditAmount);
   setupTheme();
 
   function sync(store, seedCeremony) {
@@ -368,6 +365,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         custom.value = '';
         pairingCode.value = '';
         clearPairing();
+        updatePairAccess();
       }
       return;
     }
@@ -377,6 +375,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       enrollment = undefined;
       pairingCode.value = '';
       clearPairing();
+      updatePairAccess();
       view = 'pair-goal';
     }
     if (store.page_error_step === 'machine' && (store.error || store.store_error)) enrollment = undefined;
@@ -414,10 +413,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
         }
       }
     }
-    const {session, task} = work(machine);
-    if (startAttempt?.machine && startAttempt.machine === machine && !startAttempt.session && store.page_start_session &&
-        task?.start_session === store.page_start_session) {
-      startAttempt.session = store.page_start_session;
+    const {session} = work(machine);
+    if (startAttempt && startAttempt.machine === machine && session && !startAttempt.session && !startAttempt.previous.has(session.identity)) {
+      startAttempt.session = session.identity;
     }
     const inferenceRestored = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
     if (view === 'ai-credit' && !topUp && (restoringInference ? inferenceRestored : funded())) {
@@ -470,7 +468,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
 
   function serverStatus(name) {
     const {session, task} = work(name);
-    const verdict = task?.verdict ?? target(name)?.latest_work?.verdict;
+    const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
     if (purchaseOpen() && (purchase().machine === name || !name)) return ['Purchase in progress', 'warn'];
     if (session && task?.status === 'paused' && !verdict) return ['Paused', 'warn'];
     if (session && !verdict) return ['Working', 'rec'];
@@ -533,21 +531,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     const resume = id('m2-continue');
     resume.hidden = !session && !outcome && !initial;
     resume.textContent = initial ? 'Continue setup' : session ? 'Open work session' : 'See last result';
-    resume.classList.toggle('primary', initial || Boolean(session));
     id('m4-dashboard-logs').closest('details').hidden = !server && !outcome;
     id('m2-active-work').textContent = session ? 'End the open session before starting a different goal.' : '';
     const repair = document.querySelector('[data-maintenance="repair"]');
     const health = document.querySelector('[data-maintenance="health"]');
-    repair.textContent = tone === 'warn' && outcome?.verdict ? 'Diagnose & fix problem' : 'Fix a problem';
-    repair.classList.toggle('primary', tone === 'warn' && Boolean(outcome?.verdict));
-    health.classList.toggle('primary', !initial && !session && !repair.classList.contains('primary'));
-    health.hidden = repair.classList.contains('primary');
-    for (const button of document.querySelectorAll('[data-maintenance]')) button.disabled = !server || Boolean(session);
+    const needsRepair = tone === 'warn' && Boolean(outcome?.verdict);
+    repair.textContent = needsRepair ? 'Diagnose & fix problem' : 'Fix a problem';
+    const maintenance = Boolean(server && !initial && !session);
+    for (const button of document.querySelectorAll('[data-maintenance]')) {
+      button.hidden = !maintenance || (button === health && needsRepair);
+      button.disabled = !maintenance;
+    }
     const verified = verifiedTools(tasks, checksPassed);
     const slot = id('m2-machine-tools');
     slot.replaceChildren();
     for (const tool of tools) pill(appendText(appendText(slot, 'li', tool.name), 'span', ''),
       verified.includes(tool) ? 'Verified' : 'Not yet verified', verified.includes(tool) ? 'ok' : '');
+    if (initial || session) return resume;
+    if (maintenance) return needsRepair ? repair : health;
   }
 
   function renderWork() {
@@ -592,26 +593,27 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     }
   }
 
-  function renderAction(screen) {
+  function installingAction() {
     for (const fallback of document.querySelectorAll('[data-bind]')) {
       fallback.toggleAttribute('data-m4-superseded', Boolean(target(fallback.dataset.bind)));
     }
-    const approvalSelector = '[data-requirements-card], #tau-setup-approve, [data-bind]:not([data-m4-superseded]), [data-ai-key-decision], [data-withdraw-reinstall], [data-operator-choice]';
-    const offered = screen === 'installing' ? [...document.querySelectorAll(approvalSelector)].filter(node =>
-      !node.closest('[hidden], details:not([open])') && (!node.closest('[data-on]') ||
-        node.closest('[data-on]').dataset.on.split(' ').includes(screen))) : [];
-    const first = offered.find(node => !node.disabled);
-    const card = first?.matches('[data-requirements-card]') ? first : first?.parentElement;
-    for (const node of document.querySelectorAll('.focused-approval')) {
-      if (node !== card || screen !== 'installing') node.classList.remove('focused-approval');
+    const visible = node => !node.closest('[hidden], [data-off-screen], details:not([open])');
+    const cardSelector = '[data-requirements-card], [data-ai-key-request]';
+    const buttons = '#tau-setup-approve, [data-bind]:not([data-m4-superseded]), [data-withdraw-reinstall], [data-operator-choice]';
+    const approval = [...document.querySelectorAll(`${cardSelector}, ${buttons}`)].find(visible);
+    const card = approval?.matches(cardSelector) ? approval : approval?.closest('#m4-task-action')?.parentElement ?? approval?.parentElement;
+    for (const node of document.querySelectorAll('.focused-approval')) node.classList.toggle('focused-approval', node === card);
+    if (card) {
+      card.classList.add('focused-approval');
+      return approval.matches(cardSelector)
+        ? card.querySelector('[data-requirements-decision="approve"], [data-ai-key-decision="create"]') : approval;
     }
-    if (screen === 'installing') card?.classList.add('focused-approval');
-    const approval = first?.matches('[data-requirements-card]') ? first.querySelector('[data-requirements-decision="approve"]')
-      : first?.matches('#tau-setup-approve, [data-bind]') ? first : undefined;
-    const actions = [...document.querySelectorAll('#m2-work button.main-action, #m2-work [data-m2-start]')];
-    const action = approval ?? (screen === 'installing' && !card
-      ? actions.find(node => node.hasAttribute('data-m2-start') && !node.disabled && node.checkVisibility())
-        ?? actions.find(node => !node.disabled && !node.hasAttribute('data-end-session') && node.checkVisibility()) : undefined);
+    const available = node => !node.disabled && node.checkVisibility();
+    return [...document.querySelectorAll('#m2-work [data-m2-start]')].find(available)
+      ?? [...document.querySelectorAll('#m2-work button.main-action:not([data-end-session])')].find(available);
+  }
+
+  function renderAction(action) {
     if (stickyAction?.firstElementChild === action) return;
     if (stickyAction?.isConnected) {
       stickyAction.firstElementChild.classList.remove('primary');
@@ -631,6 +633,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   function render() {
     const screen = ceremony ? 'vault-seed' : ready ? view : report.state === 'none' ? 'vault-create' : 'vault-unlock';
     const changed = body.dataset.screen !== screen;
+    if (changed || !body.dataset.vaultState) {
+      for (const [node, screens] of regions) node.toggleAttribute('data-off-screen', !screens.includes(screen));
+    }
     body.dataset.screen = screen;
     body.dataset.vaultState = ready ? 'open' : ceremony ? 'ceremony' : report.state ?? 'starting';
     tau('store-state').textContent = ready ? 'Vault open' : ceremony ? 'Back up vault'
@@ -652,18 +657,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     for (const syncAudience of syncAudiences) syncAudience();
     renderServers();
     renderBundle();
-    if (view === 'machine-detail') renderDashboard();
+    const dashboardAction = screen === 'machine-detail' ? renderDashboard() : undefined;
     renderWork();
-    renderAction(screen);
+    if (screen !== 'installing') document.querySelector('.focused-approval')?.classList.remove('focused-approval');
+    renderAction(screen === 'installing' ? installingAction() : dashboardAction);
     if (ready) updateOffers();
     id('m2-connection-summary').textContent = ready ? connectionSummary() : '';
     const error = tau('step-machine-error').textContent;
     id('m4-pair-confirm-error').textContent = ready ? error : '';
     id('m4-pair-error').textContent = ready ? error : '';
-    id('m4-credit-presets').hidden = Boolean(pendingInvoice(report.credit));
-    id('m4-credit-invoice-action').hidden = Boolean(pendingInvoice(report.credit));
-    id('ai-credit-title').textContent = pendingInvoice(report.credit) ? 'Pay AI credit invoice' : 'Add AI credit';
-    if (screen === 'ai-credit') renderCreditAmount();
     if (changed) {
       const title = id(screen === 'home' && id('m4-empty-hero').hidden ? 'servers-title'
         : screen.startsWith('vault-') ? 'vault-title'
@@ -696,7 +698,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       return true;
     },
     startWork(name) {
-      startAttempt = {machine: name};
+      const {session, tasks} = work(name);
+      startAttempt = {machine: name, previous: new Set([session?.identity, ...tasks.map(task => task.start_session)])};
       machine = name;
       // The next report updates the screen without rebuilding the start inputs mid-submit.
       view = 'installing';
