@@ -3463,34 +3463,33 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             // Task ids are random; the page orders finished tasks by when they were created.
             let mut ranks = std::collections::BTreeMap::new();
             let mut latest_on_in_use_machines = std::collections::BTreeMap::new();
-            let mut progress_task = None;
-            let mut latest_on_targets = std::collections::BTreeMap::new();
+            let mut latest_work = std::collections::BTreeMap::new();
             for (rank, id) in store.poc_creation_order.iter().enumerate() {
                 ranks.insert(id.as_str(), rank);
                 if let Some(task) = store.poc.get(id) {
-                    if in_use.contains(task.machine.as_str()) {
-                        latest_on_in_use_machines.insert(task.machine.as_str(), id.as_str());
+                    let machine = task.machine.as_str();
+                    if in_use.contains(machine) {
+                        latest_on_in_use_machines.insert(machine, id.as_str());
                     }
-                    if !crate::poc::key_renewal::is_renewal(task) {
-                        if progress_machine == Some(task.machine.as_str()) {
-                            progress_task = Some(id.as_str());
-                        }
-                        if store.poc_targets.contains_key(&task.machine) {
-                            latest_on_targets.insert(task.machine.as_str(), task);
-                        }
+                    if !crate::poc::key_renewal::is_renewal(task)
+                        && (progress_machine == Some(machine)
+                            || store.poc_targets.contains_key(machine))
+                    {
+                        latest_work.insert(machine, task);
                     }
                 }
             }
-            if !latest_on_targets.is_empty()
-                && let Some(targets) = report["poc_targets"].as_array_mut()
-            {
+            let progress_task = progress_machine
+                .and_then(|machine| latest_work.get(machine))
+                .map(|task| task.id.as_str());
+            if let Some(targets) = report["poc_targets"].as_array_mut() {
                 for target in targets {
                     if let Some(task) = target["machine"]
                         .as_str()
-                        .and_then(|name| latest_on_targets.get(name))
+                        .and_then(|name| latest_work.get(name))
                     {
                         target["latest_work"] =
-                            json!({"status":task.status,"verdict":task.verdict});
+                            json!({"status": task.status, "verdict": task.verdict});
                     }
                 }
             }

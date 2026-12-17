@@ -217,7 +217,7 @@ impl Dispatch {
         approved
             .access
             .as_ref()
-            .ok_or("purchase access missing")?
+            .ok_or("setup access missing")?
             .validate()?;
         allocation
             .apply(&allocation::Event::Reserve(approved.identity.clone()))

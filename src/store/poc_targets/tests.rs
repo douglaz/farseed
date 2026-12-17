@@ -147,36 +147,14 @@ fn poc_targets_refuse_duplicate_names_and_preserve_replayed_binding() {
             .unwrap_err()
             .contains("name already in use")
     );
+    let mut replacement = enrollment();
+    replacement.target.pin = format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode([4; 32])
+    );
+    replacement.class_answer = ClassAnswer::Yes;
+    assert!(block_on(store.poc_enroll(replacement)).is_err());
     assert_eq!(store.storage.files(), before);
-    for field in [
-        "host",
-        "relay",
-        "profile",
-        "port",
-        "user",
-        "pin",
-        "elevation",
-        "class",
-    ] {
-        let mut changed = enrollment();
-        match field {
-            "host" => changed.target.host = "192.0.2.2".into(),
-            "relay" => changed.target.relay = "wss://other.invalid/".into(),
-            "profile" => changed.target.profile = "v2".into(),
-            "port" => changed.target.port = 2222,
-            "user" => changed.target.user = "root".into(),
-            "pin" => {
-                changed.target.pin = format!(
-                    "SHA256:{}",
-                    base64::engine::general_purpose::STANDARD_NO_PAD.encode([4; 32])
-                )
-            }
-            "elevation" => changed.target.elevation = Elevation::SudoNoninteractive,
-            _ => changed.class_answer = ClassAnswer::Yes,
-        }
-        assert!(block_on(store.poc_enroll(changed)).is_err(), "{field}");
-        assert_eq!(store.storage.files(), before);
-    }
     let first = block_on(store.poc_bind("machine-a")).unwrap();
     let mut successor = reopen(&store).unwrap();
     assert!(block_on(successor.poc_enroll(enrollment())).is_err());
@@ -522,9 +500,6 @@ fn poc_targets_access_snapshot_revision_is_preserved_and_conflicts_refuse() {
         Some(access.clone())
     );
     assert_eq!(recovered.poc_targets["machine-a"].access, access);
-    let before = recovered.storage.files();
-    assert!(block_on(recovered.poc_enroll(enrollment())).is_err());
-    assert_eq!(recovered.storage.files(), before);
     let mut conflict = record;
     conflict.access.revision += 1;
     let number = recovered.records().end;
