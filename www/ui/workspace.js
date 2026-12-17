@@ -1,40 +1,52 @@
-import {actions, goalText, tools} from './goals.js';
+import {goalText, tools} from './goals.js';
 import {parsePairingCode} from './pairing.js';
 
 const id = name => document.getElementById(name);
 const tau = name => id('tau-' + name);
 
-function pill(node, text, tone) {
-  node.classList.add('pill');
-  if (node.textContent !== text) node.textContent = text;
-  if (node.dataset.tone !== tone) node.dataset.tone = tone;
+function appendText(parent, tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
 }
 
-function appendText(parent, tag, text) {
-  const element = document.createElement(tag);
-  element.textContent = text;
-  parent.append(element);
-  return element;
+function pill(node, text, tone) {
+  node.classList.add('pill');
+  node.textContent = text;
+  node.dataset.tone = tone;
 }
 
 function setupTheme() {
   const root = document.documentElement;
   const button = id('m2-theme');
-  const system = matchMedia('(prefers-color-scheme: dark)');
   try {
-    const saved = localStorage.getItem('farseed-theme');
-    if (saved === 'light' || saved === 'dark') root.dataset.theme = saved;
-  } catch { /* The toggle also works with storage disabled. */ }
-  const current = () => root.dataset.theme ?? (system.matches ? 'dark' : 'light');
-  const label = () => button.setAttribute('aria-label', `Switch to ${current() === 'dark' ? 'light' : 'dark'} theme`);
-  system.addEventListener('change', label);
+    if (localStorage.getItem('farseed-theme') === 'light') root.dataset.theme = 'light';
+  } catch { /* Theme can still be changed for this page. */ }
+  const label = () => {
+    const next = root.dataset.theme === 'light' ? 'dark' : 'light';
+    button.setAttribute('aria-label', `Switch to ${next} theme`);
+    return next;
+  };
   button.addEventListener('click', () => {
-    root.dataset.theme = current() === 'dark' ? 'light' : 'dark';
-    try { localStorage.setItem('farseed-theme', root.dataset.theme); } catch { /* Keep this tab's choice. */ }
+    root.dataset.theme = label();
+    try { localStorage.setItem('farseed-theme', root.dataset.theme); } catch { /* Keep this page's theme. */ }
     label();
   });
   label();
 }
+
+const rentSteps = ['rent-server', 'rent-confirm', 'rent-pay', 'ai-credit', 'installing'];
+const pairSteps = ['pair-connect', 'pair-confirm', 'pair-goal'];
+const waitingStates = ['suspended', 'reconciling'];
+const verifiedTools = (tasks, checksPassed) => {
+  const services = tasks.find(checksPassed)?.read_plan?.filter(read => read.kind === 'running') ?? [];
+  return tools.filter(tool => services.some(read => [tool.id, tool.id + '.service'].includes(read.service.name)));
+};
+const pendingInvoice = credit => {
+  const invoice = credit?.invoices?.at(-1);
+  return invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome);
+};
 
 export function createWorkspace({refresh, newestFirst, checksPassed}) {
   const body = document.body;
@@ -42,28 +54,34 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   const custom = id('m2-custom-goal');
   const pairingCode = tau('poc-pairing-code');
   const pairingStatus = id('m2-pair-status');
-  const vaultPrompt = id('m2-vault-prompt');
+  const pairingForm = tau('poc-target-form');
+  const pairName = tau('poc-machine');
+  const bundleDialog = id('m2-customize');
   let report = {};
-  let machines = new Map();
-  let machine;
-  let mode = 'rent';
-  let view = 'home';
   let ready = false;
-  let ceremonyActive = false;
-  let reopening = true;
+  let ceremony = false;
+  let view = 'home';
+  let machine;
+  let path;
   let draft;
-  let pendingIntent;
   let enrollment;
-  let purchaseReview = false;
-  let reviewedPurchase;
-  let rentalDraft;
-  let machineListSignature;
-  let bundleSignature;
+  let reviewRequested = false;
+  let reopening = true;
+  let topUp = false;
+  let catalogueRequested = false;
+  let startFrom = 'home';
+  let activeSessionIdentity;
+  let listSignature;
+  let offersSignature;
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
-  const draftGoal = () => goalText(draft?.action ?? 'bundle', selectTools(), custom.value.trim());
-  const confirmed = name => machines.get(name)?.target !== undefined;
-  const currentPurchase = () => report.procurement?.phase && report.procurement.phase !== 'handed_off';
+  const draftGoal = () => draft && goalText(draft.action, draft.tools, draft.extra);
+  const funded = () => report.credit?.can_start || report.poc_configuration?.key_set;
+  const waiting = () => waitingStates.includes(report.lifecycle_state);
+  const purchase = () => report.procurement ?? {};
+  const purchaseOpen = () => Boolean(purchase().phase && purchase().phase !== 'handed_off');
+  const targets = () => report.poc_targets ?? [];
+  const target = name => targets().find(item => item.machine === name);
   const work = name => {
     const session = report.sessions?.find(item => item.session_state !== 'ended' && item.bound_set?.includes(name));
     const tasks = (report.tasks ?? []).filter(task => task.machine === name && !task.ai_key_renewal).sort(newestFirst);
@@ -71,464 +89,536 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     return {session, task, tasks};
   };
 
-  function go(next, focus = true) {
-    view = body.dataset.view = next;
-    for (const button of document.querySelectorAll('.view-nav [data-go]')) {
-      if (button.dataset.go === next) button.setAttribute('aria-current', 'page');
-      else button.removeAttribute('aria-current');
-    }
-    if (focus) id(`m2-${next}-title`).focus();
-  }
-
-  function setMode(next) {
-    mode = body.dataset.destinationMode = next;
-    document.querySelector(`[name="m2-destination"][value="${next}"]`).checked = true;
-  }
-
-  function setup(next, target, action = 'bundle') {
-    setMode(next);
-    machine = target;
-    draft = {action, machine: target};
-    reviewedPurchase = undefined;
-    enrollment = undefined;
-    go('setup');
+  function go(next) {
+    view = next;
     refresh();
   }
 
-  function showMachine(name) {
+  function setGoal(action) {
+    draft = {action, machine, tools: selectTools(), extra: custom.value.trim()};
+  }
+
+  function prepareWork() {
+    go(funded() || work(machine).session ? 'installing' : 'ai-credit');
+  }
+
+  function showServer(name) {
     machine = name;
     draft = undefined;
-    go('machines');
-    refresh();
-  }
-
-  function focusVaultControl() {
-    tau('store')?.scrollIntoView?.({behavior: 'smooth', block: 'start'});
-    const control = ['#tau-passphrase', '#tau-unlock', '#tau-create', '#tau-seed-backup-answer', '#tau-seed-backup-input']
-      .map(selector => document.querySelector(selector))
-      .find(element => element && element.offsetParent !== null && !element.disabled && !element.closest('[inert], [hidden]'));
-    control?.focus({preventScroll: true});
-  }
-
-  function requireVault(intent) {
-    if (ready) return true;
-    pendingIntent = intent;
-    vaultPrompt.textContent = report.state === 'none'
-      ? `Create your vault to continue to ${intent.label}.`
-      : ceremonyActive
-        ? `Finish the seed backup step to continue to ${intent.label}.`
-        : `Unlock your vault to continue to ${intent.label}.`;
-    vaultPrompt.hidden = false;
-    focusVaultControl();
-    return false;
-  }
-
-  tau('lock')?.addEventListener('click', () => {
-    pendingIntent = undefined;
-    vaultPrompt.hidden = true;
-    vaultPrompt.textContent = '';
-  });
-
-  document.querySelectorAll('[data-go]').forEach(button => button.addEventListener('click', () => {
-    const next = button.dataset.go;
-    if (next !== 'home' && !requireVault({kind: 'view', view: next, label: button.textContent.trim()})) return;
-    if (next === 'setup' && !['bundle', 'manage'].includes(draft?.action)) {
-      draft = {action: 'bundle', machine: mode === 'existing' ? machine : undefined};
+    topUp = false;
+    if (purchaseOpen() && purchase().machine === name) {
+      path = 'rent';
+      go(purchase().phase === 'terms_changed' ? 'rent-confirm' : 'rent-pay');
+    } else {
+      path = undefined;
+      go('machine-detail');
     }
-    go(next);
-    refresh();
-  }));
-  id('m2-new').addEventListener('click', () => {
-    if (!requireVault({kind: 'setup', mode: 'rent', label: 'Set up my AI server'})) return;
-    setup('rent');
-  });
-  id('m2-existing').addEventListener('click', () => {
-    if (!requireVault({kind: 'setup', mode: 'existing', label: 'Connect an existing machine'})) return;
-    setup('existing');
-  });
-  document.querySelectorAll('[name="m2-destination"]').forEach(radio => radio.addEventListener('change', () => {
-    setMode(radio.value);
+  }
+
+  const backTo = {
+    'add-server': 'home', 'rent-confirm': 'rent-server', 'rent-pay': 'home',
+    'pair-confirm': 'pair-connect', 'pair-goal': 'home', 'machine-detail': 'home',
+  };
+  function backScreen() {
+    if (view === 'rent-server' || view === 'pair-connect') return startFrom;
+    if (view === 'rent-confirm' && purchaseOpen()) return 'home';
+    if (view === 'ai-credit' && path === 'pair') return 'pair-goal';
+    if (['ai-credit', 'installing', 'ready'].includes(view)) return path ? 'home' : 'machine-detail';
+    return backTo[view];
+  }
+
+  function start(next) {
+    if (!ready) return;
+    startFrom = view;
     machine = undefined;
-    draft = {action: 'bundle'};
-    refresh();
-  }));
-  id('m2-continue').addEventListener('click', () => {
-    setMode('existing');
-    if (draft?.machine !== machine) draft = undefined;
-    go('plan');
-    refresh();
+    draft = undefined;
+    topUp = false;
+    path = next;
+    if (next === 'pair') {
+      const relay = tau('poc-relay').value;
+      pairingForm.reset();
+      tau('poc-relay').value = relay;
+      clearPairing();
+      go('pair-connect');
+    } else if (purchaseOpen()) showServer(purchase().machine);
+    else {
+      catalogueRequested = false;
+      tau('provider-class').value = '';
+      go('rent-server');
+    }
+  }
+
+  id('m4-back').addEventListener('click', () => {
+    if (view === 'rent-confirm' && !purchaseOpen()) catalogueRequested = true;
+    if (view === 'ai-credit' && topUp) topUp = false;
+    go(backScreen());
   });
-  id('m2-review-saved').addEventListener('click', () => {
-    draft = {action: draft?.action === 'manage' ? 'manage' : 'bundle', machine};
-    go('plan');
-    refresh();
+  id('m4-add').addEventListener('click', () => go('add-server'));
+  id('m2-new').addEventListener('click', () => start('rent'));
+  id('m2-existing').addEventListener('click', () => start('pair'));
+  id('m4-edit-bundle').addEventListener('click', () => bundleDialog.showModal());
+  id('m4-open-server').addEventListener('click', () => showServer(machine));
+  id('m2-continue').addEventListener('click', () => { draft = undefined; prepareWork(); });
+  id('m4-top-up').addEventListener('click', () => { topUp = true; go('ai-credit'); });
+  id('m4-pair-goal-next').addEventListener('click', () => {
+    setGoal(document.querySelector('[name="pair-goal"]:checked').value);
+    prepareWork();
   });
   document.querySelectorAll('[data-maintenance]').forEach(button => button.addEventListener('click', () => {
-    if (!ready || !confirmed(machine)) return;
+    if (!ready || !target(machine) || work(machine).session) return;
     const action = button.dataset.maintenance;
     if (action === 'bundle') {
-      setup('existing', machine, 'manage');
-      id('m2-customize').open = true;
-      return;
+      bundleDialog.showModal();
+      bundleDialog.addEventListener('close', () => {
+        if (bundleDialog.returnValue !== 'apply' || !ready) return;
+        setGoal('manage');
+        prepareWork();
+      }, {once: true});
+    } else {
+      setGoal(action);
+      prepareWork();
     }
-    setMode('existing');
-    draft = {action, machine};
-    go('plan');
-    refresh();
   }));
-  for (const checkbox of checkboxes) checkbox.addEventListener('change', () => {
-    const loneTool = selectTools().length === 0;
-    if (loneTool) checkbox.checked = true;
-    id('m2-bundle-notice').textContent = loneTool ? 'Keep at least one tool selected.' : '';
-    refresh();
+  bundleDialog.addEventListener('cancel', () => { bundleDialog.returnValue = ''; });
+  for (const box of checkboxes) box.addEventListener('change', () => {
+    const empty = !selectTools().length;
+    if (empty) box.checked = true;
+    id('m2-bundle-notice').textContent = empty ? 'Keep at least one tool selected.' : '';
+    renderBundle();
   });
-  custom.addEventListener('input', refresh);
 
-  id('m2-copy-pair-command').addEventListener('click', async () => {
-    const command = id('m2-pair-command');
+  async function copy(text, status, fallback) {
     try {
-      await navigator.clipboard.writeText(command.textContent);
-      if (ready) id('m2-pair-copy-status').textContent = 'Pairing command copied.';
+      await navigator.clipboard.writeText(text);
+      if (ready) status.textContent = 'Copied.';
     } catch {
-      const range = document.createRange();
-      range.selectNodeContents(command);
-      window.getSelection().removeAllRanges();
-      window.getSelection().addRange(range);
-      if (ready) id('m2-pair-copy-status').textContent = 'Copy the selected command.';
+      if (ready) status.textContent = fallback;
     }
+  }
+  id('m2-copy-pair-command').addEventListener('click', () => {
+    copy(id('m2-pair-command').textContent, id('m2-pair-copy-status'), 'Select and copy the command above.');
   });
-  pairingCode.addEventListener('input', () => {
+  const pairValue = field => tau('poc-' + field).value;
+  const connectionSummary = () => `${pairValue('user')}@${pairValue('host')}:${pairValue('port')}\n${pairValue('pin')}`;
+  id('m2-copy-connection').addEventListener('click', () => {
+    copy(connectionSummary(), id('m2-copy-status'), 'Select and copy the connection details above.');
+  });
+  function updatePairAccess() {
+    const access = id('m4-ssh-access');
+    const host = pairingCode.value.trim() && pairingCode.validity.valid ? id('m4-pair-access') : id('m4-pair-manual');
+    if (access.parentElement !== host) host.append(access);
+  }
+  function clearPairing() {
     pairingCode.setCustomValidity('');
+    pairName.setCustomValidity('');
     pairingStatus.textContent = '';
-    if (!pairingCode.value.trim()) return;
+    id('m2-pair-copy-status').textContent = '';
+    id('m2-copy-status').textContent = '';
+    id('m4-pair-error').textContent = '';
+    updatePairAccess();
+  }
+  pairingCode.addEventListener('input', () => {
+    clearPairing();
+    if (!pairingCode.value.trim()) { updatePairAccess(); return; }
     try {
-      for (const [field, value] of Object.entries(parsePairingCode(pairingCode.value))) {
-        tau('poc-' + field).value = value;
-      }
+      for (const [field, value] of Object.entries(parsePairingCode(pairingCode.value))) tau('poc-' + field).value = value;
       tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
     } catch {
       const message = 'Check the pairing code or clear it to enter the details manually.';
       pairingCode.setCustomValidity(message);
       pairingStatus.textContent = message;
+    } finally {
+      updatePairAccess();
     }
   });
-  const machineName = tau('poc-machine');
-  machineName.addEventListener('input', () => machineName.setCustomValidity(''));
-
-  const connectionSummary = () => [
-    ['Machine', tau('poc-machine').value], ['Host', tau('poc-host').value], ['Port', tau('poc-port').value],
-    ['Login', tau('poc-user').value], ['Ed25519 fingerprint', tau('poc-pin').value],
-  ].map(([key, value]) => `${key}: ${value || '—'}`).join('\n');
-  id('m2-copy-connection').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(connectionSummary());
-      if (ready) id('m2-copy-status').textContent = 'Connection details copied.';
-    } catch {
-      if (ready) id('m2-copy-status').textContent = 'Select and copy the connection details above.';
+  pairName.addEventListener('input', () => pairName.setCustomValidity(''));
+  id('m4-pair-next').addEventListener('click', () => {
+    const invalid = [pairingCode, ...['host', 'port', 'user', 'pin', 'relay', 'elevation'].map(field => tau('poc-' + field))]
+      .find(field => !field.checkValidity());
+    if (invalid) {
+      invalid.reportValidity();
+      return;
+    }
+    go('pair-confirm');
+  });
+  pairingForm.addEventListener('keydown', event => {
+    if (view === 'pair-connect' && event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+      event.preventDefault();
+      id('m4-pair-next').click();
     }
   });
-  tau('poc-target-form').addEventListener('input', () => {
-    id('m2-connection-summary').textContent = connectionSummary();
-    id('m2-copy-status').textContent = '';
+  const syncAudiences = ['poc', 'provider'].map(prefix => {
+    const select = tau(prefix + '-class');
+    const radios = [...document.querySelectorAll(`[name="${prefix}-audience"]`)];
+    const sync = () => radios.forEach(radio => {
+      radio.checked = radio.value === (select.value === 'yes' ? 'not_sure' : select.value);
+      radio.disabled = select.disabled;
+    });
+    select.addEventListener('input', sync);
+    select.addEventListener('change', sync);
+    // The worker and fixture drivers still use the select's three canonical answers.
+    for (const radio of radios) radio.addEventListener('change', () => { select.value = radio.value; });
+    select.closest('form').addEventListener('submit', sync);
+    select.closest('form').addEventListener('click', event => {
+      if (event.target.matches('button[type="submit"]')) sync();
+    }, true);
+    select.addEventListener('invalid', event => {
+      event.preventDefault();
+      select.closest('fieldset').querySelector('[role="status"]').textContent = 'Choose who will use this server.';
+      radios[0].focus();
+    });
+    for (const radio of radios) radio.addEventListener('change', () => {
+      select.closest('fieldset').querySelector('[role="status"]').textContent = '';
+    });
+    return sync;
   });
   document.addEventListener('invalid', event => {
     for (let fold = event.target.closest('details'); fold; fold = fold.parentElement.closest('details')) fold.open = true;
   }, true);
+
+  const creditAmount = tau('credit-amount');
+  const setCreditAmount = () => {
+    const amount = Number(document.querySelector('[name="credit-preset"]:checked')?.value);
+    const topup = report.credit?.last_topup;
+    const rate = topup?.usd / topup?.sat;
+    // Before the first top-up only the sat amount is known. The presets are estimates.
+    creditAmount.value = Math.min(Number(creditAmount.max), Math.max(Number(creditAmount.min),
+      Math.round(Number.isFinite(rate) && rate > 0 ? amount / rate : amount * 1600)));
+    creditAmount.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  document.querySelectorAll('[name="credit-preset"]').forEach(radio => radio.addEventListener('change', setCreditAmount));
+  creditAmount.addEventListener('input', () => {
+    id('m4-credit-estimate').textContent = `Invoice amount: ${creditAmount.value} sats`;
+  });
   setupTheme();
 
-  function sync(store, ceremony) {
+  function sync(store, seedCeremony) {
     report = store;
-    ceremonyActive = Boolean(ceremony);
+    ceremony = Boolean(seedCeremony);
     ready = store.state === 'unlocked' && !ceremony;
-    body.dataset.vaultState = ready ? 'open' : (ceremony ? 'ceremony' : (store.state || 'starting'));
-    machines = new Map();
-    if (ready) {
-      vaultPrompt.hidden = true;
-      vaultPrompt.textContent = '';
-      for (const item of store.setup ?? []) {
-        if (item.entry?.machine) machines.set(item.entry.machine, {bought: item.completed_purchase === true});
-      }
-      for (const target of store.poc_targets ?? []) machines.set(target.machine, {...machines.get(target.machine), target});
-      if (currentPurchase() && store.procurement.machine && !machines.has(store.procurement.machine)) {
-        machines.set(store.procurement.machine, {pending: true, bought: true});
-      }
-      if (reopening && !['suspended', 'reconciling'].includes(store.lifecycle_state)) {
-        reopening = false;
-        if (!pendingIntent && view === 'home' && currentPurchase()) {
-          setMode('rent');
-          machine = store.procurement.machine;
-          go('plan', false);
-        }
-      }
-      if (pendingIntent) {
-        const next = pendingIntent;
-        pendingIntent = undefined;
-        if (next.kind === 'setup') {
-          setMode(next.mode);
-          machine = undefined;
-          draft = {action: 'bundle'};
-          reviewedPurchase = undefined;
-          enrollment = undefined;
-          go('setup');
-        } else {
-          if (next.view === 'setup' && !['bundle', 'manage'].includes(draft?.action)) {
-            draft = {action: 'bundle', machine: mode === 'existing' ? machine : undefined};
-          }
-          if (next.view === 'machines' && !machine) machine = machines.keys().next().value;
-          go(next.view);
-        }
-      }
-      if (enrollment && confirmed(enrollment)) {
-        machine = enrollment;
-        draft = {action: 'bundle', machine};
+    if (!ready) {
+      bundleDialog.close();
+      if (store.state !== 'unlocked') {
+        reopening = true;
+        view = 'home';
+        path = undefined;
+        machine = undefined;
+        draft = undefined;
         enrollment = undefined;
+        activeSessionIdentity = undefined;
+        reviewRequested = false;
+        topUp = false;
+        custom.value = '';
         pairingCode.value = '';
-        pairingCode.dispatchEvent(new Event('input'));
-        for (const field of ['machine', 'host', 'user', 'pin', 'class', 'elevation']) tau('poc-' + field).value = '';
-        tau('poc-port').value = tau('poc-port').defaultValue;
-        tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
-        if (view === 'setup') go('plan');
+        clearPairing();
       }
-      if (store.page_error_step === 'machine' && store.error) enrollment = undefined;
-      if (purchaseReview && store.provider_selection_reviewed) {
-        purchaseReview = false;
-        reviewedPurchase = true;
-        go('plan');
-      }
-      if (rentalDraft && !rentalDraft.machine && store.procurement?.phase && store.procurement.machine === rentalDraft.name) {
-        rentalDraft.machine = rentalDraft.name;
-      }
-      if (rentalDraft?.machine && confirmed(rentalDraft.machine) && draft === rentalDraft) machine = rentalDraft.machine;
-      if (draft?.starting && work(draft.machine).session?.goal?.text === draftGoal()) {
-        draft.starting = false;
-        draft.started = true;
-      }
-      if (!machine && view === 'machines') machine = machines.keys().next().value;
       return;
     }
-    if (store.state !== 'unlocked') {
-      reopening = true;
-      machine = undefined;
+
+    if (enrollment && target(enrollment)) {
+      machine = enrollment;
       enrollment = undefined;
-      reviewedPurchase = undefined;
-      rentalDraft = undefined;
-      purchaseReview = false;
-      custom.value = '';
-      machineName.setCustomValidity('');
-      pairingCode.setCustomValidity('');
-      pairingStatus.textContent = '';
-      id('m2-pair-copy-status').textContent = '';
-      if (!['starting', 'none', 'working'].includes(store.state)) {
-        draft = undefined;
-        go('home', false);
+      pairingCode.value = '';
+      clearPairing();
+      view = 'pair-goal';
+    }
+    if (store.page_error_step === 'machine' && (store.error || store.store_error)) enrollment = undefined;
+    if (reviewRequested && store.provider_selection_reviewed) {
+      reviewRequested = false;
+      view = 'rent-confirm';
+    }
+    if (store.page_error_step === 'machine' && (store.error || store.store_error)) reviewRequested = false;
+    if (!waiting()) {
+      const active = store.sessions?.find(session => session.session_state !== 'ended' && session.bound_set?.length === 1);
+      if (reopening && purchaseOpen() && view === 'home') {
+        path = 'rent';
+        machine = purchase().machine;
+        view = purchase().phase === 'terms_changed' ? 'rent-confirm' : 'rent-pay';
+      } else if (active && view === 'home' && active.identity !== activeSessionIdentity) {
+        machine = active.bound_set[0];
+        view = 'installing';
       }
+      activeSessionIdentity = active?.identity;
+      reopening = false;
+    }
+    if (path === 'rent' && ['rent-confirm', 'rent-pay'].includes(view)) {
+      if (purchaseOpen()) {
+        machine = purchase().machine;
+        if (draft) draft.machine = machine;
+        view = purchase().phase === 'terms_changed' ? 'rent-confirm' : 'rent-pay';
+      } else if (view === 'rent-pay') {
+        if (purchase().phase === 'handed_off' && purchase().machine) {
+          machine = purchase().machine;
+          draft ??= {action: 'bundle', machine, tools: selectTools(), extra: custom.value.trim()};
+          view = funded() ? 'installing' : 'ai-credit';
+        } else {
+          catalogueRequested = false;
+          view = 'rent-server';
+        }
+      }
+    }
+    if (view === 'ai-credit' && !topUp && funded()) view = 'installing';
+    if (view === 'installing' && machine && !hasUnstartedPlan(machine)) {
+      const {task} = work(machine);
+      if ((task ?? target(machine)?.latest_work)?.verdict?.startsWith('Delivered (')) view = 'ready';
     }
   }
 
-  function machineBadge(item, {session, task}) {
-    if (item.pending) return ['Purchase in progress', 'warn'];
-    if (task?.status === 'verifying' && session) return ['Checking health', 'rec'];
-    if (task?.status === 'paused' && session) return ['Paused', 'warn'];
-    if (task && !task.verdict && task.status !== 'abandoned' && session) return ['Work in progress', 'rec'];
-    const verdict = task?.verdict ?? (!session ? item.target?.latest_work?.verdict : undefined);
-    if (verdict?.startsWith('Delivered (')) return ['Checks passed', 'ok'];
-    if (verdict) return ['Review findings', 'warn'];
-    return item.target ? ['Connected profile', 'ok'] : ['Setup pending', 'warn'];
-  }
-
-  function machineList() {
-    const rows = Array.from(machines, ([name, item]) => [name, machineBadge(item, work(name)), item.pending === true]);
-    const signature = JSON.stringify([rows, machine, ready, Boolean(currentPurchase())]);
-    if (signature === machineListSignature) return;
-    machineListSignature = signature;
-    for (const slot of [id('m2-home-machines'), id('m2-machine-picker')]) {
-      const focusedName = slot.contains(document.activeElement) ? document.activeElement.dataset.machineName : undefined;
+  function updateOffers() {
+    const select = tau('provider-offer');
+    const slot = id('m4-offer-cards');
+    const options = [...select.options].filter(option => option.value);
+    const signature = JSON.stringify(options.map(option => [option.value, option.text, option.disabled]));
+    if (signature !== offersSignature) {
+      offersSignature = signature;
       slot.replaceChildren();
-      if (!rows.length) {
-        appendText(slot, 'p', ready ? 'No machines yet. Set up a server or connect one you already have.' : 'Open your vault to see your machines.');
-        if (ready && slot.id === 'm2-machine-picker') {
-          const actions = appendText(slot, 'div', '');
-          actions.className = 'quick-actions';
-          for (const [label, targetMode, primary] of [['Set up my AI server', 'rent', true], ['Connect an existing machine', 'existing', false]]) {
-            const button = appendText(actions, 'button', label);
-            button.type = 'button';
-            if (primary) button.className = 'primary';
-            button.addEventListener('click', () => setup(targetMode));
-          }
-        }
-      }
-      else {
-        const list = appendText(slot, 'ul', '');
-        list.className = 'machine-list';
-        for (const [name, [text, tone], pending] of rows) {
-          const button = appendText(appendText(list, 'li', ''), 'button', name);
-          button.type = 'button';
-          button.dataset.machineName = name;
-          if (slot.id === 'm2-machine-picker') button.setAttribute('aria-pressed', String(machine === name));
-          pill(appendText(button, 'span', ''), text, tone);
-          button.addEventListener('click', () => {
-            if (pending) {
-              setMode('rent');
-              machine = name;
-              draft = rentalDraft?.name === name ? rentalDraft : {action: 'bundle', machine: name};
-              go('plan');
-              refresh();
-            } else showMachine(name);
-          });
-          if (focusedName === name && view === 'machines') button.focus({preventScroll: true});
-        }
-      }
-      if (currentPurchase() && !report.procurement.machine) {
-        const button = appendText(slot, 'button', 'Continue server purchase');
-        button.addEventListener('click', () => { setMode('rent'); go('plan'); refresh(); });
+      for (const option of options) {
+        const button = appendText(slot, 'button', option.text);
+        button.className = 'action-card';
+        button.type = 'button';
+        button.value = option.value;
+        button.disabled = option.disabled;
+        button.addEventListener('click', () => {
+          select.value = button.value;
+          select.dispatchEvent(new Event('input', {bubbles: true}));
+        });
       }
     }
+    for (const button of slot.children) {
+      button.disabled = select.disabled || Boolean(options.find(option => option.value === button.value)?.disabled);
+      button.setAttribute('aria-pressed', String(button.value === select.value));
+    }
+    if (view === 'rent-server' && !catalogueRequested && !options.length && !waiting() &&
+        !tau('provider-catalogue').disabled && !tau('provider-catalogue').hidden) {
+      catalogueRequested = true;
+      tau('provider-catalogue').click();
+    }
+  }
+  tau('provider-offer').addEventListener('input', updateOffers);
+
+  function renderBundle() {
+    const selected = selectTools();
+    id('m4-bundle-summary').textContent = selected[0]?.id === 'hermes'
+      ? ['Hermes (default)', selected.length > 1 && `${selected.length - 1} more tools`].filter(Boolean).join(' + ')
+      : selected.map(tool => tool.name).join(', ');
+  }
+
+  function serverStatus(name) {
+    const {session, task} = work(name);
+    const verdict = task?.verdict ?? target(name)?.latest_work?.verdict;
+    if (purchaseOpen() && (purchase().machine === name || !name)) return ['Purchase in progress', 'warn'];
+    if (session && task?.status === 'paused' && !verdict) return ['Paused', 'warn'];
+    if (session && !verdict) return ['Working', 'rec'];
+    if (verdict?.startsWith('Delivered (')) return ['Healthy', 'ok'];
+    if (verdict) return ['Needs attention', 'warn'];
+    return ['Setup pending', 'warn'];
+  }
+
+  function renderServers() {
+    const names = new Set([
+      ...(report.setup ?? []).map(row => row.entry?.machine),
+      ...targets().map(row => row.machine),
+      ...(purchaseOpen() ? [purchase().machine ?? ''] : []),
+    ].filter(name => name !== undefined));
+    const rows = [...names].map(name => {
+      const server = target(name);
+      const count = verifiedTools(work(name).tasks, checksPassed).length;
+      return [name, server?.host, count, serverStatus(name)];
+    });
+    const signature = JSON.stringify(rows);
+    if (listSignature !== signature) {
+      listSignature = signature;
+      const slot = id('m2-home-machines');
+      const focused = slot.contains(document.activeElement) ? document.activeElement.dataset.machineName : null;
+      slot.replaceChildren();
+      for (const [name, host, count, [text, tone]] of rows) {
+        const button = appendText(slot, 'button', '');
+        button.type = 'button';
+        button.className = 'action-card';
+        button.dataset.machineName = name;
+        const line = appendText(button, 'strong', name || 'Continue server purchase');
+        pill(appendText(line, 'span', ''), text, tone);
+        if (host) appendText(button, 'span', `${host} · ${count} AI tools verified`);
+        button.addEventListener('click', () => {
+          if (name) showServer(name);
+          else { path = 'rent'; go('rent-pay'); }
+        });
+        if (focused === name) button.focus({preventScroll: true});
+      }
+    }
+    id('m4-empty-hero').hidden = Boolean(rows.length);
+    id('m4-server-choices').hidden = view === 'home' && Boolean(rows.length);
+    id('m2-home-machines-card').hidden = !rows.length;
   }
 
   function renderDashboard() {
-    const dashboard = id('m2-dashboard');
-    const item = machines.get(machine);
-    dashboard.hidden = !item || item.pending;
-    const latest = id('m2-machine-latest');
-    latest.hidden = true;
-    latest.textContent = '';
-    if (dashboard.hidden) {
-      for (const name of ['name', 'summary', 'live', 'tools']) id(`m2-machine-${name}`).replaceChildren();
-      id('m2-active-work').textContent = '';
-      return;
-    }
+    const server = target(machine);
     const {session, task, tasks} = work(machine);
-    const outcome = item.target?.latest_work ?? task;
+    const outcome = task ?? server?.latest_work;
+    const [status, tone] = serverStatus(machine);
+    id('m2-machine-name').textContent = machine ?? '';
+    id('m2-machine-summary').textContent = server ? `${server.host} · ${server.user}` : '';
+    id('m2-machine-live').textContent = status;
+    id('m2-machine-live').dataset.tone = tone;
+    const latest = id('m2-machine-latest');
+    latest.textContent = outcome?.verdict ? `Latest check · ${outcome.verdict}` : '';
+    latest.hidden = !latest.textContent;
+    id('m4-server-connection').textContent = server ? `Host: ${server.host}:${server.port}\nTrusted Ed25519 fingerprint: ${server.pin}` : '';
     id('m2-continue').hidden = !session && !outcome;
-    if (outcome?.verdict) {
-      latest.textContent = `Latest check · ${outcome.verdict}`;
-      latest.hidden = false;
-    } else if (outcome && !session) {
-      latest.textContent = outcome.status === 'abandoned' ? 'Latest work stopped.' : 'Latest work ended before checks finished.';
-      latest.hidden = false;
-    }
-    id('m2-machine-name').textContent = machine;
-    id('m2-machine-summary').textContent = item.bought ? 'Rented server' : 'Your existing machine';
-    const [text, tone] = machineBadge(item, {session, task});
-    pill(id('m2-machine-live'), session ? `Work session open · ${text}` : text, tone);
-    const services = tasks.find(checksPassed)?.read_plan.filter(read => read.kind === 'running').map(read => read.service.name) ?? [];
+    id('m2-continue').textContent = session ? 'Open work session' : 'See last result';
+    id('m2-active-work').textContent = session ? 'End the open session before starting a different goal.' : '';
+    const repair = document.querySelector('[data-maintenance="repair"]');
+    const health = document.querySelector('[data-maintenance="health"]');
+    repair.textContent = tone === 'warn' && outcome?.verdict ? 'Diagnose & fix problem' : 'Fix a problem';
+    repair.classList.toggle('primary', tone === 'warn' && Boolean(outcome?.verdict));
+    health.classList.toggle('primary', !repair.classList.contains('primary'));
+    health.hidden = repair.classList.contains('primary');
+    for (const button of document.querySelectorAll('[data-maintenance]')) button.disabled = !server || Boolean(session);
+    const verified = verifiedTools(tasks, checksPassed);
     const slot = id('m2-machine-tools');
     slot.replaceChildren();
-    for (const tool of tools) {
-      const seen = services.some(name => name === tool.id || name === tool.id + '.service');
-      const row = appendText(slot, 'li', tool.name);
-      pill(appendText(row, 'span', ''), seen ? 'Service verified' : 'Not yet verified', seen ? 'ok' : '');
-    }
-    for (const button of dashboard.querySelectorAll('[data-maintenance]')) button.disabled = !item.target;
-    id('m2-active-work').textContent = session ? 'You can plan maintenance now. End the current work session before starting a different goal.' : '';
+    for (const tool of tools) pill(appendText(appendText(slot, 'li', tool.name), 'span', ''),
+      verified.includes(tool) ? 'Verified' : 'Not yet verified', verified.includes(tool) ? 'ok' : '');
   }
 
-  function renderPlan() {
-    const purchase = report.procurement ?? {};
-    const action = draft?.action ?? 'bundle';
-    const target = draft?.machine ?? machine ?? (mode === 'rent' ? purchase.machine : undefined);
-    const {session, task} = work(target);
-    const actual = session?.goal?.text ?? (typeof task?.goal === 'string' ? task.goal : undefined);
-    const pendingDraft = draft && (session ? draftGoal() !== actual : !draft.started);
-    const toolPlan = action === 'bundle' || action === 'manage';
-    const selected = selectTools();
-    if (bundleSignature !== selected.map(tool => tool.id).join(',')) {
-      bundleSignature = selected.map(tool => tool.id).join(',');
-      id('m2-bundle-tools').replaceChildren();
-      for (const tool of selected) pill(appendText(id('m2-bundle-tools'), 'li', ''), tool.name, tool.id === 'hermes' ? 'rec' : 'ok');
-    }
-    const heading = action === 'bundle' && selected.length === tools.length ? 'Standard AI Bundle' : actions[action];
-    id('m2-plan-action').textContent = actual && !pendingDraft ? 'Saved work plan' : heading;
-    id('m2-plan-target').textContent = target ? `Machine: ${target}`
-      : mode === 'rent' ? `New server${tau('provider-machine').value ? ' · ' + tau('provider-machine').value : ''}`
-        : 'Choose or connect a machine to continue.';
-    const list = id('m2-plan-tools');
-    list.replaceChildren();
-    if (toolPlan && (!actual || pendingDraft)) {
-      for (const tool of selected) pill(appendText(list, 'li', ''), tool.name, tool.id === 'hermes' ? 'rec' : 'ok');
-    }
-    const approvals = mode === 'rent' && !confirmed(target)
-      ? 'Review the server price and approve the order. You pay its invoice in your wallet. You also review access and what will be installed.'
-      : action === 'repair' ? 'Review the diagnosis and proposed fix before approving any change or restart.'
-        : action === 'health' ? 'Start with your approval for read-only checks. The goal asks for a report of anything that needs attention.'
-          : action === 'manage' ? 'Review the selected tools and any proposed changes before approving them.'
-            : 'Approve the connection, then review what will be installed and the checks that confirm it.';
-    id('m2-plan-approvals').textContent = pendingDraft && session ? `End the current work session before starting this plan. ${approvals}` : approvals;
-    id('m2-open-setup').hidden = Boolean(confirmed(target) || reviewedPurchase || currentPurchase());
-    id('m2-plan-goal').hidden = !draft && !actual;
-    id('m2-goal-text').textContent = actual && !pendingDraft ? actual : draft ? draftGoal() : '';
-    id('m2-plan-goal').firstElementChild.textContent = actual && !pendingDraft ? 'Saved goal' : 'Goal sent when you start';
-    const observed = pendingDraft ? undefined : task ?? (!session ? machines.get(target)?.target?.latest_work : undefined);
-    const progress = [
-      observed?.pause_reason?.includes('host-key') ? ['Check fingerprint', 'err']
-        : confirmed(target) ? ['Machine saved', 'ok']
-        : currentPurchase() ? ['Waiting for server', 'warn'] : ['To do', ''],
-      observed?.verdict || observed?.status === 'verifying' ? ['Finished', 'ok']
-        : observed?.status === 'paused' ? ['Paused', 'warn'] : observed?.status === 'abandoned' ? ['Stopped', 'warn']
-          : observed && session ? ['In progress', 'rec'] : ['To do', ''],
-      observed?.verdict?.startsWith('Delivered (') ? ['Passed', 'ok'] : observed?.verdict ? ['Review findings', 'warn']
-        : observed?.status === 'verifying' && session ? ['Checking', 'rec'] : ['To do', ''],
+  function hasUnstartedPlan(name) {
+    return Boolean(draft?.machine === name && draft && !work(name).session && !draft.started);
+  }
+
+  function renderWork() {
+    const {session, task, tasks} = work(machine);
+    const latest = hasUnstartedPlan(machine) ? undefined : task ?? target(machine)?.latest_work;
+    const passed = latest?.verdict?.startsWith('Delivered (');
+    id('installing-title').textContent = ({
+      repair: 'Diagnose & repair', health: 'Check server health', manage: 'Manage tools',
+    })[draft?.action] ?? 'Setting up your server';
+    id('m2-plan-approvals').textContent = waiting() ? 'Checking saved work after an interruption…'
+      : machine ? machine : '';
+    const goal = session?.goal?.text ?? draftGoal() ?? task?.goal;
+    id('m2-plan-goal').hidden = !goal;
+    id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
+    const rows = id('m2-progress').children;
+    rows[1].firstChild.textContent = draft?.action === 'repair' ? 'Repair ' : 'Install ';
+    const statuses = [
+      latest?.pause_reason?.includes('host-key') ? ['Check fingerprint', 'err']
+        : target(machine) ? ['Server saved', 'ok'] : ['Waiting', 'warn'],
+      latest?.verdict || latest?.status === 'verifying' ? ['Finished', 'ok']
+        : latest?.status === 'paused' ? ['Paused', 'warn'] : latest && session ? ['In progress', 'rec'] : ['To do', ''],
+      passed ? ['Passed', 'ok'] : latest?.verdict ? ['Review findings', 'warn']
+        : latest?.status === 'verifying' ? ['Checking', 'rec'] : ['To do', ''],
     ];
-    const rows = [...id('m2-progress').children];
-    rows[1].firstChild.textContent = (action === 'bundle' ? 'Install & Configure' : actions[action]) + ' ';
-    rows.forEach((row, index) => pill(row.lastElementChild, ...progress[index]));
-  }
-
-  function render() {
-    const badge = tau('store-state');
-    const vaultText = ready ? 'Vault open' : report.state === 'unlocked' ? 'Back up vault'
-      : report.state === 'locked' ? 'Vault locked' : report.state === 'none' ? 'Set up vault'
-        : report.state === 'lost' || report.state === 'refused' ? 'Vault unavailable' : 'Opening vault';
-    pill(badge, vaultText, ready ? 'ok' : report.state === 'lost' || report.state === 'refused' ? 'err' : 'warn');
-    tau('store').hidden = ready && view !== 'home';
-    tau('step-task-status').hidden = view === 'machines';
-    const savedMachine = confirmed(machine);
-    id('m2-review-saved').hidden = !ready || !savedMachine;
-    tau('existing-machine').hidden = savedMachine;
-    const saved = id('m2-selected-machine');
-    saved.hidden = !savedMachine;
-    saved.textContent = savedMachine ? `Using ${machine}` : '';
-    id('m2-connection-summary').textContent = ready ? connectionSummary() : '';
-    if (!ready) id('m2-copy-status').textContent = '';
-    id('m2-work').hidden = !ready || (view === 'machines' && !machines.size);
+    statuses.forEach((status, index) => pill(rows[index].lastElementChild, ...status));
+    id('ready-title').textContent = draft?.action === 'health' ? `${machine} passed its health check` : `${machine} is ready!`;
+    id('m4-verdict').textContent = latest?.verdict ?? '';
+    const verified = id('m4-verified-tools');
+    if (view === 'ready') {
+      verified.replaceChildren();
+      for (const tool of verifiedTools(tasks, checksPassed)) pill(appendText(verified, 'li', ''), tool.name, 'ok');
+    }
     const controls = id('m2-task-controls');
-    const home = view === 'machines' ? id('m2-task-logs') : id('m2-work');
-    if (controls.parentElement !== home) home.append(controls);
+    const parent = view === 'machine-detail' ? id('m2-task-logs') : id('m4-work-slot');
+    if (controls.parentElement !== parent) parent.append(controls);
+    const targets = tau('poc-targets').parentElement;
+    const targetSlot = session || view === 'ready' ? tau('step-task-fold') : id('m4-start-slot');
+    if (targets.parentElement !== targetSlot) targetSlot.append(targets);
     for (const node of document.querySelectorAll('[data-work-machine]')) {
       node.hidden = Boolean(machine && node.dataset.workMachine !== machine);
     }
-    machineList();
-    renderDashboard();
-    renderPlan();
+  }
+
+  function renderAction(screen) {
+    const slot = id('m4-task-action');
+    const button = slot.firstElementChild;
+    const approvalSelector = '[data-requirements-card], #tau-setup-approve, [data-bind], [data-ai-key-decision], [data-withdraw-reinstall], [data-operator-choice]';
+    const offered = screen === 'installing' ? [...document.querySelectorAll(approvalSelector)].filter(node =>
+      !node.closest('[hidden], details:not([open])') && (!node.closest('[data-on]') ||
+        node.closest('[data-on]').dataset.on.split(' ').includes(screen))) : [];
+    const first = offered.find(node => !node.disabled);
+    const card = first?.matches('[data-requirements-card]') ? first : first?.parentElement;
+    for (const node of document.querySelectorAll('.focused-approval')) {
+      if (node !== card || screen !== 'installing') node.classList.remove('focused-approval');
+    }
+    if (screen === 'installing') card?.classList.add('focused-approval');
+    const actions = [...document.querySelectorAll('#m2-work button.main-action, #m2-work [data-m2-start]')];
+    const action = screen === 'installing' && !card ? actions.find(node => !node.disabled && node.checkVisibility()) : undefined;
+    slot.hidden = !action;
+    button.textContent = action?.textContent ?? '';
+    button.onclick = action ? () => { action.click(); button.disabled = action.disabled; } : null;
+    button.disabled = !action;
+  }
+
+  function render() {
+    const screen = ceremony ? 'vault-seed' : ready ? view : report.state === 'none' ? 'vault-create' : 'vault-unlock';
+    const changed = body.dataset.screen !== screen;
+    body.dataset.screen = screen;
+    body.dataset.vaultState = ready ? 'open' : ceremony ? 'ceremony' : report.state ?? 'starting';
+    tau('store-state').textContent = ready ? 'Vault open' : ceremony ? 'Back up vault'
+      : report.state === 'locked' ? 'Vault locked' : report.state === 'none' ? 'Set up vault' : 'Opening vault';
+    id('vault-title').textContent = ceremony ? 'Save your recovery phrase' : report.state === 'none' ? 'Create your vault'
+      : report.state === 'locked' ? 'Unlock your vault' : 'Your vault';
+    const back = id('m4-back');
+    back.hidden = !ready || !backScreen();
+    back.textContent = view === 'machine-detail' ? '← Servers' : '← Back';
+    document.querySelector('.brand').hidden = !back.hidden;
+    id('m4-header-name').textContent = screen === 'machine-detail' ? machine ?? '' : '';
+    const steps = path === 'rent' ? rentSteps : pairSteps;
+    const step = steps.indexOf(screen) + 1;
+    id('m4-step').textContent = step ? `Step ${step} of ${steps.length}` : '';
+    const meter = id('m4-wizard-progress');
+    meter.hidden = !step;
+    meter.max = steps.length;
+    meter.value = step;
+    for (const syncAudience of syncAudiences) syncAudience();
+    renderServers();
+    renderBundle();
+    if (view === 'machine-detail') renderDashboard();
+    renderWork();
+    renderAction(screen);
+    if (ready) updateOffers();
+    id('m2-connection-summary').textContent = ready ? connectionSummary() : '';
+    const error = tau('step-machine-error').textContent;
+    id('m4-pair-confirm-error').textContent = ready ? error : '';
+    id('m4-pair-error').textContent = ready ? error : '';
+    id('m4-credit-presets').hidden = Boolean(pendingInvoice(report.credit));
+    id('m4-credit-invoice-action').hidden = Boolean(pendingInvoice(report.credit));
+    id('ai-credit-title').textContent = pendingInvoice(report.credit) ? 'Pay AI credit invoice' : 'Add AI credit';
+    if (changed && screen === 'ai-credit' && !pendingInvoice(report.credit)) setCreditAmount();
+    if (changed) {
+      const title = id(screen === 'home' && id('m4-empty-hero').hidden ? 'servers-title'
+        : screen.startsWith('vault-') ? 'vault-title'
+          : screen === 'machine-detail' ? 'm2-machine-name' : screen + '-title');
+      title?.focus({preventScroll: true});
+      window.scrollTo(0, 0);
+    }
   }
 
   return {
-    sync, render,
+    sync, render, hasUnstartedPlan,
     selectedMachine() { return machine; },
-    hasUnstartedPlan(name) { return draft && draft.machine === name && !draft.started; },
-    reviewPurchase() { purchaseReview = true; },
+    reviewPurchase() { path = 'rent'; reviewRequested = true; },
     approvePurchase(name) {
-      if (draft?.action === 'bundle' && mode === 'rent' && view === 'plan' && !confirmed(name)) {
-        draft.name = name;
-        rentalDraft = draft;
-      }
+      if (purchase().phase === 'terms_changed') return;
+      machine = name;
+      path = 'rent';
+      if (view === 'rent-confirm') setGoal('bundle');
     },
     enroll(name) {
-      if (machines.has(name)) {
-        machineName.setCustomValidity('Machine name already in use. Choose a new name.');
-        machineName.reportValidity();
+      if (target(name)) {
+        pairName.setCustomValidity('Server name already in use. Choose a new name.');
+        pairName.reportValidity();
         return false;
       }
-      if (view === 'setup' && mode === 'existing') {
+      if (view === 'pair-confirm') {
         if (enrollment) return false;
         enrollment = name;
       }
       return true;
     },
     startWork(name) {
-      if (draft?.machine === name) draft.starting = true;
+      if (draft?.machine === name) draft.started = true;
       machine = name;
-      go('plan', view !== 'plan');
+      // The next report updates the screen without rebuilding the start inputs mid-submit.
+      view = 'installing';
     },
     goalFor(name) {
       return draft?.machine === name && !work(name).session ? draftGoal() : undefined;

@@ -272,14 +272,7 @@ const renderSteps = store => {
     ...(!workingTasks.size ? taskControls('[data-poc-propose], [data-end-session], [data-delivery-check], [data-task] button, #tau-poc-targets button') : []),
   ]);
   restoreMainActions(retained);
-  const catalogueGroup = catalogue.parentElement;
-  const machineSlot = $('step-machine-action');
-  const earlierPurchase = purchase?.phase === 'handed_off'
-    || (!purchase?.phase && earlierPurchaseCount(purchase) && !purchase.closed?.startsWith('Stopped:'));
-  const promoteCatalogue = earlierPurchase && !purchase.selection
-    && !providerCatalogue && !catalogue.disabled && catalogue.classList.contains('main-action');
-  if (promoteCatalogue && catalogueGroup.parentElement !== machineSlot) machineSlot.append(catalogueGroup);
-  if (!promoteCatalogue && catalogueGroup.parentElement === machineSlot) $('step-machine-fold').before(catalogueGroup);
+
 };
 let renderedReport;
 let renderedReportJson;
@@ -2768,7 +2761,154 @@ const lightningMillisats = invoice => {
   if (invoice.currency !== 'BTC' || ![invoice.amount, invoice.tax].every(part => Number.isSafeInteger(part) && part >= 0)) return null;
   return {millisats: BigInt(invoice.amount) + BigInt(invoice.tax), currency: invoice.currency};
 };
-const invoiceControls = (parent, savedInvoice, expires, total, machineDeadline) => {
+// ISO/IEC 18004 model 2, level L. BOLT 11 allows uppercase for alphanumeric QR encoding.
+const invoiceQrMatrix = invoice => {
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+  if (!/^[a-z0-9]+$/i.test(invoice) || (invoice !== invoice.toLowerCase() && invoice !== invoice.toUpperCase())) return;
+  const text = invoice.toUpperCase();
+  const versionInfo = [
+    {version: 5, alignment: [6, 30], ecc: 26, groups: [[1, 108]]},
+    {version: 10, alignment: [6, 28, 50], ecc: 18, groups: [[2, 68], [2, 69]]},
+    {version: 20, alignment: [6, 34, 62, 90], ecc: 28, groups: [[3, 107], [5, 108]]},
+    {version: 40, alignment: [6, 30, 58, 86, 114, 142, 170], ecc: 30, groups: [[19, 118], [6, 119]]},
+  ];
+  const countBits = version => version < 10 ? 9 : version < 27 ? 11 : 13;
+  const dataLength = groups => groups.reduce((sum, [count, size]) => sum + count * size, 0);
+  const encodedBits = Math.floor(text.length / 2) * 11 + (text.length % 2) * 6;
+  const format = versionInfo.find(({version, groups}) => 4 + countBits(version) + encodedBits <= dataLength(groups) * 8);
+  if (!format) return;
+  const {version, alignment, ecc, groups} = format;
+  const capacity = dataLength(groups);
+  const bits = [];
+  const append = (word, n) => {
+    for (let bit = n - 1; bit >= 0; bit--) bits.push((word >>> bit) & 1);
+  };
+  append(2, 4);
+  append(text.length, countBits(version));
+  for (let i = 0; i < text.length; i += 2) {
+    const a = alphabet.indexOf(text[i]);
+    if (i + 1 < text.length) append(a * 45 + alphabet.indexOf(text[i + 1]), 11);
+    else append(a, 6);
+  }
+  append(0, Math.min(4, capacity * 8 - bits.length));
+  append(0, (8 - bits.length % 8) % 8);
+  const data = [];
+  for (let i = 0; i < bits.length; i += 8) data.push(bits.slice(i, i + 8).reduce((byte, bit) => byte * 2 + bit, 0));
+  for (let i = 0; data.length < capacity; i++) data.push(i % 2 ? 0x11 : 0xec);
+
+  // Build the Reed–Solomon generator and remainder over GF(256) for each block.
+  const multiply = (a, b) => {
+    let product = 0;
+    while (b) {
+      if (b & 1) product ^= a;
+      a = (a << 1) ^ (a & 0x80 ? 0x11d : 0);
+      b >>>= 1;
+    }
+    return product;
+  };
+  let generator = [1];
+  for (let i = 0, root = 1; i < ecc; i++, root = multiply(root, 2)) {
+    generator = [...generator, 0].map((value, index) => value ^ multiply(generator[index - 1] ?? 0, root));
+  }
+  const blocks = [];
+  const checks = [];
+  let offset = 0;
+  for (const [count, length] of groups) {
+    for (let i = 0; i < count; i++) {
+      const block = data.slice(offset, offset + length);
+      offset += length;
+      blocks.push(block);
+      const result = [...block, ...Array(ecc).fill(0)];
+      for (let j = 0; j < length; j++) {
+        const factor = result[j];
+        for (let k = 1; k <= ecc; k++) result[j + k] ^= multiply(generator[k], factor);
+      }
+      checks.push(result.slice(length));
+    }
+  }
+  const interleave = rows => rows[rows.length - 1].flatMap((_, index) => rows.flatMap(row => index < row.length ? [row[index]] : []));
+  const codewords = [...interleave(blocks), ...interleave(checks)];
+
+  const size = 4 * version + 17;
+  const cells = Array.from({length: size}, () => new Array(size).fill(null));
+  const square = (x, y, radius, color) => {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (cells[y + dy] && x + dx >= 0 && x + dx < size) {
+          cells[y + dy][x + dx] = color(Math.max(Math.abs(dx), Math.abs(dy)));
+        }
+      }
+    }
+  };
+  for (let i = 0; i < size; i++) cells[i][6] = cells[6][i] = i % 2 === 0;
+  for (const [x, y] of [[3, 3], [size - 4, 3], [3, size - 4]]) square(x, y, 4, distance => distance !== 2 && distance !== 4);
+  const last = alignment.at(-1);
+  for (const x of alignment) {
+    for (const y of alignment) {
+      if ((x === 6 && (y === 6 || y === last)) || (x === last && y === 6)) continue;
+      square(x, y, 2, distance => distance !== 1);
+    }
+  }
+  // Format bits for correction level L and mask 0.
+  const formatBit = bit => Boolean((0x77c4 >>> bit) & 1);
+  for (let i = 0; i <= 5; i++) cells[i][8] = formatBit(i);
+  cells[7][8] = formatBit(6);
+  cells[8][8] = formatBit(7);
+  cells[8][7] = formatBit(8);
+  for (let i = 9; i < 15; i++) cells[8][14 - i] = formatBit(i);
+  for (let i = 0; i < 8; i++) cells[8][size - 1 - i] = formatBit(i);
+  for (let i = 8; i < 15; i++) cells[size - 15 + i][8] = formatBit(i);
+  cells[size - 8][8] = true;
+  if (version >= 7) {
+    let remainder = version;
+    for (let i = 0; i < 12; i++) remainder = (remainder << 1) ^ ((remainder >>> 11) * 0x1f25);
+    const versionWord = (version << 12) | remainder;
+    for (let i = 0; i < 18; i++) {
+      const first = size - 11 + i % 3;
+      const second = Math.floor(i / 3);
+      cells[second][first] = cells[first][second] = Boolean((versionWord >>> i) & 1);
+    }
+  }
+  let bit = 0;
+  let upwards = true;
+  for (let right = size - 1; right > 0; right -= 2) {
+    if (right === 6) right = 5;
+    for (let row = 0; row < size; row++) {
+      const y = upwards ? size - 1 - row : row;
+      for (let x = right; x >= right - 1; x--) {
+        if (cells[y][x] !== null) continue;
+        const value = ((codewords[bit >>> 3] ?? 0) >>> (7 - bit % 8)) & 1;
+        cells[y][x] = Boolean(value ^ ((x + y) % 2 === 0));
+        bit++;
+      }
+    }
+    upwards = !upwards;
+  }
+  return cells;
+};
+
+const invoiceQr = invoice => {
+  const cells = invoiceQrMatrix(invoice);
+  if (!cells) return;
+  const canvas = document.createElement('canvas');
+  canvas.className = 'invoice-qr';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'Lightning invoice QR code');
+  const scale = 4;
+  const quiet = 4;
+  canvas.width = canvas.height = (cells.length + 2 * quiet) * scale;
+  const graphic = canvas.getContext('2d');
+  if (!graphic) return;
+  graphic.fillStyle = '#fff';
+  graphic.fillRect(0, 0, canvas.width, canvas.height);
+  graphic.fillStyle = '#000';
+  cells.forEach((row, y) => row.forEach((black, x) => {
+    if (black) graphic.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+  }));
+  return canvas;
+};
+
+const invoiceControls = (parent, savedInvoice, expires, total, machineDeadline, active = true) => {
   const wallet = document.createElement('a'); wallet.textContent = 'Open in wallet'; wallet.href = `lightning:${savedInvoice}`;
   if (machineDeadline !== undefined) {
     const guardExpired = event => {
@@ -2797,7 +2937,7 @@ const invoiceControls = (parent, savedInvoice, expires, total, machineDeadline) 
       guidance = `This invoice asks for ${actual} sat, less than the ${expected} sat price shown above.`;
     } else guidance = `This invoice asks for ${exactInvoiceSats(requested)} sat, more than the ${expected} sat shown here. Don't pay it.`;
   }
-  const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Copy';
+  const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Copy'; copy.setAttribute('aria-label', 'Copy invoice');
   copy.addEventListener('click', async () => {
     if (invoiceExpired(machineDeadline)) return;
     try { await navigator.clipboard.writeText(savedInvoice); copy.textContent = 'Copied'; }
@@ -2805,7 +2945,10 @@ const invoiceControls = (parent, savedInvoice, expires, total, machineDeadline) 
   });
   const remaining = document.createElement('span'); remaining.dataset.invoiceExpires = String(expires);
   remaining.textContent = `${Math.max(0, Math.ceil((expires - Date.now() / 1000) / 60))} minutes left`;
-  parent.append(wallet, ' ', copy, ' ', remaining);
+  const action = document.createElement('div'); action.className = active ? 'sticky-cta' : 'invoice-action'; action.append(wallet);
+  const qr = active && invoiceQr(savedInvoice);
+  if (qr) parent.append(qr);
+  parent.append(copy, ' ', remaining, action);
   if (guidance) paragraph(parent, guidance);
 };
 let providerCloseState = {purchase: {}, enabled: false};
@@ -2859,7 +3002,7 @@ const renderCredit = (store, enabled) => {
   const latest = invoices.at(-1);
   const unresolved = latest && !['paid', 'expired_unpaid', 'abandoned'].includes(latest.outcome);
   $('credit-invoice').disabled = !enabled || Boolean(unresolved);
-  $('credit-invoice').textContent = ['expired_unpaid','abandoned'].includes(latest?.outcome) ? 'New invoice' : credit?.account ? 'Add credit' : 'Get an invoice';
+  $('credit-invoice').textContent = ['expired_unpaid','abandoned'].includes(latest?.outcome) ? 'Get a new invoice' : 'Get payment invoice';
   $('credit-check').hidden = !credit?.account;
   $('credit-check').disabled = !enabled;
   $('credit-configure').disabled = !enabled || !credit?.can_start;
@@ -2885,7 +3028,10 @@ const renderCredit = (store, enabled) => {
   for (const invoice of invoices) {
     const row = document.createElement('section'); row.dataset.creditInvoice = invoice.id;
     paragraph(row, `${invoice.amount_sat} sat. ${({abandoned:'Invoice marked abandoned.',pending:'Waiting for external payment.',paid:'Payment seen; inference credit read.',expired_unpaid:'This invoice expired unpaid, according to the credit service.',unknown:'Payment status unknown.',seen:'Payment seen; balance not read yet.'})[invoice.outcome]}`);
-    if (!['paid', 'seen'].includes(invoice.outcome)) invoiceControls(row, invoice.bolt11, invoice.expires_at, {millisats: BigInt(invoice.amount_sat) * 1000n, currency: 'BTC'});
+    if (!['paid', 'seen', 'expired_unpaid', 'abandoned'].includes(invoice.outcome) && !invoiceExpired(invoice.expires_at * 1000)) {
+      invoiceControls(row, invoice.bolt11, invoice.expires_at, {millisats: BigInt(invoice.amount_sat) * 1000n, currency: 'BTC'},
+        invoice.expires_at * 1000, invoice === latest);
+    }
     slot.append(row);
   }
 };
@@ -3071,14 +3217,6 @@ const renderProvider = (store, enabled) => {
     while (names.has(`server-${number}`)) number += 1;
     $('provider-machine').value = `server-${number}`;
   }
-  if (!$('purchase-review-home')) {
-    const home = document.createElement('span'); home.id = 'tau-purchase-review-home';
-    $('purchase-review').before(home);
-  }
-  if (purchase.selection) {
-    if ($('purchase-review').parentNode !== $('purchase-review-slot')) $('purchase-review-slot').append($('purchase-review'));
-  } else if ($('purchase-review-home').nextSibling !== $('purchase-review')) $('purchase-review-home').after($('purchase-review'));
-  $('purchase-review-slot').hidden = store.state !== 'unlocked';
   if (!$('provider-origin').value && (store.provider_configuration?.origin ?? purchase.origin)) $('provider-origin').value = store.provider_configuration?.origin ?? purchase.origin;
   providerDisplayedOrigin = purchase.origin ?? null;
   providerDisplayedBilling = purchase.billing ? structuredClone(purchase.billing) : null;
@@ -3096,6 +3234,8 @@ const renderProvider = (store, enabled) => {
     $('provider-class').value = purchase.class_answer;
   }
   if (store.provider_catalogue) {
+    const previousOffer = $('provider-offer').value;
+    const previousImage = $('provider-image').value;
     providerCatalogue = store.provider_catalogue;
     const catalogue = $('provider-catalogue-view'); catalogue.replaceChildren();
     const offerSelect = $('provider-offer'); offerSelect.replaceChildren(new Option('Choose a fetched offer', ''));
@@ -3116,6 +3256,8 @@ const renderProvider = (store, enabled) => {
       const label = `${image.distribution} ${image.flavour} ${image.version}${unsupported ? ' — unsupported (requires a supported unencrypted image without console unlock)' : ''}`;
       const option = new Option(label, String(image.id)); option.disabled = unsupported; images.add(option);
     }
+    offerSelect.value = previousOffer;
+    images.value = previousImage;
     providerSelectionDirty = true; $('provider-approve-charge').checked = false;
   }
   $('provider-selection-form').hidden = !providerCatalogue;
@@ -3123,14 +3265,24 @@ const renderProvider = (store, enabled) => {
   if (store.provider_selection_reviewed || renewal) providerSelectionDirty = false;
   const selection = $('provider-selection-view'); selection.replaceChildren();
   if (purchase.selection) {
-    paragraph(selection, `Provider origin: ${purchase.origin}`);
-    const c = purchase.selection.charge;
-    paragraph(selection, `Recurring charge: ${readableMoney(c.amount, c.currency)} ${readableInterval(c.interval_amount, c.interval_type)}. Tax and processing fee are shown on the initial invoice.`);
     const selected = purchase.selection;
     const resources = selected.resources ?? selected.offer;
-    paragraph(selection, `${selected.offer.name}; ${selected.offer.region?.name ?? 'region not stated'}; ${selected.image.distribution} ${selected.image.flavour} ${selected.image.version}.`);
-    paragraph(selection, `${readableCpus(resources.cpu)}, ${readableSize(resources.memory)} memory (${resources.memory} bytes), ${readableSize(resources.disk_size ?? resources.disk)} disk (${resources.disk_size ?? resources.disk} bytes).`);
-    rawDetails(selection, purchase.selection, ['purchase', purchase.origin, purchase.account ?? null]);
+    const c = selected.charge;
+    const summary = document.createElement('dl');
+    for (const [label, text] of [
+      ['Server', `${selected.offer.name} · ${selected.offer.region?.name ?? 'Region unavailable'} · ${selected.image.distribution} ${selected.image.flavour} ${selected.image.version}`],
+      ['Specs', `${readableCpus(resources.cpu)} · ${readableSize(resources.memory)} memory · ${readableSize(resources.disk_size ?? resources.disk)} disk`],
+      ['Price', `${readableMoney(c.amount, c.currency)} ${readableInterval(c.interval_amount, c.interval_type)}`],
+    ]) {
+      const term = document.createElement('dt'); term.textContent = label;
+      const value = document.createElement('dd'); value.textContent = text;
+      summary.append(term, value);
+    }
+    selection.append(summary);
+    const details = detailFold(selection, 'Offer details', ['purchase-offer', purchase.machine ?? null]);
+    paragraph(details, `Provider origin: ${purchase.origin}`);
+    paragraph(details, 'Tax and processing fee are shown on the initial invoice.');
+    rawDetails(details, selected, ['purchase', purchase.origin, purchase.account ?? null]);
   }
   const progress = $('provider-progress'); progress.replaceChildren();
   refreshProviderInvoice = undefined;
@@ -3229,9 +3381,11 @@ const renderProvider = (store, enabled) => {
     }
     if (purchase.target) paragraph(progress, `The machine’s published host key is saved. Press Start session ${purchase.machine} below to continue setup.`);
   }
-  renderPurchaseHistory(progress, store);
+  const history = $('purchase-history');
+  history.replaceChildren();
+  renderPurchaseHistory(history, store);
   const canReview = !purchase.phase || ['approved', 'registered', 'terms_changed', 'handed_off'].includes(purchase.phase);
-  $('provider-approval-form').querySelector('button[type="submit"]').textContent = purchase.phase === 'terms_changed' ? 'Approve the new terms' : 'Approve and order this machine';
+  $('provider-approval-form').querySelector('button[type="submit"]').textContent = purchase.phase === 'terms_changed' ? 'Approve the new terms' : 'Order server';
   const chargeNote = entered ? 'With an account this page made for you, nothing is charged until you pay its first invoice yourself, in your wallet.' : 'Nothing is charged until you pay its first invoice yourself, in your wallet.';
   $('provider-approval-note').textContent = purchase.phase === 'terms_changed' ? `This records the new terms only. Then press Create the server to order the machine. ${chargeNote}` : `Approving orders this machine from the provider now. ${chargeNote}`;
   for (const control of $('provider-selection-form').elements) control.disabled = !enabled || !canReview;
@@ -3242,7 +3396,9 @@ const renderProvider = (store, enabled) => {
   providerCloseState = {purchase, enabled};
   updateProviderClose();
   $('provider-resume').textContent = ['approved', 'registered'].includes(purchase.phase) ? 'Create the server' : 'Check the order again';
-  $('provider-resume').hidden = !purchase.phase || purchase.phase === 'handed_off';
+  $('provider-resume').hidden = !purchase.phase || ['handed_off', 'email_verification', 'initial_invoice', 'payment_readiness'].includes(purchase.phase);
+  $('provider-resume').classList.toggle('primary', !$('provider-resume').hidden);
+  $('provider-invoice').classList.toggle('primary', purchase.phase === 'initial_invoice');
   $('provider-resume').disabled = !enabled || !purchase.phase;
   $('provider-invoice').hidden = purchase.phase !== 'initial_invoice';
   $('provider-invoice').disabled = !enabled || purchase.phase !== 'initial_invoice' || !purchase.billing;
@@ -3470,6 +3626,7 @@ const renderPoc = (store) => {
       button.disabled = !enabled || (kind === 'poc_bind' && (useCredit ? !store.credit?.can_start : !store.poc_configuration?.configuration));
       button.textContent = `${label} ${target.machine}`;
       if (kind === 'poc_bind') button.dataset.m2Start = '';
+      else button.dataset.m4PublicKeys = '';
       button.addEventListener('click', () => {
         button.disabled = true;
         if (kind === 'poc_bind') workspace.startWork(target.machine);

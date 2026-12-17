@@ -40,7 +40,7 @@ async function browserCheck() {
   const children = new Set();
   let page;
   try {
-    page = await serveBrowserHarness(root, scratch, children).browserFor(fixture, join(scratch, 'profile'));
+    page = await serveBrowserHarness(root, scratch, children).browserFor(fixture, join(scratch, 'profile'), {captureIssues: true});
     const wait = (expression, label) => page.wait(expression, 90000)
       .catch(() => { throw Error(label); });
     const taskFor = prefix => `reports.at(-1)?.tasks?.find(t=>t.machine===${JSON.stringify(machine)} && t.goal?.startsWith(${JSON.stringify(prefix)}))`;
@@ -54,30 +54,35 @@ async function browserCheck() {
     await page.invoke(() => {
       document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = 'day two lab vault';
     });
+    await page.screen('vault-create');
     await page.tap('#tau-create');
+    await page.screen('vault-seed');
     await page.tap('#tau-seed-backup-answer');
     await page.tap('#tau-seed-backup-skip');
+    await page.screen('home');
     await page.tap('#m2-existing');
+    await page.screen('pair-connect');
     const observed = await page.invoke((code, name) => {
       const field = document.querySelector('#tau-poc-pairing-code');
       field.value = code;
       field.dispatchEvent(new Event('input', {bubbles: true}));
       document.querySelector('#tau-poc-machine').value = name;
       document.querySelector('#tau-poc-elevation').value = 'sudo -n';
-      document.querySelector('#tau-poc-class').value = 'no';
       const value = part => document.querySelector('#tau-poc-' + part).value;
       return {host:value('host'), port:Number(value('port')), user:value('user'), pin:value('pin')};
     }, pairing, machine);
     assert.deepEqual(observed, expected);
+    await page.tap('#m4-pair-next');
+    await page.screen('pair-confirm');
+    await page.tap('[name=poc-audience][value=no]');
     await page.tap('#tau-poc-approve-existing');
     await page.tap('#tau-poc-approve-access');
     await page.tap('#tau-poc-target-form button[type=submit]');
-    await wait("reports.at(-1)?.poc_targets?.some(t=>t.machine==='machine-a') && document.body.dataset.view==='plan'",
+    await wait("reports.at(-1)?.poc_targets?.some(t=>t.machine==='machine-a')",
       'Existing machine was not saved');
-    await page.invoke(selector => [...document.querySelectorAll(selector + ' button')]
-      .find(button => button.textContent === 'Show public keys machine-a').click(), card);
-    const keys = await wait("reports.at(-1)?.poc_keys?.authorized_keys", 'No SSH public key for the enrolled machine');
-    inside(['/usr/local/bin/lab-control', 'install-key'], keys + '\n');
+    await page.screen('pair-goal');
+    await page.tap('#m4-pair-goal-next');
+    await page.screen('ai-credit');
     await page.invoke((url, value) => {
       document.querySelector('#tau-poc-endpoint').value = url;
       document.querySelector('#tau-poc-model').value = 'fixture-a';
@@ -85,6 +90,10 @@ async function browserCheck() {
       document.querySelector('#tau-poc-inference-form').requestSubmit();
     }, fixture.settings.chat_endpoint, fixture.inference);
     await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
+    await page.screen('installing');
+    await page.tap(card + ' [data-m4-public-keys]');
+    const keys = await wait("reports.at(-1)?.poc_keys?.authorized_keys", 'No SSH public key for the enrolled machine');
+    inside(['/usr/local/bin/lab-control', 'install-key'], keys + '\n');
     await page.tap(start);
     await page.tap('[data-requirements-decision=approve]');
     const initial = await done(selectors.install);
@@ -94,15 +103,17 @@ async function browserCheck() {
       await wait(`!reports.at(-1)?.sessions?.some(s=>s.identity===${JSON.stringify(task.start_session)} && s.session_state!=='ended')`,
         'The work session stayed open');
     };
+    await page.screen('ready');
     await end(initial);
+    await page.tap('#m4-open-server');
     console.log('PASS existing machine paired, approved and verified over SSH');
 
     fault('break-config');
-    await page.tap('.view-nav [data-go=machines]');
-    await page.tap('#m2-machine-picker [data-machine-name="machine-a"]');
+    await page.screen('machine-detail');
     await page.tap('[data-maintenance=repair]');
     assert.match(await page.evaluate("document.querySelector('#m2-goal-text').textContent"), /approve the exact change/);
     assert.equal(await page.evaluate("document.querySelector('#m2-progress li:last-child span').textContent"), 'To do');
+    await page.screen('installing');
     await page.tap(start);
     const approve = '[data-operator-choice][data-choice="Approve repair"]';
     await wait(`document.querySelector(${JSON.stringify(approve)})?.checkVisibility()`, 'Repair approval was not offered');
@@ -115,18 +126,23 @@ async function browserCheck() {
     assert.equal(inside(['systemctl', 'is-active', 'demo-harness.service']), 'active');
     assert.equal(inside(['cat', '/etc/demo-harness/port']), '8080');
     assert.equal(inside(['sh', '-c', 'cat /etc/demo-harness/port.before-repair.*']), 'invalid');
+    await page.screen('ready');
     await end(repaired);
-    await page.tap('.view-nav [data-go=machines]');
+    await page.tap('#m4-open-server');
+    await page.screen('machine-detail');
     assert.match(await page.evaluate("document.querySelector('#m2-machine-latest').textContent"), /Latest check · Delivered/);
     console.log('PASS diagnosis waited for the repair approval and verified the restored service');
 
     await page.tap('[data-maintenance=health]');
+    await page.screen('installing');
     await page.tap(start);
     const health = await done(selectors.health);
     assert.equal(health.verdict, delivered);
     assert.equal(new Set([initial.id, repaired.id, health.id]).size, 3);
     assert.ok(await page.evaluate(`Boolean(reports.at(-1)?.tasks?.some(t=>t.id===${JSON.stringify(initial.id)}))`));
+    await page.screen('ready');
     await end(health);
+    assert.deepEqual(page.issues, [], 'no console, CSP, browser or uncaught page errors');
     console.log('PASS a new health check retained the earlier work');
   } finally {
     try {
@@ -145,10 +161,10 @@ if (process.argv.length === 3 && process.argv[2] === '--browser') {
 } else {
   assert.equal(process.argv.length, 2, 'Usage: node scripts/check-m3-day2.mjs');
   const list = () => command('docker', [...docker, 'ps', '--all', '--filter', label, '--format', '{{.Names}}']);
-  assert.equal(list(), '', 'Expected zero dev lab containers before the proof');
+  const before = list().split('\n').sort();
   const lab = spawnSync('scripts/dev-lab.sh', ['smoke'], {cwd: root, stdio:'inherit',
     env:{...process.env, TAU_DEV_LAB_DAY2:'1'}});
-  assert.equal(list(), '', 'Disposable containers were left behind');
+  assert.deepEqual(list().split('\n').sort(), before, 'Disposable containers were left behind');
   assert.equal(lab.status, 0, 'Day-2 lab did not pass');
   console.log('PASS Day-2 repair through the disposable lab (0 sat)');
 }

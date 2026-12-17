@@ -1,20 +1,25 @@
 // Offline page render regression: real DOM/CSS at phone widths, no worker or service calls.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFile, writeFile, mkdtemp, rm} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
+import {assertMobileLayout} from './serve-browser.mjs';
 
 const boot = await readFile('www/boot.js', 'utf8');
-const prefix = boot.slice(0, boot.indexOf('\nlet worker;')).replace(/^import .*;\n/m, '');
+// The fixture matrix was independently encoded as Model 2, version 5-L, mask 0.
+const qrSource = boot.slice(boot.indexOf('const invoiceQrMatrix ='), boot.indexOf('const invoiceQr ='));
+const qr = new Function(`${qrSource} return invoiceQrMatrix('lnbc1fixtureinvoice');`)();
+assert.equal(createHash('sha256').update(Buffer.from(qr.flat().map(Number))).digest('hex'),
+  'a3208c61a6e68a9dc60b00669d1fd8cd848e62486eb31cb43ef6f5f3df56ef2e', 'QR encodes the complete invoice');
+const prefix = boot.slice(0, boot.indexOf('\nlet worker;')).replace(/^import .*;\n/m, '').replaceAll('import.meta.url', 'location.href');
 const workspace = (await Promise.all(['goals', 'pairing', 'workspace'].map(name => readFile(`www/ui/${name}.js`, 'utf8'))))
   .map(source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
 const styles = await readFile('www/styles.css', 'utf8');
 const html = (await readFile('www/index.html', 'utf8'))
-  .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '')
-  .replace('<script type="module" src="boot.js"></script>', '')
-  .replace('<link rel="stylesheet" href="styles.css">', () => `<style>${styles}</style>`);
+  .replace('<script type="module" src="boot.js"></script>', '');
 function checkCard(expectedWidth) {
   if (innerWidth !== expectedWidth) throw Error(`wrong phone viewport: ${innerWidth}`);
   const check = (ok, label) => { if (!ok) throw Error(label); };
@@ -34,7 +39,6 @@ function checkCard(expectedWidth) {
   const card = () => document.querySelector('[data-task="task-a"]');
   const rows = () => [...card().querySelectorAll('p')].map(p => p.textContent);
   const button = text => [...card().querySelectorAll('button')].find(b=>b.textContent===text);
-  document.querySelector('.view-nav [data-go="plan"]').click();
   $('progress').closest('details').open = true;
   const renderCard = () => render(store, true);
   const measure = () => ({nodes:card().querySelectorAll('*').length, status:card().querySelector('[data-task-status]').getBoundingClientRect().height,
@@ -44,6 +48,7 @@ function checkCard(expectedWidth) {
   let created = 0;
   document.createElement = (...args) => { created++; return createElement(...args); };
   renderCard();
+  assertMobileLayout();
   check(!rows().some(s=>s.startsWith('Ran: ')), 'raw commands start folded');
   check(card().dataset.completedCommands==='15', 'numeric harness fallback count');
   check(card().querySelectorAll('details')[0].open===false, 'completed steps start folded');
@@ -190,7 +195,7 @@ function checkDemoPage() {
     goal:{text:'Install a small service',source:'operator'},standing_modes:[],
     pending_requirements:{candidate:'candidate-a',proposal:{kind:'declaration',machine:'demo-machine',declaration}}};
   const store = {state:'unlocked',seed_backup_stage:'inactive',lifecycle_state:'running',lifecycle_generation:1,
-    provider_configuration:{key_set:true},procurement:{phase:'email_verification'},
+    provider_configuration:{key_set:true,recorded:true},procurement:{phase:'email_verification'},
     setup:[{entry:{machine:'demo-machine',vendor:'provider',product:'small',region:'test',cost:{amount:'100',unit:'sat',period:'month'}},
       class:'single-purpose',answer:'no',access:{},declaration:null}],sessions:[session],tasks:[]};
   const report = () => render(structuredClone(store), true);
@@ -198,12 +203,19 @@ function checkDemoPage() {
   const rejection = () => document.querySelector('[data-requirements-decision="reject"]');
   const decisions = () => sent.filter(request => request.requirements_answer);
   try {
+    const procurement = store.procurement;
+    store.procurement = {};
     report();
-    document.querySelector('.view-nav [data-go="setup"]').click();
+    if (document.body.dataset.screen !== 'home') document.getElementById('m4-back').click();
+    document.getElementById('m4-add').click();
+    document.getElementById('m2-new').click();
+    assertMobileLayout();
     const fetchButton = $('provider-catalogue');
     check(!$('step-machine-fold').open && !fetchButton.closest('details') && fetchButton.checkVisibility(),
-      'fetch is visible with no offers and Machine options closed, even when another machine action is offered');
-    document.querySelector('.view-nav [data-go="plan"]').click();
+      'fetch is visible when offers are unavailable and provider options are closed');
+    store.procurement = procurement;
+    workspace.approvePurchase('demo-machine');
+    report();
     const first = approval(), firstReject = rejection();
     report();
     check(approval() === first && rejection() === firstReject, 'identical reports keep both requirements button nodes');
@@ -283,11 +295,14 @@ function checkDemoPage() {
       status:'complete',verdict:'Delivered (service and TCP checks only)',
     }}];
     report();
-    document.querySelector('.view-nav [data-go="machines"]').click();
+    if (document.body.dataset.screen !== 'home') document.getElementById('m4-back').click();
     document.querySelector('[data-machine-name="saved-machine"]').click();
+    assertMobileLayout();
     document.getElementById('m2-continue').click();
+    assertMobileLayout();
     const checks = () => document.querySelector('[data-progress-step="checks"]').dataset.progressState;
     check(checks() === 'done', 'selected machine keeps its result outside the recent task window');
+    document.getElementById('m4-open-server').click();
     document.querySelector('[data-maintenance="repair"]').click();
     check(checks() === 'todo', 'a fresh repair plan does not reuse the selected machine’s old result');
     store.state = 'locked'; report();
@@ -301,21 +316,34 @@ function checkDemoPage() {
 const directory = await mkdtemp(join(tmpdir(), 'quietprog-card-'));
 try {
   // A file URL, stubbed fetch and Worker, and disabled browser networking keep this check offline.
-  const script = `globalThis.setInterval=()=>0; globalThis.Worker=class {postMessage(){}}; globalThis.fetch=async()=>({ok:false});\n${workspace}\n${prefix}\nconst worker=firstWorker;\n${checkCard.toString()}\n${checkDemoPage.toString()}\nglobalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage()});`;
+  const script = `window.addEventListener('DOMContentLoaded', () => {
+    globalThis.setInterval=()=>0; globalThis.Worker=class {postMessage(){}}; globalThis.fetch=async()=>({ok:false});
+    ${workspace}
+${prefix}
+const worker=firstWorker;
+    ${checkCard.toString()}
+${checkDemoPage.toString()}
+${assertMobileLayout.toString()}
+    globalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage(),layout:assertMobileLayout()});
+  });`;
   const file = join(directory,'card.html');
-  await writeFile(file,html.replace('</body>',()=>`<script type="module">${script.replace(/<\/script/gi,'<\\/script')}</script></body>`));
+  await writeFile(file,html);
+  await writeFile(join(directory,'styles.css'),styles);
   const failures=[];
   for (const width of [320,390,430]) {
     const args=['--headless','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND','--user-data-dir='+join(directory,'profile-'+width),'--remote-debugging-pipe','about:blank'];
     const child=spawn(process.env.CHROME??'/var/tmp/tau-web-manager/ggw14/tools/chromium/bin/chromium',args,{stdio:['ignore','ignore','ignore','pipe','pipe']});
     const stopped=new Promise(resolve=>child.once('exit',resolve));
     let sequence=0, buffer=''; const calls=new Map();
+    const issues=[];
     const timeout=setTimeout(()=>child.kill('SIGKILL'),20000);
     child.stdio[4].on('data',chunk=>{
       buffer+=chunk;
       let end;
       while ((end=buffer.indexOf('\0'))!==-1) {
         const message=JSON.parse(buffer.slice(0,end)); buffer=buffer.slice(end+1);
+        if (message.method === 'Runtime.exceptionThrown' || message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error'
+            || message.method === 'Log.entryAdded' && message.params.entry.level === 'error') issues.push(message.params?.exceptionDetails?.exception?.description?.split('\n', 1)[0] ?? message.method);
         if (calls.has(message.id)) {
           const {resolve,reject}=calls.get(message.id); calls.delete(message.id);
           message.error?reject(Error(JSON.stringify(message.error))):resolve(message.result);
@@ -331,11 +359,15 @@ try {
       const {targetId}=await call('Target.createTarget',{url:'about:blank'});
       const {sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
       await call('Page.enable',{},sessionId);
+      await call('Runtime.enable',{},sessionId);
+      await call('Log.enable',{},sessionId);
+      await call('Page.addScriptToEvaluateOnNewDocument',{source:script},sessionId);
       await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true},sessionId);
       await call('Page.navigate',{url:pathToFileURL(file).href},sessionId);
       const result=await call('Runtime.evaluate',{expression:`new Promise(resolve=>{const run=()=>{try{resolve(runQuietCardCheck(${width}));}catch(error){resolve({error:error.stack});}};if(document.readyState==='complete')run();else addEventListener('load',run,{once:true});})`,awaitPromise:true,returnByValue:true},sessionId);
       assert.equal(result.exceptionDetails,undefined,JSON.stringify(result.exceptionDetails));
       if (result.result.value?.error) failures.push({width,error:result.result.value.error});
+      if (issues.length) failures.push({width,issues});
       console.log(JSON.stringify({width,...result.result.value}));
     } finally {child.kill('SIGTERM'); await stopped; clearTimeout(timeout);}
 

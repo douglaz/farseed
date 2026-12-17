@@ -3,47 +3,34 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Farseed</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
 <script type="module" src="boot.js"></script>
 </head>
-<body data-view="home" data-destination-mode="rent">
+<body data-screen="vault-unlock">
+<div class="app-shell">
 <header class="top-bar">
-<div class="app-width top-bar-content">
-<button class="brand" type="button" data-go="home"><span class="brand-mark" aria-hidden="true">F</span> Farseed</button>
-<div id="tau-lifecycle-line"><span id="tau-store-state" class="pill" role="status"></span>
-<button id="tau-lock" type="button" hidden>Lock</button></div>
-<button id="m2-theme" class="theme-toggle" type="button" aria-label="Switch to dark theme"><span aria-hidden="true">◐</span></button>
+<div class="top-bar-content">
+<span class="brand"><span class="brand-mark" aria-hidden="true">F</span> Farseed</span>
+<button id="m4-back" class="header-button" type="button" hidden>← Back</button>
+<span id="m4-header-name"></span>
+<div class="header-right">
+<span id="m4-step"></span>
+<div id="tau-lifecycle-line"><span id="tau-store-state" class="sr-only" role="status"></span>
+<button id="tau-lock" class="text-pill" type="button" hidden>Lock</button></div>
+<button id="m2-theme" class="theme-toggle" type="button" aria-label="Switch to light theme"><span aria-hidden="true">◐</span></button>
 </div>
+</div>
+<progress id="m4-wizard-progress" hidden aria-label="Wizard progress"></progress>
 </header>
-<main class="app-width">
-<nav class="view-nav" aria-label="Main navigation">
-<button type="button" data-go="home" aria-current="page">Home</button>
-<button type="button" data-go="setup">Setup</button>
-<button type="button" data-go="plan">Plan</button>
-<button type="button" data-go="machines">Machines</button>
-</nav>
+<main>
 <p id="tau-loading" role="status" aria-label="Loading the app"><span id="tau-loading-text">Loading the app…</span></p>
-<section id="m2-home" data-screen="home" aria-labelledby="m2-home-title">
-<div class="intro">
-<h1 id="m2-home-title" tabindex="-1">What would you like to do?</h1>
-<p>Set up your AI tools on a server you control.</p>
-</div>
-<div class="home-actions">
-<button class="action-card primary" id="m2-new" type="button"><strong>Set up my AI server</strong><span>Start with the Standard AI Bundle</span></button>
-<button class="action-card" id="m2-existing" type="button"><strong>Connect an existing machine</strong><span>Use a VPS or a server in your home lab</span></button>
-</div>
-<section id="m2-home-machines-card" class="step" aria-labelledby="m2-home-machines-title">
-<h2 id="m2-home-machines-title">Your machines</h2>
-<div id="m2-home-machines"><p>Open your vault to see your machines.</p></div>
-</section>
-</section>
-<section id="tau-store" aria-live="polite" inert>
+<section id="tau-store" data-on="vault-unlock vault-create vault-seed" aria-live="polite" inert>
 <section class="step vault-card" data-step="store">
-<h2>Your vault</h2>
-<p id="m2-vault-prompt" class="vault-prompt" role="status" hidden></p>
+<h1 id="vault-title" tabindex="-1">Your vault</h1>
+<div class="vault-fields" data-on="vault-unlock vault-create">
 <p id="tau-step-store-status" class="step-status"></p>
 <p id="tau-step-store-error" class="step-error" role="status"></p>
 <div id="tau-step-store-action"></div>
@@ -53,163 +40,137 @@
 <p id="tau-passphrase-field" hidden><label>Passphrase <input id="tau-passphrase" type="password" autocomplete="current-password" enterkeyhint="go"></label></p>
 <p id="tau-passphrase-warning" hidden></p>
 <p id="tau-confirm-field" hidden><label>Confirm <input id="tau-confirm" type="password" autocomplete="new-password" enterkeyhint="go"></label></p>
-<button id="tau-create" type="button" hidden>Create vault</button>
-<button id="tau-unlock" type="button" hidden>Unlock vault</button>
+<div class="sticky-cta" id="vault-actions">
+<button class="primary" id="tau-create" type="button" hidden>Create vault</button>
+<button class="primary" id="tau-unlock" type="button" hidden>Unlock vault</button>
+</div>
 <details id="tau-store-disclosure-slot"><summary>About locking and saved work</summary>
 <p id="tau-lifecycle-disclosure">Switching apps or locking the screen can leave your keys and account unlocked in memory indefinitely. Approved work, including disk wipes, may continue unseen or after a reload without asking again. End stops new work; Lock pauses it and keeps each session’s machine. Remote work already accepted can continue after End. Your phone can freeze or close this page without warning.</p>
 </details>
 
+<details id="tau-step-store-fold"><summary>Vault options</summary>
+<details id="tau-harness-details"><summary>Details</summary><p id="tau-status" role="status">Starting the harness…</p></details>
+</details>
+</div>
 <section id="tau-seed-backup" hidden aria-label="Seed-backup ceremony">
 <p id="tau-seed-backup-state"></p>
 <div id="tau-seed-backup-words-slot"></div>
-<button id="tau-seed-backup-answer" type="button" hidden>I wrote them down: hide the words</button>
+<div class="sticky-cta"><button class="primary" id="tau-seed-backup-answer" type="button" hidden>I wrote them down: hide the words</button></div>
 <div id="tau-seed-backup-entry" hidden>
 <label>Re-enter all twelve words <textarea id="tau-seed-backup-input" autocomplete="OFF" spellcheck="FALSE" autocapitalize="none"></textarea></label>
-<button id="tau-seed-backup-check" type="button">Check all twelve words</button>
 <button id="tau-seed-backup-skip" type="button">Skip the re-entry check</button>
+<div class="sticky-cta"><button class="primary" id="tau-seed-backup-check" type="button">Check all twelve words</button></div>
 </div>
 </section>
-<details id="tau-step-store-fold" open><summary>Vault options</summary>
-<button id="tau-redisplay" type="button" hidden>Show seed backup again</button>
+</section>
+</section>
 
-</details>
+<div id="tau-poc" inert data-on="home add-server rent-server rent-confirm rent-pay ai-credit pair-connect pair-confirm pair-goal installing ready machine-detail">
+<section id="m2-home" data-on="home add-server">
+<div id="m4-empty-hero" class="intro" data-on="home">
+<h1 id="home-title" tabindex="-1">Your AI server, under your control.</h1>
+<p>Run your AI tools on a private machine.</p>
+</div>
+<div class="intro" data-on="add-server"><h1 id="add-server-title" tabindex="-1">Add a server</h1></div>
+<div class="home-actions" id="m4-server-choices">
+<button class="action-card featured" id="m2-new" type="button">
+<strong>Set up a new AI server <span class="pill" data-tone="ok">Fastest</span></strong>
+<span>Rent a cloud server with Bitcoin and set up your tools.</span></button>
+<button class="action-card" id="m2-existing" type="button">
+<strong>Connect a server I already have</strong><span>Pair a Linux server with one command.</span></button>
+</div>
+<section id="m2-home-machines-card" data-on="home" hidden>
+<h1 id="servers-title" tabindex="-1">Your servers</h1>
+<div id="m2-home-machines"></div>
+<div class="sticky-cta"><button class="primary" id="m4-add" type="button">+ Add a server</button></div>
+</section>
+<details data-on="home" id="m4-vault-options"><summary>Vault settings</summary>
+<button id="tau-redisplay" type="button" hidden>Show recovery phrase again</button>
 <p id="tau-persist" role="status" hidden></p>
-<details id="tau-harness-details" open><summary>Details</summary><p id="tau-status" role="status">Starting the harness…</p></details>
-</section>
-</section>
-
-<div id="tau-poc" inert>
-<section id="m2-setup" data-screen="setup" aria-labelledby="m2-setup-title">
-<div class="intro">
-<h1 id="m2-setup-title" tabindex="-1">Set up your AI tools</h1>
-<p>Choose what you want to install and where it should run.</p>
-</div>
-<section class="step bundle" aria-labelledby="m2-bundle-title">
-<h2 id="m2-bundle-title">Standard AI Bundle</h2>
-<p>Installs your selected tools together, with Hermes configured as the default mobile assistant.</p>
-<ul id="m2-bundle-tools" class="chips" aria-label="Selected tools"></ul>
-<details id="m2-customize"><summary>Customize included tools (optional)</summary>
-<fieldset><legend>Include at least one tool</legend>
-<label><input type="checkbox" name="bundle-tool" value="hermes" checked>Hermes</label>
-<label><input type="checkbox" name="bundle-tool" value="openclaw" checked>OpenClaw</label>
-<label><input type="checkbox" name="bundle-tool" value="claude-code" checked>Claude Code</label>
-<label><input type="checkbox" name="bundle-tool" value="codex" checked>Codex</label>
-<label><input type="checkbox" name="bundle-tool" value="antigravity" checked>Antigravity</label>
-</fieldset>
-<label>Anything else you’d like set up? <textarea id="m2-custom-goal" maxlength="1200" placeholder="Optional"></textarea></label>
-<p id="m2-bundle-notice" class="step-error" role="status"></p>
 </details>
 </section>
-<fieldset class="destination"><legend>Where should it run?</legend>
-<div class="segments">
-<label><input type="radio" name="m2-destination" value="rent" checked>Rent a new server</label>
-<label><input type="radio" name="m2-destination" value="existing">Existing machine</label>
-</div>
-</fieldset>
-<button id="m2-review-saved" class="primary" type="button" data-screen="setup" data-destination="existing" hidden>Review setup plan</button>
-</section>
-<section id="m2-plan" data-screen="plan" aria-labelledby="m2-plan-title">
-<div class="intro"><h1 id="m2-plan-title" tabindex="-1">Review &amp; approve</h1></div>
-<section class="step plan-summary">
-<h2 id="m2-plan-action">Standard AI Bundle</h2>
-<p id="m2-plan-target"></p>
-<ul id="m2-plan-tools" class="chips" aria-label="Tools in the plan"></ul>
-<p id="m2-plan-approvals"></p>
-<button type="button" id="m2-open-setup" data-go="setup">Choose a machine</button>
-<details id="m2-plan-goal"><summary>Goal sent when you start</summary><p id="m2-goal-text"></p></details>
-</section>
-<section class="step" aria-label="Work progress">
-<h2>Progress</h2>
-<ol id="m2-progress" class="progress-list">
-<li>Connect <span class="pill"></span></li>
-<li>Install &amp; Configure <span class="pill"></span></li>
-<li>Verify Health <span class="pill"></span></li>
-</ol>
-<details><summary>Detailed progress</summary>
-<ol id="tau-progress" aria-label="Where you are" hidden></ol>
-</details>
-</section>
-</section>
-<section id="m2-machines" data-screen="machines" aria-labelledby="m2-machines-title">
-<div class="intro"><h1 id="m2-machines-title" tabindex="-1">Your machines</h1></div>
-<div id="m2-machine-picker"></div>
-<section id="m2-dashboard" class="step" hidden aria-labelledby="m2-machine-name">
-<h2 id="m2-machine-name"></h2>
-<p id="m2-machine-summary"></p>
-<p id="m2-machine-live" class="pill"></p>
-<p id="m2-machine-latest" hidden></p>
-<div><button id="m2-continue" type="button" hidden>Open work plan</button></div>
-<h3>Bundle tools</h3>
-<ul id="m2-machine-tools" class="tool-status"></ul>
-<h3>Maintenance</h3>
-<div class="quick-actions">
-<button type="button" class="primary" data-maintenance="repair">Diagnose &amp; Repair</button>
-<button type="button" data-maintenance="health">Check Health</button>
-<button type="button" data-maintenance="bundle">Manage Tools</button>
-</div>
-<p id="m2-active-work"></p>
-</section>
-</section>
-<section class="step" data-step="machine" data-screen="setup plan">
-<h2>Server and connection</h2>
-<p id="tau-step-machine-status" class="step-status"></p>
+<section id="m4-machine" data-step="machine" data-on="rent-server rent-confirm rent-pay installing">
+<h1 data-on="rent-server" id="rent-server-title" tabindex="-1">Choose a server</h1>
+<h1 data-on="rent-confirm" id="rent-confirm-title" tabindex="-1">Review your order</h1>
+<h1 data-on="rent-pay" id="rent-pay-title" tabindex="-1">Pay for your server</h1>
+<p id="tau-step-machine-status" class="sr-only"></p>
 <p id="tau-step-machine-error" class="step-error" role="status"></p>
-<div data-screen="plan" data-destination="rent">
-<p id="tau-provider-entered-note" hidden>This is a provider account you entered yourself. This page can't see or stop what the account pays by itself, such as a saved payment method or credit the provider applies automatically.</p>
-<div id="tau-provider-stop-notice" hidden></div>
-<button id="tau-provider-stop" type="button" hidden>Stop this purchase</button>
 <div id="tau-step-machine-action"></div>
-<div id="tau-provider-progress" aria-live="polite"></div>
-<div id="tau-purchase-review-slot"></div>
-<section id="tau-setup" hidden aria-label="Setup machines"></section>
-</div>
-<div class="requires-store" data-screen="setup" data-destination="rent" hidden>
-<h3>Choose a server</h3>
-<button id="tau-provider-catalogue" class="primary" type="button" hidden disabled>Load server offers</button>
+<div data-on="rent-server" class="requires-store" hidden>
+<div class="step compact-line"><div><h2>Standard AI Bundle</h2><p id="m4-bundle-summary"></p></div>
+<button id="m4-edit-bundle" type="button">Edit</button></div>
+<button id="tau-provider-catalogue" type="button" hidden disabled>Load server offers</button>
 <form id="tau-provider-selection-form" hidden>
-<p><label>Server offer <select id="tau-provider-offer" required><option value="">Choose an offer</option></select></label></p>
+<div id="m4-offer-cards" class="stack" aria-label="Server offers"></div>
+<p class="sr-only"><label>Server offer <select id="tau-provider-offer" required><option value="">Choose an offer</option></select></label></p>
 <p><label>Operating system <select id="tau-provider-image" required><option value="">Choose an image</option></select></label></p>
 <details id="m2-resources" hidden><summary>Technical details &amp; custom sizing</summary>
 <p id="tau-provider-resources-field" hidden><label>Custom resources JSON (custom offers only; bytes for memory/disk) <textarea id="tau-provider-resources" autocomplete="off" spellcheck="false">{}</textarea></label></p>
 </details>
-<button type="submit">Review server and price</button>
+<div class="sticky-cta"><button class="primary" type="submit">Continue</button></div>
 </form>
 </div>
-<div class="requires-store" data-screen="setup" data-destination="existing" hidden>
-<p id="m2-selected-machine" hidden></p>
-<section id="tau-existing-machine" aria-label="Connect your machine">
-<h3>Connect your machine</h3>
-<p>Run this command on your machine from a trusted console or an SSH connection you already trust.</p>
-<pre id="m2-pair-command">curl -fsS https://raw.githubusercontent.com/douglaz/farseed/main/scripts/pair-machine.sh -o farseed-pair-machine.sh &amp;&amp; sh farseed-pair-machine.sh</pre>
-<button id="m2-copy-pair-command" type="button">Copy pairing command</button>
-<p id="m2-pair-copy-status" role="status"></p>
-<p>Paste the output below or enter your connection details manually. Get the Ed25519 fingerprint from your trusted console or operator.</p>
-<form id="tau-poc-target-form">
-<p><label>Paste pairing code <input id="tau-poc-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="m2-pair-status" maxlength="1024"></label></p>
-<p id="m2-pair-status" class="step-error" role="status"></p>
-<p><label>Machine name <input id="tau-poc-machine" required autocomplete="off"></label></p>
-<p><label>Host <input id="tau-poc-host" required autocomplete="off"></label></p>
-<p><label>Port <input id="tau-poc-port" type="number" required min="1" max="65535" value="22"></label></p>
-<p><label>Login name <input id="tau-poc-user" required autocomplete="off"></label></p>
-<p><label>Administrator access <select id="tau-poc-elevation" required><option value="">Choose access</option><option value="none">Use the login’s normal access</option><option value="sudo -n">Allow passwordless sudo</option></select></label></p>
-<p><label>Trusted Ed25519 fingerprint <input id="tau-poc-pin" required autocomplete="off" placeholder="SHA256:…"></label></p>
-<p><label>Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts? <select id="tau-poc-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label></p>
-<p>Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone.</p>
-<details class="advanced"><summary>Technical details &amp; connection helper</summary>
-<p><label>Relay URL (wss://, ending in /) <input id="tau-poc-relay" type="url" required autocomplete="off"></label></p>
-<p><label>Relay profile <select id="tau-poc-profile"><option value="v1">v1</option></select></label></p>
-<p>Each name is tied to these details and the trusted fingerprint. Keep this vault for its history. To enroll the machine with new connection details, use a new name.</p>
-<pre id="m2-connection-summary"></pre>
-<button id="m2-copy-connection" type="button">Copy connection summary</button>
-<p id="m2-copy-status" role="status"></p>
+<div id="tau-purchase-review-slot" data-on="rent-confirm">
+<div id="tau-purchase-review">
+<div id="tau-provider-selection-view" class="step"></div>
+<form id="tau-provider-approval-form">
+<details id="m2-purchase-technical"><summary>Technical details &amp; relay access</summary>
+<details id="tau-provider-relay-fold" data-fold-key='["purchase-review-relay"]' hidden><summary>Relay public key</summary></details>
+<p id="tau-provider-relay-guidance">Registering the machine SSH public key with the provider does not enroll the relay. Before configuration, copy the separate relay public key and ask your relay operator to enroll it. You still need published pins and approvals for the goal, class, access and installation declaration.</p>
+<p><label>Existing v1 relay URL (wss://, ending in /) <input id="tau-provider-relay" type="url" required autocomplete="off"></label></p>
 </details>
-<p><label><input id="tau-poc-approve-existing" type="checkbox" required>I approve enrolling this machine.</label></p>
-<p><label><input id="tau-poc-approve-access" type="checkbox" required>I allow Farseed to sign in to this machine whenever this work needs it.</label></p>
-<button class="primary" type="submit">Save machine and review plan</button>
-</form>
-</section>
+<p><label>Machine name <input id="tau-provider-machine" required autocomplete="off"></label></p>
+<p>Use letters, digits, - and _, starting with a letter or digit. You can change it.</p>
+
+<fieldset class="audience"><legend>Will strangers use this server?</legend>
+<div class="segments">
+<label><input type="radio" name="provider-audience" value="no">No — just me</label>
+<label><input type="radio" name="provider-audience" value="not_sure">Yes or not sure</label>
 </div>
-<details id="tau-step-machine-fold" data-screen="setup plan"><summary>Technical details &amp; advanced options</summary>
+<label class="sr-only">Server audience <select id="tau-provider-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label>
+<small>Yes or not sure keeps spendable keys off the server and binds it on its own.</small>
+<p class="step-error" role="status"></p>
+</fieldset>
+<p><label><input id="tau-provider-approve-charge" type="checkbox" required>I approve buying this machine exactly as shown above: its offer, region, system image, resources and recurring charge.</label></p>
+<p><label><input id="tau-provider-approve-access" type="checkbox" required>I let Farseed's AI log in to this machine whenever it needs to, now and later, as the image's login user, and run whole scripts on it as administrator without a password (sudo -n).</label></p>
+<p id="tau-provider-approval-unpaid">This page can issue only one invoice per purchase. If it expires unpaid, the purchase stays open until the provider deletes the machine and its payment records, usually about an hour after you order. Then you can use Close purchase and start again.</p>
+<details id="m4-purchase-terms"><summary>Read terms &amp; limits</summary>
+<p id="tau-provider-approval-note">Approving orders this machine from the provider now. Nothing is charged until you pay its first invoice yourself, in your wallet.</p>
+<p id="tau-provider-approval-limits">After payment, the machine runs for the period you paid unless the provider ends it early. This page can't cancel or refund the purchase.</p>
+<details id="tau-provider-approval-more" data-fold-key='["purchase-change-mind"]'><summary>What if I change my mind?</summary>
+<p id="tau-provider-approval-paid">You have no way to delete a paid machine early: it runs until its paid period ends unless the provider ends it, and if the provider then returns the unused time as account credit, this page can't use or return it.</p>
+</details>
+</details>
+<div class="sticky-cta"><button class="primary" type="submit">Order server</button></div>
+</form>
+</div>
+</div>
+<div id="m4-purchase-controls" data-on="rent-pay">
+<section id="tau-provider-email" hidden aria-label="Verify your email with the machine provider">
+<p>The machine provider requires a verified email address before it creates a machine. Your address goes to the provider only; Farseed uses it for nothing else. It is kept encrypted in this browser so the page can check that the provider verified the address you entered.</p>
+<form id="tau-provider-email-form">
+<label>Your email address <input id="tau-provider-email-address" type="email" maxlength="254" required autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+<div class="sticky-cta"><button class="primary" type="submit">Send verification link</button></div>
+</form>
+<div id="tau-provider-email-wait" hidden>
+<p>Open the link the provider sent to the address you entered. It is valid for about 24 hours. The page checks every 20 seconds while visible and continues your approved purchase when that exact address is verified.</p>
+<p>If the link expired, open the original link first so the provider can clear it, then request a new link below. Sending again while a token still exists does not send another link. If the original link is unavailable or clearing fails, seek help from the provider; automatic resend is unavailable. To use a different address, enter it above yourself.</p>
+<button id="tau-provider-email-reissue" type="button">Request a new link for the saved address</button>
+</div>
+<button id="tau-provider-email-check" type="button">Check again</button>
+</section>
+<p id="tau-provider-entered-note" hidden>This provider account may use its saved payment method or credit automatically.</p>
+<div id="tau-provider-stop-notice" hidden></div>
+<button id="tau-provider-stop" type="button" hidden>Stop this purchase</button>
+<div id="tau-provider-progress" aria-live="polite"></div>
+<button id="tau-provider-close" type="button" hidden>Close purchase</button>
+<div class="sticky-cta" id="m4-purchase-action">
+<button id="tau-provider-resume" type="button" hidden>Create the server</button>
+<button id="tau-provider-invoice" type="button" hidden>Issue initial Lightning invoice for one approved period</button>
+</div>
+</div>
+<section id="tau-setup" data-on="installing" hidden aria-label="Setup machines"></section>
+<details id="tau-step-machine-fold"><summary>Provider settings &amp; purchase history</summary>
 <div class="requires-store" hidden><p>The published pin comes from the provider’s hypervisor scan, rather than attestation. It trusts the provider and whoever can answer the machine address inside its network at scan time.</p></div>
 <div class="requires-store" hidden>
 <p>The page makes and keeps one provider account per store, encrypted in this browser. It supports one outstanding purchase per store, external payment of the initial period, and published Ed25519 host keys. No stock or connectivity is promised.</p>
@@ -232,100 +193,162 @@
 <p id="tau-relay-deployment-status" role="status">No valid deployment relay key is loaded. The seed-derived relay key requires manual enrollment.</p>
 
 <div id="tau-provider-catalogue-view"></div>
-<div data-screen="plan">
-<div id="tau-purchase-review">
-<div id="tau-provider-selection-view"></div>
-<form id="tau-provider-approval-form">
-<details id="m2-purchase-technical"><summary>Technical details &amp; relay access</summary>
-<details id="tau-provider-relay-fold" data-fold-key='["purchase-review-relay"]' hidden><summary>Relay public key</summary></details>
-<p id="tau-provider-relay-guidance">Registering the machine SSH public key with the provider does not enroll the relay. Before configuration, copy the separate relay public key and ask your relay operator to enroll it. You still need published pins and approvals for the goal, class, access and installation declaration.</p>
-<p><label>Existing v1 relay URL (wss://, ending in /) <input id="tau-provider-relay" type="url" required autocomplete="off"></label></p>
-</details>
-<p><label>Machine name <input id="tau-provider-machine" required autocomplete="off"></label></p>
-<p>Use letters, digits, - and _, starting with a letter or digit. You can change it.</p>
-
-<p><label>Will this machine serve people you have never met? <select id="tau-provider-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label></p>
-<p>Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone.</p>
-<p><label><input id="tau-provider-approve-charge" type="checkbox" required>I approve buying this machine exactly as shown above: its offer, region, system image, resources and recurring charge.</label></p>
-<p><label><input id="tau-provider-approve-access" type="checkbox" required>I let Farseed's AI log in to this machine whenever it needs to, now and later, as the image's login user, and run whole scripts on it as administrator without a password (sudo -n).</label></p>
-<p id="tau-provider-approval-note">Approving orders this machine from the provider now. Nothing is charged until you pay its first invoice yourself, in your wallet.</p>
-<p id="tau-provider-approval-unpaid">This page can issue only one invoice per purchase. If it expires unpaid, the purchase stays open until the provider deletes the machine and its payment records, usually about an hour after you order. Then you can use Close purchase and start again.</p>
-<p id="tau-provider-approval-limits">After payment, the machine runs for the period you paid unless the provider ends it early. This page can't cancel or refund the purchase.</p>
-<details id="tau-provider-approval-more" data-fold-key='["purchase-change-mind"]'><summary>What if I change my mind?</summary>
-<p id="tau-provider-approval-paid">You have no way to delete a paid machine early: it runs until its paid period ends unless the provider ends it, and if the provider then returns the unused time as account credit, this page can't use or return it.</p>
-</details>
-<button type="submit">Approve and order this machine</button>
-</form>
-<section id="tau-provider-email" hidden aria-label="Verify your email with the machine provider">
-<p>The machine provider requires a verified email address before it creates a machine. Your address goes to the provider only; Farseed uses it for nothing else. It is kept encrypted in this browser so the page can check that the provider verified the address you entered.</p>
-<form id="tau-provider-email-form">
-<label>Your email address <input id="tau-provider-email-address" type="email" maxlength="254" required autocomplete="off" spellcheck="false" autocapitalize="none"></label>
-<button type="submit">Send verification link / Change address</button>
-</form>
-<div id="tau-provider-email-wait" hidden>
-<p>Open the link the provider sent to the address you entered. It is valid for about 24 hours. The page checks every 20 seconds while visible and continues your approved purchase when that exact address is verified.</p>
-<p>If the link expired, open the original link first so the provider can clear it, then request a new link below. Sending again while a token still exists does not send another link. If the original link is unavailable or clearing fails, seek help from the provider; automatic resend is unavailable. To use a different address, enter it above yourself.</p>
-<button id="tau-provider-email-reissue" type="button">Request a new link for the saved address</button>
-</div>
-<button id="tau-provider-email-check" type="button">Check again</button>
-</section>
-<button id="tau-provider-resume" type="button">Create the server</button>
-<button id="tau-provider-close" type="button" hidden>Close purchase</button>
-<button id="tau-provider-invoice" type="button">Issue initial Lightning invoice for one approved period</button>
-
-</div>
-</div>
-
+<div id="tau-purchase-history"></div>
 </div>
 </details>
 </section>
-<section class="step" data-step="credit" data-screen="setup plan">
-<h2>AI credit</h2>
+<section id="tau-existing-machine" data-on="pair-connect pair-confirm" aria-label="Connect your server">
+<form id="tau-poc-target-form">
+<div data-on="pair-connect">
+<h1 id="pair-connect-title" tabindex="-1">Connect your server</h1>
+<p class="subtitle">Run this on your server from a trusted console or a verified SSH connection.</p>
+<pre id="m2-pair-command">curl -fsS https://raw.githubusercontent.com/douglaz/farseed/main/scripts/pair-machine.sh -o farseed-pair-machine.sh &amp;&amp; sh farseed-pair-machine.sh</pre>
+<button id="m2-copy-pair-command" type="button">Copy pairing command</button>
+<p id="m2-pair-copy-status" role="status"></p>
+<p><label>Paste pairing code <input id="tau-poc-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="m2-pair-status" maxlength="1024"></label></p>
+<p id="m2-pair-status" class="step-error" role="status"></p>
+<div id="m4-pair-access"></div>
+<details id="m4-pair-manual"><summary>Enter SSH details manually</summary>
+<p><label>Host <input id="tau-poc-host" required autocomplete="off"></label></p>
+<p><label>Port <input id="tau-poc-port" type="number" required min="1" max="65535" value="22"></label></p>
+<p><label>Login name <input id="tau-poc-user" required autocomplete="off"></label></p>
+<p id="m4-ssh-access"><label>Administrator access <select id="tau-poc-elevation" required><option value="">Choose access</option><option value="none">Use the login’s normal access</option><option value="sudo -n">Allow passwordless sudo</option></select></label></p>
+<p><label>Trusted Ed25519 fingerprint <input id="tau-poc-pin" required autocomplete="off" placeholder="SHA256:…"></label></p>
+
+<p><label>Relay URL (wss://, ending in /) <input id="tau-poc-relay" type="url" required autocomplete="off"></label></p>
+<p><label>Relay profile <select id="tau-poc-profile"><option value="v1">v1</option></select></label></p>
+
+</details>
+<p id="m4-pair-error" class="step-error" role="status"></p>
+<div class="sticky-cta"><button class="primary" id="m4-pair-next" type="button">Continue</button></div>
+</div>
+<div data-on="pair-confirm">
+<h1 id="pair-confirm-title" tabindex="-1">Confirm your server</h1>
+<div class="step"><h2>Trusted connection</h2><p id="m2-connection-summary"></p>
+<button id="m2-copy-connection" type="button">Copy connection details</button>
+<p id="m2-copy-status" role="status"></p></div>
+<p id="m4-pair-confirm-error" class="step-error" role="status"></p>
+<p><label>Machine name <input id="tau-poc-machine" required autocomplete="off"></label></p>
+<fieldset class="audience"><legend>Will strangers use this server?</legend>
+<div class="segments">
+<label><input type="radio" name="poc-audience" value="no">No — just me</label>
+<label><input type="radio" name="poc-audience" value="not_sure">Yes or not sure</label>
+</div>
+<label class="sr-only">Server audience <select id="tau-poc-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label>
+<small>Yes or not sure keeps spendable keys off the server and binds it on its own.</small>
+<p class="step-error" role="status"></p>
+</fieldset>
+<p><label><input id="tau-poc-approve-existing" type="checkbox" required>I approve enrolling this machine.</label></p>
+<p><label><input id="tau-poc-approve-access" type="checkbox" required>I allow Farseed to sign in to this machine whenever this work needs it.</label></p>
+<div class="sticky-cta"><button class="primary" type="submit">Connect server</button></div>
+</div>
+</form>
+</section>
+<section id="pair-goal" data-on="pair-goal">
+<h1 id="pair-goal-title" tabindex="-1">What should we do?</h1>
+<fieldset class="stack goal-choices">
+<legend class="sr-only">Choose a goal</legend>
+<label class="action-card"><input type="radio" name="pair-goal" value="bundle" checked><span><strong>Install Standard AI Bundle</strong> <span class="pill" data-tone="rec">Recommended</span></span></label>
+<label class="action-card"><input type="radio" name="pair-goal" value="repair"><strong>Fix a broken setup</strong></label>
+<label class="action-card"><input type="radio" name="pair-goal" value="health"><strong>Check health only</strong></label>
+</fieldset>
+<div class="sticky-cta"><button class="primary" id="m4-pair-goal-next" type="button">Continue</button></div>
+</section>
+<section id="ai-credit" data-step="credit" data-on="ai-credit">
+<h1 id="ai-credit-title" tabindex="-1">Add AI credit</h1>
 <p id="tau-credit-status" class="step-status" role="status">No inference credit yet.</p>
 <p id="tau-step-credit-error" class="step-error" role="status"></p>
 <div id="tau-step-credit-action"></div>
 <div class="requires-store" hidden><section id="tau-credit" aria-label="Inference credit">
 
-<p>This credit is kept only in this browser's encrypted store. If the store is lost, the credit is lost.</p>
+<div id="m4-credit-presets" class="segments presets" aria-label="Credit amount">
+<label><input type="radio" name="credit-preset" value="0.5" checked>$0.50 <small>Recommended</small></label>
+<label><input type="radio" name="credit-preset" value="1">$1.00</label>
+<label><input type="radio" name="credit-preset" value="2">$2.00</label>
+</div>
+<p id="m4-credit-estimate" class="subtitle"></p>
+<small>Dollar amounts are estimates. Your invoice is in sats.</small>
+<details><summary>Credit amount &amp; limits</summary>
+<p>This credit is kept only in this browser’s encrypted store. If the store is lost, the credit is lost.</p>
 <label>Credit to add (sats) <input id="tau-credit-amount" type="number" min="100" max="5000" step="1" value="1000"></label>
 <output id="tau-credit-amount-value" for="tau-credit-amount" aria-live="polite" hidden></output>
 <p id="tau-credit-guidance"></p>
 <p id="tau-credit-rate"></p>
-<button id="tau-credit-invoice" type="button">Get an invoice</button>
+</details>
+<div class="sticky-cta" id="m4-credit-invoice-action"><button class="primary" id="tau-credit-invoice" type="button">Get payment invoice</button></div>
 <button id="tau-credit-check" type="button" hidden>Check now</button>
 <div id="tau-credit-invoices"></div>
 <details><summary>Details</summary><p id="tau-credit-details"></p></details>
 </section></div>
-<details id="tau-step-credit-fold"><summary>Technical details &amp; advanced options</summary>
+<details id="tau-step-credit-fold"><summary>Use your own inference endpoint</summary>
 <div class="requires-store" hidden>
 <details><summary>Details</summary><p id="tau-defaults-status">Reading deployment defaults…</p></details>
 
 <p><label>HTTPS chat completions endpoint <input id="tau-poc-endpoint" form="tau-poc-inference-form" type="url" required autocomplete="off"></label></p>
 <p><label>Model identifier <input id="tau-poc-model" form="tau-poc-inference-form" required autocomplete="off"></label></p>
 <button id="tau-credit-configure" type="button">Use inference credit with this configuration</button>
-<details><summary>Use your own inference endpoint instead</summary>
+
 <p>The key stays in this worker's memory. App Lock, reload or worker loss clears it; re-enter it after unlocking. Switching apps retains it if the worker survives. Freezing aborts a request. Provider billing limits remain the provider's responsibility.</p>
 <p id="tau-poc-key-status" role="status">Key unset.</p>
 <form id="tau-poc-inference-form" novalidate>
 <p><label>Key <input id="tau-poc-key" type="password" required autocomplete="off"></label></p>
 <button type="submit">Set inference configuration</button>
 </form>
-</details>
 </div>
 </details>
 </section>
-<section class="step" id="m2-work" data-step="task" data-screen="plan machines">
-<h2>Work on this machine</h2>
-<p id="tau-step-task-status" class="step-status"></p>
+<section id="m2-work" data-step="task" data-on="installing ready machine-detail">
+<div id="m4-installing" data-on="installing">
+<h1 id="installing-title" tabindex="-1">Setting up your server</h1>
+<p id="m2-plan-approvals" class="subtitle"></p>
+<ol id="m2-progress" class="step progress-list">
+<li>Connect securely <span class="pill"></span></li>
+<li>Install <span class="pill"></span></li>
+<li>Verify health <span class="pill"></span></li>
+</ol>
+<details id="m2-plan-goal"><summary>Review goal</summary><p id="m2-goal-text"></p></details>
+<p id="tau-step-task-status" class="sr-only"></p>
 <p id="tau-step-task-error" class="step-error" role="status"></p>
+</div>
+<section id="m4-ready" data-on="ready">
+<h1 id="ready-title" tabindex="-1"></h1>
+<p id="m4-verdict" class="pill" data-tone="ok"></p>
+<ul id="m4-verified-tools" class="chips" aria-label="Verified tools"></ul>
+<div class="sticky-cta" id="m4-ready-action"><button class="primary" id="m4-open-server" type="button">Open server</button></div>
+</section>
+<section id="m2-dashboard" data-on="machine-detail">
+<h1 id="m2-machine-name" tabindex="-1"></h1>
+<p id="m2-machine-summary" class="subtitle"></p>
+<div class="step">
+<h2 id="m2-machine-live"></h2>
+<p id="m2-machine-latest" hidden></p>
+<p id="m2-active-work"></p>
+<button id="m2-continue" type="button" hidden>Open work session</button>
+<div class="quick-actions">
+<button type="button" data-maintenance="repair">Fix a problem</button>
+<button type="button" data-maintenance="health">Check health</button>
+<button type="button" data-maintenance="bundle">Manage tools</button>
+</div>
+</div>
+<div class="step">
+<h2>Installed AI tools</h2>
+<ul id="m2-machine-tools" class="tool-status"></ul>
+</div>
+<details id="m4-server-settings"><summary>Settings &amp; technical details</summary>
+<p id="m4-server-connection"></p>
+<button id="m4-top-up" type="button">Top up AI credit</button>
+<details id="m2-task-logs"><summary>Session &amp; command logs</summary></details>
+</details>
+</section>
+<div id="m4-work-slot" data-on="installing ready">
 <div id="m2-task-controls">
 <div id="tau-step-task-action"></div>
 <div id="tau-session-controls"></div>
 <div id="tau-task-setup"></div>
-<div class="requires-store" hidden><div id="tau-poc-targets"></div></div>
+<div id="m4-start-slot"><div class="requires-store" hidden><div id="tau-poc-targets"></div></div></div>
 <div id="tau-task-progress"></div>
 
-<details id="tau-step-task-fold"><summary>Technical details (optional)</summary>
+<details id="tau-step-task-fold"><summary>Public keys &amp; access</summary>
 <div class="requires-store" hidden><div id="tau-poc-public-keys" aria-live="polite"></div></div>
 <div class="requires-store" hidden>
 <p id="tau-relay-task-guidance">After enrollment, configure inference, then press Start session for the displayed model and machine. Copy its public keys. Install the SSH line and enroll the separate relay public key with the relay operator.</p>
@@ -333,10 +356,25 @@
 </div>
 </details>
 </div>
-<details id="m2-task-logs" data-screen="machines"><summary>Technical details &amp; session logs</summary></details>
+</div>
+<details id="m4-progress-details" data-on="installing ready"><summary>Detailed progress</summary><ol id="tau-progress" aria-label="Where you are" hidden></ol></details>
+<div id="m4-task-action" class="sticky-cta" data-on="installing" hidden><button type="button" class="primary"></button></div>
 </section>
-
+<dialog id="m2-customize" aria-labelledby="m4-bundle-title">
+<h2 id="m4-bundle-title">Standard AI Bundle</h2>
+<fieldset><legend>Include at least one tool</legend>
+<label><input type="checkbox" name="bundle-tool" value="hermes" checked>Hermes</label>
+<label><input type="checkbox" name="bundle-tool" value="openclaw" checked>OpenClaw</label>
+<label><input type="checkbox" name="bundle-tool" value="claude-code" checked>Claude Code</label>
+<label><input type="checkbox" name="bundle-tool" value="codex" checked>Codex</label>
+<label><input type="checkbox" name="bundle-tool" value="antigravity" checked>Antigravity</label>
+</fieldset>
+<label>Anything else you’d like set up? <textarea id="m2-custom-goal" maxlength="1200" placeholder="Optional"></textarea></label>
+<p id="m2-bundle-notice" class="step-error" role="status"></p>
+<form method="dialog"><button class="primary" value="apply">Done</button></form>
+</dialog>
 </div>
 </main>
+</div>
 </body>
 </html>

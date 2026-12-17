@@ -106,6 +106,10 @@ export function serveBrowserHarness(root, temp, children) {
     const invoke = (fn, ...args) => evaluate(`(${fn.toString()})(...${JSON.stringify(args)})`);
     const wait = (expression, limit = 60000) => evaluate(`new Promise((resolve,reject)=>{const started=performance.now();const poll=()=>{const result=(${expression});if(result)return resolve(result);if(performance.now()-started>${limit})return reject(Error('fixture wait'));setTimeout(poll,25);};poll();})`);
     const report = () => evaluate('reports.at(-1)');
+    const screen = async name => {
+      await wait(`document.body.dataset.screen === ${JSON.stringify(name)}`);
+      assert.equal(await invoke(assertMobileLayout), name);
+    };
     const tap = async selector => {
       const target = `document.querySelector(${JSON.stringify(selector)})`;
       await wait(`${target}?.checkVisibility() && !${target}.matches(':disabled') && !${target}.closest('[inert]')`)
@@ -119,8 +123,24 @@ export function serveBrowserHarness(root, temp, children) {
       children.delete(browser);
       socket.close();
     };
-    return {call, sessionId, evaluate, invoke, wait, report, close, issues, tap, click: selector => invoke(s => document.querySelector(s).click(), selector)};
+    return {call, sessionId, evaluate, invoke, wait, report, screen, close, issues, tap, click: selector => invoke(s => document.querySelector(s).click(), selector)};
   }
 
   return {startServe, stopServe, browserFor};
+}
+
+export function assertMobileLayout() {
+  const screen = document.body.dataset.screen;
+  if (document.documentElement.scrollWidth > innerWidth) throw Error(`Horizontal overflow on ${screen}`);
+  const primary = [...document.querySelectorAll('.sticky-cta :is(button.primary, a[href^="lightning:"])')]
+    .filter(node => node.checkVisibility());
+  if (primary.length > 1) throw Error(`Competing primary actions on ${screen}`);
+  for (const badge of document.querySelectorAll('.pill')) {
+    if (!badge.checkVisibility()) continue;
+    const style = getComputedStyle(badge);
+    if (style.backgroundColor === 'rgba(0, 0, 0, 0)' || parseFloat(style.borderTopLeftRadius) < 12) {
+      throw Error(`Missing background or radius on a pill on ${screen}`);
+    }
+  }
+  return screen;
 }
