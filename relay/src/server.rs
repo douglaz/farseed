@@ -1,0 +1,482 @@
+//! `farseed-relay serve`: the WebSocket-to-TCP bridge.
+//!
+//! Paths below the configured URL's path:
+//! - `v1/tcp/<host>/<port>`: a browser session (paid-tcp-relay `WIR-1`–`WIR-10`). A fresh
+//!   challenge; one AUTH naming the destination, checked in order (shape and clock, signature
+//!   and challenge, key, destination, route, pace); `{"ok": false, "reason"}` and close 1008
+//!   before any dial on a refusal; a binary frame before OK closes with 1002; OK only once the
+//!   upstream is connected; then binary frames both ways.
+//! - `v1/agent`: a reverse connector registering one logical target with its own key.
+//! - `v1/agent/session/<id>`: the connector's data connection for one browser session, signed by
+//!   the key the session was offered to.
+//!
+//! Only allowlisted direct destinations and targets of registered, allowlisted connectors are
+//! ever reached (`CHN-8`).
+
+use crate::auth::{self, Refusal, Seen};
+use crate::config::{Config, Target};
+use crate::net::{self, Io, Next, STEP_TIMEOUT, Ws};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+struct Registered {
+    generation: u64,
+    pubkey: String,
+    open: mpsc::UnboundedSender<String>,
+}
+
+struct Pending {
+    agent: String,
+    reply: oneshot::Sender<Ws>,
+}
+
+#[derive(Default)]
+struct State {
+    agents: HashMap<Target, Registered>,
+    pending: HashMap<String, Pending>,
+    sessions: HashMap<String, usize>,
+    seen: Seen,
+    generation: u64,
+}
+
+pub struct Relay {
+    config: Config,
+    state: Mutex<State>,
+}
+
+/// Counts one live session for a key; released on drop.
+struct SessionSlot<'a> {
+    relay: &'a Relay,
+    pubkey: String,
+}
+
+impl Drop for SessionSlot<'_> {
+    fn drop(&mut self) {
+        let mut state = self.relay.lock();
+        if let Some(count) = state.sessions.get_mut(&self.pubkey) {
+            *count -= 1;
+            if *count == 0 {
+                state.sessions.remove(&self.pubkey);
+            }
+        }
+    }
+}
+
+fn short(key: &str) -> &str {
+    &key[..key.len().min(12)]
+}
+
+fn log(line: std::fmt::Arguments) {
+    eprintln!("farseed-relay: {line}");
+}
+
+pub async fn serve(config: Config) -> Result<(), String> {
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .map_err(|e| format!("listening on {}: {e}", config.listen))?;
+    log(format_args!(
+        "listening on {} for {}",
+        config.listen, config.url
+    ));
+    Relay::start(listener, config)?
+        .1
+        .await
+        .map_err(|e| e.to_string())
+}
+
+impl Relay {
+    /// Serves on `listener` until the task is dropped.
+    pub fn start(
+        listener: TcpListener,
+        config: Config,
+    ) -> Result<(Arc<Relay>, tokio::task::JoinHandle<()>), String> {
+        let acceptor = match &config.tls {
+            Some(tls) => Some(net::acceptor(&tls.cert, &tls.key)?),
+            None => None,
+        };
+        let relay = Arc::new(Relay {
+            config,
+            state: Mutex::default(),
+        });
+        let serving = relay.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    continue;
+                };
+                let (relay, acceptor) = (serving.clone(), acceptor.clone());
+                tokio::spawn(async move {
+                    let stream: Box<dyn Io> = match acceptor {
+                        Some(acceptor) => {
+                            match tokio::time::timeout(STEP_TIMEOUT, acceptor.accept(tcp)).await {
+                                Ok(Ok(tls)) => Box::new(tls),
+                                _ => return,
+                            }
+                        }
+                        None => Box::new(tcp),
+                    };
+                    relay.connection(stream).await;
+                });
+            }
+        });
+        Ok((relay, task))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether a connector currently holds `target`.
+    pub fn is_registered(&self, target: &Target) -> bool {
+        self.lock().agents.contains_key(target)
+    }
+
+    async fn connection(self: Arc<Relay>, stream: Box<dyn Io>) {
+        let path = Arc::new(Mutex::new(String::new()));
+        let seen_path = path.clone();
+        #[allow(clippy::result_large_err)] // tungstenite's callback signature
+        let callback = move |request: &Request, response: Response| {
+            *seen_path.lock().expect("path lock") = request.uri().path().to_string();
+            Ok(response)
+        };
+        let accepted = tokio::time::timeout(
+            STEP_TIMEOUT,
+            tokio_tungstenite::accept_hdr_async_with_config(
+                stream,
+                callback,
+                Some(net::ws_config()),
+            ),
+        )
+        .await;
+        let Ok(Ok(mut ws)) = accepted else {
+            return;
+        };
+        let path = path.lock().expect("path lock").clone();
+        let Some(rest) = path.strip_prefix(self.config.prefix.as_str()) else {
+            return net::close(&mut ws, 1008).await;
+        };
+        let parts: Vec<&str> = rest.split('/').collect();
+        match parts.as_slice() {
+            ["v1", "tcp", host, port] => match Target::new(host, port) {
+                Some(target) if target.host == *host => self.client(ws, target).await,
+                _ => net::close(&mut ws, 1008).await,
+            },
+            ["v1", "agent"] => self.agent(ws).await,
+            ["v1", "agent", "session", id] => self.data(ws, id).await,
+            _ => net::close(&mut ws, 1008).await,
+        }
+    }
+
+    /// Sends the challenge and reads the AUTH. `None` after closing for a binary frame or an end.
+    async fn challenge(&self, ws: &mut Ws) -> Option<(String, Value)> {
+        let challenge = auth::challenge();
+        if !net::send_json(
+            ws,
+            json!({"challenge": challenge, "relay": self.config.url}),
+        )
+        .await
+        {
+            return None;
+        }
+        match tokio::time::timeout(STEP_TIMEOUT, net::next_text(ws)).await {
+            Ok(Next::Json(value)) => Some((challenge, value)),
+            Ok(Next::Binary) => {
+                net::close(ws, 1002).await;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Checks 1 and 2, and that the event was never accepted before.
+    fn verified(&self, auth: &Value, challenge: &str, purpose: &str) -> Result<String, Refusal> {
+        let skew = self.config.auth_skew_secs;
+        let pubkey = auth::verify(auth, &self.config.url, challenge, skew, purpose)?;
+        let id = auth["id"].as_str().ok_or(Refusal::Auth)?;
+        if !self
+            .lock()
+            .seen
+            .first_use(id, Duration::from_secs(2 * skew))
+        {
+            return Err(Refusal::Auth);
+        }
+        Ok(pubkey)
+    }
+
+    async fn refuse(ws: &mut Ws, refusal: Refusal, code: u16) {
+        let _ = net::send_json(ws, json!({"ok": false, "reason": refusal.reason()})).await;
+        net::close(ws, code).await;
+    }
+
+    async fn client(&self, mut ws: Ws, target: Target) {
+        let Some((challenge, auth)) = self.challenge(&mut ws).await else {
+            return;
+        };
+        let admitted = self.admit(&auth, &challenge, &target);
+        let (pubkey, route) = match admitted {
+            Ok(admitted) => admitted,
+            Err(refusal) => {
+                log(format_args!("refused {target}: {}", refusal.reason()));
+                return Relay::refuse(&mut ws, refusal, 1008).await;
+            }
+        };
+        let _slot = SessionSlot {
+            relay: self,
+            pubkey: pubkey.clone(),
+        };
+        // Until OK the socket is still read: a binary frame closes it with 1002 and is never
+        // forwarded, even one ready when the dial completes (the select is biased to the socket).
+        let dial = self.dial(&route, &target);
+        tokio::pin!(dial);
+        let upstream = loop {
+            tokio::select! {
+                biased;
+                frame = ws.next() => match frame {
+                    Some(Ok(Message::Binary(_))) => return net::close(&mut ws, 1002).await,
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    Some(Ok(_)) => {}
+                },
+                dialed = &mut dial => break dialed,
+            }
+        };
+        let Ok(upstream) = upstream else {
+            log(format_args!("dial to {target} failed"));
+            return Relay::refuse(&mut ws, Refusal::Dial, 1011).await;
+        };
+        if !net::send_json(&mut ws, json!({"ok": true})).await {
+            return;
+        }
+        log(format_args!(
+            "session for {} to {target} via {}",
+            short(&pubkey),
+            if matches!(route, Route::Direct(_)) {
+                "direct"
+            } else {
+                "reverse"
+            }
+        ));
+        net::bridge(ws, upstream).await;
+    }
+
+    /// Checks 1–6 for a browser session: the AUTH, the key, its destination, a route and its
+    /// share of sessions. The session is counted when admitted.
+    fn admit(
+        &self,
+        auth: &Value,
+        challenge: &str,
+        target: &Target,
+    ) -> Result<(String, Route), Refusal> {
+        let pubkey = self.verified(auth, challenge, "destination")?;
+        let named = auth::purpose_tag(auth, "destination").ok_or(Refusal::Auth)?;
+        if named
+            != [
+                "destination".to_string(),
+                target.host.clone(),
+                target.port.to_string(),
+            ]
+        {
+            return Err(Refusal::Auth);
+        }
+        let client = self
+            .config
+            .clients
+            .iter()
+            .find(|c| c.pubkey == pubkey)
+            .ok_or(Refusal::Pass)?;
+        if !client.destinations.contains(target) {
+            return Err(Refusal::Destination);
+        }
+        let mut state = self.lock();
+        let route = if let Some(direct) = self.config.direct.iter().find(|d| d.target == *target) {
+            Route::Direct(direct.address.clone())
+        } else if state.agents.contains_key(target) {
+            Route::Reverse
+        } else {
+            return Err(Refusal::Destination);
+        };
+        let count = state.sessions.entry(pubkey.clone()).or_default();
+        if *count >= self.config.max_sessions_per_client {
+            return Err(Refusal::Pace);
+        }
+        *count += 1;
+        Ok((pubkey, route))
+    }
+
+    async fn dial(&self, route: &Route, target: &Target) -> Result<Box<dyn Io>, ()> {
+        match route {
+            Route::Direct(address) => {
+                match tokio::time::timeout(STEP_TIMEOUT, TcpStream::connect(address.as_str())).await
+                {
+                    Ok(Ok(tcp)) => Ok(Box::new(tcp)),
+                    _ => Err(()),
+                }
+            }
+            Route::Reverse => {
+                let ws = self.open_reverse(target).await?;
+                let (near, far) = tokio::io::duplex(net::FRAME_LIMIT);
+                tokio::spawn(net::bridge(ws, far));
+                Ok(Box::new(near))
+            }
+        }
+    }
+
+    /// Asks the connector holding `target` for a data connection; it arrives authenticated, with
+    /// the connector already connected to its local service.
+    async fn open_reverse(&self, target: &Target) -> Result<Ws, ()> {
+        let id = auth::challenge();
+        let (reply, receive) = oneshot::channel();
+        {
+            let mut state = self.lock();
+            let agent = state.agents.get(target).ok_or(())?;
+            let pubkey = agent.pubkey.clone();
+            let message = json!({"open": id, "target": target.to_string()}).to_string();
+            agent.open.send(message).map_err(|_| ())?;
+            state.pending.insert(
+                id.clone(),
+                Pending {
+                    agent: pubkey,
+                    reply,
+                },
+            );
+        }
+        let result = tokio::time::timeout(STEP_TIMEOUT, receive).await;
+        self.lock().pending.remove(&id);
+        match result {
+            Ok(Ok(ws)) => Ok(ws),
+            _ => Err(()),
+        }
+    }
+
+    async fn agent(&self, mut ws: Ws) {
+        let Some((challenge, auth)) = self.challenge(&mut ws).await else {
+            return;
+        };
+        let registered = (|| {
+            let pubkey = self.verified(&auth, &challenge, "register")?;
+            let tag = auth::purpose_tag(&auth, "register").ok_or(Refusal::Auth)?;
+            let [_, host, port] = tag.as_slice() else {
+                return Err(Refusal::Auth);
+            };
+            let target = Target::new(host, port)
+                .filter(|t| t.host == *host)
+                .ok_or(Refusal::Auth)?;
+            let agent = self
+                .config
+                .agents
+                .iter()
+                .find(|a| a.pubkey == pubkey)
+                .ok_or(Refusal::Pass)?;
+            if !agent.targets.contains(&target) {
+                return Err(Refusal::Destination);
+            }
+            Ok((pubkey, target))
+        })();
+        let (pubkey, target) = match registered {
+            Ok(registered) => registered,
+            Err(refusal) => {
+                log(format_args!("refused a connector: {}", refusal.reason()));
+                return Relay::refuse(&mut ws, refusal, 1008).await;
+            }
+        };
+        let (open, mut opens) = mpsc::unbounded_channel();
+        let generation = {
+            let mut state = self.lock();
+            state.generation += 1;
+            let generation = state.generation;
+            // A reconnecting connector replaces its earlier registration.
+            state.agents.insert(
+                target.clone(),
+                Registered {
+                    generation,
+                    pubkey: pubkey.clone(),
+                    open,
+                },
+            );
+            generation
+        };
+        if net::send_json(&mut ws, json!({"ok": true})).await {
+            log(format_args!("connector {} holds {target}", short(&pubkey)));
+            let mut ping = tokio::time::interval(Duration::from_secs(20));
+            loop {
+                tokio::select! {
+                    message = opens.recv() => match message {
+                        Some(text) => if ws.send(Message::text(text)).await.is_err() { break },
+                        None => { net::close(&mut ws, 1000).await; break }
+                    },
+                    frame = ws.next() => match frame {
+                        Some(Ok(Message::Text(text))) => {
+                            let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+                            if let Some(id) = value["failed"].as_str() {
+                                let mut state = self.lock();
+                                if state.pending.get(id).is_some_and(|p| p.agent == pubkey) {
+                                    state.pending.remove(id);
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Binary(_))) => { net::close(&mut ws, 1002).await; break }
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                        Some(Ok(_)) => {}
+                    },
+                    _ = ping.tick() => if ws.send(Message::Ping(Vec::new().into())).await.is_err() { break },
+                }
+            }
+        }
+        let mut state = self.lock();
+        if state
+            .agents
+            .get(&target)
+            .is_some_and(|a| a.generation == generation)
+        {
+            state.agents.remove(&target);
+            log(format_args!(
+                "connector {} released {target}",
+                short(&pubkey)
+            ));
+        }
+    }
+
+    async fn data(&self, mut ws: Ws, id: &str) {
+        let Some(agent) = self.lock().pending.get(id).map(|p| p.agent.clone()) else {
+            return net::close(&mut ws, 1008).await;
+        };
+        let Some((challenge, auth)) = self.challenge(&mut ws).await else {
+            return;
+        };
+        let checked = self
+            .verified(&auth, &challenge, "session")
+            .and_then(|pubkey| {
+                let tag = auth::purpose_tag(&auth, "session").ok_or(Refusal::Auth)?;
+                if tag != ["session".to_string(), id.to_string()] {
+                    return Err(Refusal::Auth);
+                }
+                if pubkey != agent {
+                    return Err(Refusal::Pass);
+                }
+                Ok(())
+            });
+        if let Err(refusal) = checked {
+            return Relay::refuse(&mut ws, refusal, 1008).await;
+        }
+        // Single use: the session is handed over once.
+        let Some(pending) = self.lock().pending.remove(id) else {
+            return net::close(&mut ws, 1008).await;
+        };
+        if net::send_json(&mut ws, json!({"ok": true})).await {
+            let _ = pending.reply.send(ws);
+        }
+    }
+}
+
+enum Route {
+    Direct(String),
+    Reverse,
+}

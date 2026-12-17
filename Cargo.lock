@@ -731,6 +731,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "farseed-relay"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "k256",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "tau-web",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "toml",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

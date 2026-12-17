@@ -1,0 +1,141 @@
+use farseed_relay::{agent, auth::Secret, config, net, server};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+const USAGE: &str = "usage:
+  farseed-relay serve --config <relay.toml>
+  farseed-relay agent --relay <wss://…/> --key-file <path> --target <host:port> --local <address:port> [--ca-file <pem>]
+  farseed-relay keygen --out <path>
+  farseed-relay pubkey --key-file <path>
+The agent reads its key from --key-file, or from FARSEED_RELAY_KEY_HEX when --key-file is absent.";
+
+fn options(arguments: &[String], allowed: &[&str]) -> Result<HashMap<String, String>, String> {
+    let mut map = HashMap::new();
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        let (name, value) = match word.split_once('=') {
+            Some((name, value)) => (name.to_string(), value.to_string()),
+            None => (
+                word.clone(),
+                words.next().ok_or(format!("{word} needs a value"))?.clone(),
+            ),
+        };
+        if !allowed.contains(&name.as_str()) {
+            return Err(format!("unknown option {name}"));
+        }
+        if map.insert(name.clone(), value).is_some() {
+            return Err(format!("{name} given twice"));
+        }
+    }
+    Ok(map)
+}
+
+fn required<'a>(map: &'a HashMap<String, String>, name: &str) -> Result<&'a str, String> {
+    map.get(name)
+        .map(String::as_str)
+        .ok_or(format!("{name} is required"))
+}
+
+/// Reads a hex secret from a file only its owner can read.
+fn read_key(path: &Path) -> Result<Secret, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} must not be readable by group or others (chmod 600)",
+            path.display()
+        ));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Secret::from_hex(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn keygen(out: &Path) -> Result<String, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let secret = Secret::generate();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(out)
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    file.write_all(format!("{}\n", secret.to_hex()).as_bytes())
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(secret.public_hex())
+}
+
+async fn run(arguments: Vec<String>) -> Result<(), String> {
+    let (command, rest) = arguments.split_first().ok_or("no command")?;
+    match command.as_str() {
+        "serve" => {
+            let map = options(rest, &["--config"])?;
+            let config = config::Config::load(Path::new(required(&map, "--config")?))?;
+            server::serve(config).await
+        }
+        "agent" => {
+            let map = options(
+                rest,
+                &["--relay", "--key-file", "--target", "--local", "--ca-file"],
+            )?;
+            let (relay, _) = config::relay_url(required(&map, "--relay")?)?;
+            let target = config::Target::parse(required(&map, "--target")?)
+                .ok_or("--target must be host:port")?;
+            let local = required(&map, "--local")?;
+            local
+                .parse::<std::net::SocketAddr>()
+                .map_err(|_| "--local must be an address:port such as 127.0.0.1:22")?;
+            let secret = match map.get("--key-file") {
+                Some(path) => read_key(Path::new(path))?,
+                None => Secret::from_hex(
+                    &std::env::var("FARSEED_RELAY_KEY_HEX")
+                        .map_err(|_| "give --key-file or set FARSEED_RELAY_KEY_HEX")?,
+                )?,
+            };
+            let roots = net::roots(map.get("--ca-file").map(PathBuf::from).as_deref())?;
+            eprintln!("farseed-relay agent: key {}", secret.public_hex());
+            agent::run(agent::Options {
+                relay,
+                secret,
+                target,
+                local: local.to_string(),
+                roots: Some(Arc::new(roots)),
+            })
+            .await;
+            Ok(())
+        }
+        "keygen" => {
+            let map = options(rest, &["--out"])?;
+            let public = keygen(Path::new(required(&map, "--out")?))?;
+            println!("{public}");
+            Ok(())
+        }
+        "pubkey" => {
+            let map = options(rest, &["--key-file"])?;
+            println!(
+                "{}",
+                read_key(Path::new(required(&map, "--key-file")?))?.public_hex()
+            );
+            Ok(())
+        }
+        _ => Err(format!("unknown command {command}")),
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.is_empty() || arguments[0] == "--help" {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    match run(arguments).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("farseed-relay: {error}\n{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}

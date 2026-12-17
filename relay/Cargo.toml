@@ -1,0 +1,31 @@
+[package]
+name = "farseed-relay"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The self-hostable relay: an authenticated WebSocket-to-TCP bridge for allowlisted browser keys and
+# destinations, plus an outbound reverse connector for machines behind NAT. Host only: never built
+# for wasm32 and never part of the served page. Every dependency is already pinned in Cargo.lock.
+
+[[bin]]
+name = "farseed-relay"
+path = "src/main.rs"
+
+[dependencies]
+# The relay AUTH's NIP-01 id and BIP-340 signature check (`tau_web::relay_auth`), default features.
+tau-web = { path = ".." }
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "io-util"] }
+tokio-tungstenite = "0.30"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+k256 = { version = "0.13", default-features = false, features = ["schnorr"] }
+hex = "0.4"
+getrandom = "0.4"
+base64 = "0.22"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
