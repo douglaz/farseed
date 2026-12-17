@@ -305,8 +305,31 @@ function checkDemoPage() {
     document.getElementById('m4-open-server').click();
     document.querySelector('[data-maintenance="repair"]').click();
     check(checks() === 'todo', 'a fresh repair plan does not reuse the selected machine’s old result');
+    workspace.startWork('saved-machine');
+    report();
+    check(assertMobileLayout() === 'installing' && checks() === 'todo',
+      'a requested start without a matching session cannot show an earlier Delivered verdict');
     store.state = 'locked'; report();
     check(!approval(), 'locking leaves no requirements controls');
+    store.state = 'unlocked';
+    store.procurement = {machine:'rented-new',phase:'handed_off'};
+    store.poc_targets = [{machine:'rented-new'}, {machine:'paired-new'}];
+    store.credit = {can_start:false};
+    store.tasks = [];
+    report();
+    document.querySelector('[data-machine-name="rented-new"]').click();
+    document.getElementById('m2-continue').click();
+    check(assertMobileLayout() === 'ai-credit', 'a purchased server resumes initial setup from the list');
+    document.getElementById('m4-back').click();
+    document.querySelector('[data-machine-name="paired-new"]').click();
+    document.getElementById('m2-continue').click();
+    check(assertMobileLayout() === 'pair-goal', 'a paired server resumes at goal selection');
+    document.getElementById('m4-back').click();
+    store.procurement = {machine:'quote-pending',phase:'initial_invoice'};
+    report();
+    document.querySelector('[data-machine-name="quote-pending"]').click();
+    check(assertMobileLayout() === 'rent-pay' && $('provider-resume').checkVisibility() && !$('provider-resume').disabled
+      && $('provider-invoice').hidden, 'a purchase awaiting its quote offers one safe retry');
     return {requirements:'passed',fetch:'passed',t3_hint:'passed',decisions:decisions().length};
   } finally {
     worker.postMessage = originalPost;
@@ -316,7 +339,8 @@ function checkDemoPage() {
 const directory = await mkdtemp(join(tmpdir(), 'quietprog-card-'));
 try {
   // A file URL, stubbed fetch and Worker, and disabled browser networking keep this check offline.
-  const script = `window.addEventListener('DOMContentLoaded', () => {
+  const script = `window.addEventListener('securitypolicyviolation', () => console.error('CSP violation'));
+  window.addEventListener('DOMContentLoaded', () => {
     globalThis.setInterval=()=>0; globalThis.Worker=class {postMessage(){}}; globalThis.fetch=async()=>({ok:false});
     ${workspace}
 ${prefix}

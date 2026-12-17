@@ -162,7 +162,7 @@
 <p id="tau-provider-entered-note" hidden>This provider account may use its saved payment method or credit automatically.</p>
 <div id="tau-provider-stop-notice" hidden></div>
 <button id="tau-provider-stop" type="button" hidden>Stop this purchase</button>
-<div id="tau-provider-progress" aria-live="polite"></div>
+<div id="tau-provider-progress" class="step" aria-live="polite"></div>
 <button id="tau-provider-close" type="button" hidden>Close purchase</button>
 <div class="sticky-cta" id="m4-purchase-action">
 <button id="tau-provider-resume" type="button" hidden>Create the server</button>
@@ -245,12 +245,12 @@
 </form>
 </section>
 <section id="pair-goal" data-on="pair-goal">
-<h1 id="pair-goal-title" tabindex="-1">What should we do?</h1>
+<h1 id="pair-goal-title" tabindex="-1">Choose a goal</h1>
 <fieldset class="stack goal-choices">
 <legend class="sr-only">Choose a goal</legend>
 <label class="action-card"><input type="radio" name="pair-goal" value="bundle" checked><span><strong>Install Standard AI Bundle</strong> <span class="pill" data-tone="rec">Recommended</span></span></label>
-<label class="action-card"><input type="radio" name="pair-goal" value="repair"><strong>Fix a broken setup</strong></label>
-<label class="action-card"><input type="radio" name="pair-goal" value="health"><strong>Check health only</strong></label>
+<label class="action-card"><input type="radio" name="pair-goal" value="repair"><span><strong>Fix a broken setup</strong>Review the cause and approve the proposed fix.</span></label>
+<label class="action-card"><input type="radio" name="pair-goal" value="health"><span><strong>Check health only</strong>Use read-only checks.</span></label>
 </fieldset>
 <div class="sticky-cta"><button class="primary" id="m4-pair-goal-next" type="button">Continue</button></div>
 </section>
@@ -262,7 +262,7 @@
 <div class="requires-store" hidden><section id="tau-credit" aria-label="Inference credit">
 
 <div id="m4-credit-presets" class="segments presets" aria-label="Credit amount">
-<label><input type="radio" name="credit-preset" value="0.5" checked>$0.50 <small>Recommended</small></label>
+<label><input type="radio" name="credit-preset" value="0.5">$0.50 <small>Recommended</small></label>
 <label><input type="radio" name="credit-preset" value="1">$1.00</label>
 <label><input type="radio" name="credit-preset" value="2">$2.00</label>
 </div>
@@ -301,6 +301,7 @@
 <div id="m4-installing" data-on="installing">
 <h1 id="installing-title" tabindex="-1">Setting up your server</h1>
 <p id="m2-plan-approvals" class="subtitle"></p>
+<button id="m4-restore-inference" type="button" hidden>Restore inference access</button>
 <ol id="m2-progress" class="step progress-list">
 <li>Connect securely <span class="pill"></span></li>
 <li>Install <span class="pill"></span></li>
@@ -334,10 +335,10 @@
 <h2>Installed AI tools</h2>
 <ul id="m2-machine-tools" class="tool-status"></ul>
 </div>
-<details id="m4-server-settings"><summary>Settings &amp; technical details</summary>
+<details id="m2-task-logs"><summary>Settings &amp; technical details</summary>
 <p id="m4-server-connection"></p>
 <button id="m4-top-up" type="button">Top up AI credit</button>
-<details id="m2-task-logs"><summary>Session &amp; command logs</summary></details>
+<div id="m4-dashboard-logs"></div>
 </details>
 </section>
 <div id="m4-work-slot" data-on="installing ready">
@@ -358,7 +359,6 @@
 </div>
 </div>
 <details id="m4-progress-details" data-on="installing ready"><summary>Detailed progress</summary><ol id="tau-progress" aria-label="Where you are" hidden></ol></details>
-<div id="m4-task-action" class="sticky-cta" data-on="installing" hidden><button type="button" class="primary"></button></div>
 </section>
 <dialog id="m2-customize" aria-labelledby="m4-bundle-title">
 <h2 id="m4-bundle-title">Standard AI Bundle</h2>

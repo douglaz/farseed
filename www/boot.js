@@ -1600,7 +1600,7 @@ const receiveTaskDetails = (data, current) => {
   if (worker !== current || document.visibilityState === 'hidden' || !taskDetailsAvailable(taskDetailsStore) ||
       data.generation !== undefined && data.generation !== current.generation) return;
   if (purchaseHistory?.request && purchaseHistory.request === data.request) {
-    const details = $('provider-progress').querySelector('[data-purchase-history]');
+    const details = $('purchase-history').querySelector('[data-purchase-history]');
     if (!details?.open || !sessionHistoryAvailable(taskDetailsStore)) return;
     const {page} = purchaseHistory;
     const count = earlierPurchaseCount(taskDetailsStore.procurement);
@@ -2963,6 +2963,12 @@ const updateProviderClose = () => {
 };
 setInterval(() => {
   refreshProviderInvoice?.();
+  for (const controls of $('credit-invoices').querySelectorAll('[data-credit-pay-until]')) {
+    if (invoiceExpired(Number(controls.dataset.creditPayUntil))) {
+      controls.textContent = 'Invoice expired. Check the payment status.';
+      delete controls.dataset.creditPayUntil;
+    }
+  }
   for (const node of document.querySelectorAll('[data-invoice-expires]')) node.textContent = `${Math.max(0, Math.ceil((Number(node.dataset.invoiceExpires) - Date.now() / 1000) / 60))} minutes left`;
   updateProviderClose();
   // Unchanged payment-timer reports skip render, so time-based progress lines (an invoice expiring) refresh here.
@@ -3026,11 +3032,15 @@ const renderCredit = (store, enabled) => {
     slot.append(row);
   }
   for (const invoice of invoices) {
-    const row = document.createElement('section'); row.dataset.creditInvoice = invoice.id;
+    const row = document.createElement('section'); row.className = 'step'; row.dataset.creditInvoice = invoice.id;
     paragraph(row, `${invoice.amount_sat} sat. ${({abandoned:'Invoice marked abandoned.',pending:'Waiting for external payment.',paid:'Payment seen; inference credit read.',expired_unpaid:'This invoice expired unpaid, according to the credit service.',unknown:'Payment status unknown.',seen:'Payment seen; balance not read yet.'})[invoice.outcome]}`);
     if (!['paid', 'seen', 'expired_unpaid', 'abandoned'].includes(invoice.outcome) && !invoiceExpired(invoice.expires_at * 1000)) {
-      invoiceControls(row, invoice.bolt11, invoice.expires_at, {millisats: BigInt(invoice.amount_sat) * 1000n, currency: 'BTC'},
-        invoice.expires_at * 1000, invoice === latest);
+      const controls = document.createElement('div');
+      const deadline = invoice.expires_at * 1000;
+      controls.dataset.creditPayUntil = String(deadline);
+      invoiceControls(controls, invoice.bolt11, invoice.expires_at, {millisats: BigInt(invoice.amount_sat) * 1000n, currency: 'BTC'},
+        deadline, invoice === latest);
+      row.append(controls);
     }
     slot.append(row);
   }
@@ -3396,12 +3406,14 @@ const renderProvider = (store, enabled) => {
   providerCloseState = {purchase, enabled};
   updateProviderClose();
   $('provider-resume').textContent = ['approved', 'registered'].includes(purchase.phase) ? 'Create the server' : 'Check the order again';
-  $('provider-resume').hidden = !purchase.phase || ['handed_off', 'email_verification', 'initial_invoice', 'payment_readiness'].includes(purchase.phase);
+  const canInvoice = purchase.phase === 'initial_invoice' && Boolean(purchase.billing);
+  $('provider-resume').hidden = !purchase.phase || ['handed_off', 'email_verification'].includes(purchase.phase)
+    || canInvoice || (purchase.phase === 'payment_readiness' && Boolean(purchase.payment));
   $('provider-resume').classList.toggle('primary', !$('provider-resume').hidden);
-  $('provider-invoice').classList.toggle('primary', purchase.phase === 'initial_invoice');
   $('provider-resume').disabled = !enabled || !purchase.phase;
-  $('provider-invoice').hidden = purchase.phase !== 'initial_invoice';
-  $('provider-invoice').disabled = !enabled || purchase.phase !== 'initial_invoice' || !purchase.billing;
+  $('provider-invoice').hidden = !canInvoice;
+  $('provider-invoice').classList.toggle('primary', canInvoice);
+  $('provider-invoice').disabled = !enabled || !canInvoice;
 };
 $('provider-key-form').addEventListener('submit', event => {
   event.preventDefault();

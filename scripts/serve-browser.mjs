@@ -82,6 +82,9 @@ export function serveBrowserHarness(root, temp, children) {
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data), call = calls.get(message.id);
       if (call) {calls.delete(message.id);message.error ? call.fail(Error(`browser command failed: ${message.error.message}`)) : call.done(message.result);}
+      if (captureIssues && message.method === 'Runtime.bindingCalled' && message.params.name === 'recordPagePolicyViolation') {
+        issues.push('CSP violation');
+      }
       if (captureIssues && message.method === 'Runtime.exceptionThrown') issues.push('uncaught page error');
       if (captureIssues && message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') issues.push('console error');
       if (captureIssues && message.method === 'Log.entryAdded' && message.params.entry.level === 'error') issues.push('browser error');
@@ -95,6 +98,9 @@ export function serveBrowserHarness(root, temp, children) {
     if (captureIssues) {
       await call('Runtime.enable', {}, sessionId);
       await call('Log.enable', {}, sessionId);
+      await call('Runtime.addBinding', {name: 'recordPagePolicyViolation'}, sessionId);
+      await call('Page.addScriptToEvaluateOnNewDocument', {source:
+        "addEventListener('securitypolicyviolation', () => recordPagePolicyViolation('CSP violation'))"}, sessionId);
     }
     // The same page-side capture the provisioning check uses: worker reports and fixture events.
     await call('Page.addScriptToEvaluateOnNewDocument', {source: `window.reports=[];window.events=[];window.workers=[];const Original=Worker;window.Worker=class extends Original{constructor(...args){super(...args);workers.push(this);this.addEventListener('message',e=>{if(e.data.store)reports.push(e.data.store);else if(Object.keys(e.data).some(k=>k.startsWith('fixture_'))){events.push(e.data);e.stopImmediatePropagation();}});}};`}, sessionId);
@@ -107,7 +113,10 @@ export function serveBrowserHarness(root, temp, children) {
     const wait = (expression, limit = 60000) => evaluate(`new Promise((resolve,reject)=>{const started=performance.now();const poll=()=>{const result=(${expression});if(result)return resolve(result);if(performance.now()-started>${limit})return reject(Error('fixture wait'));setTimeout(poll,25);};poll();})`);
     const report = () => evaluate('reports.at(-1)');
     const screen = async name => {
-      await wait(`document.body.dataset.screen === ${JSON.stringify(name)}`);
+      const route = 'document.body.dataset.screen';
+      await wait(`${route} === ${JSON.stringify(name)}`).catch(async () => {
+        throw Error(`Expected screen ${name}, found ${await evaluate(route)}`);
+      });
       assert.equal(await invoke(assertMobileLayout), name);
     };
     const tap = async selector => {

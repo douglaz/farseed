@@ -110,6 +110,7 @@ try {
   assert(await visible('#tau-provider-progress a[href^="lightning:"]'));
   await tap('#fixture-pay');
   await screen('ai-credit');
+  assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"), '1200');
   await tap('[name=credit-preset][value="2"]');
   assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"), '3200');
   await tap('#tau-credit-invoice');
@@ -118,7 +119,9 @@ try {
   assert.equal(await visible('#m4-credit-presets'), false);
   await tap('#fixture-credit-pay');
   await wait("document.querySelector('#fixture-credit-pay-status').textContent.includes('recorded')");
-  await tap('#tau-credit-check');
+  await invoke(() => {
+    if (document.body.dataset.screen === 'ai-credit') document.querySelector('#tau-credit-check').click();
+  });
   await screen('installing');
   const goal = await evaluate("document.querySelector('#m2-goal-text').textContent");
   assert.match(goal, /Hermes, Claude Code, Codex, Antigravity/);
