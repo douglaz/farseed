@@ -463,7 +463,7 @@ function checkRecipes() {
   const healthy = task(true, [running('hermes', true), running('openclaw', true)],
     ['claude', 'codex', 'agy'].map(name => exec(`${name} --version`, 0, '1.2.3')));
   for (const [label, seen, want] of [
-    ['missing binary', findings(exec('agy --version', 127, ''), exec('codex --version', 0, '1.2.3')), 'service service cli cli failed'],
+    ['missing binary', findings(exec('sudo -H -u farseed /home/farseed/.local/bin/agy --version', 1, ''), exec('codex --version', 0, '1.2.3')), 'service service cli cli failed'],
     ['failed config check', findings(exec('sudo -n -u farseed -H /home/farseed/.local/bin/hermes config check', 1, '')), 'failed service cli cli cli'],
     ['inactive unit', findings(exec('systemctl is-active openclaw.service', 3, 'inactive')), 'service failed cli cli cli'],
     ['missing binary behind a running service', task(false, [running('openclaw', true)], [exec('openclaw --version', 127, '')]), 'service failed cli cli cli'],
@@ -471,6 +471,7 @@ function checkRecipes() {
     ['another command', findings(exec('sudo -u farseed -H sh -c "codex --version"', 1, '')), 'service service cli cli cli'],
   ]) check(states([seen, healthy]) === want, `${label}: ${states([seen, healthy])}`);
   check(states([]) === '- - - - -', 'no work proves nothing');
+  check(states([findings(exec('codex --version', 127, ''))]) === '- - - - -', 'a tool that was never installed has not failed');
   return 'passed';
 }
 const directory = await mkdtemp(join(tmpdir(), 'quietprog-card-'));

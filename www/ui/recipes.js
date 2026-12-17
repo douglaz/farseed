@@ -80,6 +80,8 @@ const recipeBackup = 'Before editing any existing configuration or unit file, co
 
 const distroRule = 'Read /etc/os-release first and follow the matching system; on any other system stop and ask the operator.';
 
+const loginRule = 'as the login user, with sudo -u LOGIN -H and each tool’s absolute path, because root’s PATH and home differ.';
+
 // How each distribution prepares, wires and reloads the chosen tools.
 function distroLines(chosen) {
   const local = chosen.map(item => item.localBin).filter(Boolean);
@@ -91,7 +93,7 @@ function distroLines(chosen) {
   const wiring = [
     services && 'After writing a unit run systemctl daemon-reload, then systemctl enable --now for it.',
     local.length && `The installers put ${local.join(', ')} in the login user’s ~/.local/bin: add that directory to PATH when it is missing, and link a command into /usr/local/bin when a non-login shell cannot find it and no other file has that name.`,
-    'If commands run as root, run the installers and tool checks as the login user with sudo -u LOGIN -H.',
+    `If commands run as root, run the installers and tool checks ${loginRule}`,
   ].filter(Boolean).join(' ');
   return `${distroRule}\n${lines.join('\n')}\n${wiring}`;
 }
@@ -119,7 +121,7 @@ export function recipeGuidance(action, selected) {
   }
   if (action === 'health') {
     return `For Standard AI Bundle tools present on the machine, run only these read-only checks:\n${toolLines(recipes, item =>
-      `${item.name}: ${checksFor(item)}`)}\n${checkRule} If commands run as root, run the tool checks as the login user with sudo -u LOGIN -H.`;
+      `${item.name}: ${checksFor(item)}`)}\n${checkRule} If commands run as root, run the tool checks ${loginRule}`;
   }
   return '';
 }
@@ -132,7 +134,7 @@ function matchesCheck(command, check) {
   if (typeof command !== 'string') return false;
   const [binary, ...rest] = check.split(' ');
   const escaped = rest.map(word => word.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join(' ');
-  return new RegExp(`^(?:sudo (?:-n )?-u [A-Za-z0-9_][A-Za-z0-9_-]* -H )?(?:(?:~|/)[A-Za-z0-9._/-]*/)?${binary} ${escaped}(?: 2>&1)?$`)
+  return new RegExp(`^(?:sudo (?:-[nH] )*-u [A-Za-z0-9_][A-Za-z0-9_-]* (?:-[nH] )*)?(?:(?:~|/)[A-Za-z0-9._/-]*/)?${binary} ${escaped}(?: 2>&1)?$`)
     .test(command.trim());
 }
 
@@ -171,12 +173,12 @@ function taskEvidence(task, item, checksPassed) {
 }
 
 // Every recipe tool as {id, name, how}, from the newest finished task that holds evidence for it:
-// `how` is 'service', 'cli', 'failed' when that evidence is a failed check, or undefined without
-// any. `tasks` are newest first.
+// `how` is 'service' or 'cli' when proven, 'failed' when a newer check withdrew an earlier proof,
+// or undefined: a tool that was never proven may simply not be installed. `tasks` are newest first.
 export function toolStates(tasks, checksPassed) {
   return recipes.map(item => {
-    const evidence = tasks.map(task => taskEvidence(task, item, checksPassed)).find(found => found !== undefined);
-    return {id: item.id, name: item.name, how: evidence === false ? 'failed' : evidence};
+    const evidence = tasks.map(task => taskEvidence(task, item, checksPassed)).filter(found => found !== undefined);
+    return {id: item.id, name: item.name, how: evidence[0] || (evidence.some(Boolean) ? 'failed' : undefined)};
   });
 }
 
