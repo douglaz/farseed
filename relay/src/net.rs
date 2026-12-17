@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio_rustls::rustls::{self, ClientConfig, RootCertStore, ServerConfig};
@@ -21,6 +22,10 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 pub const FRAME_LIMIT: usize = 64 * 1024;
 /// How long a peer has to send its AUTH, and a dial to complete.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the relay pings a connector, and how long either side of that control connection
+/// waits without hearing the other before it gives the connection up.
+pub const PING_INTERVAL: Duration = Duration::from_secs(20);
+pub const SILENCE_LIMIT: Duration = Duration::from_secs(65);
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -131,45 +136,59 @@ pub async fn send_json(ws: &mut Ws, value: Value) -> bool {
     ws.send(Message::text(value.to_string())).await.is_ok()
 }
 
-/// Sends close `code` and waits briefly for the peer's close.
+/// Sends close `code` and waits briefly for the peer's close, even when the peer stopped reading.
 pub async fn close(ws: &mut Ws, code: u16) {
     let frame = CloseFrame {
         code: CloseCode::from(code),
         reason: "".into(),
     };
-    if ws.send(Message::Close(Some(frame))).await.is_ok() {
-        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        if ws.send(Message::Close(Some(frame))).await.is_ok() {
             while let Some(Ok(_)) = ws.next().await {}
-        })
-        .await;
-    }
+        }
+    })
+    .await;
+}
+
+enum Step {
+    Data,
+    Quiet,
+    End(Option<u16>),
 }
 
 /// After OK: binary frames carry the stream both ways (`WIR-8`). A text frame closes with 1002
-/// and is never forwarded; either end closing ends both.
-pub async fn bridge(mut ws: Ws, mut upstream: impl AsyncRead + AsyncWrite + Unpin) {
+/// and is never forwarded; either end closing ends both. So does `idle` without any data crossing,
+/// whether both ends went quiet or one stopped reading.
+pub async fn bridge(mut ws: Ws, mut upstream: impl AsyncRead + AsyncWrite + Unpin, idle: Duration) {
     let mut buffer = vec![0u8; 16 * 1024];
+    let mut active = Instant::now();
     let code = loop {
-        tokio::select! {
-            frame = ws.next() => match frame {
-                Some(Ok(Message::Binary(bytes))) => {
-                    if upstream.write_all(&bytes).await.is_err() {
-                        break Some(1000);
-                    }
-                }
-                Some(Ok(Message::Text(_))) => break Some(1002),
-                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-                Some(Ok(Message::Close(_))) | None => break None,
-                Some(Err(_)) => break Some(1009),
-            },
-            read = upstream.read(&mut buffer) => match read {
-                Ok(n) if n > 0 => {
-                    if ws.send(Message::binary(buffer[..n].to_vec())).await.is_err() {
-                        break None;
-                    }
-                }
-                _ => break Some(1000),
-            },
+        let step = async {
+            tokio::select! {
+                frame = ws.next() => match frame {
+                    Some(Ok(Message::Binary(bytes))) => match upstream.write_all(&bytes).await {
+                        Ok(()) => Step::Data,
+                        Err(_) => Step::End(Some(1000)),
+                    },
+                    Some(Ok(Message::Text(_))) => Step::End(Some(1002)),
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => Step::Quiet,
+                    Some(Ok(Message::Close(_))) | None => Step::End(None),
+                    Some(Err(_)) => Step::End(Some(1009)),
+                },
+                read = upstream.read(&mut buffer) => match read {
+                    Ok(n) if n > 0 => match ws.send(Message::binary(buffer[..n].to_vec())).await {
+                        Ok(()) => Step::Data,
+                        Err(_) => Step::End(None),
+                    },
+                    _ => Step::End(Some(1000)),
+                },
+            }
+        };
+        match tokio::time::timeout_at(active + idle, step).await {
+            Ok(Step::Data) => active = Instant::now(),
+            Ok(Step::Quiet) => {}
+            Ok(Step::End(code)) => break code,
+            Err(_) => break Some(1000),
         }
     };
     let _ = upstream.shutdown().await;

@@ -5,8 +5,8 @@
 //! sshd, whose host key the browser pins; the connector sees only ciphertext.
 
 use crate::auth::Secret;
-use crate::config::Target;
-use crate::net::{self, Next, STEP_TIMEOUT, Ws};
+use crate::config::{MAX_IDLE, Target};
+use crate::net::{self, Next, SILENCE_LIMIT, STEP_TIMEOUT, Ws};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -46,8 +46,27 @@ async fn authenticate(options: &Options, path: &str, purpose: Vec<&str>) -> Resu
     }
     match tokio::time::timeout(STEP_TIMEOUT, net::next_text(&mut ws)).await {
         Ok(Next::Json(verdict)) if verdict["ok"] == json!(true) => Ok(ws),
-        Ok(Next::Json(_)) => Err("the relay refused authentication".into()),
+        Ok(Next::Json(verdict)) => Err(refused(verdict["reason"].as_str(), options)),
         _ => Err("the relay sent no verdict".into()),
+    }
+}
+
+/// What the operator can do about the relay's refusal. Only known reasons are repeated.
+fn refused(reason: Option<&str>, options: &Options) -> String {
+    let target = &options.target;
+    match reason {
+        Some("auth") => format!(
+            "the relay refused the signature: check this machine's clock, and that --relay equals the relay's url {}",
+            options.relay
+        ),
+        Some("pass") => format!(
+            "the relay does not know this key: add {} with target {target} under [[agent]] in relay.toml and restart the relay",
+            options.secret.public_hex()
+        ),
+        Some("destination") => format!(
+            "the relay does not let this key hold {target}: add it to the key's [[agent]] targets in relay.toml and restart the relay"
+        ),
+        _ => "the relay refused authentication".into(),
     }
 }
 
@@ -63,7 +82,8 @@ async fn session(options: Arc<Options>, id: String) -> Result<(), String> {
         vec!["session", &id],
     )
     .await?;
-    net::bridge(ws, tcp).await;
+    // The relay closes idle sessions on its own schedule; this bound covers a relay that vanished.
+    net::bridge(ws, tcp, MAX_IDLE).await;
     Ok(())
 }
 
@@ -83,7 +103,7 @@ async fn control(options: &Arc<Options>) -> Result<(), String> {
     let (failed, mut failures) = mpsc::unbounded_channel::<String>();
     loop {
         tokio::select! {
-            frame = ws.next() => match frame {
+            frame = tokio::time::timeout(SILENCE_LIMIT, ws.next()) => match frame.map_err(|_| "the relay went silent")? {
                 Some(Ok(Message::Text(text))) => {
                     let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
                     let (Some(id), Some(target)) = (value["open"].as_str(), value["target"].as_str()) else {

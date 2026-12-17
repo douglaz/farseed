@@ -8,7 +8,10 @@ use farseed_relay::net::{self, Ws};
 use farseed_relay::server::Relay;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -81,9 +84,8 @@ impl Drop for Directory {
     }
 }
 
-/// A relay on a loopback port with a fresh self-signed certificate. `routes` is TOML appended to
-/// the configuration; `{direct}` in it is replaced by the service's address.
-async fn lab(routes: &str) -> Lab {
+/// A scratch directory holding a fresh self-signed certificate and its owner-only key.
+fn certificate() -> (Directory, PathBuf, PathBuf) {
     let directory = std::env::temp_dir().join(format!(
         "farseed-relay-test-{}",
         Secret::generate().public_hex()
@@ -94,15 +96,28 @@ async fn lab(routes: &str) -> Lab {
     let (cert_path, key_path) = (directory.join("cert.pem"), directory.join("key.pem"));
     std::fs::write(&cert_path, pem("CERTIFICATE", cert.der())).unwrap();
     std::fs::write(&key_path, pem("PRIVATE KEY", &signing_key.serialize_der())).unwrap();
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    (Directory(directory), cert_path, key_path)
+}
+
+/// A relay on a loopback port with a fresh self-signed certificate. `routes` is TOML appended to
+/// the configuration; `{direct}` in it is replaced by the service's address.
+async fn lab(routes: &str) -> Lab {
+    lab_with(routes, |_| {}).await
+}
+
+async fn lab_with(routes: &str, adjust: impl FnOnce(&mut Config)) -> Lab {
+    let (directory, cert_path, key_path) = certificate();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let url = format!("wss://127.0.0.1:{}/", address.port());
-    let config = Config::parse(&format!(
+    let mut config = Config::parse(&format!(
         "url = \"wss://127.0.0.1:0/\"\nlisten = \"127.0.0.1:0\"\ntls_cert = \"{}\"\ntls_key = \"{}\"\nauth_skew_secs = 60\nmax_sessions_per_client = 2\n{routes}",
         cert_path.display(),
         key_path.display()
     ))
     .unwrap();
+    adjust(&mut config);
     let (relay, _task) = Relay::start(listener, config).unwrap();
     let roots = Some(Arc::new(net::roots(Some(&cert_path)).unwrap()));
     Lab {
@@ -110,7 +125,7 @@ async fn lab(routes: &str) -> Lab {
         relay,
         roots,
         ca: cert_path,
-        _directory: Directory(directory),
+        _directory: directory,
     }
 }
 
@@ -675,4 +690,268 @@ async fn a_data_connection_needs_the_offered_key_and_session() {
         .await
         .unwrap();
     assert_eq!(close_code(&mut ws).await, Some(1008));
+}
+
+fn check_config(path: &Path) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_farseed-relay"))
+        .args(["check-config", "--config"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (output.status.code(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn check_config_accepts_a_sound_setup_and_names_each_fault() {
+    let (directory, cert, key) = certificate();
+    let path = directory.0.join("relay.toml");
+    let agent = Secret::generate();
+    let (browser, agent) = (public(&BROWSER), agent.public_hex());
+    let routes = format!(
+        "[[client]]\npubkey = \"{browser}\"\ndestinations = [\"home-lab:22\"]\n\
+         [[agent]]\npubkey = \"{agent}\"\ntargets = [\"home-lab:22\"]\n"
+    );
+    let write = |text: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                "url = \"wss://relay.example.org/\"\nlisten = \"127.0.0.1:8443\"\n\
+                 tls_cert = \"{}\"\ntls_key = \"{}\"\n{text}",
+                cert.display(),
+                key.display()
+            ),
+        )
+        .unwrap();
+        check_config(&path)
+    };
+    let (status, summary) = write(&routes);
+    assert_eq!(status, Some(0), "{summary}");
+    assert!(summary.contains("is valid: wss://relay.example.org/"));
+    assert!(summary.contains("destinations behind NAT: 1; idle sessions close after 600 s"));
+    assert!(!summary.contains(&browser) && !summary.contains(&agent));
+
+    let twice = routes.replace("targets = [", "targets = [\"home-lab:22\", ");
+    let faults = [
+        ("client = 7\n".into(), "at line 5"),
+        (String::new(), "no [[client]] is listed"),
+        (twice, "is listed twice"),
+        (
+            routes.replace("destinations = [\"home-lab:22\"]", "destinations = []"),
+            "has no destinations",
+        ),
+        (
+            routes.replace("targets = [\"home-lab:22\"]", "targets = [\"other:22\"]"),
+            "no [[direct]] or [[agent]] entry provides it",
+        ),
+        (routes.replace(&browser, &"f".repeat(64)), "BIP-340"),
+        (
+            format!("idle_timeout_secs = 0\n{routes}"),
+            "from 30 to 3600",
+        ),
+    ];
+    for (text, reason) in faults {
+        let (status, error) = write(&text);
+        assert_eq!(status, Some(2), "{reason}");
+        assert!(
+            error.contains(reason) && error.lines().count() == 1,
+            "{error}"
+        );
+    }
+
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let (status, error) = write(&routes);
+    assert_eq!(status, Some(2));
+    assert!(error.contains("chmod 600"), "{error}");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&key, "not-a-key-fixture").unwrap();
+    let (status, error) = write(&routes);
+    assert_eq!(status, Some(2));
+    assert!(!error.contains("not-a-key-fixture"), "{error}");
+}
+
+/// One HTTP request over the lab's TLS, read to the end of the connection.
+async fn http(lab: &Lab, request: &str) -> String {
+    use tokio_rustls::rustls::{ClientConfig, crypto::ring, pki_types::ServerName};
+    let address = lab.url.trim_start_matches("wss://").trim_end_matches('/');
+    let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(lab.roots.clone().unwrap())
+        .with_no_client_auth();
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(
+            ServerName::try_from("127.0.0.1").unwrap(),
+            TcpStream::connect(address).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    tls.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), tls.read_to_end(&mut answer))
+        .await
+        .expect("the relay closed the request");
+    String::from_utf8(answer).unwrap()
+}
+
+#[tokio::test]
+async fn health_checks_reveal_nothing_and_upgrades_still_authenticate() {
+    let (service, dials) = service().await;
+    let lab = lab(&direct_routes(&service, 22)).await;
+    let answer = http(&lab, "GET /healthz HTTP/1.1\r\nHost: relay\r\n\r\n").await;
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert_eq!(body, "ok\n");
+    assert!(!answer.contains("service.lan") && !answer.contains(&public(&BROWSER)));
+    for request in [
+        "GET /v1/tcp/service.lan/22",
+        "GET /healthz/x",
+        "POST /healthz",
+    ] {
+        let answer = http(&lab, &format!("{request} HTTP/1.1\r\nHost: relay\r\n\r\n")).await;
+        assert!(!answer.contains("200 OK"), "{request}: {answer}");
+    }
+    // A WebSocket on the health path is refused like any unknown path, and a session still needs
+    // an allowlisted key.
+    let mut ws = net::connect(&format!("{}healthz", lab.url), &lab.roots)
+        .await
+        .unwrap();
+    assert_eq!(close_code(&mut ws).await, Some(1008));
+    let stranger = browser_auth(&STRANGER, &lab.url, "service.lan", 22);
+    let (_, verdict) = open(&lab, "service.lan", 22, stranger).await;
+    assert_eq!(verdict, json!({"ok": false, "reason": "pass"}));
+    assert_eq!(dials.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn idle_and_stalled_sessions_close_and_free_their_slots() {
+    let (service, _) = service().await;
+    // Accepts and never reads, so a sender fills every buffer and stalls.
+    let deaf = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let routes = format!(
+        "[[client]]\npubkey = \"{}\"\ndestinations = [\"service.lan:22\", \"deaf.lan:22\"]\n\
+         [[direct]]\ntarget = \"service.lan:22\"\naddress = \"{service}\"\n\
+         [[direct]]\ntarget = \"deaf.lan:22\"\naddress = \"{}\"\n",
+        public(&BROWSER),
+        deaf.local_addr().unwrap()
+    );
+    let held = tokio::spawn(async move { deaf.accept().await.unwrap() });
+    let lab = lab_with(&routes, |config| {
+        config.idle_timeout = Duration::from_secs(2)
+    })
+    .await;
+    let auth = |host: &'static str| browser_auth(&BROWSER, &lab.url, host, 22);
+    let (mut idle, _) = open(&lab, "service.lan", 22, auth("service.lan")).await;
+    echo_round(&mut idle).await;
+    let (mut stalled, _) = open(&lab, "deaf.lan", 22, auth("deaf.lan")).await;
+    let (_, verdict) = open(&lab, "service.lan", 22, auth("service.lan")).await;
+    assert_eq!(
+        verdict,
+        json!({"ok": false, "reason": "pace"}),
+        "the key holds its two sessions"
+    );
+
+    let flood = async { while stalled.send(Message::binary(vec![0; 60_000])).await.is_ok() {} };
+    let ended = tokio::time::timeout(Duration::from_secs(20), flood).await;
+    ended.expect("the stalled session was closed");
+    assert_eq!(close_code(&mut idle).await, Some(1000));
+    for _ in 0..2 {
+        let (mut ws, verdict) = open(&lab, "service.lan", 22, auth("service.lan")).await;
+        assert_eq!(verdict, json!({"ok": true}), "both slots are free again");
+        echo_round(&mut ws).await;
+        tokio::time::sleep(DIAL_SPACING).await;
+    }
+    held.abort();
+}
+
+/// `farseed-relay serve` as its own process, killed on drop.
+struct Serve(std::process::Child);
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts `serve` and returns it with the URL it reports.
+fn serve(config: &Path) -> (Serve, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_farseed-relay"))
+        .args(["serve", "--config"])
+        .arg(config)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    stderr.read_line(&mut line).unwrap();
+    std::thread::spawn(move || stderr.lines().for_each(drop));
+    let url = line.trim().rsplit(' ').next().unwrap().to_string();
+    (Serve(child), url)
+}
+
+#[tokio::test]
+async fn a_connector_reconnects_by_itself_after_the_relay_restarts() {
+    let (service, dials) = service().await;
+    let (directory, cert, key) = certificate();
+    let agent_key = Secret::generate();
+    let config = directory.0.join("relay.toml");
+    let write = |port: u16| {
+        let text = format!(
+            "url = \"wss://127.0.0.1:{port}/\"\nlisten = \"127.0.0.1:{port}\"\n\
+             tls_cert = \"{}\"\ntls_key = \"{}\"\n{}",
+            cert.display(),
+            key.display(),
+            agent_routes(&agent_key)
+        );
+        std::fs::write(&config, text).unwrap();
+    };
+    write(0);
+    let (first, url) = serve(&config);
+    let roots = Some(Arc::new(net::roots(Some(&cert)).unwrap()));
+    let connector = tokio::spawn(agent::run(agent::Options {
+        relay: url.clone(),
+        secret: Secret::from_hex(&agent_key.to_hex()).unwrap(),
+        target: Target::parse("home-lab:22").unwrap(),
+        local: service,
+        roots: roots.clone(),
+    }));
+    // A session once the connector holds its target; until then the relay refuses `destination`.
+    let session = async || {
+        for _ in 0..40 {
+            if let Ok(mut ws) = net::connect(&format!("{url}v1/tcp/home-lab/22"), &roots).await {
+                let challenge = text(&mut ws).await;
+                let auth = browser_auth(&BROWSER, &url, "home-lab", 22);
+                let auth = auth(challenge["challenge"].as_str().unwrap());
+                ws.send(Message::text(auth.to_string())).await.unwrap();
+                if text(&mut ws).await["ok"] == json!(true) {
+                    return ws;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("no session through the connector");
+    };
+    let mut before = session().await;
+    echo_round(&mut before).await;
+
+    drop(first);
+    assert_eq!(
+        close_code(&mut before).await,
+        None,
+        "the old session ended with its relay"
+    );
+    write(
+        url.trim_end_matches('/')
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+    let (_second, again) = serve(&config);
+    assert_eq!(again, url);
+    echo_round(&mut session().await).await;
+    assert_eq!(dials.load(Ordering::SeqCst), 2);
+    connector.abort();
 }

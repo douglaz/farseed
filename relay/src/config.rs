@@ -6,6 +6,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The longest a session may stay open with no data crossing it.
+pub const MAX_IDLE: Duration = Duration::from_secs(3600);
 
 /// A destination as the browser names it in `/v1/tcp/<host>/<port>`: a DNS name, a logical
 /// home-lab name or an IPv4 address, and a port.
@@ -86,6 +90,21 @@ pub fn relay_url(text: &str) -> Result<(String, String), String> {
     Ok((text.to_string(), format!("/{path}")))
 }
 
+/// Opens a secret's file, refusing one that anyone but its owner can read.
+pub fn owner_only(path: &Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let named = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(named)?;
+    let metadata = file.metadata().map_err(named)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} must be a regular file with owner-only permissions (chmod 600)",
+            path.display()
+        ));
+    }
+    Ok(file)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -97,6 +116,8 @@ struct File {
     auth_skew_secs: u64,
     #[serde(default = "default_sessions")]
     max_sessions_per_client: usize,
+    #[serde(default = "default_idle")]
+    idle_timeout_secs: u64,
     #[serde(default)]
     client: Vec<ClientFile>,
     #[serde(default)]
@@ -111,6 +132,11 @@ fn default_skew() -> u64 {
 
 fn default_sessions() -> usize {
     16
+}
+
+/// Longer than the five minutes the page lets one silent command hold its SSH session.
+fn default_idle() -> u64 {
+    600
 }
 
 #[derive(Deserialize)]
@@ -170,6 +196,7 @@ pub struct Config {
     pub tls: Option<Tls>,
     pub auth_skew_secs: u64,
     pub max_sessions_per_client: usize,
+    pub idle_timeout: Duration,
     pub clients: Vec<Client>,
     pub direct: Vec<Direct>,
     pub agents: Vec<Agent>,
@@ -189,16 +216,64 @@ fn targets(list: &[String], what: &str) -> Result<BTreeSet<Target>, String> {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("reading {}: {e}", path.display()))?;
-        Config::parse(&text)
+        let named = |e: String| format!("{}: {e}", path.display());
+        let text = std::fs::read_to_string(path).map_err(|e| named(e.to_string()))?;
+        Config::parse(&text).map_err(named)
+    }
+
+    /// What `check-config` asks beyond `parse`: that the TLS files work and only their owner reads
+    /// the key, and that every listed key can reach something. Returns a summary without keys.
+    pub fn check(&self) -> Result<String, String> {
+        if let Some(tls) = &self.tls {
+            owner_only(&tls.key)?;
+            crate::net::acceptor(&tls.cert, &tls.key)?;
+        }
+        if self.clients.is_empty() {
+            return Err("no [[client]] is listed, so no browser could use this relay".into());
+        }
+        let reverse: BTreeSet<&Target> = self.agents.iter().flat_map(|a| &a.targets).collect();
+        for client in &self.clients {
+            let key = &client.pubkey[..12];
+            if client.destinations.is_empty() {
+                return Err(format!("client {key}… has no destinations"));
+            }
+            for target in &client.destinations {
+                if !reverse.contains(target) && !self.direct.iter().any(|d| d.target == *target) {
+                    return Err(format!(
+                        "client {key}… may reach {target}, but no [[direct]] or [[agent]] entry provides it"
+                    ));
+                }
+            }
+        }
+        for agent in &self.agents {
+            if agent.targets.is_empty() {
+                return Err(format!("agent {}… has no targets", &agent.pubkey[..12]));
+            }
+        }
+        Ok(format!(
+            "{} on {} ({}); browser keys: {}; direct destinations: {}; destinations behind NAT: {}; idle sessions close after {} s",
+            self.url,
+            self.listen,
+            if self.tls.is_some() {
+                "TLS"
+            } else {
+                "no TLS, for a local reverse proxy"
+            },
+            self.clients.len(),
+            self.direct.len(),
+            reverse.len(),
+            self.idle_timeout.as_secs()
+        ))
     }
 
     pub fn parse(text: &str) -> Result<Config, String> {
         let file: File = toml::from_str(text).map_err(|error: toml::de::Error| {
             // TOML errors can include the original line, including its value.
             match error.span() {
-                Some(span) => format!("invalid relay configuration at byte {}", span.start),
+                Some(span) => format!(
+                    "invalid relay configuration at line {}",
+                    text[..span.start].matches('\n').count() + 1
+                ),
                 None => "invalid relay configuration".into(),
             }
         })?;
@@ -226,6 +301,9 @@ impl Config {
         }
         if !(1..=1024).contains(&file.max_sessions_per_client) {
             return Err("max_sessions_per_client must be from 1 to 1024".into());
+        }
+        if !(30..=MAX_IDLE.as_secs()).contains(&file.idle_timeout_secs) {
+            return Err("idle_timeout_secs must be from 30 to 3600".into());
         }
         let mut keys = BTreeSet::new();
         let mut clients = Vec::new();
@@ -274,6 +352,7 @@ impl Config {
             tls,
             auth_skew_secs: file.auth_skew_secs,
             max_sessions_per_client: file.max_sessions_per_client,
+            idle_timeout: Duration::from_secs(file.idle_timeout_secs),
             clients,
             direct,
             agents,
@@ -329,6 +408,10 @@ mod tests {
         assert_eq!(config.direct[0].address, "203.0.113.7:22");
         assert_eq!(config.clients[0].destinations.len(), 2);
         assert_eq!(config.agents[0].targets.len(), 1);
+        assert!(
+            config.idle_timeout > Duration::from_secs(300),
+            "a silent command keeps its session for five minutes"
+        );
     }
 
     #[test]
@@ -339,7 +422,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("accepted {text}"))
         };
         let unknown = refused("surprise = \"fixture-only-value\"");
-        assert!(unknown.contains("invalid relay configuration"));
+        assert_eq!(unknown, "invalid relay configuration at line 3");
         assert!(!unknown.contains("fixture-only-value"));
         assert!(refused("tls_cert = \"c.pem\"").contains("go together"));
         assert!(
@@ -365,6 +448,12 @@ mod tests {
         ))
         .contains("route home-lab:22 is listed twice"));
         assert!(refused("auth_skew_secs = 0").contains("auth_skew_secs"));
+        for idle in ["0", "29", "3601"] {
+            assert!(
+                refused(&format!("idle_timeout_secs = {idle}")).contains("idle_timeout_secs"),
+                "{idle}"
+            );
+        }
         let open = Config::parse("url = \"wss://r.example/\"\nlisten = \"0.0.0.0:443\"")
             .err()
             .unwrap();

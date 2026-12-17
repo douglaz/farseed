@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 const USAGE: &str = "usage:
   farseed-relay serve --config <relay.toml>
+  farseed-relay check-config --config <relay.toml>
   farseed-relay agent --relay <wss://…/> --key-file <path> --target <host:port> --local <address:port> [--ca-file <pem>]
   farseed-relay keygen --out <path>
   farseed-relay pubkey --key-file <path>
@@ -41,19 +42,9 @@ fn required<'a>(map: &'a HashMap<String, String>, name: &str) -> Result<&'a str,
 /// Reads a hex secret from a file only its owner can read.
 fn read_key(path: &Path) -> Result<Secret, String> {
     use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let metadata = file
-        .metadata()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err(format!(
-            "{} must be a regular file with owner-only permissions (chmod 600)",
-            path.display()
-        ));
-    }
     let mut text = String::new();
-    file.read_to_string(&mut text)
+    config::owner_only(path)?
+        .read_to_string(&mut text)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Secret::from_hex(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -73,13 +64,40 @@ fn keygen(out: &Path) -> Result<String, String> {
     Ok(secret.public_hex())
 }
 
-async fn run(arguments: Vec<String>) -> Result<(), String> {
+/// A refused configuration needs its reason only; any other failure also shows the usage.
+enum Failure {
+    Refused(String),
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Failure {
+        Failure::Other(error)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(error: &str) -> Failure {
+        Failure::Other(error.into())
+    }
+}
+
+async fn run(arguments: Vec<String>) -> Result<(), Failure> {
     let (command, rest) = arguments.split_first().ok_or("no command")?;
     match command.as_str() {
         "serve" => {
             let map = options(rest, &["--config"])?;
             let config = config::Config::load(Path::new(required(&map, "--config")?))?;
-            server::serve(config).await
+            Ok(server::serve(config).await?)
+        }
+        "check-config" => {
+            let map = options(rest, &["--config"])?;
+            let path = required(&map, "--config")?;
+            let summary = config::Config::load(Path::new(path))
+                .and_then(|config| config.check().map_err(|e| format!("{path}: {e}")))
+                .map_err(Failure::Refused)?;
+            println!("{path} is valid: {summary}");
+            Ok(())
         }
         "agent" => {
             let map = options(
@@ -126,7 +144,7 @@ async fn run(arguments: Vec<String>) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err(format!("unknown command {command}")),
+        _ => Err(format!("unknown command {command}").into()),
     }
 }
 
@@ -139,7 +157,11 @@ async fn main() -> ExitCode {
     }
     match run(arguments).await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
+        Err(Failure::Refused(error)) => {
+            eprintln!("farseed-relay: {error}");
+            ExitCode::from(2)
+        }
+        Err(Failure::Other(error)) => {
             eprintln!("farseed-relay: {error}\n{USAGE}");
             ExitCode::from(2)
         }

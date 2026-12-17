@@ -9,18 +9,20 @@
 //! - `v1/agent`: a reverse connector registering one logical target with its own key.
 //! - `v1/agent/session/<id>`: the connector's data connection for one browser session, signed by
 //!   the key the session was offered to.
+//! - `healthz`, also at the root: a plain `GET` answers `ok`, and nothing about this relay's setup.
 //!
 //! Only allowlisted direct destinations and targets of registered, allowlisted connectors are
 //! ever reached (`CHN-8`).
 
 use crate::auth::{self, Refusal};
 use crate::config::{Config, LOCAL_BOUND_URL, Target};
-use crate::net::{self, Io, Next, STEP_TIMEOUT, Ws};
+use crate::net::{self, Io, Next, PING_INTERVAL, SILENCE_LIMIT, STEP_TIMEOUT, Ws};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
@@ -30,6 +32,11 @@ const MAX_UNAUTHENTICATED: usize = 64;
 const DIAL_SPACING: Duration = Duration::from_secs(1);
 const DIAL_WINDOW: Duration = Duration::from_secs(10);
 const DIAL_LIMIT: usize = 8;
+/// The largest request head read while telling a health check from a WebSocket upgrade.
+const HEAD_LIMIT: usize = 16 * 1024;
+const HEALTHY: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 3\r\n\
+Cache-Control: no-store\r\nConnection: close\r\n\r\nok\n";
 
 #[derive(Default)]
 struct DialPace(VecDeque<Instant>);
@@ -111,6 +118,51 @@ impl Drop for PendingSlot<'_> {
     }
 }
 
+/// Whether a request head is a plain `GET` of `healthz` below `prefix` or at the root. A WebSocket
+/// upgrade of that path is not one: it goes through the protocol's own refusals.
+fn is_health_check(head: &[u8], prefix: &str) -> bool {
+    let Ok(head) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let mut lines = head.split("\r\n");
+    let path = lines
+        .next()
+        .and_then(|line| line.strip_prefix("GET "))
+        .and_then(|line| {
+            line.strip_suffix(" HTTP/1.1")
+                .or(line.strip_suffix(" HTTP/1.0"))
+        });
+    path.is_some_and(|path| {
+        path == "/healthz"
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest == "healthz")
+    }) && !lines.any(|line| {
+        line.split_once(':')
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case("upgrade"))
+    })
+}
+
+/// Answers a health check and returns `None`, or returns the stream with its request unread.
+async fn answer_health(mut stream: Box<dyn Io>, prefix: &str) -> Option<Box<dyn Io>> {
+    let mut head = Vec::new();
+    while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+        if head.len() >= HEAD_LIMIT || stream.read_buf(&mut head).await.ok()? == 0 {
+            return None;
+        }
+    }
+    if is_health_check(&head, prefix) {
+        let _ = stream.write_all(HEALTHY).await;
+        let _ = stream.shutdown().await;
+        return None;
+    }
+    let (read, write) = tokio::io::split(stream);
+    Some(Box::new(tokio::io::join(
+        std::io::Cursor::new(head).chain(read),
+        write,
+    )))
+}
+
 fn short(key: &str) -> &str {
     &key[..key.len().min(12)]
 }
@@ -159,6 +211,8 @@ impl Relay {
             let handshakes = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED));
             loop {
                 let Ok((tcp, _)) = listener.accept().await else {
+                    // Out of file descriptors, for one: wait for sessions to end instead of spinning.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
                 let Ok(permit) = handshakes.clone().try_acquire_owned() else {
@@ -201,16 +255,18 @@ impl Relay {
             *seen_path.lock().expect("path lock") = request.uri().path().to_string();
             Ok(response)
         };
-        let accepted = tokio::time::timeout(
-            STEP_TIMEOUT,
+        let accepted = tokio::time::timeout(STEP_TIMEOUT, async {
+            let stream = answer_health(stream, &self.config.prefix).await?;
             tokio_tungstenite::accept_hdr_async_with_config(
                 stream,
                 callback,
                 Some(net::ws_config()),
-            ),
-        )
+            )
+            .await
+            .ok()
+        })
         .await;
-        let Ok(Ok(mut ws)) = accepted else {
+        let Ok(Some(mut ws)) = accepted else {
             return;
         };
         let path = path.lock().expect("path lock").clone();
@@ -308,7 +364,7 @@ impl Relay {
                 "reverse"
             }
         ));
-        net::bridge(ws, upstream).await;
+        net::bridge(ws, upstream, self.config.idle_timeout).await;
     }
 
     /// Checks 1–6 for a browser session: the AUTH, the key, its destination, a route and its
@@ -382,7 +438,7 @@ impl Relay {
                     .await
                     .map_err(|()| Refusal::Dial)?;
                 let (near, far) = tokio::io::duplex(net::FRAME_LIMIT);
-                tokio::spawn(net::bridge(ws, far));
+                tokio::spawn(net::bridge(ws, far, self.config.idle_timeout));
                 Ok(Box::new(near))
             }
         }
@@ -470,14 +526,15 @@ impl Relay {
         };
         if net::send_json(&mut ws, json!({"ok": true})).await {
             log(format_args!("connector {} holds {target}", short(&pubkey)));
-            let mut ping = tokio::time::interval(Duration::from_secs(20));
+            let mut ping = tokio::time::interval(PING_INTERVAL);
+            let mut heard = Instant::now();
             loop {
                 tokio::select! {
                     message = opens.recv() => match message {
                         Some(text) => if ws.send(Message::text(text)).await.is_err() { break },
                         None => { net::close(&mut ws, 1000).await; break }
                     },
-                    frame = ws.next() => match frame {
+                    frame = ws.next() => { heard = Instant::now(); match frame {
                         Some(Ok(Message::Text(text))) => {
                             let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
                             if let Some(id) = value["failed"].as_str() {
@@ -490,8 +547,10 @@ impl Relay {
                         Some(Ok(Message::Binary(_))) => { net::close(&mut ws, 1002).await; break }
                         Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                         Some(Ok(_)) => {}
-                    },
-                    _ = ping.tick() => if ws.send(Message::Ping(Vec::new().into())).await.is_err() { break },
+                    } },
+                    // A connector that vanished answers no ping: release its target.
+                    _ = ping.tick() => if heard.elapsed() > SILENCE_LIMIT
+                        || ws.send(Message::Ping(Vec::new().into())).await.is_err() { break },
                 }
             }
         }
