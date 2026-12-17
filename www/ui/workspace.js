@@ -1,6 +1,6 @@
 import {goalText, tools} from './goals.js';
 import {provenTools, toolStates} from './recipes.js';
-import {parsePairingCode} from './pairing.js';
+import {connectionProblem, pairCommand, parsePairingCode} from './pairing.js';
 
 const id = name => document.getElementById(name);
 const tau = name => id('tau-' + name);
@@ -55,6 +55,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
   const pairingStatus = id('m2-pair-status');
   const pairingForm = tau('poc-target-form');
   const pairName = tau('poc-machine');
+  const pairRelay = id('m7-pair-relay');
+  const pairTarget = id('m7-pair-target');
   const bundleDialog = id('m2-customize');
   let report = {};
   let ready = false;
@@ -173,8 +175,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
       const relay = relayBeforeCode ?? tau('poc-relay').value;
       relayBeforeCode = undefined;
       pairingForm.reset();
-      tau('poc-relay').value = relay;
+      tau('poc-relay').value = pairRelay.value = relay;
       clearPairing();
+      showPairCommand();
       updatePairAccess();
       go('pair-connect');
     } else if (purchaseOpen()) showServer(purchase().machine);
@@ -265,8 +268,19 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
       if (ready) status.textContent = fallback;
     }
   }
+  const chosenCommand = () => pairCommand(document.querySelector('[name="pair-reach"]:checked').value === 'nat' &&
+    {relay: pairRelay.value, target: pairTarget.value});
+  function showPairCommand() {
+    const nat = document.querySelector('[name="pair-reach"]:checked').value === 'nat';
+    for (const node of document.querySelectorAll('[data-behind-nat]')) node.hidden = !nat;
+    id('m2-pair-command').textContent = chosenCommand().text;
+    id('m2-pair-copy-status').textContent = '';
+  }
+  for (const field of [...document.querySelectorAll('[name="pair-reach"]'), pairRelay, pairTarget]) field.addEventListener('input', showPairCommand);
   id('m2-copy-pair-command').addEventListener('click', () => {
-    copy(id('m2-pair-command').textContent, id('m2-pair-copy-status'), 'Select and copy the command above.');
+    const {text, missing} = chosenCommand();
+    if (missing) id('m2-pair-copy-status').textContent = missing;
+    else copy(text, id('m2-pair-copy-status'), 'Select and copy the command above.');
   });
   const pairValue = field => tau('poc-' + field).value;
   const connectionSummary = () => `${pairValue('user')}@${pairValue('host')}:${pairValue('port')}\n${pairValue('pin')}`;
@@ -278,7 +292,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     const host = pairingCode.value.trim() && pairingCode.validity.valid ? id('m4-pair-access') : id('m4-pair-manual');
     if (access.parentElement !== host) host.append(access);
   }
+  // A pairing code that names its relay is shown in full before Continue.
+  function showPairSummary(fields) {
+    const summary = id('m7-pair-summary');
+    summary.hidden = fields?.relay === undefined;
+    id('m7-pair-steps').hidden = !summary.hidden;
+    const values = summary.hidden ? [] : [`${fields.host}:${fields.port}`, fields.user, fields.pin, fields.relay];
+    summary.querySelectorAll('dd').forEach((node, index) => { node.textContent = values[index] ?? ''; });
+  }
   function clearPairing() {
+    showPairSummary();
     pairingCode.setCustomValidity('');
     pairName.setCustomValidity('');
     pairingStatus.textContent = '';
@@ -295,6 +318,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
       else if (relayBeforeCode !== undefined) [tau('poc-relay').value, relayBeforeCode] = [relayBeforeCode, undefined];
       for (const [field, value] of Object.entries(fields)) tau('poc-' + field).value = value;
       tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
+      showPairSummary(fields);
     } catch {
       const message = 'Check the pairing code or clear it to enter the details manually.';
       pairingCode.setCustomValidity(message);
@@ -316,7 +340,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
   pairingForm.addEventListener('keydown', event => {
     if (view === 'pair-connect' && event.key === 'Enter' && event.target instanceof HTMLInputElement) {
       event.preventDefault();
-      id('m4-pair-next').click();
+      if (![pairRelay, pairTarget].includes(event.target)) id('m4-pair-next').click();
     }
   });
   const syncAudiences = ['poc', 'provider'].map(prefix => {
@@ -580,6 +604,27 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     if (maintenance) return needsRepair ? repair : health;
   }
 
+  // Why the server could not be reached and what to do next, above the task's own details.
+  function renderConnectionHelp(problem) {
+    const help = id('m7-connection-help');
+    const signature = problem ? JSON.stringify(problem) : '';
+    help.hidden = !problem;
+    if (help.dataset.shown === signature) return;
+    help.dataset.shown = signature;
+    help.replaceChildren();
+    if (!problem) return;
+    appendText(help, 'h2', problem.text);
+    const steps = appendText(help, 'ol', '');
+    for (const step of problem.steps) appendText(steps, 'li', step);
+    if (problem.check) {
+      const link = appendText(help, 'a', 'Open the relay check');
+      link.dataset.relayCheck = '';
+      link.href = problem.check;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
+  }
+
   function renderWork() {
     const {session, task: latest} = workOutcome(machine);
     const passed = latest?.verdict?.startsWith('Delivered (');
@@ -595,8 +640,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
     const rows = id('m2-progress').children;
     rows[1].firstChild.textContent = draft?.action === 'repair' ? 'Repair ' : 'Install ';
+    const problem = session && !latest?.verdict ? connectionProblem(latest?.pause_reason, target(machine)) : undefined;
     const statuses = [
-      latest?.pause_reason?.includes('host-key') ? ['Check fingerprint', 'err']
+      problem ? [problem.pill, problem.tone]
         : target(machine) ? ['Server saved', 'ok'] : ['Waiting', 'warn'],
       latest?.verdict || latest?.status === 'verifying' ? ['Finished', 'ok']
         : latest?.status === 'paused' ? ['Paused', 'warn'] : latest && session ? ['In progress', 'rec'] : ['To do', ''],
@@ -604,6 +650,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
         : latest?.status === 'verifying' ? ['Checking', 'rec'] : ['To do', ''],
     ];
     statuses.forEach((status, index) => pill(rows[index].lastElementChild, ...status));
+    renderConnectionHelp(problem);
     id('ready-title').textContent = draft?.action === 'health' ? `${machine} passed its health check` : `${machine} is ready!`;
     id('m4-verdict').textContent = latest?.verdict ?? '';
     const verified = id('m4-verified-tools');

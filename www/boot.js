@@ -1,3 +1,4 @@
+import {connectionProblem} from './ui/pairing.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat} from './ui/workspace.js';
 
 // The page sends passphrase and re-entry bytes once and clears fields immediately. The only
@@ -887,6 +888,8 @@ const plainPause = reason => {
   if (!reason) return '';
   const verdict = 'Findings unknown until a complete re-check. ';
   if (reason.startsWith(verdict)) return verdict + plainPause(reason.slice(verdict.length));
+  const problem = connectionProblem(reason);
+  if (problem) return problem.text;
   const checkpoint = 'recorded result could not be checkpointed: ';
   if (reason.startsWith(checkpoint)) {
     const cause = reason.slice(checkpoint.length);

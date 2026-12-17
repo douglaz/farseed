@@ -325,23 +325,45 @@ const scenarios = {
   },
 
   // Pairing an existing machine: the pairing code fills the form, including a self-hosted relay.
-  pair({q, send, base, expect, check, tap, posted, backToHome}) {
+  pair({q, send, base, expect, check, tap, posted, backToHome, visible}) {
     const report = base();
     send(report);
     tap('#m2-existing');
     expect('pair-connect', 'pair');
+    const type = (selector, value) => {
+      q(selector).value = value;
+      q(selector).dispatchEvent(new Event('input', {bubbles: true}));
+    };
+    const command = () => q('#m2-pair-command').textContent;
+    check(command().endsWith('sh farseed-pair-machine.sh') && !visible(q('#m7-pair-relay')), 'direct SSH needs no relay details');
+    tap('[name=pair-reach][value=nat]');
+    expect('pair-connect', 'behind NAT');
+    check(visible(q('[data-behind-nat] code')), 'the connector reminder shows behind NAT');
+    for (const [address, name, advice] of [['', 'home-lab:22', 'relay address'], ['wss://relay.example.org/;id/', 'home-lab:22', 'relay address'],
+      ['wss://relay.example.org/', 'a/b;id', 'server name'], ['wss://relay.example.org/', 'home-lab:0', 'server name']]) {
+      type('#m7-pair-relay', address);
+      type('#m7-pair-target', name);
+      tap('#m2-copy-pair-command');
+      check(q('#m2-pair-copy-status').textContent.includes(advice) && command().endsWith(' --relay wss://relay.example.org/ --target home-lab:22'),
+        `unusable ${advice} is explained and never put in the command`);
+    }
+    type('#m7-pair-relay', 'wss://relay.example.net:8443/farseed/');
+    type('#m7-pair-target', 'Den-Lab');
+    check(command().endsWith(' --relay wss://relay.example.net:8443/farseed/ --target den-lab:22'), 'the command names the relay and the server');
+    expect('pair-connect', 'behind NAT, filled in');
     const relay = q('#tau-poc-relay');
     relay.value = 'wss://default.example/';
-    const enter = code => {
-      q('#tau-poc-pairing-code').value = code;
-      q('#tau-poc-pairing-code').dispatchEvent(new Event('input', {bubbles: true}));
-    };
+    const enter = code => type('#tau-poc-pairing-code', code);
     const code = fields => 'farseed-pair-v1:' + btoa(JSON.stringify(fields)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
     const machine = {host: 'home-lab', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)};
     enter(code({...machine, relay: 'wss://relay.example.org/'}));
     check(relay.value === 'wss://relay.example.org/' && q('#tau-poc-host').value === 'home-lab', 'a relay code fills the relay');
+    const summary = [...document.querySelectorAll('#m7-pair-summary dd')].map(node => visible(node) && node.textContent);
+    check(JSON.stringify(summary) === JSON.stringify(['home-lab:22', 'farseed', machine.pin, 'wss://relay.example.org/']), `pairing summary: ${summary}`);
+    expect('pair-connect', 'pairing summary');
     enter(code(machine));
     check(relay.value === 'wss://default.example/', 'a code without a relay restores the earlier relay');
+    check(!visible(q('#m7-pair-summary')) && visible(q('#m2-pair-command')), 'the summary closes with its code');
     enter('farseed-pair-v1:broken');
     check(q('#m2-pair-status').textContent.includes('Check the pairing code'), 'a malformed code is explained');
     expect('pair-connect', 'malformed code');
@@ -363,6 +385,41 @@ const scenarios = {
     tap('#m4-back');
     expect('pair-goal', 'back to the goal');
     backToHome('pairing');
+  },
+
+  // A connection that failed explains itself with next steps and Resume, never the raw reason.
+  connection({q, send, base, expect, check, session, visible}) {
+    const live = session('live', 'home');
+    const report = {...base(), credit: {can_start: true}, sessions: [live],
+      poc_targets: [{machine: 'home', host: 'home-lab', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43), relay: 'wss://relay.example.org/farseed/'}]};
+    const failed = detail => `transport or authentication failed; check connection configuration: ${detail}`;
+    const refused = reason => `relay refused the connection: ${reason}`;
+    for (const [reason, pill, advice, link] of [
+      [failed('relay websocket: The connection was closed'), 'Relay unreachable', 'certificate warning', true],
+      [failed('relay verdict: the relay closed the connection'), 'Relay unreachable', 'farseed-relay serve', true],
+      [refused('destination'), 'Server offline', 'farseed-relay agent with --target home-lab:22'],
+      [`collection record read failed: unreachable: ${refused('destination')} for pending call 3 job abc; pending identity retained`,
+        'Server offline', 'will not be run twice'],
+      [refused('dial'), 'SSH not answering', '127.0.0.1:22'],
+      [refused('pass'), 'Relay access needed', 'Relay AUTH public key'],
+      [refused('auth'), 'Relay access needed', 'date and time'],
+      [refused('pace'), 'Relay busy', 'Wait ten seconds'],
+      [failed('authentication refused: Failure'), 'Sign-in refused', 'authorized_keys'],
+      [failed('ssh: Disconnected'), 'Connection lost', 'farseed-relay agent is running'],
+      ['host-key mismatch; verify the trusted host pin before Resume', 'Check fingerprint', 'another machine'],
+    ]) {
+      send({...report, tasks: [{id: 'task', machine: 'home', start_session: 'live', status: 'paused', pause_reason: reason, goal: live.goal.text,
+        requests: 1, steps: 1, limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []}]});
+      expect('installing', pill);
+      const help = q('#m7-connection-help'), shown = document.body.innerText;
+      check(visible(help) && help.innerText.includes(advice) && q('#m2-progress .pill').textContent === pill, `${reason}: ${help.innerText}`);
+      check(!/transport or auth|refused the connection|websocket|host-key mismatch/.test(shown), `raw reason shown for ${reason}`);
+      check(Boolean(help.querySelector('a')) === Boolean(link) && (!link || help.querySelector('a').href === 'https://relay.example.org/farseed/healthz'),
+        `${pill}: relay check link`);
+      check([...document.querySelectorAll('button.primary')].some(button => visible(button) && button.textContent === 'Resume'), `${pill}: Resume is offered`);
+    }
+    send({...report, tasks: []});
+    check(!visible(q('#m7-connection-help')), 'the advice closes with its task');
   },
 
   // Day-2 on a machine with the bundle: proven tools, repair and health plans, and back again.

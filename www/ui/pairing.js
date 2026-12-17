@@ -1,4 +1,6 @@
 const pairingPrefix = 'farseed-pair-v1:';
+const hostName = name => name.length <= 253 &&
+  name.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part));
 
 export function parsePairingCode(code) {
   code = code.trim();
@@ -19,8 +21,7 @@ export function parsePairingCode(code) {
     throw Error('Invalid pairing code');
   }
   const {host, port, user, pin, relay} = data;
-  const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-  if (typeof host !== 'string' || host.length > 253 || !host.split('.').every(part => label.test(part)) ||
+  if (typeof host !== 'string' || !hostName(host) ||
       !Number.isInteger(port) || port < 1 || port > 65535 ||
       typeof user !== 'string' || !/^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|_[a-z0-9_-]{0,31})$/.test(user) ||
       typeof pin !== 'string' || !/^SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$/.test(pin)) {
@@ -30,6 +31,73 @@ export function parsePairingCode(code) {
   return fields === 5 ? {host, port, user, pin, relay} : {host, port, user, pin};
 }
 
+const pairScript = 'curl -fsS https://raw.githubusercontent.com/douglaz/farseed/main/scripts/pair-machine.sh -o farseed-pair-machine.sh && sh farseed-pair-machine.sh';
+
+// The command to run on the server. With `nat` it also names the relay and the server's name there;
+// `missing` says what to fill in first, so a command with placeholders is never copied.
+export function pairCommand(nat) {
+  if (!nat) return {text: pairScript};
+  const relay = nat.relay.trim(), target = nat.target.trim().toLowerCase();
+  const [name, port, ...rest] = target.split(':');
+  const missing = !validRelayUrl(relay) ? 'Enter your relay address first. It looks like wss://relay.example.org/ and ends in /.'
+    : rest.length || !hostName(name) || !/^[1-9][0-9]{0,4}$/.test(port ?? '22') || Number(port ?? 22) > 65535
+      ? 'Enter a server name such as home-lab:22.' : undefined;
+  return {text: `${pairScript} --relay ${missing ? 'wss://relay.example.org/' : relay} --target ${missing ? 'home-lab:22' : `${name}:${port ?? 22}`}`, missing};
+}
+
+// What stopped a connection on its way to a server, in plain English with the next steps, or nothing
+// when the saved `reason` is not about the connection. A browser hides why a relay did not answer,
+// so `check` opens the relay's health page, where the operator can see it.
+export function connectionProblem(reason, target = {}) {
+  if (typeof reason !== 'string') return;
+  const server = target.host ? `${target.host}:${target.port}` : 'your server';
+  const connector = 'On a home server, check that farseed-relay agent is running.';
+  const resume = 'Then press Resume.';
+  const relayCheck = validRelayUrl(target.relay) ? `https://${target.relay.slice('wss://'.length)}healthz` : undefined;
+  const refusals = {
+    destination: {pill: 'Server offline', text: 'The relay answered, but your server is not connected to it.', steps: [
+      `On the home server, start farseed-relay agent with --target ${server}. Once running, it reconnects by itself.`,
+      `If it is running, check that the relay’s configuration lists ${server} for this browser.`, resume]},
+    dial: {pill: 'SSH not answering', text: 'The relay answered, but your server’s SSH service did not.', steps: [
+      'Check that the server is on and its SSH service is running.',
+      'On a home server, check that the --local address of farseed-relay agent is right, usually 127.0.0.1:22.', resume]},
+    pass: {pill: 'Relay access needed', text: 'The relay does not know this browser yet.', steps: [
+      'Open Public keys & access below, press Show public keys and copy the Relay AUTH public key.',
+      `Add it to the relay’s configuration under [[client]] with ${server} in its destinations, and restart the relay.`, resume]},
+    auth: {pill: 'Relay access needed', text: 'The relay could not verify this browser.', steps: [
+      'Set this phone’s date and time automatically.',
+      'Check that the relay’s url setting is exactly the relay address you paired with.', resume]},
+    pace: {pill: 'Relay busy', text: 'The relay is limiting new connections for a moment.', steps: ['Wait ten seconds, then press Resume.']},
+  };
+  const problem = (() => {
+    if (reason.includes('host-key mismatch; verify')) return {pill: 'Check fingerprint', tone: 'err',
+      text: 'The server’s identity does not match the fingerprint you trusted, so Farseed stopped before signing in.', steps: [
+        'If you did not change the server, its address may lead to another machine. Find out why before you continue.',
+        'If you reinstalled it or changed its SSH keys, run the pairing command on it again and add it as a new server with the new code.']};
+    const refused = /relay refused the connection: ([a-z]+)/.exec(reason);
+    if (refused) return Object.hasOwn(refusals, refused[1]) ? refusals[refused[1]] : undefined;
+    const failed = /transport or authentication failed; check connection configuration: (.*)/s.exec(reason)?.[1];
+    if (/^(?:relay (?:websocket|events|verdict)|challenge|AUTH): /.test(failed)) return {pill: 'Relay unreachable', check: relayCheck,
+      text: 'Farseed could not connect to your relay.', steps: relayCheck ? [
+        'Check this phone’s internet connection, then open the relay check below.',
+        'If it says ok, the relay works. Press Resume.',
+        'If it shows a certificate warning, renew the relay’s TLS certificate.',
+        'If it shows anything else or does not load, start farseed-relay serve, and check the relay address.',
+      ] : ['Check this phone’s internet connection and the relay address.', resume]};
+    if (failed?.startsWith('authentication refused')) return {pill: 'Sign-in refused',
+      text: 'The server answered, but did not accept this vault’s SSH key.', steps: [
+        'Open Public keys & access below, press Show public keys and copy the SSH authorized_keys line.',
+        `Add it to ~/.ssh/authorized_keys for ${target.user ? `the login ${target.user}` : 'your login'} on the server.`, resume]};
+    if (/^(?:ssh|authentication): /.test(failed)) return {pill: 'Connection lost',
+      text: 'The connection to your server dropped before sign-in finished.', steps: [connector, resume]};
+    if (reason.startsWith('Can\'t reach the machine. ')) return {pill: 'Reconnecting', check: relayCheck, text: reason,
+      steps: [`If this lasts, check that the relay is running. ${connector}`]};
+  })();
+  if (!problem) return;
+  const pending = /for pending call \d+/.test(reason) ? ' The earlier command will not be run twice.' : '';
+  return {tone: 'warn', ...problem, text: problem.text + pending};
+}
+
 // The harness's relay URL grammar: wss://, a DNS name or IPv4 address, an optional port and a
 // path of plain segments ending in /, with no user, query, fragment, escapes or dot segments.
 export function validRelayUrl(text) {
@@ -37,8 +105,7 @@ export function validRelayUrl(text) {
   const match = /^wss:\/\/([^/:]+)(?::([0-9]{1,5}))?(\/.*)$/.exec(text);
   if (!match) return false;
   const [, name, port, path] = match;
-  const label = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
-  return name.length <= 253 && name.split('.').every(part => label.test(part)) &&
+  return hostName(name) &&
     (port === undefined || (Number(port) >= 1 && Number(port) <= 65535)) &&
     path.split('/').every(segment => segment !== '.' && segment !== '..' && /^[A-Za-z0-9_.-]*$/.test(segment));
 }

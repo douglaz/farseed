@@ -200,12 +200,26 @@
 <form id="tau-poc-target-form">
 <div data-on="pair-connect">
 <h1 id="pair-connect-title" tabindex="-1">Connect your server</h1>
+<div id="m7-pair-steps">
+<fieldset class="stack goal-choices">
+<legend class="sr-only">Where is your server?</legend>
+<label class="action-card"><input type="radio" name="pair-reach" value="direct" checked><span><strong>Direct SSH</strong>It has a public IP, a Tailnet address or a LAN address your relay can reach.</span></label>
+<label class="action-card"><input type="radio" name="pair-reach" value="nat"><span><strong>Behind home Wi-Fi / NAT</strong>No public IP needed. The server connects out to your relay.</span></label>
+</fieldset>
+<div data-behind-nat hidden>
+<p><label>Your relay address <input id="m7-pair-relay" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="wss://relay.example.org/"></label></p>
+<p><label>Server name on the relay <input id="m7-pair-target" autocomplete="off" autocapitalize="off" spellcheck="false" value="home-lab:22"></label></p>
+</div>
 <p class="subtitle">Run this on your server from a trusted console or a verified SSH connection.</p>
-<pre id="m2-pair-command">curl -fsS https://raw.githubusercontent.com/douglaz/farseed/main/scripts/pair-machine.sh -o farseed-pair-machine.sh &amp;&amp; sh farseed-pair-machine.sh</pre>
+<pre id="m2-pair-command"></pre>
 <button id="m2-copy-pair-command" type="button">Copy pairing command</button>
 <p id="m2-pair-copy-status" role="status"></p>
+<p data-behind-nat hidden>Then keep <code>farseed-relay agent</code> running on the home server. The pairing command prints the exact line.</p>
+</div>
 <p><label>Paste pairing code <input id="tau-poc-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="m2-pair-status" maxlength="1024"></label></p>
 <p id="m2-pair-status" class="step-error" role="status"></p>
+<section id="m7-pair-summary" class="step" aria-live="polite" hidden><h2>Pairing code read</h2>
+<dl><dt>Server</dt><dd></dd><dt>Login</dt><dd></dd><dt>Trusted Ed25519 fingerprint</dt><dd></dd><dt>Relay</dt><dd></dd></dl></section>
 <div id="m4-pair-access"></div>
 <details id="m4-pair-manual"><summary>Enter SSH details manually</summary>
 <p><label>Host <input id="tau-poc-host" required autocomplete="off"></label></p>
@@ -310,6 +324,7 @@
 <li>Install <span class="pill"></span></li>
 <li>Verify health <span class="pill"></span></li>
 </ol>
+<section id="m7-connection-help" class="step" role="status" hidden></section>
 <details id="m2-plan-goal"><summary>Review goal</summary><p id="m2-goal-text"></p></details>
 <p id="tau-step-task-status" class="sr-only"></p>
 <p id="tau-step-task-error" class="step-error" role="status"></p>

@@ -111,7 +111,9 @@ progress::-moz-progress-bar { background: var(--accent); }
 #tau-seed-backup-words li::before { content: counter(word) ". "; color: var(--muted); }
 #m2-connection-summary, #m4-server-connection { white-space: pre-wrap; }
 .goal-choices { margin-top: 18px; }
-.goal-choices label { margin: 0; }
+.goal-choices label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 12px; margin: 0; }
+#m7-connection-help ol { margin: 10px 0; padding-inline-start: 20px; }
+#m7-pair-summary dl { margin-bottom: 0; }
 .segments.presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .presets label { flex-wrap: wrap; padding: 8px; margin-bottom: 0; }
 .presets small { width: 100%; }
@@ -166,7 +168,7 @@ input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; flex: n
 .segments { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .segments label { border: 1px solid var(--border); border-radius: 9px; padding: 8px; background: var(--card); }
 .segments label:has(:checked) { border-color: var(--accent); color: var(--accent); font-weight: 650; }
-button, a[href^="lightning:"], a[data-operator-link], a[data-delivered-url] {
+button, a[href^="lightning:"], a[data-operator-link], a[data-delivered-url], a[data-relay-check] {
   display: inline-block;
   min-width: 44px;
   min-height: 44px;
