@@ -71,6 +71,7 @@ const uiModules = new Map([
   ['./ui/workspace.js', 'www/ui/workspace.js'],
   ['./goals.js', 'www/ui/goals.js'],
   ['./pairing.js', 'www/ui/pairing.js'],
+  ['./recipes.js', 'www/ui/recipes.js'],
 ]);
 await page.link(specifier => {
   const path = uiModules.get(specifier);
