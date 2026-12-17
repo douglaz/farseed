@@ -106,6 +106,8 @@ Use **Show public keys** to get the machine's SSH line and add it to the login's
 
 `node scripts/check-m6-distros.mjs` runs disposable Debian, Ubuntu and Arch machines behind one relay. On each it installs the bundle over existing user settings, checks backups, re-runs and rollback, breaks settings, services and binaries, and confirms that a health check withdraws only the broken tools and that an approved repair restores them. It also fails one lab on purpose to check the teardown. It takes about six minutes.
 
+`node scripts/check-m7-relay-ops.mjs` pairs a disposable home server behind NAT through a local relay. It stops the connector and then the relay, checks that the page names each with its next step, restarts the relay in the middle of a setup and after an outage, and confirms that the connector and the page return and finish verified work.
+
 `node scripts/check-m3-day2.mjs` pairs the disposable Docker machine, delivers its demo service, breaks the port configuration, and approves and verifies a repair. It runs a fresh health check and checks container cleanup. The lab simulates charges and uses 0 sat.
 
 ### Tailnet proxy support

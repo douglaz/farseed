@@ -135,6 +135,8 @@ jobs:
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m5-bundle.mjs
       - name: the bundle, its backups and its repair on Debian, Ubuntu and Arch
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m6-distros.mjs
+      - name: pairing behind NAT, offline explanations and a relay restart
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m7-relay-ops.mjs
       - name: admit this invocation's bounded diagnostics
         id: tracer-diagnostics
         if: ${{ always() && (steps.tracer.outcome == 'failure' || steps.tracer.outcome == 'cancelled') && steps.tracer.outputs.diagnostic_invocation != '' }}

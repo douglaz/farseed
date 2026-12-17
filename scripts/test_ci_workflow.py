@@ -69,7 +69,7 @@ class Workflow(unittest.TestCase):
         for command in ('node scripts/check-served-network.mjs', 'node scripts/check-provisioning.mjs fixed',
                         'node scripts/check-task-card.mjs', 'node scripts/check-m5-flows.mjs', 'node scripts/check-serve-options.mjs',
                         'node scripts/check-m2-ui.mjs', 'scripts/dev-lab.sh smoke', 'node scripts/check-m5-bundle.mjs',
-                        'node scripts/check-m6-distros.mjs'):
+                        'node scripts/check-m6-distros.mjs', 'node scripts/check-m7-relay-ops.mjs'):
             step = self.jobs['web'][self.find('web', command)]
             for setting in BROWSER:
                 self.assertIn(setting, step['run'], command)
@@ -78,7 +78,8 @@ class Workflow(unittest.TestCase):
         order = [self.find('web', command) for command in (
             'scripts/build-web.sh served', 'node scripts/check-serve-options.mjs',
             "python3 -B -m unittest discover -s scripts -p 'test_*.py'", 'cargo build --locked -p farseed-relay',
-            'scripts/dev-lab.sh smoke', 'node scripts/check-m5-bundle.mjs', 'node scripts/check-m6-distros.mjs')]
+            'scripts/dev-lab.sh smoke', 'node scripts/check-m5-bundle.mjs', 'node scripts/check-m6-distros.mjs',
+            'node scripts/check-m7-relay-ops.mjs')]
         self.assertEqual(order, sorted(order))
         prepare = 'for distro in debian ubuntu arch; do scripts/dev-lab.sh prepare --distro "$distro"; done'
         self.assertLess(self.find('web', prepare), self.find('web', 'scripts/dev-lab.sh smoke'))

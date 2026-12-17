@@ -142,6 +142,32 @@ export async function withBundleLab(name, body) {
   }
 }
 
+// Runs this check's own teardown case, `--fail` or `--interrupt`, when its command line names one:
+// `start` leaves a lab running, which then fails or is interrupted.
+export async function teardownCase(name, start) {
+  const mode = process.argv[2];
+  if (mode === '--fail' || mode === '--interrupt') {
+    await withBundleLab(name, async lab => {
+      await start(lab);
+      if (mode === '--fail') throw Error('deliberate failure with the lab running');
+      process.kill(process.pid, 'SIGTERM');
+      await new Promise(() => {});
+    });
+  }
+  assert.equal(process.argv.length, 2, `Usage: node ${process.argv[1]}`);
+}
+
+// Runs `script` in each teardown case and checks that it removed everything it started.
+export function checkTeardowns(script) {
+  for (const [mode, status] of [['--fail', 1], ['--interrupt', 143]]) {
+    const result = spawnSync(process.execPath, [fileURLToPath(script), mode], {cwd: root, encoding: 'utf8', timeout: 300000});
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stdout, /PASS no containers or child processes were left behind/);
+    if (mode === '--fail') assert.match(result.stderr, /deliberate failure with the lab running/);
+  }
+  pass('failed and interrupted labs also remove their containers and child processes');
+}
+
 function createLab(scratch, children, ownLabel, checkActive) {
   const harness = serveBrowserHarness(root, scratch, children);
   let serve;
@@ -168,11 +194,12 @@ function createLab(scratch, children, ownLabel, checkActive) {
     const inside = (args, input) => run('docker', [...docker, 'exec', '-i', container, ...args], {input});
     const hostKey = inside(['cat', '/run/dev-lab/host_key.pub']).split(' ').slice(0, 2).join(' ');
     const pairingScript = await readFile(join(root, 'scripts/pair-machine.sh'));
+    const pair = (...args) => inside(['sh', '-s', '--', '--user', 'farseed', '--host-key', '/run/dev-lab/host_key.pub', ...args], pairingScript);
     return {
       container, sshPort, hostKey, inside, attempt,
       fault: (kind, tool) => run('scripts/dev-lab.sh', ['fault', container, kind, tool]),
-      pairCode: (host, ...args) => inside(['sh', '-s', '--', '--host', host, '--port', '22', '--user', 'farseed',
-        '--host-key', '/run/dev-lab/host_key.pub', ...args], pairingScript),
+      pairCode: (host, ...args) => pair('--host', host, '--port', '22', ...args),
+      pairBehindNat: (relay, target) => pair('--relay', relay, '--target', target),
     };
   }
 
@@ -197,29 +224,52 @@ function createLab(scratch, children, ownLabel, checkActive) {
   }
 
   // The relay for one client key and one connector per {target, sshPort, key}, once each holds its target.
+  // A restart keeps the relay's address, and waits for connectors that are still running to return.
   async function startRelay(binary, clientKey, routes) {
     const list = JSON.stringify(routes.map(route => route.target));
     const config = join(scratch, 'relay.toml');
-    await writeFile(config, `url = "wss://127.0.0.1:0/"\nlisten = "127.0.0.1:0"\ntls_cert = "${cert}"\ntls_key = "${key}"\n` +
-      `[[client]]\npubkey = "${clientKey}"\ndestinations = ${list}\n` +
-      routes.map(route => `[[agent]]\npubkey = "${route.key.pubkey}"\ntargets = ["${route.target}"]\n`).join(''));
-    checkActive();
     const secrets = routes.map(route => route.key.secret);
-    const relay = watched(children, binary, ['serve', '--config', config], secrets);
-    const listening = /^farseed-relay: listening on (127\.0\.0\.1:[1-9]\d{0,4}) for (wss:\/\/\1\/)$/;
-    const [, , url] = listening.exec(await relay.next(line => listening.test(line)));
-    const agents = [];
-    for (const {target, sshPort, key: agentKey} of routes) {
+    const started = [];
+    const watch = args => {
       checkActive();
-      agents.push(watched(children, binary, ['agent', '--relay', url, '--key-file', agentKey.file, '--target', target,
-        '--local', `127.0.0.1:${sshPort}`, '--ca-file', cert], secrets));
-      await relay.next(line => line.includes(`holds ${target}`), 60000);
+      const child = watched(children, binary, args, secrets);
+      started.push(child);
+      return child;
+    };
+    const holds = (relay, target) => relay.next(line => line.includes(`holds ${target}`), 60000);
+    async function serve(address) {
+      await writeFile(config, `url = "wss://${address}/"\nlisten = "${address}"\ntls_cert = "${cert}"\ntls_key = "${key}"\n` +
+        `[[client]]\npubkey = "${clientKey}"\ndestinations = ${list}\n` +
+        routes.map(route => `[[agent]]\npubkey = "${route.key.pubkey}"\ntargets = ["${route.target}"]\n`).join(''));
+      run(binary, ['check-config', '--config', config]);
+      const relay = watch(['serve', '--config', config]);
+      const listening = /^farseed-relay: listening on (127\.0\.0\.1:[1-9]\d{0,4}) for (wss:\/\/\1\/)$/;
+      const [, , url] = listening.exec(await relay.next(line => listening.test(line)));
+      return {relay, url};
     }
-    return {url, relay, agents, async stop() {
-      for (const child of [...agents, relay]) await stopChild(child, children);
-      const lines = [relay, ...agents].flatMap(child => child.lines);
-      assert.ok(!routes.some(route => lines.some(line => line.includes(route.key.secret))), 'a connector secret is never logged');
-    }};
+    const first = await serve('127.0.0.1:0');
+    const lab = {url: first.url, relay: first.relay, agents: []};
+    lab.startAgent = async ({target, sshPort, key: agentKey}) => {
+      const agent = watch(['agent', '--relay', lab.url, '--key-file', agentKey.file, '--target', target,
+        '--local', `127.0.0.1:${sshPort}`, '--ca-file', cert]);
+      lab.agents.push(agent);
+      await holds(lab.relay, target);
+    };
+    lab.stopAgent = async () => stopChild(lab.agents.pop(), children);
+    lab.stopRelay = () => stopChild(lab.relay, children);
+    lab.restartRelay = async () => {
+      const {relay, url} = await serve(new URL(lab.url).host);
+      assert.equal(url, lab.url, 'the restarted relay kept its address');
+      lab.relay = relay;
+      for (const {target} of routes) await holds(relay, target);
+    };
+    lab.stop = async () => {
+      for (const child of started.reverse()) await stopChild(child, children);
+      const lines = started.flatMap(child => child.lines);
+      assert.ok(!secrets.some(secret => lines.some(line => line.includes(secret))), 'a connector secret is never logged');
+    };
+    for (const route of routes) await lab.startAgent(route);
+    return lab;
   }
 
   // The page on a phone-sized screen with a new vault and a first enrollment, whose saved relay key
@@ -296,6 +346,10 @@ function createLab(scratch, children, ownLabel, checkActive) {
   // Starts work and approves the requirements card when it comes, until `settled` holds.
   async function startUntil(machine, settled, what) {
     await page.tap(card(machine) + ' [data-m2-start]');
+    await approveUntil(machine, settled, what);
+  }
+
+  async function approveUntil(machine, settled, what) {
     const deadline = Date.now() + 180000;
     while (!(await page.evaluate(settled))) {
       if (Date.now() > deadline) {
@@ -338,6 +392,6 @@ function createLab(scratch, children, ownLabel, checkActive) {
     assert.equal(final.status?.relay_dials?.length ?? 0, 0, 'the fixture relay was never used');
   }
 
-  return {scratch, machine, certificate, connectorKey, startRelay, openPage, publicKeys, pair, addMachine, startUntil, wait, taskFor,
+  return {scratch, machine, certificate, connectorKey, startRelay, openPage, publicKeys, pair, addMachine, startUntil, approveUntil, wait, taskFor,
     taskIds, newTask, endSession, toolPills, finish};
 }

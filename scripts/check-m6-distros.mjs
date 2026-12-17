@@ -3,10 +3,8 @@
 // Scripted responses and offline tool probes: 0 sat, no internet. Teardown is checked on success,
 // failure and interruption. Usage: node scripts/check-m6-distros.mjs (web shell).
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
 import {recipes} from '../www/ui/recipes.js';
-import {delivered, pass, relayBinary, root, withBundleLab} from './bundle-lab.mjs';
+import {checkTeardowns, delivered, pass, relayBinary, teardownCase, withBundleLab} from './bundle-lab.mjs';
 
 const install = 'Install and configure these selected tools';
 const repair = 'Diagnose broken services or configuration';
@@ -152,22 +150,14 @@ async function day2(lab, page, machine, distro, faults) {
   pass(`${distro}: ${faults.map(fault => fault.join(' ')).join(' and ')} withdrew only ${broken.join(' and ')}, then repaired`);
 }
 
-// Leave a machine, relay and connector running when testing teardown.
-const mode = process.argv[2];
-if (mode === '--fail' || mode === '--interrupt') {
-  await withBundleLab('m6-teardown', async lab => {
-    const binary = relayBinary();
-    const machine = await lab.machine('arch');
-    await lab.certificate();
-    const key = await lab.connectorKey(binary);
-    const client = await lab.connectorKey(binary, 'client');
-    await lab.startRelay(binary, client.pubkey, [{target: 'arch-lab:22', sshPort: machine.sshPort, key}]);
-    if (mode === '--fail') throw Error('deliberate failure with the lab running');
-    process.kill(process.pid, 'SIGTERM');
-    await new Promise(() => {});
-  });
-}
-assert.equal(process.argv.length, 2, 'Usage: node scripts/check-m6-distros.mjs');
+await teardownCase('m6-teardown', async lab => {
+  const binary = relayBinary();
+  const machine = await lab.machine('arch');
+  await lab.certificate();
+  const key = await lab.connectorKey(binary);
+  const client = await lab.connectorKey(binary, 'client');
+  await lab.startRelay(binary, client.pubkey, [{target: 'arch-lab:22', sshPort: machine.sshPort, key}]);
+});
 
 await withBundleLab('m6-distros', async lab => {
   const binary = relayBinary();
@@ -202,10 +192,4 @@ await withBundleLab('m6-distros', async lab => {
   await relay.stop();
 });
 
-for (const [mode, status] of [['--fail', 1], ['--interrupt', 143]]) {
-  const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), mode], {cwd: root, encoding: 'utf8', timeout: 300000});
-  assert.equal(result.status, status, result.stderr);
-  assert.match(result.stdout, /PASS no containers or child processes were left behind/);
-  if (mode === '--fail') assert.match(result.stderr, /deliberate failure with the lab running/);
-}
-pass('failed and interrupted labs also remove their containers and child processes');
+checkTeardowns(import.meta.url);
