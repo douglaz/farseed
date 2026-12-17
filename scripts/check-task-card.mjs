@@ -421,12 +421,21 @@ function checkRecipes() {
   }
   check(bundle.includes('hermes.service') && !bundle.includes('openclaw.service'), 'service units follow the selection');
   check(/copy it to a timestamped backup/.test(bundle) && /Ask the operator before any sign-in, API key/.test(bundle), 'backup and approval rules');
+  check(/FILE\.bak-YYYYMMDDTHHMMSSZ/.test(bundle) && /restore that backup/.test(bundle) && /never replaces user settings, keys or state/.test(bundle), 'rollback and re-run rules');
+  check(distros.map(distro => distro.id).join() === 'debian,ubuntu,arch', 'distribution profiles');
   const repair = goalText('repair', chosen, 'ignored');
-  check(repair.startsWith('Diagnose broken services or configuration') && /approve the exact change/.test(repair), 'repair prefix');
+  for (const goal of [bundle, repair, goalText('manage', chosen, '')]) {
+    check(goal.includes('Read /etc/os-release first') && distros.every(distro => goal.includes(`${distro.name} (${distro.hint}): prerequisites with ${distro.prereqs}`)),
+      'changing goals carry every distribution profile');
+  }
+  check(bundle.includes('hermes, claude, agy in the login user’s ~/.local/bin') && /daemon-reload/.test(bundle), 'PATH and unit wiring follow the selection');
+  const claude = goalText('bundle', [{id:'claude-code', name:'Claude Code'}], '');
+  check(!/daemon-reload|nodejs|nodesource/.test(claude), 'a CLI without npm or a service needs neither Node nor units');
+  check(repair.startsWith('Diagnose broken services or configuration') && /approve the exact change/.test(repair) && /Repair only the broken tools/.test(repair), 'repair prefix');
   check(repair.includes('openclaw.service') && !repair.includes('ignored'), 'repair compares every recipe and drops extra');
   const health = goalText('health', [], 'ignored');
   check(health.startsWith('Check this machine’s health using only read-only commands') && health.includes('agy --version') &&
-    !/install with/.test(health) && !health.includes('ignored'), 'health runs read-only recipe checks');
+    !/install with|pacman|apt-get/.test(health) && health.includes('/etc/os-release') && !health.includes('ignored'), 'health runs read-only recipe checks');
   check(goalText('manage', chosen, '').startsWith('Review these tools already on this machine: Hermes, Claude Code'), 'manage prefix');
 
   const passed = task => task.passed;
@@ -448,6 +457,20 @@ function checkRecipes() {
   check(ids([task(false, [], [exec('codex --version', 0, 'codex-cli 0.46.0')], 'Handed over with findings')]) === '', 'unverified tasks prove nothing');
   check(ids([{...installed, verdict:undefined}]) === '', 'unfinished tasks prove nothing');
   check(ids([task(true, [], [exec('claude doctor', 1, '')]), installed]).includes('claude-code:cli'), 'a failed doctor check does not hide an install');
+  // A failed check withdraws its own tool only; the newest result in the task decides.
+  const states = tasks => toolStates(tasks, passed).map(tool => tool.how ?? '-').join(' ');
+  const findings = (...completed) => task(false, [], completed, 'Handed over with findings');
+  const healthy = task(true, [running('hermes', true), running('openclaw', true)],
+    ['claude', 'codex', 'agy'].map(name => exec(`${name} --version`, 0, '1.2.3')));
+  for (const [label, seen, want] of [
+    ['missing binary', findings(exec('agy --version', 127, ''), exec('codex --version', 0, '1.2.3')), 'service service cli cli failed'],
+    ['failed config check', findings(exec('sudo -n -u farseed -H /home/farseed/.local/bin/hermes config check', 1, '')), 'failed service cli cli cli'],
+    ['inactive unit', findings(exec('systemctl is-active openclaw.service', 3, 'inactive')), 'service failed cli cli cli'],
+    ['missing binary behind a running service', task(false, [running('openclaw', true)], [exec('openclaw --version', 127, '')]), 'service failed cli cli cli'],
+    ['check repeated after its repair', findings(exec('hermes config check', 1, ''), exec('hermes config check', 0, 'ok')), 'service service cli cli cli'],
+    ['another command', findings(exec('sudo -u farseed -H sh -c "codex --version"', 1, '')), 'service service cli cli cli'],
+  ]) check(states([seen, healthy]) === want, `${label}: ${states([seen, healthy])}`);
+  check(states([]) === '- - - - -', 'no work proves nothing');
   return 'passed';
 }
 const directory = await mkdtemp(join(tmpdir(), 'quietprog-card-'));

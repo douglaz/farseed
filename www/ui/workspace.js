@@ -1,5 +1,5 @@
 import {goalText, tools} from './goals.js';
-import {provenTools} from './recipes.js';
+import {provenTools, toolStates} from './recipes.js';
 import {parsePairingCode} from './pairing.js';
 
 const id = name => document.getElementById(name);
@@ -565,16 +565,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
       button.hidden = !maintenance || (button === health && needsRepair);
       button.disabled = !maintenance;
     }
-    const verified = provenTools(tasks, checksPassed);
     const slot = id('m2-machine-tools');
     slot.replaceChildren();
-    for (const tool of tools) {
-      const proof = verified.find(item => item.id === tool.id);
+    for (const tool of toolStates(tasks, checksPassed)) {
+      const [text, tone, verified] = ({
+        service: ['Running · verified', 'ok', 'service'], cli: ['Installed · verified', 'ok', 'cli'], failed: ['Check failed', 'warn', ''],
+      })[tool.how] ?? ['Not yet verified', '', ''];
       const row = appendText(slot, 'li', tool.name);
       row.dataset.tool = tool.id;
-      row.dataset.verified = proof ? proof.how : '';
-      pill(appendText(row, 'span', ''), proof ? (proof.how === 'service' ? 'Running · verified' : 'Installed · verified') : 'Not yet verified',
-        proof ? 'ok' : '');
+      row.dataset.verified = verified;
+      pill(appendText(row, 'span', ''), text, tone);
     }
     if (initial || session) return resume;
     if (maintenance) return needsRepair ? repair : health;

@@ -2,6 +2,8 @@
 // data so the goal sent to the model, the machine page and the tests read the same facts.
 // `checks` are the exact read-only commands whose successful output proves a tool is installed;
 // `service` names the system unit whose verified running state proves a long-lived tool is up.
+// `advisory` checks inform the report but can fail on a good install, so they never withdraw proof.
+// `localBin` is a command its installer puts in the login user's ~/.local/bin; `npm` tools need Node.
 
 const recipeApprovals = 'Ask the operator before any sign-in, API key or credential entry, subscription or paid action; never read, print or copy secrets.';
 
@@ -13,13 +15,13 @@ export const recipes = [
     configure: 'Run its gateway as the login user with hermes gateway run under the system unit hermes.service, enabled at boot. Use the absolute path to the login user’s hermes executable in ExecStart. Change settings with hermes config set; keys belong in ~/.hermes/.env only after operator approval.',
     upgrade: 'hermes update, then hermes config check and hermes config migrate if the check asks for it.',
     preserve: ['~/.hermes/config.yaml', '~/.hermes/.env', '~/.hermes/'],
-    service: 'hermes.service',
+    service: 'hermes.service', localBin: 'hermes',
     checks: ['hermes --version', 'hermes config check'],
   },
   {
     id: 'openclaw', name: 'OpenClaw', role: 'messaging gateway assistant',
     docs: 'https://docs.openclaw.ai/install',
-    install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard',
+    install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard', npm: true,
     configure: 'Run its gateway as the login user with openclaw gateway run under the system unit openclaw.service, enabled at boot. Set gateway.mode to local and gateway.bind to loopback in openclaw.json. Use the absolute path to the login user’s openclaw executable in ExecStart.',
     upgrade: 'npm install -g openclaw@latest, then openclaw config validate.',
     preserve: ['~/.openclaw/openclaw.json', '~/.openclaw/workspace/', '~/.openclaw/'],
@@ -33,12 +35,12 @@ export const recipes = [
     configure: 'Install for the login user; leave sign-in to the operator.',
     upgrade: 'claude update, then claude doctor.',
     preserve: ['~/.claude/', '~/.claude.json'],
-    checks: ['claude --version', 'claude doctor'],
+    checks: ['claude --version', 'claude doctor'], advisory: ['claude doctor'], localBin: 'claude',
   },
   {
     id: 'codex', name: 'Codex', role: 'coding agent CLI',
     docs: 'https://developers.openai.com/codex/cli',
-    install: 'npm install -g @openai/codex',
+    install: 'npm install -g @openai/codex', npm: true,
     configure: 'Install for the login user; leave sign-in to the operator.',
     upgrade: 'npm install -g @openai/codex@latest, then codex --version.',
     preserve: ['~/.codex/config.toml', '~/.codex/'],
@@ -51,93 +53,132 @@ export const recipes = [
     configure: 'Install for the login user; leave sign-in to the operator.',
     upgrade: 'Rerun the official installer, then agy --version.',
     preserve: ['~/.antigravity/', '~/.config/Antigravity/'],
-    checks: ['agy --version'],
+    checks: ['agy --version'], localBin: 'agy',
+  },
+];
+
+// Distribution profiles, matched on ID and then ID_LIKE in /etc/os-release.
+const apt = {
+  prereqs: 'apt-get update && apt-get install -y curl ca-certificates git',
+  node: 'Node 24 from https://deb.nodesource.com/setup_24.x when node --version is older than 22.16',
+  units: '/etc/systemd/system', shellProfile: '~/.profile',
+};
+export const distros = [
+  {id: 'debian', name: 'Debian', hint: 'ID=debian, or ID_LIKE names debian but not ubuntu', ...apt},
+  {id: 'ubuntu', name: 'Ubuntu', hint: 'ID=ubuntu, or ID_LIKE names ubuntu', ...apt},
+  {
+    id: 'arch', name: 'Arch Linux', hint: 'ID=arch, or ID_LIKE names arch',
+    prereqs: 'pacman --noconfirm -Sy --needed curl ca-certificates git',
+    node: 'pacman --noconfirm -S --needed nodejs npm; ask the operator before a full system upgrade',
+    units: '/etc/systemd/system', shellProfile: '~/.bash_profile',
   },
 ];
 
 export const recipeFor = id => recipes.find(item => item.id === id);
 
-const recipeBackup = 'Before editing any existing configuration, copy it to a timestamped backup next to it and keep that copy.';
+const recipeBackup = 'Before editing any existing configuration or unit file, copy it to a timestamped backup next to it with cp -a, named FILE.bak-YYYYMMDDTHHMMSSZ in UTC, and keep every earlier backup. A re-run changes only what is missing or broken and never replaces user settings, keys or state. After an edit run the tool’s config check and restart its service; if either fails, restore that backup, reload systemd, restart the service and report the rollback.';
 
-function toolLines(selected, part) {
-  return selected.map(tool => recipeFor(tool.id)).filter(Boolean).map(part)
-    .map(line => `- ${line}`).join('\n');
+const distroRule = 'Read /etc/os-release first and follow the matching system; on any other system stop and ask the operator.';
+
+// How each distribution prepares, wires and reloads the chosen tools.
+function distroLines(chosen) {
+  const local = chosen.map(item => item.localBin).filter(Boolean);
+  const services = chosen.some(item => item.service);
+  const lines = distros.map(distro => `- ${distro.name} (${distro.hint}): prerequisites with ${distro.prereqs}${
+    chosen.some(item => item.npm) ? `; ${distro.node}` : ''}${
+    services ? `; units in ${distro.units}` : ''}${
+    local.length ? `; PATH in ${distro.shellProfile}` : ''}.`);
+  const wiring = [
+    services && 'After writing a unit run systemctl daemon-reload, then systemctl enable --now for it.',
+    local.length && `The installers put ${local.join(', ')} in the login user’s ~/.local/bin: add that directory to PATH when it is missing, and link a command into /usr/local/bin when a non-login shell cannot find it and no other file has that name.`,
+    'If commands run as root, run the installers and tool checks as the login user with sudo -u LOGIN -H.',
+  ].filter(Boolean).join(' ');
+  return `${distroRule}\n${lines.join('\n')}\n${wiring}`;
 }
+
+const checkRule = 'Run each check as its own command so its result is recorded.';
+
+const toolLines = (items, part) => items.map(item => `- ${part(item)}`).join('\n');
 
 const checksFor = item => [item.service && `systemctl is-active ${item.service}`, ...item.checks].filter(Boolean).join('; ');
 
 // Recipe guidance appended to a goal; `selected` holds {id, name} entries from the bundle picker.
 export function recipeGuidance(action, selected) {
-  const chosen = selected.length ? selected : recipes;
+  const chosen = selected.length ? selected.map(tool => recipeFor(tool.id)).filter(Boolean) : recipes;
   if (action === 'bundle') {
-    return `Recipes (official sources):\n${toolLines(chosen, item =>
-      `${item.name} (${item.role}): install with ${item.install}; ${item.configure} Preserve ${item.preserve.join(', ')}. Verify with ${checksFor(item)}. Docs: ${item.docs}`)}\n${recipeBackup} ${recipeApprovals}`;
+    return `${distroLines(chosen)}\nRecipes (official sources):\n${toolLines(chosen, item =>
+      `${item.name} (${item.role}): install with ${item.install}; ${item.configure} Preserve ${item.preserve.join(', ')}. Verify with ${checksFor(item)}. Docs: ${item.docs}`)}\n${checkRule} ${recipeBackup} ${recipeApprovals}`;
   }
   if (action === 'manage') {
-    return `Recipes (official sources):\n${toolLines(chosen, item =>
-      `${item.name}: check with ${checksFor(item)}; upgrade with ${item.upgrade} Preserve ${item.preserve.join(', ')}.`)}\n${recipeBackup} ${recipeApprovals}`;
+    return `${distroLines(chosen)}\nRecipes (official sources):\n${toolLines(chosen, item =>
+      `${item.name}: check with ${checksFor(item)}; upgrade with ${item.upgrade} Preserve ${item.preserve.join(', ')}.`)}\n${checkRule} ${recipeBackup} ${recipeApprovals}`;
   }
   if (action === 'repair') {
-    return `For Standard AI Bundle tools, compare against these recipes:\n${toolLines(recipes, item =>
-      `${item.name}: ${item.service ? `unit ${item.service}; ` : ''}checks ${checksFor(item)}; data ${item.preserve.join(', ')}.`)}\n${recipeBackup} ${recipeApprovals}`;
+    return `${distroLines(recipes)}\nFor Standard AI Bundle tools, compare against these recipes:\n${toolLines(recipes, item =>
+      `${item.name}: ${item.service ? `unit ${item.service}; ` : ''}checks ${checksFor(item)}; install with ${item.install}; data ${item.preserve.join(', ')}.`)}\n${checkRule} ${recipeBackup} ${recipeApprovals}`;
   }
   if (action === 'health') {
     return `For Standard AI Bundle tools present on the machine, run only these read-only checks:\n${toolLines(recipes, item =>
-      `${item.name}: ${checksFor(item)}`)}`;
+      `${item.name}: ${checksFor(item)}`)}\n${checkRule} If commands run as root, run the tool checks as the login user with sudo -u LOGIN -H.`;
   }
   return '';
 }
 
 const versionOutput = /\b\d+\.\d+(?:\.\d+)?\b/;
 
-// A check command as the model may run it: the exact recipe command, optionally through an
-// absolute or home-relative path to the binary and with stderr folded into stdout.
+// A check command as the model may run it: the exact recipe command, optionally through sudo as the
+// login user, an absolute or home-relative path to the binary, and stderr folded into stdout.
 function matchesCheck(command, check) {
   if (typeof command !== 'string') return false;
   const [binary, ...rest] = check.split(' ');
   const escaped = rest.map(word => word.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join(' ');
-  return new RegExp(`^(?:(?:~|/)[A-Za-z0-9._/-]*/)?${binary} ${escaped}(?: 2>&1)?$`).test(command.trim());
+  return new RegExp(`^(?:sudo (?:-n )?-u [A-Za-z0-9_][A-Za-z0-9_-]* -H )?(?:(?:~|/)[A-Za-z0-9._/-]*/)?${binary} ${escaped}(?: 2>&1)?$`)
+    .test(command.trim());
 }
 
-// A finished task can prove a running service or a CLI install, or withdraw prior proof.
+// The task's newest recorded result of one check on its own machine.
+function checkResult(task, check) {
+  for (const [, tool, outcome] of [...(task.completed ?? [])].reverse()) {
+    if (tool?.name !== 'exec' || (tool.arguments?.machine !== undefined && tool.arguments.machine !== task.machine) ||
+        !matchesCheck(tool.arguments?.command, check)) continue;
+    if (Number.isInteger(outcome?.content?.exit_status)) return outcome.content;
+  }
+}
+
+// What the page's own verification read about the tool's service: true, false or nothing.
+function serviceRunning(task, item) {
+  if (!item.service || !Array.isArray(task.read_plan)) return undefined;
+  const seen = task.read_plan.map((read, index) => read?.kind === 'running' && [item.id, item.service].includes(read.service?.name)
+    ? task.verification?.[index]?.observation : undefined).filter(observation => observation?.kind === 'running');
+  if (seen.some(observation => observation.value === false)) return false;
+  return seen.some(observation => observation.value === true) || undefined;
+}
+
+// A finished task can prove a running service or a CLI install, or withdraw prior proof (false).
 // Only tasks whose delivery checks passed can prove an install;
 // any finished task can disprove one.
 function taskEvidence(task, item, checksPassed) {
   if (!task?.verdict) return undefined;
-  const passed = checksPassed(task);
-  let evidence;
-  if (item.service && Array.isArray(task.read_plan)) {
-    task.read_plan.forEach((read, index) => {
-      if (read?.kind !== 'running' || ![item.id, item.service].includes(read.service?.name)) return;
-      const observation = task.verification?.[index]?.observation;
-      if (observation?.kind === 'running' && observation.value === false) evidence = false;
-      else if (evidence === undefined && passed && observation?.kind === 'running' && observation.value === true) evidence = 'service';
-    });
-  }
-  if (evidence !== undefined) return evidence;
-  // The version check alone decides: a doctor check can fail before sign-in on a good install.
-  for (const [, tool, outcome] of [...(task.completed ?? [])].reverse()) {
-    if (tool?.name !== 'exec' || (tool.arguments?.machine !== undefined && tool.arguments.machine !== task.machine) ||
-        !matchesCheck(tool.arguments?.command, item.checks[0])) continue;
-    const content = outcome?.content;
-    if (!Number.isInteger(content?.exit_status)) continue;
-    if (content.exit_status !== 0) return false;
-    if (versionOutput.test(content.stdout ?? '')) return passed ? 'cli' : undefined;
-  }
-  return undefined;
+  const running = serviceRunning(task, item);
+  if (running === false) return false;
+  const decisive = item.checks.filter(check => !item.advisory?.includes(check));
+  // The page's verification runs after every command, so it outranks an earlier unit check.
+  if (item.service && running === undefined) decisive.push(`systemctl is-active ${item.service}`);
+  if (decisive.some(check => (checkResult(task, check)?.exit_status ?? 0) !== 0)) return false;
+  if (!checksPassed(task)) return undefined;
+  if (running) return 'service';
+  return versionOutput.test(checkResult(task, item.checks[0])?.stdout ?? '') ? 'cli' : undefined;
 }
 
-// Bundle tools proven installed by the newest finished task that holds evidence for each, as
-// {id, name, how} with `how` 'service' or 'cli'. `tasks` are newest first.
-export function provenTools(tasks, checksPassed) {
-  const proven = [];
-  for (const item of recipes) {
-    for (const task of tasks) {
-      const evidence = taskEvidence(task, item, checksPassed);
-      if (evidence === undefined) continue;
-      if (evidence) proven.push({id: item.id, name: item.name, how: evidence});
-      break;
-    }
-  }
-  return proven;
+// Every recipe tool as {id, name, how}, from the newest finished task that holds evidence for it:
+// `how` is 'service', 'cli', 'failed' when that evidence is a failed check, or undefined without
+// any. `tasks` are newest first.
+export function toolStates(tasks, checksPassed) {
+  return recipes.map(item => {
+    const evidence = tasks.map(task => taskEvidence(task, item, checksPassed)).find(found => found !== undefined);
+    return {id: item.id, name: item.name, how: evidence === false ? 'failed' : evidence};
+  });
 }
+
+export const provenTools = (tasks, checksPassed) =>
+  toolStates(tasks, checksPassed).filter(({how}) => how === 'service' || how === 'cli');
