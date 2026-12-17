@@ -1,6 +1,6 @@
 #!/bin/bash
+# The lab's systemctl: runit services under /etc/sv for the units the lab knows.
 set -eu
-unit=/etc/sv/demo-harness
 action=${1:-}
 shift
 now=false
@@ -8,25 +8,26 @@ for word in "$@"; do
     case "$word" in
         --now) now=true ;;
         --) ;;
-        demo-harness|demo-harness.service) name=$word ;;
+        demo-harness|demo-harness.service|hermes|hermes.service|openclaw|openclaw.service) name=${word%.service} ;;
         *) echo "unsupported service argument: $word" >&2; exit 2 ;;
     esac
 done
 if [[ ! ${name:-} ]]; then
-    echo 'specify demo-harness.service' >&2
+    echo 'specify demo-harness.service, hermes.service or openclaw.service' >&2
     exit 2
 fi
+unit=/etc/sv/$name
 
 case "$action" in
     start) sv start "$unit" ;;
     stop) sv stop "$unit" ;;
     restart) sv restart "$unit" ;;
     enable)
-        rm -f -- /etc/sv/demo-harness/down
+        rm -f -- "$unit/down"
         if "$now"; then sv start "$unit"; fi
         ;;
     disable)
-        touch /etc/sv/demo-harness/down
+        touch "$unit/down"
         if "$now"; then sv stop "$unit"; fi
         ;;
     is-active)
@@ -46,7 +47,7 @@ case "$action" in
         fi
         ;;
     status)
-        printf 'demo-harness.service '
+        printf '%s.service ' "$name"
         if [[ -e "$unit/down" ]]; then printf '(disabled) '; else printf '(enabled) '; fi
         sv status "$unit"
         ;;

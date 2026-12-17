@@ -1,0 +1,6 @@
+#!/bin/sh
+# runit service for an offline gateway probe; the service directory's name is the tool's command.
+set -eu
+tool=$(basename "$(pwd)")
+[ -x "/usr/local/bin/$tool" ] || exit 1
+exec chpst -u farseed env HOME=/home/farseed "/usr/local/bin/$tool" gateway run

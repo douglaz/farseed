@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 from contextlib import ExitStack, contextmanager, suppress
 import json
 import os
@@ -20,10 +21,23 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCKER = ('docker', '--host', 'unix:///var/run/docker.sock')
-IMAGE = 'farseed-dev-lab:local'
+
+
+def image_tag(directory=ROOT / 'scripts/dev-lab'):
+    """The lab image's tag, named after its build context, so a stale image is never reused."""
+    digest = hashlib.sha256()
+    for path in sorted(directory.iterdir()):
+        digest.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
+    return f'farseed-dev-lab:src-{digest.hexdigest()[:12]}'
+
+
+IMAGE = image_tag()
 LABEL = 'org.farseed.dev-lab'
 CONTROL = '/usr/local/bin/lab-control'
 FAULT_ACTIONS = ('break-config', 'break-service', 'restore-check', 'status')
+FAULT_SERVICES = ('demo-harness', 'hermes', 'openclaw')
+BUNDLE = ('hermes', 'openclaw', 'claude-code', 'codex', 'antigravity')
+BUNDLE_COMMANDS = ('hermes', 'openclaw', 'claude', 'codex', 'agy')
 ORIGIN_OPTIONS = ('extra_page_origin', 'public_page_origin', 'public_provider_origin', 'public_relay_url')
 ED25519 = bytes.fromhex('0000000b7373682d6564323535313900000020')
 stop_signal = 0
@@ -49,6 +63,7 @@ def parse_args(arguments):
     fault = modes.add_parser('fault', allow_abbrev=False, help='Change or inspect the target')
     fault.add_argument('container')
     fault.add_argument('kind', choices=FAULT_ACTIONS)
+    fault.add_argument('service', nargs='?', default='demo-harness', choices=FAULT_SERVICES)
     modes.add_parser('smoke', allow_abbrev=False, help='Check the cached lab with loopback traffic')
     return parser.parse_args(arguments)
 
@@ -106,7 +121,8 @@ def ensure_image(build):
     if docker('image', 'inspect', '--format', '{{.Id}}', IMAGE, check=False).returncode == 0:
         return
     if not build:
-        raise LabError(f'local image missing; prepare it with docker build -t {IMAGE} scripts/dev-lab')
+        raise LabError(f'local image {IMAGE} missing; prepare it with scripts/dev-lab.sh start, '
+                       f'or docker build -t {IMAGE} scripts/dev-lab')
     with process([*DOCKER, 'build', '--tag', IMAGE, 'scripts/dev-lab']) as child:
         while True:
             stop_if_requested()
@@ -206,7 +222,7 @@ def print_summary(name, page, pins, directory, addresses, options):
         if advertised:
             print(f'Proxy {advertised} to {addresses[service]}', flush=True)
     for action in FAULT_ACTIONS:
-        print(f'  scripts/dev-lab.sh fault {name} {action}', flush=True)
+        print(f'  scripts/dev-lab.sh fault {name} {action} [{"|".join(FAULT_SERVICES)}]', flush=True)
 
 
 def serve(name, port, key, path, options, installed, day2=False):
@@ -298,17 +314,45 @@ def pinned_ssh(name, port, key, directory, path):
     return output
 
 
-def smoke_faults(name):
-    active = ('exec', name, 'systemctl', 'is-active', 'demo-harness.service')
+def smoke_faults(name, service='demo-harness'):
+    active = ('exec', name, 'systemctl', 'is-active', f'{service}.service')
     docker(*active)
     for kind in ('break-config', 'break-service'):
-        docker('exec', name, CONTROL, kind)
+        docker('exec', name, CONTROL, kind, service)
         failed = docker(*active, check=False)
         if (failed.returncode, failed.stdout.strip()) != (3, 'inactive'):
-            raise LabError(f'{kind} did not fail the service health check')
-        docker('exec', name, CONTROL, 'restore-check')
+            raise LabError(f'{kind} did not fail the {service} health check')
+        docker('exec', name, CONTROL, 'restore-check', service)
         docker(*active)
-        print(f'PASS {kind} failed health and restore-check recovered it', flush=True)
+        print(f'PASS {kind} failed {service} health and restore-check recovered it', flush=True)
+
+
+def smoke_bundle(name):
+    """The offline bundle probes: install, version and health checks, gateways and their faults."""
+    for command in BUNDLE_COMMANDS:
+        if docker('exec', name, 'sh', '-c', f'command -v {command}', check=False).returncode == 0:
+            raise LabError(f'{command} exists before the install')
+    for service in ('hermes', 'openclaw'):
+        if docker('exec', name, 'systemctl', 'is-active', f'{service}.service', check=False).returncode != 3:
+            raise LabError(f'{service}.service is active before the install')
+    docker('exec', name, 'farseed-lab-install', *BUNDLE)
+    docker('exec', name, 'sh', '-c', "printf 'model: kept\\n' > /home/farseed/.hermes/config.yaml")
+    docker('exec', name, 'farseed-lab-install', 'hermes')
+    if docker('exec', name, 'cat', '/home/farseed/.hermes/config.yaml').stdout != 'model: kept\n':
+        raise LabError('a reinstall replaced existing Hermes settings')
+    for command in BUNDLE_COMMANDS:
+        version = docker('exec', name, command, '--version').stdout
+        if not re.fullmatch(rf'{command} [0-9]+\.[0-9]+(?:\.[0-9]+)? \(.+, offline lab probe\)\n', version):
+            raise LabError(f'unexpected {command} --version output')
+    for service in ('hermes', 'openclaw'):
+        docker('exec', name, 'systemctl', 'enable', '--now', f'{service}.service')
+        deadline = time.monotonic() + 10
+        while docker('exec', name, 'systemctl', 'is-active', f'{service}.service', check=False).returncode:
+            if time.monotonic() > deadline:
+                raise LabError(f'{service}.service did not start')
+            time.sleep(0.2)
+    print('PASS offline bundle probes installed, kept settings and passed their checks', flush=True)
+    smoke_faults(name, 'hermes')
 
 
 def main(arguments):
@@ -319,7 +363,7 @@ def main(arguments):
         if args.mode == 'fault':
             if args.container not in owned_containers():
                 raise LabError('specify a running dev-lab container')
-            result = docker('exec', args.container, CONTROL, args.kind, check=False)
+            result = docker('exec', args.container, CONTROL, args.kind, args.service, check=False)
             print(result.stdout, end='')
             print(result.stderr, end='', file=sys.stderr)
             return result.returncode
@@ -338,6 +382,7 @@ def main(arguments):
             result = serve(name, port, key, path, args, installed, day2)
             if smoke and not day2:
                 smoke_faults(name)
+                smoke_bundle(name)
         if smoke:
             print('PASS disposable container removed (0 sat)', flush=True)
         return result

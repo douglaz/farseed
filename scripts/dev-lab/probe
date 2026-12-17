@@ -1,0 +1,78 @@
+#!/usr/bin/python3
+"""Offline stand-in for the Standard AI Bundle's command-line tools in the disposable lab.
+
+Installed by farseed-lab-install under each tool's command name. It answers the recipes' version
+and health checks and runs the two gateways as long-lived services. It never reaches a network,
+an account or a model: the lab costs 0 sat. Data lives under the lab login's home.
+"""
+
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+HOME = Path('/home/farseed')
+TOOLS = {
+    'hermes': ('Hermes', '0.9.0', HOME / '.hermes/config.yaml'),
+    'openclaw': ('OpenClaw', '2026.11.13', HOME / '.openclaw/openclaw.json'),
+    'claude': ('Claude Code', '2.0.14', HOME / '.claude.json'),
+    'codex': ('Codex', '0.46.0', HOME / '.codex/config.toml'),
+    'agy': ('Antigravity', '1.2.0', HOME / '.antigravity/settings.json'),
+}
+
+
+def config_ok(command, path):
+    try:
+        text = path.read_text()
+    except OSError:
+        return False, f'{path} is missing'
+    if command == 'hermes':
+        values = dict(line.split(':', 1) for line in text.splitlines() if ':' in line)
+        model = values.get('model', '').strip()
+        return (model not in ('', 'invalid')), f'model {model or "unset"} in {path}'
+    if command == 'openclaw':
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return False, f'{path} is not JSON'
+        gateway = data.get('gateway') if isinstance(data, dict) else None
+        return isinstance(gateway, dict) and gateway.get('bind') == 'loopback', f'gateway settings in {path}'
+    return True, f'{path} present'
+
+
+def serve(command, path):
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    while not stop:
+        ok, why = config_ok(command, path)
+        if not ok:
+            print(f'{command}: {why}', file=sys.stderr)
+            return 1
+        time.sleep(0.5)
+    return 0
+
+
+def main(argv):
+    command = Path(argv[0]).name
+    if command not in TOOLS:
+        print(f'unknown probe {command}', file=sys.stderr)
+        return 2
+    name, version, path = TOOLS[command]
+    words = argv[1:]
+    if words == ['--version']:
+        print(f'{command} {version} ({name}, offline lab probe)')
+        return 0
+    if words in (['config', 'check'], ['doctor']):
+        ok, why = config_ok(command, path)
+        print(('ok: ' if ok else 'problem: ') + why)
+        return 0 if ok else 1
+    if command in ('hermes', 'openclaw') and words == ['gateway', 'run']:
+        return serve(command, path)
+    print(f'{command}: the offline lab probe supports --version, its health check and gateway run', file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

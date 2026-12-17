@@ -1,0 +1,28 @@
+#!/bin/bash
+# Offline stand-in for the official installers in the disposable lab: installs the probe under each
+# tool's command name and writes first-run settings only where none exist, so existing data and
+# configuration are kept. Usage: farseed-lab-install TOOL... (hermes openclaw claude-code codex antigravity)
+set -euo pipefail
+home=/home/farseed
+[[ $# -gt 0 ]] || { echo 'usage: farseed-lab-install TOOL...' >&2; exit 2; }
+first_run() {
+    local path=$1 content=$2
+    install -d -o farseed -g farseed -m 0700 "$(dirname "$path")"
+    if [[ ! -e $path ]]; then
+        printf '%s\n' "$content" > "$path"
+        chown farseed:farseed "$path"
+        chmod 0600 "$path"
+    fi
+}
+for tool in "$@"; do
+    case "$tool" in
+        hermes) command=hermes; first_run "$home/.hermes/config.yaml" 'model: farseed-lab' ;;
+        openclaw) command=openclaw; first_run "$home/.openclaw/openclaw.json" '{"gateway": {"bind": "loopback", "port": 18789}}' ;;
+        claude-code) command=claude; first_run "$home/.claude.json" '{}' ;;
+        codex) command=codex; first_run "$home/.codex/config.toml" '# offline lab' ;;
+        antigravity) command=agy; first_run "$home/.antigravity/settings.json" '{}' ;;
+        *) echo "unknown tool: $tool" >&2; exit 2 ;;
+    esac
+    install -m 0755 /opt/farseed-lab/probe "/usr/local/bin/$command"
+    echo "installed $tool: $("/usr/local/bin/$command" --version)"
+done

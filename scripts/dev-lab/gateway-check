@@ -1,0 +1,10 @@
+#!/bin/sh
+# Health of an offline gateway probe: installed, and its settings pass the tool's own check.
+set -eu
+# sv runs ./check from the service directory; systemctl runs it by its full path.
+tool=$(basename "$(cd "$(dirname "$0")" && pwd)")
+[ -x "/usr/local/bin/$tool" ] || exit 1
+case "$tool" in
+    hermes) exec "/usr/local/bin/$tool" config check > /dev/null ;;
+    *) exec "/usr/local/bin/$tool" doctor > /dev/null ;;
+esac
