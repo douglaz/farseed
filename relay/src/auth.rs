@@ -32,7 +32,7 @@ pub enum Refusal {
     Pass,
     /// The key may not reach the named destination, or there is no route to it.
     Destination,
-    /// The key already holds its share of sessions.
+    /// The key holds its share of sessions, or the destination is paced.
     Pace,
     /// The destination could not be reached.
     Dial,

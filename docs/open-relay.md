@@ -49,7 +49,9 @@ What the relay checks, in order, for each browser connection to `v1/tcp/<host>/<
 single-use challenge; one signed AUTH (kind 22242) naming this URL, that challenge and that
 destination, within the clock skew; a key on the `[[client]]` list; a destination on that key's
 list; a route, either a `[[direct]]` entry or a connector currently holding the target; and the key's
-session cap. A refusal sends `{"ok": false, "reason": …}` and closes 1008 before anything is dialled.
+session cap and destination's dial budget. Each destination allows one attempt per second and at
+most eight in any ten-second window, shared by all browser keys. A failed upstream dial still counts.
+A refusal sends `{"ok": false, "reason": …}` and closes 1008 before anything is dialled.
 `{"ok": true}` comes only once the destination is connected. A binary frame before it closes 1002,
 and frames are limited to 64 KiB.
 

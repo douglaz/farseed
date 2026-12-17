@@ -19,6 +19,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 const BROWSER: [u8; 32] = [7; 32];
 const STRANGER: [u8; 32] = [9; 32];
+const DIAL_SPACING: Duration = Duration::from_secs(1);
 const BANNER: &[u8] = b"SSH-2.0-fixture\r\n";
 
 type Sign<'a> = Box<dyn FnOnce(&str) -> Value + 'a>;
@@ -380,6 +381,7 @@ async fn text_after_ok_and_oversized_frames_end_the_session() {
     ws.send(Message::text("{}")).await.unwrap();
     assert_eq!(close_code(&mut ws).await, Some(1002));
 
+    tokio::time::sleep(DIAL_SPACING).await;
     let (mut ws, _) = open(
         &lab,
         "service.lan",
@@ -419,6 +421,7 @@ async fn sessions_per_key_are_capped() {
         browser_auth(&BROWSER, &lab.url, "service.lan", 22),
     )
     .await;
+    tokio::time::sleep(DIAL_SPACING).await;
     let (_b, second) = open(
         &lab,
         "service.lan",
@@ -426,6 +429,7 @@ async fn sessions_per_key_are_capped() {
         browser_auth(&BROWSER, &lab.url, "service.lan", 22),
     )
     .await;
+    tokio::time::sleep(DIAL_SPACING).await;
     let (mut c, third) = open(
         &lab,
         "service.lan",
@@ -439,6 +443,49 @@ async fn sessions_per_key_are_capped() {
     );
     assert_eq!(third, json!({"ok": false, "reason": "pace"}));
     assert_eq!(close_code(&mut c).await, Some(1008));
+}
+
+#[tokio::test]
+async fn dials_are_paced_per_destination_across_keys() {
+    let (other, _) = service().await;
+    let (service, dials) = service().await;
+    let lab = lab(&format!(
+        "{}[[client]]\npubkey = \"{}\"\ndestinations = [\"service.lan:22\", \"other.lan:22\"]\n\
+         [[direct]]\ntarget = \"other.lan:22\"\naddress = \"{other}\"\n",
+        direct_routes(&service, 22),
+        public(&STRANGER)
+    ))
+    .await;
+    let (mut first, verdict) = open(
+        &lab,
+        "service.lan",
+        22,
+        browser_auth(&BROWSER, &lab.url, "service.lan", 22),
+    )
+    .await;
+    assert_eq!(verdict, json!({"ok": true}));
+    echo_round(&mut first).await;
+    drop(first);
+
+    let (mut refused, verdict) = open(
+        &lab,
+        "service.lan",
+        22,
+        browser_auth(&STRANGER, &lab.url, "service.lan", 22),
+    )
+    .await;
+    assert_eq!(verdict, json!({"ok": false, "reason": "pace"}));
+    assert_eq!(close_code(&mut refused).await, Some(1008));
+    assert_eq!(dials.load(Ordering::SeqCst), 1);
+
+    let (_, verdict) = open(
+        &lab,
+        "other.lan",
+        22,
+        browser_auth(&STRANGER, &lab.url, "other.lan", 22),
+    )
+    .await;
+    assert_eq!(verdict, json!({"ok": true}));
 }
 
 fn agent_routes(agent: &Secret) -> String {
@@ -498,7 +545,10 @@ async fn a_reverse_connector_bridges_a_home_lab_behind_nat() {
 
     let task = connector(&lab, agent_key, "home-lab:22", &service).await;
     assert!(registered(&lab, "home-lab:22").await);
-    for _ in 0..2 {
+    for index in 0..2 {
+        if index > 0 {
+            tokio::time::sleep(DIAL_SPACING).await;
+        }
         let (mut ws, verdict) = open(
             &lab,
             "home-lab",

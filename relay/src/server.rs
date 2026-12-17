@@ -18,13 +18,42 @@ use crate::config::{Config, Target};
 use crate::net::{self, Io, Next, STEP_TIMEOUT, Ws};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+const DIAL_SPACING: Duration = Duration::from_secs(1);
+const DIAL_WINDOW: Duration = Duration::from_secs(10);
+const DIAL_LIMIT: usize = 8;
+
+#[derive(Default)]
+struct DialPace(VecDeque<Instant>);
+
+impl DialPace {
+    fn record(&mut self, now: Instant) -> Result<(), Refusal> {
+        while self
+            .0
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= DIAL_WINDOW)
+        {
+            self.0.pop_front();
+        }
+        if self.0.len() >= DIAL_LIMIT
+            || self
+                .0
+                .back()
+                .is_some_and(|at| now.duration_since(*at) < DIAL_SPACING)
+        {
+            return Err(Refusal::Pace);
+        }
+        self.0.push_back(now);
+        Ok(())
+    }
+}
 
 struct Registered {
     generation: u64,
@@ -42,6 +71,7 @@ struct State {
     agents: HashMap<Target, Registered>,
     pending: HashMap<String, Pending>,
     sessions: HashMap<String, usize>,
+    dials: HashMap<Target, DialPace>,
     seen: Seen,
     generation: u64,
 }
@@ -268,7 +298,7 @@ impl Relay {
     }
 
     /// Checks 1–6 for a browser session: the AUTH, the key, its destination, a route and its
-    /// share of sessions. The session is counted when admitted.
+    /// share of sessions and dial budget. Both are charged before a dial.
     fn admit(
         &self,
         auth: &Value,
@@ -303,11 +333,17 @@ impl Relay {
         } else {
             return Err(Refusal::Destination);
         };
-        let count = state.sessions.entry(pubkey.clone()).or_default();
-        if *count >= self.config.max_sessions_per_client {
+        if state.sessions.get(&pubkey).copied().unwrap_or_default()
+            >= self.config.max_sessions_per_client
+        {
             return Err(Refusal::Pace);
         }
-        *count += 1;
+        state
+            .dials
+            .entry(target.clone())
+            .or_default()
+            .record(Instant::now())?;
+        *state.sessions.entry(pubkey.clone()).or_default() += 1;
         Ok((pubkey, route))
     }
 
@@ -479,4 +515,24 @@ impl Relay {
 enum Route {
     Direct(String),
     Reverse,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dial_window_expires_each_attempt_independently() {
+        let start = Instant::now();
+        let mut pace = DialPace::default();
+        for index in 0..DIAL_LIMIT {
+            assert_eq!(pace.record(start + index as u32 * DIAL_SPACING), Ok(()));
+        }
+        assert_eq!(
+            pace.record(start + DIAL_WINDOW - Duration::from_millis(1)),
+            Err(Refusal::Pace)
+        );
+        assert_eq!(pace.record(start + DIAL_WINDOW), Ok(()));
+        assert_eq!(pace.record(start + DIAL_WINDOW + DIAL_SPACING), Ok(()));
+    }
 }
