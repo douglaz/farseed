@@ -618,6 +618,21 @@ async function pairingCode() {
     encode(json.replace('}', ',"port":22}')), encode(json.replace('"port":2222', '"other":2222'))]) {
     assert.throws(() => parsePairingCode(malformed));
   }
+  const relayed = spawnSync('scripts/pair-machine.sh', ['--host', 'home-lab', '--port', '22', '--user', 'operator', '--host-key', path,
+    '--relay', 'wss://relay.example.org:8443/farseed/'], {encoding: 'utf8'});
+  assert.equal(relayed.status, 0, relayed.stderr);
+  assert.deepEqual(parsePairingCode(relayed.stdout),
+    {host:'home-lab', port:22, user:'operator', pin, relay:'wss://relay.example.org:8443/farseed/'});
+  const relayJson = Buffer.from(relayed.stdout.trim().split(':')[1], 'base64url').toString();
+  for (const relay of ['ws://relay.example.org/', 'wss://relay.example.org', 'wss://relay.example.org/../', 'wss://u@relay.example.org/',
+    'wss://relay.example.org/?q/', 'wss://relay.example.org:0/', 'wss://relay.example.org/a b/']) {
+    const refused = spawnSync('scripts/pair-machine.sh', ['--host', 'home-lab', '--host-key', path, '--relay', relay], {encoding: 'utf8'});
+    assert.equal(refused.status, 2, relay);
+    assert.match(refused.stderr, /--relay/);
+    assert.throws(() => parsePairingCode(encode(relayJson.replace('wss://relay.example.org:8443/farseed/', relay))), relay);
+  }
+  assert.throws(() => parsePairingCode(encode(relayJson.replace('"relay"', '"relays"'))));
+  assert.throws(() => parsePairingCode(encode(relayJson.replace('}', ',"relay":"wss://r.example/"}'))));
   pass('pairing command and form agree on the trusted fingerprint and reject malformed codes');
 }
 

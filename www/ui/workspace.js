@@ -79,6 +79,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
   let approvalVisible = false;
   let listSignature;
   let offersSignature;
+  let relayBeforeCode;
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
   const draftGoal = () => draft && goalText(draft.action, draft.tools, draft.extra);
@@ -171,7 +172,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     path = next;
     if (next === 'pair') {
       document.querySelector('[name="pair-goal"][value="bundle"]').checked = true;
-      const relay = tau('poc-relay').value;
+      const relay = relayBeforeCode ?? tau('poc-relay').value;
+      relayBeforeCode = undefined;
       pairingForm.reset();
       tau('poc-relay').value = relay;
       clearPairing();
@@ -289,9 +291,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
   pairingCode.addEventListener('input', () => {
     clearPairing();
     try {
-      if (pairingCode.value.trim()) {
-        for (const [field, value] of Object.entries(parsePairingCode(pairingCode.value))) tau('poc-' + field).value = value;
-      }
+      const fields = pairingCode.value.trim() ? parsePairingCode(pairingCode.value) : {};
+      // A code naming its own relay replaces the relay field until a code without one, or none, restores it.
+      if (fields.relay !== undefined) relayBeforeCode ??= tau('poc-relay').value;
+      else if (relayBeforeCode !== undefined) [tau('poc-relay').value, relayBeforeCode] = [relayBeforeCode, undefined];
+      for (const [field, value] of Object.entries(fields)) tau('poc-' + field).value = value;
       tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
     } catch {
       const message = 'Check the pairing code or clear it to enter the details manually.';
