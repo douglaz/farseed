@@ -429,13 +429,16 @@ function checkRecipes() {
       'changing goals carry every distribution profile');
   }
   check(bundle.includes('hermes, claude, agy in the login user’s ~/.local/bin') && /daemon-reload/.test(bundle), 'PATH and unit wiring follow the selection');
+  check(bundle.includes('use absolute executable paths for non-login shells') && !bundle.includes('/usr/local/bin'), 'user-owned binaries stay off the system PATH');
+  check(!bundle.includes('pacman --noconfirm -Sy') && bundle.includes('ask before a full pacman -Syu upgrade'), 'Arch avoids partial upgrades');
   const claude = goalText('bundle', [{id:'claude-code', name:'Claude Code'}], '');
   check(!/daemon-reload|nodejs|nodesource/.test(claude), 'a CLI without npm or a service needs neither Node nor units');
   check(repair.startsWith('Diagnose broken services or configuration') && /approve the exact change/.test(repair) && /Repair only the broken tools/.test(repair), 'repair prefix');
   check(repair.includes('openclaw.service') && !repair.includes('ignored'), 'repair compares every recipe and drops extra');
   const health = goalText('health', [], 'ignored');
   check(health.startsWith('Check this machine’s health using only read-only commands') && health.includes('agy --version') &&
-    !/install with|pacman|apt-get/.test(health) && health.includes('/etc/os-release') && !health.includes('ignored'), 'health runs read-only recipe checks');
+    !/install with|pacman|apt-get/.test(health) && health.includes('/etc/os-release') && !health.includes('ignored') &&
+    health.includes('claude doctor (advisory only)'), 'health runs read-only recipe checks');
   check(goalText('manage', chosen, '').startsWith('Review these tools already on this machine: Hermes, Claude Code'), 'manage prefix');
 
   const passed = task => task.passed;
@@ -446,7 +449,7 @@ function checkRecipes() {
   const ids = tasks => provenTools(tasks, passed).map(tool => `${tool.id}:${tool.how}`).join(',');
   const installed = task(true, [running('hermes', true), running('openclaw.service', true)], [
     exec('claude --version', 0, '2.0.14 (Claude Code)'), exec('codex --version', 1, ''),
-    exec('/home/farseed/.local/bin/agy --version 2>&1', 0, 'agy 1.2.0'), exec('echo codex --version', 0, '9.9.9'),
+    exec('sudo -n -H -u farseed /home/farseed/.local/bin/agy --version 2>&1', 0, 'agy 1.2.0'), exec('echo codex --version', 0, '9.9.9'),
     exec('codex --version', 0, 'codex-cli 0.46.0', 'other')]);
   check(ids([installed]) === 'hermes:service,openclaw:service,claude-code:cli,antigravity:cli', `proof from services and version checks: ${ids([installed])}`);
   const cliOnly = task(true, [running('hermes', true)], [exec('hermes --version', 0, 'hermes 0.9.0')]);

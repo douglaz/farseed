@@ -60,7 +60,7 @@ export const recipes = [
 // Distribution profiles, matched on ID and then ID_LIKE in /etc/os-release.
 const apt = {
   prereqs: 'apt-get update && apt-get install -y curl ca-certificates git',
-  node: 'Node 24 from https://deb.nodesource.com/setup_24.x when node --version is older than 22.16',
+  node: 'Node 24 from https://deb.nodesource.com/setup_24.x when Node is missing or older than 22.16',
   units: '/etc/systemd/system', shellProfile: '~/.profile',
 };
 export const distros = [
@@ -68,15 +68,15 @@ export const distros = [
   {id: 'ubuntu', name: 'Ubuntu', hint: 'ID=ubuntu, or ID_LIKE names ubuntu', ...apt},
   {
     id: 'arch', name: 'Arch Linux', hint: 'ID=arch, or ID_LIKE names arch',
-    prereqs: 'pacman --noconfirm -Sy --needed curl ca-certificates git',
-    node: 'pacman --noconfirm -S --needed nodejs npm; ask the operator before a full system upgrade',
+    prereqs: 'pacman --noconfirm -S --needed curl ca-certificates git using current package lists; if the lists need a refresh, ask before a full pacman -Syu upgrade',
+    node: 'pacman --noconfirm -S --needed nodejs npm using the same package lists',
     units: '/etc/systemd/system', shellProfile: '~/.bash_profile',
   },
 ];
 
 export const recipeFor = id => recipes.find(item => item.id === id);
 
-const recipeBackup = 'Before editing any existing configuration or unit file, copy it to a timestamped backup next to it with cp -a, named FILE.bak-YYYYMMDDTHHMMSSZ in UTC, and keep every earlier backup. A re-run changes only what is missing or broken and never replaces user settings, keys or state. After an edit run the tool’s config check and restart its service; if either fails, restore that backup, reload systemd, restart the service and report the rollback.';
+const recipeBackup = 'Before editing any existing configuration or unit file, copy it to a timestamped backup next to it with cp -a. Use an unused FILE.bak-YYYYMMDDTHHMMSSZ name in UTC and keep every earlier backup. A re-run changes only what is missing or broken and never replaces user settings, keys or state. After an edit run the tool’s config check and, where applicable, start its service or restart it if it was running. If validation or activation fails, for each edited file restore that backup or remove the file if it was created by this change. Reload systemd and restore the previous service state where applicable, then report the rollback.';
 
 const distroRule = 'Read /etc/os-release first and follow the matching system; on any other system stop and ask the operator.';
 
@@ -92,7 +92,7 @@ function distroLines(chosen) {
     local.length ? `; PATH in ${distro.shellProfile}` : ''}.`);
   const wiring = [
     services && 'After writing a unit run systemctl daemon-reload, then systemctl enable --now for it.',
-    local.length && `The installers put ${local.join(', ')} in the login user’s ~/.local/bin: add that directory to PATH when it is missing, and link a command into /usr/local/bin when a non-login shell cannot find it and no other file has that name.`,
+    local.length && `The installers put ${local.join(', ')} in the login user’s ~/.local/bin: add that directory to the login user’s PATH when it is missing, and use absolute executable paths for non-login shells.`,
     `If commands run as root, run the installers and tool checks ${loginRule}`,
   ].filter(Boolean).join(' ');
   return `${distroRule}\n${lines.join('\n')}\n${wiring}`;
@@ -102,7 +102,8 @@ const checkRule = 'Run each check as its own command so its result is recorded.'
 
 const toolLines = (items, part) => items.map(item => `- ${part(item)}`).join('\n');
 
-const checksFor = item => [item.service && `systemctl is-active ${item.service}`, ...item.checks].filter(Boolean).join('; ');
+const checksFor = item => [item.service && `systemctl is-active ${item.service}`, ...item.checks.map(check =>
+  item.advisory?.includes(check) ? `${check} (advisory only)` : check)].filter(Boolean).join('; ');
 
 // Recipe guidance appended to a goal; `selected` holds {id, name} entries from the bundle picker.
 export function recipeGuidance(action, selected) {

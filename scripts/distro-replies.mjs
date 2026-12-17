@@ -18,7 +18,7 @@ export function distroReply(goal, calls, exec, done) {
     const diagnosis = [identify, ...recipes.flatMap(checksFor)];
     if (diagnosis.some(command => !ran.some(call => call.command === command))) return next(diagnosis);
     const failed = command => ran.find(call => call.command === command).exit !== 0;
-    const broken = recipes.filter(item => checksFor(item).some(failed));
+    const broken = recipes.filter(item => checksFor(item).some(check => !item.advisory?.includes(check) && failed(check)));
     if (!broken.length) return done;
     const asked = calls.find(call => call.name === 'ask_operator');
     if (!asked) {
