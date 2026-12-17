@@ -115,6 +115,8 @@ const texts = {
   locked: 'The local store is locked.',
   locking: 'Locking: waiting for the worker to finish any begun write and clear working secrets…',
   unlocked: 'The local store is unlocked.',
+  lost: 'The app worker stopped. Your saved vault data stays in this browser — reload this page to reopen it locked.',
+  refused: 'This browser refused access to local storage.',
 };
 const clearWords = () => $('seed-backup-words-slot').replaceChildren();
 let redisplay = false;
@@ -3698,7 +3700,7 @@ const start = () => {
     render({ state: 'lost' });
     $('loading').hidden = false;
     setLoadingText('The app could not load. Reload this page to retry.');
-    show('failed', `Harness lost: ${event.message ?? 'the worker did not load'}. Reload to reopen locked.`);
+    show('failed', `Background worker unavailable: ${event.message ?? 'the worker did not load'}. Your saved vault data stays in this browser — reload to reopen locked.`);
   };
 };
 
