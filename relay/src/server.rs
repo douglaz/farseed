@@ -13,7 +13,7 @@
 //! Only allowlisted direct destinations and targets of registered, allowlisted connectors are
 //! ever reached (`CHN-8`).
 
-use crate::auth::{self, Refusal, Seen};
+use crate::auth::{self, Refusal};
 use crate::config::{Config, Target};
 use crate::net::{self, Io, Next, STEP_TIMEOUT, Ws};
 use futures_util::{SinkExt, StreamExt};
@@ -22,10 +22,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
+const MAX_UNAUTHENTICATED: usize = 64;
 const DIAL_SPACING: Duration = Duration::from_secs(1);
 const DIAL_WINDOW: Duration = Duration::from_secs(10);
 const DIAL_LIMIT: usize = 8;
@@ -58,7 +59,7 @@ impl DialPace {
 struct Registered {
     generation: u64,
     pubkey: String,
-    open: mpsc::UnboundedSender<String>,
+    open: mpsc::Sender<String>,
 }
 
 struct Pending {
@@ -72,7 +73,6 @@ struct State {
     pending: HashMap<String, Pending>,
     sessions: HashMap<String, usize>,
     dials: HashMap<Target, DialPace>,
-    seen: Seen,
     generation: u64,
 }
 
@@ -99,6 +99,18 @@ impl Drop for SessionSlot<'_> {
     }
 }
 
+// The browser may disconnect while waiting for a reverse connector.
+struct PendingSlot<'a> {
+    relay: &'a Relay,
+    id: String,
+}
+
+impl Drop for PendingSlot<'_> {
+    fn drop(&mut self) {
+        self.relay.lock().pending.remove(&self.id);
+    }
+}
+
 fn short(key: &str) -> &str {
     &key[..key.len().min(12)]
 }
@@ -122,7 +134,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
 }
 
 impl Relay {
-    /// Serves on `listener` until the task is dropped.
+    /// Serves on `listener` until the task is aborted.
     pub fn start(
         listener: TcpListener,
         config: Config,
@@ -137,8 +149,12 @@ impl Relay {
         });
         let serving = relay.clone();
         let task = tokio::spawn(async move {
+            let handshakes = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED));
             loop {
                 let Ok((tcp, _)) = listener.accept().await else {
+                    continue;
+                };
+                let Ok(permit) = handshakes.clone().try_acquire_owned() else {
                     continue;
                 };
                 let (relay, acceptor) = (serving.clone(), acceptor.clone());
@@ -152,7 +168,7 @@ impl Relay {
                         }
                         None => Box::new(tcp),
                     };
-                    relay.connection(stream).await;
+                    relay.connection(stream, permit).await;
                 });
             }
         });
@@ -170,7 +186,7 @@ impl Relay {
         self.lock().agents.contains_key(target)
     }
 
-    async fn connection(self: Arc<Relay>, stream: Box<dyn Io>) {
+    async fn connection(self: Arc<Relay>, stream: Box<dyn Io>, permit: OwnedSemaphorePermit) {
         let path = Arc::new(Mutex::new(String::new()));
         let seen_path = path.clone();
         #[allow(clippy::result_large_err)] // tungstenite's callback signature
@@ -197,17 +213,18 @@ impl Relay {
         let parts: Vec<&str> = rest.split('/').collect();
         match parts.as_slice() {
             ["v1", "tcp", host, port] => match Target::new(host, port) {
-                Some(target) if target.host == *host => self.client(ws, target).await,
+                Some(target) if target.host == *host => self.client(ws, target, permit).await,
                 _ => net::close(&mut ws, 1008).await,
             },
-            ["v1", "agent"] => self.agent(ws).await,
-            ["v1", "agent", "session", id] => self.data(ws, id).await,
+            ["v1", "agent"] => self.agent(ws, permit).await,
+            ["v1", "agent", "session", id] => self.data(ws, id, permit).await,
             _ => net::close(&mut ws, 1008).await,
         }
     }
 
     /// Sends the challenge and reads the AUTH. `None` after closing for a binary frame or an end.
     async fn challenge(&self, ws: &mut Ws) -> Option<(String, Value)> {
+        // One AUTH is read for this random challenge. Replays fail on a fresh connection.
         let challenge = auth::challenge();
         if !net::send_json(
             ws,
@@ -227,27 +244,12 @@ impl Relay {
         }
     }
 
-    /// Checks 1 and 2, and that the event was never accepted before.
-    fn verified(&self, auth: &Value, challenge: &str, purpose: &str) -> Result<String, Refusal> {
-        let skew = self.config.auth_skew_secs;
-        let pubkey = auth::verify(auth, &self.config.url, challenge, skew, purpose)?;
-        let id = auth["id"].as_str().ok_or(Refusal::Auth)?;
-        if !self
-            .lock()
-            .seen
-            .first_use(id, Duration::from_secs(2 * skew))
-        {
-            return Err(Refusal::Auth);
-        }
-        Ok(pubkey)
-    }
-
     async fn refuse(ws: &mut Ws, refusal: Refusal, code: u16) {
         let _ = net::send_json(ws, json!({"ok": false, "reason": refusal.reason()})).await;
         net::close(ws, code).await;
     }
 
-    async fn client(&self, mut ws: Ws, target: Target) {
+    async fn client(&self, mut ws: Ws, target: Target, permit: OwnedSemaphorePermit) {
         let Some((challenge, auth)) = self.challenge(&mut ws).await else {
             return;
         };
@@ -259,6 +261,7 @@ impl Relay {
                 return Relay::refuse(&mut ws, refusal, 1008).await;
             }
         };
+        drop(permit);
         let _slot = SessionSlot {
             relay: self,
             pubkey: pubkey.clone(),
@@ -278,9 +281,13 @@ impl Relay {
                 dialed = &mut dial => break dialed,
             }
         };
-        let Ok(upstream) = upstream else {
-            log(format_args!("dial to {target} failed"));
-            return Relay::refuse(&mut ws, Refusal::Dial, 1011).await;
+        let upstream = match upstream {
+            Ok(upstream) => upstream,
+            Err(refusal) => {
+                log(format_args!("refused {target}: {}", refusal.reason()));
+                let code = if refusal == Refusal::Dial { 1011 } else { 1008 };
+                return Relay::refuse(&mut ws, refusal, code).await;
+            }
         };
         if !net::send_json(&mut ws, json!({"ok": true})).await {
             return;
@@ -298,14 +305,20 @@ impl Relay {
     }
 
     /// Checks 1–6 for a browser session: the AUTH, the key, its destination, a route and its
-    /// share of sessions and dial budget. Both are charged before a dial.
+    /// share of sessions.
     fn admit(
         &self,
         auth: &Value,
         challenge: &str,
         target: &Target,
     ) -> Result<(String, Route), Refusal> {
-        let pubkey = self.verified(auth, challenge, "destination")?;
+        let pubkey = auth::verify(
+            auth,
+            &self.config.url,
+            challenge,
+            self.config.auth_skew_secs,
+            "destination",
+        )?;
         let named = auth::purpose_tag(auth, "destination").ok_or(Refusal::Auth)?;
         if named
             != [
@@ -338,26 +351,29 @@ impl Relay {
         {
             return Err(Refusal::Pace);
         }
-        state
-            .dials
-            .entry(target.clone())
-            .or_default()
-            .record(Instant::now())?;
         *state.sessions.entry(pubkey.clone()).or_default() += 1;
         Ok((pubkey, route))
     }
 
-    async fn dial(&self, route: &Route, target: &Target) -> Result<Box<dyn Io>, ()> {
+    async fn dial(&self, route: &Route, target: &Target) -> Result<Box<dyn Io>, Refusal> {
+        self.lock()
+            .dials
+            .entry(target.clone())
+            .or_default()
+            .record(Instant::now())?;
         match route {
             Route::Direct(address) => {
                 match tokio::time::timeout(STEP_TIMEOUT, TcpStream::connect(address.as_str())).await
                 {
                     Ok(Ok(tcp)) => Ok(Box::new(tcp)),
-                    _ => Err(()),
+                    _ => Err(Refusal::Dial),
                 }
             }
             Route::Reverse => {
-                let ws = self.open_reverse(target).await?;
+                let ws = self
+                    .open_reverse(target)
+                    .await
+                    .map_err(|()| Refusal::Dial)?;
                 let (near, far) = tokio::io::duplex(net::FRAME_LIMIT);
                 tokio::spawn(net::bridge(ws, far));
                 Ok(Box::new(near))
@@ -375,7 +391,7 @@ impl Relay {
             let agent = state.agents.get(target).ok_or(())?;
             let pubkey = agent.pubkey.clone();
             let message = json!({"open": id, "target": target.to_string()}).to_string();
-            agent.open.send(message).map_err(|_| ())?;
+            agent.open.try_send(message).map_err(|_| ())?;
             state.pending.insert(
                 id.clone(),
                 Pending {
@@ -384,20 +400,25 @@ impl Relay {
                 },
             );
         }
-        let result = tokio::time::timeout(STEP_TIMEOUT, receive).await;
-        self.lock().pending.remove(&id);
-        match result {
+        let _pending = PendingSlot { relay: self, id };
+        match tokio::time::timeout(STEP_TIMEOUT, receive).await {
             Ok(Ok(ws)) => Ok(ws),
             _ => Err(()),
         }
     }
 
-    async fn agent(&self, mut ws: Ws) {
+    async fn agent(&self, mut ws: Ws, permit: OwnedSemaphorePermit) {
         let Some((challenge, auth)) = self.challenge(&mut ws).await else {
             return;
         };
         let registered = (|| {
-            let pubkey = self.verified(&auth, &challenge, "register")?;
+            let pubkey = auth::verify(
+                &auth,
+                &self.config.url,
+                &challenge,
+                self.config.auth_skew_secs,
+                "register",
+            )?;
             let tag = auth::purpose_tag(&auth, "register").ok_or(Refusal::Auth)?;
             let [_, host, port] = tag.as_slice() else {
                 return Err(Refusal::Auth);
@@ -423,7 +444,8 @@ impl Relay {
                 return Relay::refuse(&mut ws, refusal, 1008).await;
             }
         };
-        let (open, mut opens) = mpsc::unbounded_channel();
+        drop(permit);
+        let (open, mut opens) = mpsc::channel(DIAL_LIMIT);
         let generation = {
             let mut state = self.lock();
             state.generation += 1;
@@ -480,25 +502,30 @@ impl Relay {
         }
     }
 
-    async fn data(&self, mut ws: Ws, id: &str) {
+    async fn data(&self, mut ws: Ws, id: &str, permit: OwnedSemaphorePermit) {
         let Some(agent) = self.lock().pending.get(id).map(|p| p.agent.clone()) else {
             return net::close(&mut ws, 1008).await;
         };
         let Some((challenge, auth)) = self.challenge(&mut ws).await else {
             return;
         };
-        let checked = self
-            .verified(&auth, &challenge, "session")
-            .and_then(|pubkey| {
-                let tag = auth::purpose_tag(&auth, "session").ok_or(Refusal::Auth)?;
-                if tag != ["session".to_string(), id.to_string()] {
-                    return Err(Refusal::Auth);
-                }
-                if pubkey != agent {
-                    return Err(Refusal::Pass);
-                }
-                Ok(())
-            });
+        let checked = auth::verify(
+            &auth,
+            &self.config.url,
+            &challenge,
+            self.config.auth_skew_secs,
+            "session",
+        )
+        .and_then(|pubkey| {
+            let tag = auth::purpose_tag(&auth, "session").ok_or(Refusal::Auth)?;
+            if tag != ["session".to_string(), id.to_string()] {
+                return Err(Refusal::Auth);
+            }
+            if pubkey != agent {
+                return Err(Refusal::Pass);
+            }
+            Ok(())
+        });
         if let Err(refusal) = checked {
             return Relay::refuse(&mut ws, refusal, 1008).await;
         }
@@ -506,6 +533,7 @@ impl Relay {
         let Some(pending) = self.lock().pending.remove(id) else {
             return net::close(&mut ws, 1008).await;
         };
+        drop(permit);
         if net::send_json(&mut ws, json!({"ok": true})).await {
             let _ = pending.reply.send(ws);
         }

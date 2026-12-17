@@ -4,8 +4,7 @@
 
 use k256::schnorr::SigningKey;
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tau_web::relay_auth::{AUTH_KIND, event_id, verify_signature};
 
 /// A fresh, single-use challenge: 32 random bytes, base64url.
@@ -107,20 +106,6 @@ pub fn verify(
         .as_str()
         .map(str::to_string)
         .ok_or(Refusal::Auth)
-}
-
-/// Event ids already accepted, kept for twice the clock skew: an AUTH is never accepted twice,
-/// even if a challenge were ever repeated.
-#[derive(Default)]
-pub struct Seen(HashMap<String, Instant>);
-
-impl Seen {
-    /// Records `id`; false if it was already accepted within `keep`.
-    pub fn first_use(&mut self, id: &str, keep: Duration) -> bool {
-        let now = Instant::now();
-        self.0.retain(|_, at| now.duration_since(*at) < keep);
-        self.0.insert(id.to_string(), now).is_none()
-    }
 }
 
 /// A BIP-340 secret key held only in memory, never printed.
@@ -231,18 +216,6 @@ mod tests {
         let mut doubled = good;
         doubled["tags"] = twice;
         assert!(refused(&doubled, "c1", "challenge"), "a repeated tag");
-    }
-
-    #[test]
-    fn an_accepted_id_is_single_use() {
-        let mut seen = Seen::default();
-        assert!(seen.first_use("a", Duration::from_secs(60)));
-        assert!(!seen.first_use("a", Duration::from_secs(60)));
-        assert!(seen.first_use("b", Duration::from_secs(60)));
-        assert!(
-            seen.first_use("a", Duration::ZERO),
-            "expired ids are forgotten"
-        );
     }
 
     #[test]

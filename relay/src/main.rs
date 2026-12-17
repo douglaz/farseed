@@ -40,15 +40,21 @@ fn required<'a>(map: &'a HashMap<String, String>, name: &str) -> Result<&'a str,
 
 /// Reads a hex secret from a file only its owner can read.
 fn read_key(path: &Path) -> Result<Secret, String> {
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if metadata.permissions().mode() & 0o077 != 0 {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
         return Err(format!(
-            "{} must not be readable by group or others (chmod 600)",
+            "{} must be a regular file with owner-only permissions (chmod 600)",
             path.display()
         ));
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     Secret::from_hex(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 

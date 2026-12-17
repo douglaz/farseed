@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::RootCertStore;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -486,6 +486,43 @@ async fn dials_are_paced_per_destination_across_keys() {
     )
     .await;
     assert_eq!(verdict, json!({"ok": true}));
+}
+
+#[tokio::test]
+async fn unauthenticated_tls_and_websocket_connections_share_a_cap() {
+    let (service, _) = service().await;
+    let lab = lab(&direct_routes(&service, 22)).await;
+    let path = format!("{}v1/tcp/service.lan/22", lab.url);
+    let mut authenticated = net::connect(&path, &lab.roots).await.unwrap();
+    let challenge = text(&mut authenticated).await;
+    let address = lab
+        .url
+        .strip_prefix("wss://")
+        .unwrap()
+        .trim_end_matches('/');
+    let mut stalled = Vec::new();
+    for _ in 0..63 {
+        stalled.push(TcpStream::connect(address).await.unwrap());
+    }
+    let mut excess = TcpStream::connect(address).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(2), excess.read_u8()).await;
+    assert!(
+        closed
+            .expect("connections over the cap are closed")
+            .is_err()
+    );
+
+    let auth = browser_auth(&BROWSER, &lab.url, "service.lan", 22)(
+        challenge["challenge"].as_str().unwrap(),
+    );
+    authenticated
+        .send(Message::text(auth.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(text(&mut authenticated).await, json!({"ok": true}));
+    let mut next = net::connect(&path, &lab.roots).await.unwrap();
+    assert!(text(&mut next).await["challenge"].is_string());
+    echo_round(&mut authenticated).await;
 }
 
 fn agent_routes(agent: &Secret) -> String {
