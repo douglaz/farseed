@@ -276,6 +276,20 @@ function checkDemoPage() {
       'the delivered T3 link includes the exact refresh hint');
     task.completed[0][1].arguments.urls = [{url:'https://service.example',label:'Service'}]; report();
     check(!taskCard().textContent.includes(hint), 'other delivered services keep their wording');
+    store.credit = {can_start:true};
+    store.sessions = [];
+    store.procurement = {machine:'demo-machine',phase:'handed_off'};
+    store.poc_targets = [{machine:'demo-machine'}, {machine:'saved-machine',latest_work:{
+      status:'complete',verdict:'Delivered (service and TCP checks only)',
+    }}];
+    report();
+    document.querySelector('.view-nav [data-go="machines"]').click();
+    document.querySelector('[data-machine-name="saved-machine"]').click();
+    document.getElementById('m2-continue').click();
+    const checks = () => document.querySelector('[data-progress-step="checks"]').dataset.progressState;
+    check(checks() === 'done', 'selected machine keeps its result outside the recent task window');
+    document.querySelector('[data-maintenance="repair"]').click();
+    check(checks() === 'todo', 'a fresh repair plan does not reuse the selected machine’s old result');
     store.state = 'locked'; report();
     check(!approval(), 'locking leaves no requirements controls');
     return {requirements:'passed',fetch:'passed',t3_hint:'passed',decisions:decisions().length};

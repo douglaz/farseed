@@ -385,7 +385,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     id('m2-plan-goal').hidden = !draft && !actual;
     id('m2-goal-text').textContent = actual && !pendingDraft ? actual : draft ? draftGoal() : '';
     id('m2-plan-goal').firstElementChild.textContent = actual && !pendingDraft ? 'Saved goal' : 'Goal sent when you start';
-    const observed = pendingDraft ? undefined : task ?? machines.get(target)?.target?.latest_work;
+    const observed = pendingDraft ? undefined : task ?? (!session ? machines.get(target)?.target?.latest_work : undefined);
     const progress = [
       observed?.pause_reason?.includes('host-key') ? ['Check fingerprint', 'err']
         : confirmed(target) ? ['Machine saved', 'ok']
@@ -432,6 +432,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   return {
     sync, render,
     selectedMachine() { return machine; },
+    hasUnstartedPlan(name) { return draft && draft.machine === name && !draft.started; },
     reviewPurchase() { purchaseReview = true; },
     approvePurchase(name) {
       if (draft?.action === 'bundle' && mode === 'rent' && view === 'plan' && !confirmed(name)) {

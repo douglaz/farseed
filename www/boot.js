@@ -557,17 +557,16 @@ const renderProgress = (store) => {
   } else {
     const purchase = store.procurement ?? {};
     const targets = store.poc_targets ?? [];
-    const target = machine => targets.some(t => t.machine === machine);
+    const target = machine => targets.find(t => t.machine === machine);
     const liveSessions = (store.sessions ?? []).filter(session => session.session_state !== 'ended');
     const inLiveSession = task => liveSessions.some(session => session.identity === task.start_session);
     const setupFor = machine => {
       const tasks = (store.tasks ?? []).filter(task => !task.ai_key_renewal && machine !== undefined && task.machine === machine)
         .sort(newerTaskFirst);
       const session = liveSessions.find(session => session.bound_set?.length === 1 && session.bound_set[0] === machine);
-      // The live task, else the machine's newest task: an older success never stands in for newer unfinished work.
-      // A live session on this machine with no task yet is where the user is: an older session's task never stands in.
+      // A live session or a fresh plan owns progress. A saved outcome can outlive its task card.
       const task = tasks.find(task => !task.summary && inLiveSession(task)) ?? tasks.find(inLiveSession)
-        ?? (session ? undefined : tasks[0]);
+        ?? (session || workspace.hasUnstartedPlan(machine) ? undefined : tasks[0] ?? target(machine)?.latest_work);
       return {session, task};
     };
     const selected = workspace.selectedMachine();
@@ -588,7 +587,7 @@ const renderProgress = (store) => {
     const currentPurchase = machine !== undefined && machine === purchase.machine;
     const bought = !followDraft && (machine !== undefined ? currentPurchase || completed.has(machine)
       : targets.some(t => t.machine === purchase.machine || completed.has(t.machine)));
-    const saved = !followDraft && (machine !== undefined ? target(machine) : targets.length > 0);
+    const saved = !followDraft && (machine !== undefined ? Boolean(target(machine)) : targets.length > 0);
     skipped = [false, false, !bought && saved, !bought && saved, false, false, false];
     const checksPassed = [
       'Delivered (service and TCP checks only)',
