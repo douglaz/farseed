@@ -98,7 +98,7 @@ async fn lab(routes: &str) -> Lab {
     let address = listener.local_addr().unwrap();
     let url = format!("wss://127.0.0.1:{}/", address.port());
     let config = Config::parse(&format!(
-        "url = \"{url}\"\nlisten = \"{address}\"\ntls_cert = \"{}\"\ntls_key = \"{}\"\nauth_skew_secs = 60\nmax_sessions_per_client = 2\n{routes}",
+        "url = \"wss://127.0.0.1:0/\"\nlisten = \"127.0.0.1:0\"\ntls_cert = \"{}\"\ntls_key = \"{}\"\nauth_skew_secs = 60\nmax_sessions_per_client = 2\n{routes}",
         cert_path.display(),
         key_path.display()
     ))

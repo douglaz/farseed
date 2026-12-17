@@ -14,7 +14,7 @@
 //! ever reached (`CHN-8`).
 
 use crate::auth::{self, Refusal};
-use crate::config::{Config, Target};
+use crate::config::{Config, LOCAL_BOUND_URL, Target};
 use crate::net::{self, Io, Next, STEP_TIMEOUT, Ws};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -123,26 +123,33 @@ pub async fn serve(config: Config) -> Result<(), String> {
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|e| format!("listening on {}: {e}", config.listen))?;
+    let address = listener
+        .local_addr()
+        .map_err(|e| format!("bound address: {e}"))?;
+    let (relay, task) = Relay::start(listener, config)?;
     log(format_args!(
-        "listening on {} for {}",
-        config.listen, config.url
+        "listening on {address} for {}",
+        relay.config.url
     ));
-    Relay::start(listener, config)?
-        .1
-        .await
-        .map_err(|e| e.to_string())
+    task.await.map_err(|e| e.to_string())
 }
 
 impl Relay {
     /// Serves on `listener` until the task is aborted.
     pub fn start(
         listener: TcpListener,
-        config: Config,
+        mut config: Config,
     ) -> Result<(Arc<Relay>, tokio::task::JoinHandle<()>), String> {
         let acceptor = match &config.tls {
             Some(tls) => Some(net::acceptor(&tls.cert, &tls.key)?),
             None => None,
         };
+        if config.url == LOCAL_BOUND_URL {
+            let address = listener
+                .local_addr()
+                .map_err(|e| format!("bound address: {e}"))?;
+            config.url = format!("wss://{address}/");
+        }
         let relay = Arc::new(Relay {
             config,
             state: Mutex::default(),

@@ -60,6 +60,9 @@ pub fn public_key(text: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
+/// A local TLS listener may advertise its OS-assigned port.
+pub(crate) const LOCAL_BOUND_URL: &str = "wss://127.0.0.1:0/";
+
 /// The public relay URL: `wss://`, ending in `/`. The AUTH's `relay` tag must equal it, and its
 /// path is the prefix every request path starts with.
 pub fn relay_url(text: &str) -> Result<(String, String), String> {
@@ -195,7 +198,6 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Config, String> {
         let file: File = toml::from_str(text).map_err(|e| format!("config: {e}"))?;
-        let (url, prefix) = relay_url(&file.url)?;
         let tls = match (file.tls_cert, file.tls_key) {
             (Some(cert), Some(key)) => Some(Tls { cert, key }),
             (None, None) => None,
@@ -207,6 +209,14 @@ impl Config {
                     .into(),
             );
         }
+        let (url, prefix) = if file.url == LOCAL_BOUND_URL {
+            if file.listen != SocketAddr::from(([127, 0, 0, 1], 0)) || tls.is_none() {
+                return Err("url wss://127.0.0.1:0/ requires a TLS listener on 127.0.0.1:0".into());
+            }
+            (file.url, "/".into())
+        } else {
+            relay_url(&file.url)?
+        };
         if !(1..=3600).contains(&file.auth_skew_secs) {
             return Err("auth_skew_secs must be from 1 to 3600".into());
         }

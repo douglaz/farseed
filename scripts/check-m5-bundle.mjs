@@ -7,7 +7,6 @@ import {spawn, spawnSync} from 'node:child_process';
 import {createHash, randomBytes, X509Certificate} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
-import {createServer} from 'node:net';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
@@ -20,7 +19,6 @@ const docker = ['--host', 'unix:///var/run/docker.sock'];
 const label = 'org.farseed.dev-lab';
 const target = 'home-lab:22';
 const delivered = 'Delivered (service and TCP checks only)';
-const tools = ['hermes', 'openclaw', 'claude-code', 'codex', 'antigravity'];
 // An Ed25519 key that is not the lab's: its fingerprint is the wrong pin.
 const otherKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
 
@@ -34,16 +32,6 @@ function run(program, args, {input, timeout = 60000, env} = {}) {
 
 const labContainers = () => run('docker', [...docker, 'ps', '--all', '--filter', `label=${label}=1`, '--format', '{{.Names}}'])
   .split('\n').filter(Boolean).sort();
-
-async function freePort() {
-  const server = createServer();
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const {port} = server.address();
-  server.close();
-  await once(server, 'close');
-  return port;
-}
 
 // A child whose stderr and stdout lines are kept and can be awaited.
 function watched(children, program, args) {
@@ -129,15 +117,9 @@ try {
   const agentKey = join(scratch, 'agent.key');
   const agentPublic = run(relayBinary, ['keygen', '--out', agentKey]);
   assert.match(agentPublic, /^[0-9a-f]{64}$/);
-  const relayPort = await freePort();
-  const relayUrl = `wss://127.0.0.1:${relayPort}/`;
-
-  const pairing = inside(['sh', '-s', '--', '--host', 'home-lab', '--port', '22', '--user', 'farseed',
-    '--host-key', '/run/dev-lab/host_key.pub', '--relay', relayUrl], await readFile(join(root, 'scripts/pair-machine.sh')));
-  const expected = parsePairingCode(pairing);
-  assert.deepEqual(expected, {host: 'home-lab', port: 22, user: 'farseed', pin: machineHostKey(hostKey).fingerprint_sha256, relay: relayUrl});
-  const wrongPairing = 'farseed-pair-v1:' + Buffer.from(JSON.stringify({...expected, pin: machineHostKey(otherKey).fingerprint_sha256}))
-    .toString('base64url');
+  const pairCode = (...args) => inside(['sh', '-s', '--', '--host', 'home-lab', '--port', '22', '--user', 'farseed',
+    '--host-key', '/run/dev-lab/host_key.pub', ...args], pairingScript);
+  const pairingScript = await readFile(join(root, 'scripts/pair-machine.sh'));
 
   process.env.TAU_DEV_LAB = '1';
   process.env.TAU_DEV_LAB_BUNDLE = '1';
@@ -156,7 +138,7 @@ try {
     await wait(`!reports.at(-1)?.sessions?.some(s=>s.identity===${JSON.stringify(task.start_session)} && s.session_state!=='ended')`,
       'The work session stayed open');
   };
-  const pair = async (code, machine) => {
+  const pair = async (code, machine, relayUrl) => {
     await page.screen('pair-connect');
     const observed = await page.invoke((code, name) => {
       const field = document.querySelector('#tau-poc-pairing-code');
@@ -166,7 +148,7 @@ try {
       document.querySelector('#tau-poc-elevation').value = 'sudo -n';
       return document.querySelector('#tau-poc-relay').value;
     }, code, machine);
-    assert.equal(observed, relayUrl, 'the pairing code fills the relay field');
+    if (relayUrl) assert.equal(observed, relayUrl, 'the pairing code fills the relay field');
     await page.tap('#m4-pair-next');
     await page.screen('pair-confirm');
     await page.tap('[name=poc-audience][value=no]');
@@ -175,7 +157,6 @@ try {
     await page.tap('#tau-poc-target-form button[type=submit]');
     await wait(`reports.at(-1)?.poc_targets?.some(t=>t.machine===${JSON.stringify(machine)})`, `${machine} was not saved`);
     await page.screen('pair-goal');
-    await page.tap('#m4-pair-goal-next');
   };
   // Starts work and approves the requirements card when it comes, until `settled` holds.
   const startUntil = async (machine, settled, what) => {
@@ -200,8 +181,10 @@ try {
   await page.tap('#tau-seed-backup-answer');
   await page.tap('#tau-seed-backup-skip');
   await page.screen('home');
+  // The relay key is vault-wide. A saved enrollment exposes its public half without any SSH work.
   await page.tap('#m2-existing');
-  await pair(pairing, 'machine-a');
+  await pair(pairCode(), 'relay-enrollment');
+  await page.tap('#m4-pair-goal-next');
   await page.screen('ai-credit');
   await page.invoke((url, value) => {
     document.querySelector('#tau-poc-endpoint').value = url;
@@ -211,24 +194,38 @@ try {
   }, serve.settings.chat_endpoint, serve.inference);
   await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
   await page.screen('installing');
-  await page.tap(card('machine-a') + ' [data-m4-public-keys]');
-  const keys = await wait("reports.at(-1)?.poc_keys?.machine==='machine-a' && reports.at(-1).poc_keys", 'No public keys for machine-a');
-  inside(['/usr/local/bin/lab-control', 'install-key'], keys.authorized_keys + '\n');
+  await page.tap(card('relay-enrollment') + ' [data-m4-public-keys]');
+  const relayKeys = await wait("reports.at(-1)?.poc_keys?.machine==='relay-enrollment' && reports.at(-1).poc_keys",
+    'No public relay key');
 
-  // The relay admits only the page's relay key, for the home-lab target only, and the connector's
-  // key for holding that target.
   const config = join(scratch, 'relay.toml');
-  await writeFile(config, `url = "${relayUrl}"\nlisten = "127.0.0.1:${relayPort}"\ntls_cert = "${cert}"\ntls_key = "${key}"\n` +
-    `[[client]]\npubkey = "${keys.relay_pubkey}"\ndestinations = ["${target}"]\n` +
+  await writeFile(config, `url = "wss://127.0.0.1:0/"\nlisten = "127.0.0.1:0"\ntls_cert = "${cert}"\ntls_key = "${key}"\n` +
+    `[[client]]\npubkey = "${relayKeys.relay_pubkey}"\ndestinations = ["${target}"]\n` +
     `[[agent]]\npubkey = "${agentPublic}"\ntargets = ["${target}"]\n`);
   const relay = watched(children, relayBinary, ['serve', '--config', config]);
-  await relay.next(line => line.includes('listening on'));
+  const listening = /^farseed-relay: listening on (127\.0\.0\.1:[1-9]\d{0,4}) for (wss:\/\/\1\/)$/;
+  const [, , relayUrl] = listening.exec(await relay.next(line => listening.test(line)));
   const agent = watched(children, relayBinary, ['agent', '--relay', relayUrl, '--key-file', agentKey, '--target', target,
     '--local', `127.0.0.1:${sshPort}`, '--ca-file', cert]);
   await relay.next(line => line.includes(`holds ${target}`), 60000);
-  const secret = (await readFile(agentKey, 'utf8')).trim();
-  assert.match(secret, /^[0-9a-f]{64}$/);
-  assert.ok(![...relay.lines, ...agent.lines].some(line => line.includes(secret)), 'the connector secret is never logged');
+
+  const pairing = pairCode('--relay', relayUrl);
+  const expected = parsePairingCode(pairing);
+  assert.deepEqual(expected, {host: 'home-lab', port: 22, user: 'farseed', pin: machineHostKey(hostKey).fingerprint_sha256, relay: relayUrl});
+  const wrongPairing = 'farseed-pair-v1:' + Buffer.from(JSON.stringify({...expected, pin: machineHostKey(otherKey).fingerprint_sha256}))
+    .toString('base64url');
+  await page.tap('#m4-back');
+  await page.screen('home');
+  await page.tap('#m4-add');
+  await page.tap('#m2-existing');
+  await pair(pairing, 'machine-a', relayUrl);
+  await page.tap('#m4-pair-goal-next');
+  await page.screen('installing');
+  await page.tap(card('machine-a') + ' [data-m4-public-keys]');
+  const keys = await wait("reports.at(-1)?.poc_keys?.machine==='machine-a' && reports.at(-1).poc_keys", 'No public keys for machine-a');
+  assert.equal(keys.relay_pubkey, relayKeys.relay_pubkey);
+  inside(['/usr/local/bin/lab-control', 'install-key'], keys.authorized_keys + '\n');
+
   pass('the connector registered home-lab:22 with its own key; the relay has no direct route');
 
   await startUntil('machine-a', `(${taskFor('machine-a', 'Install and configure these selected tools')})?.status === 'complete'`,
@@ -286,7 +283,8 @@ try {
   await page.screen('home');
   await page.tap('#m4-add');
   await page.tap('#m2-existing');
-  await pair(wrongPairing, 'machine-pin');
+  await pair(wrongPairing, 'machine-pin', relayUrl);
+  await page.tap('#m4-pair-goal-next');
   await page.screen('installing');
   const pinned = taskFor('machine-pin', 'Install and configure these selected tools');
   await startUntil('machine-pin', `(${pinned})?.pause_reason?.includes('host-key')`, 'The mismatched pin was not refused');
@@ -306,6 +304,9 @@ try {
   assert.equal(final.status?.relay_dials?.length ?? 0, 0, 'the fixture relay was never used');
   await stop(agent, children);
   await stop(relay, children);
+  const secret = (await readFile(agentKey, 'utf8')).trim();
+  assert.match(secret, /^[0-9a-f]{64}$/);
+  assert.ok(![...relay.lines, ...agent.lines].some(line => line.includes(secret)), 'the connector secret is never logged');
 } finally {
   try {
     if (page) await page.close().catch(() => {});

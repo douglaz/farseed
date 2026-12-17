@@ -39,7 +39,8 @@ targets = ["home-lab:22"]
 Then run `farseed-relay serve --config /etc/farseed-relay/relay.toml`. Without `tls_cert` and
 `tls_key` the relay listens on loopback only, for a TLS reverse proxy in front of it that forwards
 WebSocket upgrades. The URL's path, for example `wss://example.org/farseed/`, is the prefix every
-request uses.
+request uses. The startup line reports the actual bound address. For a local TLS test, set
+`listen = "127.0.0.1:0"` and `url = "wss://127.0.0.1:0/"` to use the assigned port in that URL too.
 
 The page's relay AUTH public key appears after **Show public keys** for a saved machine, as the
 **Relay AUTH public key**. Unknown fields, repeated keys, a route listed twice and malformed keys
@@ -53,7 +54,8 @@ session cap and destination's dial budget. Each destination allows one attempt p
 most eight in any ten-second window, shared by all browser keys. A failed upstream dial still counts.
 A refusal sends `{"ok": false, "reason": …}` and closes 1008 before anything is dialled.
 `{"ok": true}` comes only once the destination is connected. A binary frame before it closes 1002,
-and frames are limited to 64 KiB.
+and frames are limited to 64 KiB. The relay holds at most 64 connections through the TLS,
+WebSocket and AUTH steps. It closes excess connections before starting a handshake.
 
 ## A machine behind NAT
 
