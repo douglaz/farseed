@@ -41,14 +41,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
   const custom = id('m2-custom-goal');
   const pairingCode = tau('poc-pairing-code');
   const pairingStatus = id('m2-pair-status');
+  const vaultPrompt = id('m2-vault-prompt');
   let report = {};
   let machines = new Map();
   let machine;
   let mode = 'rent';
   let view = 'home';
   let ready = false;
+  let ceremonyActive = false;
   let reopening = true;
   let draft;
+  let pendingIntent;
   let enrollment;
   let purchaseReview = false;
   let reviewedPurchase;
@@ -98,15 +101,50 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
     refresh();
   }
 
+  function focusVaultControl() {
+    tau('store')?.scrollIntoView?.({behavior: 'smooth', block: 'start'});
+    const control = ['#tau-passphrase', '#tau-unlock', '#tau-create', '#tau-seed-backup-answer', '#tau-seed-backup-input']
+      .map(selector => document.querySelector(selector))
+      .find(element => element && element.offsetParent !== null && !element.disabled && !element.closest('[inert], [hidden]'));
+    control?.focus({preventScroll: true});
+  }
+
+  function requireVault(intent) {
+    if (ready) return true;
+    pendingIntent = intent;
+    vaultPrompt.textContent = report.state === 'none'
+      ? `Create your vault to continue to ${intent.label}.`
+      : ceremonyActive
+        ? `Finish the seed backup step to continue to ${intent.label}.`
+        : `Unlock your vault to continue to ${intent.label}.`;
+    vaultPrompt.hidden = false;
+    focusVaultControl();
+    return false;
+  }
+
+  tau('lock')?.addEventListener('click', () => {
+    pendingIntent = undefined;
+    vaultPrompt.hidden = true;
+    vaultPrompt.textContent = '';
+  });
+
   document.querySelectorAll('[data-go]').forEach(button => button.addEventListener('click', () => {
-    if (button.dataset.go === 'setup' && !['bundle', 'manage'].includes(draft?.action)) {
+    const next = button.dataset.go;
+    if (next !== 'home' && !requireVault({kind: 'view', view: next, label: button.textContent.trim()})) return;
+    if (next === 'setup' && !['bundle', 'manage'].includes(draft?.action)) {
       draft = {action: 'bundle', machine: mode === 'existing' ? machine : undefined};
     }
-    go(button.dataset.go);
+    go(next);
     refresh();
   }));
-  id('m2-new').addEventListener('click', () => setup('rent'));
-  id('m2-existing').addEventListener('click', () => setup('existing'));
+  id('m2-new').addEventListener('click', () => {
+    if (!requireVault({kind: 'setup', mode: 'rent', label: 'Set up my AI server'})) return;
+    setup('rent');
+  });
+  id('m2-existing').addEventListener('click', () => {
+    if (!requireVault({kind: 'setup', mode: 'existing', label: 'Connect an existing machine'})) return;
+    setup('existing');
+  });
   document.querySelectorAll('[name="m2-destination"]').forEach(radio => radio.addEventListener('change', () => {
     setMode(radio.value);
     machine = undefined;
@@ -199,9 +237,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
 
   function sync(store, ceremony) {
     report = store;
+    ceremonyActive = Boolean(ceremony);
     ready = store.state === 'unlocked' && !ceremony;
+    body.dataset.vaultState = ready ? 'open' : (ceremony ? 'ceremony' : (store.state || 'starting'));
     machines = new Map();
     if (ready) {
+      vaultPrompt.hidden = true;
+      vaultPrompt.textContent = '';
       for (const item of store.setup ?? []) {
         if (item.entry?.machine) machines.set(item.entry.machine, {bought: item.completed_purchase === true});
       }
@@ -211,10 +253,28 @@ export function createWorkspace({refresh, newestFirst, checksPassed}) {
       }
       if (reopening && !['suspended', 'reconciling'].includes(store.lifecycle_state)) {
         reopening = false;
-        if (view === 'home' && currentPurchase()) {
+        if (!pendingIntent && view === 'home' && currentPurchase()) {
           setMode('rent');
           machine = store.procurement.machine;
           go('plan', false);
+        }
+      }
+      if (pendingIntent) {
+        const next = pendingIntent;
+        pendingIntent = undefined;
+        if (next.kind === 'setup') {
+          setMode(next.mode);
+          machine = undefined;
+          draft = {action: 'bundle'};
+          reviewedPurchase = undefined;
+          enrollment = undefined;
+          go('setup');
+        } else {
+          if (next.view === 'setup' && !['bundle', 'manage'].includes(draft?.action)) {
+            draft = {action: 'bundle', machine: mode === 'existing' ? machine : undefined};
+          }
+          if (next.view === 'machines' && !machine) machine = machines.keys().next().value;
+          go(next.view);
         }
       }
       if (enrollment && confirmed(enrollment)) {

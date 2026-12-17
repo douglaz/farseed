@@ -41,7 +41,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; overflow-wrap: anywhere; }
 .app-width { width: min(100%, 46rem); margin-inline: auto; }
-main { padding: 0 20px 48px; }
+main { display: flex; flex-direction: column; padding: 0 20px 48px; }
 .top-bar { border-bottom: 1px solid var(--line); background: var(--panel); }
 .top-bar-content { display: flex; align-items: center; gap: 8px; padding: 8px 20px; }
 .top-bar button { margin: 0; flex-shrink: 0; }
@@ -49,7 +49,19 @@ main { padding: 0 20px 48px; }
 .brand-mark { display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); border-radius: 9px; width: 28px; height: 28px; }
 #tau-lifecycle-line { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; margin-inline-start: auto; }
 .theme-toggle { font-size: 1.2rem; padding: 0; }
-.view-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-block: 16px 24px; }
+.view-nav { order: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-block: 16px 24px; }
+#tau-loading { order: 0; }
+#m2-home { order: 1; }
+#tau-poc { order: 2; }
+#tau-store { order: 3; }
+body:not([data-vault-state="open"]) #tau-store { order: 1; }
+body:not([data-vault-state="open"]) #m2-home { order: 2; }
+body:not([data-vault-state="open"]) #tau-store .vault-card { border-color: var(--accent); }
+body:not([data-vault-state="open"]) #m2-home-machines-card { display: none; }
+body:not([data-vault-state="open"]) .view-nav button:not([data-go="home"]) { opacity: .65; }
+body[data-vault-state="open"]:not([data-view="home"]) #tau-store { display: none; }
+.vault-prompt { border-inline-start: 3px solid var(--accent); background: var(--surface); font-weight: 600; padding: 10px 12px; border-radius: 8px; }
+.vault-card details > summary { color: var(--muted); font-size: .9rem; }
 .view-nav button { margin: 0; border-color: transparent; background: none; color: var(--muted); padding-inline: 4px; font-weight: 650; }
 .view-nav button[aria-current] { color: var(--accent); background: var(--surface); border-color: var(--line); }
 .intro { margin-block: 24px 18px; }

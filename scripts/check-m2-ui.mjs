@@ -81,10 +81,16 @@ try {
   assert(await page.evaluate("document.querySelector('.top-bar #tau-store-state').textContent === 'Vault open'"));
   await tap('.top-bar #tau-lock');
   await page.wait("document.querySelector('.top-bar #tau-store-state').textContent === 'Vault locked'");
+  assert(!(await page.evaluate("document.querySelector('#m2-home-machines-card').checkVisibility()")));
+  await tap('#m2-existing');
+  await page.wait("document.querySelector('#m2-vault-prompt').checkVisibility()");
+  assert(await page.evaluate("document.querySelector('#m2-vault-prompt').textContent.includes('Unlock your vault')"));
+  assert.equal(await page.evaluate("document.body.dataset.view"), 'home');
   await page.invoke(value => { document.querySelector('#tau-passphrase').value = value; }, passphrase);
   await tap('#tau-unlock');
   await page.wait("document.querySelector('.top-bar #tau-store-state').textContent === 'Vault open'");
-  await tap('.view-nav [data-go=setup]');
+  await view('setup');
+  assert(!(await page.evaluate("document.querySelector('#m2-vault-prompt').checkVisibility()")));
   assert(await page.evaluate("document.querySelector('[name=m2-destination][value=existing]').checked"));
   assert.deepEqual(await selectedTools('#m2-bundle-tools li'), ['Hermes', 'Claude Code', 'Codex', 'Antigravity']);
   await tap('[name=m2-destination][value=rent]');

@@ -35,7 +35,7 @@
 <button class="action-card primary" id="m2-new" type="button"><strong>Set up my AI server</strong><span>Start with the Standard AI Bundle</span></button>
 <button class="action-card" id="m2-existing" type="button"><strong>Connect an existing machine</strong><span>Use a VPS or a server in your home lab</span></button>
 </div>
-<section class="step" aria-labelledby="m2-home-machines-title">
+<section id="m2-home-machines-card" class="step" aria-labelledby="m2-home-machines-title">
 <h2 id="m2-home-machines-title">Your machines</h2>
 <div id="m2-home-machines"><p>Open your vault to see your machines.</p></div>
 </section>
@@ -43,6 +43,7 @@
 <section id="tau-store" aria-live="polite" inert>
 <section class="step vault-card" data-step="store">
 <h2>Your vault</h2>
+<p id="m2-vault-prompt" class="vault-prompt" role="status" hidden></p>
 <p id="tau-step-store-status" class="step-status"></p>
 <p id="tau-step-store-error" class="step-error" role="status"></p>
 <div id="tau-step-store-action"></div>
