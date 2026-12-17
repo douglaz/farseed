@@ -37,6 +37,8 @@ jobs:
           submodules: recursive
       - run: cargo fmt --check # CNF-2
       - run: cargo clippy --locked --all-targets -- -D warnings # CNF-2
+      - name: clippy on the self-hostable relay
+        run: cargo clippy --locked -p farseed-relay --all-targets -- -D warnings
       - name: the full suite, at a checkpoint (runs build.rs, so the pin and bundle gates run here)
         if: ${{ github.event_name == 'workflow_dispatch' }}
         run: cargo test --locked
@@ -49,7 +51,7 @@ jobs:
 
   # The browser harness (twr-ggw.2), from a clean checkout with nothing manual (CNF-1): the wasm32
   # build on ADR-0024's configuration and its checks, the served build (ARC-32) and its checks,
-  # and the tracer in headless Chrome.
+  # the tracer and the page's flows in headless Chrome, and the bundle on disposable Docker machines.
   web:
     runs-on: ubuntu-latest
     env:
@@ -82,8 +84,6 @@ jobs:
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: clippy on wasm32, the served build (CNF-2)
         run: cargo clippy --locked -p tau-web --target wasm32-unknown-unknown --all-targets -- -D warnings
-      - name: web preparation publication and concurrency controls
-        run: python3 -B -m unittest discover -s scripts -p 'test_web_preparation.py'
       - name: clippy on wasm32, the tracer build (CNF-2)
         run: cargo clippy --locked -p tau-web --target wasm32-unknown-unknown --all-targets --features tracer -- -D warnings
       - name: the wasm32 graph holds nothing ADR-0024 keeps out
@@ -112,6 +112,29 @@ jobs:
           done
       - name: synthetic purchase through visible delivery
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-provisioning.mjs fixed
+      - name: the page's cards, mobile flows and recipes, offline
+        run: |
+          export CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}"
+          node scripts/check-task-card.mjs
+          node scripts/check-m5-flows.mjs
+      - name: the local fixture's serve options
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-serve-options.mjs
+      # After the serve options check: its recorded build lets the --no-build tests run too.
+      - name: the Python tools' tests (web preparation, fixture runner, Docker lab, tracer and this workflow)
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+      - name: mobile purchase, setup and delivery
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m2-ui.mjs
+      # The images are built here, online. The checks below then run offline against loopback.
+      - name: the relay and the Docker lab images
+        run: |
+          cargo build --locked -p farseed-relay
+          for distro in debian ubuntu arch; do scripts/dev-lab.sh prepare --distro "$distro"; done
+      - name: the Docker lab's target, faults and bundle probes
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" scripts/dev-lab.sh smoke
+      - name: the bundle through the relay and its reverse connector
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m5-bundle.mjs
+      - name: the bundle, its backups and its repair on Debian, Ubuntu and Arch
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m6-distros.mjs
       - name: admit this invocation's bounded diagnostics
         id: tracer-diagnostics
         if: ${{ always() && (steps.tracer.outcome == 'failure' || steps.tracer.outcome == 'cancelled') && steps.tracer.outputs.diagnostic_invocation != '' }}
