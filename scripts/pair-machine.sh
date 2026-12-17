@@ -10,6 +10,7 @@ from pathlib import Path
 import pwd
 import re
 import socket
+import sys
 
 parser = argparse.ArgumentParser(prog="pair-machine.sh", description="Print a Farseed pairing code from this machine's Ed25519 public host key.")
 parser.add_argument("--host", help="DNS name or IPv4 address reachable by your relay")
@@ -17,16 +18,30 @@ parser.add_argument("--port", type=int, help="SSH port (defaults to this connect
 parser.add_argument("--user", default=pwd.getpwuid(os.getuid()).pw_name, help="SSH login name")
 parser.add_argument("--host-key", type=Path, default=Path("/etc/ssh/ssh_host_ed25519_key.pub"), help="Ed25519 public host key (.pub)")
 parser.add_argument("--relay", help="your self-hosted relay, wss://host[:port]/path/ (see docs/open-relay.md)")
+parser.add_argument("--target", metavar="HOST[:PORT]", help="for a machine behind NAT: the name its connector holds on --relay, such as home-lab:22; use instead of --host and --port")
 args = parser.parse_args()
 
 connection = os.environ.get("SSH_CONNECTION", "").split()
-host = args.host if args.host is not None else connection[2] if len(connection) == 4 else socket.gethostname()
-port = args.port if args.port is not None else connection[3] if len(connection) == 4 else "22"
+sshd_port = connection[3] if len(connection) == 4 else "22"
+if args.target is not None:
+    if args.host is not None or args.port is not None:
+        parser.error("use --target instead of --host and --port, not with them")
+    if args.relay is None:
+        parser.error("use --target together with --relay wss://host[:port]/path/")
+    # The relay compares names in lowercase.
+    host, colon, port = args.target.lower().partition(":")
+    port = port if colon else "22"
+    if port.startswith("0"):
+        port = ""
+else:
+    host = args.host if args.host is not None else connection[2] if len(connection) == 4 else socket.gethostname()
+    port = args.port if args.port is not None else sshd_port
 label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 if len(host) > 253 or not all(re.fullmatch(label, part) for part in host.split(".")):
-    parser.error("use --host with the machine's reachable DNS name or IPv4 address")
+    parser.error("use --target with a name such as home-lab or home-lab:22" if args.target is not None else
+                 "use --host with the machine's reachable DNS name or IPv4 address")
 if not re.fullmatch(r"[0-9]{1,5}", str(port)) or not 1 <= int(port) <= 65535:
-    parser.error("use --port with a number from 1 to 65535")
+    parser.error(f"use {'--target' if args.target is not None else '--port'} with a port number from 1 to 65535")
 if not re.fullmatch(r"(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|_[a-z0-9_-]{0,31})", args.user):
     parser.error("use --user with a valid SSH login")
 relay_label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -58,5 +73,14 @@ if args.relay is not None:
     fields["relay"] = args.relay
 details = json.dumps(fields, separators=(",", ":"))
 code = base64.urlsafe_b64encode(details.encode()).decode().rstrip("=")
-print("farseed-pair-v1:" + code)
+print("farseed-pair-v1:" + code, flush=True)
+if args.target is not None:
+    # On stderr, so the code stays the only line on stdout.
+    print(f"""
+Copy the line above into Farseed. Then keep the connector running on this machine:
+
+  farseed-relay agent --relay {args.relay} --target {host}:{int(port)} --local 127.0.0.1:{sshd_port} --key-file /etc/farseed-relay/agent.key
+
+First time? Create its key with: farseed-relay keygen --out /etc/farseed-relay/agent.key
+Then add the public key it prints to the relay's configuration (docs/open-relay.md).""", file=sys.stderr)
 PY

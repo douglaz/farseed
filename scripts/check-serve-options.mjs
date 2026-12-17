@@ -631,6 +631,25 @@ async function pairingCode() {
     assert.match(refused.stderr, /--relay/);
     assert.throws(() => parsePairingCode(encode(relayJson.replace('wss://relay.example.org:8443/farseed/', relay))), relay);
   }
+  // Behind NAT: --target names the machine on its relay, and the connector's matching flags follow on stderr.
+  const behindNat = (...args) => spawnSync('scripts/pair-machine.sh', ['--user', 'operator', '--host-key', path, ...args],
+    {encoding: 'utf8', env: {...process.env, SSH_CONNECTION: '192.0.2.1 50000 192.0.2.2 2022'}});
+  const relay = 'wss://relay.example.org/';
+  for (const [target, named] of [['Home-Lab:2222', 'home-lab:2222'], ['home-lab', 'home-lab:22']]) {
+    const natted = behindNat('--relay', relay, '--target', target);
+    assert.equal(natted.status, 0, natted.stderr);
+    const [host, port] = named.split(':');
+    assert.deepEqual(parsePairingCode(natted.stdout), {host, port: Number(port), user: 'operator', pin, relay});
+    assert.ok(natted.stderr.includes(`farseed-relay agent --relay ${relay} --target ${named} --local 127.0.0.1:2022 --key-file `), natted.stderr);
+  }
+  for (const args of [['--target', 'home-lab:22'], ['--relay', relay, '--target', 'home-lab', '--port', '22'],
+    ...['home lab', 'home-lab:', 'home-lab:0', 'home-lab:022', 'home-lab:65536', '-lab:22', 'wss://x/', '[::1]:22', 'a:1:2', '']
+      .map(target => ['--relay', relay, `--target=${target}`])]) {
+    const refused = behindNat(...args);
+    assert.equal(refused.status, 2, args.join(' '));
+    assert.match(refused.stderr, /--target/);
+    assert.equal(refused.stdout, '');
+  }
   assert.throws(() => parsePairingCode(encode(relayJson.replace('"relay"', '"relays"'))));
   assert.throws(() => parsePairingCode(encode(relayJson.replace('}', ',"relay":"wss://r.example/"}'))));
   pass('pairing command and form agree on the trusted fingerprint and reject malformed codes');
