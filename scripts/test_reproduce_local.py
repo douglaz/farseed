@@ -3,6 +3,7 @@
 
 Run in the web development shell (node is required): python3 -B -m unittest discover -s scripts -p test_reproduce_local.py
 """
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 ENTRY = ROOT / 'scripts/reproduce-local.sh'
+SOURCE = importlib.util.spec_from_file_location('reproduce_local', ENTRY.with_suffix('.py'))
+runner = importlib.util.module_from_spec(SOURCE)
+SOURCE.loader.exec_module(runner)
 BANNER = 'SYNTHETIC: provider, invoice, payment, model and identities'
 # An Ed25519 public key blob of the right shape; serve never connects with it.
 HOST_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
@@ -18,8 +22,6 @@ TARGET = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'target')
 if not TARGET.is_absolute():
     TARGET = ROOT / TARGET
 BUILT = (TARGET / 'debug/tracer').is_file() and (ROOT / 'dist/tracer/pkg/tau_web_bg.wasm').is_file()
-# A serve build records its outputs for --no-build (scripts/check-serve-options.mjs makes one).
-RECORDED = BUILT and (TARGET / 'reproduce-local-serve.json').is_file()
 
 
 def serve(*arguments, env=None, cwd=ROOT):
@@ -174,23 +176,34 @@ class NoBuild(unittest.TestCase):
             (Path(temporary) / 'debug/tracer').symlink_to(TARGET / 'debug/tracer')
             self.stale('no serve build recorded these outputs', env=dict(os.environ, CARGO_TARGET_DIR=temporary))
 
-    @unittest.skipUnless(RECORDED, 'needs a recorded serve build')
+
+class RecordedNoBuild(unittest.TestCase):
+    stale = NoBuild.stale
+    env = dict(os.environ, TAU_POC_TRACER=str(TARGET / 'debug/tracer'))
+
+    @classmethod
+    def setUpClass(cls):
+        # check-serve-options.mjs records a current build in CI. A previous local build
+        # can still exist after a source edit, so check it before changing any files.
+        if reason := runner.stale_build(cls.env):
+            raise unittest.SkipTest(f'needs a current serve build: {reason}')
+
     def test_a_new_source_file_makes_the_outputs_stale(self):
+        live_current = runner.stale_build(self.env, live_www=True) is None
         descriptor, name = tempfile.mkstemp(prefix='serve-no-build-', suffix='.txt', dir=ROOT)
         try:
             os.write(descriptor, b'a source file the tracer was not built from\n')
             os.close(descriptor)
             self.stale('was not built from the current sources')
-            if (TARGET / 'reproduce-local-live-www.json').is_file():
+            if live_current:
                 self.stale('build inputs outside www/ have changed', None, '--live-www')
         finally:
             # mkstemp created this exact path; nothing else is removed.
             os.unlink(name)
 
-    @unittest.skipUnless(RECORDED, 'needs a recorded serve build')
     def test_live_www_refuses_changed_package(self):
-        if not (TARGET / 'reproduce-local-live-www.json').is_file():
-            self.skipTest('needs the recorded live package')
+        if reason := runner.stale_build(self.env, live_www=True):
+            self.skipTest(f'needs a current live package: {reason}')
         bundle = ROOT / 'dist/tracer/pkg/tau_web.js'
         original = bundle.read_bytes()
         try:
@@ -199,7 +212,6 @@ class NoBuild(unittest.TestCase):
         finally:
             bundle.write_bytes(original)
 
-    @unittest.skipUnless(RECORDED, 'needs a recorded serve build')
     def test_a_changed_web_file_makes_the_outputs_stale(self):
         # Same sources, fresh times: only the recorded bytes can tell.
         bundle = ROOT / 'dist/tracer/boot.js'
@@ -210,7 +222,6 @@ class NoBuild(unittest.TestCase):
         finally:
             bundle.write_bytes(original)
 
-    @unittest.skipUnless(RECORDED, 'needs a recorded serve build')
     def test_a_host_key_the_page_refuses_stops_serve_before_the_stack(self):
         # Correct framing, but the all-zero point is a small-order key the page refuses.
         weak = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
