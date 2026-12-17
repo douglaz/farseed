@@ -68,6 +68,7 @@ const page = new vm.SourceTextModule(`${prefix}\nconst worker = firstWorker; ren
   initializeImportMeta(meta) { meta.url = 'https://page.example/path/boot.js'; },
 });
 const uiModules = new Map([
+  ['./ui/pairing.js', 'www/ui/pairing.js'],
   ['./ui/workspace.js', 'www/ui/workspace.js'],
   ['./goals.js', 'www/ui/goals.js'],
   ['./pairing.js', 'www/ui/pairing.js'],
