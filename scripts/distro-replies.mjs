@@ -1,5 +1,6 @@
-// The scripted model for scripts/check-m6-distros.mjs. It follows the page's recipes: the same
-// checks, one command each, and a repair limited to the tools whose checks failed.
+// The scripted model for scripts/check-m6-distros.mjs and scripts/check-m8-day2-fleet.mjs. It
+// follows the page's recipes: the same checks, one command each, a repair limited to the tools
+// whose checks failed, and settings backups taken and restored by the lab's stand-in.
 import {recipes} from '../www/ui/recipes.js';
 
 const identify = 'cat /etc/os-release';
@@ -14,6 +15,24 @@ export function distroReply(goal, calls, exec, done) {
     return command ? exec(command) : done;
   };
   if (goal.startsWith('Check this machine')) return next([identify, ...recipes.flatMap(checksFor), 'df -Pk /']);
+  if (goal.startsWith('Back up the settings')) return next([identify, 'farseed-lab-install --backup', ...recipes.flatMap(checksFor)]);
+  if (goal.startsWith('Restore the settings')) {
+    const list = 'farseed-lab-install --backups';
+    const before = [identify, list, ...recipes.flatMap(checksFor)];
+    if (before.some(command => !ran.some(call => call.command === command))) return next(before);
+    const listed = calls.find(call => call.name === 'exec' && call.arguments.command === list).result?.content?.stdout ?? '';
+    const newest = listed.trim().split('\n').filter(line => line && !line.endsWith('-before-restore')).at(-1)?.split('/').at(-1);
+    if (!newest) return done;
+    const asked = calls.find(call => call.name === 'ask_operator');
+    if (!asked) {
+      return {tool: 'ask_operator', argumentsValue: {choices: ['Restore backup', 'Leave as is'],
+        purpose: `Restore all tool settings from backup ${newest}? Current settings are backed up first.`}};
+    }
+    if (asked.result?.answer !== 'Restore backup') return done;
+    const restore = `farseed-lab-install --restore ${newest}`;
+    const start = ran.findIndex(call => call.command === restore);
+    return start < 0 ? exec(restore) : next(recipes.flatMap(checksFor), ran.slice(start + 1));
+  }
   if (goal.startsWith('Diagnose broken services or configuration')) {
     const diagnosis = [identify, ...recipes.flatMap(checksFor)];
     if (diagnosis.some(command => !ran.some(call => call.command === command))) return next(diagnosis);

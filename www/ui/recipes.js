@@ -4,6 +4,7 @@
 // `service` names the system unit whose verified running state proves a long-lived tool is up.
 // `advisory` checks inform the report but can fail on a good install, so they never withdraw proof.
 // `localBin` is a command its installer puts in the login user's ~/.local/bin; `npm` tools need Node.
+// `settings` are the paths in the login user's home that a settings backup copies.
 
 const recipeApprovals = 'Ask the operator before any sign-in, API key or credential entry, subscription or paid action; never read, print or copy secrets.';
 
@@ -14,7 +15,7 @@ export const recipes = [
     install: 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash',
     configure: 'Run its gateway as the login user with hermes gateway run under the system unit hermes.service, enabled at boot. Use the absolute path to the login user’s hermes executable in ExecStart. Change settings with hermes config set; keys belong in ~/.hermes/.env only after operator approval.',
     upgrade: 'hermes update, then hermes config check and hermes config migrate if the check asks for it.',
-    preserve: ['~/.hermes/config.yaml', '~/.hermes/.env', '~/.hermes/'],
+    preserve: ['~/.hermes/config.yaml', '~/.hermes/.env', '~/.hermes/'], settings: ['~/.hermes/'],
     service: 'hermes.service', localBin: 'hermes',
     checks: ['hermes --version', 'hermes config check'],
   },
@@ -24,7 +25,7 @@ export const recipes = [
     install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard', npm: true,
     configure: 'Run its gateway as the login user with openclaw gateway run under the system unit openclaw.service, enabled at boot. Set gateway.mode to local and gateway.bind to loopback in openclaw.json. Use the absolute path to the login user’s openclaw executable in ExecStart.',
     upgrade: 'npm install -g openclaw@latest, then openclaw config validate.',
-    preserve: ['~/.openclaw/openclaw.json', '~/.openclaw/workspace/', '~/.openclaw/'],
+    preserve: ['~/.openclaw/openclaw.json', '~/.openclaw/workspace/', '~/.openclaw/'], settings: ['~/.openclaw/'],
     service: 'openclaw.service',
     checks: ['openclaw --version', 'openclaw config validate'],
   },
@@ -34,7 +35,7 @@ export const recipes = [
     install: 'curl -fsSL https://claude.ai/install.sh | bash',
     configure: 'Install for the login user; leave sign-in to the operator.',
     upgrade: 'claude update, then claude doctor.',
-    preserve: ['~/.claude/', '~/.claude.json'],
+    preserve: ['~/.claude/', '~/.claude.json'], settings: ['~/.claude/', '~/.claude.json'],
     checks: ['claude --version', 'claude doctor'], advisory: ['claude doctor'], localBin: 'claude',
   },
   {
@@ -43,7 +44,7 @@ export const recipes = [
     install: 'npm install -g @openai/codex', npm: true,
     configure: 'Install for the login user; leave sign-in to the operator.',
     upgrade: 'npm install -g @openai/codex@latest, then codex --version.',
-    preserve: ['~/.codex/config.toml', '~/.codex/'],
+    preserve: ['~/.codex/config.toml', '~/.codex/'], settings: ['~/.codex/'],
     checks: ['codex --version'],
   },
   {
@@ -52,7 +53,7 @@ export const recipes = [
     install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash (installs agy to ~/.local/bin)',
     configure: 'Install for the login user; leave sign-in to the operator.',
     upgrade: 'Rerun the official installer, then agy --version.',
-    preserve: ['~/.antigravity/', '~/.config/Antigravity/'],
+    preserve: ['~/.antigravity/', '~/.config/Antigravity/'], settings: ['~/.antigravity/', '~/.config/Antigravity/'],
     checks: ['agy --version'], localBin: 'agy',
   },
 ];
@@ -126,7 +127,33 @@ export function recipeGuidance(action, selected) {
     return `For Standard AI Bundle tools present on the machine, run only these read-only checks:\n${toolLines(recipes, item =>
       `${item.name}: ${checksFor(item)}`)}\n${checkRule} If commands run as root, run the tool checks ${loginRule}`;
   }
+  if (action === 'backup') {
+    return `Settings to copy when present, and each tool’s read-only checks:\n${toolLines(recipes, item =>
+      `${item.name}: ${item.settings.join(', ')}; checks ${checksFor(item)}`)}\n${checkRule} If commands run as root, make the backup and run the tool checks ${loginRule}`;
+  }
+  if (action === 'restore') {
+    return `Each tool’s settings, service and checks:\n${toolLines(recipes, item =>
+      `${item.name}: ${item.settings.join(', ')}; ${item.service ? `restart ${item.service}; ` : ''}checks ${checksFor(item)}`)}\n${checkRule} If commands run as root, copy the settings and run the tool checks ${loginRule}`;
+  }
   return '';
+}
+
+// A settings backup is one directory per backup in the login user’s home, named for the UTC time
+// it was taken. Earlier backups are never replaced.
+export const backupHome = '~/.farseed/backups';
+// A backup somebody took; the copy a restore keeps of what it replaces ends in -before-restore.
+const backupPath = /\.farseed\/backups\/(\d{8}T\d{6}Z)(?![0-9A-Za-z-])/g;
+
+// The newest settings backup that a finished task’s successful command named in its output, as
+// its YYYYMMDDTHHMMSSZ name, or nothing. `tasks` are newest first.
+export function latestBackup(tasks) {
+  for (const task of tasks) {
+    if (!task?.verdict) continue;
+    const names = (task.completed ?? []).flatMap(([, tool, outcome]) =>
+      tool?.name === 'exec' && outcome?.content?.exit_status === 0 && typeof outcome.content.stdout === 'string'
+        ? [...outcome.content.stdout.matchAll(backupPath)].map(match => match[1]) : []);
+    if (names.length) return names.sort().at(-1);
+  }
 }
 
 const versionOutput = /\b\d+\.\d+(?:\.\d+)?\b/;
@@ -178,12 +205,15 @@ function taskEvidence(task, item, checksPassed) {
 // Every recipe tool as {id, name, how}, from the newest finished task that holds evidence for it:
 // `how` is 'service' or 'cli' when proven, 'failed' when a newer check withdrew an earlier proof,
 // or undefined: a tool that was never proven may simply not be installed. `tasks` are newest first.
-export function toolStates(tasks, checksPassed) {
+// `known` holds each tool's `how` from tasks older than these, which the report no longer carries.
+export function toolStates(tasks, checksPassed, known = {}) {
   return recipes.map(item => {
     const evidence = tasks.map(task => taskEvidence(task, item, checksPassed)).filter(found => found !== undefined);
-    return {id: item.id, name: item.name, how: evidence[0] || (evidence.some(Boolean) ? 'failed' : undefined)};
+    const earlier = Object.hasOwn(known, item.id) ? known[item.id] : undefined;
+    const how = evidence.length ? evidence[0] || (evidence.some(Boolean) || earlier ? 'failed' : undefined) : earlier;
+    return {id: item.id, name: item.name, how};
   });
 }
 
-export const provenTools = (tasks, checksPassed) =>
-  toolStates(tasks, checksPassed).filter(({how}) => how === 'service' || how === 'cli');
+export const provenTools = (tasks, checksPassed, known) =>
+  toolStates(tasks, checksPassed, known).filter(({how}) => how === 'service' || how === 'cli');
