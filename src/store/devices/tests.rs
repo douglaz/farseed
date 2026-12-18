@@ -243,6 +243,12 @@ fn a_revocation_waits_for_its_server_and_is_settled_once() {
         machine: "machine-a".into(),
         label: "laptop".into(),
     };
+    // This device's own key never waits for removal.
+    let own = Record::RevokePending {
+        machine: "machine-a".into(),
+        label: store.device_label().unwrap(),
+    };
+    assert!(block_on(store.revocation(own)).is_err());
     // Removed at once: nothing waited, so nothing is written.
     let records = store.next;
     block_on(store.revocation(done.clone())).unwrap();
@@ -292,6 +298,11 @@ fn a_second_vault_saves_another_list_under_its_own_keys_and_asks_for_access() {
         "a key of its own"
     );
     assert_ne!(ours["relay_pubkey"], theirs["relay_pubkey"]);
+    assert_ne!(
+        second.device_label().unwrap(),
+        first.device_label().unwrap(),
+        "each vault has a name of its own"
+    );
 
     let code = second.access_request("laptop").unwrap();
     let request = crate::poc::devices::request::parse(&code).unwrap();

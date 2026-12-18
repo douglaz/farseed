@@ -4069,7 +4069,8 @@ const renderPoc = (store) => {
       paragraph(slot, `Public keys for ${store.poc_keys.machine}`);
       paragraph(slot, store.provider_configuration?.relay_deployed ? 'Registering the machine SSH public key with the provider does not enroll the relay. The deployment relay key is in use.' : 'Registering the machine SSH public key with the provider does not enroll the relay. Copy the separate relay public key and ask your relay operator to enroll it before configuration.');
       for (const [field, label] of [['authorized_keys', 'SSH authorized_keys line'], ['relay_pubkey', 'Relay AUTH public key']]) {
-        const value = String(store.poc_keys[field] ?? '');
+        // The line to install carries this device's Farseed tag, so Devices can list, rotate and revoke it.
+        const value = String((field === 'authorized_keys' ? store.poc_keys.tagged : undefined) ?? store.poc_keys[field] ?? '');
         paragraph(slot, label);
         const text = document.createElement('pre');
         text.textContent = value;

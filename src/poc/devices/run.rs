@@ -444,13 +444,20 @@ pub async fn poc_devices(ask: String) -> String {
             Ask::Rotate { machine } => rotate(&machine).await,
             Ask::Authorize { code } => {
                 let request = super::request::parse(&code)?;
-                let keys = {
+                let (keys, shared_relay) = {
                     let local = local();
                     let mut writer = local.lock().await;
                     let store = writer.store().ok_or(LOCKED)?;
-                    request.matching(store)?
+                    let relay = store.relay_key().ok_or("relay public key unavailable")?;
+                    let shared = hex::encode(relay.public_key()) == request.relay_pubkey;
+                    (request.matching(store)?, shared)
                 };
                 let mut reply = authorize(&request.label, keys).await?;
+                if shared_relay {
+                    // The same relay key as this device: the relay already lets it in.
+                    reply["relay_note"] = "This device uses the same relay key as this one, so the relay needs no change.".into();
+                    return Ok(reply);
+                }
                 let added: Vec<String> = reply["servers"]
                     .as_array()
                     .into_iter()
@@ -480,7 +487,7 @@ pub async fn poc_devices(ask: String) -> String {
                 let local = local();
                 let mut writer = local.lock().await;
                 let code = writer.store().ok_or(LOCKED)?.access_request(&label)?;
-                Ok(json!({"request": code, "label": label}))
+                Ok(json!({"code": code, "label": label}))
             }
             Ask::Inspect { code } => {
                 let request = super::request::parse(&code)?;

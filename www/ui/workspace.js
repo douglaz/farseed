@@ -937,9 +937,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       }
     }
     healthQueue = healthQueue.filter(name => readable(name) && !stepOpen(name));
-    const next = [...healthRequests.values()].some(item => !item.unit) ? -1 : healthQueue.findIndex(name => !reading(name));
+    // A key step waiting for its server, or for every server, goes before the next health read.
+    const keyStepWaits = name => [...deviceRequests.values()].some(item => item.held && (!item.machine || item.machine === name));
+    const next = [...healthRequests.values()].some(item => !item.unit) ? -1 : healthQueue.findIndex(name => !reading(name) && !keyStepWaits(name));
     if (next >= 0) ask(healthQueue.splice(next, 1)[0]);
     pumpPoints();
+    pumpDevices();
   }
   const autoCheck = names => checkHealth(names.filter(name => Math.abs(Date.now() - (attempted.get(name) ?? 0)) >= 15000));
   function checkHealth(names) {
@@ -1000,10 +1003,22 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   document.addEventListener('keydown', event => { if (event.key === 'Escape') id('m11-switcher').hidden = true; });
 
   // Device keys. Every step is a closed one on the login's own authorized_keys: no AI request.
+  // A server takes one fixed session at a time, so a step that signs in waits for a health read
+  // on its server, or on any server when it goes to all of them, and holds health reads off.
+  const signsIn = kind => ['keys', 'rotate', 'repair', 'authorize', 'revoke', 'apply_pending'].includes(kind);
+  const deviceStep = name => [...deviceRequests.values()].some(item => !item.held && signsIn(item.kind) && (!item.machine || item.machine === name));
+  function pumpDevices() {
+    for (const [request, item] of deviceRequests) {
+      if (!item.held || (item.machine ? reading(item.machine) : healthRequests.size)) continue;
+      deviceRequests.set(request, {kind: item.kind, machine: item.machine});
+      post?.({devices: {ask: item.held, request}});
+    }
+  }
   function askDevices(ask, machineName) {
     const request = crypto.randomUUID();
-    deviceRequests.set(request, {kind: ask.kind, machine: machineName});
-    post?.({devices: {ask, request}});
+    deviceRequests.set(request, {kind: ask.kind, machine: machineName, ...(signsIn(ask.kind) && {held: ask})});
+    if (signsIn(ask.kind)) pumpDevices();
+    else post?.({devices: {ask, request}});
     return request;
   }
   const devicesBusy = name => [...deviceRequests.values()].some(item => !name || item.machine === name);
@@ -1012,6 +1027,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const asked = deviceRequests.get(data.request);
     if (!asked || !ready) return;
     deviceRequests.delete(data.request);
+    pumpHealth();
     const name = asked.machine;
     if (asked.kind === 'keys') {
       deviceViews.set(name, data.keys ?? {error: said(data, 'The keys could not be read.'), host_key: data.host_key});
@@ -1032,18 +1048,25 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       }
     } else if (asked.kind === 'inspect') {
       addReview = data.inspect ? {...data.inspect, code: id('m12-add-code').value} : {error: said(data, 'This access request could not be read.')};
+      if (addReview.error) id('m12-devices-status').textContent = addReview.error;
     } else if (asked.kind === 'authorize') {
       addReview = {...addReview, done: data};
+      id('m12-devices-status').textContent = data.error ? said(data, 'The device could not be added.')
+        : (data.servers ?? []).map(server => `${server.machine}: ${server.added ? 'added' : server.refused}`).join(' · ') +
+          (typeof data.relay_note === 'string' ? ` ${data.relay_note}` : '');
     } else if (asked.kind === 'revoke') {
       id('m12-devices-status').textContent = data.error ? data.error
         : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? 'removed' : server.pending ? 'waiting until it is reachable' : server.refused}`).join(' · ');
-      for (const server of data.servers ?? []) if (server.keys) deviceViews.set(server.machine, server.keys);
+      for (const server of data.servers ?? []) {
+        if (server.keys) deviceViews.set(server.machine, server.keys);
+        if (server.pending) appliedAt.set(server.machine, Date.now());
+      }
     } else if (asked.kind === 'preview') {
       requestList = data.preview ? {servers: data.preview} : {error: said(data, 'This server list could not be read.')};
     } else if (asked.kind === 'adopt') {
       requestList = {...requestList, adopted: !data.error, error: data.error};
     } else if (asked.kind === 'request') {
-      requestList = {...requestList, code: data.request, error: data.error};
+      requestList = {...requestList, code: data.code, error: data.error};
     }
     render();
   }
@@ -1106,13 +1129,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     askDevices({kind: 'repair', target: repairing.target}, machine);
     render();
   });
-  // Revocations that waited for a server are sent once it answers a health read again.
+  // Revocations that waited for a server are sent once it answers a health read made after the
+  // last attempt.
   function applyRevocations() {
     if (!ready || !navigator.onLine) return;
     for (const [name, labels] of Object.entries(report.revocations ?? {})) {
       const health = known(name).health;
       if (!labels.length || health?.state !== 'read' || devicesBusy(name) || !readable(name)) continue;
-      if (Date.now() - (appliedAt.get(name) ?? 0) < 60000) continue;
+      if ((health.checked_utc ?? 0) * 1000 <= (appliedAt.get(name) ?? 0)) continue;
       appliedAt.set(name, Date.now());
       askDevices({kind: 'apply_pending', machine: name}, name);
     }
@@ -1180,10 +1204,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m12-add-relay').hidden = !done?.relay;
     id('m12-add-relay-block').textContent = done?.relay ?? '';
     id('m12-add-relay-check').textContent = done?.relay_check ?? '';
-    if (addReview?.error || done) {
-      id('m12-devices-status').textContent = addReview.error ?? (done.error ? done.error
-        : (done.servers ?? []).map(server => `${server.machine}: ${server.added ? 'added' : server.refused}`).join(' · '));
-    }
     // Request access from an existing device.
     const servers = id('m12-request-servers');
     servers.replaceChildren();
@@ -1235,7 +1255,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // on its way, and health reads wait for a step.
   const sessionAsk = kind => !['view', 'preview'].includes(kind);
   function stepOpen(name) {
-    return [...pointRequests.values()].some(item => item.machine === name && sessionAsk(item.kind));
+    return [...pointRequests.values()].some(item => item.machine === name && sessionAsk(item.kind)) || deviceStep(name);
   }
   function pumpPoints() {
     for (const [request, item] of pointRequests) {

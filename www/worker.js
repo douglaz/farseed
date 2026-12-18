@@ -781,8 +781,10 @@ onmessage = async ({ data: envelope }) => {
   await reportStore(report, generation, session, step, false, unlockMarks);
   const result = unlockJson(unlockMarks, JSON.parse, report);
   if (!result.error && !result.credit_error) {
-    if (data.requirements_answer?.decision === 'approve' && generation === publication_generation()) {
-      const task = result.tasks?.find(task => task.start_session === data.requirements_answer.session && task.machine === data.requirements_answer.machine && ['running','verifying','waiting'].includes(task.status));
+    // An approval resumes its task, whether tapped now or held offline and released.
+    const approved = data.requirements_answer?.decision === 'approve' ? data.requirements_answer : data.held ? result.held_approved : undefined;
+    if (approved && generation === publication_generation()) {
+      const task = result.tasks?.find(task => task.start_session === approved.session && task.machine === approved.machine && ['running','verifying','waiting'].includes(task.status));
       if (task) await publishTask({action:'resume',id:task.id,session:task.start_session}, generation, task.start_session, step, true);
     }
     if (result.page_start_session) {

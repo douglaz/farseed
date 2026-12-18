@@ -50,11 +50,11 @@ const ROTATING: &str = "A key rotation is under way on this server. Finish it fi
 pub const RESTORED: &str = "A vault restored from its recovery phrase cannot make new keys yet.";
 
 impl<S: Storage> Store<S> {
-    /// This vault's name on the servers' tagged lines, from its relay key: the same words restore
-    /// the same name.
+    /// This vault's name on the servers' tagged lines, from its seed: the same words restore the
+    /// same name. Not from the relay key, which a deployment shares between every vault.
     pub fn device_label(&self) -> Result<String, String> {
-        let relay = self.relay_key().ok_or("relay public key unavailable")?;
-        Ok(format!("device-{}", &hex::encode(relay.public_key())[..6]))
+        let seed = self.seed().ok_or("vault seed unavailable")?;
+        Ok(format!("device-{}", &seed.id()[..6]))
     }
 
     /// The identity this vault signs in to `machine` with.
@@ -195,6 +195,11 @@ impl<S: Storage> Store<S> {
             Record::RevokePending { .. } | Record::RevokeDone { .. }
         ) {
             return Err("not a revocation".into());
+        }
+        if let Record::RevokePending { label, .. } = &record
+            && *label == self.device_label()?
+        {
+            return Err("This is this device's own key. Revoke it from another device.".into());
         }
         if let Record::RevokeDone { machine, label } = &record
             && !self
