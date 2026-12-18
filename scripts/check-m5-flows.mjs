@@ -760,18 +760,22 @@ const scenarios = {
 const chosen = process.argv.slice(2);
 for (const name of chosen) assert.ok(scenarios[name], `unknown scenario ${name}; known: ${Object.keys(scenarios).join(', ')}`);
 const names = chosen.length ? chosen : Object.keys(scenarios);
-const directory = await mkdtemp(join(tmpdir(), 'm5-flows-'));
-const browser = await launchBrowser(directory);
-let closing;
-const close = () => closing ??= (async () => {
-  await browser.close();
-  await rm(directory, {recursive: true, force: true, maxRetries: 5});
-})();
+let directory, browser, signal, browserClosed;
+const closeBrowser = () => {
+  if (browser) browserClosed ??= browser.close();
+  return browserClosed;
+};
 const signals = ['SIGINT', 'SIGTERM'];
-const interrupted = signal => close().then(() => process.exit(signal === 'SIGINT' ? 130 : 143));
-for (const signal of signals) process.on(signal, interrupted);
+const interrupted = received => {
+  signal ??= received;
+  void closeBrowser();
+};
+for (const name of signals) process.on(name, interrupted);
 const failures = [];
 try {
+  directory = await mkdtemp(join(tmpdir(), 'm5-flows-'));
+  if (!signal) browser = await launchBrowser(directory);
+  if (signal) throw Error('offline flow interrupted');
   const sources = await pageSources();
   const url = await writePage(directory, sources);
   for (const theme of ['dark', 'light']) {
@@ -811,9 +815,14 @@ globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.l
       }
     }
   }
+} catch (error) {
+  if (!signal) throw error;
 } finally {
-  await close();
-  for (const signal of signals) process.off(signal, interrupted);
+  try { await closeBrowser(); } finally {
+    if (directory) await rm(directory, {recursive: true, force: true, maxRetries: 5});
+    for (const name of signals) process.off(name, interrupted);
+  }
 }
+if (signal) process.exit(signal === 'SIGINT' ? 130 : 143);
 assert.deepEqual(failures, [], failures.join('\n'));
 console.log(`check-m5-flows: ${names.length} scenarios passed in both themes`);

@@ -48,8 +48,14 @@ export async function launchBrowser(directory, name = 'profile') {
       }
     }
   });
-  child.once('exit', () => { for (const {reject} of calls.values()) reject(Error('browser exited')); });
+  const rejectCalls = error => {
+    for (const {reject} of calls.values()) reject(error);
+    calls.clear();
+  };
+  for (const pipe of [child.stdio[3], child.stdio[4]]) pipe.on('error', rejectCalls);
+  child.once('exit', () => rejectCalls(Error('browser exited')));
   const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    if (child.stdio[3].destroyed) { reject(Error('browser pipe closed')); return; }
     const id = ++sequence;
     calls.set(id, {resolve, reject});
     child.stdio[3].write(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}) + '\0');
@@ -92,7 +98,8 @@ export async function launchBrowser(directory, name = 'profile') {
 
   const close = async () => {
     child.kill('SIGTERM');
-    await stopped;
+    const force = setTimeout(() => child.kill('SIGKILL'), 5000);
+    try { await stopped; } finally { clearTimeout(force); }
   };
   const timeout = setTimeout(() => child.kill('SIGKILL'), 10 * 60 * 1000);
   stopped.then(() => clearTimeout(timeout));
