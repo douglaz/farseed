@@ -2,10 +2,12 @@
 // at 390x844 -> farseed-relay serve -> one farseed-relay agent per machine -> disposable Docker sshd
 // (Debian, Ubuntu and Arch profiles, with the lab's systemctl, journalctl and df stand-ins).
 // Health is read by fixed commands only: the health lab ends with 0 model requests and no task,
-// session or credit. 0 sat, no internet, loopback only.
+// session or credit. The rollback lab installs the bundle with the scripted model, then saves,
+// rolls back, undoes and prunes restore points without one more model request. 0 sat, no
+// internet, loopback only.
 // Usage: node scripts/check-m11-health-rollback.mjs (web shell).
 import assert from 'node:assert/strict';
-import {checkTeardowns, pass, relayBinary, teardownCase, withBundleLab} from './bundle-lab.mjs';
+import {checkTeardowns, delivered, pass, relayBinary, teardownCase, withBundleLab} from './bundle-lab.mjs';
 
 const servers = {
   alpha: {distro: 'debian', target: 'alpha-lab:22'},
@@ -23,12 +25,27 @@ await teardownCase('m11-teardown', async lab => {
   await lab.startRelay(binary, client.pubkey, [{target: servers.alpha.target, sshPort: machine.sshPort, key: await lab.connectorKey(binary)}]);
 });
 
-// What every lab below shares: the machines behind one relay, each paired from the page.
-async function fleet(lab, extra = []) {
+// Settings made by hand before the bundle: a rollback has to bring back these exact bytes.
+const home = '/home/farseed';
+const seeded = {
+  [`${home}/.hermes/config.yaml`]: 'display: compact\n# set by hand\nmodel: user-choice\n',
+  [`${home}/.hermes/.env`]: 'SYNTHETIC_SETTING=kept\n',
+};
+
+// What every lab below shares: the machines behind one relay, each paired from the page. With
+// `install`, the page also installs the Standard AI Bundle on each and ends on its server screen.
+async function fleet(lab, extra = [], {install = false} = {}) {
   const binary = relayBinary();
   const routes = [];
+  // The model requests the installs made, as each finished task reports them.
+  let requests = 0;
   for (const [name, server] of Object.entries(servers)) {
     server.machine = await lab.machine(server.distro);
+    if (install) {
+      for (const [path, text] of Object.entries(seeded)) {
+        server.machine.inside(['su', 'farseed', '-c', `umask 077 && mkdir -p "$(dirname "${path}")" && cat > "${path}"`], text);
+      }
+    }
     routes.push({target: server.target, sshPort: server.machine.sshPort, key: await lab.connectorKey(binary, name)});
   }
   for (const {name, target, machine} of extra) {
@@ -40,8 +57,19 @@ async function fleet(lab, extra = []) {
   for (const [name, {machine, target}] of Object.entries(servers)) {
     await lab.addMachine(machine.pairCode(target.split(':')[0], '--relay', relay.url), name, relay.url);
     machine.inside(['lab-control', 'install-key'], (await lab.publicKeys(name)).authorized_keys + '\n');
+    if (!install) continue;
+    const goal = 'Install and configure these selected tools';
+    const installed = lab.newTask(name, goal, []);
+    await lab.startUntil(name, installed, `${name}: the bundle install did not complete`);
+    const task = await page.evaluate(installed);
+    assert.equal(task.verdict, delivered, task.pause_reason);
+    requests += task.requests;
+    await page.screen('ready');
+    await lab.endSession(task);
+    await page.tap('#m4-open-server');
+    await page.screen('machine-detail');
   }
-  return {page, relay};
+  return {page, relay, requests};
 }
 
 // The page's own view of the servers.
@@ -97,6 +125,14 @@ await withBundleLab('m11-health', async lab => {
   const {page, relay} = await fleet(lab, [{name: 'moved', target: moved, machine: 'alpha'}]);
   const {card, cards, checked, toHome, openServer, checkAll, shiftClock, free, settled} = views(lab, page);
   const {alpha, beta, gamma} = servers;
+  // The routine report's size while the vault holds four servers, for the last step below.
+  const sizes = async () => {
+    const report = await page.report();
+    return {servers: report.setup.length, short: report.setup.filter(row => row.summary === true).length,
+      setup: JSON.stringify(report.setup).length, whole: JSON.stringify(report).length};
+  };
+  const four = await sizes();
+  assert.deepEqual([four.servers, four.short], [4, 0], 'four servers keep their full setup rows');
   // Hermes and OpenClaw were installed by hand on two servers; the third has no bundle service.
   for (const {machine} of [alpha, beta]) {
     machine.inside(['farseed-lab-install', 'hermes', 'openclaw']);
@@ -224,6 +260,34 @@ await withBundleLab('m11-health', async lab => {
   await guard('home');
   pass('a switched-off server is Unreachable with its next step while the others stay live');
 
+  // 3. Twice the servers: the routine report says less about each, and every card stays whole.
+  // The vault keeps the server that left the list, so three more make eight.
+  await openServer('alpha');
+  for (const spare of ['spare-1', 'spare-2', 'spare-3']) {
+    await lab.addMachine(alpha.machine.pairCode(`${spare}-lab`, '--relay', relay.url), spare, relay.url);
+  }
+  await toHome();
+  const eight = await sizes();
+  assert.equal(eight.servers, 8);
+  assert.ok(eight.short >= 7, `idle servers send a short setup row: ${JSON.stringify(eight)}`);
+  assert.ok(eight.setup < four.setup, `setup rows: ${four.setup} bytes for 4 servers, ${eight.setup} for 8`);
+  const each = Math.round((eight.whole - four.whole) / 4);
+  assert.ok(each < 1000, `each added server costs ${each} bytes of routine report`);
+  fleetCards = await cards();
+  assert.equal(Object.keys(fleetCards).length, 7, 'every listed server keeps its card');
+  assert.deepEqual([fleetCards.alpha.health, Object.keys(fleetCards.alpha.meters), fleetCards.alpha.services],
+    ['ok', ['cpu', 'ram', 'disk'], '2 of 2 services running'], 'a card with a reading is unchanged');
+  await guard('home');
+  // The full approved setup of an idle server comes with its delivery details, when asked for.
+  const setupShown = "[...document.querySelectorAll('section[data-machine=\"alpha\"]')].map(section => section.textContent).join(' ')";
+  assert.match(await page.evaluate(setupShown), /Approved setup is saved\. Show its delivery details to see it\./);
+  await page.evaluate(`document.querySelector('[data-delivery-card="alpha"] [data-delivery-details="entry"]').click()`);
+  await wait(`(() => { const text = ${setupShown}; return text.includes('Machine: alpha.') && !text.includes('Approved setup is saved'); })()`,
+    'The full setup did not come with the delivery details');
+  await free();
+  console.log(`  routine report: ${four.whole} bytes for 4 servers (setup rows ${four.setup}), ${eight.whole} for 8 (setup rows ${eight.setup}); ${each} bytes a server added`);
+  pass('with twice the servers, the setup rows of the routine report shrank and each card and its details stayed whole');
+
   // Unlocking reads the servers again without a tap.
   before = await checked();
   await page.tap('#m4-vault-options summary');
@@ -234,10 +298,193 @@ await withBundleLab('m11-health', async lab => {
     return known.alpha.health.checked_utc > ${before.alpha} && known.beta.health.checked_utc > ${before.beta} && ${settled}; })()`,
     'Unlocking did not read the servers again', 120000);
   await free();
+  pass('unlocking read the servers again without a tap');
+
   const final = await lab.finish();
   assert.equal(final.model_requests, 0, 'the whole health lab asked the model nothing');
   await relay.stop();
-  pass('unlocking read the servers again; the lab ended with 0 model requests and 0 sat');
+  pass('the health lab ended with 0 model requests and 0 sat');
+});
+
+await withBundleLab('m11-rollback', async lab => {
+  const {guard, wait} = lab;
+  const {page, relay, requests} = await fleet(lab, [], {install: true});
+  const {toHome, openServer} = views(lab, page);
+  const {alpha, beta, gamma} = servers;
+  const points = `${home}/.farseed/restore-points`;
+  const config = `${home}/.hermes/config.yaml`, binary = `${home}/.local/bin/hermes`, unit = '/etc/systemd/system/hermes.service';
+  const pointName = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/;
+  const onServer = ({inside}) => inside(['sh', '-c', `ls -1A ${points} 2>/dev/null || true`]).split('\n').filter(Boolean);
+  const hashes = ({inside}) => inside(['sh', '-c', `sha256sum ${config} ${binary} ${unit} 2>&1 || true`]);
+  const active = ({attempt}) => attempt('systemctl', 'is-active', 'hermes.service').status === 0;
+  // What the model and the wallet have been asked for so far, as the page reports it.
+  const spend = async () => {
+    const report = await page.report();
+    return {requests: (report.tasks ?? []).reduce((sum, task) => sum + (task.requests ?? 0), 0), tasks: (report.tasks ?? []).length,
+      sessions: (report.sessions ?? []).length, credit: report.credit ?? null};
+  };
+  const card = () => page.evaluate(`({state: document.querySelector('#m11-points-state').textContent,
+    pill: document.querySelector('#m11-points-state .pill')?.textContent ?? '',
+    rows: [...document.querySelectorAll('#m11-points-list li')].map(row => ({name: row.dataset.point, text: row.firstElementChild.textContent,
+      badge: row.querySelector('.pill').textContent, rollback: row.querySelector('[data-rollback]') ? !row.querySelector('[data-rollback]').disabled : null})),
+    save: !document.querySelector('#m11-points-save').disabled,
+    undo: document.querySelector('#m11-points-undo').checkVisibility(), prune: document.querySelector('#m11-points-prune').checkVisibility()})`);
+  // The approval card for one step, read and then approved.
+  async function approve(title, button) {
+    await wait("document.querySelector('#m11-approve').open && !document.querySelector('#m11-approve-yes').disabled && !document.querySelector('#m11-approve-yes').hidden",
+      `No approval card: ${title}`);
+    const shown = await page.evaluate(`({title: document.querySelector('#m11-approve-title').textContent, yes: document.querySelector('#m11-approve-yes').textContent,
+      state: document.querySelector('#m11-approve-state').textContent, lines: [...document.querySelectorAll('#m11-approve-lines li')].map(line => line.textContent)})`);
+    assert.deepEqual([shown.title, shown.yes], [title, button]);
+    assert.ok(shown.lines.length > 0 && shown.lines.every(line => line.length > 0), 'the card says what the step does');
+    assert.match(shown.state, /Free: no AI request and no sats\./);
+    await page.tap('#m11-approve-yes');
+    return shown;
+  }
+  // The step ended and the card shows this result.
+  const settled = (pill, sentence, what, limit = 240000) => wait(`(() => { const state = document.querySelector('#m11-points-state');
+    return !document.querySelector('#m11-approve').open && (state.querySelector('.pill')?.textContent ?? '') === ${JSON.stringify(pill)} &&
+      ${sentence}.test(state.textContent); })()`, what, limit);
+  async function save(count) {
+    await page.tap('#m11-points-save');
+    await approve('Save a restore point', 'Save restore point');
+    await wait(`!document.querySelector('#m11-approve').open && document.querySelectorAll('#m11-points-list li').length === ${count}`,
+      `Restore point ${count} was not saved`, 120000);
+  }
+  await toHome();
+  const installed = await spend();
+  assert.ok(requests > 0 && installed.requests > 0 && installed.tasks === 3, JSON.stringify({requests, installed}));
+
+  // 4. Manage tools saves a verified restore point first, with no model request.
+  await openServer('alpha');
+  const good = hashes(alpha.machine);
+  assert.equal(alpha.machine.inside(['cat', config]) + '\n', seeded[config], 'the install kept the settings made by hand');
+  assert.ok(active(alpha.machine));
+  await page.tap('[data-maintenance="bundle"]');
+  await page.tap('#m2-customize button[value="apply"]');
+  const first = await approve('Save a restore point first', 'Save and continue');
+  assert.ok(first.lines.some(line => line.includes('.hermes')), first.lines.join(' | '));
+  await guard('installing');
+  assert.deepEqual(await spend(), installed, 'saving the restore point asked the model nothing and started no task');
+  const [point] = onServer(alpha.machine);
+  assert.match(point, pointName);
+  assert.deepEqual(onServer(alpha.machine), [point]);
+  assert.equal(alpha.machine.inside(['stat', '-c', '%a %U', points, `${points}/${point}`]), '700 farseed\n700 farseed');
+  assert.match(alpha.machine.inside(['cat', `${points}/${point}/manifest.json`]), /"format":"farseed-restore-point-v1"/);
+  assert.ok(alpha.machine.inside(['ls', `${points}/${point}`]).split('\n').includes('hermes.tar'));
+  await page.tap('#m4-back');
+  await guard('machine-detail');
+  let shown = await card();
+  assert.deepEqual([shown.pill, shown.rows.length, shown.rows[0].name, shown.rows[0].badge, shown.rows[0].rollback], ['Saved · verified', 1, point, 'Verified', true]);
+  assert.match(shown.rows[0].text, /^\d{4}-\d\d-\d\d \d\d:\d\d UTC · .*Hermes/);
+  assert.match(await page.evaluate("document.querySelector('#m11-points').textContent"), /kept on this server\. It protects against a bad software or settings change, not against a lost disk/);
+  pass('Manage tools saved a verified restore point on the server first, with no model request, task or credit');
+
+  // The settings and the binary break; one tap on Roll back brings both back, checked.
+  alpha.machine.fault('break-binary', 'hermes');
+  alpha.machine.fault('break-config', 'hermes');
+  assert.equal(alpha.machine.inside(['cat', config]), 'model: invalid');
+  assert.notEqual(alpha.machine.attempt('test', '-e', binary).status, 0);
+  assert.ok(!active(alpha.machine));
+  await page.tap(`[data-rollback="${point}"]`);
+  const rollback = await approve('Roll back this server', 'Roll back now');
+  assert.ok(rollback.lines.some(line => /^First saves the current state as \S+, so this can be undone\.$/.test(line)), rollback.lines.join(' | '));
+  await settled('Rolled back · verified', /the tools’ checks pass/, 'The rollback did not end verified');
+  assert.equal(hashes(alpha.machine), good, 'the settings, the binary and the unit are byte-identical');
+  assert.ok(active(alpha.machine), 'the service runs again');
+  await wait(`[...document.querySelectorAll('#m11-health-services li')].some(row => row.dataset.service === 'hermes' && row.querySelector('.pill').textContent === 'Running')`,
+    'The health card did not show the service running again', 120000);
+  shown = await card();
+  assert.deepEqual([shown.rows.length, shown.undo], [2, true]);
+  const safety = shown.rows.find(row => row.name !== point);
+  assert.match(safety.text, /before a rollback/);
+  assert.deepEqual(onServer(alpha.machine).sort(), [point, safety.name].sort(), 'the server holds the point and one safety point, and no work files');
+  assert.deepEqual(await spend(), installed);
+  await guard('machine-detail');
+  pass('broken settings and a removed binary: one tap on Roll back restored byte-identical files and a running, verified service');
+
+  // Undo brings the state from just before the rollback back: the broken one.
+  await page.tap('#m11-points-undo');
+  await approve('Undo the rollback', 'Undo rollback now');
+  await settled('Rolled back · verified', /already failed then and still fail: .*hermes --version/, 'The undo did not end');
+  assert.equal(alpha.machine.inside(['cat', config]), 'model: invalid');
+  assert.notEqual(alpha.machine.attempt('test', '-e', binary).status, 0);
+  assert.ok(!active(alpha.machine));
+  assert.equal(onServer(alpha.machine).length, 3);
+  assert.deepEqual(await spend(), installed);
+  pass('Undo returned the server to its state from just before the rollback');
+
+  // 5. A full disk refuses the save and offers to delete old points.
+  await toHome();
+  await openServer('beta');
+  beta.machine.inside(['sh', '-c', "echo '20971520 153600' > /etc/farseed-lab/disk"]);
+  await page.tap('#m11-points-save');
+  await approve('Save a restore point', 'Save restore point');
+  await wait("document.querySelector('#m11-approve-yes').hidden && /Only 150 MiB is free on this server/.test(document.querySelector('#m11-approve-state').textContent)",
+    'The save was not refused for a full disk', 120000);
+  await page.tap('#m11-approve-no');
+  shown = await card();
+  assert.deepEqual([shown.pill, shown.rows.length, shown.prune], ['Not saved', 0, true]);
+  assert.match(shown.state, /a restore point is saved only while 200 MiB stays free\. Delete old restore points to make room\./);
+  assert.deepEqual(onServer(beta.machine), [], 'nothing was written');
+  await guard('machine-detail');
+  pass('with 150 MiB free the save was refused, nothing was written and deleting old points was offered');
+
+  // Seven points are pruned to the newest five; a folder that is not ours stays.
+  beta.machine.inside(['sh', '-c', "echo '20971520 15728640' > /etc/farseed-lab/disk"]);
+  for (let count = 1; count <= 7; count++) await save(count);
+  beta.machine.inside(['su', 'farseed', '-c', `mkdir ${points}/keep-me && echo mine > ${points}/keep-me/note`]);
+  const seven = onServer(beta.machine).filter(name => pointName.test(name)).sort();
+  assert.equal(seven.length, 7);
+  assert.ok((await card()).prune, 'more than five points offer the clean-up');
+  await page.tap('#m11-points-prune');
+  await approve('Delete old restore points', 'Delete old restore points');
+  await settled('', /2 old restore points deleted\./, 'The old restore points were not deleted');
+  assert.deepEqual(onServer(beta.machine).sort(), [...seven.slice(2), 'keep-me'].sort(), 'the newest five and the foreign folder remain');
+  assert.equal(beta.machine.inside(['cat', `${points}/keep-me/note`]), 'mine');
+  shown = await card();
+  assert.deepEqual(shown.rows.map(row => row.name).sort(), seven.slice(2));
+  assert.deepEqual(await spend(), installed);
+  pass('seven restore points were pruned to the newest five and a foreign folder was left alone');
+
+  // The connection is cut in the middle of a rollback: the page reads the recorded job back and
+  // never sends the step a second time.
+  await toHome();
+  await openServer('gamma');
+  await save(1);
+  const [saved] = onServer(gamma.machine);
+  const before = hashes(gamma.machine);
+  gamma.machine.fault('break-config', 'hermes');
+  gamma.machine.inside(['sh', '-c', 'echo 25 > /run/dev-lab/slow-start']);
+  const jobs = () => Number(gamma.machine.inside(['sh', '-c', 'ls -1 /var/lib/tau-web/jobs | wc -l']));
+  const launched = jobs();
+  await page.tap(`[data-rollback="${saved}"]`);
+  await approve('Roll back this server', 'Roll back now');
+  for (let tries = 0; gamma.machine.attempt('test', '-f', `${points}/.restore-state`).status !== 0; tries++) {
+    assert.ok(tries < 600, 'the rollback did not start on the server');
+    await new Promise(done => setTimeout(done, 100));
+  }
+  await relay.stopRelay();
+  await wait("document.querySelector('#m11-approve').open && document.querySelector('#m11-approve-yes').hidden", 'The cut connection was not noticed', 120000);
+  await page.tap('#m11-approve-no');
+  shown = await card();
+  assert.match(shown.state, /Checking what the last step did on the server/);
+  assert.deepEqual([shown.save, shown.rows.map(row => row.rollback)], [false, [false]], 'no step can be sent while the last one is unknown');
+  await relay.restartRelay();
+  await settled('Rolled back · verified', /the tools’ checks pass/, 'The interrupted rollback was not read back');
+  assert.equal(jobs(), launched + 1, 'the rollback ran as one job, once');
+  const kept = onServer(gamma.machine);
+  assert.equal(kept.length, 2, `the point and one safety point: ${kept}`);
+  assert.equal(hashes(gamma.machine), before);
+  assert.ok(active(gamma.machine));
+  assert.deepEqual(await spend(), installed);
+  await guard('machine-detail');
+  pass('a connection cut mid-rollback converged on Rolled back · verified from the recorded job, with the step sent once');
+
+  const final = await lab.finish();
+  assert.equal(final.model_requests, requests, 'every model request belongs to the three bundle installs');
+  await relay.stop();
+  pass(`restore points, rollback, undo and pruning asked the model nothing (${final.model_requests} requests, all from the installs) and cost 0 sat`);
 });
 
 await checkTeardowns(import.meta.url);

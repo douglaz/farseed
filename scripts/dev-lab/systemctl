@@ -37,6 +37,8 @@ log() {
 # A start that does not come up healthy leaves the unit failed, with the check's own words.
 bring_up() {
     log "systemd[1]: Starting $name.service..."
+    # A lab knob: every start takes this many seconds, so a check can cut a connection mid-step.
+    if [[ -r /run/dev-lab/slow-start ]]; then sleep "$(< /run/dev-lab/slow-start)"; fi
     if sv "$1" "$unit"; then
         rm -f -- "/run/dev-lab/failed/$name"
         log "systemd[1]: Started $name.service."
