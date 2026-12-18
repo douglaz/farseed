@@ -5,7 +5,7 @@ import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_i
 import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
-import { restore, server_list } from './pkg/tau_web.js';
+import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
 
 const unlockNow = performance.now.bind(performance);
 // Marks belong to one unlock request and are passed explicitly, so a request that interleaves
@@ -509,17 +509,8 @@ onmessage = async ({ data: envelope }) => {
     return;
   }
   if (data.erase_vault === true) {
-    // Only an explicit request erases, and only a vault that is not open: a locked one whose
-    // passphrase is lost, or one this browser refuses to read. This worker holds the store lock.
-    let erased = false;
-    if (!retirementRequested && ['locked', 'refused'].includes(lastReport?.state)) {
-      try {
-        const root = await navigator.storage.getDirectory();
-        await root.removeEntry('tau-web-store', {recursive: true});
-        erased = true;
-      } catch (error) { erased = error?.name === 'NotFoundError'; }
-    }
-    // The page replaces this worker: its module still holds the erased vault's state.
+    const erased = !retirementRequested && await erase_closed_vault();
+    // After erasing, a new worker opens the empty directory.
     postMessage({vault_erased: erased});
     return;
   }

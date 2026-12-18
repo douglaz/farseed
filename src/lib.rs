@@ -113,6 +113,16 @@ mod worker {
         local().lock().await.server_list().to_string()
     }
 
+    /// Erases a closed vault on explicit request. An in-flight store operation refuses the erase.
+    #[wasm_bindgen]
+    pub async fn erase_closed_vault() -> bool {
+        let local = local();
+        match local.try_lock() {
+            Ok(mut vault) => vault.erase_closed_vault().await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
     /// Unlocks the store with the passphrase's UTF-8 bytes, which are zero-filled at once.
     #[wasm_bindgen]
     pub async fn unlock(passphrase: Uint8Array) -> String {

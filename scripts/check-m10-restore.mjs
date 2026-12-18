@@ -194,7 +194,20 @@ await withBundleLab('m10-restore', async lab => {
     document.querySelector('#tau-unlock').disabled, document.querySelector('#m10-reload').checkVisibility(), document.querySelector('#tau-store').inert]`),
   ['password', true, false, false, false], 'the passphrase field and Unlock stay in use');
   assert.ok(Array.isArray(await storeFiles()) && (await storeFiles()).includes('envelope.json'), 'a wrong passphrase erases nothing');
-  await unlockWith(labPassphrase);
+  await type('#tau-passphrase', labPassphrase);
+  const racedErase = await page.evaluate(`new Promise(resolve => {
+    const worker = workers.at(-1);
+    const onMessage = ({data}) => {
+      if (typeof data.vault_erased !== 'boolean') return;
+      worker.removeEventListener('message', onMessage);
+      resolve(data.vault_erased);
+    };
+    worker.addEventListener('message', onMessage);
+    document.querySelector('#tau-unlock').click();
+    worker.postMessage({erase_vault: true});
+  })`);
+  assert.equal(racedErase, false, 'the worker refuses erase while the vault is opening');
+  assert.ok((await storeFiles()).includes('envelope.json'), 'a racing erase leaves the envelope intact');
   await guard('home');
   await notReloaded('wrong passphrase');
   assert.deepEqual(await cards(), before, 'the servers are as they were');

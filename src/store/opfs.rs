@@ -1,7 +1,7 @@
 //! The local store's browser half, in the harness worker: its directory in the origin-private
 //! file system, and WebCrypto's PBKDF2. wasm32 only.
 
-use super::{DIRECTORY, ITERATIONS, Kdf, ReplayReader, Salt, Storage};
+use super::{DIRECTORY, ITERATIONS, Kdf, Local, ReplayReader, Salt, State, Storage};
 use crate::credential::{LocalPassphrase, WrappingKey};
 use js_sys::{Array, ArrayBuffer, Function, Promise, Reflect, Uint8Array};
 use std::cell::RefCell;
@@ -13,8 +13,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     Blob, CryptoKey, FileSystemDirectoryHandle, FileSystemFileHandle,
-    FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemWritableFileStream,
-    Pbkdf2Params, WorkerGlobalScope,
+    FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemRemoveOptions,
+    FileSystemWritableFileStream, Pbkdf2Params, WorkerGlobalScope,
 };
 
 #[cfg(feature = "read-hooks")]
@@ -649,6 +649,30 @@ impl Storage for Opfs {
             &crate::poc::wait::move_context(from, to),
         )
         .await?;
+        Ok(())
+    }
+}
+
+impl Local<Opfs, WebCrypto> {
+    /// An explicit erase can only act on a closed vault while the worker owns the store.
+    pub(crate) async fn erase_closed_vault(&mut self) -> Result<(), String> {
+        if !matches!(self.state, State::Locked | State::Refused(_)) {
+            return Err("only a locked or refused vault can be erased".into());
+        }
+        let root: FileSystemDirectoryHandle = wait(
+            scope().navigator().storage().get_directory(),
+            crate::poc::wait::OPFS_CONTEXT,
+        )
+        .await?
+        .unchecked_into();
+        let options = FileSystemRemoveOptions::new();
+        options.set_recursive(true);
+        match JsFuture::from(root.remove_entry_with_options(DIRECTORY, &options)).await {
+            Ok(_) => {}
+            Err(e) if Reflect::get(&e, &"name".into()).ok() == Some("NotFoundError".into()) => {}
+            Err(e) => return Err(why(DIRECTORY)(e)),
+        }
+        self.state = State::Refused("the vault was erased".into());
         Ok(())
     }
 }
