@@ -332,7 +332,12 @@ impl<S: Storage> Store<S> {
             return None;
         }
         let commands = self.delivery_command_summary(machine);
-        let value = self.delivery_entry_projection(machine, false, commands);
+        let mut value = self.delivery_entry_projection(machine, false, commands);
+        // The machine's full setup row travels with its details: a long list carries a short one.
+        value["setup"] = self
+            .dispatch
+            .setup_entry(machine, self.earlier_session_count(machine))
+            .into();
         let view = self.protect_publication(&value, &[]).ok()?;
         Some((view, commands.revision))
     }

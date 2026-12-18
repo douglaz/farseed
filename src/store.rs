@@ -58,6 +58,9 @@ thread_local! {
 }
 
 const RECENT_TASK_SUMMARIES: usize = 3;
+/// Above this many saved machines, a routine report carries the full setup of the machines in
+/// use only; the others get a short row and their setup is read on demand.
+const FULL_SETUP_ROWS: usize = 4;
 #[cfg(any(target_arch = "wasm32", test))]
 const TASK_HISTORY_PAGE_SIZE: usize = 20;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -3373,9 +3376,13 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         let setup = if include_history {
             store.dispatch.setup_view()
         } else {
-            store
-                .dispatch
-                .setup_report(|machine| store.earlier_session_count(machine))
+            let in_use = store.page_in_use_machines(latest_ended);
+            let crowded = store.dispatch.approved_entries.len() > FULL_SETUP_ROWS;
+            let buying = store.procurement.as_ref().map(|p| p.machine.as_str());
+            store.dispatch.setup_report(
+                |machine| store.earlier_session_count(machine),
+                |machine| crowded && !in_use.contains(machine) && buying != Some(machine),
+            )
         };
         let signature_refusals = store.signature_refusals();
         let connection_refusals = store.connection_refusals();

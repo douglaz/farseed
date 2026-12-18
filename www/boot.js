@@ -313,7 +313,7 @@ const renderSteps = store => {
     : providerCatalogue ? $('provider-selection-form').querySelector('button') : catalogue;
   emphasize('machine', [machineAction, $('setup-approve')]);
   const taskControls = selector => [...document.querySelector('[data-step="task"]').querySelectorAll(selector)];
-  const needsDeclaration = (store.setup ?? []).some(machine => !machine.declaration);
+  const needsDeclaration = (store.setup ?? []).some(machine => machine.summary ? !machine.declared : !machine.declaration);
   const workingTasks = new Set((store.tasks ?? []).filter(task => !task.summary &&
     !['complete', 'abandoned', 'paused'].includes(task.status) && !awaitingAiKey(task) && !awaitingOperator(task) &&
     sessions.some(session => session.identity === task.start_session && session.bound_set.length === 1 &&
@@ -1260,9 +1260,11 @@ const renderSetup = (store) => {
     }
     return;
   }
-  const approved = store.setup ?? [];
-  const entries = approved.length ? approved.map(m => m.entry) : store.setup_offer ?? [];
-  if (!entries.length) return;
+  // In a long list an idle machine's row is short: its full row arrives with its delivery details.
+  const approved = (store.setup ?? []).map(row => row.summary ? deliveryDetails.entry.get(row.entry.machine)?.value?.setup ?? row : row);
+  const short = approved.filter(row => row.summary);
+  const entries = approved.length ? approved.filter(row => !row.summary).map(m => m.entry) : store.setup_offer ?? [];
+  if (!approved.length && !entries.length) return;
   paragraph(facts, approved.length ? 'Approved setup' : 'Approve the setup');
   const purchase = Boolean(store.procurement?.phase || earlierPurchaseCount(store.procurement));
   if (!purchase) paragraph(facts, "Prices are fixture data, not a vendor's price.");
@@ -1271,7 +1273,8 @@ const renderSetup = (store) => {
     const period = billing ? `${billing.count} ${billing.interval}` : entry.cost.period;
     paragraph(facts, `${entry.machine}: ${entry.vendor}; ${entry.product}; ${entry.region}; ${entry.cost.amount} ${entry.cost.unit} per ${period}.`);
   }
-  if (!purchase) {
+  if (short.length) paragraph(facts, `${short.length} more saved machine${short.length === 1 ? '' : 's'}: open a machine’s delivery details to see its approved setup.`);
+  else if (!purchase) {
     const monthly = entries.reduce((sum, entry) => sum + BigInt(entry.cost.amount), 0n);
     paragraph(facts, `Setup total: ${monthly} sat per month; ${monthly * 12n} sat per year.`);
   }
@@ -1294,6 +1297,15 @@ const renderSetup = (store) => {
     const section = document.createElement('section');
     section.dataset.machine = section.dataset.workMachine = machine.entry.machine;
     paragraph(section, `Machine: ${machine.entry.machine}.`);
+    if (machine.summary) {
+      // An idle machine in a long list: no session, nothing to answer, and its setup on demand.
+      paragraph(section, 'Approved setup is saved. Show its delivery details to see it.');
+      renderDelivery($('task-setup'), machine.entry.machine, store);
+      const earlier = earlierSessionCount(machine);
+      renderEndedSessions(section, machine.entry.machine, earlier, store);
+      (earlier && store.lifecycle_state !== 'ended' ? $('task-setup') : slot).append(section);
+      continue;
+    }
     rawDetails(section, {family: machine.family, index: machine.index}, ['machine', machine.entry.machine, 'identity']);
     if (machine.class === null) {
       paragraph(section, `Machine class for ${machine.entry.machine}.`);

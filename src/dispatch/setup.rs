@@ -429,16 +429,54 @@ impl Dispatch {
         self.setup_view_with(|m, row| row["requirements"] = serde_json::json!(m.requirements))
     }
 
+    /// The rows of a routine report. A machine `idle` names, whose setup needs no answer, gets
+    /// a short row: its name and what the server list counts. Its full row is read on demand
+    /// through [`Self::setup_entry`], so a long list of machines does not grow every report.
     pub(crate) fn setup_report(
         &self,
         earlier_sessions: impl Fn(&str) -> usize,
+        idle: impl Fn(&str) -> bool,
     ) -> serde_json::Value {
-        self.setup_view_with(|m, row| {
-            row["requirements_count"] = m.requirements.len().into();
-            row["class_tightened"] = (m.answer == Some(ClassAnswer::No)
-                && m.class == Some(MachineClass::MultiTenant))
-            .into();
-            row["earlier_session_count"] = earlier_sessions(&m.approved.entry.machine).into();
+        self.approved_entries
+            .values()
+            .map(|m| {
+                let machine = m.approved.entry.machine.as_str();
+                if idle(machine) && m.class.is_some() && m.approved.access.is_some() {
+                    return serde_json::json!({
+                        "entry": {"machine": machine}, "summary": true,
+                        "declared": m.declaration.is_some(),
+                        "earlier_session_count": earlier_sessions(machine),
+                    });
+                }
+                Self::report_row(m, earlier_sessions(machine))
+            })
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    /// One machine's full report row, whatever the size of the list.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn setup_entry(&self, machine: &str, earlier: usize) -> Option<serde_json::Value> {
+        self.approved_entries
+            .get(machine)
+            .map(|m| Self::report_row(m, earlier))
+    }
+
+    fn report_row(m: &ApprovedMachine, earlier: usize) -> serde_json::Value {
+        let mut row = Self::setup_row(m);
+        row["requirements_count"] = m.requirements.len().into();
+        row["class_tightened"] = (m.answer == Some(ClassAnswer::No)
+            && m.class == Some(MachineClass::MultiTenant))
+        .into();
+        row["earlier_session_count"] = earlier.into();
+        row
+    }
+
+    fn setup_row(m: &ApprovedMachine) -> serde_json::Value {
+        serde_json::json!({
+            "entry": m.approved.entry, "family": m.approved.identity.family, "index": m.approved.identity.index,
+            "answer": m.answer, "class": m.class, "access": m.approved.access,
+            "declaration": m.declaration,
         })
     }
 
@@ -446,14 +484,14 @@ impl Dispatch {
         &self,
         add: impl Fn(&ApprovedMachine, &mut serde_json::Value),
     ) -> serde_json::Value {
-        self.approved_entries.values().map(|m| {
-            let mut row = serde_json::json!({
-                "entry": m.approved.entry, "family": m.approved.identity.family, "index": m.approved.identity.index,
-                "answer": m.answer, "class": m.class, "access": m.approved.access,
-                "declaration": m.declaration,
-            });
-            add(m, &mut row);
-            row
-        }).collect::<Vec<_>>().into()
+        self.approved_entries
+            .values()
+            .map(|m| {
+                let mut row = Self::setup_row(m);
+                add(m, &mut row);
+                row
+            })
+            .collect::<Vec<_>>()
+            .into()
     }
 }

@@ -782,3 +782,109 @@ fn class_answers_share_the_worker_lock_ceremony_and_allocation_gates() {
     assert_eq!(local.inspect(), before);
     assert_eq!(local.storage.files(), files);
 }
+
+/// A vault with `count` paired machines, as a routine report shows it. `open` names a machine
+/// with a work session.
+fn paired_report(count: usize, open: Option<&str>) -> (Local<MemoryStorage, Fixed>, Value) {
+    let mut store = completed();
+    for index in 0..count {
+        block_on(store.poc_enroll(poc_targets::Enrollment {
+            target: crate::poc::targets::TargetRecord {
+                machine: format!("machine-{index:02}"),
+                relay: "wss://relay.invalid/".into(),
+                profile: "v1".into(),
+                host: "192.0.2.1".into(),
+                port: 22,
+                user: "arch".into(),
+                elevation: crate::jobs::Elevation::SudoNoninteractive,
+                pin: format!(
+                    "SHA256:{}",
+                    base64::engine::general_purpose::STANDARD_NO_PAD.encode([3; 32])
+                ),
+            },
+            approve_existing: true,
+            class_answer: ClassAnswer::No,
+            approve_maintained_access: true,
+        }))
+        .unwrap();
+    }
+    if let Some(machine) = open {
+        block_on(store.poc_bind(machine)).unwrap();
+    }
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = State::Unlocked(Box::new(store));
+    let report = local.report(None);
+    (local, report)
+}
+
+// twr-f1dl2: the setup rows of idle machines no longer grow every routine report.
+#[test]
+fn a_long_list_of_machines_keeps_routine_setup_rows_short() {
+    let bytes = |value: &Value| serde_json::to_vec(value).unwrap().len();
+    // Up to four machines nothing changes: every row is the full row.
+    let (_, few) = paired_report(4, None);
+    let full = few["setup"][0].clone();
+    assert!(
+        few["setup"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("summary").is_none())
+    );
+    assert_eq!(full["entry"]["vendor"], "operator");
+    assert!(full["access"].is_object());
+
+    let (mut local, many) = paired_report(32, Some("machine-07"));
+    let rows = many["setup"].as_array().unwrap();
+    assert_eq!(rows.len(), 32, "every machine keeps its row and its card");
+    for row in rows {
+        let machine = row["entry"]["machine"].as_str().unwrap();
+        if machine == "machine-07" {
+            // The machine in use is shown in full.
+            assert!(
+                row.get("summary").is_none() && row["access"].is_object(),
+                "{row}"
+            );
+        } else {
+            assert_eq!(
+                row,
+                &json!({"entry":{"machine":machine},"summary":true,"declared":false,"earlier_session_count":0})
+            );
+        }
+    }
+    // Measured here: the setup rows of 4 machines are 1,553 bytes; of 32, 3,272 with one in use
+    // (12,439 before this rule). A full row is 389 bytes and a short one 90.
+    let (before, after) = (bytes(&few["setup"]), bytes(&many["setup"]));
+    assert!(
+        bytes(&full) > 380 && bytes(&rows[0]) < 95,
+        "{} {}",
+        bytes(&full),
+        bytes(&rows[0])
+    );
+    assert!(
+        after < 3 * before,
+        "setup rows: {before} bytes for 4 machines, {after} for 32"
+    );
+    println!(
+        "setup rows {before} -> {after} bytes, whole report {} -> {} bytes, for 4 -> 32 machines",
+        bytes(&few),
+        bytes(&many)
+    );
+
+    // The full row is still there on demand, with the machine's delivery details.
+    let store = local.store().unwrap();
+    let (details, _) = store.delivery_entry_view("machine-00").unwrap();
+    let mut expected = full;
+    expected["index"] = details["setup"]["index"].clone();
+    assert_eq!(details["setup"], expected);
+    // The history view, which admission and the tracer read, is unchanged.
+    assert!(
+        store
+            .dispatch
+            .setup_view()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["access"].is_object())
+    );
+}
