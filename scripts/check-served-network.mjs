@@ -73,7 +73,12 @@ async function observe(tls, settings) {
     // The streams may still have output when the process emits 'exit'.
     child.once('close', (code, signal) => resolve(spawnError?.message ?? (signal || `exit ${code}`)));
   });
-  const watchdog = setTimeout(() => child.kill('SIGKILL'), 30_000);
+  const stop = () => {
+    child.kill('SIGKILL');
+    // A browser subprocess can keep the inherited pipe open after Chrome has exited.
+    child.stderr.destroy();
+  };
+  const watchdog = setTimeout(stop, 30_000);
   const observations = [], workerSessions = new Set(), pending = new Map();
   let socket, serial = 0, attachFailure;
   try {
@@ -158,7 +163,7 @@ async function observe(tls, settings) {
   } finally {
     clearTimeout(watchdog);
     socket?.close();
-    child.kill('SIGKILL');
+    stop();
     await exited;
     page.close();
     proxy.close();
