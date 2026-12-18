@@ -4028,16 +4028,17 @@ fn provisioning_readiness_boundary_is_paid_only_and_stops_at_handoff() {
 fn provisioning_first_contact_timeout_archives_a_paid_purchase_only_on_request() {
     let (store, mut api) = paid_wait();
     let paid = store.procurement.as_ref().unwrap().paid_at.unwrap();
+    let wait = protocol::readiness_wait_seconds();
     // Inside the wait the purchase cannot be archived, and the refusal writes nothing.
     let mut early = reopen(&store);
-    api.clock = paid + 10799;
+    api.clock = paid + wait - 1;
     let before = early.storage.files();
     assert!(block_on(early.procurement_stop(&mut api, StopStage::FirstContact)).is_err());
     assert_eq!(early.storage.files(), before);
     assert!(early.procurement.is_some());
     // The timeout alone archives nothing: the purchase stays until the operator asks.
     let mut late = reopen(&store);
-    api.clock = paid + 10800;
+    api.clock = paid + wait;
     api.calls.clear();
     assert_eq!(
         block_on(late.procurement_readiness_check(&mut api)).unwrap_err(),
@@ -4060,8 +4061,8 @@ fn provisioning_first_contact_timeout_archives_a_paid_purchase_only_on_request()
     assert!(loaded.procurement.is_none());
     assert_eq!(loaded.closed_purchases, late.closed_purchases);
     assert_eq!(loaded.procurement_view()["closed"], closed.as_str());
-    // A stop record that claims a provider read, or one dated before the payment, is refused.
-    for (read_status, checked_at) in [(200, paid + 10800), (0, paid - 1)] {
+    // Replay enforces the same wait and excludes records that claim a provider read.
+    for (read_status, checked_at) in [(200, paid + wait), (0, paid + wait - 1)] {
         let mut forged = reopen(&store);
         assert!(
             block_on(forged.procurement_commit(Record::PurchaseStopped(Stopped {

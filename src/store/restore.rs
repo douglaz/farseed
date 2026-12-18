@@ -315,9 +315,18 @@ pub async fn restore<S: Storage>(
     }
     let (key, id, envelope) = new_envelope(kdf, passphrase).await?;
     let mut store = Store::new(storage, key, id);
-    store.write_restored(seed, restorable).await?;
-    store.storage.write(STAGING, &envelope).await?;
-    store.storage.rename(STAGING, ENVELOPE).await?;
+    let write = async {
+        store.write_restored(seed, restorable).await?;
+        store.storage.write(STAGING, &envelope).await?;
+        store.storage.rename(STAGING, ENVELOPE).await
+    };
+    if let Err(error) = write.await {
+        let why = match probe(&store.storage).await {
+            Err(why) if why == MISSING_ENVELOPE => why,
+            _ => error,
+        };
+        return Err(Failure::Refused(why));
+    }
     Ok(store)
 }
 

@@ -520,8 +520,10 @@ const render = (store, forceRender = false) => {
     unlockPageMarks.card_nodes = slot?.querySelectorAll('*').length ?? 0;
   } else renderTasks(store);
   $('store').dataset.state = state;
-  $('store-explanation').textContent = state === 'refused'
-    ? `The local store is refused: ${store.reason}. Reload the page to try again.` : '';
+  const missingEnvelope = state === 'refused' && store.reason === 'records without an envelope';
+  $('store-explanation').textContent = missingEnvelope
+    ? 'This vault is missing its unlock file. If a restore was interrupted, choose “Start over without this vault” below, then restore again with your 12 recovery words and server list.'
+    : state === 'refused' ? `The local store is refused: ${store.reason}. Reload the page to try again.` : '';
   el('m10-reload').hidden = state !== 'refused';
   const restoring = state === 'none' && vaultMode === 'restore';
   el('m10-vault-mode').hidden = state !== 'none';
@@ -3086,6 +3088,7 @@ const purchaseDetails = store => {
     `Provider: ${purchase.origin ?? 'unavailable'}`,
     `Provider account (public identity): ${store.provider_configuration?.account ?? 'unavailable'}`,
     `Machine at the provider: ${purchase.vm_id ?? 'unavailable'}`,
+    purchase.duplicate_orders?.length ? `Spare machines at the provider: ${purchase.duplicate_orders.join(', ')}` : '',
     `Payment: ${purchase.payment?.id ?? 'unavailable'}`,
     `Paid at: ${purchase.paid_at ? new Date(purchase.paid_at * 1000).toISOString() : 'unavailable'}`,
     selected ? `Server: ${selected.offer?.name ?? 'unavailable'}, ${selected.offer?.region?.name ?? 'region unavailable'}, ${selected.image?.distribution} ${selected.image?.flavour} ${selected.image?.version}` : '',
@@ -4031,13 +4034,10 @@ const setLoadingText = text => {
 const STALL_MS = 30000;
 let stallTimer;
 const loadRetry = el('m10-load-retry');
-const watchStall = () => {
+const watchStall = onStall => {
   clearTimeout(stallTimer);
   loadRetry.hidden = true;
-  stallTimer = setTimeout(() => {
-    setLoadingText('This is taking long. Check your connection.');
-    loadRetry.hidden = false;
-  }, STALL_MS);
+  stallTimer = setTimeout(onStall, STALL_MS);
 };
 // After a wrong passphrase the refused worker is replaced: until the fresh one reports its locked
 // store, an Unlock press waits here instead of being lost.
@@ -4059,7 +4059,6 @@ const start = ({quiet = false} = {}) => {
     $('loading').hidden = false;
     setLoadingText('Loading the app…');
     $('store').inert = $('poc').inert = true;
-    watchStall();
   }
   goalOutcomes.clear();
   show('starting', 'Starting the harness…');
@@ -4067,6 +4066,14 @@ const start = ({quiet = false} = {}) => {
   suspended = false;
   ceremony = false;
   const current = worker;
+  const watchWorker = () => watchStall(() => {
+    if (worker !== current) return;
+    if (quiet) current.onerror({message: 'the app did not reopen'});
+    else {
+      setLoadingText('This is taking long. Check your connection.');
+      loadRetry.hidden = false;
+    }
+  });
   const incarnation = crypto.randomUUID();
   current.generation = '0';
   const nativePost = current.postMessage.bind(current);
@@ -4115,11 +4122,11 @@ const start = ({quiet = false} = {}) => {
       return;
     }
     if (data.app_loading) {
-      if (!$('loading').hidden) watchStall();
+      if (quiet || !$('loading').hidden) watchWorker();
       const {loaded, total, complete} = data.app_loading;
       setLoadingText(total
         ? `Loading the app: ${(loaded / 1000000).toFixed(1)} of ${(total / 1000000).toFixed(1)} MB${complete ? ' — preparing the app…' : ''}`
-        : 'Loading the app…');
+        : complete ? 'Preparing the app…' : 'Loading the app…');
       return;
     }
     if (typeof data.deployment_ready === 'boolean') {
@@ -4165,13 +4172,14 @@ const start = ({quiet = false} = {}) => {
     }
     if (typeof data.store?.lifecycle_generation === 'string') current.generation = data.store.lifecycle_generation;
     if (data.harness_ready) {
-      clearTimeout(stallTimer);
+      if (!quiet) clearTimeout(stallTimer);
       loadRetry.hidden = true;
       $('loading').hidden = true;
       $('store').inert = $('poc').inert = false;
       show('ready', `Harness ready (spec ${data.harness_ready}).`);
     }
     else if (data.store) {
+      if (quiet) clearTimeout(stallTimer);
       const marks = unlockPageMarks;
       const received = marks ? unlockNow() : null;
       const { store_state: state, store_error: error, store_reason: reason, ...rest } = data.store;
@@ -4257,8 +4265,7 @@ const start = ({quiet = false} = {}) => {
     loadRetry.hidden = false;
     show('failed', `Background worker unavailable: ${event.message ?? 'the worker did not load'}. Your saved vault data stays in this browser — retry to reopen it locked.`);
   };
-  // A quiet replacement shows no loading line, so one that never reports ends as a lost worker.
-  if (quiet) stallTimer = setTimeout(() => { if (worker === current) current.onerror({message: 'the app did not reopen'}); }, STALL_MS);
+  watchWorker();
 };
 loadRetry.addEventListener('click', () => {
   // Nothing was opened or is abandoned mid-write that the next open does not recover.

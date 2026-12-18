@@ -397,4 +397,13 @@ fn a_restore_killed_at_any_storage_operation_never_opens_as_another_vault() {
     );
     // Only the restore that was not killed leaves an envelope.
     assert_eq!(outcomes["locked"], 1, "{outcomes:?}");
+
+    // A live worker can explain the same failure immediately after the first record lands.
+    let storage = MemoryStorage::default();
+    storage.fault(Fault::Fail(5));
+    assert!(matches!(
+        block_on(restore(storage.clone(), &Fixed, pass(), words, &code)),
+        Err(Failure::Refused(why)) if why == MISSING_ENVELOPE
+    ));
+    assert_eq!(block_on(probe(&storage)), Err(MISSING_ENVELOPE.into()));
 }

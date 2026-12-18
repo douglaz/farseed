@@ -469,9 +469,11 @@ pub async fn probe(storage: &impl Storage) -> Result<Found, String> {
     match (envelope, records) {
         (true, _) => Ok(Found::Envelope),
         (false, false) => Ok(Found::NoStore),
-        (false, true) => Err("records without an envelope".into()),
+        (false, true) => Err(MISSING_ENVELOPE.into()),
     }
 }
+
+const MISSING_ENVELOPE: &str = "records without an envelope";
 
 /// Why a create or an unlock did not give a store.
 #[derive(Debug, PartialEq, Eq)]

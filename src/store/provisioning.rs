@@ -65,9 +65,21 @@ fn stopped_message(p: &Purchase, stage: StopStage, entered: bool) -> String {
                 p.vm.as_ref()
                     .map(|vm| &vm["id"])
                     .expect("stopped associated purchase");
-            format!(
+            let mut message = format!(
                 "Stopped: machine {vm} never answered its first contact, so this purchase is archived on this phone. The machine stays paid for and untouched at the provider; send the provider the copied details to keep it or ask for a refund. This page will never use it."
-            )
+            );
+            if !p.duplicate_orders.is_empty() {
+                let ids = p
+                    .duplicate_orders
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>();
+                message.push_str(&format!(
+                    " Spare machines left with the provider: {}.",
+                    ids.join(", ")
+                ));
+            }
+            message
         }
     }
 }
@@ -1759,7 +1771,10 @@ impl<S: Storage> Store<S> {
                             || !stop.failing_ids.is_empty()
                             || !stop.history.is_empty()
                             || p.vm.is_none()
-                            || p.paid_at.is_none_or(|paid| stop.checked_at < paid)
+                            || p.paid_at.is_none_or(|paid| {
+                                stop.checked_at
+                                    < paid.saturating_add(protocol::readiness_wait_seconds())
+                            })
                         {
                             return Err(REFUSED.into());
                         }
@@ -2832,21 +2847,9 @@ impl<S: Storage> Store<S> {
                 self.offer_payment_stop(history, status, checked_at)?;
             }
             StopStage::FirstContact => {
-                let p = self.procurement.as_ref().ok_or(REFUSED)?;
-                let checked_at = api.now();
-                if p.target.is_some()
-                    || p.vm.is_none()
-                    || p.invoice_recovery_block.is_some()
-                    || p.paid_at.is_none_or(|paid| {
-                        checked_at < paid.saturating_add(protocol::readiness_wait_seconds())
-                    })
-                {
-                    return Err(REFUSED.into());
-                }
-                self.check_api(api)?;
                 return self
                     .procurement_commit(Record::PurchaseStopped(Stopped {
-                        checked_at,
+                        checked_at: api.now(),
                         stage: StopStage::FirstContact,
                         read_status: 0,
                         failing_ids: Vec::new(),

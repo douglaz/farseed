@@ -35,43 +35,31 @@ let deployment;
 let initialPresence;
 let retirementRequested = false;
 const lockWait = new AbortController();
-// Fetch and compile while the page prepares its deployment initialization.
-// Count bytes only for an unencoded response with a known total. Otherwise keep
-// the fetched Response intact: Chromium's streaming wasm code cache needs its URL
-// and HTTP cache metadata, which a synthetic Response would discard. With the
-// application/wasm MIME type and cacheable no-cache/ETag headers, later loads can
-// revalidate and reuse compiled code; eligibility does not guarantee a cache hit.
+// Fetch and compile while the page prepares its deployment initialization. Watch a
+// second stream so Chromium's wasm code cache keeps the original response metadata.
+const reportDownload = async (body, total) => {
+  const reader = body.getReader();
+  let loaded = 0, lastUpdate = -Infinity;
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (!done) loaded += value.byteLength;
+    const now = performance.now();
+    if (done || now - lastUpdate >= 500) {
+      postMessage({app_loading: {loaded, total, complete: done}});
+      lastUpdate = now;
+    }
+    if (done) return;
+  }
+};
 const wasmReady = (async () => {
   const wasmUrl = new URL('./pkg/tau_web_bg.wasm', import.meta.url);
   const response = await fetch(wasmUrl);
   if (!response.ok) throw Error('The app download failed.');
   const length = Number(response.headers.get('Content-Length'));
+  // For compressed responses the header counts encoded bytes and the stream counts decoded bytes.
   const total = !response.headers.has('Content-Encoding') && Number.isSafeInteger(length) && length > 0 ? length : null;
-  if (total === null || !response.body) {
-    // No byte estimate or polling: the page keeps its static "Loading the app…".
-    await init({module_or_path: response});
-    postMessage({app_loading: {loaded: 0, total: null, complete: true}});
-    return;
-  }
-  const reader = response.body.getReader();
-  let loaded = 0, lastUpdate = -Infinity;
-  const body = new ReadableStream({
-    async pull(controller) {
-      try {
-        const {done, value} = await reader.read();
-        if (!done) loaded += value.byteLength;
-        const now = performance.now();
-        if (done || now - lastUpdate >= 500) {
-          postMessage({app_loading: {loaded, total, complete: done}});
-          lastUpdate = now;
-        }
-        if (done) controller.close(); else controller.enqueue(value);
-      } catch (error) { controller.error(error); }
-    },
-    cancel(reason) { return reader.cancel(reason); },
-  });
-  // wasm-bindgen uses instantiateStreaming for a Response with this MIME type.
-  return init({module_or_path: new Response(body, {headers: {'Content-Type': response.headers.get('Content-Type') ?? ''}})});
+  const progress = response.body && reportDownload(response.clone().body, total);
+  await Promise.all([init({module_or_path: response}), progress]);
 })().then(() => ({error: null}), error => {
   // Settle even if defaults have not arrived yet; no unhandled rejection window.
   postMessage({app_load_failed: true});

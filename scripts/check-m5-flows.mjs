@@ -790,9 +790,9 @@ const scenarios = {
     expect('vault-unlock', 'locked again');
     check(q('#tau-step-store-error').textContent === '', 'the earlier message is gone');
     const count = workers.length;
-    message({store: {store_state: 'refused', store_reason: 'records without an envelope'}});
+    message({store: {store_state: 'refused', store_reason: 'envelope is not JSON'}});
     expect('vault-unlock', 'a store this browser refuses');
-    check(workers.length === count && visible(q('#m10-reload')) && q('#tau-store-explanation').textContent.includes('records without an envelope') &&
+    check(workers.length === count && visible(q('#m10-reload')) && q('#tau-store-explanation').textContent.includes('envelope is not JSON') &&
       !visible(field), 'a real refusal stays refused, with Reload page');
     check(q('#m10-forgot summary').textContent === 'Start over without this vault', 'a refused vault can still be started over');
   },
@@ -827,6 +827,11 @@ const scenarios = {
     send({state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
     expect('vault-create', 'starting over returns to creating a vault');
     check(visible(q('#m10-mode-restore')) && visible(q('#tau-create')) && !visible(fold), 'a new vault or a restore is offered');
+    const beforeRefusal = erases();
+    send({state: 'refused', store_reason: 'records without an envelope'});
+    expect('vault-unlock', 'interrupted restore');
+    check(q('#tau-store-explanation').textContent.includes('Start over without this vault') && !fold.open && erases() === beforeRefusal,
+      'an interrupted restore explains how to retry, with no erase request');
   },
 
   // Restore from a recovery phrase: its own mode, folded words, what does not come back, a form
@@ -934,6 +939,8 @@ const scenarios = {
       check(workers.length === count + 1 && !visible(retry), 'Retry replaces the stalled worker');
       message({app_loading: {loaded: 1000000, total: 4000000}});
       check(watches.length === 3 && !visible(retry) && text().startsWith('Loading the app: 1.0 of 4.0 MB'), 'progress restarts the watch');
+      message({app_loading: {loaded: 2000000, total: null}});
+      check(watches.length === 4 && !visible(retry) && text() === 'Loading the app…', 'compressed progress restarts the watch without estimating a total');
       message({harness_ready: 'flows'});
       send({state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
       expect('vault-unlock', 'loaded');
@@ -942,7 +949,9 @@ const scenarios = {
       q('#tau-passphrase').value = 'not the passphrase';
       tap('#tau-unlock');
       message({store: {store_state: 'refused', store_reason: 'wrong passphrase, or the store was modified'}});
-      check(watches.length === 4 && q('#tau-loading').hidden, 'the quiet replacement is watched');
+      check(watches.length === 5 && q('#tau-loading').hidden, 'the quiet replacement is watched');
+      message({app_loading: {loaded: 2000000, total: null}});
+      check(watches.length === 6, 'progress also resets the quiet replacement watch');
       q('#tau-passphrase').value = 'held';
       tap('#tau-unlock');
       watches.at(-1)();
@@ -1042,7 +1051,7 @@ const scenarios = {
     tap('#tau-provider-close');
     send({...report, procurement: {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, target: {machine: 'rented-a'}}});
     check(!visible(q('#tau-provider-close')) && q('#tau-provider-close').dataset.armed === undefined, 'a question is withdrawn when its button goes');
-    const paid = {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, origin: 'https://provider.example', paid_at: 1790000000,
+    const paid = {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, origin: 'https://provider.example', paid_at: 1790000000, duplicate_orders: [9, 10],
       payment: {id: 8, vm_id: 7, is_paid: true, expires: new Date(Date.now() + 600000).toISOString(), amount: 100000, tax: 0, processing_fee: 0, currency: 'BTC'},
       approved_selection: {offer: {name: 'Small', region: {name: 'Dublin'}}, image: {distribution: 'debian', flavour: 'server', version: '13'}}};
     send({...report, procurement: paid, readiness: {kind: 'checking', checked_at: null, inactive: null, expired: false}});
@@ -1055,7 +1064,7 @@ const scenarios = {
     tap('#m10-purchase-copy');
     await settled();
     const details = q('#m10-purchase-details').value;
-    check(visible(q('#m10-purchase-details')) && ['https://provider.example', 'Machine at the provider: 7', 'Payment: 8', 'ab'.repeat(32), 'Small, Dublin, debian server 13',
+    check(visible(q('#m10-purchase-details')) && ['https://provider.example', 'Machine at the provider: 7', 'Spare machines at the provider: 9, 10', 'Payment: 8', 'ab'.repeat(32), 'Small, Dublin, debian server 13',
       new Date(paid.paid_at * 1000).toISOString()].every(words => details.includes(words)) && q('#m10-purchase-copy-status').textContent !== '', `the details name the purchase: ${details}`);
     expect('rent-pay', 'details shown');
     twice('#m10-purchase-archive', 'Tap again to archive this purchase', {action: 'stop', stage: 'first_contact'}, 'Archive this purchase');
