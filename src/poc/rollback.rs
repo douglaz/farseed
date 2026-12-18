@@ -130,10 +130,12 @@ async fn session(machine: &str, step: Option<Step>) -> Result<Value, String> {
             None => store.step_collect_open(machine).await,
         }
         .map_err(|why| {
-            if why == "already bound" {
+            if why != "already bound" {
+                why
+            } else if store.machine_bound(machine) {
                 "A work session is open on this server. Restore points wait until it ends.".into()
             } else {
-                why
+                "This server is being read right now. Try again in a moment.".into()
             }
         })?;
         let session = store.live_probe_session(&opened)?;

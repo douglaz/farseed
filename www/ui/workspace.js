@@ -129,6 +129,10 @@ function stepResult(outcome) {
   }
   if (outcome.kind === 'restored') {
     const verdict = outcome.verdict?.kind;
+    const stillFailing = (outcome.checks ?? []).filter(check => !check.passed).map(check => check.command);
+    if (verdict === 'verified' && stillFailing.length) {
+      return ['Rolled back · verified', 'ok', `The saved files and services are back as they were when this point was saved. These checks already failed then and still fail: ${stillFailing.join(', ')}.`];
+    }
     if (verdict === 'verified') return ['Rolled back · verified', 'ok', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'];
     if (verdict === 'partial') return ['Rolled back · verified', 'ok', 'Everything is back and checked, except a tool version that npm could not reinstall.'];
     const failed = (outcome.checks ?? []).filter(check => check.required && !check.passed).map(check => check.command);
@@ -904,12 +908,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function pumpHealth() {
     for (const [request, item] of healthRequests) if (Date.now() - item.sent > 90000) healthRequests.delete(request);
     if ([...healthRequests.values()].some(item => !item.unit)) return;
-    healthQueue = healthQueue.filter(readable);
+    healthQueue = healthQueue.filter(name => readable(name) && !stepOpen(name));
     const next = healthQueue.shift();
     if (next) ask(next);
+    pumpPoints();
   }
   function checkHealth(names) {
-    for (const name of names) if (readable(name) && !checking(name)) healthQueue.push(name);
+    for (const name of names) if (readable(name) && !checking(name) && !stepOpen(name)) healthQueue.push(name);
     pumpHealth();
   }
   function receiveHealth(data) {
@@ -935,6 +940,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   function showLog(unit) {
     if (!readable(machine) || log?.pending) return;
+    if (stepOpen(machine)) return;
     log = {machine, unit, pending: true};
     ask(machine, unit);
     render();
@@ -969,10 +975,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // as a fixed step with no AI request, and its result comes back from the vault's own record.
   const provenIds = name => Object.keys(known(name).tools);
   const pointsBusy = name => [...pointRequests.values()].some(item => item.machine === name && item.kind !== 'view');
+  // A server takes one fixed session at a time: a step waits for a health or log read that is
+  // on its way, and health reads wait for a step.
+  const sessionAsk = kind => !['view', 'preview'].includes(kind);
+  function stepOpen(name) {
+    return [...pointRequests.values()].some(item => item.machine === name && sessionAsk(item.kind));
+  }
+  function pumpPoints() {
+    for (const [request, item] of pointRequests) {
+      if (!item.held || [...healthRequests.values()].some(read => read.machine === item.machine)) continue;
+      pointRequests.set(request, {machine: item.machine, kind: item.kind, sent: Date.now()});
+      post?.({restore_points: {machine: item.machine, request, ask: item.held}});
+    }
+  }
   function askPoints(name, ask, kind = ask.kind) {
     const request = crypto.randomUUID();
-    pointRequests.set(request, {machine: name, kind, sent: Date.now()});
-    post?.({restore_points: {machine: name, request, ask}});
+    pointRequests.set(request, {machine: name, kind, sent: Date.now(), ...(sessionAsk(kind) && {held: ask})});
+    if (sessionAsk(kind)) pumpPoints();
+    else post?.({restore_points: {machine: name, request, ask}});
     return request;
   }
   function closeApproval() {

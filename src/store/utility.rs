@@ -260,7 +260,7 @@ impl<S: Storage> Store<S> {
         Ok(session)
     }
 
-    pub(super) fn machine_bound(&self, machine: &str) -> bool {
+    pub(crate) fn machine_bound(&self, machine: &str) -> bool {
         self.exposure_ledger.iter().any(|e| {
             !self.ended_sessions.contains(&e.session)
                 && e.bound_set.iter().any(|bound| bound.machine == machine)
