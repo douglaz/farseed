@@ -38,6 +38,7 @@ function directives(text) {
 }
 export function policyProblem(text = '') {
   if (text.includes(',')) return 'more than one policy is sent';
+  if (/[^\t\r\n\f -~]/.test(text)) return 'the policy contains invalid whitespace or characters';
   const found = directives(text), wanted = directives(policy);
   if (!found) return 'a policy directive is repeated';
   const different = [...wanted.keys()].filter(name => found.get(name) !== wanted.get(name));
@@ -161,7 +162,7 @@ export async function serveBundle(directory, tls, alter = headers => headers) {
 
 function get(url, ca, limit = maxBody) {
   return new Promise((resolve, reject) => {
-    const sent = request(url, {method: 'GET', ca, agent: false, rejectUnauthorized: true, maxHeaderSize: 16384,
+    const sent = request(url, {method: 'GET', ca, agent: false, rejectUnauthorized: true, minVersion: 'TLSv1.2', maxHeaderSize: 16384,
       headers: {'Accept-Encoding': 'br, gzip', 'User-Agent': 'farseed-preflight'}}, response => {
       const status = response.statusCode;
       const headers = response.headers;

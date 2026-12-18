@@ -8,8 +8,8 @@ in this repository deploys, edits DNS, pays or touches a live host, and no check
 ## What ships
 
 - **The page**: the static directory `dist/served/` (`ARC-32`). It is installable from the browser
-  menu (`app.webmanifest`, `icon.svg`) and has no Service Worker, so a phone never runs a copy the
-  host no longer serves.
+  menu. It ships `app.webmanifest`, `icon.svg` and an Apple touch icon (`apple-touch-icon.png`).
+  It uses HTTP revalidation on reload, with no Service Worker.
 - **The relay**: the `farseed-relay` binary, for machines the page reaches through it
   ([Self-host the relay](open-relay.md)).
 - **Deployment settings**: an optional `poc-defaults.json` beside `index.html`
@@ -31,18 +31,19 @@ node scripts/check-m9-release.mjs
 
 | Step | What a pass means |
 | --- | --- |
-| `scripts/build-web.sh served` | `dist/served/` is a fresh build of this commit, with `.br` and `.gz` files beside each file |
+| `scripts/build-web.sh served` | `dist/served/` is a fresh build of this commit, with `.br` and `.gz` sidecars beside compressible files |
 | `tracer check-absence dist/served` | no test key, pin source or test switch is in it |
 | `tracer check-csp dist/served` | the page carries exactly `ARC-33`'s policy |
 | `scripts/check-adr-0024.sh` | the WebAssembly build pulls in nothing ADR-0024 keeps out |
 | `farseed-relay check-config` on the template | the shipped `relay.toml.example` is refused until its keys are real |
-| `release-origin.mjs bundle dist/served` | manifest, icon and page wiring are right, every compressed file decodes to its source, and nothing registers a Service Worker. It prints each file's SHA-256 |
+| `release-origin.mjs bundle dist/served` | manifest, icon and page wiring are right, both sidecars for each compressible file decode to its source, and nothing registers a Service Worker. It prints each file's SHA-256 |
 | `release-origin.mjs fixture dist/served` | a loopback host that sends the headers below serves the bundle back byte for byte |
 | `scripts/release_scan.py` | no tracked file holds build-tool attribution, a private or tailnet address, or a credential |
 
 `check-m9-release.mjs` runs that preflight, shows that each rule refuses a host or bundle that breaks
 it, and opens the real bundle in headless Chromium at phone size in both themes: it creates a vault,
-reloads, unlocks, and fails on any request that leaves the origin.
+reloads, unlocks, and fails on any request that leaves the origin. Confirm Add to Home Screen on
+physical iOS and Android devices at cutover.
 
 Keep the commit and the SHA-256 list, which `node scripts/release-origin.mjs bundle dist/served`
 prints again at any time. They are what you publish with the release and what every later check
@@ -56,17 +57,17 @@ release or a mix of two.
 | Requirement | Why |
 | --- | --- |
 | HTTPS, one origin. A path prefix is fine: every URL in the bundle is relative | `ARC-32` |
-| `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:` on every response, exactly, and no second policy | `ARC-32`, `ARC-33`. The page carries the policy itself, but a worker takes its policy from its own response: without the header `worker.js` runs under none, and nothing in the page notices |
+| `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:` on `index.html` and `worker.js`; the examples send it on all assets. Send one policy with each directive once | `ARC-32`, `ARC-33`. The page carries the policy itself, and the worker takes its policy from its own response |
 | `Cache-Control: no-cache` and an `ETag` on every file. No `immutable`, no long `max-age` | an old `worker.js` beside a new `pkg/tau_web_bg.wasm` cannot open a vault |
-| The `.br` or `.gz` file sent with `Content-Encoding` and `Vary: Accept-Encoding` | the app is 4.8 MB plain and 1.3 MB as Brotli |
-| `application/wasm` for `.wasm`, `application/manifest+json` for `.webmanifest`, `image/svg+xml` for `.svg` | the browser compiles, installs and draws by type |
+| Serve the negotiated `.br` or `.gz` sidecar with `Content-Encoding` and `Vary: Accept-Encoding` | the WASM is a large download and each encoding needs its own cached response. Serve the already compressed PNG directly |
+| `text/html` for `.html`, `text/javascript` for `.js`, `text/css` for `.css`, `application/wasm` for `.wasm`, `application/manifest+json` for `.webmanifest`, `image/svg+xml` for `.svg`, `image/png` for `.png` and `application/json` for optional settings | the browser compiles, installs and draws by type |
 | No `Access-Control-Allow-Origin: *` | nothing needs it. If you do intend it, pass `--allow-wildcard-cors` to the check |
 | No redirect from the address users open to another path or host | the check reads the address as given |
 
 `Strict-Transport-Security` and `X-Content-Type-Options: nosniff` are good practice and not checked.
 
-Two starting points. Neither is exercised by this repository's checks: the check in the next
-section decides whether a host is right.
+These are static-site examples. The automated dry run exercises a loopback HTTPS reference server.
+Validate the server and configuration selected for launch with the host check below.
 
 ```caddyfile
 app.example.org {
@@ -87,13 +88,25 @@ server {
     listen 443 ssl;
     server_name app.example.org;
     root /srv/farseed/current;
-    include mime.types;
-    types { application/manifest+json webmanifest; application/wasm wasm; }
+    ssl_certificate     /etc/letsencrypt/live/app.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/app.example.org/privkey.pem;
+    types {
+        text/html                 html;
+        text/javascript           js;
+        text/css                  css;
+        application/wasm          wasm;
+        application/manifest+json webmanifest;
+        image/svg+xml             svg;
+        image/png                 png;
+        application/json          json;
+    }
     add_header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:" always;
     add_header Cache-Control "no-cache" always;
     add_header X-Content-Type-Options "nosniff" always;
     etag on;
-    gzip_static on;      # brotli_static on; needs the ngx_brotli module
+    gzip_static on;      # requires the http_gzip_static module
+    gzip_vary on;
+    # brotli_static on;  # requires ngx_brotli; verify Vary: Accept-Encoding on the served response
 }
 ```
 
@@ -103,13 +116,19 @@ server {
 scripts/preflight-release.sh --check-url https://staging.example.org/ --bundle dist/served
 ```
 
-It sends GET requests only, with no cookie or sign-in, and never clicks or submits anything. It
-reads every file of the bundle from that address and fails, naming the file, on a status other
-than 200, a missing or different policy header, a cacheable file, an uncompressed file of 4 KiB or more,
-a wrong type, a wildcard CORS header, or a file that is not byte for byte the local build. It
-reports `poc-defaults.json` by its field names only. Without `--bundle` it reads the page, worker,
-manifest, icon and app and compares nothing. `--ca-file PEM` trusts a private certificate authority
-for a staging host.
+It uses HTTPS GET requests with certificate verification. Supply the address you intend to
+check, including the trailing slash. The check refuses redirects and reports only their status.
+It limits each request to 20 seconds and bounds received and decompressed data to 64 MiB per asset
+and 64 KiB for optional settings.
+
+With `--bundle`, every asset must match the local build byte for byte. Without it, the check
+inspects the page, boot script, worker, manifest, icons and app. It rejects missing policy on the
+page or worker, malformed or extra policy, wrong MIME types, stale caching and accidental wildcard
+CORS. Compressed responses need `Vary: Accept-Encoding`, and compressible assets of 4 KiB or more
+must arrive compressed. The cache check accepts `no-cache` or `max-age=0, must-revalidate` with
+an ETag or Last-Modified, or `no-store`. It also accepts common JavaScript and manifest MIME
+aliases. It reports whether `poc-defaults.json` is present and whether it contains a public
+`relay_key`. Use `--ca-file PEM` to trust a private certificate authority for staging.
 
 `scripts/preflight-release.sh --check-served-headers` runs the same inspection against a loopback
 host with the right headers: a reference for what a pass looks like.
@@ -125,11 +144,19 @@ Follow [Self-host the relay](open-relay.md) with the templates in
    browser's Relay AUTH public key under `[[client]]`, and each route.
 3. `farseed-relay check-config --config /etc/farseed-relay/relay.toml` must print `is valid`. The
    systemd unit runs the same check before every start.
-4. Enable `farseed-relay.service`, then open `https://relay.example.org/healthz` from a phone on
+4. For TLS termination at a reverse proxy, use the
+   [Caddy](../packaging/relay/caddy.Caddyfile.example) or
+   [nginx](../packaging/relay/nginx.conf.example) relay template. Both forward WebSocket upgrades.
+   The nginx template sets HTTP/1.1, `Upgrade $http_upgrade`,
+   `Connection $connection_upgrade` and `Host $host`, with 660-second read and send timeouts.
+   Use the loopback listener and omit the relay's TLS fields for either template.
+   Enable `farseed-relay.service`, then open `https://relay.example.org/healthz` from a phone on
    mobile data. `ok` means the phone reaches the relay and trusts its certificate.
-5. For each machine behind NAT: `farseed-relay keygen` on that machine, its public key under
-   `[[agent]]` on the relay, restart the relay, enable `farseed-relay-agent.service` there, and pair
-   the machine with **Behind home Wi-Fi / NAT**. The connector's log says so if the relay refuses it.
+5. On each machine behind NAT, create the connector key with
+   `farseed-relay keygen --out /etc/farseed-relay/agent.key` as the connector's service user.
+   Add the printed public key and matching target under `[[agent]]` on the relay and restart it.
+   Enable `farseed-relay-agent.service` on the NAT machine and pair it with **Behind home Wi-Fi / NAT**.
+   The connector's log records any relay refusal.
 
 A quick relay restart is safe during use: connectors return by themselves and work in the page continues.
 
@@ -142,7 +169,8 @@ Only with the owner's yes for this commit, this origin and this relay address.
    with `poc-defaults.json` added. Leave the directory being served untouched.
 3. Point a staging address at the new directory and run `--check-url` on it with
    `--bundle dist/served`. Fix the host, not the check, until it passes.
-4. Switch the public address to the new directory in one step: `ln -sfn releases/<commit> current`.
+4. In `/srv/farseed`, prepare the new symlink, then rename it over the old one with
+   `ln -s releases/<commit> current.next && mv -Tf current.next current`.
 5. Run `--check-url https://app.example.org/ --bundle dist/served` against the public address.
 6. On a phone: open the address, add it to the home screen, create a vault, reload, unlock, and open
    the relay's `/healthz`.
@@ -150,10 +178,10 @@ Only with the owner's yes for this commit, this origin and this relay address.
 
 ## Rollback
 
-1. Point `current` back at the previous release directory: `ln -sfn releases/<previous> current`.
+1. In `/srv/farseed`, point `current` back with
+   `ln -s releases/<previous> current.next && mv -Tf current.next current`.
 2. Run `--check-url` against the public address with `--bundle` set to a build of the previous
-   commit. A pass means every phone gets the previous release on its next load: the headers above
-   leave nothing cached to wait out.
+   commit. The cache headers require revalidation on the next load.
 3. For the relay: put `farseed-relay.previous` back, restore the previous `relay.toml` if it changed,
    run `check-config` and restart the unit.
 

@@ -92,6 +92,8 @@ async function brokenHostsAreRefused(tls) {
       /^worker\.js: in its Content-Security-Policy header, more than one policy is sent/],
     ['a repeated directive whose first value is weaker', only('worker.js', headers => ({...headers,
       'Content-Security-Policy': "script-src https:; " + policy})), /^worker\.js: in its Content-Security-Policy header, a policy directive is repeated$/],
+    ['a policy using non-ASCII whitespace', only('worker.js', headers => ({...headers,
+      'Content-Security-Policy': policy.replace('script-src ', 'script-src\u00a0')})), /^worker\.js: in its Content-Security-Policy header, the policy contains invalid whitespace or characters$/],
     ['a compressed worker without Vary', only('worker.js', without('Vary')), /^worker\.js: compressed response lacks Vary: Accept-Encoding$/],
     ['a worker cached for a year', only('worker.js', headers => ({...headers, 'Cache-Control': 'public, max-age=31536000, immutable'})), /^worker\.js: unsafe Cache-Control/],
     ['nothing to revalidate with', only('boot.js', without('ETag')), /^boot\.js: no ETag or Last-Modified/],
@@ -181,7 +183,7 @@ async function brokenBundlesAreRefused(scratch, tls, closing) {
     const host = await serveBundle(await altered(change), tls);
     try {
       const {problems} = await inspectOrigin(host.origin + '/', {ca: tls.cert, bundle});
-      assert.ok(problems.length && problems.every(problem => expected.test(problem)), `${what}: ${JSON.stringify(problems)}`);
+      assert.ok(problems.length === 1 && expected.test(problems[0]), `${what}: ${JSON.stringify(problems)}`);
       // The documented command gives the same answer, as an exit status.
       if (!refused) {
         const ca = join(scratch, 'loopback-ca.pem');
@@ -197,7 +199,7 @@ async function brokenBundlesAreRefused(scratch, tls, closing) {
   }
 
   const built = [
-    ['a Service Worker', copy => appendFile(join(copy, 'boot.js'), "\nnavigator.serviceWorker.register('sw.js');\n"), /^boot\.js: registers or mentions a Service Worker/],
+    ['a Service Worker', copy => rewrite(copy, 'boot.js', text => text + "\nnavigator.serviceWorker.register('sw.js');\n"), /^boot\.js: registers or mentions a Service Worker/],
     ['a browser-tab manifest', copy => rewrite(copy, 'app.webmanifest', text => text.replace('"standalone"', '"browser"')), /^app\.webmanifest: display must be "standalone"/],
     ['an icon that loads another file', copy => rewrite(copy, 'icon.svg', text => text.replace('<title>', '<image href="https://example.org/x.png"/><title>')),
       /^icon\.svg: refers to something outside itself/],
@@ -205,7 +207,7 @@ async function brokenBundlesAreRefused(scratch, tls, closing) {
       /^index\.html: lacks <link rel="manifest"/],
     ['a looser policy in the page', copy => rewrite(copy, 'index.html', text => text.replace("script-src 'self'", "script-src 'self' https:")),
       /^index\.html: in its <meta>, the policy differs from ARC-33 in script-src/],
-    ['a stale compressed file', copy => rm(join(copy, 'styles.css.br')), /^styles\.css: its \.br file is missing or does not decode to it/],
+    ['a missing Brotli sidecar', copy => rm(join(copy, 'styles.css.br')), /^styles\.css: its \.br file is missing or does not decode to it/],
   ];
   for (const [what, change, expected] of built) {
     const {problems} = await checkBundle(await altered(change));
@@ -215,7 +217,7 @@ async function brokenBundlesAreRefused(scratch, tls, closing) {
   const planted = await altered(copy => appendFile(join(copy, 'boot.js'), '\n// fail_append\n'));
   const absence = await command(closing, 'cargo', ['run', '--locked', '--quiet', '-p', 'tracer', '--', 'check-absence', planted]);
   assert.notEqual(absence.status, 0, 'check-absence passed a bundle that names a test switch');
-  assert.match(absence.output, /test-only parts found/);
+  assert.match(absence.output, /test-only parts found:\s+[^\n]*\/boot\.js: test switch: fail_append\s*$/);
   pass(`a bundle is refused for ${[...served, ...built].map(([what]) => what).join(', ')} and a planted test switch`);
 }
 
