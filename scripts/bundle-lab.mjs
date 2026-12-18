@@ -10,12 +10,13 @@ import {tmpdir} from 'node:os';
 import {delimiter, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {serveBrowserHarness} from './serve-browser.mjs';
+import {screenProblems, serveBrowserHarness} from './serve-browser.mjs';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
 export const docker = ['--host', 'unix:///var/run/docker.sock'];
 export const delivered = 'Delivered (service and TCP checks only)';
 const label = 'org.farseed.dev-lab';
+const passphrase = 'bundle relay lab vault';
 
 export const pass = message => console.log(`PASS ${message} [${Math.round(performance.now() / 1000)}s]`);
 
@@ -284,9 +285,9 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await page.call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true}, page.sessionId);
     await page.call('Page.navigate', {url: serve.addresses.page + '/'}, page.sessionId);
     await wait("reports.at(-1)?.store_state==='none'", 'Vault did not load');
-    await page.invoke(() => {
-      document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = 'bundle relay lab vault';
-    });
+    await page.invoke(value => {
+      document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = value;
+    }, passphrase);
     await page.tap('#tau-create');
     await page.tap('#tau-seed-backup-answer');
     await page.tap('#tau-seed-backup-skip');
@@ -294,6 +295,12 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await page.tap('#m2-existing');
     await pair(lab.pairCode('home-lab'), 'relay-enrollment');
     await page.tap('#m4-pair-goal-next');
+    await enterInferenceKey();
+    return {page, keys: await publicKeys('relay-enrollment')};
+  }
+
+  // The operator's own inference key, which a lock or a reload clears: from the AI credit screen on to the work.
+  async function enterInferenceKey() {
     await page.screen('ai-credit');
     await page.invoke((url, value) => {
       document.querySelector('#tau-poc-endpoint').value = url;
@@ -303,7 +310,6 @@ function createLab(scratch, children, ownLabel, checkActive) {
     }, serve.settings.chat_endpoint, serve.inference);
     await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
     await page.screen('installing');
-    return {page, keys: await publicKeys('relay-enrollment')};
   }
 
   async function publicKeys(machine) {
@@ -381,6 +387,20 @@ function createLab(scratch, children, ownLabel, checkActive) {
 
   const toolPills = () => page.evaluate("Object.fromEntries([...document.querySelectorAll('#m2-machine-tools li')].map(li => [li.dataset.tool, li.dataset.verified]))");
 
+  // Opens the vault with the lab's passphrase, once it has locked.
+  async function unlock() {
+    await wait("reports.at(-1)?.store_state === 'locked' && document.querySelector('#tau-unlock').checkVisibility()", 'The vault did not lock');
+    await guard('vault-unlock');
+    await page.invoke(value => { document.querySelector('#tau-passphrase').value = value; }, passphrase);
+    await page.tap('#tau-unlock');
+  }
+
+  // The screen, once shown: no overflow, one sticky action, readable text, no failure, a way on.
+  async function guard(name) {
+    await page.screen(name);
+    assert.deepEqual(await page.invoke(screenProblems), [], `on ${name}`);
+  }
+
   // Closes the page and the fixture; returns the fixture's final status.
   async function finish() {
     assert.deepEqual(page.issues, [], 'no console, CSP, browser or uncaught page errors');
@@ -393,5 +413,5 @@ function createLab(scratch, children, ownLabel, checkActive) {
   }
 
   return {scratch, machine, certificate, connectorKey, startRelay, openPage, publicKeys, pair, addMachine, startUntil, approveUntil, wait, taskFor,
-    taskIds, newTask, endSession, toolPills, finish};
+    taskIds, newTask, endSession, toolPills, enterInferenceKey, unlock, guard, finish};
 }

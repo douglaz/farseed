@@ -86,11 +86,12 @@ scripts/dev-lab.sh fault CONTAINER break-service
 scripts/dev-lab.sh fault CONTAINER status
 scripts/dev-lab.sh fault CONTAINER restore-check
 scripts/dev-lab.sh fault CONTAINER break-binary codex
+scripts/dev-lab.sh fault CONTAINER wipe-config hermes
 ```
 
-A fault applies to the demo service unless you name `hermes` or `openclaw`. `break-binary` removes the command of any bundle tool, and `restore-check` and `status` also take any of them.
+A fault applies to the demo service unless you name `hermes` or `openclaw`. `break-binary` removes the command of any bundle tool and `wipe-config` removes its settings, and `restore-check` and `status` also take any of them.
 
-Inside the lab, `farseed-lab-install TOOL...` stands in for the official installers. It keeps user settings, copies an existing file to `FILE.bak-YYYYMMDDTHHMMSSZ` before changing it, and rolls back an update that fails its check. `--repair` fixes only what is broken, from the newest valid backup.
+Inside the lab, `farseed-lab-install TOOL...` stands in for the official installers. It keeps user settings, copies an existing file to `FILE.bak-YYYYMMDDTHHMMSSZ` before changing it, and rolls back an update that fails its check. `--repair` fixes only what is broken, from the newest valid backup. `--backup` copies every tool's settings to a new `~/.farseed/backups/YYYYMMDDTHHMMSSZ` that only the login user can read, `--backups` lists them, and `--restore NAME` (or `latest`) puts them back. A restore first copies the settings it replaces to `YYYYMMDDTHHMMSSZ-before-restore` and rolls a tool back if its check fails.
 
 Ctrl-C stops the fixture and removes its container. Once the image and pinned web dependencies are cached, `scripts/dev-lab.sh smoke` verifies the SSH pin, key handoff, privileged command, browser delivery through the local relay, both faults, recovery and teardown with loopback traffic.
 
@@ -102,11 +103,19 @@ A machine behind home Wi-Fi or NAT needs no public IP. Set up a relay you run yo
 
 Use **Show public keys** to get the machine's SSH line and add it to the login's `authorized_keys`. After setup, end the work session. Open the machine in **Your machines** to check health, diagnose and repair, or manage tools. Its earlier tasks stay in the vault.
 
+With several machines, each card in **Your machines** shows the machine's health, its verified tools and default assistant, whether it is reached directly or through a relay, and any work that is running or paused. Each machine keeps its own selected goal and open sections while you switch between them.
+
+**Settings backups** on a machine's page copies the AI tools' settings to `~/.farseed/backups/` on that machine, and restores them after you approve the exact backup. A backup stays on the machine and its contents are never shown in the page.
+
+**Remove server from list**, under **Settings & technical details**, hides a machine on this phone only. Before you confirm, it lists what is left for you to clean up: the `farseed-relay agent` service and its `[[agent]]` entry on your relay, the phone's line in `authorized_keys`, and any AI key to revoke. Nothing on the machine is changed, and **Removed servers** in **Vault settings** brings it back.
+
 `node scripts/check-m5-bundle.mjs` pairs the disposable Docker machine through a local `farseed-relay` and its reverse connector (see [Self-host the relay](docs/open-relay.md)), installs the Standard AI Bundle as offline probes, checks each tool's status on the machine page, breaks and repairs Hermes twice and confirms a wrong host-key pin is refused. `node scripts/check-m5-flows.mjs` walks the page's screens offline in both themes at phone size and fails on errors, overflow, low contrast, competing primary actions or dead ends.
 
 `node scripts/check-m6-distros.mjs` runs disposable Debian, Ubuntu and Arch machines behind one relay. On each it installs the bundle over existing user settings, checks backups, re-runs and rollback, breaks settings, services and binaries, and confirms that a health check withdraws only the broken tools and that an approved repair restores them. It also fails one lab on purpose to check the teardown. It takes about six minutes.
 
 `node scripts/check-m7-relay-ops.mjs` pairs a disposable home server behind NAT through a local relay. It stops the connector and then the relay, checks that the page names each with its next step, restarts the relay in the middle of a setup and after an outage, and confirms that the connector and the page return and finish verified work.
+
+`node scripts/check-m8-day2-fleet.mjs` pairs two disposable servers, one of them behind NAT, through one local relay. It checks that each card and machine page keeps its own status, tools and open sections, takes a settings backup, wipes settings and restores them after approval, shows the recovery phrase again, locks and reloads, and removes a server from the list and restores it. It first walks the same screens offline in both themes.
 
 `node scripts/check-m3-day2.mjs` pairs the disposable Docker machine, delivers its demo service, breaks the port configuration, and approves and verifies a repair. It runs a fresh health check and checks container cleanup. The lab simulates charges and uses 0 sat.
 
