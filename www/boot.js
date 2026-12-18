@@ -874,6 +874,50 @@ const rawDetails = (parent, value, identity) => {
   details.append(summary, text); parent.append(details);
   return details;
 };
+// One command's output as a person reads it: the exit status as a pill, each stream on its own,
+// long output folded to twelve lines, a copy button, and a plain note when the page holds only
+// the first part of a stream.
+const OUTPUT_FOLD_LINES = 12;
+const exitPill = (parent, content) => {
+  const status = content?.exit_status;
+  const word = commandResultWord(content);
+  const pill = document.createElement('span');
+  pill.className = 'pill'; pill.dataset.exitStatus = Number.isInteger(status) ? String(status) : '';
+  pill.dataset.tone = status === 0 ? 'ok' : Number.isInteger(status) ? 'err' : 'warn';
+  pill.textContent = Number.isInteger(status) ? `Exit ${status}` : word === 'result unknown' ? 'Result unknown' : 'Still running';
+  parent.append(pill);
+  return pill;
+};
+const outputStream = (parent, name, text, truncated) => {
+  const block = document.createElement('div'); block.dataset.outputStream = name;
+  paragraph(block, name === 'stdout' ? 'Output' : 'Error output');
+  const output = document.createElement('pre'); output.dataset.commandOutput = ''; output.textContent = text; block.append(output);
+  if (truncated) paragraph(block, 'Showing the first 1,024 characters of this output.').dataset.outputTruncated = '';
+  const lines = text.replace(/\n$/, '').split('\n').length;
+  const actions = document.createElement('div'); actions.className = 'output-actions';
+  if (lines > OUTPUT_FOLD_LINES) {
+    output.dataset.folded = '';
+    const more = document.createElement('button'); more.type = 'button'; more.dataset.outputMore = '';
+    const label = () => { more.textContent = 'folded' in output.dataset ? `Show all ${lines} lines` : `Show the first ${OUTPUT_FOLD_LINES} lines`; };
+    more.addEventListener('click', () => {
+      if ('folded' in output.dataset) delete output.dataset.folded; else output.dataset.folded = '';
+      label();
+    });
+    label();
+    actions.append(more);
+  }
+  if (text) {
+    const copy = document.createElement('button'); copy.type = 'button'; copy.dataset.outputCopy = ''; copy.textContent = 'Copy';
+    copy.setAttribute('aria-label', name === 'stdout' ? 'Copy output' : 'Copy error output');
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; }
+      catch { copy.textContent = 'Copy unavailable'; }
+    });
+    actions.append(copy);
+  }
+  if (actions.childElementCount) block.append(actions);
+  parent.append(block);
+};
 const detailFold = (parent, label, identity) => {
   const details = document.createElement('details');
   details.dataset.foldKey = JSON.stringify(identity);
@@ -1494,12 +1538,10 @@ const renderCommandResult = (result) => {
   }
   if (result.optional_report) paragraph(card, 'Checks the AI wrote — not part of Delivered');
   paragraph(card, `Command ${commandResultWord(result)}.${result.historical ? ' This is a saved result; it does not allow any new action.' : ''}`);
+  exitPill(card, result);
   const details = rawDetails(card, {call: result.call, job: result.job, exit_status: result.exit_status}, ['command-result', result.call]);
   details.hidden = false;
-  for (const field of ['stdout', 'stderr']) {
-    paragraph(details, field === 'stdout' ? 'Output' : 'Error output');
-    const output = document.createElement('pre'); output.dataset.commandOutput = ''; output.textContent = result[field] ?? ''; details.append(output);
-  }
+  for (const field of ['stdout', 'stderr']) outputStream(details, field, result[field] ?? '', result[`${field}_truncated`] === true);
   const previous = slot.querySelector(`[data-command-result="${Number(result.call)}"]`);
   if (previous) previous.replaceWith(card); else slot.append(card);
 };
@@ -2133,6 +2175,15 @@ const renderTaskCommands = (card, task, store) => {
       ? keys.find(key => key?.path === path) ?? historicalKeys.find(key => key?.path === path)
       : undefined;
     const identity = ['task', task.id, 'completed', id];
+    const ran = tool.name === 'exec' && outcome?.content;
+    if (ran && ['stdout', 'stderr'].some(field => typeof ran[field] === 'string' && ran[field])) {
+      const fold = detailFold(card, 'Output', [...identity, 'output']);
+      fold.dataset.commandOutputView = '';
+      exitPill(fold.querySelector('summary'), ran);
+      for (const field of ['stdout', 'stderr']) {
+        if (typeof ran[field] === 'string' && ran[field]) outputStream(fold, field, ran[field], ran[`${field}_truncated`] === true);
+      }
+    }
     const details = rawDetails(card, {tool: tool.name === 'done' ? {name: tool.name, arguments: {machine: tool.arguments.machine}} : tool, outcome, ...(machineKey ? {application_inference_key: machineKey} : {})}, identity);
     if (tool.name === 'request_ai_key') details.dataset.foldKey = JSON.stringify(identity);
   }

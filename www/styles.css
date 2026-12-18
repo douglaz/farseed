@@ -201,6 +201,11 @@ button, a, summary, label, input, select, textarea { touch-action: manipulation;
 a { color: var(--accent); }
 a[data-operator-link], a[data-delivered-url], [data-missing-record] button { display: block; width: 100%; margin-inline: 0; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto; max-width: 100%; padding: 12px; background: var(--surface); border-radius: 8px; font-size: .875rem; }
+/* Long command output shows twelve lines until it is opened. */
+pre[data-command-output] { line-height: 1.4; }
+pre[data-command-output][data-folded] { max-height: calc(12 * 1.4em + 12px); overflow: hidden; }
+.output-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+[data-command-output-view] summary .pill { margin-left: 8px; }
 dl { margin: 12px 0; border-inline-start: 3px solid var(--border); padding-inline-start: 12px; }
 dt { font-weight: 650; }
 dd { margin: 0 0 8px; }

@@ -387,6 +387,44 @@ const scenarios = {
     check(!visible(q('#m7-connection-help')), 'the advice closes with its task');
   },
 
+  // A command's output as it is read: the exit status, long output folded to twelve lines, a
+  // copy of the whole text, error output on its own and a note when only the first part is held.
+  async commandOutput({q, send, base, check, bundleTask, exec, message, settled}) {
+    const long = Array.from({length: 20}, (_, line) => `line ${line + 1}`).join('\n') + '\n';
+    const [id, tool, outcome] = exec('journalctl -u hermes', 3, long);
+    const task = {...bundleTask('machine-a'), completed: [
+      [id, tool, {content: {...outcome.content, stderr: 'unit failed\n', stdout_truncated: true}}], exec('hermes --version', 0, 'Hermes 1.2.0\n')]};
+    send({...base(), credit: {account: true, can_start: true}, tasks: [task],
+      poc_targets: [{machine: 'machine-a', host: 'home-lab', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)}]});
+    q(`[data-commands="${task.id}"]`).click();
+    await settled();
+    const views = [...document.querySelectorAll('[data-command-output-view]')];
+    check(views.length === 2, `each command with output has its view: ${views.length}`);
+    const [failed, fine] = views;
+    const pills = views.map(view => [view.querySelector('summary .pill').textContent, view.querySelector('summary .pill').dataset.tone]);
+    check(JSON.stringify(pills) === JSON.stringify([['Exit 3', 'err'], ['Exit 0', 'ok']]), `exit status pills: ${JSON.stringify(pills)}`);
+    const out = failed.querySelector('[data-output-stream="stdout"]'), error = failed.querySelector('[data-output-stream="stderr"]');
+    const pre = out.querySelector('pre'), more = out.querySelector('[data-output-more]');
+    check(pre.textContent === long && 'folded' in pre.dataset && more.textContent === 'Show all 20 lines', 'twenty lines are folded, and all of them are kept');
+    more.click();
+    check(!('folded' in pre.dataset) && more.textContent === 'Show the first 12 lines', 'the fold opens');
+    more.click();
+    check('folded' in pre.dataset, 'the fold closes again');
+    check(out.querySelector('[data-output-truncated]').textContent === 'Showing the first 1,024 characters of this output.', 'a cut stream says so');
+    check(error.querySelector('pre').textContent === 'unit failed\n' && !error.querySelector('[data-output-truncated]') && !error.querySelector('[data-output-more]'),
+      'error output is separate, whole and short');
+    check(!fine.querySelector('[data-output-stream="stderr"]') && !('folded' in fine.querySelector('pre').dataset), 'a short result has no fold and no empty error block');
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async text => { window.copiedOutput = text; }}});
+    out.querySelector('[data-output-copy]').click();
+    await settled();
+    check(window.copiedOutput === long && out.querySelector('[data-output-copy]').textContent === 'Copied', 'Copy takes the whole output, folded or not');
+    // A result that arrives by itself keeps both streams and gains its exit status.
+    message({command_result: {call: 7, job: 'job-7', exit_status: 0, stdout: 'ok\n', stderr: ''}});
+    const card = q('[data-command-result="7"]');
+    check(card.querySelector('.pill').textContent === 'Exit 0' && card.querySelectorAll('pre[data-command-output]').length === 2 &&
+      card.querySelectorAll('[data-output-copy]').length === 1, 'a single result shows its exit status and both streams');
+  },
+
   // Day-2 on a machine with the bundle: proven tools, repair and health plans, and back again.
   day2({q, send, base, expect, check, tap, bundleTask, backToHome}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
