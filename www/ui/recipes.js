@@ -141,19 +141,52 @@ export function recipeGuidance(action, selected) {
 // A settings backup is one directory per backup in the login user’s home, named for the UTC time
 // it was taken. Earlier backups are never replaced.
 export const backupHome = '~/.farseed/backups';
-// A backup somebody took; the copy a restore keeps of what it replaces ends in -before-restore.
-const backupPath = /\.farseed\/backups\/(\d{8}T\d{6}Z)(?![0-9A-Za-z-])/g;
+// The same read-only command before and after the operation distinguishes newly saved copies
+// from old ones. End markers let the page refuse incomplete command output.
+export const listBackups = 'home=$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6) && test -n "$home" && ' +
+  'dir="$home/.farseed/backups" && printf "Backups:\\n" && ' +
+  '{ if test -e "$dir"; then find "$dir" -regextype posix-extended -mindepth 1 -maxdepth 1 -type d ' +
+  "-regex '.*/[0-9]{8}T[0-9]{6}Z(-before-restore)?' -printf '%f\\n'; fi; } && printf 'End backups.\\n'";
 
-// The newest settings backup that a finished task’s successful command named in its output, as
-// its YYYYMMDDTHHMMSSZ name, or nothing. `tasks` are newest first.
+export function validBackupStamp(stamp) {
+  if (typeof stamp !== 'string') return false;
+  const iso = stamp.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6.000Z');
+  if (iso === stamp) return false;
+  const date = new Date(iso);
+  return Number.isFinite(date.getTime()) && date.toISOString() === iso;
+}
+
+function completedCommands(task) {
+  return (task.completed ?? []).filter(([, tool]) => tool?.name === 'exec' && tool.arguments?.machine === task.machine);
+}
+
+function backupListing(result) {
+  if (result?.exit_status !== 0 || typeof result.stdout !== 'string') return;
+  const lines = result.stdout.trimEnd().split(/\r?\n/);
+  if (lines.shift() !== 'Backups:' || lines.pop() !== 'End backups.') return;
+  return lines.filter(name => validBackupStamp(name.replace(/-before-restore$/, '')));
+}
+
+export function newSnapshot(task, undo) {
+  const lists = completedCommands(task).filter(([, tool]) => tool.arguments.command === listBackups);
+  if (lists.length < 2) return;
+  const before = backupListing(lists[0][2]?.content);
+  const after = backupListing(lists.at(-1)[2]?.content);
+  if (!before || !after) return;
+  return after.filter(name => name.endsWith('-before-restore') === undo && !before.includes(name)).sort().at(-1);
+}
+
+// Older backup goals recorded the full path instead of doing two directory reads.
+const backupPath = /(?:^|\s)(?:~|\/[^\s]*)\/\.farseed\/backups\/(\d{8}T\d{6}Z)(?=\s|$)/g;
+const backupGoal = 'Back up the settings of the AI tools';
 export function latestBackup(tasks) {
-  for (const task of tasks) {
-    if (!task?.verdict) continue;
-    const names = (task.completed ?? []).flatMap(([, tool, outcome]) =>
-      tool?.name === 'exec' && outcome?.content?.exit_status === 0 && typeof outcome.content.stdout === 'string'
-        ? [...outcome.content.stdout.matchAll(backupPath)].map(match => match[1]) : []);
-    if (names.length) return names.sort().at(-1);
-  }
+  const stamps = tasks.flatMap(task => {
+    if (!task?.goal?.startsWith(backupGoal) || !task.verdict?.startsWith('Delivered (')) return [];
+    if (task.goal.includes(listBackups)) return [newSnapshot(task, false)].filter(Boolean);
+    return completedCommands(task).flatMap(([, , outcome]) => outcome?.content?.exit_status === 0
+      ? [...(outcome.content.stdout ?? '').matchAll(backupPath)].map(match => match[1]).filter(validBackupStamp) : []);
+  });
+  return stamps.sort().at(-1);
 }
 
 const versionOutput = /\b\d+\.\d+(?:\.\d+)?\b/;

@@ -1,7 +1,7 @@
 // The scripted model for scripts/check-m6-distros.mjs and scripts/check-m8-day2-fleet.mjs. It
 // follows the page's recipes: the same checks, one command each, a repair limited to the tools
 // whose checks failed, and settings backups taken and restored by the lab's stand-in.
-import {recipes} from '../www/ui/recipes.js';
+import {listBackups, recipes, validBackupStamp} from '../www/ui/recipes.js';
 
 const identify = 'cat /etc/os-release';
 const checksFor = item => [...item.checks, ...(item.service ? [`systemctl is-active ${item.service}`] : [])];
@@ -15,13 +15,19 @@ export function distroReply(goal, calls, exec, done) {
     return command ? exec(command) : done;
   };
   if (goal.startsWith('Check this machine')) return next([identify, ...recipes.flatMap(checksFor), 'df -Pk /']);
-  if (goal.startsWith('Back up the settings')) return next([identify, 'farseed-lab-install --backup', ...recipes.flatMap(checksFor)]);
+  const checks = recipes.flatMap(checksFor);
+  const listAfter = start => next([...checks, listBackups], ran.slice(start + 1));
+  if (goal.startsWith('Back up the settings')) {
+    const backup = 'farseed-lab-install --backup >/dev/null';
+    const start = ran.findIndex(call => call.command === backup);
+    if (start < 0) return next([identify, listBackups, backup]);
+    return ran[start].exit === 0 ? listAfter(start) : done;
+  }
   if (goal.startsWith('Restore the settings')) {
-    const list = 'farseed-lab-install --backups';
-    const before = [identify, list, ...recipes.flatMap(checksFor)];
+    const before = [identify, listBackups, ...checks];
     if (before.some(command => !ran.some(call => call.command === command))) return next(before);
-    const listed = calls.find(call => call.name === 'exec' && call.arguments.command === list).result?.content?.stdout ?? '';
-    const newest = listed.trim().split('\n').filter(line => line && !line.endsWith('-before-restore')).at(-1)?.split('/').at(-1);
+    const listing = calls.find(call => call.name === 'exec' && call.arguments.command === listBackups)?.result?.content;
+    const newest = listing?.exit_status === 0 ? listing.stdout.split(/\r?\n/).filter(validBackupStamp).sort().at(-1) : undefined;
     if (!newest) return done;
     const asked = calls.find(call => call.name === 'ask_operator');
     if (!asked) {
@@ -31,7 +37,8 @@ export function distroReply(goal, calls, exec, done) {
     if (asked.result?.answer !== 'Restore backup') return done;
     const restore = `farseed-lab-install --restore ${newest}`;
     const start = ran.findIndex(call => call.command === restore);
-    return start < 0 ? exec(restore) : next(recipes.flatMap(checksFor), ran.slice(start + 1));
+    if (start < 0) return exec(restore);
+    return ran[start].exit === 0 ? listAfter(start) : done;
   }
   if (goal.startsWith('Diagnose broken services or configuration')) {
     const diagnosis = [identify, ...recipes.flatMap(checksFor)];

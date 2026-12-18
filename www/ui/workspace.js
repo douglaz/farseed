@@ -1,6 +1,6 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {latestBackup, provenTools, toolStates} from './recipes.js';
-import {connectionProblem, pairCommand, parsePairingCode} from './pairing.js';
+import {latestBackup, newSnapshot, provenTools, toolStates, validBackupStamp} from './recipes.js';
+import {connectionProblem, pairCommand, parsePairingCode, validRelayUrl} from './pairing.js';
 
 const id = name => document.getElementById(name);
 const tau = name => id('tau-' + name);
@@ -37,30 +37,27 @@ function setupTheme() {
   label();
 }
 
-// What this phone keeps about the vault's servers outside the vault, in localStorage: the names
-// removed from the list, and each server's last verified tools and settings backup. The report
-// stops carrying the tasks that proved them once newer work on another server replaces them. It
-// holds no secret and grants nothing, and a new vault starts without it.
+// One local vault per origin. Store only display preferences and derived evidence.
 const fleetKey = 'farseed-servers';
+const emptyFleet = () => ({removed: new Set(), known: new Map()});
 const toolIds = tools.map(tool => tool.id);
-function readFleet() {
-  const fleet = {removed: new Set(), known: new Map()};
+function readFleet(vault) {
+  const fleet = emptyFleet();
   try {
-    const saved = JSON.parse(localStorage.getItem(fleetKey)) ?? {};
+    const saved = JSON.parse(localStorage.getItem(fleetKey));
+    if (saved?.vault !== vault) {
+      localStorage.removeItem(fleetKey);
+      return fleet;
+    }
     for (const name of Array.isArray(saved.removed) ? saved.removed : []) if (typeof name === 'string') fleet.removed.add(name);
     for (const [name, entry] of Object.entries(saved.known ?? {})) {
       const proven = toolIds.filter(id => ['service', 'cli', 'failed'].includes(entry?.tools?.[id])).map(id => [id, entry.tools[id]]);
-      fleet.known.set(name, {tools: Object.fromEntries(proven), ...(/^\d{8}T\d{6}Z$/.test(entry?.backup) && {backup: entry.backup})});
+      fleet.known.set(name, {tools: Object.fromEntries(proven),
+        ...(validBackupStamp(entry?.backup) && {backup: entry.backup}),
+        ...(['direct', 'relay'].includes(entry?.route) && {route: entry.route})});
     }
   } catch { /* Unreadable or refused storage starts empty. */ }
   return fleet;
-}
-function writeFleet(fleet) {
-  try {
-    if (fleet.removed.size || fleet.known.size) {
-      localStorage.setItem(fleetKey, JSON.stringify({removed: [...fleet.removed], known: Object.fromEntries(fleet.known)}));
-    } else localStorage.removeItem(fleetKey);
-  } catch { /* The list still holds for this page. */ }
 }
 
 const rentSteps = ['rent-server', 'rent-confirm', 'rent-pay', 'ai-credit', 'installing'];
@@ -90,7 +87,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // vault is open. '' is a server that has no name yet.
   const choices = new Map();
   let shownFor = '';
-  let fleet = readFleet();
+  let fleet = emptyFleet();
+  let vault;
   let notice = '';
   let reviewingKeys = false;
   let report = {};
@@ -102,6 +100,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let draft;
   let startAttempt;
   let enrollment;
+  let pendingRoute;
+  let relayEdited = false;
   let reviewRequested = false;
   let reopening = true;
   let topUp = false;
@@ -117,7 +117,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let relayBeforeCode;
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
-  const draftGoal = () => draft && goalText(draft.action, draft.tools, draft.extra);
+  const draftGoal = () => draft && draft.machine === machine ? goalText(draft.action, draft.tools, draft.extra) : undefined;
   const funded = () => report.credit?.can_start || report.poc_configuration?.key_set;
   const waiting = () => waitingStates.includes(report.lifecycle_state);
   const purchase = () => report.procurement ?? {};
@@ -151,6 +151,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const states = name => toolStates(fullTasks(name), checksPassed, known(name).tools);
   // A server with open work is never hidden: its session would run unseen.
   const removed = name => fleet.removed.has(name) && !work(name).session;
+  const removalBlock = () => work(machine).session ? 'End the open work session first. Its work would continue unseen.'
+    : waiting() ? 'Wait for the vault to finish checking saved work.' : '';
+
+  function writeFleet() {
+    if (!vault) return false;
+    try {
+      localStorage.setItem(fleetKey, JSON.stringify({vault, removed: [...fleet.removed], known: Object.fromEntries(fleet.known)}));
+      return true;
+    } catch { return false; }
+  }
 
   function remember() {
     let changed = false;
@@ -158,16 +168,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     for (const name of saved) {
       const full = fullTasks(name);
       const backup = [latestBackup(full), known(name).backup].filter(Boolean).sort().at(-1);
-      const entry = {tools: Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how])), ...(backup && {backup})};
+      const route = pendingRoute?.name === name ? pendingRoute.route : known(name).route;
+      const entry = {tools: Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how])), ...(backup && {backup}), ...(route && {route})};
       if (JSON.stringify(entry) === JSON.stringify(known(name))) continue;
       changed = true;
       fleet.known.set(name, entry);
     }
     // Reconciling can withhold the list for a moment; only a list that is there retires a name.
     for (const names of saved.size && !waiting() ? [fleet.removed, fleet.known] : []) {
-      for (const name of [...names.keys()]) if (!saved.has(name)) changed = names.delete(name);
+      for (const name of [...names.keys()]) if (!saved.has(name)) { names.delete(name); changed = true; }
     }
-    if (changed) writeFleet(fleet);
+    if (changed) writeFleet();
   }
 
   function showChoices(saved) {
@@ -258,6 +269,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const relay = relayBeforeCode ?? tau('poc-relay').value;
       relayBeforeCode = undefined;
       pairingForm.reset();
+      relayEdited = false;
       tau('poc-relay').value = pairRelay.value = relay;
       clearPairing();
       showPairCommand();
@@ -323,11 +335,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     go('ai-credit');
   });
   id('m8-remove-confirm').addEventListener('click', () => {
-    if (!ready || !target(machine) || work(machine).session) return;
+    if (!ready || !target(machine) || removalBlock()) return;
     fleet.removed.add(machine);
-    writeFleet(fleet);
+    const saved = writeFleet();
     view = 'home';
-    notice = `${machine} was removed from this list. To bring it back, open Vault settings below.`;
+    notice = `${machine} was removed from this list. To bring it back, open Vault settings below.` +
+      (saved ? '' : ' This change lasts until you lock or reload.');
     refresh();
   });
   id('m4-pair-goal-next').addEventListener('click', () => {
@@ -410,6 +423,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m2-copy-status').textContent = '';
     id('m4-pair-error').textContent = '';
   }
+  tau('poc-relay').addEventListener('input', () => { relayEdited = true; });
   pairingCode.addEventListener('input', () => {
     clearPairing();
     try {
@@ -499,6 +513,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         draft = undefined;
         startAttempt = undefined;
         enrollment = undefined;
+        pendingRoute = undefined;
         activeSessionIdentity = undefined;
         reviewRequested = false;
         topUp = false;
@@ -512,15 +527,22 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         pairingCode.value = '';
         clearPairing();
         updatePairAccess();
-        // Without a vault there are no servers to remember: a new vault starts clean.
-        if (store.state === 'none' && (fleet.removed.size || fleet.known.size)) {
-          fleet = {removed: new Set(), known: new Map()};
-          writeFleet(fleet);
+        vault = undefined;
+        fleet = emptyFleet();
+        relayBeforeCode = undefined;
+        relayEdited = false;
+        if (store.state === 'none') {
+          try { localStorage.removeItem(fleetKey); } catch { /* Storage is unavailable. */ }
         }
+        for (const name of ['m2-machine-name', 'm2-machine-summary', 'm2-machine-latest', 'm2-machine-tools',
+          'm2-active-work', 'm4-server-connection', 'm8-backup-latest', 'remove-server-title',
+          'm8-remove-summary', 'm8-remove-steps', 'm8-remove-keys']) id(name)?.replaceChildren();
+        delete id('m8-remove-steps').dataset.shown;
       }
       return;
     }
     remember();
+    if (pendingRoute && target(pendingRoute.name)) pendingRoute = undefined;
 
     if (enrollment && target(enrollment)) {
       machine = enrollment;
@@ -530,7 +552,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       updatePairAccess();
       view = 'pair-goal';
     }
-    if (store.page_error_step === 'machine' && (store.error || store.store_error)) enrollment = undefined;
+    if (store.page_error_step === 'machine' && (store.error || store.store_error)) {
+      enrollment = pendingRoute = undefined;
+    }
     if (reviewRequested && store.provider_selection_reviewed) {
       reviewRequested = false;
       view = 'rent-confirm';
@@ -626,21 +650,31 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       : selected.map(tool => tool.name).join(', ');
   }
 
+  function snapshotFinding(task, action = goalAction(task?.goal)) {
+    if (task?.summary || !task?.verdict?.startsWith('Delivered (')) return;
+    if (action === 'restore' && !newSnapshot(task, true)) return 'The checks did not confirm a new before-restore copy.';
+    if (action === 'backup' && !latestBackup([task])) return 'The checks did not confirm a new settings backup.';
+  }
+
   function serverStatus(name) {
     const {session, task} = work(name);
     const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
     if (purchaseOpen() && (purchase().machine === name || !name)) return ['Purchase in progress', 'warn'];
     if (session && task?.status === 'paused' && !verdict) return ['Paused', 'warn'];
     if (session && !verdict) return ['Working', 'rec'];
-    if (verdict?.startsWith('Delivered (')) return ['Healthy', 'ok'];
+    if (verdict?.startsWith('Delivered (') && !snapshotFinding(task)) return ['Healthy', 'ok'];
     if (verdict) return ['Needs attention', 'warn'];
     return ['Setup pending', 'warn'];
   }
 
-  // How the page reaches a server: through a relay its pairing code named, or the default route.
+  function route(server) {
+    return rented(server.machine) ? 'direct' : known(server.machine).route ?? (!server.relay ? 'direct' : undefined);
+  }
+
   function reach(server) {
-    if (!server?.relay || server.relay === defaultRelay?.()) return 'Direct SSH';
-    return `Via relay ${server.relay.slice('wss://'.length).split('/')[0]}`;
+    const kind = route(server);
+    if (kind === 'relay' && validRelayUrl(server.relay)) return `Via relay ${new URL(server.relay).host}`;
+    return kind === 'direct' ? 'Direct SSH' : 'SSH route unrecorded';
   }
 
   // The verified tools and the default assistant, in one line.
@@ -703,8 +737,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         restore.setAttribute('aria-label', `Restore ${name}`);
         restore.addEventListener('click', () => {
           fleet.removed.delete(name);
-          writeFleet(fleet);
-          notice = `${name} is back in your list.`;
+          const saved = writeFleet();
+          notice = `${name} is back in your list.` + (saved ? '' : ' This change lasts until you lock or reload.');
           refresh();
         });
       }
@@ -726,7 +760,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m2-machine-live').textContent = status;
     id('m2-machine-live').dataset.tone = tone;
     const latest = id('m2-machine-latest');
-    latest.textContent = outcome?.verdict ? `Latest check · ${outcome.verdict}` : '';
+    latest.textContent = snapshotFinding(outcome) ?? (outcome?.verdict ? `Latest check · ${outcome.verdict}` : '');
     latest.hidden = !latest.textContent;
     id('m4-server-connection').textContent = server ? `Host: ${server.host}:${server.port}\nTrusted Ed25519 fingerprint: ${server.pin}` : '';
     const initial = needsInitialGoal();
@@ -770,14 +804,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function renderRemoval() {
     const server = target(machine);
     if (!server) return;
-    const {session} = work(machine);
     const address = `${server.host}:${server.port}`;
+    const kind = route(server);
     id('remove-server-title').textContent = `Remove ${machine}?`;
     id('m8-remove-summary').textContent = `${server.host} · ${server.user} · ${reach(server)}`;
     const steps = [
-      reach(server) === 'Direct SSH'
-        ? 'If it connects through a relay you run, stop farseed-relay agent on the server and remove its [[agent]] entry from the relay’s configuration.'
-        : `On the server, stop farseed-relay agent. In your relay’s configuration, remove the server’s [[agent]] entry and ${address} from this browser’s [[client]] destinations, then restart the relay.`,
+      kind === 'relay' && `On the server, stop farseed-relay agent. In your relay’s configuration, remove the server’s [[agent]] entry and ${address} from this browser’s [[client]] destinations, then restart the relay.`,
+      !kind && 'If you configured a relay connector for this server, stop farseed-relay agent and remove its [[agent]] entry and client destination from your relay.',
       `On the server, remove this vault’s line from ~/.ssh/authorized_keys for ${server.user}, so this phone can no longer sign in.`,
       rented(machine) && 'A rented server keeps running until its paid period ends. Removing it here cancels nothing with the provider.',
     ].filter(Boolean);
@@ -797,8 +830,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       placed > 0 && `${placed === 1 ? 'An AI key' : `${placed} AI keys`} created for this server’s tools ${placed === 1 ? 'stays' : 'stay'} on it and can spend up to ${placed === 1 ? 'its' : 'their'} limit until revoked. Removing the server here revokes nothing.`,
     ].filter(Boolean).join(' ');
     id('m8-review-keys').hidden = !(leftover?.count > 0 || leftover?.incomplete);
-    id('m8-remove-blocked').textContent = session ? 'End the open work session first. Its work would continue unseen.' : '';
-    id('m8-remove-confirm').disabled = Boolean(session);
+    const blocked = removalBlock();
+    id('m8-remove-blocked').textContent = blocked;
+    id('m8-remove-confirm').disabled = Boolean(blocked);
   }
 
   // Why the server could not be reached and what to do next, above the task's own details.
@@ -824,9 +858,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
 
   function renderWork() {
     const {session, task: latest} = workOutcome(machine);
-    const passed = latest?.verdict?.startsWith('Delivered (');
     // A reopened session has no draft: its saved goal names the action.
-    const action = draft?.action ?? goalAction(session?.goal?.text ?? latest?.goal);
+    const action = goalAction(session?.goal?.text) ?? (draft?.machine === machine ? draft?.action : undefined) ?? goalAction(latest?.goal);
+    const finding = snapshotFinding(latest, action);
+    const passed = latest?.verdict?.startsWith('Delivered (') && !finding;
     id('installing-title').textContent = ({
       repair: 'Diagnose & repair', health: 'Check server health', manage: 'Manage tools',
       backup: 'Back up settings', restore: 'Restore settings',
@@ -851,10 +886,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     ];
     statuses.forEach((status, index) => pill(rows[index].lastElementChild, ...status));
     renderConnectionHelp(problem);
-    id('ready-title').textContent = ({
+    id('ready-title').textContent = finding ? `Review ${machine}’s settings checks` : ({
       health: `${machine} passed its health check`, backup: `${machine} settings are backed up`, restore: `${machine} settings are restored`,
     })[action] ?? `${machine} is ready!`;
-    id('m4-verdict').textContent = latest?.verdict ?? '';
+    pill(id('m4-verdict'), finding ?? latest?.verdict ?? '', finding ? 'warn' : 'ok');
     const verified = id('m4-verified-tools');
     if (view === 'ready') {
       verified.replaceChildren();
@@ -1051,7 +1086,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       path = 'rent';
       if (view === 'rent-confirm') setGoal('bundle');
     },
-    enroll(name) {
+    setDefaultRelay(value) {
+      if (relayEdited) return;
+      if (relayBeforeCode !== undefined) relayBeforeCode = value;
+      else tau('poc-relay').value = value;
+    },
+    setVault(value) {
+      if (vault === value || !/^[A-Za-z0-9_-]{22}$/.test(value)) return;
+      vault = value;
+      fleet = readFleet(vault);
+    },
+    enroll(name, relay) {
       if (target(name)) {
         pairName.setCustomValidity(fleet.removed.has(name) ? 'A removed server has this name. Restore it from Vault settings, or choose a new name.'
           : 'Server name already in use. Choose a new name.');
@@ -1062,6 +1107,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         if (enrollment) return false;
         enrollment = name;
       }
+      const customRelay = relayBeforeCode !== undefined || relayEdited || relay !== defaultRelay?.();
+      pendingRoute = {name, route: customRelay ? 'relay' : 'direct'};
       return true;
     },
     startWork(name) {

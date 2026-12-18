@@ -54,7 +54,8 @@ function flowKit() {
   // Reports go through the page's real worker message path, to the worker it started last.
   const message = data => workers.at(-1).onmessage({data});
   const send = report => {
-    const {state, ...rest} = structuredClone(report);
+    if (report.state === 'unlocked') message({fleet_vault: report.vault ?? 'A'.repeat(22)});
+    const {state, vault, ...rest} = structuredClone(report);
     message({store: {store_state: state, ...rest}});
   };
   // The locking worker acknowledges, the page starts the next one, and the vault reports locked.
@@ -316,7 +317,7 @@ const scenarios = {
     enter('farseed-pair-v1:broken');
     check(q('#m2-pair-status').textContent.includes('Check the pairing code'), 'a malformed code is explained');
     expect('pair-connect', 'malformed code');
-    enter(code(machine));
+    enter(code({...machine, relay: 'wss://default.example/'}));
     q('#tau-poc-machine').value = 'paired-a';
     q('#tau-poc-elevation').value = 'sudo -n';
     tap('#m4-pair-next');
@@ -327,13 +328,14 @@ const scenarios = {
     tap('#tau-poc-target-form button[type=submit]');
     check(posted().some(request => request?.request?.poc_enroll?.target?.machine === 'paired-a' || request?.poc_enroll?.target?.machine === 'paired-a'),
       'saving posts the enrollment');
-    send({...report, poc_targets: [{machine: 'paired-a', host: 'home-lab', port: 22, user: 'farseed', pin: machine.pin}]});
+    send({...report, poc_targets: [{...machine, machine: 'paired-a', relay: 'wss://default.example/'}]});
     expect('pair-goal', 'machine saved');
     tap('#m4-pair-goal-next');
     expect('ai-credit', 'goal chosen without credit');
     tap('#m4-back');
     expect('pair-goal', 'back to the goal');
     backToHome('pairing');
+    check(q('[data-server-reach]').textContent === 'home-lab · Via relay default.example', 'the relay explicitly supplied at pairing is remembered');
   },
 
   // A connection that failed explains itself with next steps and Resume, never the raw reason.
@@ -464,6 +466,8 @@ const scenarios = {
         {machine: 'machine-b', host: 'b.lan', port: 22, user: 'farseed', pin: pin('B'), latest_work: {status: 'complete', verdict: delivered}},
         {machine: 'machine-c', host: 'c.lan', port: 22, user: 'farseed', pin: pin('C')},
         {machine: 'machine-d', host: 'd.lan', port: 22, user: 'farseed', pin: pin('D')}]};
+    localStorage.setItem('farseed-servers', JSON.stringify({vault: 'A'.repeat(22),
+      known: {'machine-a': {route: 'relay'}}}));
     send(report);
     expect('installing', 'the open session reopens');
     backToHome('open session');
@@ -531,6 +535,18 @@ const scenarios = {
     check(cards()['machine-a'][2] === proven && cards()['machine-b'][2] === proven, `verified tools outlive the lock: ${JSON.stringify(cards())}`);
     tap('[data-machine-name="machine-a"]');
     check(!q('#m8-backups').open && pills() === JSON.stringify(['service', 'service', 'cli', 'cli', '']), 'machine-a after the lock');
+    relock();
+    send({...later, vault: 'B'.repeat(22), sessions: [], tasks: [heading]});
+    expect('home', 'different vault with the same machine names');
+    check(cards()['machine-a'][1] === 'home-lab · SSH route unrecorded' &&
+      cards()['machine-b'][2] === 'No AI tools verified yet', 'route and evidence are scoped to the original vault');
+    for (const method of ['getItem', 'setItem', 'removeItem']) {
+      Storage.prototype[method] = () => { throw new DOMException('Storage refused', 'SecurityError'); };
+    }
+    relock();
+    send({...later, sessions: [], tasks: [bundleTask('machine-a')]});
+    expect('home', 'storage refused');
+    check(cards()['machine-a'][2] === proven, 'live task evidence works with storage refused');
   },
 
   // Settings backups on the machine page: out of the quick actions, with their own plans.
@@ -555,9 +571,10 @@ const scenarios = {
       tap('#m4-back');
       expect('machine-detail', `back from ${action}`);
     }
-    const goal = 'Back up the settings of the AI tools on this machine, so they can be put back after a risky change.';
+    const goal = goalText('backup', [], '');
+    const listing = (...names) => exec(listBackups, 0, ['Backups:', ...names, 'End backups.', ''].join('\n'));
     const saved = {...bundleTask('machine-a', 'backup-a'), goal, completed: [
-      exec('farseed-lab-install --backup', 0, '/home/farseed/.farseed/backups/20261218T014000Z\n')]};
+      listing('20261217T014000Z'), listing('20261218T014000Z', '20261231T030000Z-before-restore', '20261301T000000Z', '20261217T014000Z')]};
     send({...report, tasks: [saved, bundleTask('machine-a')]});
     expect('machine-detail', 'backup taken');
     check(q('#m8-backup-latest').textContent === 'Last backup: 2026-12-18 01:40 UTC.', q('#m8-backup-latest').textContent);
@@ -574,6 +591,16 @@ const scenarios = {
     tap('#m4-back');
     expect('home', 'home with open work');
     check(q('[data-machine-name="machine-a"] [data-server-work]').textContent === 'Work session open · Back Up Settings', 'the card names the open work');
+    const restore = goalText('restore', [], '');
+    const undo = '20261218T015000Z-before-restore';
+    const result = {...bundleTask('machine-a', 'restore-a', 'live'), goal: restore};
+    tap('[data-machine-name="machine-a"]');
+    expect('installing', 'return to the open work');
+    send({...report, sessions: [{...live, goal: {text: restore}}], tasks: [{...result, completed: [listing(undo), listing(undo)]}]});
+    expect('ready', 'restore health passed with only an old undo copy');
+    check(q('#m4-verdict').textContent.includes('did not confirm a new before-restore copy'), 'old copy cannot confirm the restore');
+    send({...report, sessions: [{...live, goal: {text: restore}}], tasks: [{...result, completed: [listing(), listing(undo)]}]});
+    check(q('#ready-title').textContent === 'machine-a settings are restored', 'a verified new undo copy confirms restore');
   },
 
   // Removing a server from the list: reminders first, nothing sent anywhere, and a way back.
@@ -583,6 +610,8 @@ const scenarios = {
       poc_targets: [{machine: 'machine-a', host: 'home-lab', port: 22, user: 'farseed', pin: pin('A'), relay: 'wss://relay.example.org/farseed/',
         application_inference_keys: [{application: 'Hermes Agent'}]},
       {machine: 'machine-b', host: '192.0.2.10', port: 22, user: 'arch', pin: pin('B')}]};
+    localStorage.setItem('farseed-servers', JSON.stringify({vault: 'A'.repeat(22),
+      known: {'machine-a': {route: 'relay'}}}));
     send(report);
     tap('[data-machine-name="machine-a"]');
     tap('#m2-task-logs summary');
@@ -633,7 +662,7 @@ const scenarios = {
     tap('#m2-task-logs summary');
     tap('#m8-remove');
     expect('remove-server', 'rented server');
-    check(q('#m8-remove-steps').innerText.includes('cancels nothing with the provider') && q('#m8-remove-steps').innerText.includes('If it connects through a relay you run'),
+    check(q('#m8-remove-steps').innerText.includes('cancels nothing with the provider') && !q('#m8-remove-steps').innerText.includes('farseed-relay agent'),
       'a rented server keeps its own reminders');
     tap('#m8-remove-confirm');
     expect('home', 'no servers listed');
@@ -733,6 +762,14 @@ for (const name of chosen) assert.ok(scenarios[name], `unknown scenario ${name};
 const names = chosen.length ? chosen : Object.keys(scenarios);
 const directory = await mkdtemp(join(tmpdir(), 'm5-flows-'));
 const browser = await launchBrowser(directory);
+let closing;
+const close = () => closing ??= (async () => {
+  await browser.close();
+  await rm(directory, {recursive: true, force: true, maxRetries: 5});
+})();
+const signals = ['SIGINT', 'SIGTERM'];
+const interrupted = signal => close().then(() => process.exit(signal === 'SIGINT' ? 130 : 143));
+for (const signal of signals) process.on(signal, interrupted);
 const failures = [];
 try {
   const sources = await pageSources();
@@ -775,8 +812,8 @@ globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.l
     }
   }
 } finally {
-  await browser.close();
-  await rm(directory, {recursive: true, force: true, maxRetries: 5});
+  await close();
+  for (const signal of signals) process.off(signal, interrupted);
 }
 assert.deepEqual(failures, [], failures.join('\n'));
 console.log(`check-m5-flows: ${names.length} scenarios passed in both themes`);

@@ -101,9 +101,10 @@ const publishDefaults = (material, accepted) => {
   }
   providerConfigured = true;
   deploymentRelay = material.fields.relay_url;
-  for (const [id, field] of [['provider-origin', 'provider_origin'], ['provider-relay', 'relay_url'], ['poc-relay', 'relay_url'], ['poc-endpoint', 'chat_endpoint'], ['poc-model', 'model'], ['credit-amount', 'topup_sat']]) {
+  for (const [id, field] of [['provider-origin', 'provider_origin'], ['provider-relay', 'relay_url'], ['poc-endpoint', 'chat_endpoint'], ['poc-model', 'model'], ['credit-amount', 'topup_sat']]) {
     if ($(id) && !defaultsEdited.has(id) && !providerReviewToken) $(id).value = material.fields[field];
   }
+  workspace.setDefaultRelay(deploymentRelay);
   updateInferenceFacts();
   updateCreditAmount(renderedReport?.credit);
   $('defaults-status').textContent = 'Deployment defaults loaded. Public fields remain editable; review and approval use the displayed values.';
@@ -3551,6 +3552,8 @@ $('provider-resume').addEventListener('click', () => providerRequest({action: 'r
 $('provider-invoice').addEventListener('click', () => providerRequest({action: 'initial_invoice', billing: providerDisplayedBilling}));
 const clearPocInputs = () => {
   pocKeySubmission = null;
+  defaultsEdited.delete('poc-relay');
+  $('poc-relay').value = deploymentRelay ?? '';
   providerMachineTyped = false;
   rawFoldChoices.clear();
   endedSessionFolds.clear();
@@ -3809,7 +3812,7 @@ $('poc-inference-form').addEventListener('submit', event => {
 });
 $('poc-target-form').addEventListener('submit', event => {
   event.preventDefault();
-  if (!workspace.enroll($('poc-machine').value)) return;
+  if (!workspace.enroll($('poc-machine').value, $('poc-relay').value)) return;
   worker.postMessage({ poc_enroll: {
     target: {
       machine: $('poc-machine').value, relay: $('poc-relay').value,
@@ -3915,6 +3918,10 @@ const start = () => {
       data = { store: { store_state: state, ...(error ? { store_error: error } : {}), ...(reason ? { store_reason: reason } : {}), ...rest } };
     }
     if (worker !== current) return;
+    if (typeof data.fleet_vault === 'string') {
+      workspace.setVault(data.fleet_vault);
+      return;
+    }
     if ('credit_leftover' in data) {
       // Only redraw the credit step when showing or clearing a leftover-key line.
       if (renderedReport?.state !== 'unlocked' || !renderedReport.credit) return;

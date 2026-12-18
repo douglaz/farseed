@@ -289,6 +289,17 @@ const presentationReport = (report, step, marks = null) => {
 };
 // Publish a completed read even if its empty result clears an earlier incomplete warning.
 const leftoverLine = async () => { const line = await leftover_read(); if (line) postMessage({credit_leftover: JSON.parse(line)}); };
+// This random public ID scopes phone-only preferences. The writer lock is already held.
+async function publishFleetVault() {
+  try {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle('tau-web-store');
+    const envelope = await (await dir.getFileHandle('envelope.json')).getFile();
+    if (envelope.size > 1024) return;
+    const {id} = JSON.parse(await envelope.text());
+    if (!retirementRequested && /^[A-Za-z0-9_-]{22}$/.test(id)) postMessage({fleet_vault: id});
+  } catch { /* The vault works without persistent fleet preferences. */ }
+}
 const reportStore = (report, generation = publication_generation(), session = '', step = 'store', paymentTimerReport = false, marks = null) => {
   report = presentationReport(report, step, marks);
   const value = unlockJson(marks, JSON.parse, report);
@@ -698,6 +709,8 @@ onmessage = async ({ data: envelope }) => {
     return;
   }
   else return;
+  if ((data.create || data.unlock || data.seed_backup_redisplay) &&
+      unlockJson(unlockMarks, JSON.parse, report).state === 'unlocked') await publishFleetVault();
   Object.assign(wake, {generation:publication_generation(), identity:unlockJson(unlockMarks, JSON.stringify, unlockJson(unlockMarks, JSON.parse, report).procurement?.identity)});
   await reportStore(report, generation, session, step, false, unlockMarks);
   const result = unlockJson(unlockMarks, JSON.parse, report);
