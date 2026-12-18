@@ -8,9 +8,11 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {appendFile, cp, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer as createProxy} from 'node:http';
+import {createServer as createHTTPS} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {gzipSync} from 'node:zlib';
 import {leftovers, pass, root, runCheck} from './bundle-lab.mjs';
 import {launchBrowser} from './offline-page.mjs';
 import {bundleFiles, checkBundle, inspectOrigin, loopbackCertificate, policy, serveBundle} from './release-origin.mjs';
@@ -88,10 +90,13 @@ async function brokenHostsAreRefused(tls) {
       /^index\.html: in its Content-Security-Policy header, the policy differs from ARC-33 in script-src/],
     ['a second policy beside the right one', only('worker.js', headers => ({...headers, 'Content-Security-Policy': [policy, "default-src 'none'"]})),
       /^worker\.js: in its Content-Security-Policy header, more than one policy is sent/],
-    ['a worker cached for a year', only('worker.js', headers => ({...headers, 'Cache-Control': 'public, max-age=31536000, immutable'})), /^worker\.js: Cache-Control is "public/],
+    ['a repeated directive whose first value is weaker', only('worker.js', headers => ({...headers,
+      'Content-Security-Policy': "script-src https:; " + policy})), /^worker\.js: in its Content-Security-Policy header, a policy directive is repeated$/],
+    ['a compressed worker without Vary', only('worker.js', without('Vary')), /^worker\.js: compressed response lacks Vary: Accept-Encoding$/],
+    ['a worker cached for a year', only('worker.js', headers => ({...headers, 'Cache-Control': 'public, max-age=31536000, immutable'})), /^worker\.js: unsafe Cache-Control/],
     ['nothing to revalidate with', only('boot.js', without('ETag')), /^boot\.js: no ETag or Last-Modified/],
     ['WebAssembly sent as a download', only('pkg/tau_web_bg.wasm', headers => ({...headers, 'Content-Type': 'application/octet-stream'})),
-      /^pkg\/tau_web_bg\.wasm: Content-Type is "application\/octet-stream"/],
+      /^pkg\/tau_web_bg\.wasm: wrong Content-Type; expected application\/wasm/],
     ['any site may read the files', headers => ({...headers, 'Access-Control-Allow-Origin': '*'}), /Access-Control-Allow-Origin is \*/],
   ];
   for (const [what, alter, expected] of cases) {
@@ -102,6 +107,50 @@ async function brokenHostsAreRefused(tls) {
     } finally { host.close(); }
   }
   pass(`a host is refused for each broken header alone: ${cases.map(([what]) => what).join('; ')}`);
+}
+
+async function originBoundaries(tls) {
+  const hidden = 'untrusted-value-should-stay-private';
+  const paths = [];
+  const host = createHTTPS(tls, (req, res) => {
+    paths.push(req.url);
+    assert.equal(req.method, 'GET');
+    assert.equal(req.headers.host, authority);
+    if (req.url === '/prefix/') {
+      res.writeHead(302, {Location: `http://127.0.0.1/other?${hidden}`}).end();
+    } else if (req.url === '/prefix/worker.js') {
+      res.writeHead(200, {'Content-Length': String(64 * 1024 * 1024 + 1)}).end();
+    } else if (req.url === '/prefix/poc-defaults.json') {
+      res.writeHead(200, {'Content-Encoding': 'gzip'}).end(gzipSync(Buffer.alloc(65537)));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  host.listen(0, '127.0.0.1');
+  await once(host, 'listening');
+  const authority = `127.0.0.1:${host.address().port}`;
+  const prefix = `https://${authority}/prefix/`;
+  try {
+    const tlsFailure = await inspectOrigin(prefix);
+    assert.ok(tlsFailure.problems[0].includes('HTTPS request failed'));
+    assert.deepEqual(paths, [], 'a certificate failure must prevent every HTTP request');
+    for (const invalid of [prefix.replace('https:', 'http:'), prefix + '?', prefix + '#',
+      prefix.replace(authority, `sign-in:${hidden}@${authority}`), prefix + '%0d%0a/', prefix + '\r\n/']) {
+      await assert.rejects(inspectOrigin(invalid, {ca: tls.cert}), /the address must be https:/);
+    }
+    assert.deepEqual(paths, [], 'invalid input must open no connection');
+    const {problems} = await inspectOrigin(prefix, {ca: tls.cert});
+    assert.ok(!JSON.stringify(problems).includes(hidden));
+    assert.ok(problems.includes('index.html: answered 302; redirects are refused'));
+    assert.ok(problems.includes('worker.js: not read (response exceeds the byte limit)'));
+    assert.ok(problems.includes('poc-defaults.json: could not read a bounded JSON object over HTTPS'));
+    assert.ok(paths.every(path => path.startsWith('/prefix/')));
+    assert.ok(!paths.includes('/other'));
+  } finally {
+    host.closeAllConnections();
+    await new Promise(resolve => host.close(resolve));
+  }
+  pass('origin inspection refuses redirects, invalid authorities, untrusted TLS and oversized responses without echoing input');
 }
 
 // A bundle that differs from the build, by one file or one rule, is refused where it is read.
@@ -144,7 +193,7 @@ async function brokenBundlesAreRefused(scratch, tls, closing) {
 
   const built = [
     ['a Service Worker', copy => appendFile(join(copy, 'boot.js'), "\nnavigator.serviceWorker.register('sw.js');\n"), /^boot\.js: registers or mentions a Service Worker/],
-    ['a browser-tab manifest', copy => rewrite(copy, 'app.webmanifest', text => text.replace('"standalone"', '"browser"')), /^app\.webmanifest: display is "browser"/],
+    ['a browser-tab manifest', copy => rewrite(copy, 'app.webmanifest', text => text.replace('"standalone"', '"browser"')), /^app\.webmanifest: display must be "standalone"/],
     ['an icon that loads another file', copy => rewrite(copy, 'icon.svg', text => text.replace('<title>', '<image href="https://example.org/x.png"/><title>')),
       /^icon\.svg: refers to something outside itself/],
     ['a page without its manifest link', copy => rewrite(copy, 'index.html', text => text.replace('<link rel="manifest" href="app.webmanifest">\n', '')),
@@ -230,6 +279,7 @@ await withScratch(async (scratch, closing) => {
   if (!mode) {
     await preflight(closing);
     await brokenHostsAreRefused(tls);
+    await originBoundaries(tls);
     await brokenBundlesAreRefused(scratch, tls, closing);
   }
   const phone = await openPhone(scratch, tls, closing);

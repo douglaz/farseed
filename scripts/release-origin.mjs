@@ -20,16 +20,28 @@ const types = {'.html': ['text/html'], '.js': ['text/javascript', 'application/j
 const codings = [['br', '.br', brotliDecompressSync], ['gzip', '.gz', gunzipSync]];
 const core = ['index.html', 'boot.js', 'worker.js', 'app.webmanifest', 'icon.svg', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm'];
 const settings = 'poc-defaults.json';
+const maxBody = 64 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // A policy as {directive: sorted sources}, and how it differs from ARC-33.
-const directives = text => Object.fromEntries(text.split(';').map(part => part.trim().split(/\s+/)).filter(([name]) => name)
-  .map(([name, ...sources]) => [name.toLowerCase(), sources.sort().join(' ')]));
-export function policyProblem(text) {
-  if (text?.includes(',')) return `more than one policy is sent: "${text}"`;
-  const [found, wanted] = [directives(text ?? ''), directives(policy)];
-  const names = [...new Set([...Object.keys(found), ...Object.keys(wanted)])].filter(name => found[name] !== wanted[name]);
-  return names.length ? `the policy differs from ARC-33 in ${names.join(', ')}: "${text ?? ''}"` : null;
+function directives(text) {
+  const result = new Map();
+  for (const part of text.split(';')) {
+    const [directive, ...sources] = part.trim().split(/\s+/);
+    const name = directive.toLowerCase();
+    if (!name) continue;
+    if (result.has(name)) return null;
+    result.set(name, sources.sort().join(' '));
+  }
+  return result;
+}
+export function policyProblem(text = '') {
+  if (text.includes(',')) return 'more than one policy is sent';
+  const found = directives(text), wanted = directives(policy);
+  if (!found) return 'a policy directive is repeated';
+  const different = [...wanted.keys()].filter(name => found.get(name) !== wanted.get(name));
+  if (different.length) return 'the policy differs from ARC-33 in ' + different.join(', ');
+  return found.size === wanted.size ? null : 'the policy contains directives outside ARC-33';
 }
 
 // What is wrong inside one file of the bundle, wherever its bytes came from.
@@ -50,7 +62,7 @@ function contentProblems(name, bytes) {
     try { manifest = JSON.parse(text); } catch { problems.push('is not JSON'); }
     const wanted = {name: 'Farseed', short_name: 'Farseed', start_url: './', scope: './', display: 'standalone'};
     for (const [field, value] of Object.entries(wanted)) {
-      if (manifest?.[field] !== value) problems.push(`${field} is ${JSON.stringify(manifest?.[field])}, not ${JSON.stringify(value)}`);
+      if (manifest?.[field] !== value) problems.push(`${field} must be ${JSON.stringify(value)}`);
     }
     for (const field of ['theme_color', 'background_color']) {
       if (!/^#[0-9a-f]{6}$/.test(manifest?.[field] ?? '')) problems.push(`${field} is not a colour`);
@@ -137,72 +149,115 @@ export async function serveBundle(directory, tls, alter = headers => headers) {
   return {origin: `https://127.0.0.1:${server.address().port}`, requests, close: () => { server.closeAllConnections(); server.close(); }};
 }
 
-function get(url, ca) {
+function get(url, ca, limit = maxBody) {
   return new Promise((resolve, reject) => {
-    const sent = request(url, {method: 'GET', ca, agent: false, timeout: 20000,
+    const sent = request(url, {method: 'GET', ca, agent: false, rejectUnauthorized: true, maxHeaderSize: 16384,
       headers: {'Accept-Encoding': 'br, gzip', 'User-Agent': 'farseed-preflight'}}, response => {
+      const status = response.statusCode;
+      const headers = response.headers;
+      response.on('error', () => reject(Error('response interrupted')));
+      if (status !== 200) {
+        resolve({status, headers});
+        response.destroy();
+        return;
+      }
       const chunks = [];
       let size = 0;
+      const oversized = () => {
+        reject(Error('response exceeds the byte limit'));
+        response.destroy();
+      };
+      if (Number(headers['content-length']) > limit) { oversized(); return; }
       response.on('data', chunk => {
         size += chunk.length;
-        if (size > 64 << 20) sent.destroy(Error(`${url.pathname} is larger than 64 MiB`));
+        if (size > limit) oversized();
         else chunks.push(chunk);
       });
-      response.on('end', () => resolve({status: response.statusCode, headers: response.headers, raw: Buffer.concat(chunks)}));
-      response.on('error', reject);
+      response.on('end', () => resolve({status, headers, policies: response.headersDistinct['content-security-policy'] ?? [], raw: Buffer.concat(chunks, size)}));
     });
-    sent.on('timeout', () => sent.destroy(Error(`${url.host} did not answer in 20 seconds`)));
-    sent.on('error', reject);
+    const deadline = setTimeout(() => {
+      reject(Error('request exceeded 20 seconds'));
+      sent.destroy();
+    }, 20000);
+    sent.on('error', () => reject(Error('HTTPS request failed (connection, TLS or HTTP framing)')));
+    sent.on('close', () => clearTimeout(deadline));
     sent.end();
   });
 }
 
-// Reads the bundle back from `base` as a browser would and reports what a phone or the page's own
-// rules would trip over. With `bundle`, every file must also be byte for byte the local build's.
+function originURL(base) {
+  const invalid = 'the address must be https://HOST/ or https://HOST/PATH/, with no sign-in, query or fragment';
+  if (!/^https:\/\/[^/]+\//i.test(base) || /[\s\x00-\x1f\x7f\\?#@]|%(?:0[0-9a-f]|1[0-9a-f]|7f|2f|5c)/i.test(base)) throw Error(invalid);
+  const origin = URL.canParse(base) ? new URL(base) : null;
+  if (origin?.protocol !== 'https:' || !origin.pathname.endsWith('/')) throw Error(invalid);
+  return origin;
+}
+
+function decodedBody(raw, coding, limit = maxBody) {
+  if (!coding) return raw;
+  const decode = codings.find(([token]) => token === coding)?.[2];
+  try { return decode?.(raw, {maxOutputLength: limit}); } catch { return undefined; }
+}
+
+// Read only the operator's HTTPS origin, including when checking a bundle under a path prefix.
 export async function inspectOrigin(base, {ca, bundle, allowWildcardCors = false} = {}) {
-  const origin = new URL(base);
-  if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash || !origin.pathname.endsWith('/')) {
-    throw Error('the address must be https://HOST/ or https://HOST/PATH/, with no sign-in, query or fragment');
+  const origin = originURL(base);
+  let names = core;
+  if (bundle) {
+    try { names = await bundleFiles(bundle); } catch { throw Error('the local bundle could not be listed'); }
+    if (core.some(name => !names.includes(name))) throw Error('the local bundle is missing a required file');
+    if (names.some(name => !/^(?:[a-z0-9_-][a-z0-9_.-]*\/)*[a-z0-9_-][a-z0-9_.-]*$/i.test(name))) {
+      throw Error('the local bundle contains an invalid asset path');
+    }
   }
-  const names = bundle ? await bundleFiles(bundle) : core;
   const [files, problems, notes] = [[], [], []];
   for (const name of names) {
     const fail = problem => problems.push(`${name}: ${problem}`);
     let response;
     try { response = await get(new URL(name === 'index.html' ? '' : name, origin), ca); } catch (error) { fail(`not read (${error.message})`); continue; }
-    const {status, headers, raw} = response;
-    if (status !== 200) { fail(`answered ${status}${headers.location ? ` towards ${headers.location}` : ''}, not 200`); continue; }
+    const {status, headers, policies, raw} = response;
+    if (status !== 200) {
+      fail(status >= 300 && status < 400 ? `answered ${status}; redirects are refused` : `answered ${status}, expected 200`);
+      continue;
+    }
     const coding = headers['content-encoding'];
-    const decode = coding ? codings.find(([token]) => token === coding)?.[2] : bytes => bytes;
-    let body;
-    try { body = decode(raw); } catch { /* Reported below. */ }
-    if (!body) { fail(`sent with Content-Encoding ${coding}, which did not decode`); continue; }
+    const body = decodedBody(raw, coding);
+    if (!body) { fail('Content-Encoding is unsupported or the body failed bounded decompression'); continue; }
     files.push({name, sha256: sha256(body), bytes: body.length, coding: coding ?? 'identity'});
     if (!coding && body.length >= 4096) fail(`sent uncompressed (${body.length} bytes); serve the .br or .gz file built beside it`);
+    if (coding && !String(headers.vary ?? '').toLowerCase().split(',').some(value => value.trim() === 'accept-encoding')) {
+      fail('compressed response lacks Vary: Accept-Encoding');
+    }
     const type = String(headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-    if (!types[extname(name)]?.includes(type)) fail(`Content-Type is "${type}", not ${types[extname(name)]?.[0]}`);
-    const sentPolicy = headers['content-security-policy'];
-    if (['index.html', 'worker.js'].includes(name) && !sentPolicy) fail('no Content-Security-Policy header (ARC-32 requires it on the page and its worker)');
+    if (!types[extname(name)]?.includes(type)) fail(`wrong Content-Type; expected ${types[extname(name)]?.[0] ?? 'a supported asset type'}`);
+    const sentPolicy = policies[0];
+    if (policies.length > 1) fail('in its Content-Security-Policy header, more than one policy is sent');
+    else if (['index.html', 'worker.js'].includes(name) && !sentPolicy) fail('no Content-Security-Policy header (ARC-32 requires it on the page and its worker)');
     else if (sentPolicy && policyProblem(sentPolicy)) fail('in its Content-Security-Policy header, ' + policyProblem(sentPolicy));
     const cache = String(headers['cache-control'] ?? '').toLowerCase().split(',').map(value => value.trim());
     const fresh = cache.includes('no-cache') || cache.includes('no-store') || (cache.includes('max-age=0') && cache.includes('must-revalidate'));
-    if (!fresh || cache.includes('immutable')) fail(`Cache-Control is "${headers['cache-control'] ?? ''}"; send no-cache, or a phone can run an old file beside a new one`);
+    if (!fresh || cache.includes('immutable')) fail('unsafe Cache-Control; send no-cache so a phone revalidates every load');
     if (!cache.includes('no-store') && !headers.etag && !headers['last-modified']) fail('no ETag or Last-Modified to revalidate with');
-    if (headers['access-control-allow-origin'] === '*') {
+    if (String(headers['access-control-allow-origin'] ?? '').split(',').some(value => value.trim() === '*')) {
       (allowWildcardCors ? notes : problems).push(`${name}: Access-Control-Allow-Origin is *, so any site can read it`);
     }
     for (const problem of contentProblems(name, body)) fail(problem);
-    if (bundle && !body.equals(await readFile(join(bundle, name)))) fail(`differs from ${join(bundle, name)}`);
+    if (bundle) {
+      const local = await readFile(join(bundle, name)).catch(() => null);
+      if (!local) fail('could not read the local bundle file');
+      else if (!body.equals(local)) fail('differs from the local bundle');
+    }
   }
-  // Deployment settings sit beside the page and are public; only their field names are reported.
+  // Settings are public. Report presence and the known credential field without echoing inputs.
   try {
-    const {status, raw, headers} = await get(new URL(settings, origin), ca);
-    const coding = codings.find(([token]) => token === headers['content-encoding']);
-    const fields = status === 200 ? Object.keys(JSON.parse((coding ? coding[2](raw) : raw).toString())).sort() : null;
-    if (fields) notes.push(`${settings}: present with ${fields.join(', ')}${fields.includes('relay_key') ? '; its relay_key is readable by anyone who opens the page' : ''}`);
-    else if (status === 404) notes.push(`${settings}: absent, so the page offers no provider until it is added`);
-    else problems.push(`${settings}: answered ${status}, not 200 or 404`);
-  } catch (error) { problems.push(`${settings}: not read as JSON (${error.message})`); }
+    const {status, raw, headers} = await get(new URL(settings, origin), ca, 65536);
+    if (status === 200) {
+      const found = JSON.parse(decodedBody(raw, headers['content-encoding'], 65536).toString());
+      if (!found || typeof found !== 'object' || Array.isArray(found)) throw Error();
+      notes.push(`${settings}: present${Object.hasOwn(found, 'relay_key') ? '; its relay_key is readable by anyone who opens the page' : ''}`);
+    } else if (status === 404) notes.push(`${settings}: absent, so the page offers no provider until it is added`);
+    else problems.push(`${settings}: answered ${status}, expected 200 or 404 (redirects are refused)`);
+  } catch { problems.push(`${settings}: could not read a bounded JSON object over HTTPS`); }
   return {files, problems, notes};
 }
 
@@ -220,11 +275,13 @@ async function main([mode, target, ...rest]) {
   for (let index = 0; index < rest.length; index++) {
     if (rest[index] === '--allow-wildcard-cors') options.allowWildcardCors = true;
     else if (rest[index] === '--bundle' && rest[index + 1]) options.bundle = rest[++index];
-    else if (rest[index] === '--ca-file' && rest[index + 1]) options.ca = await readFile(rest[++index]);
+    else if (rest[index] === '--ca-file' && rest[index + 1]) {
+      options.ca = await readFile(rest[++index]).catch(() => { throw Error('the CA file could not be read'); });
+    }
     else target = undefined;
   }
   if (mode === 'bundle' && target && !rest.length) return report(`Bundle ${target}`, await checkBundle(target));
-  if (mode === 'url' && target) return report(`Origin ${target}, read only`, await inspectOrigin(target, options));
+  if (mode === 'url' && target) return report('HTTPS origin, read only', await inspectOrigin(target, options));
   if (mode === 'fixture' && target && !rest.length) {
     const tls = loopbackCertificate();
     const host = await serveBundle(target, tls);
