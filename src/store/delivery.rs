@@ -332,14 +332,22 @@ impl<S: Storage> Store<S> {
             return None;
         }
         let commands = self.delivery_command_summary(machine);
-        let mut value = self.delivery_entry_projection(machine, false, commands);
-        // The machine's full setup row travels with its details: a long list carries a short one.
-        value["setup"] = self
-            .dispatch
-            .setup_entry(machine, self.earlier_session_count(machine))
-            .into();
+        let value = self.delivery_entry_projection(machine, false, commands);
         let view = self.protect_publication(&value, &[]).ok()?;
         Some((view, commands.revision))
+    }
+
+    /// What the page is sent when it asks for one machine's details: the delivery entry as a
+    /// report carries it for a machine in use, and the machine's full setup row beside it,
+    /// because a long list carries only a short one.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn delivery_details_view(&self, machine: &str) -> Option<(Value, usize)> {
+        let (mut view, revision) = self.delivery_entry_view(machine)?;
+        let setup = self
+            .dispatch
+            .setup_entry(machine, self.earlier_session_count(machine));
+        view["setup"] = self.protect_publication(&setup.into(), &[]).ok()?;
+        Some((view, revision))
     }
 
     fn delivery_entry_projection(

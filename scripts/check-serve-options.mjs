@@ -163,7 +163,8 @@ async function hostMode() {
 
   const {code, status} = await stopServe(serve);
   assert.equal(code, 130);
-  assert.deepEqual(status, {connections: 0, commands: 0, relay_dials: []});
+  // The four model requests are the ones this case made itself: one above, three just now.
+  assert.deepEqual(status, {connections: 0, commands: 0, relay_dials: [], model_requests: 4});
   pass('host mode: nothing reached the fixture SSH server');
 }
 

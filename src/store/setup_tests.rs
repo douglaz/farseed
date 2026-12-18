@@ -873,7 +873,12 @@ fn a_long_list_of_machines_keeps_routine_setup_rows_short() {
 
     // The full row is still there on demand, with the machine's delivery details.
     let store = local.store().unwrap();
-    let (details, _) = store.delivery_entry_view("machine-00").unwrap();
+    let (details, _) = store.delivery_details_view("machine-00").unwrap();
+    let (entry, _) = store.delivery_entry_view("machine-00").unwrap();
+    assert!(
+        entry.get("setup").is_none(),
+        "the report's own row is unchanged"
+    );
     let mut expected = full;
     expected["index"] = details["setup"]["index"].clone();
     assert_eq!(details["setup"], expected);

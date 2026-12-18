@@ -1920,7 +1920,7 @@ pub async fn publish_delivery_details(
             revision,
         )
     } else {
-        store.delivery_entry_view(&machine).and_then(|(details, revision)| {
+        store.delivery_details_view(&machine).and_then(|(details, revision)| {
             let value = serde_json::json!({"delivery_details":{"machine":machine,"request":request,
                 "generation":generation.to_string(),"kind":"entry","value":details,
                 "reports_revision":revision}});
