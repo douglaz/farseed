@@ -3,12 +3,27 @@
 //! anything leaves, and its commands are written here from that plan alone.
 use super::*;
 use crate::poc::completion::{Observation, Read, UnitState};
+use crate::poc::restore_points::{Kind, Listing, Manifest, Outcome, Step, Verdict};
+use std::collections::BTreeMap;
 
 /// What one utility session does. Every variant is a closed type: no field holds command text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Plan {
-    Reads { reads: Vec<Read> },
+    Reads {
+        reads: Vec<Read>,
+    },
+    /// One restore-point step. A step that changes the server runs as the detached job `job`,
+    /// so its record outlives the connection; `list` is read directly and has no job.
+    Step {
+        step: Box<Step>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<String>,
+    },
+    /// Reads the record of a step that an earlier session launched as `job`.
+    Collect {
+        job: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +35,117 @@ pub enum Record {
         bound: BoundMachine,
         plan: Plan,
     },
+    /// What the step that `session` opened did, appended once it is known. A step that changes
+    /// the server and has no `Close` is unsettled: nothing else may change that server first.
+    Close {
+        session: String,
+        machine: String,
+        result: Settled,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Settled {
+    /// The step's own typed output.
+    Done { outcome: Box<Outcome> },
+    /// The server holds no record of the job: the launch never arrived, so nothing ran.
+    NotRun,
+    /// The step may have run in part. Only a listing says what it left behind.
+    Unknown,
+}
+
+/// A step that was sent and whose outcome is not recorded yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pending {
+    session: String,
+    job: String,
+    step: Step,
+}
+
+/// The last rollback on a server: its result line and what an undo restores.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Rollback {
+    pub name: String,
+    pub safety: String,
+    pub verdict: Verdict,
+}
+
+/// What the vault knows of one server's restore points, rebuilt from the journal at unlock.
+#[derive(Default)]
+struct Points {
+    /// What the server held when a step last listed it.
+    listing: Option<Listing>,
+    /// The manifests of points this vault's own steps saved and saw verified. A rollback takes
+    /// its manifest from here, never from a later listing.
+    recorded: BTreeMap<String, Manifest>,
+    rollback: Option<Rollback>,
+    unsettled: Option<Pending>,
+    /// A step's outcome is unknown: the next step on this server must be a listing.
+    relist: bool,
+}
+
+impl Points {
+    fn apply(&mut self, result: &Settled) {
+        let outcome = match result {
+            Settled::Done { outcome } => outcome,
+            Settled::NotRun => return,
+            Settled::Unknown => {
+                self.relist = true;
+                return;
+            }
+        };
+        match outcome.as_ref() {
+            Outcome::Listed { .. } => self.relist = false,
+            Outcome::Saved {
+                name,
+                verified,
+                listing,
+                ..
+            } => {
+                if let Some(point) = listing
+                    .point(name)
+                    .filter(|point| *verified && point.verified)
+                {
+                    self.recorded.insert(name.clone(), point.manifest.clone());
+                }
+            }
+            Outcome::Restored {
+                name,
+                safety,
+                verdict,
+                listing,
+                ..
+            } => {
+                // The safety point is this vault's own too, so the rollback can be undone.
+                if let Some(point) = listing.point(safety).filter(|point| point.verified) {
+                    self.recorded.insert(safety.clone(), point.manifest.clone());
+                }
+                self.rollback = Some(Rollback {
+                    name: name.clone(),
+                    safety: safety.clone(),
+                    verdict: *verdict,
+                });
+            }
+            Outcome::Pruned { .. } | Outcome::Refused { .. } => {}
+            Outcome::Failed { .. } => self.relist = true,
+        }
+        if let Some(listing) = outcome.listing() {
+            // A point the server no longer lists is gone, and so is its undo.
+            if listing.more == 0 {
+                self.recorded
+                    .retain(|name, _| listing.point(name).is_some());
+            }
+            if self
+                .rollback
+                .as_ref()
+                .is_some_and(|last| !self.recorded.contains_key(&last.safety))
+            {
+                self.rollback = None;
+            }
+            self.listing = Some(listing.clone());
+        }
+    }
 }
 
 /// One health reading, as the asking page receives it. The store keeps none: the page holds
@@ -70,22 +196,31 @@ struct Live {
 pub(super) struct State {
     /// At most one open utility session per machine, and only in this worker's memory: a
     /// reopened store has none, so a session never outlives the worker that opened it.
-    live: std::collections::BTreeMap<String, Live>,
+    live: BTreeMap<String, Live>,
     opened: u64,
+    points: BTreeMap<String, Points>,
 }
 
 const NOT_LIVE: &str = "no live utility session";
+pub const UNSETTLED: &str = "an earlier restore point step on this server has not been settled";
 
 impl<S: Storage> Store<S> {
     /// Opens a read-only session on one saved machine. It allocates nothing and holds no
     /// inference approval; a goal session on the same machine refuses it.
     pub async fn probe_open(&mut self, machine: &str, reads: Vec<Read>) -> Result<String, String> {
+        if reads.is_empty() || reads.len() > 2 || !reads.iter().all(Read::model_free) {
+            return Err("a health session runs only the fixed health reads".into());
+        }
+        self.utility_open(machine, Plan::Reads { reads }).await
+    }
+
+    /// Admits one closed session on a saved machine and records its plan before anything is
+    /// sent. One unended session per machine: a goal session or another utility session
+    /// refuses it.
+    async fn utility_open(&mut self, machine: &str, plan: Plan) -> Result<String, String> {
         self.authority.ordinary()?;
         if self.inference.ended {
             return Err(crate::poc::wait::SESSIONS_ENDED.into());
-        }
-        if reads.is_empty() || reads.len() > 2 || !reads.iter().all(Read::model_free) {
-            return Err("a health session runs only the fixed health reads".into());
         }
         crate::poc::targets::resolve(self, machine)?;
         self.dispatch
@@ -105,7 +240,6 @@ impl<S: Storage> Store<S> {
             .ssh_client_key(identity.derivation_version, identity.index)
             .map_err(|_| "client key derivation refused")?;
         let session = format!("probe-{}", self.next);
-        let plan = Plan::Reads { reads };
         self.commit(&Event::Utility(Record::Open {
             session: session.clone(),
             bound: BoundMachine {
@@ -134,18 +268,67 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn replay_utility(&mut self, record: &Record) -> Result<(), String> {
-        let Record::Open { session, bound, .. } = record;
-        if !session.starts_with("probe-")
-            || self
-                .dispatch
-                .approved_entries
-                .get(&bound.machine)
-                .is_none_or(|entry| entry.approved.identity != bound.identity)
-        {
-            return Err("utility session names no approved machine".into());
+        match record {
+            Record::Open {
+                session,
+                bound,
+                plan,
+            } => {
+                if !session.starts_with("probe-")
+                    || self
+                        .dispatch
+                        .approved_entries
+                        .get(&bound.machine)
+                        .is_none_or(|entry| entry.approved.identity != bound.identity)
+                {
+                    return Err("utility session names no approved machine".into());
+                }
+                self.utility.opened += 1;
+                if let Plan::Step {
+                    step,
+                    job: Some(job),
+                } = plan
+                {
+                    let points = self
+                        .utility
+                        .points
+                        .entry(bound.machine.clone())
+                        .or_default();
+                    if points.unsettled.is_some() {
+                        return Err("a step was opened over an unsettled step".into());
+                    }
+                    points.unsettled = Some(Pending {
+                        session: session.clone(),
+                        job: job.clone(),
+                        step: step.as_ref().clone(),
+                    });
+                }
+                Ok(())
+            }
+            Record::Close {
+                session,
+                machine,
+                result,
+            } => {
+                if !self.dispatch.approved_entries.contains_key(machine) {
+                    return Err("a step outcome names no approved machine".into());
+                }
+                let points = self.utility.points.entry(machine.clone()).or_default();
+                let settles = points
+                    .unsettled
+                    .as_ref()
+                    .is_some_and(|pending| &pending.session == session);
+                let listed = matches!(result, Settled::Done { outcome } if matches!(outcome.as_ref(), Outcome::Listed { .. } | Outcome::Refused { .. } | Outcome::Failed { .. }));
+                if !settles && !listed {
+                    return Err("a step outcome names no open step".into());
+                }
+                if settles {
+                    points.unsettled = None;
+                }
+                points.apply(result);
+                Ok(())
+            }
         }
-        self.utility.opened += 1;
-        Ok(())
     }
 
     fn live_utility(&self, session: &str) -> Option<&Live> {
@@ -184,15 +367,245 @@ impl<S: Storage> Store<S> {
     pub fn probe_command(&self, session: &Session, index: usize) -> Result<String, String> {
         self.check_probe_session(session)?;
         let live = self.live_utility(&session.identity).ok_or(NOT_LIVE)?;
-        let Plan::Reads { reads } = &live.plan;
-        let read = reads.get(index).ok_or("the plan has no such read")?;
+        let machine = &session.bound_set[0];
         // The machine's recorded privilege route, as its other reads use: a unit's journal and
         // its state are often closed to the login user.
         let elevation = self
-            .poc_target(&session.bound_set[0])
+            .poc_target(machine)
             .ok_or("stored target missing")?
             .elevation;
-        Ok(crate::jobs::fixed_read(&read.command(), elevation))
+        match (&live.plan, index) {
+            (Plan::Reads { reads }, _) => reads
+                .get(index)
+                .map(|read| crate::jobs::fixed_read(&read.command(), elevation))
+                .ok_or_else(|| "the plan has no such read".into()),
+            (Plan::Step { step, job: None }, 0) => {
+                Ok(crate::jobs::fixed_read(&step.command()?, elevation))
+            }
+            (
+                Plan::Step {
+                    step,
+                    job: Some(job),
+                },
+                0,
+            ) => Ok(crate::jobs::launch_with_elevation(
+                job,
+                machine,
+                step.command()?.as_bytes(),
+                elevation,
+            )),
+            (Plan::Collect { job }, 0) => Ok(crate::jobs::collect_with_elevation(job, elevation)),
+            _ => Err("the plan has no such read".into()),
+        }
+    }
+
+    /// Opens the closed session of one restore-point step. The step is validated here and its
+    /// command is written from it alone. A step that changes the server is refused while an
+    /// earlier one is unsettled, and after an unknown outcome until a listing has been read.
+    pub async fn step_open(&mut self, machine: &str, step: Step) -> Result<String, String> {
+        let command = step.command()?;
+        let empty = Points::default();
+        let points = self.utility.points.get(machine).unwrap_or(&empty);
+        if points.unsettled.is_some() {
+            return Err(UNSETTLED.into());
+        }
+        if step.mutating() && points.relist {
+            return Err("read this server's restore points again before changing it".into());
+        }
+        if let Step::Restore { name, point, .. } = &step
+            && points.recorded.get(name) != Some(point)
+        {
+            return Err("this restore point was not saved and verified from this vault".into());
+        }
+        let job = if step.mutating() {
+            let elevation = self
+                .poc_target(machine)
+                .ok_or("stored target missing")?
+                .elevation;
+            if !crate::jobs::launch_fits(crate::jobs::launch_size_with_elevation(
+                machine,
+                command.as_bytes(),
+                elevation,
+            )) {
+                return Err("the step is too long to send".into());
+            }
+            let mut random = [0; 24];
+            getrandom::fill(&mut random).map_err(|_| "no randomness for the job name")?;
+            Some(hex::encode(random))
+        } else {
+            None
+        };
+        let session = self
+            .utility_open(
+                machine,
+                Plan::Step {
+                    step: Box::new(step.clone()),
+                    job: job.clone(),
+                },
+            )
+            .await?;
+        if let Some(job) = job {
+            self.utility
+                .points
+                .entry(machine.into())
+                .or_default()
+                .unsettled = Some(Pending {
+                session: session.clone(),
+                job,
+                step,
+            });
+        }
+        Ok(session)
+    }
+
+    /// Opens a session that only reads back the record of the unsettled step on `machine`.
+    pub async fn step_collect_open(&mut self, machine: &str) -> Result<String, String> {
+        let job = self
+            .utility
+            .points
+            .get(machine)
+            .and_then(|points| points.unsettled.as_ref())
+            .map(|pending| pending.job.clone())
+            .ok_or("no step is waiting on this server")?;
+        self.utility_open(machine, Plan::Collect { job }).await
+    }
+
+    /// The step a live session runs or collects: what its output is read as.
+    pub fn step_of(&self, session: &str) -> Option<Step> {
+        let live = self.live_utility(session)?;
+        match &live.plan {
+            Plan::Step { step, .. } => Some(step.as_ref().clone()),
+            Plan::Collect { job } => self
+                .utility
+                .points
+                .get(&live.session.bound_set[0])
+                .and_then(|points| points.unsettled.as_ref())
+                .filter(|pending| &pending.job == job)
+                .map(|pending| pending.step.clone()),
+            Plan::Reads { .. } => None,
+        }
+    }
+
+    /// Records what a step did and ends its session. A listing that changes nothing the vault
+    /// knows is not written again.
+    pub async fn step_close(&mut self, session: &str, result: Settled) -> Result<(), String> {
+        let live = self.live_utility(session).ok_or(NOT_LIVE)?;
+        let machine = live.session.bound_set[0].clone();
+        let listing = matches!(&live.plan, Plan::Step { job: None, .. });
+        let points = self.utility.points.entry(machine.clone()).or_default();
+        let opened = if listing {
+            session.to_string()
+        } else {
+            points
+                .unsettled
+                .as_ref()
+                .map(|pending| pending.session.clone())
+                .ok_or("no step is waiting on this server")?
+        };
+        if listing && !matches!(&result, Settled::Done { .. }) {
+            return Err("a listing has only its own outcome".into());
+        }
+        let known = listing
+            && !points.relist
+            && matches!(&result, Settled::Done { outcome } if outcome.listing().is_some() && outcome.listing() == points.listing.as_ref());
+        if !known {
+            self.commit(&Event::Utility(Record::Close {
+                session: opened,
+                machine: machine.clone(),
+                result: result.clone(),
+            }))
+            .await?;
+        }
+        let points = self.utility.points.entry(machine.clone()).or_default();
+        if !listing {
+            points.unsettled = None;
+        }
+        points.apply(&result);
+        self.end_utility(&machine);
+        Ok(())
+    }
+
+    /// A goal session waits for a restore-point step: one that is running, or one whose outcome
+    /// has not been collected yet.
+    pub(super) fn step_holds(&self, machine: &str) -> bool {
+        self.utility
+            .live
+            .get(machine)
+            .is_some_and(|live| !matches!(live.plan, Plan::Reads { .. }))
+            || self
+                .utility
+                .points
+                .get(machine)
+                .is_some_and(|points| points.unsettled.is_some())
+    }
+
+    /// The step a rollback to `name` runs: the manifest this vault recorded, a new safety point
+    /// named from `now` and `random`, or the safety point an interrupted rollback already saved.
+    pub fn rollback_step(
+        &self,
+        machine: &str,
+        name: &str,
+        tools: Vec<crate::poc::restore_points::Tool>,
+        now: u64,
+        random: [u8; 4],
+    ) -> Result<Step, String> {
+        let points = self
+            .utility
+            .points
+            .get(machine)
+            .ok_or("no restore point is recorded for this server")?;
+        let point = points
+            .recorded
+            .get(name)
+            .ok_or("this restore point was not saved and verified from this vault")?
+            .clone();
+        let resume = points
+            .listing
+            .as_ref()
+            .and_then(|listing| listing.resumable(name))
+            .cloned();
+        let tools = tools
+            .into_iter()
+            .filter(|tool| point.tools.iter().any(|saved| saved.id == tool.id))
+            .collect();
+        let step = Step::Restore {
+            name: name.into(),
+            safety: resume.as_ref().map_or_else(
+                || crate::poc::restore_points::point_name(now, random),
+                |manifest| manifest.name.clone(),
+            ),
+            point,
+            tools,
+            resume: resume.map(Box::new),
+        };
+        step.validate()?;
+        Ok(step)
+    }
+
+    /// One server's restore points as the page shows them: no archive, hash or path.
+    pub fn points_view(&self, machine: &str) -> Value {
+        let empty = Points::default();
+        let points = self.utility.points.get(machine).unwrap_or(&empty);
+        let listing = points.listing.as_ref();
+        json!({
+            "known": listing.is_some(),
+            "points": listing.map_or(Vec::new(), |listing| listing.points.iter().map(|point| json!({
+                "name": point.manifest.name,
+                "created_utc": point.manifest.created_utc,
+                "before_rollback": point.manifest.kind == Kind::PreRollback,
+                "tools": point.manifest.tools.iter().map(|tool| tool.id.as_str()).collect::<Vec<_>>(),
+                "bytes": point.bytes,
+                // Only a point this vault saved and saw verified can be rolled back to.
+                "verified": point.verified && points.recorded.get(&point.manifest.name) == Some(&point.manifest),
+            })).collect()),
+            "more": listing.map_or(0, |listing| listing.more),
+            "free_kib": listing.map(|listing| listing.free_kib),
+            "leftover": listing.map_or(0, |listing| listing.leftover),
+            "interrupted": listing.and_then(|listing| listing.interrupted.as_ref()).map(|state| json!({"point": state.point, "safety": state.safety})),
+            "rollback": points.rollback,
+            "unsettled": points.unsettled.as_ref().map(|pending| pending.step.approval().first().cloned()),
+            "relist": points.relist,
+        })
     }
 
     /// Ends the session and its key holding.

@@ -1013,6 +1013,9 @@ impl<S: Storage> Store<S> {
         if self.machine_bound(machine) {
             return Err("already bound".into());
         }
+        if self.step_holds(machine) {
+            return Err("A restore point step is still open on this server. Open the server and let it finish first.".into());
+        }
         let identity = self.dispatch.approved_entries[machine]
             .approved
             .identity

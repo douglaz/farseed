@@ -24,6 +24,8 @@ pub(crate) mod proposal;
 pub mod provisioning;
 pub(crate) mod question;
 pub mod restore_points;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod rollback;
 pub mod run;
 pub mod targets;
 pub mod template;

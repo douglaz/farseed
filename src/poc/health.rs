@@ -8,12 +8,13 @@ use crate::store::utility::{Reading, Unreachable};
 use crate::worker::local;
 use std::rc::Rc;
 
-const NO_COMMANDS: &str = "a health session records no command";
+const NO_COMMANDS: &str = "a fixed session records no command";
 const OUTPUT_LIMIT: usize = 192 * 1024;
 
-/// The journal of a health session. It cannot record a command, so the command path of the
-/// harness is closed to it; it only answers whether its session is still the live one.
-struct FixedJournal;
+/// The journal of a fixed session: a health read or a restore-point step. It cannot record a
+/// command, so the command path of the harness is closed to it; it only answers whether its
+/// session is still the live one.
+pub(super) struct FixedJournal;
 impl Journal for FixedJournal {
     async fn check_signature(&mut self, _: &str, _: &[u8]) -> Result<(), AppendRefusal> {
         Err(AppendRefusal::Storage(NO_COMMANDS.into()))
@@ -75,7 +76,7 @@ impl BoundJournal for FixedJournal {
     }
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     (js_sys::Date::now() / 1000.0) as u64
 }
 
@@ -120,6 +121,7 @@ pub async fn poc_probe(
             &session,
             1,
             OUTPUT_LIMIT,
+            60_000,
         )
         .await;
         let local = local();

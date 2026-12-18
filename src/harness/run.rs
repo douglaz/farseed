@@ -1213,11 +1213,12 @@ pub(crate) async fn probe_read(
     session: &std::rc::Rc<Session>,
     reads: usize,
     output_limit: usize,
+    deadline_ms: i32,
 ) -> Result<Vec<ProbeOutput>, Refusal> {
     let (target, _, _) = access(target).await.map_err(Refusal::Failed)?;
     let stop = wait::Stop::collection();
-    let _deadline =
-        Deadline::arm(&stop, 60_000).ok_or_else(|| Refusal::Failed("no deadline timer".into()))?;
+    let _deadline = Deadline::arm(&stop, deadline_ms)
+        .ok_or_else(|| Refusal::Failed("no deadline timer".into()))?;
     let work = async {
         let (ssh, _, _, _socket) = connect(
             pins,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::jobs::Elevation;
+use crate::poc::restore_points::{FORMAT, Point, Tool, point_name};
 use crate::poc::targets::TargetRecord;
 use crate::store::poc_targets::Enrollment;
 
@@ -234,5 +235,338 @@ fn a_reopened_store_has_no_open_health_session() {
             .err()
             .unwrap()
             .contains("utility session names no approved machine")
+    );
+}
+
+// Restore-point steps.
+
+fn hermes() -> Tool {
+    Tool {
+        id: "hermes".into(),
+        paths: vec!["~/.hermes/".into()],
+        service: Some("hermes.service".into()),
+        local_bin: Some("hermes".into()),
+        npm: None,
+        checks: vec!["hermes --version".into()],
+        advisory: Vec::new(),
+    }
+}
+fn name(number: u8) -> String {
+    point_name(1_800_000_000 + u64::from(number), [number; 4])
+}
+fn snapshot(number: u8) -> Step {
+    Step::Snapshot {
+        name: name(number),
+        tools: vec![hermes()],
+    }
+}
+fn point(name: &str, kind: &str) -> Point {
+    serde_json::from_value(json!({"manifest":{"format":FORMAT,"name":name,"created_utc":"2027-01-15T08:00:01Z","kind":kind,
+        "tools":[{"id":"hermes","archive":"hermes.tar","sha256":"ab".repeat(32),"bytes":10240,"files":4,
+            "present":["~/.hermes"],"absent":[],"unit":{"name":"hermes.service","file":true,"enabled":true,"active":true},
+            "local_bin":{"name":"hermes","present":true,"included":true,"target":null},"npm":null,"version":"Hermes v1",
+            "checks":[{"command":"hermes --version","passed":true,"advisory":false}]}]},
+        "verified":true,"bytes":10240}))
+    .unwrap()
+}
+fn listing(points: Vec<Point>) -> Listing {
+    Listing {
+        points,
+        more: 0,
+        foreign: 0,
+        damaged: 0,
+        leftover: 0,
+        free_kib: 4_000_000,
+        interrupted: None,
+    }
+}
+fn done(outcome: Outcome) -> Settled {
+    Settled::Done {
+        outcome: Box::new(outcome),
+    }
+}
+fn saved(number: u8, others: Vec<Point>) -> Settled {
+    let mut points = vec![point(&name(number), "manual")];
+    points.extend(others);
+    done(Outcome::Saved {
+        name: name(number),
+        verified: true,
+        bytes: 10240,
+        files: 4,
+        listing: listing(points),
+    })
+}
+/// A snapshot from its approval to its recorded outcome.
+fn save(store: &mut Store<MemoryStorage>, number: u8, others: Vec<Point>) {
+    let session = block_on(store.step_open("machine-a", snapshot(number))).unwrap();
+    block_on(store.step_close(&session, saved(number, others))).unwrap();
+}
+
+#[test]
+fn a_step_session_sends_only_its_recorded_step() {
+    let mut store = paired(&["machine-a"]);
+    // A path outside the tools' own settings never becomes a step, so it never opens a session.
+    let mut outside = hermes();
+    outside.paths = vec!["~/.ssh/".into()];
+    let refused = Step::Snapshot {
+        name: name(1),
+        tools: vec![outside],
+    };
+    assert!(block_on(store.step_open("machine-a", refused)).is_err());
+    assert_eq!(store.utility_sessions_opened(), 0);
+
+    let records = store.next;
+    let step = snapshot(1);
+    let opened = block_on(store.step_open("machine-a", step.clone())).unwrap();
+    assert_eq!(store.next, records + 1, "recorded before anything is sent");
+    let session = store.live_probe_session(&opened).unwrap();
+    let sent = store.probe_command(&session, 0).unwrap();
+    let job = &sent[sent.find("/var/lib/tau-web/jobs/").unwrap() + 22..][..48];
+    assert!(crate::jobs::valid_id(job), "{job}");
+    assert_eq!(
+        sent,
+        crate::jobs::launch_with_elevation(
+            job,
+            "machine-a",
+            step.command().unwrap().as_bytes(),
+            Elevation::SudoNoninteractive
+        )
+    );
+    assert!(store.probe_command(&session, 1).is_err());
+    assert_eq!(store.step_of(&opened), Some(step));
+
+    // No goal, no approval of an endpoint, no credit, and no way to add a command.
+    assert!(store.exposure_ledger.is_empty() && store.sessions.is_empty());
+    assert!(store.credit.sessions.is_empty() && store.ai_keys.is_empty());
+    assert!(store.live_goal_session(&opened).is_err());
+    assert!(block_on(store.enter_goal(&opened, "install a tool".into(), None)).is_err());
+    assert!(store.check_current_session(&session).is_err());
+    assert!(store.commands.is_empty() && store.dispatch.calls.is_empty());
+
+    block_on(store.step_close(&opened, saved(1, Vec::new()))).unwrap();
+    // A listing is read directly: it changes nothing, so it needs no job.
+    let opened = block_on(store.step_open("machine-a", Step::List)).unwrap();
+    let session = store.live_probe_session(&opened).unwrap();
+    assert_eq!(
+        store.probe_command(&session, 0).unwrap(),
+        crate::jobs::fixed_read(
+            &Step::List.command().unwrap(),
+            Elevation::SudoNoninteractive
+        )
+    );
+}
+
+#[test]
+fn a_goal_waits_for_a_step_and_a_step_for_a_goal() {
+    let mut store = paired(&["machine-a"]);
+    let opened = block_on(store.step_open("machine-a", snapshot(1))).unwrap();
+    assert!(
+        block_on(store.poc_bind("machine-a"))
+            .unwrap_err()
+            .contains("restore point step is still open")
+    );
+    assert!(
+        store.live_probe_session(&opened).is_ok(),
+        "the step is not ended for a goal"
+    );
+    assert_eq!(
+        block_on(store.probe_open("machine-a", vec![Read::Vitals])).unwrap_err(),
+        "already bound"
+    );
+    block_on(store.step_close(&opened, saved(1, Vec::new()))).unwrap();
+
+    let goal = block_on(store.poc_bind("machine-a")).unwrap();
+    assert_eq!(
+        block_on(store.step_open("machine-a", snapshot(2))).unwrap_err(),
+        "already bound"
+    );
+    block_on(store.end_session(&goal)).unwrap();
+    block_on(store.step_open("machine-a", snapshot(2))).unwrap();
+}
+
+#[test]
+fn an_interrupted_step_is_collected_and_never_sent_again_blindly() {
+    let mut store = paired(&["machine-a"]);
+    let step = snapshot(1);
+    let opened = block_on(store.step_open("machine-a", step.clone())).unwrap();
+    let session = store.live_probe_session(&opened).unwrap();
+    let launch = store.probe_command(&session, 0).unwrap();
+
+    // The page went away before the outcome arrived. The reopened vault still knows the step.
+    let mut store = reopen(&store).unwrap();
+    assert!(store.live_probe_session(&opened).is_err());
+    assert_eq!(
+        store.points_view("machine-a")["unsettled"],
+        json!(step.approval()[0])
+    );
+    for next in [snapshot(2), Step::Prune { keep: 5 }, Step::List] {
+        assert_eq!(
+            block_on(store.step_open("machine-a", next)).unwrap_err(),
+            UNSETTLED
+        );
+    }
+    assert!(block_on(store.poc_bind("machine-a")).is_err());
+
+    // Only the job's own record is read back, by the job name the launch carried.
+    let collecting = block_on(store.step_collect_open("machine-a")).unwrap();
+    let session = store.live_probe_session(&collecting).unwrap();
+    let collect = store.probe_command(&session, 0).unwrap();
+    let job = &launch[launch.find("/var/lib/tau-web/jobs/").unwrap() + 22..][..48];
+    assert_eq!(
+        collect,
+        crate::jobs::collect_with_elevation(job, Elevation::SudoNoninteractive)
+    );
+    assert_ne!(collect, launch);
+    assert_eq!(store.step_of(&collecting), Some(step));
+
+    // An outcome nobody can establish allows a listing and nothing else, also after a reopen.
+    block_on(store.step_close(&collecting, Settled::Unknown)).unwrap();
+    let mut store = reopen(&store).unwrap();
+    assert!(store.points_view("machine-a")["unsettled"].is_null());
+    assert_eq!(store.points_view("machine-a")["relist"], true);
+    assert!(
+        block_on(store.step_open("machine-a", snapshot(2)))
+            .unwrap_err()
+            .contains("read this server's restore points again")
+    );
+    assert!(block_on(store.step_collect_open("machine-a")).is_err());
+    let listed = block_on(store.step_open("machine-a", Step::List)).unwrap();
+    block_on(store.step_close(
+        &listed,
+        done(Outcome::Listed {
+            listing: listing(Vec::new()),
+        }),
+    ))
+    .unwrap();
+    let mut store = reopen(&store).unwrap();
+    assert_eq!(store.points_view("machine-a")["relist"], false);
+
+    // A launch that never arrived ran nothing: the step may be offered again, as a new job.
+    let again = block_on(store.step_open("machine-a", snapshot(2))).unwrap();
+    let session = store.live_probe_session(&again).unwrap();
+    let second = store.probe_command(&session, 0).unwrap();
+    store.probe_close(&again);
+    let collecting = block_on(store.step_collect_open("machine-a")).unwrap();
+    block_on(store.step_close(&collecting, Settled::NotRun)).unwrap();
+    assert_eq!(store.points_view("machine-a")["relist"], false);
+    let third = block_on(store.step_open("machine-a", snapshot(2))).unwrap();
+    let session = store.live_probe_session(&third).unwrap();
+    assert_ne!(store.probe_command(&session, 0).unwrap(), second);
+}
+
+#[test]
+fn a_rollback_takes_only_the_manifest_this_vault_recorded() {
+    let mut store = paired(&["machine-a"]);
+    // The server also lists a point this vault never saved.
+    let foreign = point(&name(9), "manual");
+    save(&mut store, 1, vec![foreign.clone()]);
+    let view = store.points_view("machine-a");
+    assert_eq!(view["points"][0]["verified"], true);
+    assert_eq!(view["points"][1]["verified"], false);
+    assert_eq!(view["points"][0]["tools"], json!(["hermes"]));
+    assert_eq!(store.protect_publication(&view, &[]).unwrap(), view);
+    assert!(
+        store
+            .rollback_step("machine-a", &name(9), vec![hermes()], 1_800_000_100, [7; 4])
+            .is_err()
+    );
+
+    let step = store
+        .rollback_step("machine-a", &name(1), vec![hermes()], 1_800_000_100, [7; 4])
+        .unwrap();
+    let Step::Restore {
+        point: manifest,
+        safety,
+        resume,
+        ..
+    } = &step
+    else {
+        panic!("a rollback is a restore step");
+    };
+    assert_eq!(manifest, &point(&name(1), "manual").manifest);
+    assert_eq!(safety, &point_name(1_800_000_100, [7; 4]));
+    assert!(resume.is_none());
+
+    // The same step with a manifest that differs from the recorded one never opens.
+    let mut changed = step.clone();
+    if let Step::Restore { point, .. } = &mut changed {
+        point.tools[0].sha256 = "cd".repeat(32);
+    }
+    assert!(
+        block_on(store.step_open("machine-a", changed))
+            .unwrap_err()
+            .contains("not saved and verified from this vault")
+    );
+    let unrecorded = Step::Restore {
+        name: name(9),
+        safety: safety.clone(),
+        point: foreign.manifest.clone(),
+        tools: vec![hermes()],
+        resume: None,
+    };
+    assert!(block_on(store.step_open("machine-a", unrecorded)).is_err());
+
+    // The rollback's own safety point is recorded with it, so the rollback can be undone.
+    let opened = block_on(store.step_open("machine-a", step.clone())).unwrap();
+    let restored = done(Outcome::Restored {
+        name: name(1),
+        safety: safety.clone(),
+        verdict: Verdict::Verified,
+        checks: Vec::new(),
+        units: Vec::new(),
+        npm: Vec::new(),
+        listing: listing(vec![
+            point(safety, "pre_rollback"),
+            point(&name(1), "manual"),
+            foreign,
+        ]),
+    });
+    block_on(store.step_close(&opened, restored)).unwrap();
+    let store = reopen(&store).unwrap();
+    let view = store.points_view("machine-a");
+    assert_eq!(
+        view["rollback"],
+        json!({"name":name(1),"safety":safety,"verdict":{"kind":"verified"}})
+    );
+    assert_eq!(view["points"][0]["before_rollback"], true);
+    let undo = store
+        .rollback_step("machine-a", safety, vec![hermes()], 1_800_000_200, [8; 4])
+        .unwrap();
+    assert!(matches!(undo, Step::Restore { name, .. } if &name == safety));
+}
+
+#[test]
+fn a_listing_that_changes_nothing_is_not_written_again() {
+    let mut store = paired(&["machine-a"]);
+    save(&mut store, 1, Vec::new());
+    let same = || {
+        done(Outcome::Listed {
+            listing: listing(vec![point(&name(1), "manual")]),
+        })
+    };
+    let listed = block_on(store.step_open("machine-a", Step::List)).unwrap();
+    let records = store.next;
+    block_on(store.step_close(&listed, same())).unwrap();
+    assert_eq!(store.next, records);
+    assert!(store.live_probe_session(&listed).is_err());
+
+    // A point that is gone from the server is gone from the vault too.
+    let listed = block_on(store.step_open("machine-a", Step::List)).unwrap();
+    block_on(store.step_close(
+        &listed,
+        done(Outcome::Listed {
+            listing: listing(Vec::new()),
+        }),
+    ))
+    .unwrap();
+    assert_eq!(store.next, records + 2);
+    assert!(
+        store
+            .rollback_step("machine-a", &name(1), vec![hermes()], 1_800_000_100, [7; 4])
+            .is_err()
+    );
+    assert_eq!(
+        reopen(&store).unwrap().points_view("machine-a")["points"],
+        json!([])
     );
 }
