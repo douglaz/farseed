@@ -49,6 +49,8 @@ const HOST_KEY: &str =
 /// What one session established, before it is recorded.
 enum Read {
     Settled(Settled),
+    /// A changing step that was refused before anything was sent, and why.
+    NotSent(&'static str),
     /// The job is still running on the server.
     Running,
     /// Nothing can be said yet: the step stays unsettled and is collected later.
@@ -66,7 +68,7 @@ fn interpret(
     let (bytes, status) = match outcome {
         Ok(mut outputs) if outputs.len() == 1 => outputs.remove(0),
         // The key exchange failed before any channel: a launch that was never sent ran nothing.
-        Err(Refusal::HostKey { .. }) if launching => return Read::Settled(Settled::NotRun),
+        Err(Refusal::HostKey { .. }) if launching && job => return Read::NotSent(HOST_KEY),
         Err(Refusal::HostKey { .. }) => return Read::Waiting(HOST_KEY),
         _ => return Read::Waiting(NO_ANSWER),
     };
@@ -190,6 +192,13 @@ async fn session(machine: &str, step: Option<Step>) -> Result<Value, String> {
             }
             Ok(reply)
         }
+        Read::NotSent(why) => {
+            if let Err(refused) = store.step_close(&session.identity, Settled::NotRun).await {
+                store.probe_close(&session.identity);
+                return Err(refused);
+            }
+            Ok(json!({"settled": "not_run", "error": why}))
+        }
         Read::Running => {
             store.probe_close(&session.identity);
             Ok(json!({"settled": "running"}))
@@ -219,6 +228,7 @@ async fn preview(machine: &str, want: Want) -> Result<Value, String> {
         Want::Prune => Step::Prune { keep: KEEP },
     };
     step.command()?;
+    step.shipped_only()?;
     Ok(json!({"step": step, "approval": step.approval()}))
 }
 

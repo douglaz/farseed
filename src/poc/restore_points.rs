@@ -1204,7 +1204,7 @@ const SAFETY_FRESH: &str = r#"[ ! -e "$B/@SAFETY@" ] || { echo refused exists; l
 K=pre_rollback
 snap @SAFETY@ @EXTRA@
 case $? in
-0) ;;
+0) [ $Sv = 1 ] || { rm -rf "$B/@SAFETY@"; echo refused failed; list; fin; } ;;
 1) echo "refused lowdisk $Sr $Sn"; list; fin ;;
 *) echo refused failed; list; fin ;;
 esac
@@ -1326,7 +1326,97 @@ fn restore_checks(point: &Manifest, tools: &[Tool]) -> Vec<CheckResult> {
         .collect()
 }
 
+/// The tools a restore point may cover: the Standard AI Bundle's, exactly as
+/// `www/ui/recipes.js` ships them. A step that names any other tool, or one of these with a
+/// changed path, unit, command or check, is refused, so no caller can make a tool's check a
+/// command of its own choosing.
+pub fn shipped() -> Vec<Tool> {
+    let tool = |id: &str,
+                paths: &[&str],
+                service: Option<&str>,
+                local_bin: Option<&str>,
+                npm: Option<&str>,
+                checks: &[&str],
+                advisory: &[&str]| {
+        let owned = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+        Tool {
+            id: id.into(),
+            paths: owned(paths),
+            service: service.map(Into::into),
+            local_bin: local_bin.map(Into::into),
+            npm: npm.map(Into::into),
+            checks: owned(checks),
+            advisory: owned(advisory),
+        }
+    };
+    vec![
+        tool(
+            "hermes",
+            &["~/.hermes/config.yaml", "~/.hermes/.env", "~/.hermes/"],
+            Some("hermes.service"),
+            Some("hermes"),
+            None,
+            &["hermes --version", "hermes config check"],
+            &[],
+        ),
+        tool(
+            "openclaw",
+            &[
+                "~/.openclaw/openclaw.json",
+                "~/.openclaw/workspace/",
+                "~/.openclaw/",
+            ],
+            Some("openclaw.service"),
+            None,
+            Some("openclaw"),
+            &["openclaw --version", "openclaw config validate"],
+            &[],
+        ),
+        tool(
+            "claude-code",
+            &["~/.claude/", "~/.claude.json"],
+            None,
+            Some("claude"),
+            None,
+            &["claude --version", "claude doctor"],
+            &["claude doctor"],
+        ),
+        tool(
+            "codex",
+            &["~/.codex/config.toml", "~/.codex/"],
+            None,
+            None,
+            Some("@openai/codex"),
+            &["codex --version"],
+            &[],
+        ),
+        tool(
+            "antigravity",
+            &["~/.antigravity/", "~/.config/Antigravity/"],
+            None,
+            Some("agy"),
+            None,
+            &["agy --version"],
+            &[],
+        ),
+    ]
+}
+
 impl Step {
+    /// Every tool this step names is one of the shipped ones, unchanged.
+    pub fn shipped_only(&self) -> Result<(), String> {
+        let tools = match self {
+            Self::Snapshot { tools, .. } | Self::Restore { tools, .. } => tools.as_slice(),
+            Self::List | Self::Prune { .. } => &[],
+        };
+        let known = shipped();
+        if tools.iter().all(|tool| known.contains(tool)) {
+            Ok(())
+        } else {
+            Err("a restore point covers only the Standard AI Bundle's tools, as shipped".into())
+        }
+    }
+
     fn word(&self) -> &'static str {
         match self {
             Self::List => "list",
@@ -1960,7 +2050,7 @@ mod tests {
             .map(|body| {
                 let id = field(body, "id: '").unwrap();
                 Tool {
-                    npm: tool(&id, &[], None, None).npm,
+                    npm: field(body, "npmPackage: '"),
                     id,
                     paths: items(body, "preserve: ["),
                     service: field(body, "service: '"),
@@ -1976,6 +2066,23 @@ mod tests {
     fn the_shipped_recipes_pass_the_grammar_and_make_a_step() {
         let tools = recipes();
         assert_eq!(tools.len(), 5);
+        // The closed list a step is held to is the page's own file, value for value.
+        assert_eq!(shipped(), tools);
+        let mut changed = tools.clone();
+        changed[0].checks[1] = "hermes gateway stop".into();
+        for (tools, allowed) in [
+            (tools.clone(), true),
+            (changed, false),
+            (vec![agent()], false),
+        ] {
+            let step = Step::Snapshot {
+                name: name(1),
+                tools,
+            };
+            assert!(step.command().is_ok());
+            assert_eq!(step.shipped_only().is_ok(), allowed);
+        }
+        assert!(Step::List.shipped_only().is_ok());
         assert!(tools.iter().flat_map(|tool| &tool.paths).count() >= 12);
         assert!(tools.iter().all(|tool| !tool.checks.is_empty()));
         let step = Step::Snapshot {
@@ -2468,6 +2575,19 @@ mod tests {
     }
 
     const GETENT: &str = "#!/bin/sh\necho \"lab:x:1000:1000::$LAB_HOME:/bin/sh\"\n";
+    // The real sha256sum, except that while `flip-hash` is set, content hashed once before reads
+    // as something else the next time: an archive that does not read back as written.
+    const SHA256SUM: &str = r#"#!/bin/sh
+d=${LAB_STATE:?}
+PATH=${PATH#*:}
+h=$(sha256sum "$@") || exit 1
+if [ -f "$d/flip-hash" ] && [ $# = 1 ]; then
+m=$d/hashed-${h%% *}
+if [ -f "$m" ]; then echo "0000000000000000000000000000000000000000000000000000000000000000  $1"; exit 0; fi
+: > "$m"
+fi
+echo "$h"
+"#;
     const SYSTEMCTL: &str = r#"#!/bin/sh
 d=${LAB_STATE:?}
 if [ "$1" = daemon-reload ]; then [ ! -f "$d/die-at-reload" ] || kill -9 $PPID; exit 0; fi
@@ -2537,6 +2657,7 @@ esac
                 ("systemctl", SYSTEMCTL),
                 ("labcli", CLI),
                 ("npm", NPM),
+                ("sha256sum", SHA256SUM),
             ] {
                 lab.script(&format!("stub/{stub}"), text);
             }
@@ -2749,6 +2870,38 @@ esac
         let mut labagent = checks.iter().filter(|check| check.tool == "labagent");
         assert!(labagent.all(|check| !check.passed && !check.required));
         lab.assert_broken();
+    }
+
+    #[test]
+    fn a_safety_point_that_does_not_read_back_stops_the_rollback() {
+        let Some(lab) = Lab::new("safety") else {
+            return;
+        };
+        let good = lab.snapshot(1);
+        lab.break_agent();
+        lab.write("state/flip-hash", "");
+        // The point to restore is hashed once and passes; the safety point is written, hashed,
+        // and fails when it is read back, before any file is swapped.
+        let outcome = lab.restore(&good, 2, None);
+        let Outcome::Refused {
+            reason: Refusal::WriteFailed,
+            listing: Some(listing),
+        } = outcome
+        else {
+            panic!("the rollback is refused: {outcome:?}");
+        };
+        assert_eq!(listing.points.len(), 1, "the unread safety point is gone");
+        assert!(listing.interrupted.is_none() && listing.leftover == 0);
+        lab.assert_broken();
+        fs::remove_file(lab.path("state/flip-hash")).unwrap();
+        assert!(matches!(
+            lab.restore(&good, 3, None),
+            Outcome::Restored {
+                verdict: Verdict::Verified,
+                ..
+            }
+        ));
+        lab.assert_good();
     }
 
     #[test]

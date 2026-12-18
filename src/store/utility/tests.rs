@@ -241,15 +241,7 @@ fn a_reopened_store_has_no_open_health_session() {
 // Restore-point steps.
 
 fn hermes() -> Tool {
-    Tool {
-        id: "hermes".into(),
-        paths: vec!["~/.hermes/".into()],
-        service: Some("hermes.service".into()),
-        local_bin: Some("hermes".into()),
-        npm: None,
-        checks: vec!["hermes --version".into()],
-        advisory: Vec::new(),
-    }
+    crate::poc::restore_points::shipped().remove(0)
 }
 fn name(number: u8) -> String {
     point_name(1_800_000_000 + u64::from(number), [number; 4])
@@ -313,6 +305,18 @@ fn a_step_session_sends_only_its_recorded_step() {
         tools: vec![outside],
     };
     assert!(block_on(store.step_open("machine-a", refused)).is_err());
+    // A tool that passes the grammar but is not a shipped one, check for check, opens none either.
+    let mut reworded = hermes();
+    reworded.checks[1] = "hermes gateway stop".into();
+    let refused = Step::Snapshot {
+        name: name(1),
+        tools: vec![reworded],
+    };
+    assert!(refused.command().is_ok());
+    assert_eq!(
+        block_on(store.step_open("machine-a", refused)).unwrap_err(),
+        "a restore point covers only the Standard AI Bundle's tools, as shipped"
+    );
     assert_eq!(store.utility_sessions_opened(), 0);
 
     let records = store.next;

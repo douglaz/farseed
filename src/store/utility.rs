@@ -404,6 +404,7 @@ impl<S: Storage> Store<S> {
     /// earlier one is unsettled, and after an unknown outcome until a listing has been read.
     pub async fn step_open(&mut self, machine: &str, step: Step) -> Result<String, String> {
         let command = step.command()?;
+        step.shipped_only()?;
         let empty = Points::default();
         let points = self.utility.points.get(machine).unwrap_or(&empty);
         if points.unsettled.is_some() {
