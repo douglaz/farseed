@@ -92,9 +92,11 @@ await withBundleLab('m5-bundle', async lab => {
     assert.equal(logs.status, 0, 'reading the disposable sshd logs');
     return (logs.stdout + logs.stderr).split('\n').filter(line => line.includes('Accepted publickey')).length;
   };
+  await lab.addMachine(wrongPairing, 'machine-pin', relayUrl);
+  // Passing Home read machine-a's health on its own saved pin; that login is counted first.
+  await wait("!document.querySelector('#m2-home-machines [data-checking]')", 'A health read stayed open');
   const loginsBefore = logins();
   assert.ok(loginsBefore > 0, 'the sshd logs show the earlier authenticated connections');
-  await lab.addMachine(wrongPairing, 'machine-pin', relayUrl);
   const pinned = taskFor('machine-pin', install);
   await startUntil('machine-pin', `(${pinned})?.pause_reason?.includes('host-key')`, 'The mismatched pin was not refused');
   const refused = await page.evaluate(pinned);

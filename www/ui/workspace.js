@@ -53,7 +53,8 @@ const unreachable = {
 function assess(reading, now, proven = []) {
   if (!reading) return {kind: 'none'};
   const age = now - reading.checked_utc * 1000;
-  const view = {age, stale: age >= staleAfter, checked: `Checked ${ageText(age)}`};
+  // A reading dated in the future means the clock moved: it is as untrustworthy as an old one.
+  const view = {age, stale: age >= staleAfter || age < -60000, checked: `Checked ${ageText(age)}`};
   if (reading.state !== 'read') {
     return {...view, kind: 'unreachable', hint: unreachable[reading.reason] ?? unreachable.connection};
   }
@@ -330,6 +331,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const approveDialog = id('m11-approve');
   let approval;
   let lastSettle = 0;
+  let settleEvery = 15000;
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
   const draftGoal = () => draft && draft.machine === machine ? goalText(draft.action, draft.tools, draft.extra) : undefined;
@@ -896,23 +898,40 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     Object.entries(known(name).tools).filter(([, how]) => how === 'service').map(([tool]) => tool));
   const checking = name => healthQueue.includes(name) || [...healthRequests.values()].some(item => item.machine === name && !item.unit);
   const readable = name => ready && !waiting() && target(name) && !removed(name) && !work(name).session;
-  // Farseed reads a server by itself once this phone has set it up, restored it or checked it
-  // once. A server that was only paired is read when Check now is tapped.
-  const watched = name => readable(name) && Boolean(target(name).restored || known(name).health || Object.keys(known(name).tools).length);
-  const due = name => Date.now() - (known(name).health?.checked_utc ?? 0) * 1000 >= refreshEvery;
+  // Farseed reads a server by itself once this phone has set it up or checked it once. A server
+  // that was only paired or restored is read when Check now is tapped.
+  const watched = name => readable(name) && Boolean(known(name).health || Object.keys(known(name).tools).length);
+  const due = name => {
+    const age = Date.now() - (known(name).health?.checked_utc ?? 0) * 1000;
+    return age >= refreshEvery || age < -60000;
+  };
+  // A read of either kind that is on its way to this server.
+  const reading = name => [...healthRequests.values()].some(item => item.machine === name);
+  // When each server was last read without a tap: a read that fails is not asked again at once.
+  const attempted = new Map();
   function ask(name, unit) {
     const request = crypto.randomUUID();
     healthRequests.set(request, {machine: name, unit, sent: Date.now()});
+    if (!unit) attempted.set(name, Date.now());
     post?.({server_health: {machine: name, request, ...(unit && {unit})}});
   }
+  // One health read at a time, and one read of any kind on a server: a log read and a health
+  // read wait for each other, and both wait for a restore-point step.
   function pumpHealth() {
     for (const [request, item] of healthRequests) if (Date.now() - item.sent > 90000) healthRequests.delete(request);
-    if ([...healthRequests.values()].some(item => !item.unit)) return;
+    if (log?.waiting) {
+      if (!readable(log.machine)) log = {...log, pending: false, waiting: false, error: 'The log could not be read. Try again.'};
+      else if (!reading(log.machine) && !stepOpen(log.machine)) {
+        log = {...log, waiting: false};
+        ask(log.machine, log.unit);
+      }
+    }
     healthQueue = healthQueue.filter(name => readable(name) && !stepOpen(name));
-    const next = healthQueue.shift();
-    if (next) ask(next);
+    const next = [...healthRequests.values()].some(item => !item.unit) ? -1 : healthQueue.findIndex(name => !reading(name));
+    if (next >= 0) ask(healthQueue.splice(next, 1)[0]);
     pumpPoints();
   }
+  const autoCheck = names => checkHealth(names.filter(name => Math.abs(Date.now() - (attempted.get(name) ?? 0)) >= 15000));
   function checkHealth(names) {
     for (const name of names) if (readable(name) && !checking(name) && !stepOpen(name)) healthQueue.push(name);
     pumpHealth();
@@ -939,10 +958,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     render();
   }
   function showLog(unit) {
-    if (!readable(machine) || log?.pending) return;
-    if (stepOpen(machine)) return;
-    log = {machine, unit, pending: true};
-    ask(machine, unit);
+    if (!readable(machine) || log?.pending || stepOpen(machine)) return;
+    log = {machine, unit, pending: true, waiting: true};
+    pumpHealth();
     render();
   }
   // A reading is refreshed for the open server once a minute, while the page is seen and online.
@@ -951,7 +969,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function tickHealth() {
     if (!ready || document.visibilityState !== 'visible' || Math.abs(Date.now() - lastTick) < 5000) return;
     lastTick = Date.now();
-    if (view === 'machine-detail' && navigator.onLine && watched(machine) && due(machine)) checkHealth([machine]);
+    if (view === 'machine-detail' && navigator.onLine && watched(machine) && due(machine)) autoCheck([machine]);
     else pumpHealth();
     tickPoints();
     if (view === 'home' || view === 'machine-detail') render();
@@ -983,7 +1001,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   function pumpPoints() {
     for (const [request, item] of pointRequests) {
-      if (!item.held || [...healthRequests.values()].some(read => read.machine === item.machine)) continue;
+      if (!item.held || reading(item.machine) ||
+          [...pointRequests.values()].some(other => other.machine === item.machine && sessionAsk(other.kind) && !other.held)) continue;
       pointRequests.set(request, {machine: item.machine, kind: item.kind, sent: Date.now()});
       post?.({restore_points: {machine: item.machine, request, ask: item.held}});
     }
@@ -1015,10 +1034,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   const failApproval = text => { approval = {...approval, state: 'failed', error: text}; };
   function settlePoints(name, data) {
-    const running = approval?.machine === name && approval.state === 'running' ? approval : undefined;
+    const running = approval?.state === 'running' && approval.run === data.request ? approval : undefined;
+    // A step that keeps failing is asked about less and less often, up to four minutes apart.
+    settleEvery = data.settled === 'done' ? 15000 : Math.min(settleEvery * 2, 240000);
     if (data.settled === 'done' && data.outcome) {
       const result = stepResult(data.outcome);
       if (data.outcome.kind !== 'listed') pointResults.set(name, result);
+      // A fresh list replaces a passing notice, never a step's own result.
+      else if (pointResults.get(name)?.[0] === '') pointResults.delete(name);
       // A rollback changed what runs on the server: its health is read again.
       if (data.outcome.kind === 'restored') checkHealth([name]);
       if (!running) return;
@@ -1029,7 +1052,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (running.then && machine === name && readable(name)) beginWork(running.then);
       return;
     }
-    const text = data.settled === 'not_run' ? 'The server was not reached, so nothing was changed. Try again.'
+    const said = typeof data.error === 'string' && data.error.length < 240 ? data.error : undefined;
+    const text = data.settled === 'not_run' ? said ?? 'The server was not reached, so nothing was changed. Try again.'
       : data.settled === 'running' ? 'The step is still running on the server. This page checks again in a moment.'
       : data.settled === 'unknown' ? 'The step’s result is unknown. The server’s restore points are being read again.'
       : typeof data.error === 'string' && data.error.length < 240 ? data.error : 'No answer yet. This page checks again in a moment.';
@@ -1048,6 +1072,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           : {...approval, state: 'failed', error: typeof data.error === 'string' && data.error.length < 240 ? data.error : 'This step could not be prepared.'};
       }
     } else if (asked.kind !== 'view') settlePoints(asked.machine, data);
+    pumpPoints();
     render();
   }
   // A step whose result never arrived is read back, and an unknown result is followed by a
@@ -1057,14 +1082,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     for (const [request, item] of pointRequests) {
       if (Math.abs(now - item.sent) <= (['view', 'preview'].includes(item.kind) ? 30000 : 400000)) continue;
       pointRequests.delete(request);
-      if (approval?.machine === item.machine && ['preview', 'running'].includes(approval.state)) {
+      if ((approval?.state === 'preview' && approval.request === request) || (approval?.state === 'running' && approval.run === request)) {
         failApproval('No answer yet. The step is checked again when this server is read.');
       }
       if (ready && target(item.machine)) askPoints(item.machine, {kind: 'view'});
     }
     const saved = points.get(machine);
     if (view !== 'machine-detail' || !readable(machine) || pointsBusy(machine) || !(saved?.unsettled || saved?.relist) ||
-        Math.abs(now - lastSettle) < 15000) return;
+        Math.abs(now - lastSettle) < settleEvery) return;
     lastSettle = now;
     askPoints(machine, {kind: saved.unsettled ? 'recover' : 'list'});
   }
@@ -1085,8 +1110,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   });
   id('m11-approve-yes').addEventListener('click', () => {
     if (approval?.state !== 'ready' || !readable(approval.machine)) return;
-    approval = {...approval, state: 'running'};
-    askPoints(approval.machine, {kind: 'run', step: approval.step}, 'run');
+    approval = {...approval, state: 'running', run: askPoints(approval.machine, {kind: 'run', step: approval.step}, 'run')};
     render();
   });
   id('m11-approve-skip').addEventListener('click', () => {
@@ -1718,7 +1742,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       homeChecked = true;
       checkHealth(targets().map(server => server.machine).filter(watched));
     }
-    if (screen === 'machine-detail' && watched(machine) && due(machine)) checkHealth([machine]);
+    if (screen === 'machine-detail' && watched(machine) && due(machine)) autoCheck([machine]);
     // What the vault already knows of this server's restore points: nothing is sent to it.
     if (screen === 'machine-detail' && ready && target(machine) && !points.has(machine) &&
         ![...pointRequests.values()].some(item => item.machine === machine)) askPoints(machine, {kind: 'view'});

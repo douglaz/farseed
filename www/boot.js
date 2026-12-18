@@ -1261,6 +1261,26 @@ const renderRequirementsCard = (session, store, previous) => {
   requirementsCardInputs.set(approval, {inputs, worker, generation: worker?.generation});
   return approval;
 };
+// A machine's reinstall approvals and its installation: shown with a short setup row too, because
+// a withdrawal is offered here.
+const renderReinstalls = (section, name, store, worker) => {
+  for (const approval of (store.reinstall_approvals ?? []).filter(a => a.entry === name)) {
+    paragraph(section, `Dedicated reinstall reset ${approval.reset}: ${approval.state}; rendering session ${approval.session}.`);
+    if (approval.state === 'no longer usable') paragraph(section, 'Approve again in this session to proceed; the new reset requires a newer rescue activation and a confirming read.');
+    if (approval.withdrawal_offer) {
+      paragraph(section, 'A standing destructive reinstall disposition still opens the installation through its own reset. Withdrawal of this approval does not withdraw that disposition. An eligible approved reset can run while hidden; there is no guaranteed withdrawal interval.');
+      const withdraw = document.createElement('button');
+      withdraw.type = 'button'; withdraw.dataset.withdrawReinstall = String(approval.approval);
+      withdraw.textContent = `Withdraw approval for ${approval.reset}`;
+      withdraw.addEventListener('click', () => { withdraw.disabled = true; worker.postMessage({ withdraw_reinstall: { approval: approval.approval, reset: approval.reset, entry: approval.entry } }); });
+      section.append(withdraw);
+    }
+  }
+};
+const renderInstallation = (section, name, store) => {
+  const installation = (store.installations ?? []).find(i => i.machine === name);
+  if (installation) paragraph(section, `Installation: ${installation.installation}.`);
+};
 const renderSetup = (store) => {
   const previousRequirements = new Map([...document.querySelectorAll('[data-requirements-card]')]
     .map(card => [card.dataset.requirementsCard, card]));
@@ -1345,6 +1365,8 @@ const renderSetup = (store) => {
       // An idle machine in a long list: no session, nothing to answer, and its setup on demand.
       paragraph(section, 'Approved setup is saved. Show its delivery details to see it.');
       renderDelivery($('task-setup'), machine.entry.machine, store);
+      renderReinstalls(section, machine.entry.machine, store, worker);
+      renderInstallation(section, machine.entry.machine, store);
       const earlier = earlierSessionCount(machine);
       renderEndedSessions(section, machine.entry.machine, earlier, store);
       (earlier && store.lifecycle_state !== 'ended' ? $('task-setup') : slot).append(section);
@@ -1382,21 +1404,9 @@ const renderSetup = (store) => {
       rawDetails(section, machine.declaration, ['machine', machine.entry.machine, 'requirements']);
     }
     renderDelivery($('task-setup'), machine.entry.machine, store);
-    for (const approval of (store.reinstall_approvals ?? []).filter(a => a.entry === machine.entry.machine)) {
-      paragraph(section, `Dedicated reinstall reset ${approval.reset}: ${approval.state}; rendering session ${approval.session}.`);
-      if (approval.state === 'no longer usable') paragraph(section, 'Approve again in this session to proceed; the new reset requires a newer rescue activation and a confirming read.');
-      if (approval.withdrawal_offer) {
-        paragraph(section, 'A standing destructive reinstall disposition still opens the installation through its own reset. Withdrawal of this approval does not withdraw that disposition. An eligible approved reset can run while hidden; there is no guaranteed withdrawal interval.');
-        const withdraw = document.createElement('button');
-        withdraw.type = 'button'; withdraw.dataset.withdrawReinstall = String(approval.approval);
-        withdraw.textContent = `Withdraw approval for ${approval.reset}`;
-        withdraw.addEventListener('click', () => { withdraw.disabled = true; worker.postMessage({ withdraw_reinstall: { approval: approval.approval, reset: approval.reset, entry: approval.entry } }); });
-        section.append(withdraw);
-      }
-    }
+    renderReinstalls(section, machine.entry.machine, store, worker);
     if (machine.class_tightened === true) paragraph(section, 'Approved tightening: single-purpose to multi-tenant. The original class answer is retained.');
-    const installation = (store.installations ?? []).find(i => i.machine === machine.entry.machine);
-    if (installation) paragraph(section, `Installation: ${installation.installation}.`);
+    renderInstallation(section, machine.entry.machine, store);
     const earlierSessions = earlierSessionCount(machine);
     renderEndedSessions(section, machine.entry.machine, earlierSessions, store);
     const session = (store.sessions ?? []).find(s => s.session_state !== 'ended' && s.bound_set.includes(machine.entry.machine));
