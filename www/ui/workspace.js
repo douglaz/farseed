@@ -1157,7 +1157,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       items.className = 'tool-status';
       if (view?.error) appendText(items, 'li', view.error);
       for (const line of view?.tagged ?? []) {
-        const row = appendText(items, 'li', `${line.label}${line.this_device ? ' · This device' : ''} · ${line.fingerprint}${line.matches ? '' : ' · key does not match its tag'}`);
+        const signin = typeof line.last_signin === 'string' && /^[0-9T:+-]{1,32}$/.test(line.last_signin) ? line.last_signin : 'Not available';
+        const row = appendText(items, 'li', `${line.label}${line.this_device ? ' · This device' : ''} · ${line.fingerprint}${line.matches ? '' : ' · key does not match its tag'} · Last sign-in: ${signin}`);
         row.dataset.deviceLabel = line.label;
         if (!line.this_device && line.label !== view.this_label) {
           const revoke = document.createElement('button');
@@ -1175,7 +1176,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       }
       if (view && !view.error) appendText(items, 'li', `${view.untagged} other line${view.untagged === 1 ? '' : 's'} in authorized_keys, left untouched`);
       for (const pending of report.revocations?.[name] ?? []) appendText(items, 'li', `${pending}: removal waits until this server is reachable`);
-      if (view && !view.error) appendText(items, 'li', 'Last sign-in: Not available');
       const sessions = (report.sessions ?? []).filter(session => session.bound_set?.includes(name));
       for (const session of sessions.slice(-3)) {
         const state = ['ended', 'running'].includes(session.session_state) ? session.session_state : 'waiting';

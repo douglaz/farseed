@@ -7,11 +7,14 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 /// The start of every line a step prints; anything else in the output is ignored.
 const MARK: &str = "farseed-access";
 /// How many tagged lines a listing reports.
 pub const MAX_TAGGED: usize = 64;
+/// How many sign-ins from the SSH journal a listing reports.
+const MAX_SIGNINS: usize = 256;
 
 pub fn valid_label(label: &str) -> bool {
     (1..=32).contains(&label.len())
@@ -113,6 +116,8 @@ pub struct Listing {
     /// Lines with no Farseed tag: counted and digested, never changed.
     pub untagged: u32,
     pub untagged_sha256: String,
+    /// Each key fingerprint's last sign-in, as the SSH journal shows it when this login can read it.
+    pub signins: BTreeMap<String, String>,
 }
 
 impl Listing {
@@ -187,7 +192,8 @@ impl Access {
         let list = format!(
             "if [ ! -f \"$f\" ]; then echo '{MARK} untagged 0 {empty}'; exit 0; fi\n\
              printf '{MARK} untagged %s %s\\n' \"$(grep -c -v -e '{TAG_BRE}' \"$f\")\" \"$(grep -v -e '{TAG_BRE}' \"$f\" | sha256sum | cut -c 1-64)\"\n\
-             grep -e '{TAG_BRE}' \"$f\" | head -n {MAX_TAGGED} | while IFS= read -r line; do printf '{MARK} tagged %s\\n' \"$line\"; done\n",
+             grep -e '{TAG_BRE}' \"$f\" | head -n {MAX_TAGGED} | while IFS= read -r line; do printf '{MARK} tagged %s\\n' \"$line\"; done\n\
+             journalctl -q --no-pager -o short-iso -u ssh -u sshd -n 2000 2>/dev/null | sed -n 's|^\\([0-9][-0-9T:+]*\\) .* Accepted publickey for .* ED25519 \\(SHA256:[A-Za-z0-9+/]\\{{43\\}}\\)$|{MARK} signin \\1 \\2|p' | tail -n {MAX_SIGNINS}\n",
             empty = hex::encode(Sha256::digest(b"")),
         );
         Ok(format!("{prologue}{edit}{list}"))
@@ -200,6 +206,7 @@ pub fn parse(output: &[u8]) -> Result<Listing, String> {
     let text = std::str::from_utf8(output).map_err(|_| "the key listing is not text")?;
     let mut untagged = None;
     let mut tagged = Vec::new();
+    let mut signins = BTreeMap::new();
     for line in text.lines() {
         let Some(rest) = line
             .strip_prefix(MARK)
@@ -229,6 +236,17 @@ pub fn parse(output: &[u8]) -> Result<Listing, String> {
                 fingerprint: fingerprint.into(),
                 matches,
             });
+        } else if let Some(entry) = rest.strip_prefix("signin ") {
+            // Oldest first, so the last line for a key is its last sign-in.
+            if let Some((at, fingerprint)) = entry.split_once(' ')
+                && at.len() <= 32
+                && at
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b"-T:+".contains(&b))
+                && valid_fingerprint(fingerprint)
+            {
+                signins.insert(fingerprint.to_string(), at.to_string());
+            }
         }
     }
     let (untagged, untagged_sha256) = untagged.ok_or("the server did not list its keys")?;
@@ -236,6 +254,7 @@ pub fn parse(output: &[u8]) -> Result<Listing, String> {
         tagged,
         untagged,
         untagged_sha256,
+        signins,
     })
 }
 

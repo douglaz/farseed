@@ -203,3 +203,39 @@ fn a_tag_whose_key_differs_is_never_a_working_key() {
     assert!(!listing.has(&key(1).fingerprint()));
     assert!(parse(b"nothing listed").is_err());
 }
+
+#[test]
+fn a_key_shows_its_last_sign_in_when_the_ssh_journal_can_be_read() {
+    let home = home("signins");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ours = key(7).fingerprint();
+    let journal = format!(
+        "2026-12-18T10:00:00+0000 lab sshd[10]: Accepted publickey for farseed from 127.0.0.1 port 40000 ssh2: ED25519 {ours}\n\
+         2026-12-18T10:05:00+0000 lab sshd[11]: Failed publickey for farseed from 127.0.0.1 port 40001 ssh2: ED25519 {other}\n\
+         2026-12-18T11:30:00+0000 lab sshd[12]: Accepted publickey for farseed from 127.0.0.1 port 40002 ssh2: ED25519 {ours}\n\
+         2026-12-18T11:31:00+0000 lab sshd[13]: Accepted publickey for farseed from 127.0.0.1 port 40003 ssh2: RSA SHA256:abc\n",
+        other = key(8).fingerprint(),
+    );
+    std::fs::write(home.join(".ssh/authorized_keys"), OTHER).unwrap();
+    let script = bin.join("journalctl");
+    std::fs::write(&script, format!("#!/bin/sh\ncat <<'END'\n{journal}END\n")).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(Access::Read.command().unwrap())
+        .env("HOME", &home)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let listing = parse(&output.stdout).unwrap();
+    assert_eq!(
+        listing.signins,
+        BTreeMap::from([(ours, "2026-12-18T11:30:00+0000".to_string())])
+    );
+    // A line that is not a sign-in record is never read as one.
+    let forged = parse(b"farseed-access untagged 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nfarseed-access signin now; SHA256:x\n").unwrap();
+    assert!(forged.signins.is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}

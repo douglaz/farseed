@@ -103,6 +103,7 @@ fn keys_view(machine: &str, listing: &Listing, this: &PublicKey, label: &str) ->
             "fingerprint": line.fingerprint,
             "matches": line.matches,
             "this_device": line.matches && line.fingerprint == this.fingerprint(),
+            "last_signin": listing.signins.get(&line.fingerprint),
         })).collect::<Vec<_>>(),
         "untagged": listing.untagged,
         "untagged_sha256": listing.untagged_sha256,
