@@ -198,9 +198,10 @@ class Tool:
 
     def settle(self):
         """Restored settings pass their check, and an installed service runs on them."""
-        if self.config.exists() and not self.valid():
+        if not self.valid():
             raise Rejected(f'{self.config} fails its check')
-        if self.unit and self.unit.exists():
+        as_login('exec "$1" --version', self.binary)
+        if self.unit:
             self.activate()
 
     def repair(self):
@@ -220,27 +221,41 @@ def kept_backups(undo=True):
     """The settings backups on this machine, oldest first, with or without the copies a restore took."""
     stamp = '[0-9]' * 8 + 'T' + '[0-9]' * 6 + 'Z'
     found = [path for suffix in ('', UNDO)[:1 + undo] for path in (probe.HOME / BACKUPS).glob(stamp + suffix)]
-    return sorted(path for path in found if path.is_dir())
+    return sorted(path for path in found if path.is_dir() and not path.is_symlink())
+
+
+def as_login(script, *arguments):
+    return subprocess.run(['su', 'farseed', '-c', script, 'settings', *map(str, arguments)],
+                          check=True, text=True)
+
+
+def setting_paths(source, tools):
+    return [path for tool in tools for path in SETTINGS[tool]
+            if (source / path).exists() or (source / path).is_symlink()]
 
 
 def copy_settings(source, target, tools):
-    """Copy the tools' settings that exist under `source` to the same paths under `target`. The
-    login user copies its own files, so a backup is readable by nobody else, and files that are
-    only in `target` stay."""
-    paths = [path for tool in tools for path in SETTINGS[tool] if (source / path).exists()]
-    script = 'umask 077 && mkdir -p "$2" && cd "$1" && target=$2 && shift 2 && for path; do cp -a --parents -- "$path" "$target/"; done'
-    subprocess.run(['su', 'farseed', '-c', script, 'copy', str(source), str(target), *paths], check=True)
+    """Preserve the relative paths and stop at the first failed copy."""
+    as_login('set -e; cd "$1"; target=$2; shift 2; for path; do cp -a --parents -- "$path" "$target/"; done',
+             source, target, *setting_paths(source, tools))
 
 
 def take_backup(suffix=''):
-    """Copy every tool's settings into a new backup named for the time; earlier backups stay."""
-    while True:
-        target = probe.HOME / BACKUPS / (time.strftime(STAMP, time.gmtime()) + suffix)
-        if not target.exists():
-            break
-        time.sleep(0.1)
-    copy_settings(probe.HOME, target, COMMANDS)
-    return target
+    """Publish a timestamped name only after its settings were copied successfully."""
+    directory = probe.HOME / BACKUPS
+    as_login('umask 077; mkdir -p -- "$1"', directory)
+    staged = subprocess.check_output(['su', 'farseed', '-c', 'umask 077; mktemp -d "$1/.pending.XXXXXX"',
+                                      'settings', str(directory)], text=True).strip()
+    try:
+        copy_settings(probe.HOME, staged, COMMANDS)
+        while True:
+            target = directory / (time.strftime(STAMP, time.gmtime()) + suffix)
+            as_login('mv -nT -- "$1" "$2"', staged, target)
+            if not Path(staged).exists():
+                return target
+            time.sleep(0.1)
+    finally:
+        as_login('rm -rf -- "$1"', staged)
 
 
 def restore_backup(name, tools, system):
@@ -250,19 +265,28 @@ def restore_backup(name, tools, system):
     chosen = kept_backups(undo=False)[-1:] if name == 'latest' else [path for path in kept_backups() if path.name == name]
     if not chosen:
         raise SystemExit('no settings backup' + ('' if name == 'latest' else f' named {name}'))
+    selected = [name for name in (tools or COMMANDS) if setting_paths(chosen[0], [name])]
+    if not selected or (tools and len(selected) != len(tools)):
+        raise SystemExit('the backup does not contain the requested settings')
     before = take_backup(UNDO)
     print(f'current settings kept in {before}', flush=True)
     failed = 0
-    for tool in (Tool(name, system) for name in tools):
+    for tool in (Tool(name, system) for name in selected):
+        running = tool.unit and not systemctl('is-active', tool.unit.name)
         try:
             copy_settings(chosen[0], probe.HOME, [tool.name])
             tool.settle()
             print(f'restored {tool.name} from {chosen[0]}', flush=True)
-        except Rejected as error:
+        except (Rejected, subprocess.CalledProcessError) as error:
+            failed = 1
+            # Use the exact pre-restore tree, including absent paths. An overlay would
+            # leave files introduced by a rejected restore behind.
+            as_login('cd "$1" && shift && rm -rf -- "$@"', probe.HOME, *SETTINGS[tool.name])
             copy_settings(before, probe.HOME, [tool.name])
             if tool.unit and tool.unit.exists():
-                systemctl('restart', tool.unit.name)
-            failed = 1
+                action = 'restart' if running else 'stop'
+                if systemctl(action, tool.unit.name):
+                    raise Rejected(f'{tool.unit.name} could not return to its prior state; settings kept in {before}')
             print(f'failed {tool.name}: {error}; rolled back to {before}', file=sys.stderr, flush=True)
     return failed
 
@@ -289,7 +313,7 @@ def main(arguments):
         return 0
     system = distro()
     if args.restore:
-        return restore_backup(args.restore, args.tools or list(COMMANDS), system)
+        return restore_backup(args.restore, args.tools, system)
     if not args.tools:
         parser.error('name at least one tool')
     prerequisites(system, args.tools)

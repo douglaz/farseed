@@ -71,7 +71,9 @@ case "${1:-}" in
     wipe-config)
         # Every setting of the tool is gone, as after a careless clean-up; only a backup has them.
         [[ ${#settings[@]} -gt 0 ]] || { echo "$name has no tool settings" >&2; exit 2; }
-        rm -rf -- "${settings[@]}"
+        [[ -f /run/dev-lab/host_key ]] || { echo "wipe-config requires a running disposable lab" >&2; exit 2; }
+        if [[ $service ]]; then systemctl stop "$service"; fi
+        su farseed -c 'rm -rf -- "$@"' wipe-config "${settings[@]}"
         if [[ $service ]]; then must_stay_down; fi
         ;;
     break-binary)

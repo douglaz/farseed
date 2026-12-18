@@ -192,4 +192,4 @@ await withBundleLab('m6-distros', async lab => {
   await relay.stop();
 });
 
-checkTeardowns(import.meta.url);
+await checkTeardowns(import.meta.url);

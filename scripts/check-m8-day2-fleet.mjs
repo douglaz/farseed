@@ -5,10 +5,9 @@
 // locks, unlocks and reloads; a server leaves the list and returns. Scripted responses and offline
 // tool probes: 0 sat, no internet, loopback only. Usage: node scripts/check-m8-day2-fleet.mjs (web shell).
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
 import {recipes} from '../www/ui/recipes.js';
-import {checkTeardowns, delivered, pass, relayBinary, root, teardownCase, withBundleLab} from './bundle-lab.mjs';
+import {checkTeardowns, delivered, pass, relayBinary, root, runCheck, teardownCase, withBundleLab} from './bundle-lab.mjs';
 
 const install = 'Install and configure these selected tools';
 const health = 'Check this machine';
@@ -34,8 +33,7 @@ await teardownCase('m8-teardown', async lab => {
 });
 
 // Both themes at 390x844, with the contrast, overflow, single-action and dead-end guard after every step.
-const screens = spawnSync(process.execPath, [join(root, 'scripts/check-m5-flows.mjs'), 'fleet', 'backups', 'offboard', 'recovery'],
-  {cwd: root, encoding: 'utf8', timeout: 180000});
+const screens = await runCheck(join(root, 'scripts/check-m5-flows.mjs'), ['fleet', 'backups', 'offboard', 'recovery'], 180000);
 assert.equal(screens.status, 0, screens.stdout + screens.stderr);
 pass('fleet, backup, offboarding and recovery screens: dark and light, contrast, overflow, one sticky action and no dead end');
 
@@ -251,4 +249,4 @@ await withBundleLab('m8-day2-fleet', async lab => {
   await relay.stop();
 });
 
-checkTeardowns(import.meta.url);
+await checkTeardowns(import.meta.url);

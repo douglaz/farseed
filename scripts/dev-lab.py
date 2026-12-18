@@ -404,6 +404,17 @@ def smoke_backup(name):
     listed = docker('exec', name, 'farseed-lab-install', '--backups').stdout.split()
     if len(listed) != 2 or listed[0] != backup or not re.fullmatch(re.escape(backup[:-16]) + r'\d{8}T\d{6}Z-before-restore', listed[1]):
         raise LabError('the restore did not keep the current settings first')
+    # A failed validation must restore existing files and remove files copied by the failed attempt.
+    invalid = '20000101T000000Z'
+    docker('exec', name, 'su', 'farseed', '-c',
+           'dir="$HOME/.farseed/backups/$1/.hermes"; mkdir -p "$dir" && '
+           'printf "model: invalid\\n" > "$dir/config.yaml" && touch "$dir/introduced"',
+           'settings', invalid)
+    rejected = docker('exec', name, 'farseed-lab-install', '--restore', invalid, 'hermes', check=False)
+    if rejected.returncode != 1 or 'rolled back' not in rejected.stderr or docker(*settings).stdout != kept:
+        raise LabError('a rejected restore did not put the original settings back')
+    docker('exec', name, 'test', '!', '-e', '/home/farseed/.hermes/introduced')
+    docker('exec', name, 'systemctl', 'is-active', 'hermes.service')
     print('PASS a settings backup outlived wipe-config and its restore brought Hermes back', flush=True)
 
 

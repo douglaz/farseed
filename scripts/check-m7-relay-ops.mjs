@@ -104,4 +104,4 @@ await withBundleLab('m7-relay-ops', async lab => {
   await relay.stop();
 });
 
-checkTeardowns(import.meta.url);
+await checkTeardowns(import.meta.url);

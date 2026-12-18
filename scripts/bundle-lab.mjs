@@ -159,9 +159,32 @@ export async function teardownCase(name, start) {
 }
 
 // Runs `script` in each teardown case and checks that it removed everything it started.
-export function checkTeardowns(script) {
+// Forward a signal to nested checks and let them close their browser or lab before exiting.
+export async function runCheck(script, args, timeout) {
+  const child = spawn(process.execPath, [script, ...args], {cwd: root, stdio: ['ignore', 'pipe', 'pipe']});
+  let stdout = '', stderr = '', signal;
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const interrupt = received => {
+    signal ??= received;
+    child.kill(received);
+  };
+  const signals = ['SIGINT', 'SIGTERM'];
+  for (const name of signals) process.on(name, interrupt);
+  const timer = setTimeout(() => interrupt('SIGTERM'), timeout);
+  try {
+    const [status] = await once(child, 'close');
+    if (signal) process.exit(signal === 'SIGINT' ? 130 : 143);
+    return {status, stdout, stderr};
+  } finally {
+    clearTimeout(timer);
+    for (const name of signals) process.off(name, interrupt);
+  }
+}
+
+export async function checkTeardowns(script) {
   for (const [mode, status] of [['--fail', 1], ['--interrupt', 143]]) {
-    const result = spawnSync(process.execPath, [fileURLToPath(script), mode], {cwd: root, encoding: 'utf8', timeout: 300000});
+    const result = await runCheck(fileURLToPath(script), [mode], 300000);
     assert.equal(result.status, status, result.stderr);
     assert.match(result.stdout, /PASS no containers or child processes were left behind/);
     if (mode === '--fail') assert.match(result.stderr, /deliberate failure with the lab running/);
