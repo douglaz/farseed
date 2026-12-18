@@ -1684,6 +1684,12 @@ impl Watch {
     fn stalled(&self) -> bool {
         self.state.liveness.borrow().stalled()
     }
+    /// A handshake frame arrived, outside the SSH byte stream.
+    fn heard(&self) {
+        self.state
+            .heard
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 impl Drop for Watch {
     fn drop(&mut self) {
@@ -1734,7 +1740,7 @@ async fn connect(
     let cycle = journal.command_cycle();
     let mut retries = 0;
     let mut not_before = 0.0;
-    let (ws, socket, websocket) = loop {
+    let (ws, socket, websocket, watch) = loop {
         journal.current(session).await.map_err(Refusal::Journal)?;
         if stop.stopped() {
             return Err(Refusal::Journal("stale relay continuation".into()));
@@ -1745,10 +1751,21 @@ async fn connect(
             relay_wait(back_off as i32, stop).await?;
         }
         let websocket_timing = Timer::new(cycle, Mark::WebsocketOpen);
-        let (mut meta, mut ws) = WsMeta::connect(&url, None)
-            .await
-            .map_err(|e| Refusal::Transport(format!("relay websocket: {e}")))?;
+        // A relay that accepts the connection and then says nothing ends as a lost connection.
+        let opening = std::pin::pin!(WsMeta::connect(&url, None));
+        let limit = std::pin::pin!(relay_wait(crate::poc::wait::STALL_AFTER_MS as i32, stop));
+        let (mut meta, mut ws) = match futures_util::future::select(opening, limit).await {
+            futures_util::future::Either::Left((opened, _)) => {
+                opened.map_err(|e| Refusal::Transport(format!("relay websocket: {e}")))?
+            }
+            futures_util::future::Either::Right((waited, _)) => {
+                waited?;
+                return Err(Refusal::Transport(crate::poc::wait::STALLED.into()));
+            }
+        };
         drop(websocket_timing);
+        // From the open socket on, the link's silence is watched: the handshake too.
+        let watch = Watch::start(meta.wrapped().clone())?;
         let relay_timing = Timer::new(cycle, Mark::RelayVerdict);
         journal.current(session).await.map_err(Refusal::Journal)?;
         let socket = stop.socket(meta.wrapped().clone());
@@ -1759,6 +1776,7 @@ async fn connect(
 
         // WIR-4 (paid-tcp-relay 844e834): the challenge.
         let challenge = text_frame(&mut ws).await.map_err(failed("challenge"))?;
+        watch.heard();
         let challenge = challenge["challenge"]
             .as_str()
             .ok_or_else(|| Refusal::Failed(format!("challenge: {challenge}")))?;
@@ -1804,6 +1822,7 @@ async fn connect(
         // WIR-7 (paid-tcp-relay 844e834): `{"ok": true}` once the relay has dialed; anything else
         // ends the attempt.
         let verdict = text_frame(&mut ws).await.map_err(failed("relay verdict"))?;
+        watch.heard();
         drop(relay_timing);
         if verdict["ok"] != json!(true) {
             let reason = verdict["reason"].as_str().unwrap_or_default().to_string();
@@ -1828,7 +1847,7 @@ async fn connect(
             }
             return Err(Refusal::Relay { reason, close_code });
         }
-        break (ws, socket, meta.wrapped().clone());
+        break (ws, socket, meta.wrapped().clone(), watch);
     };
 
     // WIR-8 (paid-tcp-relay 844e834): from here on, binary frames carry the TCP bytes; SSH runs
@@ -1845,7 +1864,6 @@ async fn connect(
     // ADR-0024: russh's own keepalive and inactivity timeout need a tokio timer the browser does
     // not have; `Watch` does both on the browser's timer.
     let config = Arc::new(client::Config::default());
-    let watch = Watch::start(websocket.clone())?;
     journal.current(session).await.map_err(Refusal::Journal)?;
     let handler = PinCheck {
         handshake_started: cycle.and_then(|_| timings::now()),

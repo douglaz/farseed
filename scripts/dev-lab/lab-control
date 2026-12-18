@@ -59,6 +59,15 @@ case "${1:-}" in
         chmod 0600 "$temporary"
         mv -T -- "$temporary" "$keys/authorized_keys"
         ;;
+    rotate-host-key)
+        # As after a reinstall: a new host key, served from the next connection on. The boot's
+        # sshd is the container's first process, and a hangup makes it read its keys again.
+        [[ $(cat /proc/1/comm) == sshd ]] || { echo "rotate-host-key requires a running disposable lab" >&2; exit 2; }
+        ssh-keygen -q -t ed25519 -N '' -f /run/dev-lab/host_key.new
+        mv -f /run/dev-lab/host_key.new /run/dev-lab/host_key
+        mv -f /run/dev-lab/host_key.new.pub /run/dev-lab/host_key.pub
+        kill -HUP 1
+        ;;
     break-config)
         needs_service
         broken
