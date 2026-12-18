@@ -2631,8 +2631,9 @@ tracer's HTTPS server sends the page's policy as a header on `worker.js`, so the
 it in the tracer, and case 4 shows it enforced there. A static host that sends no header leaves
 the worker with no policy of its own. At `d029ebd`, `ARC-32` requires that host header and
 `ARC-33` requires every worker to check policy before loading dependencies or receiving
-credentials. This repository ships no host configuration or worker self-check yet; twr-ggw.54
-owns them and `CNF-111`'s integrated evidence.
+credentials. The [release runbook](docs/release-runbook.md) states that header as a host
+requirement, and `scripts/preflight-release.sh --check-url` checks a host for it. The worker
+self-check is not built yet; twr-ggw.54 owns it and `CNF-111`'s integrated evidence.
 
 `CHROME` names the Chrome or Chromium binary. A missing browser or fixture fails the tracer and
 never skips it. The tracer stops only the processes it started.
@@ -2680,6 +2681,11 @@ scripts/tracer.sh                                      # builds both directories
   unless it is exactly `ARC-33`'s four, naming each difference.
 - `check-adr-0024.sh` reads `cargo tree` for the wasm32 build, with and without `tracer`. It fails
   on tokio `net` or `rt-multi-thread`, and on any russh feature but `ring`.
+
+Before a release, `scripts/preflight-release.sh` runs these served-build checks and the rest of the
+local release checks in one command, and `--check-url https://…/` reads a staging or public host
+without changing it. The [release runbook](docs/release-runbook.md) has the host's required
+headers, the relay rollout, the cutover and the rollback.
 
 On Nix, ring's C code needs an unwrapped clang:
 
@@ -2773,6 +2779,7 @@ rest of `CNF-88` has no code here yet.
 | | `scripts/check-adr-0024.sh` | spec ADR-0024's build check |
 | | `scripts/build-web.sh served`, then `tracer check-absence dist/served` | the served build (`ARC-32`) carries no fixture-derived key, pin source or test switch |
 | | `tracer check-csp dist/served` | `ARC-33`'s policy, exactly |
+| | `node scripts/check-m9-release.mjs` | the release preflight (`scripts/preflight-release.sh`), the response headers `ARC-32` asks of a host, the home-screen manifest and icon, and a vault reload on the real served build with no request leaving its origin |
 | | `scripts/tracer.sh`, in headless Chrome | procured-inference browser cases, crash/reload/sweep/expiry, held completion and sweep responses, and loopback enforcement; `CNF-30`, `CNF-21`, `CNF-23`'s no-pin case and `ARC-33`, as above, the relay refusals of `CNF-87` a correct client meets, and the local store's `CNF-82` and `CNF-15` in the browser; seed-backup display, hiding, full re-entry/skip, interruptions, re-display and custody in both builds (`CNF-44`, `CNF-82`), and integrated allocation refusals, completions and failed OPFS appends (`CNF-72`); `CNF-40`'s dropped command not re-run, waiting on its job record, `CNF-54`–`CNF-56`, `STA-20a` and `CNF-110`'s box-plane collection case; unresolved-command hold, concurrent admission and shared results, stopped waits with the writer free, unreachable answers and destructive replacement; typed reset confirmation and every continuation on the real pinned connection; setup batch costs and indices, unanswered class controls, Not sure and No, maintained access and non-operator boundaries in both builds; binding, derived client authentication, machine authorized_keys, ledger restart and re-display in both builds; acceptable weaker mode display and two pre-contact lowering refusals in both builds, with completed controls and unchanged modes at a host-key halt; these browser cases supply the pinned SSH attempt evidence, which has no host form |
 
 The `build` job's `cargo test --locked` also gates mode acceptance windows and atomicity,
