@@ -50,6 +50,7 @@ const document = {
     return elements.get(id);
   },
   createElement: tag => new Element(tag),
+  querySelector: selector => document.querySelectorAll(selector)[0] ?? null,
   querySelectorAll: selector => [...new Set([...elements.values()].flatMap(all))].filter(node => selector.split(',').some(part => node.matches(part.trim()))),
 };
 const source = fs.readFileSync('www/boot.js', 'utf8');
