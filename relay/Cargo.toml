@@ -29,3 +29,4 @@ base64 = "0.22"
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["test-util"] }

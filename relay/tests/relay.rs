@@ -758,6 +758,10 @@ fn check_config_accepts_a_sound_setup_and_names_each_fault() {
         ),
         (routes.replace(&browser, &"f".repeat(64)), "BIP-340"),
         (
+            routes.replace("home-lab:22", "invalid-target-fixture"),
+            "client destination is not host:port",
+        ),
+        (
             format!("idle_timeout_secs = 0\n{routes}"),
             "from 30 to 3600",
         ),
@@ -766,7 +770,9 @@ fn check_config_accepts_a_sound_setup_and_names_each_fault() {
         let (status, error) = write(&text);
         assert_eq!(status, Some(2), "{reason}");
         assert!(
-            error.contains(reason) && error.lines().count() == 1,
+            error.contains(reason)
+                && error.lines().count() == 1
+                && !error.contains("invalid-target-fixture"),
             "{error}"
         );
     }
@@ -780,6 +786,10 @@ fn check_config_accepts_a_sound_setup_and_names_each_fault() {
     let (status, error) = write(&routes);
     assert_eq!(status, Some(2));
     assert!(!error.contains("not-a-key-fixture"), "{error}");
+    std::fs::remove_file(&key).unwrap();
+    let (status, error) = write(&routes);
+    assert_eq!(status, Some(2));
+    assert!(error.contains("key.pem"), "{error}");
 }
 
 /// One HTTP request over the lab's TLS, read to the end of the connection.

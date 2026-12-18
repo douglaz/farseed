@@ -100,35 +100,50 @@ async fn control(options: &Arc<Options>) -> Result<(), String> {
         "holding {} for {}",
         options.target, options.local
     ));
+    hold_registration(options, &mut ws).await
+}
+
+async fn hold_registration(options: &Arc<Options>, ws: &mut Ws) -> Result<(), String> {
     let (failed, mut failures) = mpsc::unbounded_channel::<String>();
+    let silence = tokio::time::sleep(SILENCE_LIMIT);
+    tokio::pin!(silence);
     loop {
         tokio::select! {
-            frame = tokio::time::timeout(SILENCE_LIMIT, ws.next()) => match frame.map_err(|_| "the relay went silent")? {
-                Some(Ok(Message::Text(text))) => {
-                    let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
-                    let (Some(id), Some(target)) = (value["open"].as_str(), value["target"].as_str()) else {
-                        continue;
-                    };
-                    if target != options.target.to_string() {
-                        let _ = failed.send(id.to_string());
-                        continue;
-                    }
-                    let (options, id, failed) = (options.clone(), id.to_string(), failed.clone());
-                    tokio::spawn(async move {
-                        if let Err(error) = session(options, id.clone()).await {
-                            log(format_args!("session failed: {error}"));
-                            let _ = failed.send(id);
+            _ = &mut silence => return Err("the relay went silent".into()),
+            frame = ws.next() => {
+                silence.as_mut().reset(tokio::time::Instant::now() + SILENCE_LIMIT);
+                match frame {
+                    Some(Ok(Message::Text(text))) => {
+                        let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+                        let (Some(id), Some(target)) = (value["open"].as_str(), value["target"].as_str()) else {
+                            continue;
+                        };
+                        if target != options.target.to_string() {
+                            let _ = failed.send(id.to_string());
+                            continue;
                         }
-                    });
+                        let (options, id, failed) = (options.clone(), id.to_string(), failed.clone());
+                        tokio::spawn(async move {
+                            if let Err(error) = session(options, id.clone()).await {
+                                log(format_args!("session failed: {error}"));
+                                let _ = failed.send(id);
+                            }
+                        });
+                    }
+                    Some(Ok(Message::Binary(_))) => return Err("unexpected binary frame".into()),
+                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Err(_)) => return Err("lost the connection to the relay; reconnecting".into()),
+                    Some(Ok(_)) => {}
                 }
-                Some(Ok(Message::Binary(_))) => return Err("unexpected binary frame".into()),
-                Some(Ok(Message::Close(_))) | None => return Ok(()),
-                Some(Err(_)) => return Err("lost the connection to the relay; reconnecting".into()),
-                Some(Ok(_)) => {}
             },
             Some(id) = failures.recv() => {
-                if ws.send(Message::text(json!({"failed": id}).to_string())).await.is_err() {
-                    return Err("the control connection closed".into());
+                match tokio::time::timeout_at(
+                    silence.deadline(),
+                    ws.send(Message::text(json!({"failed": id}).to_string())),
+                ).await {
+                    Ok(Ok(())) => {},
+                    Ok(Err(_)) => return Err("the control connection closed".into()),
+                    Err(_) => return Err("the relay went silent".into()),
                 }
             }
         }
@@ -150,5 +165,43 @@ pub async fn run(options: Options) {
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    #[tokio::test(start_paused = true)]
+    async fn frozen_relay_times_out_even_while_a_control_write_is_blocked() {
+        let options = Arc::new(Options {
+            relay: "wss://relay.example.org/".into(),
+            secret: Secret::generate(),
+            target: Target::parse("home-lab:22").unwrap(),
+            local: "127.0.0.1:22".into(),
+            roots: None,
+        });
+        let (near, far) = tokio::io::duplex(8);
+        let mut ws = Ws::from_raw_socket(Box::new(near), Role::Client, None).await;
+        let mut relay = Ws::from_raw_socket(Box::new(far), Role::Server, None).await;
+        let held = hold_registration(&options, &mut ws);
+        tokio::pin!(held);
+        assert!(held.as_mut().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        // An open for another target queues a failure report. Stop reading at the relay.
+        tokio::select! {
+            sent = relay.send(Message::text(r#"{"open":"fixture","target":"other:22"}"#)) => sent.unwrap(),
+            result = &mut held => panic!("control ended before the deadline: {result:?}"),
+        }
+        assert!(held.as_mut().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(64)).await;
+        assert!(held.as_mut().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            held.now_or_never(),
+            Some(Err("the relay went silent".into()))
+        );
     }
 }

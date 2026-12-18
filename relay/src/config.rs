@@ -205,8 +205,7 @@ pub struct Config {
 fn targets(list: &[String], what: &str) -> Result<BTreeSet<Target>, String> {
     let mut set = BTreeSet::new();
     for text in list {
-        let target =
-            Target::parse(text).ok_or_else(|| format!("{what} {text:?} is not host:port"))?;
+        let target = Target::parse(text).ok_or_else(|| format!("{what} is not host:port"))?;
         if !set.insert(target) {
             return Err(format!("{what} {text:?} is listed twice"));
         }
@@ -321,8 +320,7 @@ impl Config {
         let mut routes = BTreeSet::new();
         let mut direct = Vec::new();
         for entry in &file.direct {
-            let target = Target::parse(&entry.target)
-                .ok_or_else(|| format!("direct target {:?} is not host:port", entry.target))?;
+            let target = Target::parse(&entry.target).ok_or("direct target is not host:port")?;
             if !routes.insert(target.clone()) {
                 return Err(format!("route {target} is listed twice"));
             }

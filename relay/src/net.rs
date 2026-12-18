@@ -133,7 +133,10 @@ pub async fn next_text(ws: &mut Ws) -> Next {
 }
 
 pub async fn send_json(ws: &mut Ws, value: Value) -> bool {
-    ws.send(Message::text(value.to_string())).await.is_ok()
+    matches!(
+        tokio::time::timeout(STEP_TIMEOUT, ws.send(Message::text(value.to_string()))).await,
+        Ok(Ok(()))
+    )
 }
 
 /// Sends close `code` and waits briefly for the peer's close, even when the peer stopped reading.
@@ -191,7 +194,7 @@ pub async fn bridge(mut ws: Ws, mut upstream: impl AsyncRead + AsyncWrite + Unpi
             Err(_) => break Some(1000),
         }
     };
-    let _ = upstream.shutdown().await;
+    drop(upstream);
     if let Some(code) = code {
         close(&mut ws, code).await;
     }

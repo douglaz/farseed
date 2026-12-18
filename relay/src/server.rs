@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
@@ -89,6 +89,7 @@ struct State {
 pub struct Relay {
     config: Config,
     state: Mutex<State>,
+    registration: Notify,
 }
 
 /// Counts one live session for a key; released on drop.
@@ -208,6 +209,7 @@ impl Relay {
         let relay = Arc::new(Relay {
             config,
             state: Mutex::default(),
+            registration: Notify::new(),
         });
         let serving = relay.clone();
         let task = tokio::spawn(async move {
@@ -332,6 +334,13 @@ impl Relay {
             relay: self,
             pubkey: pubkey.clone(),
         };
+        // A continuously readable socket must not keep its slot by starving the dial branch.
+        let budget = match route {
+            Route::Direct(_) => STEP_TIMEOUT,
+            Route::Reverse => CONNECTOR_GRACE + STEP_TIMEOUT,
+        };
+        let deadline = tokio::time::sleep(budget);
+        tokio::pin!(deadline);
         // Until OK the socket is still read: a binary frame closes it with 1002 and is never
         // forwarded, even one ready when the dial completes (the select is biased to the socket).
         let dial = self.dial(&route, &target);
@@ -339,6 +348,10 @@ impl Relay {
         let upstream = loop {
             tokio::select! {
                 biased;
+                _ = &mut deadline => break Err(match route {
+                    Route::Reverse if !self.is_registered(&target) => Refusal::Destination,
+                    _ => Refusal::Dial,
+                }),
                 frame = ws.next() => match frame {
                     Some(Ok(Message::Binary(_))) => return net::close(&mut ws, 1002).await,
                     Some(Ok(Message::Close(_)) | Err(_)) | None => return,
@@ -429,8 +442,12 @@ impl Relay {
     async fn dial(&self, route: &Route, target: &Target) -> Result<Box<dyn Io>, Refusal> {
         if matches!(route, Route::Reverse) {
             let wait = async {
-                while !self.is_registered(target) {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                loop {
+                    let registration = self.registration.notified();
+                    if self.is_registered(target) {
+                        break;
+                    }
+                    registration.await;
                 }
             };
             tokio::time::timeout(CONNECTOR_GRACE, wait)
@@ -543,32 +560,43 @@ impl Relay {
             generation
         };
         if net::send_json(&mut ws, json!({"ok": true})).await {
+            self.registration.notify_waiters();
             log(format_args!("connector {} holds {target}", short(&pubkey)));
             let mut ping = tokio::time::interval(PING_INTERVAL);
-            let mut heard = Instant::now();
+            let silence = tokio::time::sleep(SILENCE_LIMIT);
+            tokio::pin!(silence);
             loop {
-                tokio::select! {
-                    message = opens.recv() => match message {
-                        Some(text) => if ws.send(Message::text(text)).await.is_err() { break },
-                        None => { net::close(&mut ws, 1000).await; break }
-                    },
-                    frame = ws.next() => { heard = Instant::now(); match frame {
-                        Some(Ok(Message::Text(text))) => {
-                            let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
-                            if let Some(id) = value["failed"].as_str() {
-                                let mut state = self.lock();
-                                if state.pending.get(id).is_some_and(|p| p.agent == pubkey) {
-                                    state.pending.remove(id);
+                let message = tokio::select! {
+                    _ = &mut silence => break,
+                    frame = ws.next() => {
+                        silence.as_mut().reset(tokio::time::Instant::now() + SILENCE_LIMIT);
+                        match frame {
+                            Some(Ok(Message::Text(text))) => {
+                                let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+                                if let Some(id) = value["failed"].as_str() {
+                                    let mut state = self.lock();
+                                    if state.pending.get(id).is_some_and(|p| p.agent == pubkey) {
+                                        state.pending.remove(id);
+                                    }
                                 }
                             }
+                            Some(Ok(Message::Binary(_))) => { net::close(&mut ws, 1002).await; break }
+                            Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                            Some(Ok(_)) => {}
                         }
-                        Some(Ok(Message::Binary(_))) => { net::close(&mut ws, 1002).await; break }
-                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
-                        Some(Ok(_)) => {}
-                    } },
-                    // A connector that vanished answers no ping: release its target.
-                    _ = ping.tick() => if heard.elapsed() > SILENCE_LIMIT
-                        || ws.send(Message::Ping(Vec::new().into())).await.is_err() { break },
+                        continue;
+                    },
+                    message = opens.recv() => match message {
+                        Some(text) => Message::text(text),
+                        None => { net::close(&mut ws, 1000).await; break }
+                    },
+                    _ = ping.tick() => Message::Ping(Vec::new().into()),
+                };
+                if !matches!(
+                    tokio::time::timeout_at(silence.deadline(), ws.send(message)).await,
+                    Ok(Ok(()))
+                ) {
+                    break;
                 }
             }
         }
