@@ -62,11 +62,11 @@ fn interpret(
     step: &Step,
     job: bool,
     machine: &str,
-    outcome: Result<Vec<crate::harness::ProbeOutput>, Refusal>,
+    outcome: Result<crate::harness::ProbeOutput, Refusal>,
     launching: bool,
 ) -> Read {
     let (bytes, status) = match outcome {
-        Ok(mut outputs) if outputs.len() == 1 => outputs.remove(0),
+        Ok((bytes, status, false)) => (bytes, status),
         // The key exchange failed before any channel: a launch that was never sent ran nothing.
         Err(Refusal::HostKey { .. }) if launching && job => return Read::NotSent(HOST_KEY),
         Err(Refusal::HostKey { .. }) => return Read::Waiting(HOST_KEY),
@@ -156,8 +156,8 @@ async fn session(machine: &str, step: Option<Step>) -> Result<Value, String> {
         &mut FixedJournal,
         &target,
         &session,
-        1,
         OUTPUT_LIMIT,
+        false,
         if job {
             STEP_DEADLINE_MS
         } else {

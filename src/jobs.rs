@@ -45,10 +45,10 @@ fn octal(bytes: &[u8]) -> String {
 /// The same text is sent by both browser builds. Existing job records are never changed;
 /// the parent jobs directory is restricted to mode 0700.
 pub fn launch(id: &str, machine: &str, command: &[u8]) -> String {
-    launch_input(id, machine, command, false)
+    launch_input(id, machine, command, false, false)
 }
 
-fn launch_input(id: &str, machine: &str, command: &[u8], input: bool) -> String {
+fn launch_input(id: &str, machine: &str, command: &[u8], input: bool, fenced: bool) -> String {
     assert!(valid_id(id));
     // Async shells can reset fd 0 to /dev/null. Carry SSH stdin on fd 3 through
     // the detached wrappers and restore it only in the command child.
@@ -66,7 +66,16 @@ fn launch_input(id: &str, machine: &str, command: &[u8], input: bool) -> String 
         ("", "")
     };
     let runner =
-        quote(&include_str!("jobs/runner.sh").replace("@COMMAND_RUNNER@", &quote(&command_runner)));
+        include_str!("jobs/runner.sh").replace("@COMMAND_RUNNER@", &quote(&command_runner));
+    let runner = quote(&if fenced {
+        // Collection can claim a job that has yet to publish its ready record.
+        runner.replace(
+            ": > \"$d/go\"",
+            "ln -s run \"$d/decision\" || exit 1\n: > \"$d/go\"",
+        )
+    } else {
+        runner
+    });
     format!(
         "# tau-web job launch {id}\numask 077\nmkdir -p {DIRECTORY} || exit 1\nchmod 700 {DIRECTORY} || exit 1\nd={DIRECTORY}/{id}\nmkdir \"$d\" || {{ printf '%s\\n' \"refusing existing or unavailable job directory: $d\" >&2; exit 1; }}\nprintf '%b' '{}' > \"$d/command\" || exit 1\nprintf '%b' '{}' > \"$d/machine\" || exit 1\ncat {BOOT_ID} > \"$d/boot\" || exit 1\n: > \"$d/stdout\"\n: > \"$d/stderr\"\n{attach_input}setsid sh -c {runner} sh \"$d\" </dev/null >/dev/null 2> \"$d/runner-stderr\" &\nlauncher=$!\n{release_input}startup_passes=0\nwhile [ ! -f \"$d/ready\" ]; do\n    kill -0 \"$launcher\" 2>/dev/null || {{ [ -f \"$d/ready\" ] && break; cat \"$d/runner-stderr\" >&2; exit 1; }}\n    startup_passes=$((startup_passes + 1))\n    [ \"$startup_passes\" -lt 3000 ] || exit 1\n    # GNU coreutils (Arch) and busybox (Alpine) accept fractional sleep.\n    sleep 0.05\ndone\nwait_job=true\n{}",
         octal(command),
@@ -127,7 +136,38 @@ pub fn launch_with_input(
     elevation: Elevation,
     input: bool,
 ) -> String {
-    elevated(launch_input(id, machine, command, input), elevation)
+    elevated(launch_input(id, machine, command, input, false), elevation)
+}
+
+pub(crate) fn launch_fixed(
+    id: &str,
+    machine: &str,
+    command: &[u8],
+    elevation: Elevation,
+) -> String {
+    elevated(launch_input(id, machine, command, false, true), elevation)
+}
+
+pub(crate) fn collect_fixed(id: &str, elevation: Elevation) -> String {
+    let read = collect(id);
+    // A successful claim prevents the detached runner from releasing its command.
+    let read = read.replace(
+        "wait_job=true\n",
+        concat!(
+            "if [ ! -f \"$d/ready\" ]; then\n",
+            "    umask 077\n",
+            "    mkdir -p \"$d\" || exit 1\n",
+            "    ln -s cancel \"$d/decision\" 2>/dev/null || :\n",
+            "fi\n",
+            "if [ \"$(readlink \"$d/decision\")\" = cancel ]; then\n",
+            "    printf '{\"kind\":\"missing\"}\\n'\n",
+            "    exit 0\n",
+            "fi\n",
+            "[ -f \"$d/ready\" ] || exit 1\n",
+            "wait_job=true\n",
+        ),
+    );
+    elevated(read, elevation)
 }
 
 /// A private, synchronous harness read job. Only path bytes are inserted as octal data.
@@ -574,6 +614,52 @@ mod tests {
             .status()
             .unwrap_err();
         assert_eq!(error.raw_os_error(), Some(7));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fixed_collection_fences_a_launch_before_its_record_is_ready() {
+        use std::{fs, process::Command};
+
+        let root = std::env::temp_dir().join(format!("farseed-start-fence-{}", std::process::id()));
+        let id = "f".repeat(48);
+        let run = |script: String| {
+            Command::new("sh")
+                .args(["-c", &script.replace(DIRECTORY, root.to_str().unwrap())])
+                .output()
+                .unwrap()
+        };
+        for existing in [false, true] {
+            let job = root.join(&id);
+            if existing {
+                fs::create_dir_all(&job).unwrap();
+            }
+            let collect = || run(collect_fixed(&id, Elevation::None));
+            let output = collect();
+            assert!(output.status.success());
+            assert_eq!(
+                serde_json::from_slice::<Record>(&output.stdout).unwrap(),
+                Record::Missing
+            );
+            if existing {
+                // The observer won even though the launch had already reserved its directory.
+                assert!(
+                    fs::read_link(job.join("decision"))
+                        .unwrap()
+                        .ends_with("cancel")
+                );
+            }
+            assert!(
+                !run(launch_fixed(&id, "fixture", b"exit 0", Elevation::None))
+                    .status
+                    .success()
+            );
+            assert_eq!(
+                serde_json::from_slice::<Record>(&collect().stdout).unwrap(),
+                Record::Missing
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     pub fn record() -> Record {

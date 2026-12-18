@@ -4125,6 +4125,7 @@ const dropRecovery = () => {
 // `quiet` replaces the worker behind a screen that stays usable.
 const start = ({quiet = false} = {}) => {
   unlockPageMarks = null;
+  if (!firstStart) workspace.workerChanged();
   worker = firstStart ? firstWorker : new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   firstStart = false;
   clearTimeout(stallTimer);
@@ -4253,7 +4254,10 @@ const start = ({quiet = false} = {}) => {
       workspace.render();
       return;
     }
-    if (typeof data.store?.lifecycle_generation === 'string') current.generation = data.store.lifecycle_generation;
+    if (typeof data.store?.lifecycle_generation === 'string' && current.generation !== data.store.lifecycle_generation) {
+      if (current.generation !== '0') workspace.workerChanged();
+      current.generation = data.store.lifecycle_generation;
+    }
     if (data.harness_ready) {
       if (!quiet) clearTimeout(stallTimer);
       loadRetry.hidden = true;

@@ -1067,7 +1067,7 @@ const scenarios = {
 
   // Stop and Close ask twice; a paid purchase whose server never answered can be handed to the
   // provider and archived.
-  async purchaseExits({q, send, base, expect, check, tap, posted, visible, settled}) {
+  async purchaseExits({q, send, base, expect, check, tap, posted, visible}) {
     const requests = () => posted().map(sent => sent.request?.provider_request).filter(Boolean);
     const report = base();
     const twice = (selector, question, request, label) => {
@@ -1098,11 +1098,17 @@ const scenarios = {
       provider_configuration: {recorded: true, account: 'ab'.repeat(32)}});
     expect('rent-pay', 'first contact timed out');
     check(visible(q('#m10-purchase-exit')) && q('#tau-provider-progress').textContent.includes('First contact is stopped'), 'a stranded paid purchase has a way out');
+    // Use the clipboard contract without depending on Chrome's permission or focus state.
+    let copied;
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+      writeText: async text => { copied = text; },
+    }});
     tap('#m10-purchase-copy');
-    await settled();
+    await Promise.resolve();
     const details = q('#m10-purchase-details').value;
     check(visible(q('#m10-purchase-details')) && ['https://provider.example', 'Machine at the provider: 7', 'Spare machines at the provider: 9, 10', 'Payment: 8', 'ab'.repeat(32), 'Small, Dublin, debian server 13',
-      new Date(paid.paid_at * 1000).toISOString()].every(words => details.includes(words)) && q('#m10-purchase-copy-status').textContent !== '', `the details name the purchase: ${details}`);
+      new Date(paid.paid_at * 1000).toISOString()].every(words => details.includes(words)), `the details name the purchase: ${details}`);
+    check(copied === details && q('#m10-purchase-copy-status').textContent === 'Details copied.', 'the purchase details are copied');
     expect('rent-pay', 'details shown');
     twice('#m10-purchase-archive', 'Tap again to archive this purchase', {action: 'stop', stage: 'first_contact'}, 'Archive this purchase');
     send({...report, procurement: {closed: 'Stopped: machine 7 never answered its first contact, so this purchase is archived on this phone.'}});

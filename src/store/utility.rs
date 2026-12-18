@@ -388,13 +388,13 @@ impl<S: Storage> Store<S> {
                     job: Some(job),
                 },
                 0,
-            ) => Ok(crate::jobs::launch_with_elevation(
+            ) => Ok(crate::jobs::launch_fixed(
                 job,
                 machine,
                 step.command()?.as_bytes(),
                 elevation,
             )),
-            (Plan::Collect { job }, 0) => Ok(crate::jobs::collect_with_elevation(job, elevation)),
+            (Plan::Collect { job }, 0) => Ok(crate::jobs::collect_fixed(job, elevation)),
             _ => Err("the plan has no such read".into()),
         }
     }
@@ -413,6 +413,27 @@ impl<S: Storage> Store<S> {
         if step.mutating() && points.relist {
             return Err("read this server's restore points again before changing it".into());
         }
+        if let Some(interrupted) = points
+            .listing
+            .as_ref()
+            .and_then(|listing| listing.interrupted.as_ref())
+            && match &step {
+                Step::Snapshot { .. } => true,
+                Step::Restore {
+                    name,
+                    safety,
+                    resume,
+                    ..
+                } => {
+                    name != &interrupted.point || safety != &interrupted.safety || resume.is_none()
+                }
+                Step::List | Step::Prune { .. } => false,
+            }
+        {
+            return Err(
+                "finish the interrupted rollback before saving or restoring another point".into(),
+            );
+        }
         if let Step::Restore { name, point, .. } = &step
             && points.recorded.get(name) != Some(point)
         {
@@ -423,11 +444,10 @@ impl<S: Storage> Store<S> {
                 .poc_target(machine)
                 .ok_or("stored target missing")?
                 .elevation;
-            if !crate::jobs::launch_fits(crate::jobs::launch_size_with_elevation(
-                machine,
-                command.as_bytes(),
-                elevation,
-            )) {
+            let size =
+                crate::jobs::launch_fixed(&"0".repeat(48), machine, command.as_bytes(), elevation)
+                    .len();
+            if !crate::jobs::launch_fits(size) {
                 return Err("the step is too long to send".into());
             }
             let mut random = [0; 24];
@@ -533,11 +553,13 @@ impl<S: Storage> Store<S> {
             .live
             .get(machine)
             .is_some_and(|live| !matches!(live.plan, Plan::Reads { .. }))
-            || self
-                .utility
-                .points
-                .get(machine)
-                .is_some_and(|points| points.unsettled.is_some())
+            || self.utility.points.get(machine).is_some_and(|points| {
+                points.unsettled.is_some()
+                    || points
+                        .listing
+                        .as_ref()
+                        .is_some_and(|listing| listing.interrupted.is_some())
+            })
     }
 
     /// The step a rollback to `name` runs: the manifest this vault recorded, a new safety point

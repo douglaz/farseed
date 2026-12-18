@@ -19,9 +19,6 @@ pub const KEEP: u8 = 5;
 pub const MIN_FREE_KIB: u64 = 200 * 1024;
 /// A `localBin` binary larger than this is not archived.
 pub const BIN_LIMIT_KIB: u64 = 300 * 1024;
-/// The job launch escapes each command byte fivefold into one argument of at most
-/// `jobs::MAX_LAUNCH_BYTES`, so a step's text stays well inside it.
-pub const MAX_COMMAND_BYTES: usize = 23_000;
 
 const MAX_TOOLS: usize = 5;
 const MAX_PATHS: usize = 4;
@@ -195,7 +192,7 @@ pub struct Listing {
     pub foreign: u32,
     /// Points whose manifest carries the format marker but does not validate.
     pub damaged: u32,
-    /// Staging directories an interrupted step left; `prune` removes them.
+    /// Work directories an interrupted step left without a published manifest.
     pub leftover: u32,
     pub free_kib: u64,
     pub interrupted: Option<Interrupted>,
@@ -233,6 +230,7 @@ pub enum Refusal {
     WriteFailed,
     NoHome,
     NotPermitted,
+    LinkedPath,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -913,8 +911,22 @@ fi
 own() { [ -z "$O" ] || chown -hR "$O" "$@"; }
 num() { case $1 in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 free() { num "$(df -P -k "$1" 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)"; }
-isn() { case $1 in *[!0-9TZa-f-]*) return 1 ;; esac; [ ${#1} = 25 ]; }
-isp() { isn "$1" && [ -d "$B/$1" ] && [ ! -L "$B/$1" ] && [ -f "$B/$1/manifest.json" ] && grep -q '"format":"@FORMAT@"' "$B/$1/manifest.json"; }
+isn() { printf '%s\n' "$1" | grep -Eq '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$'; }
+isp() {
+isn "$1" && [ -d "$B/$1" ] && [ ! -L "$B/$1" ] || return 1
+mfile=$B/$1/manifest.json
+[ -f "$mfile" ] && [ ! -L "$mfile" ] || return 1
+case $(head -c 128 "$mfile") in
+"{\"format\":\"@FORMAT@\",\"name\":\"$1\",\"created_utc\":"*) return 0 ;;
+*) return 1 ;;
+esac
+}
+unlinked() {
+while :; do
+[ ! -L "$H/$1" ] || return 1
+case $1 in */*) set -- "${1%/*}" ;; *) return 0 ;; esac
+done
+}
 scan() {
 N= F=0 L=0
 [ -d "$B" ] || return 0
@@ -932,11 +944,15 @@ done
 set -f
 }
 mark() {
-M=
-[ -f "$B/.restore-state" ] || return 0
+M= prior_work=
+[ -f "$B/.restore-state" ] && [ ! -L "$B/.restore-state" ] || return 0
 read -r ma mb mc md < "$B/.restore-state" || return 0
 isn "$ma" && isn "$mb" || return 0
 case $mc in swapping|reverting) M=1 ;; esac
+case $md in
+*[!A-Za-z0-9._-]*) ;;
+.work-"$ma"-??????) prior_work=$B/$md ;;
+esac
 }
 list() {
 scan
@@ -968,29 +984,31 @@ done
 }
 "#;
 
-// `snap NAME EXTRA` saves the tools the generated `st` names. It measures first (`P=m`) and
-// returns 1 with nothing written when too little would remain free, then writes (`P=w`) into a
-// staging directory whose rename is the point's completeness mark, and re-reads every archive.
-// `Sp` is the plan of what it saved, in the form a restore applies.
-const SNAPSHOT: &str = r#"bo() { if [ "$1" = 1 ]; then echo true; else echo false; fi; }
-jl() { j=; for p in $1; do j="$j${j:+,}\"~/$p\""; done; echo "[$j]"; }
-cs() { c=; for p in $1; do c="$c${c:+,}$p"; done; echo "${c:--}"; }
-nv() {
+const NPM_VERSION: &str = r#"nv() {
 v=$(au npm ls -g --depth=0 "$1" 2>/dev/null | grep -o "$1@[0-9][0-9A-Za-z.+-]*" | head -n 1)
 [ -n "$v" ] || v=$(au npm ls -g --depth=0 --prefix "$H/.local" "$1" 2>/dev/null | grep -o "$1@[0-9][0-9A-Za-z.+-]*" | head -n 1)
 v=${v##*@}
 [ ${#v} -le 40 ] || v=
 echo "${v:--}"
 }
+"#;
+
+// `snap` measures and then publishes a staging directory by rename before reading it back.
+// `Sp` is the plan of what it saved, in the form a restore applies.
+const SNAPSHOT: &str = r#"bo() { if [ "$1" = 1 ]; then echo true; else echo false; fi; }
+jl() { j=; for p in $1; do j="$j${j:+,}\"~/$p\""; done; echo "[$j]"; }
+cs() { c=; for p in $1; do c="$c${c:+,}$p"; done; echo "${c:--}"; }
 tb() { ti=$1 tp= ta= tu=- tf=0 te=0 tc=0 tn=- ts=- tg=- tm=- tv=- tx= tk=; }
 tpa() {
-if [ -e "$H/$1" ] || [ -L "$H/$1" ]; then
+unlinked "$1" || { Sl=1; return; }
+if [ -e "$H/$1" ]; then
 tp="$tp $1"
 [ $P = w ] || Sn=$((Sn+$(num "$(du -sk "$H/$1" 2>/dev/null | cut -f1)")))
 else ta="$ta $1"; fi
 }
 tun() {
 tu=$1
+[ ! -L "@UNITS@/$1" ] || { Sl=1; return; }
 [ ! -f "@UNITS@/$1" ] || tf=1
 [ $P = w ] || return 0
 case $(systemctl is-enabled "$1" 2>/dev/null) in enabled) te=1 ;; esac
@@ -998,6 +1016,7 @@ case $(systemctl is-active "$1" 2>/dev/null) in active|reloading) tc=1 ;; esac
 }
 tbi() {
 tn=$1 ts=a
+unlinked .local/bin || { Sl=1; return; }
 b=$H/.local/bin/$1
 [ -e "$b" ] || [ -L "$b" ] || return 0
 ts=s
@@ -1033,7 +1052,7 @@ x=
 [ $tf = 0 ] || x="-C @UNITS@ $tu"
 a=$Sd/$ti.tar
 if [ -n "$m$x" ]; then tar -cpf "$a" -C "$H" $m $x 2>/dev/null; else tar -cf "$a" -T /dev/null; fi
-[ $? -le 1 ] || Sf=1
+[ $? = 0 ] || Sf=1
 h=$(sha256sum "$a" | cut -d' ' -f1)
 [ ${#h} = 64 ] || Sf=1
 c=$(($(tar -tf "$a" 2>/dev/null | wc -l)))
@@ -1057,13 +1076,17 @@ Sd=$B/.staging-$1
 mkdir -p "$B" && chmod 700 "$B" || return 2
 [ -z "$O" ] || chown "$O" "$H/.farseed" "$B"
 rm -rf "$Sd"
-P=m Sn=$2
+P=m Sn=0 Sl=0
 st
+[ $Sl = 0 ] || return 3
 Sr=$(free "$B")
 [ $((Sr-Sn)) -ge @MINFREE@ ] || return 1
 mkdir "$Sd" || return 2
 P=w Sj= Sp= Sf=0
 st
+[ $Sl = 0 ] || { rm -rf "$Sd"; return 3; }
+Sr=$(free "$B")
+[ "$Sr" -ge @MINFREE@ ] || { rm -rf "$Sd"; return 1; }
 [ $Sf = 0 ] && printf '{"format":"@FORMAT@","name":"%s","created_utc":"%s","kind":"%s","tools":[%s]}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$K" "$Sj" > "$Sd/manifest.json" && own "$Sd" && mv -T "$Sd" "$B/$1" || { rm -rf "$Sd"; return 2; }
 Sv=1 Sb=0 Sc=0
 while read -r i h x x x x x x x x x x x c <&3; do
@@ -1079,10 +1102,11 @@ E
 
 const SNAPSHOT_MAIN: &str = r#"[ ! -e "$B/@NAME@" ] || { echo refused exists; list; fin; }
 K=manual
-snap @NAME@ 0
+snap @NAME@
 case $? in
 0) echo "saved @NAME@ $Sv $Sb $Sc" ;;
 1) echo "refused lowdisk $Sr $Sn" ;;
+3) echo refused linked ;;
 *) echo refused failed ;;
 esac
 list
@@ -1103,32 +1127,55 @@ $2
 E
 }
 c1() { [ "$(sha256sum "$B/$X/$i.tar" 2>/dev/null | cut -d' ' -f1)" = "$h" ] || A=1; }
-c2() { mkdir "$W/new/$i" && tar -xpf "$B/$X/$i.tar" -C "$W/new/$i" 2>/dev/null || A=1; }
-c3() { [ $u = - ] || systemctl stop "$u" >/dev/null 2>&1; }
+c2() {
+a=$B/$X/$i.tar
+[ -f "$a" ] && [ ! -L "$a" ] && mkdir "$W/new/$i" && cp -- "$a" "$W/archive" &&
+[ "$(sha256sum "$W/archive" | cut -d' ' -f1)" = "$h" ] &&
+tar -xpf "$W/archive" -C "$W/new/$i" 2>/dev/null || A=1
+rm -f "$W/archive"
+}
+stop_unit() {
+[ $u = - ] || systemctl stop "$u" >/dev/null 2>&1 && return 0
+case $(systemctl is-active "$u" 2>/dev/null) in
+active|reloading|activating|deactivating) A=1 ;;
+esac
+}
 out() {
 d=$H/$2
+case $2 in */*) unlinked "${2%/*}" || { A=1; return 1; } ;; esac
 [ -e "$d" ] || [ -L "$d" ] || return 0
 o=$W/old/$1/$2
-mkdir -p "${o%/*}" && mv -T "$d" "$o" || A=1
+mkdir -p "${o%/*}" && rename "$d" "$o" || { A=1; return 1; }
+}
+rename() {
+from=$(stat -c %d -- "${1%/*}") && to=$(stat -c %d -- "${2%/*}") &&
+[ "$from" = "$to" ] && mv -T -- "$1" "$2"
 }
 put() {
 s=$W/new/$1/$2
 [ -e "$s" ] || [ -L "$s" ] || { A=1; return 0; }
-out "$1" "$2"
+out "$1" "$2" || return 0
 [ -d "${d%/*}" ] || au mkdir -p "${d%/*}" || { A=1; return 0; }
-mv -T "$s" "$d" || A=1
+rename "$s" "$d" || A=1
 }
 c4() {
 [ $pp = - ] || for p in $(echo $pp | tr , ' '); do put $i $p; done
 [ $pa = - ] || for p in $(echo $pa | tr , ' '); do out $i $p; done
 case $bs in
-i) [ $g = - ] || put $i $g; put $i .local/bin/$b ;;
+i) [ $g = - ] || same_bin || put $i $g; put $i .local/bin/$b ;;
 a) out $i .local/bin/$b ;;
 esac
 [ $u != - ] || return 0
 f=@UNITS@/$u
-if [ $uf = 1 ]; then cmp -s "$W/new/$i/$u" "$f" || { cp -p "$W/new/$i/$u" "$f.farseed-tmp" && mv -f "$f.farseed-tmp" "$f" || A=1; }
-elif [ -e "$f" ]; then systemctl disable "$u" >/dev/null 2>&1; rm -f "$f" || A=1
+if [ $uf = 1 ]; then
+s=$W/new/$i/$u
+if [ ! -f "$s" ] || [ -L "$s" ]; then A=1
+elif [ -L "$f" ] || ! cmp -s "$s" "$f"; then
+t=$(mktemp "@UNITS@/.farseed-unit-XXXXXX") &&
+cp -p "$s" "$t" && mv -fT "$t" "$f" || A=1
+[ -z "$t" ] || rm -f "$t"
+fi
+elif [ -e "$f" ] || [ -L "$f" ]; then systemctl disable "$u" >/dev/null 2>&1; rm -f "$f" || A=1
 fi
 }
 c5() {
@@ -1150,7 +1197,7 @@ while [ $t -lt 15 ]; do case $(systemctl is-active "$u" 2>/dev/null) in activati
 sa=0 se=0
 case $(systemctl is-active "$u" 2>/dev/null) in active|reloading) sa=1 ;; esac
 case $(systemctl is-enabled "$u" 2>/dev/null) in enabled) se=1 ;; esac
-[ $ua = 0 ] || [ $sa = 1 ] || V=1
+[ "$sa $se" = "$ua $ue" ] || V=1
 [ -n "$Q" ] || echo "unit $u $sa $se $ua $ue"
 }
 ck() {
@@ -1160,61 +1207,86 @@ if au timeout 60 "$@" >/dev/null 2>&1; then p=1; else p=0; [ $r = 0 ] || V=1; fi
 echo "check $i $n $p $r"
 }
 vfy() { X=$1 A=0; isp $1 || A=1; each c1 "$2"; }
+same_bin() { unlinked "$g" && [ -f "$H/$g" ] && cmp -s "$W/new/$i/$g" "$H/$g"; }
+covered_bin() {
+[ $g = - ] || same_bin || printf '%s\n' "$SP" | awk -v tool="$i" -v path="$g" '$1 == tool && $9 == path { found=1 } END { exit !found }' || A=1
+}
 stg() {
-X=$1 A=0 V=0 W=$B/.work-$1
-rm -rf "$W"
-mkdir -p "$W/new" "$W/old" || A=1
+X=$1 A=0 V=0
+W=$(mktemp -d "$B/.work-$1-XXXXXX") || { A=1; return; }
+mkdir "$W/new" "$W/old" || A=1
 [ $A = 1 ] || each c2 "$2"
 }
 swp() {
-each c3 "$1"
-each c4 "$1"
-systemctl daemon-reload >/dev/null 2>&1
+each stop_unit "$1"
+[ $A = 0 ] && each c4 "$1"
+systemctl daemon-reload >/dev/null 2>&1 || A=1
 each c5 "$1"
 }
-mk() { echo "@NAME@ @SAFETY@ $1" > "$B/.restore-state.tmp" && mv -f "$B/.restore-state.tmp" "$B/.restore-state"; }
+mk() {
+markfile=$(mktemp "$B/.restore-state.XXXXXX") || return 1
+printf '%s\n' "@NAME@ @SAFETY@ $1 ${W##*/}" > "$markfile" &&
+mv -fT "$markfile" "$B/.restore-state" || { rm -f "$markfile"; return 1; }
+}
 "#;
 
 const RESTORE_MAIN: &str = r#"isp @NAME@ || { echo refused nopoint; list; fin; }
-vfy @NAME@ "$PL"
-[ $A = 0 ] || { echo refused corrupt; list; fin; }
-@SAFETY_STEP@Q= NF=0
+mark
+old_work=$prior_work
+Sr=$(free "$B")
+[ $((Sr-@EXTRA@)) -ge @MINFREE@ ] || { echo "refused lowdisk $Sr @EXTRA@"; list; fin; }
 stg @NAME@ "$PL"
 [ $A = 0 ] || { rm -rf "$W"; echo refused corrupt; list; fin; }
-mk swapping
+Sr=$(free "$B")
+[ "$Sr" -ge @MINFREE@ ] || { rm -rf "$W"; echo "refused lowdisk $Sr 0"; list; fin; }
+@SAFETY_STEP@Q= NF=0
+each covered_bin "$PL"
+if [ $A != 0 ]; then
+[ @SOURCE@ = reused ] || rm -rf "$B/@SAFETY@"
+rm -rf "$W"
+echo refused linked
+list
+fin
+fi
+mk swapping || { rm -rf "$W"; echo refused failed; list; fin; }
+echo "safety @SAFETY@ @SOURCE@"
 swp "$PL"
 chk
 each c6 "$PL"
 if [ $A = 0 ] && [ $V = 0 ]; then
 if [ $NF = 0 ]; then echo verdict verified; else echo verdict partial; fi
 else
-rm -rf "$W"
-mk reverting
+failed_work=$W
+mk reverting || { echo verdict incomplete 0; list; fin; }
 Q=1
+NF=0
 stg @SAFETY@ "$SP"
 if [ $A = 0 ]; then swp "$SP"; each c6 "$SP"; fi
-if [ $A = 0 ] && [ $V = 0 ]; then echo verdict incomplete 1; else echo verdict incomplete 0; fi
+if [ $A = 0 ] && [ $V = 0 ] && [ $NF = 0 ]; then
+rm -rf "$failed_work"
+echo verdict incomplete 1
+else echo verdict incomplete 0; list; fin; fi
 fi
 rm -rf "$W" "$B/.restore-state"
+[ -z "$old_work" ] || rm -rf "$old_work"
 list
 fin
 "#;
 
 const SAFETY_FRESH: &str = r#"[ ! -e "$B/@SAFETY@" ] || { echo refused exists; list; fin; }
 K=pre_rollback
-snap @SAFETY@ @EXTRA@
+snap @SAFETY@
 case $? in
-0) [ $Sv = 1 ] || { rm -rf "$B/@SAFETY@"; echo refused failed; list; fin; } ;;
-1) echo "refused lowdisk $Sr $Sn"; list; fin ;;
-*) echo refused failed; list; fin ;;
+0) [ $Sv = 1 ] || { rm -rf "$B/@SAFETY@" "$W"; echo refused failed; list; fin; } ;;
+1) rm -rf "$W"; echo "refused lowdisk $Sr $Sn"; list; fin ;;
+3) rm -rf "$W"; echo refused linked; list; fin ;;
+*) rm -rf "$W"; echo refused failed; list; fin ;;
 esac
 SP=$Sp
-echo "safety @SAFETY@ fresh"
 "#;
 
 const SAFETY_REUSED: &str = r#"vfy @SAFETY@ "$SP"
-[ $A = 0 ] || { echo refused corrupt; list; fin; }
-echo "safety @SAFETY@ reused"
+[ $A = 0 ] || { rm -rf "$W"; echo refused corrupt; list; fin; }
 "#;
 
 const PRUNE_MAIN: &str = r#"scan
@@ -1226,7 +1298,6 @@ for n in "$@"; do
 if [ -n "$M" ]; then case $n in "$ma"|"$mb") continue ;; esac; fi
 rm -rf "$B/$n" && echo "removed $n" && k=$((k-1))
 done
-if [ -z "$M" ] && [ $L -gt 0 ]; then set +f; rm -rf "$B"/.staging-* "$B"/.work-*; set -f; fi
 list
 fin
 "#;
@@ -1411,6 +1482,29 @@ impl Step {
         };
         let known = shipped();
         if tools.iter().all(|tool| known.contains(tool)) {
+            if let Self::Restore { point, resume, .. } = self {
+                for manifest in std::iter::once(point).chain(resume.as_deref()) {
+                    for saved in &manifest.tools {
+                        let tool = recipe(tools, &saved.id).ok_or("a saved tool has no recipe")?;
+                        let paths = tool.covered_paths();
+                        if saved.present.len() + saved.absent.len() != paths.len()
+                            || !saved
+                                .present
+                                .iter()
+                                .chain(&saved.absent)
+                                .all(|path| paths.contains(&relative(path)))
+                            || saved.unit.as_ref().map(|unit| unit.name.as_str())
+                                != tool.service.as_deref()
+                            || saved.local_bin.as_ref().map(|bin| bin.name.as_str())
+                                != tool.local_bin.as_deref()
+                            || saved.npm.as_ref().map(|npm| npm.package.as_str())
+                                != tool.npm.as_deref()
+                        {
+                            return Err("a saved tool's scope differs from its recipe".into());
+                        }
+                    }
+                }
+            }
             Ok(())
         } else {
             Err("a restore point covers only the Standard AI Bundle's tools, as shipped".into())
@@ -1501,6 +1595,7 @@ impl Step {
                     })
                     .collect();
                 prelude("snapshot")
+                    + NPM_VERSION
                     + &snapshot_functions()
                     + &snapshot_tools(&covered)
                     + &SNAPSHOT_MAIN.replace("@NAME@", name)
@@ -1544,17 +1639,24 @@ impl Step {
                     );
                 }
                 checks += "}\n";
-                let safety_step = match resume {
-                    Some(resume) => format!("SP='{}'\n{SAFETY_REUSED}", resume.plan()),
-                    None => SAFETY_FRESH.replace("@EXTRA@", &point.kib().to_string()),
+                let (safety_step, source) = match resume {
+                    Some(resume) => (format!("SP='{}'\n{SAFETY_REUSED}", resume.plan()), "reused"),
+                    None => (SAFETY_FRESH.to_owned(), "fresh"),
                 };
-                prelude("restore")
-                    + &snapshot_functions()
-                    + &snapshot_tools(&covered)
+                let mut script = prelude("restore") + NPM_VERSION;
+                if resume.is_none() {
+                    script += &snapshot_functions();
+                    script += &snapshot_tools(&covered);
+                }
+                script
                     + &RESTORE.replace("@UNITS@", UNIT_DIRECTORY)
                     + &checks
                     + &format!("PL='{}'\n", point.plan())
-                    + &RESTORE_MAIN.replace("@SAFETY_STEP@", &safety_step)
+                    + &RESTORE_MAIN
+                        .replace("@SAFETY_STEP@", &safety_step)
+                        .replace("@EXTRA@", &point.kib().to_string())
+                        .replace("@MINFREE@", &MIN_FREE_KIB.to_string())
+                        .replace("@SOURCE@", source)
             }
             .replace("@NAME@", name)
             .replace("@SAFETY@", safety),
@@ -1562,9 +1664,6 @@ impl Step {
                 prelude("prune") + &PRUNE_MAIN.replace("@KEEP@", &keep.to_string())
             }
         };
-        if text.len() > MAX_COMMAND_BYTES {
-            return Err("the restore point step is too large to send".into());
-        }
         Ok(text)
     }
 
@@ -1712,6 +1811,7 @@ impl Step {
                 ["failed"] => Refusal::WriteFailed,
                 ["home"] => Refusal::NoHome,
                 ["notpermitted"] => Refusal::NotPermitted,
+                ["linked"] => Refusal::LinkedPath,
                 _ => return Err(UNEXPECTED),
             };
             return Ok(Outcome::Refused { reason, listing });
@@ -1817,7 +1917,9 @@ impl Step {
                 };
                 // A success the step's own lines contradict is not a success.
                 let holds = checks.iter().all(|check| check.passed || !check.required)
-                    && units.iter().all(|unit| unit.active || !unit.want_active);
+                    && units.iter().all(|unit| {
+                        unit.active == unit.want_active && unit.enabled == unit.want_enabled
+                    });
                 let clean = npm.iter().all(|result| result.installed);
                 let consistent = match verdict {
                     Verdict::Verified => holds && clean,
@@ -2431,17 +2533,15 @@ mod tests {
         let command = step.command().unwrap();
         assert!(command.len() > 15_000, "{}", command.len());
         let launch = |bytes: &[u8]| {
-            crate::jobs::launch_size_with_elevation(
+            crate::jobs::launch_fixed(
+                &"f".repeat(48),
                 &"m".repeat(64),
                 bytes,
                 crate::jobs::Elevation::SudoNoninteractive,
             )
+            .len()
         };
         assert!(crate::jobs::launch_fits(launch(command.as_bytes())));
-        assert!(crate::jobs::launch_fits(launch(&vec![
-            b'x';
-            MAX_COMMAND_BYTES
-        ])));
     }
 
     const LISTING: &str = "free 900000\nforeign 1\nleftover 0\nmore 0\n";
@@ -2597,7 +2697,7 @@ is-active) if [ -f "$d/$u.active" ]; then echo active; else echo inactive; exit 
 is-enabled) if [ -f "$d/$u.enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
 start) if PATH="$LAB_HOME/.local/bin:$PATH" "${u%.service}" config check >/dev/null 2>&1; then : > "$d/$u.active"; else rm -f "$d/$u.active"; exit 1; fi ;;
 stop) rm -f "$d/$u.active" ;;
-enable) : > "$d/$u.enabled" ;;
+enable) [ ! -f "$d/refuse-enable" ] && : > "$d/$u.enabled" ;;
 disable) rm -f "$d/$u.enabled" ;;
 *) exit 2 ;;
 esac
@@ -2934,6 +3034,66 @@ esac
     }
 
     #[test]
+    fn a_matching_hash_for_an_unreadable_archive_does_not_start_a_rollback() {
+        let Some(lab) = Lab::new("invalid-tar") else {
+            return;
+        };
+        let mut saved = lab.snapshot(1);
+        let archive = lab.archive(1, "labagent");
+        fs::write(&archive, b"not a tar archive").unwrap();
+        saved.tools[0].sha256 = sha256(&archive);
+        lab.break_agent();
+        assert!(matches!(
+            lab.restore(&saved, 2, None),
+            Outcome::Refused {
+                reason: Refusal::Corrupt,
+                ..
+            }
+        ));
+        assert!(!lab.archive(2, "labagent").exists());
+        lab.assert_broken();
+    }
+
+    #[test]
+    fn a_linked_settings_root_cannot_be_saved_as_verified() {
+        let Some(lab) = Lab::new("linked-settings") else {
+            return;
+        };
+        fs::rename(lab.path("home/.labagent"), lab.path("settings")).unwrap();
+        std::os::unix::fs::symlink(lab.path("settings"), lab.path("home/.labagent")).unwrap();
+        let step = Step::Snapshot {
+            name: name(1),
+            tools: lab.tools(),
+        };
+        assert!(matches!(
+            lab.run(&step),
+            Outcome::Refused {
+                reason: Refusal::LinkedPath,
+                ..
+            }
+        ));
+        assert!(!lab.archive(1, "labagent").exists());
+    }
+
+    #[test]
+    fn a_unit_that_cannot_be_enabled_prevents_a_verified_rollback() {
+        let Some(lab) = Lab::new("enable") else {
+            return;
+        };
+        let saved = lab.snapshot(1);
+        fs::remove_file(lab.path("state/labagent.service.enabled")).unwrap();
+        lab.write("state/refuse-enable", "");
+        assert!(matches!(
+            lab.restore(&saved, 2, None),
+            Outcome::Restored {
+                verdict: Verdict::Incomplete { reverted: true },
+                ..
+            }
+        ));
+        assert!(!lab.has("state/labagent.service.enabled"));
+    }
+
+    #[test]
     fn prune_keeps_the_newest_and_leaves_foreign_entries() {
         let Some(lab) = Lab::new("prune") else {
             return;
@@ -2957,7 +3117,7 @@ esac
             .map(|point| point.manifest.name.as_str())
             .collect();
         assert_eq!(kept, [name(7), name(6), name(5), name(4), name(3)]);
-        assert_eq!((listing.foreign, listing.leftover), (2, 0));
+        assert_eq!((listing.foreign, listing.leftover), (2, 1));
         assert!(base.join("my-notes/keep.txt").exists() && base.join(name(0)).exists());
     }
 

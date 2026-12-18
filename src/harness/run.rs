@@ -1201,7 +1201,7 @@ impl Drop for Deadline {
 }
 
 /// One read's output and exit status, as the machine returned them.
-pub(crate) type ProbeOutput = (Vec<u8>, Option<u32>);
+pub(crate) type ProbeOutput = (Vec<u8>, Option<u32>, bool);
 
 /// A health session's reads, each on its own channel of one pinned connection. No command
 /// text is passed in: every exec sends the store's rendering of the session's recorded plan.
@@ -1211,10 +1211,10 @@ pub(crate) async fn probe_read(
     journal: &mut impl BoundJournal,
     target: &Target,
     session: &std::rc::Rc<Session>,
-    reads: usize,
     output_limit: usize,
+    keep_tail: bool,
     deadline_ms: i32,
-) -> Result<Vec<ProbeOutput>, Refusal> {
+) -> Result<ProbeOutput, Refusal> {
     let (target, _, _) = access(target).await.map_err(Refusal::Failed)?;
     let stop = wait::Stop::collection();
     let _deadline = Deadline::arm(&stop, deadline_ms)
@@ -1230,56 +1230,60 @@ pub(crate) async fn probe_read(
             false,
         )
         .await?;
-        let mut outputs = Vec::new();
-        for index in 0..reads {
-            journal.current(session).await.map_err(Refusal::Journal)?;
-            let mut channel = ssh
-                .channel_open_session()
+        journal.current(session).await.map_err(Refusal::Journal)?;
+        let mut channel = ssh
+            .channel_open_session()
+            .await
+            .map_err(|e| Refusal::Transport(format!("session channel: {e}")))?;
+        {
+            // The writer is held from the plan's rendering through the enqueue, so the
+            // session cannot end or change between the check and the send.
+            let local = crate::worker::local();
+            let mut local = local.lock().await;
+            let command = local
+                .store()
+                .ok_or_else(|| Refusal::Journal("the store is locked".into()))?
+                .probe_command(session, 0)
+                .map_err(Refusal::Journal)?;
+            channel
+                .exec(true, command.as_bytes())
                 .await
-                .map_err(|e| Refusal::Transport(format!("session channel: {e}")))?;
-            {
-                // The writer is held from the plan's rendering through the enqueue, so the
-                // session cannot end or change between the check and the send.
-                let local = crate::worker::local();
-                let mut local = local.lock().await;
-                let command = local
-                    .store()
-                    .ok_or_else(|| Refusal::Journal("the store is locked".into()))?
-                    .probe_command(session, index)
-                    .map_err(Refusal::Journal)?;
-                channel
-                    .exec(true, command.as_bytes())
-                    .await
-                    .map_err(|e| Refusal::Transport(format!("exec: {e}")))?;
-            }
-            let mut output = Vec::new();
-            let mut status = None;
-            let mut closed = false;
-            while let Some(message) = channel.wait().await {
-                match message {
-                    ChannelMsg::Data { data } => {
-                        // More than a reading can hold is no reading; the rest is not kept.
-                        let room = output_limit.saturating_sub(output.len());
-                        output.extend_from_slice(&data[..data.len().min(room)]);
+                .map_err(|e| Refusal::Transport(format!("exec: {e}")))?;
+        }
+        let mut output = std::collections::VecDeque::new();
+        let mut truncated = false;
+        let mut status = None;
+        let mut closed = false;
+        while let Some(message) = channel.wait().await {
+            match message {
+                ChannelMsg::Data { data } => {
+                    truncated |= output.len() + data.len() > output_limit;
+                    if keep_tail {
+                        let incoming = &data[data.len().saturating_sub(output_limit)..];
+                        let excess = (output.len() + incoming.len()).saturating_sub(output_limit);
+                        output.drain(..excess);
+                        output.extend(incoming);
+                    } else {
+                        let room = output_limit - output.len();
+                        output.extend(&data[..data.len().min(room)]);
                     }
-                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-                    ChannelMsg::Close => {
-                        closed = true;
-                        break;
-                    }
-                    _ => {}
                 }
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Close => {
+                    closed = true;
+                    break;
+                }
+                _ => {}
             }
-            if !closed {
-                return Err(Refusal::Transport("the read did not finish".into()));
-            }
-            outputs.push((output, status));
+        }
+        if !closed {
+            return Err(Refusal::Transport("the read did not finish".into()));
         }
         let _ = ssh
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await;
         journal.current(session).await.map_err(Refusal::Journal)?;
-        Ok(outputs)
+        Ok((Vec::from(output), status, truncated))
     };
     stop.until(work)
         .await

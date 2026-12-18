@@ -265,12 +265,17 @@ await withBundleLab('m10-restore', async lab => {
   const report = await page.report();
   assert.deepEqual([report.store_state, report.restored, report.seed_backup_completion, report.seed_backup_stage], ['unlocked', true, 'full_reentry', 'inactive'],
     'the restored vault is open and owes no backup ceremony');
-  const pending = {health: 'Restored · not yet checked', tools: 'No AI tools verified yet'};
-  assert.deepEqual(await cards(), {'relay-enrollment': {...pending, reach: before['relay-enrollment'].reach}, alpha: {...pending, reach}},
-    'every listed server is back, not yet checked');
+  const uncheckedTools = 'No AI tools verified yet';
+  await lab.wait(`document.querySelector('[data-machine-name="alpha"] .health')?.dataset.health === 'ok' &&
+    document.querySelector('[data-machine-name="relay-enrollment"] .health')?.dataset.health === 'unreachable'`,
+    'Home did not check the restored servers');
+  assert.deepEqual(await cards(), {
+    'relay-enrollment': {health: 'Unreachable', tools: uncheckedTools, reach: before['relay-enrollment'].reach},
+    alpha: {health: 'Healthy', tools: uncheckedTools, reach},
+  }, 'both restored servers are checked, and full tool verification is still available');
   assert.deepEqual([await shown('#m4-add'), await shown('#m10-restored-note'), await shown('#m10-export-prompt')], [false, true, false],
     'a restored vault says it adds no server, and is not asked to export again');
-  pass('the twelve words and the server list restored the vault, with its servers marked not yet checked');
+  pass('the twelve words and the server list restored the vault and Home read both servers');
 
   // 9. The restored server is reached on its original pin and keys, and its tools are checked live.
   await page.tap('#m2-home-machines [data-machine-name="alpha"]');
@@ -293,8 +298,8 @@ await withBundleLab('m10-restore', async lab => {
   assert.deepEqual(await lab.toolPills(), verified, 'every tool is verified again, live');
   await page.tap('#m4-back');
   await guard('home');
-  const after = {'relay-enrollment': {...pending, reach: before['relay-enrollment'].reach}, alpha: before.alpha};
-  assert.deepEqual(await cards(), after, 'the checked server is Healthy; the other is still not yet checked');
+  const after = {'relay-enrollment': {health: 'Unreachable', tools: uncheckedTools, reach: before['relay-enrollment'].reach}, alpha: before.alpha};
+  assert.deepEqual(await cards(), after, 'the verified server is Healthy; the other is Unreachable');
   pass('the restored server was reached through the relay on its original pin and SSH key, and its tools verified live');
 
   // 10. The restored vault is an ordinary vault: its new passphrase, a lock and a reload.

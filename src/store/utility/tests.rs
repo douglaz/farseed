@@ -329,7 +329,7 @@ fn a_step_session_sends_only_its_recorded_step() {
     assert!(crate::jobs::valid_id(job), "{job}");
     assert_eq!(
         sent,
-        crate::jobs::launch_with_elevation(
+        crate::jobs::launch_fixed(
             job,
             "machine-a",
             step.command().unwrap().as_bytes(),
@@ -418,7 +418,7 @@ fn an_interrupted_step_is_collected_and_never_sent_again_blindly() {
     let job = &launch[launch.find("/var/lib/tau-web/jobs/").unwrap() + 22..][..48];
     assert_eq!(
         collect,
-        crate::jobs::collect_with_elevation(job, Elevation::SudoNoninteractive)
+        crate::jobs::collect_fixed(job, Elevation::SudoNoninteractive)
     );
     assert_ne!(collect, launch);
     assert_eq!(store.step_of(&collecting), Some(step));

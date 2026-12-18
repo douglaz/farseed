@@ -141,7 +141,7 @@ await withBundleLab('m11-health', async lab => {
   // The address beta's pairing code names is answered by alpha's sshd.
   await lab.addMachine(beta.machine.pairCode(moved.split(':')[0], '--relay', relay.url), 'moved', relay.url);
   await toHome();
-  // The first server was saved with the fixture's own relay; it leaves the list and is never read.
+  // The fixture relay cannot dial the enrollment address.
   await openServer('relay-enrollment');
   await page.tap('#m2-task-logs summary');
   await page.tap('#m8-remove');
@@ -150,9 +150,11 @@ await withBundleLab('m11-health', async lab => {
   await guard('home');
 
   // 1. Three paired servers on the home screen, read without the AI.
-  assert.deepEqual(Object.values(await cards()).map(server => server.health), [undefined, undefined, undefined, undefined],
-    'a server that was only paired is not read until Check now');
-  let fleetCards = await checkAll(['alpha', 'beta', 'gamma', 'moved']);
+  await wait(`${settled} && ${JSON.stringify(['alpha', 'beta', 'gamma'])}.every(name =>
+    document.querySelector('[data-machine-name="' + name + '"] .health')?.dataset.health === 'ok') &&
+    document.querySelector('[data-machine-name="moved"] .health')?.dataset.health === 'unreachable'`,
+    'Home did not read each paired server automatically', 120000);
+  let fleetCards = await cards();
   for (const name of ['alpha', 'beta', 'gamma']) {
     const server = fleetCards[name];
     assert.equal(server.health, 'ok', `${name}: ${JSON.stringify(server)}`);

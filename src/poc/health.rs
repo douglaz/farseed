@@ -119,8 +119,8 @@ pub async fn poc_probe(
             &mut FixedJournal,
             &target,
             &session,
-            1,
             OUTPUT_LIMIT,
+            matches!(read, Read::UnitLog { .. }),
             60_000,
         )
         .await;
@@ -129,28 +129,30 @@ pub async fn poc_probe(
         let store = writer.store().ok_or("Unlock before checking a server.")?;
         // A session that was ended meanwhile gave way to a goal: it has no result to keep.
         let live = store.check_probe_session(&session).is_ok() && continuation.check().is_ok();
+        store.probe_close(&session.identity);
         let unreachable = match &outcome {
             Ok(_) => None,
             Err(Refusal::HostKey { .. }) => Some(Unreachable::HostKey),
-            Err(Refusal::Journal(_)) => {
-                store.probe_close(&session.identity);
-                return Err("busy".into());
-            }
+            Err(Refusal::Journal(_)) => return Err("busy".into()),
             Err(_) => Some(Unreachable::Connection),
         };
         if !live {
-            store.probe_close(&session.identity);
             return Err("busy".into());
         }
         let observation = match &outcome {
-            Ok(outputs) => {
-                let (bytes, status) = &outputs[0];
+            Ok((bytes, status, cut)) => {
+                let bytes = if cut && matches!(read, Read::UnitLog { .. }) {
+                    // Drop the first partial line before redaction and UTF-8 decoding.
+                    let next_line = bytes.iter().position(|byte| *byte == b'\n');
+                    &bytes[next_line.map_or(bytes.len(), |index| index + 1)..]
+                } else {
+                    bytes.as_slice()
+                };
                 // Held secrets are replaced before the output is read as anything.
                 let safe = crate::redaction::Redacted::for_store(store, bytes, &[])
                     .map_err(|_| "The reading could not be shown safely.")?;
-                let cut = bytes.len() >= OUTPUT_LIMIT;
                 match (status, std::str::from_utf8(safe.as_bytes())) {
-                    (Some(exit), Ok(text)) => match read.observe(*exit, text) {
+                    (Some(exit), Ok(text)) => match read.observe(exit, text) {
                         Observation::UnitLog { lines, truncated } => Observation::UnitLog {
                             lines,
                             truncated: truncated || cut,
@@ -163,7 +165,6 @@ pub async fn poc_probe(
             Err(_) => Observation::Failed(String::new()),
         };
         if let Read::UnitLog { service } = &read {
-            store.probe_close(&session.identity);
             let log = match (unreachable, observation) {
                 (None, Observation::UnitLog { lines, truncated }) => {
                     serde_json::json!({"lines":lines,"truncated":truncated})
@@ -193,7 +194,6 @@ pub async fn poc_probe(
             reading = Reading::unreachable(now(), Unreachable::Reading);
         }
         let value = serde_json::json!({"machine":machine,"health":reading});
-        store.probe_close(&session.identity);
         Ok::<_, String>(value.to_string())
     }
     .await;

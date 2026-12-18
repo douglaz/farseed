@@ -114,6 +114,7 @@ const refusals = {
   write_failed: 'The server could not write the restore point. Nothing was changed.',
   no_home: 'The login user’s home folder was not found on the server.',
   not_permitted: 'The restore point folder on the server is not a plain folder, so nothing was written.',
+  linked_path: 'A symbolic link points to files this restore point cannot safely protect. No settings were changed.',
 };
 // What a finished step says: [pill, tone, sentence, offer to delete old points].
 function stepResult(outcome) {
@@ -575,16 +576,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (!ready || !target(machine) || work(machine).session) return;
     const action = button.dataset.maintenance;
     // Work that can change verified tools starts from a restore point, unless it is declined.
-    const guarded = goal => {
-      if (!(provenIds(machine).length && openApproval({kind: 'snapshot', then: goal}))) beginWork(goal);
-    };
     if (action === 'bundle') {
       bundleDialog.showModal();
       bundleDialog.addEventListener('close', () => {
         if (bundleDialog.returnValue !== 'apply' || !ready) return;
-        guarded('manage');
+        beginProtectedWork('manage');
       }, {once: true});
-    } else if (action === 'repair') guarded(action);
+    } else if (action === 'repair') beginProtectedWork(action);
     else beginWork(action);
   }));
   bundleDialog.addEventListener('cancel', () => { bundleDialog.returnValue = ''; });
@@ -752,6 +750,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         vault = undefined;
         fleet = emptyFleet();
         healthRequests.clear();
+        attempted.clear();
         healthQueue = [];
         homeChecked = false;
         log = undefined;
@@ -898,9 +897,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     Object.entries(known(name).tools).filter(([, how]) => how === 'service').map(([tool]) => tool));
   const checking = name => healthQueue.includes(name) || [...healthRequests.values()].some(item => item.machine === name && !item.unit);
   const readable = name => ready && !waiting() && target(name) && !removed(name) && !work(name).session;
-  // Farseed reads a server by itself once this phone has set it up or checked it once. A server
-  // that was only paired or restored is read when Check now is tapped.
-  const watched = name => readable(name) && Boolean(known(name).health || Object.keys(known(name).tools).length);
   const due = name => {
     const age = Date.now() - (known(name).health?.checked_utc ?? 0) * 1000;
     return age >= refreshEvery || age < -60000;
@@ -969,7 +965,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function tickHealth() {
     if (!ready || document.visibilityState !== 'visible' || Math.abs(Date.now() - lastTick) < 5000) return;
     lastTick = Date.now();
-    if (view === 'machine-detail' && navigator.onLine && watched(machine) && due(machine)) autoCheck([machine]);
+    if (view === 'machine-detail' && navigator.onLine && readable(machine) && due(machine)) autoCheck([machine]);
     else pumpHealth();
     tickPoints();
     if (view === 'home' || view === 'machine-detail') render();
@@ -1021,6 +1017,20 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function beginWork(action) {
     setGoal(action);
     prepareWork();
+  }
+  function beginProtectedWork(action) {
+    if (!provenIds(machine).length) return beginWork(action);
+    if (openApproval({kind: 'snapshot', then: action})) return;
+    pointResults.set(machine, ['', 'warn', 'Wait for the current restore point check, then try again.']);
+    render();
+  }
+  function workerChanged() {
+    const affected = new Set([...pointRequests.values()].map(item => item.machine));
+    pointRequests.clear();
+    healthRequests.clear();
+    if (log?.pending) log = {...log, pending: false, waiting: false, error: 'The log could not be read. Try again.'};
+    if (approval) failApproval('The app reopened. It checks the server for the last step before you can try again.');
+    for (const name of affected) points.delete(name);
   }
   function openApproval(next) {
     if (!ready || !readable(machine) || pointsBusy(machine) || points.get(machine)?.unsettled) return false;
@@ -1356,7 +1366,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m11-log-title').textContent = `${serviceName(mine.unit)} log`;
     id('m11-log-state').textContent = mine.pending ? 'Reading the last 200 lines…'
       : mine.error ?? `${mine.lines.length} line${mine.lines.length === 1 ? '' : 's'}, newest last.` +
-        (mine.truncated ? ' Only the newest 200 lines are shown, and very long lines are cut.' : '');
+        (mine.truncated ? ' Older lines or parts of long lines were left out.' : '');
     const lines = id('m11-log-lines');
     lines.textContent = (mine.lines ?? []).join('\n');
     lines.hidden = !mine.lines?.length;
@@ -1414,7 +1424,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     finish.hidden = !saved?.interrupted;
     finish.disabled = stop;
     const prune = id('m11-points-prune');
-    prune.hidden = !(offer || rows.length + (saved?.more ?? 0) > 5 || saved?.leftover);
+    prune.hidden = !(offer || rows.length + (saved?.more ?? 0) > 5);
     prune.disabled = stop;
     id('m11-points-refresh').disabled = stop;
   }
@@ -1738,11 +1748,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     // Opening the list reads every server once; the open server is read again when its
     // reading is a minute old.
     if (screen !== 'home') homeChecked = false;
-    else if (!homeChecked && !waiting()) {
+    else if (!homeChecked && !waiting() && navigator.onLine && document.visibilityState === 'visible') {
       homeChecked = true;
-      checkHealth(targets().map(server => server.machine).filter(watched));
+      checkHealth(targets().map(server => server.machine));
     }
-    if (screen === 'machine-detail' && watched(machine) && due(machine)) autoCheck([machine]);
+    if (screen === 'machine-detail' && navigator.onLine && document.visibilityState === 'visible' && readable(machine) && due(machine)) autoCheck([machine]);
     // What the vault already knows of this server's restore points: nothing is sent to it.
     if (screen === 'machine-detail' && ready && target(machine) && !points.has(machine) &&
         ![...pointRequests.values()].some(item => item.machine === machine)) askPoints(machine, {kind: 'view'});
@@ -1781,7 +1791,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
 
   return {
-    sync, render, workOutcome, receiveHealth, receivePoints, tick: tickHealth,
+    sync, render, workOutcome, receiveHealth, receivePoints, workerChanged, tick: tickHealth,
     selectedMachine() { return machine; },
     reviewPurchase() { path = 'rent'; reviewRequested = true; },
     approvePurchase(name) {

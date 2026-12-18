@@ -434,7 +434,10 @@ function createLab(scratch, children, ownLabel, checkActive) {
     const final = await harness.stopServe(serve);
     serve = undefined;
     assert.equal(final.code, 130);
-    assert.equal(final.status?.relay_dials?.length ?? 0, 0, 'the fixture relay was never used');
+    assert.equal(final.status?.connections, 0, 'the fixture SSH server never accepted a connection');
+    assert.equal(final.status?.commands, 0, 'the fixture SSH server never ran a command');
+    assert.ok(final.status.relay_dials.every(address => address === 'home-lab:22'),
+      'only the enrollment address may be refused by the fixture relay');
     return final.status;
   }
 
