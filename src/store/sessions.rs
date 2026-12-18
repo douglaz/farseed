@@ -44,10 +44,14 @@ impl<S: Storage> Store<S> {
         for index in 0..self.exposure_ledger.len() {
             let exposure = &self.exposure_ledger[index];
             let bound = &exposure.bound_set[0];
+            // A live session signs in with the server's active key; rotation waits for it to end.
+            let signing = self
+                .devices_active(&bound.machine)
+                .unwrap_or_else(|| bound.identity.clone());
             let key = self
                 .seed()
                 .ok_or("seed unavailable")?
-                .ssh_client_key(bound.identity.derivation_version, bound.identity.index)
+                .ssh_client_key(signing.derivation_version, signing.index)
                 .map_err(|_| "session key derivation refused")?;
             let session = Session::new(exposure.session.clone(), bound.machine.clone(), key);
             if self.ended_sessions.contains(&exposure.session) {

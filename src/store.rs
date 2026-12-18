@@ -146,6 +146,7 @@ mod journal;
 mod provider;
 mod sessions;
 use journal::journal;
+pub mod devices;
 pub mod held;
 #[cfg(all(feature = "history-bench", not(target_arch = "wasm32")))]
 pub mod history_bench;
@@ -361,6 +362,8 @@ pub(crate) enum Event {
     Utility(utility::Record),
     /// A tap made offline, held until the network returns.
     Held(held::Record),
+    /// Re-pairing, key rotation and device revocation on saved servers.
+    Devices(devices::Record),
 }
 
 impl Drop for Event {
@@ -525,6 +528,7 @@ pub struct Store<S> {
     poc_targets: std::collections::BTreeMap<String, poc_targets::Record>,
     utility: utility::State,
     held: held::State,
+    devices: devices::State,
     /// The targets a restore brought back, by machine name.
     restored_targets: std::collections::BTreeSet<String>,
     procurement: Option<provisioning::Purchase>,
@@ -745,6 +749,7 @@ impl<S: Storage> Store<S> {
             poc_targets: Default::default(),
             utility: Default::default(),
             held: Default::default(),
+            devices: Default::default(),
             restored_targets: Default::default(),
             procurement: None,
             procurement_recovery: Default::default(),
@@ -1026,10 +1031,12 @@ impl<S: Storage> Store<S> {
             .identity
             .clone();
         self.check_bindable_identity(&identity, "binding")?;
+        let signing = self.active_identity(machine).ok_or("no approved machine")?;
+        self.check_bindable_identity(&signing, "binding")?;
         let key = self
             .seed()
             .expect("seed first")
-            .ssh_client_key(identity.derivation_version, identity.index)
+            .ssh_client_key(signing.derivation_version, signing.index)
             .map_err(|_| "client key derivation refused")?;
         let session = format!("session-{}", self.next);
         let exposure = Exposure {
@@ -2174,6 +2181,9 @@ impl<S: Storage> Store<S> {
                     .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::Held(record)) => self
                     .replay_held(record)
+                    .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
+                (_, Event::Devices(record)) => self
+                    .replay_devices(record)
                     .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::Exposure(exposure) | Event::PocCreditExposure(exposure)) => {
                     if matches!(event, Event::PocCreditExposure(_))
@@ -3421,6 +3431,11 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 "connection_refusals": connection_rows,
                 "setup_offer": if cfg!(any(test, feature = "tracer")) && store.dispatch.approved_entries.is_empty() { serde_json::to_value(crate::dispatch::fixture_setup()).expect("fixture serializes") } else { Value::Null },
         });
+        // Named only while a revocation waits, so every other report keeps its shape.
+        let revocations = store.revocations_view();
+        if !revocations.is_empty() {
+            report["revocations"] = json!(revocations);
+        }
         // Named only while a tap is held, so every other report keeps its shape.
         let held = store.held_view();
         if !held.is_empty() {

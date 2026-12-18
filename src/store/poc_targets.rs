@@ -90,6 +90,11 @@ impl Record {
     pub(super) fn listed(&self) -> (&TargetRecord, &Identity, ClassAnswer) {
         (&self.target, &self.machine_identity, self.class_answer)
     }
+
+    /// A re-pair's new connection; the identity, class and keys stay.
+    pub(super) fn replace_target(&mut self, target: TargetRecord) {
+        self.target = target;
+    }
 }
 
 pub(super) fn eligible_pass(allocation: &Metadata) -> Option<&Identity> {
@@ -597,7 +602,21 @@ impl<S: Storage> Store<S> {
         if eligible_pass(self.allocation()) != Some(&record.relay_identity) {
             return Err("enrolled relay pass is no longer transport authority".into());
         }
-        self.poc_identity_public_keys(machine, &record.machine_identity)
+        let active = self
+            .active_identity(machine)
+            .unwrap_or_else(|| record.machine_identity.clone());
+        self.check_bindable_identity(&active, "public client key")?;
+        let mut keys = self.poc_identity_public_keys(machine, &active)?;
+        // The same line with this vault's tag, so it can later be rotated or revoked.
+        let key = self.client_public_key(&active)?;
+        keys["tagged"] = format!(
+            "{} # farseed:{}:{}",
+            key.as_str(),
+            self.device_label()?,
+            key.fingerprint()
+        )
+        .into();
+        Ok(keys)
     }
 
     pub(super) fn poc_identity_public_keys(

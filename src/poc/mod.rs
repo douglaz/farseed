@@ -1,5 +1,6 @@
 pub(crate) mod check_batch;
 pub mod completion;
+pub mod devices;
 pub mod files;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod health;

@@ -210,7 +210,11 @@ impl<S: Storage> Store<S> {
             .poc_targets
             .values()
             .map(|record| {
-                let (target, identity, audience) = record.listed();
+                let (target, enrolled, audience) = record.listed();
+                // A rotated key is listed in place of the enrolled one, so a restore signs in
+                // with the key the server holds.
+                let active = self.active_identity(&target.machine);
+                let identity = active.as_ref().unwrap_or(enrolled);
                 let active = self
                     .check_bindable_identity(identity, "listed server")
                     .is_ok();

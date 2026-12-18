@@ -1,0 +1,265 @@
+use super::*;
+use crate::jobs::Elevation;
+use crate::poc::completion::Read;
+use crate::store::poc_targets::Enrollment;
+
+struct Fixed;
+impl Kdf for Fixed {
+    async fn derive(&self, _: LocalPassphrase, _: &Salt) -> Result<WrappingKey, String> {
+        Ok(WrappingKey([9; 32]))
+    }
+}
+fn pass() -> LocalPassphrase {
+    LocalPassphrase::new(b"device keys test passphrase".to_vec())
+}
+fn pin(byte: u8) -> String {
+    format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode([byte; 32])
+    )
+}
+fn target(host: &str, byte: u8) -> TargetRecord {
+    TargetRecord {
+        machine: "machine-a".into(),
+        relay: "wss://relay.invalid/".into(),
+        profile: "v1".into(),
+        host: host.into(),
+        port: 22,
+        user: "farseed".into(),
+        elevation: Elevation::SudoNoninteractive,
+        pin: pin(byte),
+    }
+}
+fn paired() -> Store<MemoryStorage> {
+    let mut store = block_on(create(MemoryStorage::default(), &Fixed, pass())).unwrap();
+    block_on(store.seed_backup(allocation::Completion::Skipped)).unwrap();
+    block_on(store.poc_enroll(Enrollment {
+        target: target("192.0.2.1", 3),
+        approve_existing: true,
+        class_answer: crate::dispatch::ClassAnswer::No,
+        approve_maintained_access: true,
+    }))
+    .unwrap();
+    store
+}
+fn reopen(store: &Store<MemoryStorage>) -> Result<Store<MemoryStorage>, String> {
+    block_on(unlock(
+        MemoryStorage::with_files(store.storage.files()),
+        &Fixed,
+        pass(),
+    ))
+}
+/// The public key a live utility session signs in with.
+fn signs_with(store: &Store<MemoryStorage>, session: &str) -> PublicKey {
+    let session = store.live_probe_session(session).unwrap();
+    let key = session.client_key("machine-a").unwrap().public_key();
+    PublicKey::from_bytes(&key)
+}
+
+#[test]
+fn a_repair_replaces_only_the_connection_and_survives_a_reload() {
+    let mut store = paired();
+    let keys = store.poc_public_keys("machine-a").unwrap();
+    block_on(store.repair(target("192.0.2.7", 4))).unwrap();
+    for vault in [&store, &reopen(&store).unwrap()] {
+        assert_eq!(vault.poc_target("machine-a"), Some(&target("192.0.2.7", 4)));
+        assert_eq!(
+            vault.poc_public_keys("machine-a").unwrap(),
+            keys,
+            "the same keys"
+        );
+    }
+    // The same code again changes nothing, and another login is a new server.
+    assert!(block_on(store.repair(target("192.0.2.7", 4))).is_err());
+    let mut other = target("192.0.2.7", 5);
+    other.user = "root".into();
+    assert!(block_on(store.repair(other)).is_err());
+    let mut unknown = target("192.0.2.7", 5);
+    unknown.machine = "machine-z".into();
+    assert!(block_on(store.repair(unknown)).is_err());
+}
+
+#[test]
+fn a_repair_waits_for_open_work_on_the_server() {
+    let mut store = paired();
+    let session = block_on(store.probe_open("machine-a", vec![Read::Vitals])).unwrap();
+    assert_eq!(
+        block_on(store.repair(target("192.0.2.7", 4))).unwrap_err(),
+        BUSY
+    );
+    store.probe_close(&session);
+    block_on(store.repair(target("192.0.2.7", 4))).unwrap();
+}
+
+#[test]
+fn a_repair_that_does_not_follow_the_saved_pin_does_not_open() {
+    let mut store = paired();
+    block_on(store.commit(&Event::Devices(Record::Repair {
+        machine: "machine-a".into(),
+        previous: pin(9),
+        target: target("192.0.2.7", 4),
+    })))
+    .unwrap();
+    assert!(
+        reopen(&store)
+            .err()
+            .unwrap()
+            .contains("a re-pair does not follow the saved pin")
+    );
+}
+
+#[test]
+fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore() {
+    let mut store = paired();
+    let old = store
+        .client_public_key(&store.active_identity("machine-a").unwrap())
+        .unwrap();
+    let (label, new) = block_on(store.rotate_begin("machine-a")).unwrap();
+    assert_eq!(label, store.device_label().unwrap());
+    assert_ne!(new, old);
+    assert_eq!(
+        store.rotation("machine-a"),
+        Some((old.clone(), new.clone(), false))
+    );
+    // The new line is added with the old key; the proof signs in with the new one.
+    let add = Access::Add {
+        label: label.clone(),
+        key: new.clone(),
+    };
+    let session = block_on(store.access_open("machine-a", add, false)).unwrap();
+    assert_eq!(signs_with(&store, &session), old);
+    store.probe_close(&session);
+    let session = block_on(store.access_open("machine-a", Access::Read, true)).unwrap();
+    assert_eq!(signs_with(&store, &session), new);
+    store.probe_close(&session);
+    // Nothing else changes how the server is reached while a rotation is under way.
+    assert!(block_on(store.rotate_begin("machine-a")).is_err());
+    assert!(block_on(store.repair(target("192.0.2.7", 4))).is_err());
+
+    block_on(store.rotate_settle(
+        "machine-a",
+        Record::RotateSwitch {
+            machine: "machine-a".into(),
+        },
+    ))
+    .unwrap();
+    // Switched: every session signs in with the new key, before and after a reload.
+    let mut store = reopen(&store).unwrap();
+    let session = block_on(store.probe_open("machine-a", vec![Read::Vitals])).unwrap();
+    assert_eq!(signs_with(&store, &session), new);
+    store.probe_close(&session);
+    assert!(
+        block_on(store.rotate_settle(
+            "machine-a",
+            Record::RotateAbandon {
+                machine: "machine-a".into()
+            },
+        ))
+        .is_err(),
+        "a switched rotation is finished, never given up"
+    );
+    block_on(store.rotate_settle(
+        "machine-a",
+        Record::RotateEnd {
+            machine: "machine-a".into(),
+        },
+    ))
+    .unwrap();
+    assert_eq!(store.rotation("machine-a"), None);
+    let keys = store.poc_public_keys("machine-a").unwrap();
+    assert_eq!(keys["authorized_keys"], new.as_str());
+    assert_eq!(
+        keys["tagged"],
+        format!("{} # farseed:{label}:{}", new.as_str(), new.fingerprint())
+    );
+
+    // The exported list names the new key, so a restore signs in with what the server holds.
+    let words = Zeroizing::new(store.seed().unwrap().phrase().as_bytes().to_vec());
+    let code = store.server_list().unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut restored = block_on(super::super::restore::restore(
+        MemoryStorage::default(),
+        &Fixed,
+        pass(),
+        words,
+        &code,
+    ))
+    .unwrap();
+    assert_eq!(restored.poc_public_keys("machine-a").unwrap(), keys);
+    let session = block_on(restored.probe_open("machine-a", vec![Read::Vitals])).unwrap();
+    assert_eq!(signs_with(&restored, &session), new);
+    // A restored vault reaches what is listed and makes no new key.
+    restored.probe_close(&session);
+    assert_eq!(
+        block_on(restored.rotate_begin("machine-a")).unwrap_err(),
+        RESTORED
+    );
+}
+
+#[test]
+fn a_rotation_given_up_before_its_switch_keeps_the_old_key() {
+    let mut store = paired();
+    let old = store
+        .client_public_key(&store.active_identity("machine-a").unwrap())
+        .unwrap();
+    block_on(store.rotate_begin("machine-a")).unwrap();
+    assert!(
+        block_on(store.rotate_settle(
+            "machine-a",
+            Record::RotateEnd {
+                machine: "machine-a".into()
+            },
+        ))
+        .is_err(),
+        "a rotation ends only after its switch"
+    );
+    block_on(store.rotate_settle(
+        "machine-a",
+        Record::RotateAbandon {
+            machine: "machine-a".into(),
+        },
+    ))
+    .unwrap();
+    let mut store = reopen(&store).unwrap();
+    assert_eq!(store.rotation("machine-a"), None);
+    let session = block_on(store.probe_open("machine-a", vec![Read::Vitals])).unwrap();
+    assert_eq!(signs_with(&store, &session), old);
+    store.probe_close(&session);
+    assert!(block_on(store.access_open("machine-a", Access::Read, true)).is_err());
+    // A later rotation reserves another key again.
+    block_on(store.rotate_begin("machine-a")).unwrap();
+}
+
+#[test]
+fn a_revocation_waits_for_its_server_and_is_settled_once() {
+    let mut store = paired();
+    let pending = Record::RevokePending {
+        machine: "machine-a".into(),
+        label: "laptop".into(),
+    };
+    let done = Record::RevokeDone {
+        machine: "machine-a".into(),
+        label: "laptop".into(),
+    };
+    // Removed at once: nothing waited, so nothing is written.
+    let records = store.next;
+    block_on(store.revocation(done.clone())).unwrap();
+    assert_eq!(store.next, records);
+    block_on(store.revocation(pending.clone())).unwrap();
+    assert!(block_on(store.revocation(pending.clone())).is_err());
+    let mut store = reopen(&store).unwrap();
+    assert_eq!(store.pending_revocations("machine-a"), ["laptop"]);
+    block_on(store.revocation(done.clone())).unwrap();
+    let store = reopen(&store).unwrap();
+    assert!(store.pending_revocations("machine-a").is_empty());
+    let mut bad = paired();
+    block_on(bad.commit(&Event::Devices(done))).unwrap();
+    assert!(
+        reopen(&bad)
+            .err()
+            .unwrap()
+            .contains("a revocation was recorded out of order")
+    );
+}

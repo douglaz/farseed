@@ -14,7 +14,7 @@ const OUTPUT_LIMIT: usize = 192 * 1024;
 /// The journal of a fixed session: a health read or a restore-point step. It cannot record a
 /// command, so the command path of the harness is closed to it; it only answers whether its
 /// session is still the live one.
-pub(super) struct FixedJournal;
+pub(crate) struct FixedJournal;
 impl Journal for FixedJournal {
     async fn check_signature(&mut self, _: &str, _: &[u8]) -> Result<(), AppendRefusal> {
         Err(AppendRefusal::Storage(NO_COMMANDS.into()))

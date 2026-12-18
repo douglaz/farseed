@@ -486,10 +486,6 @@ const renderHeld = items => {
   }));
   releaseHeld();
 };
-addEventListener('online', () => { renderOffline(); releaseHeld(); });
-addEventListener('offline', () => { renderOffline(); heldReleasing.clear(); });
-renderOffline();
-
 const render = (store, forceRender = false) => {
   let report;
   if (store.payment_timer === true) {
@@ -4464,6 +4460,9 @@ document.addEventListener('resume', () => {
 addEventListener('pagehide', lock);
 addEventListener('online', updateTaskPresence);
 addEventListener('offline', updateTaskPresence);
+addEventListener('online', () => { renderOffline(); releaseHeld(); });
+addEventListener('offline', () => { renderOffline(); heldReleasing.clear(); });
+renderOffline();
 addEventListener('pageshow', (event) => {
   if (event.persisted) lock();
   updateTaskPresence();

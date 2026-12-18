@@ -24,6 +24,13 @@ pub enum Plan {
     Collect {
         job: String,
     },
+    /// One step on the login's own `authorized_keys`, run as the login. With `rotating`, the
+    /// session signs in with the key a rotation reserved.
+    Access {
+        step: crate::poc::devices::Access,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rotating: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +224,18 @@ impl<S: Storage> Store<S> {
     /// Admits one closed session on a saved machine and records its plan before anything is
     /// sent. One unended session per machine: a goal session or another utility session
     /// refuses it.
+    pub(super) async fn utility_open_access(
+        &mut self,
+        machine: &str,
+        plan: Plan,
+    ) -> Result<String, String> {
+        self.utility_open(machine, plan).await
+    }
+
+    pub(super) fn utility_live(&self, machine: &str) -> bool {
+        self.utility.live.contains_key(machine)
+    }
+
     async fn utility_open(&mut self, machine: &str, plan: Plan) -> Result<String, String> {
         self.authority.ordinary()?;
         if self.inference.ended {
@@ -234,10 +253,18 @@ impl<S: Storage> Store<S> {
             .identity
             .clone();
         self.check_bindable_identity(&identity, "binding")?;
+        // The key the session signs in with: the server's active one, or a rotation's new one.
+        let signing = match &plan {
+            Plan::Access { rotating: true, .. } => self
+                .rotation_key(machine)
+                .ok_or("no key rotation is under way on this server")?,
+            _ => self.active_identity(machine).ok_or("no approved machine")?,
+        };
+        self.check_bindable_identity(&signing, "binding")?;
         let key = self
             .seed()
             .ok_or("seed unavailable")?
-            .ssh_client_key(identity.derivation_version, identity.index)
+            .ssh_client_key(signing.derivation_version, signing.index)
             .map_err(|_| "client key derivation refused")?;
         let session = format!("probe-{}", self.next);
         self.commit(&Event::Utility(Record::Open {
@@ -395,6 +422,11 @@ impl<S: Storage> Store<S> {
                 elevation,
             )),
             (Plan::Collect { job }, 0) => Ok(crate::jobs::collect_fixed(job, elevation)),
+            // `authorized_keys` is the login's own file: no elevation.
+            (Plan::Access { step, .. }, 0) => Ok(crate::jobs::fixed_read(
+                &step.command()?,
+                crate::jobs::Elevation::None,
+            )),
             _ => Err("the plan has no such read".into()),
         }
     }
@@ -503,7 +535,15 @@ impl<S: Storage> Store<S> {
                 .and_then(|points| points.unsettled.as_ref())
                 .filter(|pending| &pending.job == job)
                 .map(|pending| pending.step.clone()),
-            Plan::Reads { .. } => None,
+            Plan::Reads { .. } | Plan::Access { .. } => None,
+        }
+    }
+
+    /// The key step a live session runs.
+    pub fn access_of(&self, session: &str) -> Option<crate::poc::devices::Access> {
+        match &self.live_utility(session)?.plan {
+            Plan::Access { step, .. } => Some(step.clone()),
+            _ => None,
         }
     }
 
