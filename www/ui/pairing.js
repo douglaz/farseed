@@ -53,7 +53,13 @@ export function connectionProblem(reason, target = {}) {
   const server = target.host ? `${target.host}:${target.port}` : 'your server';
   const connector = 'On a home server, check that farseed-relay agent is running.';
   const resume = 'Then press Resume.';
-  const relayCheck = validRelayUrl(target.relay) ? `https://${target.relay.slice('wss://'.length)}healthz` : undefined;
+  const relayCheck = (() => {
+    if (!validRelayUrl(target.relay)) return;
+    try {
+      const url = new URL(`https://${target.relay.slice('wss://'.length)}healthz`);
+      if (url.protocol === 'https:') return url.href;
+    } catch { /* The browser could not parse the relay address. */ }
+  })();
   const refusals = {
     destination: {pill: 'Server offline', text: 'The relay answered, but your server is not connected to it.', steps: [
       `On the home server, start farseed-relay agent with --target ${server}. Once running, it reconnects by itself.`,
@@ -102,7 +108,7 @@ export function connectionProblem(reason, target = {}) {
 // The harness's relay URL grammar: wss://, a DNS name or IPv4 address, an optional port and a
 // path of plain segments ending in /, with no user, query, fragment, escapes or dot segments.
 export function validRelayUrl(text) {
-  if (typeof text !== 'string' || text.length > 2048 || !text.endsWith('/')) return false;
+  if (typeof text !== 'string' || text.length > 2048 || !text.endsWith('/') || /[^A-Za-z0-9_.:/-]/.test(text)) return false;
   const match = /^wss:\/\/([^/:]+)(?::([0-9]{1,5}))?(\/.*)$/.exec(text);
   if (!match) return false;
   const [, name, port, path] = match;

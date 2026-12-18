@@ -67,7 +67,12 @@ async function observe(tls, settings) {
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps',
     `--proxy-server=http://127.0.0.1:${proxyPort}`, `--ignore-certificate-errors-spki-list=${tls.pin}`,
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-  const exited = Promise.race([once(child, 'exit'), once(child, 'error')]).catch(() => {});
+  const exited = new Promise(resolve => {
+    let spawnError;
+    child.once('error', error => { spawnError = error; });
+    // The streams may still have output when the process emits 'exit'.
+    child.once('close', (code, signal) => resolve(spawnError?.message ?? (signal || `exit ${code}`)));
+  });
   const watchdog = setTimeout(() => child.kill('SIGKILL'), 30_000);
   const observations = [], workerSessions = new Set(), pending = new Map();
   let socket, serial = 0, attachFailure;
@@ -79,7 +84,8 @@ async function observe(tls, settings) {
         const match = tail.match(/DevTools listening on (ws:\/\/\S+)/);
         if (match) resolve(match[1]);
       });
-      exited.then(() => reject(Error('browser exited before opening its control socket')));
+      exited.then(status => reject(Error(
+        `browser exited before opening its control socket (${status})\nChrome stderr: ${tail.trim() || '(empty)'}`)));
     });
     socket = new WebSocket(endpoint);
     await once(socket, 'open');

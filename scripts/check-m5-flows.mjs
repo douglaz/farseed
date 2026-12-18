@@ -394,10 +394,12 @@ const scenarios = {
       poc_targets: [{machine: 'home', host: 'home-lab', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43), relay: 'wss://relay.example.org/farseed/'}]};
     const failed = detail => `transport or authentication failed; check connection configuration: ${detail}`;
     const refused = reason => `relay refused the connection: ${reason}`;
-    for (const [reason, pill, advice, link] of [
+    for (const [reason, pill, advice, link, relay = report.poc_targets[0].relay] of [
       [failed('relay websocket: The connection was closed. The command has not been sent; Resume will try connecting again.'),
         'Relay unreachable', 'certificate warning', true],
       [failed('relay verdict: the relay closed the connection'), 'Relay unreachable', 'farseed-relay serve', true],
+      [failed('relay websocket: closed'), 'Relay unreachable', 'check this phone', false, 'javascript:alert(1)'],
+      [failed('relay websocket: closed'), 'Relay unreachable', 'check this phone', false, 'wss://relay.example.org\n/'],
       [refused('destination'), 'Server offline', 'farseed-relay agent with --target home-lab:22'],
       [`collection record read failed: unreachable: ${refused('destination')} for pending call 3 job abc; pending identity retained`,
         'Server offline', 'will not be run twice'],
@@ -409,13 +411,16 @@ const scenarios = {
       [failed('ssh: Disconnected'), 'Connection lost', 'farseed-relay agent is running'],
       ['host-key mismatch; verify the trusted host pin before Resume', 'Check fingerprint', 'another machine'],
     ]) {
-      send({...report, tasks: [{id: 'task', machine: 'home', start_session: 'live', status: 'paused', pause_reason: reason, goal: live.goal.text,
+      send({...report, poc_targets: [{...report.poc_targets[0], relay}],
+        tasks: [{id: 'task', machine: 'home', start_session: 'live', status: 'paused', pause_reason: reason, goal: live.goal.text,
         requests: 1, steps: 1, limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []}]});
       expect('installing', pill);
       const help = q('#m7-connection-help'), shown = document.body.innerText;
-      check(visible(help) && help.innerText.includes(advice) && q('#m2-progress .pill').textContent === pill, `${reason}: ${help.innerText}`);
+      check(visible(help) && help.innerText.toLowerCase().includes(advice.toLowerCase()) && q('#m2-progress .pill').textContent === pill, `${reason}: ${help.innerText}`);
       check(!/transport or auth|refused the connection|websocket|host-key mismatch/.test(shown), `raw reason shown for ${reason}`);
-      check(Boolean(help.querySelector('a')) === Boolean(link) && (!link || help.querySelector('a').href === 'https://relay.example.org/farseed/healthz'),
+      const anchor = help.querySelector('a');
+      check(Boolean(anchor) === Boolean(link) && (!link || (anchor.href === 'https://relay.example.org/farseed/healthz' &&
+        anchor.rel === 'noopener noreferrer' && anchor.target === '_blank')),
         `${pill}: relay check link`);
       check([...document.querySelectorAll('button.primary')].some(button => visible(button) && button.textContent === 'Resume'), `${pill}: Resume is offered`);
     }

@@ -28,6 +28,8 @@ if args.target is not None:
         parser.error("use --target instead of --host and --port, not with them")
     if args.relay is None:
         parser.error("use --target together with --relay wss://host[:port]/path/")
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", sshd_port) or int(sshd_port) > 65535:
+        parser.error("SSH_CONNECTION must contain a valid local SSH port")
     host, colon, port = args.target.partition(":")
     port = port if colon else "22"
     if port.startswith("0"):
@@ -45,11 +47,10 @@ if not re.fullmatch(r"[0-9]{1,5}", str(port)) or not 1 <= int(port) <= 65535:
     parser.error(f"use {'--target' if args.target is not None else '--port'} with a port number from 1 to 65535")
 if not re.fullmatch(r"(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|_[a-z0-9_-]{0,31})", args.user):
     parser.error("use --user with a valid SSH login")
-relay_label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 if args.relay is not None:
     relay = re.fullmatch(r"wss://([^/:]+)(?::([0-9]{1,5}))?(/[A-Za-z0-9_./-]*)", args.relay)
     if (not relay or len(args.relay) > 2048 or not args.relay.endswith("/") or len(relay[1]) > 253 or
-            not all(re.fullmatch(relay_label, part) for part in relay[1].split(".")) or
+            not all(re.fullmatch(label, part) for part in relay[1].split(".")) or
             (relay[2] is not None and not 1 <= int(relay[2]) <= 65535) or
             any(segment in (".", "..") for segment in relay[3].split("/"))):
         parser.error("use --relay with wss://host[:port]/path/ ending in /")
