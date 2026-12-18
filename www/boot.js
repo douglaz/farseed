@@ -71,8 +71,11 @@ let defaultsFailed = false;
 const loadDefaults = async () => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
+  let absent = false;
   try {
     const response = await fetch(new URL('poc-defaults.json', location.href), {credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal});
+    // A host without the settings file is not configured: a retry cannot change that.
+    absent = response.status === 404;
     if (!response.ok || new URL(response.url).origin !== location.origin) throw Error();
     const reader = response.body.getReader();
     const chunks = []; let size = 0;
@@ -88,7 +91,7 @@ const loadDefaults = async () => {
     return {provider_origin: value.provider_origin, relay_key: validRelayKey(value.relay_key) ? value.relay_key : null,
       fields: Object.fromEntries(defaultsFields.map(field => [field, value[field]]))};
   } catch {
-    defaultsFailed = true;
+    defaultsFailed = !absent;
     $('defaults-status').textContent = defaultsMissing;
     return {provider_origin: null, relay_key: null};
   } finally { clearTimeout(timer); }
@@ -555,7 +558,6 @@ const render = (store, forceRender = false) => {
   // with the word the list does not hold selected once the re-entry opens again.
   if (!active || (stage !== 'showing_words' && stage !== 'answering')) $('seed-backup-input').value = reentryDraft = reentryMiss = '';
   else if (reentryDraft && store.error) reentryMiss = store.error;
-  else if (!reentryMiss) reentryDraft = '';
   if (stage === 'showing_words') $('seed-backup-input').value = '';
   else if (stage === 'answering' && reentryMiss && reentryDraft) {
     $('seed-backup-input').value = reentryDraft;
@@ -3109,9 +3111,10 @@ const retryDefaults = async button => {
   button.disabled = true;
   $('defaults-status').textContent = 'Reading deployment defaults…';
   defaultsReady = loadDefaults();
-  await defaultsReady;
+  const material = await defaultsReady;
   button.disabled = false;
-  if (defaultsFailed) {
+  // Nothing loaded, whether the read failed or the host has no settings: the vault stays as it is.
+  if (!material.fields) {
     render(taskDetailsStore ?? {state: 'starting'}, true);
     return;
   }
@@ -4247,12 +4250,15 @@ const start = ({quiet = false} = {}) => {
     clearWords();
     $('seed-backup-input').value = reentryDraft = reentryMiss = '';
     $('passphrase').value = $('confirm').value = '';
+    el('m10-restore-words').value = el('m10-restore-list').value = '';
     render({ state: 'lost' });
     $('loading').hidden = false;
     setLoadingText('The app could not load. Check your connection, then retry.');
     loadRetry.hidden = false;
     show('failed', `Background worker unavailable: ${event.message ?? 'the worker did not load'}. Your saved vault data stays in this browser — retry to reopen it locked.`);
   };
+  // A quiet replacement shows no loading line, so one that never reports ends as a lost worker.
+  if (quiet) stallTimer = setTimeout(() => { if (worker === current) current.onerror({message: 'the app did not reopen'}); }, STALL_MS);
 };
 loadRetry.addEventListener('click', () => {
   // Nothing was opened or is abandoned mid-write that the next open does not recover.
@@ -4288,7 +4294,7 @@ const lock = () => {
     if (data?.runtime_retired === true) {
       clearTimeout(timer);
       previous.terminate();
-      start();
+      if (!worker) start();
     }
   });
   previous.postMessage({retire_runtime: true});

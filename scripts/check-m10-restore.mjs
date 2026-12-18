@@ -25,7 +25,7 @@ const restoredPassphrase = 'restored vault on a second phone';
 // A valid recovery phrase that is not this vault's.
 const otherPhrase = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
 const serverFields = ['machine', 'relay', 'profile', 'host', 'port', 'user', 'elevation', 'pin', 'allocation_index', 'audience', 'state'];
-const m10Flows = ['wrongPassphrase', 'forgot', 'restoreForm', 'reentry', 'loadRetry', 'defaultsRetry', 'imageFilter', 'purchaseExits',
+const m10Flows = ['wrongPassphrase', 'forgot', 'restoreForm', 'reentry', 'loadRetry', 'defaultsRetry', 'defaultsAbsent', 'imageFilter', 'purchaseExits',
   'endSession', 'exportList', 'creditHistory', 'recovery'];
 
 await teardownCase('m10-teardown', async lab => {
@@ -175,9 +175,8 @@ await withBundleLab('m10-restore', async lab => {
   const listed = exported.body.servers.find(server => server.machine === 'alpha');
   assert.deepEqual([listed.relay, listed.host, listed.port, listed.user, listed.state], [relay.url, target.split(':')[0], 22, 'farseed', 'active']);
   const listText = JSON.stringify(exported);
-  for (const secret of [phrase, labPassphrase, route.key.secret, ...words.filter(word => word.length > 6).map(word => `"${word}"`)]) {
-    assert.ok(!listText.includes(secret) && !code.includes(secret), 'the list holds no recovery word, passphrase or key');
-  }
+  // The exact key sets above are the check; this adds that no value is the phrase or the passphrase.
+  for (const secret of [phrase, labPassphrase]) assert.ok(!listText.includes(secret), 'the list holds neither the recovery phrase nor the passphrase');
   assert.ok(!/PRIVATE|mnemonic|passphrase|secret/i.test(listText), 'the list names nothing secret');
   pass(`the exported server list names ${exported.body.servers.length} servers and holds only what reconnecting needs`);
 

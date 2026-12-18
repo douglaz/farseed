@@ -938,7 +938,30 @@ const scenarios = {
       send({state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
       expect('vault-unlock', 'loaded');
       check(q('#tau-loading').hidden && visible(q('#tau-unlock')), 'the retried load reaches the vault');
+      // The worker that replaces a refused one draws no loading line: it is watched all the same.
+      q('#tau-passphrase').value = 'not the passphrase';
+      tap('#tau-unlock');
+      message({store: {store_state: 'refused', store_reason: 'wrong passphrase, or the store was modified'}});
+      check(watches.length === 4 && q('#tau-loading').hidden, 'the quiet replacement is watched');
+      q('#tau-passphrase').value = 'held';
+      tap('#tau-unlock');
+      watches.at(-1)();
+      expect('vault-unlock', 'the fresh worker never answered');
+      check(visible(retry) && text() === 'The app could not load. Check your connection, then retry.', 'a replacement that never reports ends with Retry, not a wait');
     } finally { window.setTimeout = timeout; }
+  },
+
+  // A host with no settings file is not configured: nothing offers a retry that cannot work.
+  async defaultsAbsent({q, send, base, expect, check, tap, tapText, visible, settled}) {
+    send(base());
+    tap('#m2-new');
+    expect('rent-server', 'offers unavailable');
+    globalThis.fetch = async () => ({ok: false, status: 404});
+    tapText('Try again');
+    await settled();
+    expect('rent-server', 'not configured');
+    check(!visible(q('#m10-offers-retry')) && !visible(q('#m10-defaults-retry')) &&
+      q('#tau-defaults-status').textContent === 'The provider is not configured. Deployment defaults are missing or invalid.', 'a missing settings file offers no retry');
   },
 
   // Server offers that cannot load say so on the rent screen, and Try again works once the
