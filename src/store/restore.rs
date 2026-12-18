@@ -16,6 +16,7 @@ use super::*;
 use crate::dispatch::ClassAnswer;
 use crate::jobs::Elevation;
 use crate::poc::targets::TargetRecord;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What an exported server list starts with. The version is part of it.
 pub const PREFIX: &str = "farseed-servers-v1:";
@@ -152,39 +153,30 @@ fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
         .check_import(&seed_id)
         .map_err(|_| INCONSISTENT)?;
     let relay_identity = poc_targets::eligible_pass(&body.allocation).cloned();
-    let mut targets: Vec<poc_targets::Record> = Vec::new();
+    let machines: BTreeMap<_, _> = body
+        .allocation
+        .entries()
+        .iter()
+        .filter(|entry| entry.identity.seed == seed_id && entry.identity.family == Family::Machines)
+        .map(|entry| (entry.identity.index, entry))
+        .collect();
+    let mut names = BTreeSet::new();
+    let mut active_indices = BTreeSet::new();
+    let mut targets = Vec::new();
     for server in &body.servers {
         let target = server.target();
         target.validate().map_err(|_| INCONSISTENT)?;
-        if body
-            .servers
-            .iter()
-            .filter(|other| other.machine == server.machine)
-            .count()
-            != 1
-        {
+        if !names.insert(&server.machine) {
             return Err(INCONSISTENT.into());
         }
-        let entry = body.allocation.entries().iter().find(|entry| {
-            entry.identity.seed == seed_id
-                && entry.identity.family == Family::Machines
-                && entry.identity.index == server.allocation_index
-        });
-        let usable = entry.is_some_and(|entry| {
-            matches!(
-                entry.status,
-                allocation::Status::Reserved | allocation::Status::Created
-            )
-        });
-        match (server.state, entry, usable) {
-            (ServerState::Retired, Some(_), false) => continue,
-            (ServerState::Active, Some(entry), true) => {
-                if targets
-                    .iter()
-                    .any(|other| *other.listed().1 == entry.identity)
-                {
-                    return Err(INCONSISTENT.into());
-                }
+        let entry = machines.get(&server.allocation_index).ok_or(INCONSISTENT)?;
+        let usable = matches!(
+            entry.status,
+            allocation::Status::Reserved | allocation::Status::Created
+        );
+        match server.state {
+            ServerState::Retired if !usable => {}
+            ServerState::Active if usable && active_indices.insert(server.allocation_index) => {
                 targets.push(poc_targets::Record::restored(
                     target,
                     entry.identity.clone(),

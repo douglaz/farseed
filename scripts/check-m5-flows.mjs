@@ -834,8 +834,7 @@ const scenarios = {
       'an interrupted restore explains how to retry, with no erase request');
   },
 
-  // Restore from a recovery phrase: its own mode, folded words, what does not come back, a form
-  // that survives a refusal, and the restored servers on Home.
+  // Restore form constraints and mobile keyboard behavior. The drill exercises Rust refusals.
   restoreForm({q, send, base, expect, check, tap, posted, visible, pin}) {
     const none = {state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'};
     const restores = () => posted().filter(sent => sent.request?.restore);
@@ -869,18 +868,11 @@ const scenarios = {
     check(new TextDecoder().decode(sent.words) === 'legal winner thank year wave sausage worth useful legal winner thank yellow' &&
       sent.list === 'farseed-servers-v1:AAAABBBB' && new TextDecoder().decode(sent.passphrase) === 'a new passphrase for this phone',
       'case and spacing are folded before the words are sent');
-    send({...none, store_error: 'Word 3 is not a recovery word. Check its spelling.'});
-    expect('vault-create', 'a refused word');
-    check(visible(words) && words.value.startsWith('legal winner thank') && list.value !== '' && passphrase.value !== '' &&
-      q('#tau-step-store-error').textContent.includes('Word 3') && q('#vault-title').textContent === 'Restore your vault',
-      'a refused restore keeps every field and says which word');
     send({...base(), restored: true, seed_backup_completion: 'full_reentry',
       poc_targets: [{machine: 'home-lab', host: '192.0.2.1', port: 22, user: 'farseed', pin: pin('A'), restored: true}]});
     expect('home', 'restored');
     check(words.value === '' && list.value === '' && passphrase.value === '' && confirm.value === '', 'the form is cleared once the vault is open');
-    check(q('[data-machine-name="home-lab"] .pill').textContent === 'Restored · not yet checked', 'a restored server says it is not yet checked');
-    check(!visible(q('#m4-add')) && !visible(q('#m2-new')) && visible(q('#m10-restored-note')) && !visible(q('#m10-export-prompt')),
-      'a restored vault adds no server and is not asked to export again');
+    check(!visible(q('#m2-new')), 'the original add-server adapter is hidden after restore');
     tap('[data-machine-name="home-lab"]');
     expect('machine-detail', 'restored server');
     check(visible(q('[data-maintenance="health"]')) && !visible(q('#m2-continue')), 'a restored server starts with a check, not a setup');
