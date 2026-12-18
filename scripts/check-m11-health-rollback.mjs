@@ -242,6 +242,13 @@ await withBundleLab('m11-health', async lab => {
   await wait("document.querySelector('#m11-log-copied').textContent === 'Copied.'", 'The log was not copied');
   assert.equal(await page.evaluate('window.copiedText'), log.text, 'the copy is the log as shown');
   await page.tap('#m11-log-close');
+
+  const longLines = Array.from({length: 200}, (_, line) => `log ${line} ${'é'.repeat(600)}`).join('\n') + '\n';
+  beta.machine.inside(['sh', '-c', 'cat >> /var/log/farseed-lab/hermes.log'], longLines);
+  await page.tap('#m11-health-services [data-service="hermes"] button');
+  await wait("document.querySelector('#m11-log-lines').textContent.includes('log 199 ')", 'The bounded log omitted its newest line');
+  assert.match(await page.evaluate("document.querySelector('#m11-log-state').textContent"), /Older lines or parts of long lines were left out/);
+  await page.tap('#m11-log-close');
   await toHome();
   await wait(settled, 'A read stayed open');
   fleetCards = await cards();
@@ -379,7 +386,10 @@ await withBundleLab('m11-rollback', async lab => {
   let shown = await card();
   assert.deepEqual([shown.pill, shown.rows.length, shown.rows[0].name, shown.rows[0].badge, shown.rows[0].rollback], ['Saved · verified', 1, point, 'Verified', true]);
   assert.match(shown.rows[0].text, /^\d{4}-\d\d-\d\d \d\d:\d\d UTC · .*Hermes/);
-  assert.match(await page.evaluate("document.querySelector('#m11-points').textContent"), /kept on this server\. It protects against a bad software or settings change, not against a lost disk/);
+  const guarantee = await page.evaluate("document.querySelector('#m11-points .hint').textContent");
+  assert.match(guarantee, /copies live settings.*this server’s disk/);
+  assert.match(guarantee, /helps undo bad edits.*leaves SSH, network and firewall settings alone/);
+  assert.match(guarantee, /Disk failure can erase the copy/);
   pass('Manage tools saved a verified restore point on the server first, with no model request, task or credit');
 
   // The settings and the binary break; one tap on Roll back brings both back, checked.
