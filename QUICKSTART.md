@@ -119,7 +119,19 @@ With several machines, each card in **Your machines** shows the machine's health
 
 `node scripts/check-m9-release.mjs` is the release dry run. It runs `scripts/preflight-release.sh`, serves the real `dist/served` bundle from a loopback host with the headers a public host must send, and opens it at phone size in both themes: the home-screen manifest and both icons load, no Service Worker is registered, a new vault survives a reload, and no request leaves the page's origin. It also checks that a host or bundle breaking any one release rule is refused. Publishing is a separate, owner-approved step: see the [release runbook](docs/release-runbook.md).
 
+`node scripts/check-m10-restore.mjs` is the lost-phone drill. It pairs a disposable server through a local relay and gives it its tools, re-enters the recovery phrase with a typo and then in capitals, exports the server list, recovers from a wrong passphrase without a reload, starts the vault over in two presses, and checks that a mismatched phrase or an edited list is refused with nothing written. It then restores the vault from the twelve words and the list and checks the server's tools live on its original host-key pin and SSH key. It first walks the recovery, retry and purchase-exit screens offline in both themes at 390x844, and every screen at 360x740.
+
 `node scripts/check-m3-day2.mjs` pairs the disposable Docker machine, delivers its demo service, breaks the port configuration, and approves and verifies a repair. It runs a fresh health check and checks container cleanup. The lab simulates charges and uses 0 sat.
+
+### Keep a way back to your servers
+
+Your 12 recovery words back up the keys for your servers. They do not say which servers you have. **Vault settings** on the home screen has **Export server list**: it shows a code starting with `farseed-servers-v1:` and the servers it names. The code holds each server's address, login and host-key fingerprint, and no key, word or passphrase. Keep it where you would look after losing the phone. The home screen asks for a new export when you add a server.
+
+On a new phone, or after **Forgot passphrase?** and **Start over on this phone**, choose **Restore from recovery phrase** on the first screen. Enter the 12 words, paste the server list and choose a new passphrase. Capitals and extra spaces in the words do not matter. A phrase and a list from different vaults, or a list that was edited, are refused and nothing is saved. The restored servers show **Restored · not yet checked** until you run a health check on them.
+
+A restore brings back the servers on the list and nothing else. AI credit, the provider account and past tasks stay only in the original browser, and a restored vault cannot add a new server yet. A recovery phrase with no server list restores nothing.
+
+A wrong passphrase on the unlock screen says so and lets you try again; nothing is erased. The passphrase cannot be reset: **Forgot passphrase?** explains this and erases the local vault only after a second press on **Erase local vault**.
 
 ### Tailnet proxy support
 

@@ -1602,12 +1602,13 @@ the host tests run.
 any await, inside the refused note's "Check again" press, and (as on load) when the page becomes
 visible again after a refusal. The API exists in the page and not in the worker. The answer shows only on an open store,
 after the seed words, never on the create or locked screens. A refusal, including API absence or an
-exception, stays visible in the store step: "Chrome hasn't promised to keep Farseed's data on this
-phone. If the phone runs short of space, Chrome may delete it, and with it your AI credit and your
-provider account. Your machines would keep running, but this page could no longer reach them.
-Bookmark this page in Chrome, then press Check again: when we tested Chrome on Android, a bookmark
-was enough for it to agree to keep the data." followed by the Check again button. A grant, requested in that load or not, reads
-"Chrome has agreed to keep Farseed's data on this phone. It can still be lost if the phone is lost or reset, or its browser data is cleared." inside Store options. Nothing on
+exception, stays visible on the home screen: "Your browser hasn't promised to keep Farseed's data on this
+phone. If the phone runs short of space, your browser may delete it, and with it your AI credit and
+your provider account. Your machines would keep running, but this page could no longer reach them.
+Bookmark this page or add it to your home screen, then press Check again: on the Android phones we
+tested, a bookmark was enough for the browser to agree to keep the data." followed by the Check
+again button. A grant, requested in that load or not, reads
+"Your browser has agreed to keep Farseed's data on this phone. It can still be lost if the phone is lost or reset, or its browser data is cleared." inside Vault settings. Nothing on
 the page promises the store cannot be lost.
 
 **Limits.**
@@ -2543,7 +2544,7 @@ The cases:
 | typed reset bars commands before contact until durable confirmation (twr-ggw.8, `STA-24`) | an independently written unresolved reset refuses a command, names its intent and makes no relay or SSH contact or append; a confirming observation permits the command |
 | typed running-system disposition: pinned attempt and collection stay permitted, four cases (twr-ggw.8, `CNF-110`) | one disposed reset per continuation: commands through `run_command` obey the choice before and after collection; a bare pinned attempt reaches the relay and sshd, collects no jobs and appends no intent; the typed call stays disposed with unknown outcome and the choice stays in force |
 | one writer (twr-ggw.5, `STA-1`, `STA-7`) | a second tab opens and hides the first; the first retains its worker and exclusive lease. The holder is the tab that offers Unlock while the other says it is waiting. The holder unlocks. The other says it is waiting for the store and offers neither Create nor Unlock; its worker has not read the store, runs nothing and appends nothing. Once the holder's tab closes, the other offers Unlock and unlocks the same store |
-| persistent storage (twr-ggw.5 AC6, `STA-23`) | the page checks persistence on every load, requesting if not already granted, and requests again inside Create/Unlock. With the `persistent-storage` permission denied, then granted, through `Browser.setPermission`: `navigator.storage.persisted()` reads false, then true, and the page's storage note says "Chrome hasn't promised to keep tau-web's data on this phone." with the loss it risks, then "Chrome has agreed to keep tau-web's data on this phone. It can still be lost if the phone is lost or reset, or its browser data is cleared." (`persisted()` already reads true, so that load makes no request) |
+| persistent storage (twr-ggw.5 AC6, `STA-23`) | the page checks persistence on every load, requesting if not already granted, and requests again inside Create/Unlock. With the `persistent-storage` permission denied, then granted, through `Browser.setPermission`: `navigator.storage.persisted()` reads false, then true, and the page's storage note says "Your browser hasn't promised to keep Farseed's data on this phone." with the loss it risks, then "Your browser has agreed to keep Farseed's data on this phone. It can still be lost if the phone is lost or reset, or its browser data is cleared." (`persisted()` already reads true, so that load makes no request) |
 | job drop (`CNF-40`) | lock drops a several-second command after launch; `collect_jobs` waits until its observed end, reads the finished record, records no intent and launches nothing |
 | held request on a dropped running command (`CNF-40`) | a separate dropped command remains alive; a held request waits until its observed end, reads the finished record, records no intent and launches nothing |
 | completed drop (`CNF-54`) | the job finishes while disconnected; collection immediately reads both streams and a nonzero exit from its persistent files |
@@ -2779,6 +2780,7 @@ rest of `CNF-88` has no code here yet.
 | | `scripts/check-adr-0024.sh` | spec ADR-0024's build check |
 | | `scripts/build-web.sh served`, then `tracer check-absence dist/served` | the served build (`ARC-32`) carries no fixture-derived key, pin source or test switch |
 | | `tracer check-csp dist/served` | `ARC-33`'s policy, exactly |
+| | `node scripts/check-m10-restore.mjs` | a wrong unlock passphrase recovered from without a reload, the two-press start-over, the tolerant backup re-entry, the exported `farseed-servers-v1:` list and the restore from twelve words on a real relay and machine, with mismatched phrases and edited lists refused before anything is written; the retry, image-filter and purchase-exit screens offline at 390x844 and 360x740 |
 | | `node scripts/check-m9-release.mjs` | the release preflight (`scripts/preflight-release.sh`), the response headers `ARC-32` asks of a host, the home-screen manifest and icon, and a vault reload on the real served build with no request leaving its origin |
 | | `scripts/tracer.sh`, in headless Chrome | procured-inference browser cases, crash/reload/sweep/expiry, held completion and sweep responses, and loopback enforcement; `CNF-30`, `CNF-21`, `CNF-23`'s no-pin case and `ARC-33`, as above, the relay refusals of `CNF-87` a correct client meets, and the local store's `CNF-82` and `CNF-15` in the browser; seed-backup display, hiding, full re-entry/skip, interruptions, re-display and custody in both builds (`CNF-44`, `CNF-82`), and integrated allocation refusals, completions and failed OPFS appends (`CNF-72`); `CNF-40`'s dropped command not re-run, waiting on its job record, `CNF-54`–`CNF-56`, `STA-20a` and `CNF-110`'s box-plane collection case; unresolved-command hold, concurrent admission and shared results, stopped waits with the writer free, unreachable answers and destructive replacement; typed reset confirmation and every continuation on the real pinned connection; setup batch costs and indices, unanswered class controls, Not sure and No, maintained access and non-operator boundaries in both builds; binding, derived client authentication, machine authorized_keys, ledger restart and re-display in both builds; acceptable weaker mode display and two pre-contact lowering refusals in both builds, with completed controls and unchanged modes at a host-key halt; these browser cases supply the pinned SSH attempt evidence, which has no host form |
 
