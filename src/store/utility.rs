@@ -22,7 +22,8 @@ pub enum Record {
     },
 }
 
-/// The latest health reading of one machine. An earlier reading is replaced, never kept.
+/// One health reading, as the asking page receives it. The store keeps none: the page holds
+/// the latest one per machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Reading {
     pub checked_utc: u64,
@@ -70,7 +71,6 @@ pub(super) struct State {
     /// At most one open utility session per machine, and only in this worker's memory: a
     /// reopened store has none, so a session never outlives the worker that opened it.
     live: std::collections::BTreeMap<String, Live>,
-    readings: std::collections::BTreeMap<String, Reading>,
     opened: u64,
 }
 
@@ -186,32 +186,25 @@ impl<S: Storage> Store<S> {
         let live = self.live_utility(&session.identity).ok_or(NOT_LIVE)?;
         let Plan::Reads { reads } = &live.plan;
         let read = reads.get(index).ok_or("the plan has no such read")?;
-        let elevation = match read {
-            // A unit's journal is usually closed to the login user.
-            Read::UnitLog { .. } => {
-                self.poc_target(&session.bound_set[0])
-                    .ok_or("stored target missing")?
-                    .elevation
-            }
-            _ => crate::jobs::Elevation::None,
-        };
+        // The machine's recorded privilege route, as its other reads use: a unit's journal and
+        // its state are often closed to the login user.
+        let elevation = self
+            .poc_target(&session.bound_set[0])
+            .ok_or("stored target missing")?
+            .elevation;
         Ok(crate::jobs::fixed_read(&read.command(), elevation))
     }
 
-    /// Ends the session and its key holding. A health result replaces the machine's reading.
-    pub fn probe_close(&mut self, session: &str, reading: Option<Reading>) {
-        let Some(machine) = self
+    /// Ends the session and its key holding.
+    pub fn probe_close(&mut self, session: &str) {
+        if let Some(machine) = self
             .utility
             .live
             .iter()
             .find(|(_, live)| live.session.identity == session)
             .map(|(machine, _)| machine.clone())
-        else {
-            return;
-        };
-        self.end_utility(&machine);
-        if let Some(reading) = reading {
-            self.utility.readings.insert(machine, reading);
+        {
+            self.end_utility(&machine);
         }
     }
 
@@ -221,18 +214,6 @@ impl<S: Storage> Store<S> {
             live.session.ended.set(true);
             live.session.given.borrow_mut().clear();
         }
-    }
-
-    /// Every machine's latest reading: one row per saved machine at most.
-    pub fn health_view(&self) -> Value {
-        Value::Object(
-            self.utility
-                .readings
-                .iter()
-                .filter(|(machine, _)| self.poc_targets.contains_key(*machine))
-                .map(|(machine, reading)| (machine.clone(), json!(reading)))
-                .collect(),
-        )
     }
 
     pub fn utility_sessions_opened(&self) -> u64 {

@@ -3138,6 +3138,7 @@ const updateProviderClose = () => {
   if ($('provider-stop').hidden || $('provider-stop').disabled) disarmStop();
 };
 setInterval(() => {
+  workspace.tick();
   refreshProviderInvoice?.();
   for (const controls of $('credit-invoices').querySelectorAll('[data-credit-pay-until]')) {
     if (invoiceExpired(Number(controls.dataset.creditPayUntil))) {
@@ -4022,6 +4023,7 @@ const workspace = createWorkspace({
   },
   defaultRelay: () => deploymentRelay,
   endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
+  post: message => worker?.postMessage(message),
 });
 let worker;
 let firstStart = true;
@@ -4089,6 +4091,10 @@ const start = ({quiet = false} = {}) => {
   });
   worker.onmessage = ({ data }) => {
     if (data.machine_file_list) { receiveMachineFileList(data.machine_file_list, current); return; }
+    if (data.server_health) {
+      if (worker === current && data.server_health.generation === current.generation) workspace.receiveHealth(data.server_health);
+      return;
+    }
     if (data.machine_file_download) {
       receiveFileDownload({...data.machine_file_download, id: `machine:${data.machine_file_download.machine}`, offer: data.machine_file_download.name}, current);
       return;

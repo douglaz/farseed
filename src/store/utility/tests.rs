@@ -122,7 +122,7 @@ fn a_health_session_sends_only_the_reads_recorded_for_it() {
     let session = store.live_probe_session(&name).unwrap();
     assert_eq!(
         store.probe_command(&session, 0).unwrap(),
-        crate::jobs::fixed_read(&Read::Vitals.command(), Elevation::None)
+        crate::jobs::fixed_read(&Read::Vitals.command(), Elevation::SudoNoninteractive)
     );
     assert_eq!(
         store.probe_command(&session, 1).unwrap(),
@@ -171,38 +171,35 @@ fn one_open_session_per_machine_and_the_goal_comes_first() {
 }
 
 #[test]
-fn a_closed_session_is_gone_and_only_the_latest_reading_is_kept() {
+fn a_closed_session_is_gone_and_a_reading_names_no_secret() {
     let mut store = paired(&["machine-a"]);
     assert!(block_on(store.probe_open("machine-x", vec![Read::Vitals])).is_err());
-    for (at, available) in [(100, 6_000_000), (160, 5_000_000)] {
-        let session = open(&mut store, "machine-a");
-        let observation = Read::Vitals.observe(
-            0,
-            &format!(
-                "load 0.10\ncores 2\nmem_total 8000000\nmem_available {available}\nuptime 5\nboot 0123abcd-0123-4abc-8def-0123456789ab\ndisk 100 50\nunit hermes active enabled\nunit openclaw inactive disabled\nunit demo-harness inactive disabled\nend\n"
-            ),
-        );
-        store.probe_close(
-            &session.identity,
-            Some(Reading::from_observation(at, &observation)),
-        );
-        assert!(store.live_probe_session(&session.identity).is_err());
-        assert!(session.client_key("machine-a").is_none());
-    }
-    let view = store.health_view();
-    assert_eq!(view.as_object().unwrap().len(), 1);
-    assert_eq!(view["machine-a"]["checked_utc"], 160);
-    assert_eq!(view["machine-a"]["state"], "read");
-    assert_eq!(view["machine-a"]["mem_available"], 5_000_000);
-
     let session = open(&mut store, "machine-a");
-    store.probe_close(
-        &session.identity,
-        Some(Reading::unreachable(200, Unreachable::HostKey)),
+    store.probe_close(&session.identity);
+    assert!(store.live_probe_session(&session.identity).is_err());
+    assert!(session.client_key("machine-a").is_none());
+    open(&mut store, "machine-a");
+
+    let observation = Read::Vitals.observe(
+        0,
+        "load 0.10\ncores 2\nmem_total 8000000\nmem_available 5000000\nuptime 5\nboot 0123abcd-0123-4abc-8def-0123456789ab\ndisk 100 50\nunit hermes active enabled\nunit openclaw inactive disabled\nunit demo-harness inactive disabled\nend\n",
     );
+    let reading = json!(Reading::from_observation(160, &observation));
+    assert_eq!(reading["checked_utc"], 160);
+    assert_eq!(reading["state"], "read");
+    assert_eq!(reading["mem_available"], 5_000_000);
+    assert_eq!(store.protect_publication(&reading, &[]).unwrap(), reading);
     assert_eq!(
-        store.health_view()["machine-a"],
+        json!(Reading::unreachable(200, Unreachable::HostKey)),
         json!({"checked_utc":200,"state":"unreachable","reason":"host_key"})
+    );
+    // A reading the machine did not produce in the fixed shape is no reading.
+    assert_eq!(
+        json!(Reading::from_observation(
+            7,
+            &Read::Vitals.observe(0, "load 0.10\n")
+        )),
+        json!({"checked_utc":7,"state":"unreachable","reason":"reading"})
     );
 }
 
@@ -213,7 +210,6 @@ fn a_reopened_store_has_no_open_health_session() {
     let mut reopened = reopen(&store).unwrap();
     assert_eq!(reopened.utility_sessions_opened(), 1);
     assert!(reopened.live_probe_session(&session.identity).is_err());
-    assert!(reopened.health_view().as_object().unwrap().is_empty());
     assert!(reopened.sessions.is_empty());
     open(&mut reopened, "machine-a");
 

@@ -108,7 +108,7 @@ pub async fn poc_probe(
             match crate::poc::targets::resolve(store, &machine) {
                 Ok((target, pins)) => (session, target, pins),
                 Err(why) => {
-                    store.probe_close(&name, None);
+                    store.probe_close(&name);
                     return Err(why);
                 }
             }
@@ -131,13 +131,13 @@ pub async fn poc_probe(
             Ok(_) => None,
             Err(Refusal::HostKey { .. }) => Some(Unreachable::HostKey),
             Err(Refusal::Journal(_)) => {
-                store.probe_close(&session.identity, None);
+                store.probe_close(&session.identity);
                 return Err("busy".into());
             }
             Err(_) => Some(Unreachable::Connection),
         };
         if !live {
-            store.probe_close(&session.identity, None);
+            store.probe_close(&session.identity);
             return Err("busy".into());
         }
         let observation = match &outcome {
@@ -161,7 +161,7 @@ pub async fn poc_probe(
             Err(_) => Observation::Failed(String::new()),
         };
         if let Read::UnitLog { service } = &read {
-            store.probe_close(&session.identity, None);
+            store.probe_close(&session.identity);
             let log = match (unreachable, observation) {
                 (None, Observation::UnitLog { lines, truncated }) => {
                     serde_json::json!({"lines":lines,"truncated":truncated})
@@ -191,18 +191,9 @@ pub async fn poc_probe(
             reading = Reading::unreachable(now(), Unreachable::Reading);
         }
         let value = serde_json::json!({"machine":machine,"health":reading});
-        store.probe_close(&session.identity, Some(reading));
+        store.probe_close(&session.identity);
         Ok::<_, String>(value.to_string())
     }
     .await;
     result.map_err(Into::into)
-}
-
-/// Every saved machine's latest reading, for a page that has just loaded.
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn poc_health() -> Result<String, wasm_bindgen::JsValue> {
-    let local = local();
-    let mut writer = local.lock().await;
-    let store = writer.store().ok_or("Unlock before checking a server.")?;
-    Ok(store.health_view().to_string())
 }

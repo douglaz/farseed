@@ -19,6 +19,7 @@
 <span class="brand"><span class="brand-mark" aria-hidden="true">F</span> Farseed</span>
 <button id="m4-back" class="header-button" type="button" hidden>← Back</button>
 <span id="m4-header-name"></span>
+<div id="m11-switcher" class="switcher" role="group" aria-label="Your servers" hidden></div>
 <div class="header-right">
 <span id="m4-step"></span>
 <div id="tau-lifecycle-line"><span id="tau-store-state" class="sr-only" role="status"></span>
@@ -111,6 +112,7 @@
 <section id="m2-home-machines-card" data-on="home" hidden>
 <h1 id="servers-title" tabindex="-1">Your servers</h1>
 <div id="m2-home-machines"></div>
+<button id="m11-check-all" type="button" hidden>Check now</button>
 <div class="sticky-cta"><button class="primary" id="m4-add" type="button">+ Add a server</button></div>
 </section>
 <p id="m8-home-notice" class="hint" data-on="home" role="status"></p>
@@ -409,6 +411,25 @@
 <button type="button" data-maintenance="health">Check health</button>
 <button type="button" data-maintenance="bundle">Manage tools</button>
 </div>
+</div>
+<div class="step" id="m11-health" hidden>
+<h2>Health</h2>
+<div id="m11-health-meters"></div>
+<p id="m11-health-uptime" class="hint"></p>
+<ul id="m11-health-services" class="tool-status"></ul>
+<button id="m11-check-now" type="button">Check now</button>
+<p id="m11-health-note" class="hint" role="status"></p>
+<section id="m11-log" aria-labelledby="m11-log-title" hidden>
+<h3 id="m11-log-title"></h3>
+<p id="m11-log-state" class="hint" role="status"></p>
+<pre id="m11-log-lines" class="log-lines" tabindex="0"></pre>
+<div class="quick-actions">
+<button id="m11-log-end" type="button">Jump to end</button>
+<button id="m11-log-copy" type="button">Copy</button>
+<button id="m11-log-close" type="button">Close log</button>
+</div>
+<p id="m11-log-copied" class="hint" role="status"></p>
+</section>
 </div>
 <div class="step">
 <h2>Installed AI tools</h2>

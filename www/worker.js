@@ -1,7 +1,7 @@
 // The harness worker alone holds the seed and keys. Only the dedicated seed-backup display
 // carries words to the page; re-entry and passphrase buffers are zero-filled by the module.
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
-import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_health, publish_task_details, publish_delivery_details } from './pkg/tau_web.js';
+import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, publish_task_details, publish_delivery_details } from './pkg/tau_web.js';
 import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
@@ -568,15 +568,14 @@ onmessage = async ({ data: envelope }) => {
   if (data.server_health) {
     // A health read names a saved server and at most one bundle service: never a command.
     const request = data.server_health;
-    const snapshot = exactMembers(request, ['request']);
-    if ((!snapshot && !exactMembers(request, ['machine', 'request']) && !exactMembers(request, ['machine', 'unit', 'request'])) ||
+    if ((!exactMembers(request, ['machine', 'request']) && !exactMembers(request, ['machine', 'unit', 'request'])) ||
         !Object.values(request).every(value => typeof value === 'string')) return;
     const generation = publication_generation();
     if (retirementRequested || !pageVisible) return;
     try {
-      const result = JSON.parse(snapshot ? await poc_health() : await poc_probe(request.machine, request.unit));
+      const result = JSON.parse(await poc_probe(request.machine, request.unit));
       if (retirementRequested || generation !== publication_generation()) return;
-      postMessage({server_health: {...request, generation: generation.toString(), ...(snapshot ? {readings: result} : result)}});
+      postMessage({server_health: {...request, generation: generation.toString(), ...result}});
     } catch (error) {
       if (!retirementRequested && generation === publication_generation())
         postMessage({server_health: {...request, generation: generation.toString(), error: String(error)}});

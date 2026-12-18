@@ -18,6 +18,142 @@ function pill(node, text, tone) {
   node.dataset.tone = tone;
 }
 
+// Server health from the free, fixed reads: what a reading means and how a card shows it.
+// Nothing here asks the AI or spends credit.
+
+const staleAfter = 5 * 60 * 1000;
+const refreshEvery = 60 * 1000;
+
+// The bundle's services, by the unit the server runs and the tool that owns it.
+const services = [
+  {unit: 'hermes', tool: 'hermes', name: 'Hermes'},
+  {unit: 'openclaw', tool: 'openclaw', name: 'OpenClaw'},
+  {unit: 'demo-harness', name: 'Demo service'},
+];
+
+const share = (part, whole) => whole > 0 ? Math.min(100, Math.max(0, Math.round(100 * part / whole))) : 0;
+
+function ageText(age) {
+  const seconds = Math.max(0, Math.floor(age / 1000));
+  if (seconds < 10) return 'just now';
+  if (seconds < 60) return `${Math.floor(seconds / 10) * 10} s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  return `${Math.floor(minutes / 60)} h ago`;
+}
+
+const unreachable = {
+  host_key: 'This server answered with a different host key than the one you saved, so Farseed did not connect. If you reinstalled it, pair it again.',
+  connection: 'This server did not answer. Check that it is switched on and online, then tap Check now.',
+  reading: 'This server answered, but its health could not be read. Tap Check now to try again.',
+};
+
+// What the latest reading says. `proven` lists the tools this phone has seen running as a
+// service: such a service is expected even when its unit is no longer enabled.
+function assess(reading, now, proven = []) {
+  if (!reading) return {kind: 'none'};
+  const age = now - reading.checked_utc * 1000;
+  const view = {age, stale: age >= staleAfter, checked: `Checked ${ageText(age)}`};
+  if (reading.state !== 'read') {
+    return {...view, kind: 'unreachable', hint: unreachable[reading.reason] ?? unreachable.connection};
+  }
+  const rows = services.map(service => {
+    const state = reading.units.find(item => item.unit === service.unit) ?? {};
+    return {...service, active: Boolean(state.active), expected: Boolean(state.enabled) || proven.includes(service.tool)};
+  }).filter(row => row.expected || row.active);
+  const disk = share(reading.disk_total - reading.disk_available, reading.disk_total);
+  const problems = [
+    ...rows.filter(row => !row.active).map(row => `${row.name} is not running`),
+    ...(disk >= 90 ? [`The disk is ${disk}% full`] : []),
+  ];
+  const running = rows.filter(row => row.active).length;
+  return {
+    ...view,
+    kind: problems.length ? 'attention' : 'ok',
+    problems,
+    rows,
+    meters: [
+      ['CPU', share(reading.load1, reading.cores * 100), `load ${(reading.load1 / 100).toFixed(2)} on ${reading.cores} core${reading.cores === 1 ? '' : 's'}`],
+      ['RAM', share(reading.mem_total - reading.mem_available, reading.mem_total), ''],
+      ['Disk', disk, ''],
+    ],
+    services: rows.length ? `${running} of ${rows.length} service${rows.length === 1 ? '' : 's'} running` : 'No bundle service yet',
+    failed: reading.failed_units,
+  };
+}
+
+// The status pill a reading gives a server whose own state is `[text, tone]`. Open work and
+// purchases keep their state; a reading older than five minutes never makes a server Healthy.
+function healthStatus(base, view) {
+  const [text] = base;
+  if (view.kind === 'none' || ['Purchase in progress', 'Paused', 'Working'].includes(text)) return base;
+  if (view.stale) return text === 'Needs attention' ? base : [`Checked ${ageText(view.age)}`, 'stale'];
+  if (view.kind === 'unreachable') return ['Unreachable', 'err'];
+  if (text === 'Needs attention' || view.kind === 'attention') return ['Needs attention', 'warn'];
+  return text === 'Setup pending' ? base : ['Healthy', 'ok'];
+}
+
+const order = ['Needs attention', 'Unreachable', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
+// Most urgent first; Healthy last. Equal states keep their saved order.
+const severity = text => {
+  const rank = order.indexOf(text);
+  return rank >= 0 ? rank : text === 'Healthy' ? order.length + 1 : order.length;
+};
+
+function add(parent, tag, text, name) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (name) node.className = name;
+  parent.append(node);
+  return node;
+}
+
+// Three meters, the service count and the reading's age. `tag` is the wrapper element: a
+// server card is a button, so it takes phrasing content only.
+function renderMeters(parent, view, tag = 'div') {
+  if (view.kind === 'none') return;
+  const box = add(parent, tag, undefined, 'health');
+  box.dataset.health = view.kind;
+  box.toggleAttribute('data-stale', view.stale);
+  if (view.kind === 'unreachable') add(box, 'span', view.hint).dataset.healthHint = '';
+  else {
+    for (const [label, value, detail] of view.meters) {
+      const row = add(box, 'span', undefined, 'health-meter');
+      row.dataset.meter = label.toLowerCase();
+      add(row, 'span', label);
+      const meter = add(row, 'meter');
+      meter.min = 0;
+      meter.max = 100;
+      meter.high = 90;
+      meter.value = value;
+      meter.setAttribute('aria-label', `${label} ${value}%`);
+      add(row, 'span', `${value}%`);
+      if (detail) row.title = detail;
+    }
+    add(box, 'span', [view.services, ...view.problems].join(' · ')).dataset.healthServices = '';
+  }
+  add(box, 'span', view.stale ? `${view.checked} · out of date` : view.checked).dataset.healthAge = '';
+}
+
+// One row per bundle service, each with its own log.
+function renderServices(list, view, onLog) {
+  list.replaceChildren();
+  for (const row of view.rows ?? []) {
+    const item = add(list, 'li', row.name);
+    item.dataset.service = row.unit;
+    const side = add(item, 'span', undefined, 'health-service');
+    const pill = add(side, 'span', row.active ? 'Running' : 'Stopped', 'pill');
+    pill.dataset.tone = row.active ? 'ok' : 'warn';
+    const button = add(side, 'button', 'View log');
+    button.type = 'button';
+    button.dataset.viewLog = row.unit;
+    button.setAttribute('aria-label', `View ${row.name} log`);
+    button.addEventListener('click', () => onLog(row.unit));
+  }
+}
+
+const serviceName = unit => services.find(service => service.unit === unit)?.name ?? unit;
+
 function setupTheme() {
   const root = document.documentElement;
   const button = id('m2-theme');
@@ -44,6 +180,20 @@ const fleetKey = 'farseed-servers';
 // `exported` holds the server names in the last server list export, or null before the first.
 const emptyFleet = () => ({removed: new Set(), known: new Map(), exported: null});
 const toolIds = tools.map(tool => tool.id);
+const counts = ['load1', 'cores', 'mem_total', 'mem_available', 'disk_total', 'disk_available', 'uptime_secs'];
+// The latest health reading of a server, as saved: one per server, never a history.
+function savedReading(reading) {
+  if (!Number.isSafeInteger(reading?.checked_utc) || reading.checked_utc < 0) return;
+  if (reading.state === 'unreachable' && ['host_key', 'connection', 'reading'].includes(reading.reason)) {
+    return {checked_utc: reading.checked_utc, state: reading.state, reason: reading.reason};
+  }
+  if (reading.state !== 'read' || !counts.every(name => Number.isSafeInteger(reading[name]) && reading[name] >= 0) ||
+      !Array.isArray(reading.units) || !Array.isArray(reading.failed_units)) return;
+  return {checked_utc: reading.checked_utc, state: 'read', ...Object.fromEntries(counts.map(name => [name, reading[name]])),
+    units: reading.units.filter(item => typeof item?.unit === 'string').slice(0, 8)
+      .map(item => ({unit: item.unit, active: item.active === true, enabled: item.enabled === true})),
+    failed_units: reading.failed_units.filter(name => typeof name === 'string').slice(0, 16)};
+}
 function readFleet(vault) {
   const fleet = emptyFleet();
   try {
@@ -58,7 +208,8 @@ function readFleet(vault) {
       const proven = toolIds.filter(id => ['service', 'cli', 'failed'].includes(entry?.tools?.[id])).map(id => [id, entry.tools[id]]);
       fleet.known.set(name, {tools: Object.fromEntries(proven),
         ...(validBackupStamp(entry?.backup) && {backup: entry.backup}),
-        ...(['direct', 'relay'].includes(entry?.route) && {route: entry.route})});
+        ...(['direct', 'relay'].includes(entry?.route) && {route: entry.route}),
+        ...(savedReading(entry?.health) && {health: savedReading(entry.health)})});
     }
   } catch { /* Unreadable or refused storage starts empty. */ }
   return fleet;
@@ -73,7 +224,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, openFold, defaultRelay, endSession}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, openFold, defaultRelay, endSession, post}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -120,6 +271,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let listSignature;
   let offersSignature;
   let relayBeforeCode;
+  // Health reads in flight, by request; the servers still to read, one at a time; the open log.
+  const healthRequests = new Map();
+  let healthQueue = [];
+  let homeChecked = false;
+  let log;
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
   const draftGoal = () => draft && draft.machine === machine ? goalText(draft.action, draft.tools, draft.extra) : undefined;
@@ -175,7 +331,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const full = fullTasks(name);
       const backup = [latestBackup(full), known(name).backup].filter(Boolean).sort().at(-1);
       const route = pendingRoute?.name === name ? pendingRoute.route : known(name).route;
-      const entry = {tools: Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how])), ...(backup && {backup}), ...(route && {route})};
+      const entry = {tools: Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how])), ...(backup && {backup}), ...(route && {route}),
+        ...(known(name).health && {health: known(name).health})};
       if (JSON.stringify(entry) === JSON.stringify(known(name))) continue;
       changed = true;
       fleet.known.set(name, entry);
@@ -537,6 +694,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         updatePairAccess();
         vault = undefined;
         fleet = emptyFleet();
+        healthRequests.clear();
+        healthQueue = [];
+        homeChecked = false;
+        log = undefined;
         relayBeforeCode = undefined;
         relayEdited = false;
         if (store.state === 'none') {
@@ -670,7 +831,89 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (action === 'backup' && !latestBackup([task])) return 'The checks did not confirm a new settings backup.';
   }
 
+  // A server's free health reading: asked for one server at a time, so a relay is never
+  // dialled faster than it accepts.
+  const healthView = name => assess(known(name).health, Date.now(),
+    Object.entries(known(name).tools).filter(([, how]) => how === 'service').map(([tool]) => tool));
+  const checking = name => healthQueue.includes(name) || [...healthRequests.values()].some(item => item.machine === name && !item.unit);
+  const readable = name => ready && !waiting() && target(name) && !removed(name) && !work(name).session;
+  // Farseed reads a server by itself once this phone has set it up, restored it or checked it
+  // once. A server that was only paired is read when Check now is tapped.
+  const watched = name => readable(name) && Boolean(target(name).restored || known(name).health || Object.keys(known(name).tools).length);
+  const due = name => Date.now() - (known(name).health?.checked_utc ?? 0) * 1000 >= refreshEvery;
+  function ask(name, unit) {
+    const request = crypto.randomUUID();
+    healthRequests.set(request, {machine: name, unit, sent: Date.now()});
+    post?.({server_health: {machine: name, request, ...(unit && {unit})}});
+  }
+  function pumpHealth() {
+    for (const [request, item] of healthRequests) if (Date.now() - item.sent > 90000) healthRequests.delete(request);
+    if ([...healthRequests.values()].some(item => !item.unit)) return;
+    healthQueue = healthQueue.filter(readable);
+    const next = healthQueue.shift();
+    if (next) ask(next);
+  }
+  function checkHealth(names) {
+    for (const name of names) if (readable(name) && !checking(name)) healthQueue.push(name);
+    pumpHealth();
+  }
+  function receiveHealth(data) {
+    const asked = healthRequests.get(data.request);
+    if (!asked || !ready) return;
+    healthRequests.delete(data.request);
+    if (asked.unit) {
+      if (log?.machine === asked.machine && log.unit === asked.unit) {
+        log = {...log, pending: false, ...(data.log && Array.isArray(data.log.lines)
+          ? {lines: data.log.lines.filter(line => typeof line === 'string'), truncated: data.log.truncated === true}
+          : {error: data.error === 'busy' ? 'A work session is open on this server. Its log can be read when the session ends.'
+            : typeof data.error === 'string' && data.error.length < 200 ? data.error : 'The log could not be read. Try again.'})};
+      }
+    } else {
+      const reading = savedReading(data.health);
+      if (reading && target(asked.machine)) {
+        fleet.known.set(asked.machine, {...known(asked.machine), health: reading});
+        writeFleet();
+      }
+    }
+    pumpHealth();
+    render();
+  }
+  function showLog(unit) {
+    if (!readable(machine) || log?.pending) return;
+    log = {machine, unit, pending: true};
+    ask(machine, unit);
+    render();
+  }
+  // A reading is refreshed for the open server once a minute, while the page is seen and online.
+  // The page's one-second timer calls this; the ages on screen move every five seconds.
+  let lastTick = 0;
+  function tickHealth() {
+    if (!ready || document.visibilityState !== 'visible' || Math.abs(Date.now() - lastTick) < 5000) return;
+    lastTick = Date.now();
+    if (view === 'machine-detail' && navigator.onLine && watched(machine) && due(machine)) checkHealth([machine]);
+    else pumpHealth();
+    if (view === 'home' || view === 'machine-detail') render();
+  }
+  id('m11-check-now').addEventListener('click', () => checkHealth([machine]));
+  id('m11-check-all').addEventListener('click', () => checkHealth(targets().map(server => server.machine)));
+  id('m11-log-close').addEventListener('click', () => { log = undefined; render(); });
+  id('m11-log-end').addEventListener('click', () => {
+    const lines = id('m11-log-lines');
+    lines.scrollTop = lines.scrollHeight;
+    lines.focus({preventScroll: true});
+  });
+  id('m11-log-copy').addEventListener('click', () => copy((log?.lines ?? []).join('\n'), id('m11-log-copied'), 'Copy failed. Select the log text and copy it.'));
+  document.addEventListener('click', event => {
+    const menu = id('m11-switcher');
+    if (!menu.hidden && !menu.contains(event.target) && !id('m4-header-name').contains(event.target)) menu.hidden = true;
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') id('m11-switcher').hidden = true; });
+
   function serverStatus(name) {
+    return healthStatus(savedStatus(name), healthView(name));
+  }
+
+  function savedStatus(name) {
     const {session, task} = work(name);
     const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
     if (purchaseOpen() && (purchase().machine === name || !name)) return ['Purchase in progress', 'warn'];
@@ -720,8 +963,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     ].filter(name => name !== undefined));
     const rows = [...names].filter(name => !removed(name)).map(name => {
       const server = target(name);
-      return [name, serverStatus(name), ...(server ? [`${server.host} · ${reach(server)}`, toolSummary(name), workNote(name)] : [])];
+      const health = server ? healthView(name) : {kind: 'none'};
+      return [name, serverStatus(name), ...(server ? [`${server.host} · ${reach(server)}`, toolSummary(name), workNote(name),
+        health.kind === 'none' ? undefined : health, checking(name)] : [])];
     });
+    // Most urgent first; servers in the same state keep their order.
+    rows.sort((a, b) => severity(a[1][0]) - severity(b[1][0]));
     const hidden = [...names].filter(removed);
     const signature = JSON.stringify([rows, hidden]);
     if (listSignature !== signature) {
@@ -729,7 +976,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const slot = id('m2-home-machines');
       const focused = slot.contains(document.activeElement) ? document.activeElement.dataset.machineName : null;
       slot.replaceChildren();
-      for (const [name, [text, tone], address, summary, note] of rows) {
+      for (const [name, [text, tone], address, summary, note, health, busy] of rows) {
         const button = appendText(slot, 'button', '');
         button.type = 'button';
         button.className = 'action-card';
@@ -739,6 +986,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         if (address) appendText(button, 'span', address).dataset.serverReach = '';
         if (summary) appendText(button, 'span', summary).dataset.serverTools = '';
         if (note) appendText(button, 'span', note).dataset.serverWork = '';
+        if (health) renderMeters(button, health, 'small');
+        button.toggleAttribute('data-checking', Boolean(busy));
         button.addEventListener('click', () => {
           if (name) showServer(name);
           else { path = 'rent'; go('rent-pay'); }
@@ -762,6 +1011,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       id('m8-removed').hidden = !hidden.length;
     }
     id('m8-home-notice').textContent = notice;
+    const open = targets().map(server => server.machine).filter(readable);
+    id('m11-check-all').hidden = !open.length;
+    id('m11-check-all').disabled = open.every(checking);
+    id('m11-check-all').textContent = open.length && open.every(checking) ? 'Checking…' : 'Check now';
     id('m4-empty-hero').hidden = Boolean(rows.length);
     // A restored vault allocates no new server identity until its seed is replaced (`STA-22b`).
     const restored = Boolean(ready && report.restored);
@@ -819,6 +1072,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       button.hidden = !maintenance || (button === health && needsRepair);
       button.disabled = !maintenance;
     }
+    renderHealth(server, session);
     id('m8-backups').hidden = !server || initial;
     const backup = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)/.exec(known(machine).backup ?? '');
     id('m8-backup-latest').textContent = backup
@@ -838,6 +1092,93 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     if (initial || session) return resume;
     if (maintenance) return needsRepair ? repair : health;
+  }
+
+  function renderHealth(server, session) {
+    const card = id('m11-health');
+    card.hidden = !server;
+    if (!server) return;
+    const view = healthView(machine);
+    const busy = checking(machine);
+    const shown = JSON.stringify([machine, view, busy, Boolean(session)]);
+    if (card.dataset.shown !== shown) {
+      card.dataset.shown = shown;
+      const meters = id('m11-health-meters');
+      meters.replaceChildren();
+      renderMeters(meters, view);
+      const reading = known(machine).health;
+      const up = reading?.state === 'read' ? reading.uptime_secs : undefined;
+      id('m11-health-uptime').textContent = [
+        up === undefined ? '' : `Up ${up >= 172800 ? `${Math.floor(up / 86400)} days` : up >= 7200 ? `${Math.floor(up / 3600)} hours` : `${Math.max(1, Math.floor(up / 60))} min`}`,
+        view.failed?.length ? `Failed on the server: ${view.failed.join(', ')}` : '',
+      ].filter(Boolean).join(' · ');
+      renderServices(id('m11-health-services'), session ? {} : view, showLog);
+      const check = id('m11-check-now');
+      check.disabled = busy || Boolean(session);
+      check.textContent = busy ? 'Checking…' : 'Check now';
+      id('m11-health-note').textContent = session ? 'A work session is open on this server. Health checks start again when it ends.'
+        : view.kind === 'none' ? (busy ? 'Reading this server for the first time.' : 'Not checked yet.') + ' A check is free: it asks no AI and spends no sats.'
+          : 'Free check: it asks no AI and spends no sats.';
+    }
+    const section = id('m11-log');
+    const mine = log?.machine === machine ? log : undefined;
+    section.hidden = !mine;
+    const logShown = JSON.stringify(mine ?? null);
+    if (section.dataset.shown === logShown) return;
+    section.dataset.shown = logShown;
+    id('m11-log-copied').textContent = '';
+    if (!mine) {
+      id('m11-log-lines').textContent = '';
+      return;
+    }
+    id('m11-log-title').textContent = `${serviceName(mine.unit)} log`;
+    id('m11-log-state').textContent = mine.pending ? 'Reading the last 200 lines…'
+      : mine.error ?? `${mine.lines.length} line${mine.lines.length === 1 ? '' : 's'}, newest last.` +
+        (mine.truncated ? ' Only the newest 200 lines are shown, and very long lines are cut.' : '');
+    const lines = id('m11-log-lines');
+    lines.textContent = (mine.lines ?? []).join('\n');
+    lines.hidden = !mine.lines?.length;
+    for (const name of ['m11-log-end', 'm11-log-copy']) id(name).hidden = !mine.lines?.length;
+    lines.scrollTop = lines.scrollHeight;
+  }
+
+  // The server named in the header opens a list of the others: one tap to switch.
+  function renderSwitcher(screen) {
+    const header = id('m4-header-name');
+    const menu = id('m11-switcher');
+    const names = screen === 'machine-detail' ? targets().map(server => server.machine).filter(name => !removed(name)) : [];
+    const rows = names.length > 1 ? names.map(name => [name, serverStatus(name)]) : [];
+    const shown = JSON.stringify([screen === 'machine-detail' ? machine ?? '' : '', rows]);
+    if (header.dataset.shown === shown) return;
+    header.dataset.shown = shown;
+    menu.hidden = true;
+    menu.replaceChildren();
+    if (!rows.length) {
+      header.textContent = screen === 'machine-detail' ? machine ?? '' : '';
+      return;
+    }
+    header.replaceChildren();
+    const toggle = appendText(header, 'button', machine ?? '');
+    toggle.type = 'button';
+    toggle.className = 'switcher-toggle';
+    toggle.setAttribute('aria-haspopup', 'true');
+    toggle.setAttribute('aria-label', `${machine}: switch server`);
+    toggle.addEventListener('click', () => {
+      menu.hidden = !menu.hidden;
+      toggle.setAttribute('aria-expanded', String(!menu.hidden));
+    });
+    for (const [name, [text, tone]] of rows) {
+      const choice = appendText(menu, 'button', '');
+      choice.type = 'button';
+      choice.dataset.switchServer = name;
+      if (name === machine) choice.setAttribute('aria-current', 'true');
+      appendText(choice, 'span', name);
+      pill(appendText(choice, 'span', ''), text, tone);
+      choice.addEventListener('click', () => {
+        menu.hidden = true;
+        if (name !== machine) showServer(name);
+      });
+    }
   }
 
   // The reminders before a server leaves the list. Nothing here touches the server, the relay or
@@ -1083,7 +1424,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     back.hidden = !ready || !backScreen();
     back.textContent = view === 'machine-detail' ? '← Servers' : '← Back';
     document.querySelector('.brand').hidden = !back.hidden;
-    id('m4-header-name').textContent = screen === 'machine-detail' ? machine ?? '' : '';
+    renderSwitcher(screen);
+    // Opening the list reads every server once; the open server is read again when its
+    // reading is a minute old.
+    if (screen !== 'home') homeChecked = false;
+    else if (!homeChecked && !waiting()) {
+      homeChecked = true;
+      checkHealth(targets().map(server => server.machine).filter(watched));
+    }
+    if (screen === 'machine-detail' && watched(machine) && due(machine)) checkHealth([machine]);
     const steps = path === 'rent' ? rentSteps : pairSteps;
     const step = steps.indexOf(screen) + 1;
     id('m4-step').textContent = step ? `Step ${step} of ${steps.length}` : '';
@@ -1118,7 +1467,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
 
   return {
-    sync, render, workOutcome,
+    sync, render, workOutcome, receiveHealth, tick: tickHealth,
     selectedMachine() { return machine; },
     reviewPurchase() { path = 'rent'; reviewRequested = true; },
     approvePurchase(name) {

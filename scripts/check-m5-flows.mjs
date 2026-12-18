@@ -482,11 +482,12 @@ const scenarios = {
     const cards = () => Object.fromEntries([...document.querySelectorAll('#m2-home-machines [data-machine-name]')].map(card =>
       [card.dataset.machineName, [card.querySelector('.pill').textContent, ...[...card.querySelectorAll(':scope > span')].map(line => line.textContent)]]));
     const proven = '4 AI tools verified · Hermes is the default assistant';
+    // The server that most needs a look comes first; equal states keep their saved order.
     const fleet = JSON.stringify({
-      'machine-a': ['Healthy', 'home-lab · Via relay relay.example.org', proven],
-      'machine-b': ['Healthy', 'b.lan · Direct SSH', proven],
       'machine-c': ['Paused', 'c.lan · Direct SSH', 'No AI tools verified yet', 'Work session paused · Check Health'],
       'machine-d': ['Setup pending', 'd.lan · Direct SSH', 'No AI tools verified yet'],
+      'machine-a': ['Healthy', 'home-lab · Via relay relay.example.org', proven],
+      'machine-b': ['Healthy', 'b.lan · Direct SSH', proven],
     });
     check(JSON.stringify(cards()) === fleet, `fleet cards: ${JSON.stringify(cards())}`);
 

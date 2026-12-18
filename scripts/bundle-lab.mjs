@@ -221,6 +221,8 @@ function createLab(scratch, children, ownLabel, checkActive) {
     const pair = (...args) => inside(['sh', '-s', '--', '--user', 'farseed', '--host-key', '/run/dev-lab/host_key.pub', ...args], pairingScript);
     return {
       container, sshPort, hostKey, inside, attempt,
+      // The machine is switched off: its container is gone and its connector finds nothing to reach.
+      stop: () => run('docker', [...docker, 'stop', '--time', '1', container]),
       fault: (kind, tool) => run('scripts/dev-lab.sh', ['fault', container, kind, tool]),
       pairCode: (host, ...args) => pair('--host', host, '--port', '22', ...args),
       pairBehindNat: (relay, target) => pair('--relay', relay, '--target', target),
@@ -433,6 +435,7 @@ function createLab(scratch, children, ownLabel, checkActive) {
     serve = undefined;
     assert.equal(final.code, 130);
     assert.equal(final.status?.relay_dials?.length ?? 0, 0, 'the fixture relay was never used');
+    return final.status;
   }
 
   return {scratch, machine, certificate, connectorKey, startRelay, openPage, publicKeys, pair, addMachine, startUntil, approveUntil, wait, taskFor,

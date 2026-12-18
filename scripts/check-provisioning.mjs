@@ -733,7 +733,7 @@ if (${readinessCase}) {
     });
     const status = await control({inspect:true});
     console.log('Fixture SSH server on this computer '+JSON.stringify({connections:status.ssh_connections,
-      commands:status.execs.length,relay_dials:status.dials}));
+      commands:status.execs.length,relay_dials:status.dials,model_requests:count('POST /inference')}));
     if (credit) {
       const state = credit.state;
       console.log('Fixture credit on this computer '+JSON.stringify({accounts:state.accountCalls,invoices:state.invoices.length,
