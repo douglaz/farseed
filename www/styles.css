@@ -277,3 +277,8 @@ button[data-armed] { border-color: var(--warn); color: var(--warn); }
 .held-list { padding: 8px 16px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
 .held-list .held-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .held-list .held-item p { margin: 0; flex: 1 1 200px; overflow-wrap: anywhere; }
+.compare { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
+.compare dt { font-weight: 600; }
+.compare dd { margin: 0; overflow-wrap: anywhere; }
+.device-server { border-top: 1px solid var(--border); padding: 8px 0; }
+.device-server li { overflow-wrap: anywhere; }

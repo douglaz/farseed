@@ -52,7 +52,7 @@ pub struct Server {
 }
 
 impl Server {
-    fn target(&self) -> TargetRecord {
+    pub(super) fn target(&self) -> TargetRecord {
         TargetRecord {
             machine: self.machine.clone(),
             relay: self.relay.clone(),
@@ -64,6 +64,25 @@ impl Server {
             pin: self.pin.clone(),
         }
     }
+}
+
+/// The active servers another vault's list names, read strictly but without its check: only
+/// that vault's words could verify it. A second device saves them under keys of its own.
+pub(super) fn listed_servers(code: &str) -> Result<Vec<Server>, String> {
+    let signed = decode(code.trim())?;
+    let servers: Vec<Server> = signed
+        .body
+        .servers
+        .into_iter()
+        .filter(|server| server.state == ServerState::Active)
+        .collect();
+    for server in &servers {
+        server.target().validate().map_err(|_| INCONSISTENT)?;
+    }
+    if servers.is_empty() {
+        return Err(NO_SERVERS.into());
+    }
+    Ok(servers)
 }
 
 /// What the check covers, serialized exactly as written here.

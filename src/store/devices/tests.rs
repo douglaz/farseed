@@ -263,3 +263,47 @@ fn a_revocation_waits_for_its_server_and_is_settled_once() {
             .contains("a revocation was recorded out of order")
     );
 }
+
+#[test]
+fn a_second_vault_saves_another_list_under_its_own_keys_and_asks_for_access() {
+    let first = paired();
+    let list = first.server_list().unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut second = block_on(create(MemoryStorage::default(), &Fixed, pass())).unwrap();
+    block_on(second.seed_backup(allocation::Completion::Skipped)).unwrap();
+    assert_eq!(
+        block_on(second.adopt_servers(&list)).unwrap(),
+        ["machine-a"]
+    );
+    assert!(
+        block_on(second.adopt_servers(&list)).unwrap().is_empty(),
+        "saved once"
+    );
+    assert_eq!(
+        second.poc_target("machine-a"),
+        first.poc_target("machine-a")
+    );
+    let theirs = first.poc_public_keys("machine-a").unwrap();
+    let ours = second.poc_public_keys("machine-a").unwrap();
+    assert_ne!(
+        ours["authorized_keys"], theirs["authorized_keys"],
+        "a key of its own"
+    );
+    assert_ne!(ours["relay_pubkey"], theirs["relay_pubkey"]);
+
+    let code = second.access_request("laptop").unwrap();
+    let request = crate::poc::devices::request::parse(&code).unwrap();
+    assert_eq!(request.label, "laptop");
+    assert_eq!(request.relay_pubkey, ours["relay_pubkey"]);
+    assert_eq!(request.servers[0].key.as_str(), ours["authorized_keys"]);
+    // The first vault matches the request to the server it saved under the same address.
+    let keys = request.matching(&first).unwrap();
+    assert_eq!(
+        keys,
+        [("machine-a".to_string(), request.servers[0].key.clone())]
+    );
+    assert!(second.access_request("Laptop!").is_err());
+    assert!(block_on(second.adopt_servers("farseed-servers-v1:edited")).is_err());
+}

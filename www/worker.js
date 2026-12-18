@@ -6,7 +6,7 @@ import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
-import { poc_held } from './pkg/tau_web.js';
+import { poc_held, poc_devices } from './pkg/tau_web.js';
 
 const unlockNow = performance.now.bind(performance);
 // Marks belong to one unlock request and are passed explicitly, so a request that interleaves
@@ -580,6 +580,22 @@ onmessage = async ({ data: envelope }) => {
     } catch (error) {
       if (!retirementRequested && generation === publication_generation())
         postMessage({server_health: {...request, generation: generation.toString(), error: String(error)}});
+    }
+    return;
+  }
+  if (data.devices) {
+    // A device-key request is typed: a server, a label, a pairing code or an access code.
+    const request = data.devices;
+    if (!exactMembers(request, ['ask', 'request']) || !request.ask || typeof request.ask !== 'object' ||
+        typeof request.request !== 'string') return;
+    const generation = publication_generation();
+    if (retirementRequested) return;
+    const result = JSON.parse(await poc_devices(JSON.stringify(request.ask)));
+    if (retirementRequested || generation !== publication_generation()) return;
+    postMessage({devices: {...result.devices, kind: request.ask.kind, request: request.request, generation: generation.toString()}});
+    // What changed the vault is reported to the page as a whole.
+    if (['repair', 'rotate', 'adopt', 'revoke', 'apply_pending', 'authorize'].includes(request.ask.kind)) {
+      await reportStore(await open(), generation);
     }
     return;
   }

@@ -383,12 +383,39 @@ async fn authorize(label: &str, keys: Vec<(String, PublicKey)>) -> Result<Value,
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Ask {
-    Keys { machine: String },
-    Repair { target: TargetRecord },
-    Rotate { machine: String },
-    Authorize { code: String },
-    Revoke { label: String },
-    ApplyPending { machine: String },
+    Keys {
+        machine: String,
+    },
+    Repair {
+        target: TargetRecord,
+    },
+    Rotate {
+        machine: String,
+    },
+    Authorize {
+        code: String,
+    },
+    Revoke {
+        label: String,
+    },
+    ApplyPending {
+        machine: String,
+    },
+    /// The servers in another vault's list, before saving them.
+    Preview {
+        list: String,
+    },
+    Adopt {
+        list: String,
+    },
+    /// This vault's access request, named `label`.
+    Request {
+        label: String,
+    },
+    /// An access request's device and the saved servers it would reach, before approval.
+    Inspect {
+        code: String,
+    },
 }
 
 /// One device-key request from the page: a typed request, never command text.
@@ -437,6 +464,38 @@ pub async fn poc_devices(ask: String) -> String {
                 Ok(reply)
             }
             Ask::Revoke { label } => revoke(&label).await,
+            Ask::Preview { list } => {
+                let local = local();
+                let mut writer = local.lock().await;
+                let servers = writer.store().ok_or(LOCKED)?.list_preview(&list)?;
+                Ok(json!({"preview": servers}))
+            }
+            Ask::Adopt { list } => {
+                let local = local();
+                let mut writer = local.lock().await;
+                let saved = writer.store().ok_or(LOCKED)?.adopt_servers(&list).await?;
+                Ok(json!({"adopted": saved}))
+            }
+            Ask::Request { label } => {
+                let local = local();
+                let mut writer = local.lock().await;
+                let code = writer.store().ok_or(LOCKED)?.access_request(&label)?;
+                Ok(json!({"request": code, "label": label}))
+            }
+            Ask::Inspect { code } => {
+                let request = super::request::parse(&code)?;
+                let local = local();
+                let mut writer = local.lock().await;
+                let store = writer.store().ok_or(LOCKED)?;
+                let keys = request.matching(store)?;
+                if request.label == store.device_label()? {
+                    return Err("This request uses this device's own name. Ask for another name.".into());
+                }
+                Ok(json!({"inspect": {
+                    "label": request.label,
+                    "servers": keys.iter().map(|(machine, key)| json!({"machine": machine, "fingerprint": key.fingerprint()})).collect::<Vec<_>>(),
+                }}))
+            }
             Ask::ApplyPending { machine } => apply_pending(&machine).await,
         }
     }

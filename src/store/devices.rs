@@ -210,6 +210,74 @@ impl<S: Storage> Store<S> {
         self.apply_devices(&record)
     }
 
+    /// Saves the servers another vault's list names, each under a new key of this vault's own,
+    /// after the operator compared their fingerprints. A name already saved here is skipped.
+    /// Returns the names saved.
+    pub async fn adopt_servers(&mut self, list: &str) -> Result<Vec<String>, String> {
+        let servers = super::restore::listed_servers(list)?;
+        let mut saved = Vec::new();
+        for server in servers {
+            if self.poc_targets.contains_key(&server.machine) {
+                continue;
+            }
+            self.poc_enroll(super::poc_targets::Enrollment {
+                target: server.target(),
+                approve_existing: true,
+                class_answer: server.audience,
+                approve_maintained_access: true,
+            })
+            .await?;
+            saved.push(server.machine);
+        }
+        Ok(saved)
+    }
+
+    /// The access request a device that reaches these servers can approve: `label`, this
+    /// vault's key for each saved server and its relay AUTH public key. Nothing secret.
+    pub fn access_request(&self, label: &str) -> Result<String, String> {
+        use crate::poc::devices::request::{Request, Server, encode};
+        self.authority.ordinary()?;
+        let relay = self.relay_key().ok_or("relay public key unavailable")?;
+        let servers = self
+            .poc_targets
+            .keys()
+            .map(|machine| {
+                let target = self.poc_target(machine).expect("saved");
+                let identity = self.active_identity(machine).ok_or("no approved machine")?;
+                self.check_bindable_identity(&identity, "public client key")?;
+                Ok(Server {
+                    machine: machine.clone(),
+                    host: target.host.clone(),
+                    port: target.port,
+                    key: self.client_public_key(&identity)?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let request = Request {
+            version: 1,
+            label: label.into(),
+            relay_pubkey: hex::encode(relay.public_key()),
+            servers,
+        };
+        request.validate()?;
+        Ok(encode(&request))
+    }
+
+    /// What another vault's list would save here, for the operator to compare first.
+    pub fn list_preview(&self, list: &str) -> Result<Value, String> {
+        let servers = super::restore::listed_servers(list)?;
+        Ok(json!(
+            servers
+                .iter()
+                .map(|server| json!({
+                    "machine": server.machine, "host": server.host, "port": server.port,
+                    "user": server.user, "pin": server.pin,
+                    "saved": self.poc_targets.contains_key(&server.machine),
+                }))
+                .collect::<Vec<_>>()
+        ))
+    }
+
     pub fn saved_machines(&self) -> Vec<String> {
         self.poc_targets.keys().cloned().collect()
     }

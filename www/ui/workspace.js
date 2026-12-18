@@ -285,7 +285,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const pairTarget = id('m7-pair-target');
   const bundleDialog = id('m2-customize');
   const pairGoals = [...document.querySelectorAll('[name="pair-goal"]')];
-  const serverFolds = ['m8-backups', 'm2-task-logs'];
+  const serverFolds = ['m8-backups', 'm2-task-logs', 'm12-access'];
   // Each server keeps its own bundle choice, custom text, first goal and open folds while the
   // vault is open. '' is a server that has no name yet.
   const choices = new Map();
@@ -331,6 +331,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const pointResults = new Map();
   const approveDialog = id('m11-approve');
   let approval;
+  // Device keys: requests in flight, each server's last key listing or message, the re-pair
+  // being compared, an access request under review and this device's own access request.
+  const deviceRequests = new Map();
+  const deviceViews = new Map();
+  const accessNotes = new Map();
+  const appliedAt = new Map();
+  let repairing;
+  let addReview;
+  let requestList;
   let lastSettle = 0;
   let settleEvery = 15000;
 
@@ -758,6 +767,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         pointRequests.clear();
         pointResults.clear();
         closeApproval();
+        deviceRequests.clear();
+        deviceViews.clear();
+        accessNotes.clear();
+        repairing = addReview = requestList = undefined;
+        for (const field of ['m12-repair-code', 'm12-add-code', 'm12-request-list', 'm12-request-code']) id(field).value = '';
         relayBeforeCode = undefined;
         relayEdited = false;
         if (store.state === 'none') {
@@ -985,6 +999,234 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape') id('m11-switcher').hidden = true; });
 
+  // Device keys. Every step is a closed one on the login's own authorized_keys: no AI request.
+  function askDevices(ask, machineName) {
+    const request = crypto.randomUUID();
+    deviceRequests.set(request, {kind: ask.kind, machine: machineName});
+    post?.({devices: {ask, request}});
+    return request;
+  }
+  const devicesBusy = name => [...deviceRequests.values()].some(item => !name || item.machine === name);
+  const said = (data, fallback) => typeof data.error === 'string' && data.error.length < 300 ? data.error : fallback;
+  function receiveDevices(data) {
+    const asked = deviceRequests.get(data.request);
+    if (!asked || !ready) return;
+    deviceRequests.delete(data.request);
+    const name = asked.machine;
+    if (asked.kind === 'keys') {
+      deviceViews.set(name, data.keys ?? {error: said(data, 'The keys could not be read.'), host_key: data.host_key});
+    } else if (asked.kind === 'rotate') {
+      accessNotes.set(name, data.error ? ['warn', data.error] : ['ok', data.untagged_left
+        ? `The key was rotated. Its new fingerprint is ${data.fingerprint}. Lines without a Farseed tag were left as they were; remove the old key ${data.old_fingerprint} by hand if it is one of them.`
+        : `The key was rotated. Its new fingerprint is ${data.fingerprint}, and the old key was removed.`]);
+      if (data.keys) deviceViews.set(name, data.keys);
+    } else if (asked.kind === 'repair') {
+      if (data.error) accessNotes.set(name, ['warn', data.error]);
+      else {
+        accessNotes.set(name, ['ok', 'The server was re-paired with the new fingerprint. Its history is kept.']);
+        repairing = undefined;
+        id('m12-repair-code').value = '';
+        fleet.known.set(name, {...known(name), health: undefined});
+        writeFleet();
+        checkHealth([name]);
+      }
+    } else if (asked.kind === 'inspect') {
+      addReview = data.inspect ? {...data.inspect, code: id('m12-add-code').value} : {error: said(data, 'This access request could not be read.')};
+    } else if (asked.kind === 'authorize') {
+      addReview = {...addReview, done: data};
+    } else if (asked.kind === 'revoke') {
+      id('m12-devices-status').textContent = data.error ? data.error
+        : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? 'removed' : server.pending ? 'waiting until it is reachable' : server.refused}`).join(' · ');
+      for (const server of data.servers ?? []) if (server.keys) deviceViews.set(server.machine, server.keys);
+    } else if (asked.kind === 'preview') {
+      requestList = data.preview ? {servers: data.preview} : {error: said(data, 'This server list could not be read.')};
+    } else if (asked.kind === 'adopt') {
+      requestList = {...requestList, adopted: !data.error, error: data.error};
+    } else if (asked.kind === 'request') {
+      requestList = {...requestList, code: data.request, error: data.error};
+    }
+    render();
+  }
+  function renderAccess(server, session, initial) {
+    const fold = id('m12-access');
+    fold.hidden = !server || initial;
+    if (fold.hidden) return;
+    const hostKey = known(machine).health?.reason === 'host_key';
+    if (hostKey && !repairing) fold.open = true;
+    const busy = devicesBusy(machine);
+    const note = accessNotes.get(machine);
+    id('m12-access-state').textContent = busy ? 'Working on this server’s keys…'
+      : note ? note[1] : hostKey ? 'This server answered with a different host key, so nothing was sent. If you reinstalled it, re-pair it with a fresh pairing code. There is no button that trusts a new key without one.' : '';
+    id('m12-access-state').dataset.tone = note?.[0] ?? (hostKey ? 'warn' : '');
+    const rotate = id('m12-rotate');
+    rotate.disabled = busy || Boolean(session) || !navigator.onLine || hostKey;
+    rotate.hidden = Boolean(report.restored);
+    id('m12-repair').hidden = repairing?.machine !== machine;
+    id('m12-repair-open').hidden = repairing?.machine === machine;
+    id('m12-repair-open').disabled = Boolean(session);
+    const compare = id('m12-repair-compare');
+    const shown = repairing?.machine === machine && repairing.target;
+    compare.hidden = id('m12-repair-confirm').hidden = !shown;
+    if (shown) {
+      id('m12-repair-old').textContent = target(machine)?.pin ?? '';
+      id('m12-repair-new').textContent = repairing.target.pin;
+      id('m12-repair-address').textContent = `${repairing.target.host}:${repairing.target.port}`;
+      id('m12-repair-confirm').disabled = busy || Boolean(session);
+    }
+  }
+  id('m12-rotate').addEventListener('click', () => {
+    if (!readable(machine) || devicesBusy(machine)) return;
+    accessNotes.delete(machine);
+    askDevices({kind: 'rotate', machine}, machine);
+    render();
+  });
+  id('m12-repair-open').addEventListener('click', () => {
+    repairing = {machine};
+    accessNotes.delete(machine);
+    render();
+  });
+  id('m12-repair-check').addEventListener('click', () => {
+    const saved = target(machine);
+    if (!saved) return;
+    try {
+      const code = parsePairingCode(id('m12-repair-code').value);
+      repairing = {machine, target: {machine, relay: code.relay ?? saved.relay, profile: saved.profile, host: code.host, port: code.port,
+        user: code.user, elevation: saved.elevation, pin: code.pin}};
+      accessNotes.delete(machine);
+      if (code.user !== saved.user) accessNotes.set(machine, ['warn', 'This pairing code is for another login. Pair it as a new server.']);
+      else if (code.pin === saved.pin && code.host === saved.host && code.port === saved.port) accessNotes.set(machine, ['warn', 'This pairing code matches the saved server, so there is nothing to re-pair.']);
+    } catch {
+      repairing = {machine};
+      accessNotes.set(machine, ['warn', 'This is not a pairing code. Paste the whole code that starts with farseed-pair-v1:']);
+    }
+    render();
+  });
+  id('m12-repair-confirm').addEventListener('click', () => {
+    if (!repairing?.target || devicesBusy(machine)) return;
+    askDevices({kind: 'repair', target: repairing.target}, machine);
+    render();
+  });
+  // Revocations that waited for a server are sent once it answers a health read again.
+  function applyRevocations() {
+    if (!ready || !navigator.onLine) return;
+    for (const [name, labels] of Object.entries(report.revocations ?? {})) {
+      const health = known(name).health;
+      if (!labels.length || health?.state !== 'read' || devicesBusy(name) || !readable(name)) continue;
+      if (Date.now() - (appliedAt.get(name) ?? 0) < 60000) continue;
+      appliedAt.set(name, Date.now());
+      askDevices({kind: 'apply_pending', machine: name}, name);
+    }
+  }
+  function renderDevices() {
+    const list = id('m12-devices-servers');
+    const label = Object.values(Object.fromEntries(deviceViews)).find(view => view?.this_label)?.this_label;
+    id('m12-devices-this').textContent = label ? `This device is named ${label} on your servers.` : 'Show devices to see which devices can sign in to each server.';
+    id('m12-devices-check').disabled = !ready || devicesBusy() || !targets().length;
+    const rows = targets().filter(server => !removed(server.machine)).map(server => {
+      const name = server.machine;
+      const section = document.createElement('section');
+      section.className = 'device-server';
+      section.dataset.deviceServer = name;
+      appendText(section, 'h3', name);
+      const view = deviceViews.get(name);
+      const items = document.createElement('ul');
+      items.className = 'tool-status';
+      if (view?.error) appendText(items, 'li', view.error);
+      for (const line of view?.tagged ?? []) {
+        const row = appendText(items, 'li', `${line.label}${line.this_device ? ' · This device' : ''} · ${line.fingerprint}${line.matches ? '' : ' · key does not match its tag'}`);
+        row.dataset.deviceLabel = line.label;
+        if (!line.this_device && line.label !== view.this_label) {
+          const revoke = document.createElement('button');
+          revoke.type = 'button';
+          revoke.textContent = `Revoke ${line.label}`;
+          revoke.dataset.revoke = line.label;
+          revoke.disabled = devicesBusy();
+          revoke.addEventListener('click', () => {
+            if (devicesBusy()) return;
+            askDevices({kind: 'revoke', label: line.label});
+            render();
+          });
+          row.append(' ', revoke);
+        }
+      }
+      if (view && !view.error) appendText(items, 'li', `${view.untagged} other line${view.untagged === 1 ? '' : 's'} in authorized_keys, left untouched`);
+      for (const pending of report.revocations?.[name] ?? []) appendText(items, 'li', `${pending}: removal waits until this server is reachable`);
+      if (view && !view.error) appendText(items, 'li', 'Last sign-in: Not available');
+      const sessions = (report.sessions ?? []).filter(session => session.bound_set?.includes(name));
+      for (const session of sessions.slice(-3)) {
+        const state = ['ended', 'running'].includes(session.session_state) ? session.session_state : 'waiting';
+        const row = appendText(items, 'li', `Session ${session.identity}: ${state}`);
+        if (state !== 'ended') {
+          const end = document.createElement('button');
+          end.type = 'button';
+          end.textContent = 'End';
+          end.addEventListener('click', () => { end.disabled = true; endSession(session.identity); });
+          row.append(' ', end);
+        }
+      }
+      section.append(items);
+      return section;
+    });
+    list.replaceChildren(...rows);
+    // Add a device.
+    id('m12-add-review').hidden = !addReview?.label || Boolean(addReview.done);
+    id('m12-add-lines').replaceChildren();
+    if (addReview?.label) {
+      appendText(id('m12-add-lines'), 'li', `Device: ${addReview.label}`);
+      for (const server of addReview.servers ?? []) appendText(id('m12-add-lines'), 'li', `${server.machine}: add key ${server.fingerprint}`);
+    }
+    id('m12-add-approve').disabled = devicesBusy() || !navigator.onLine;
+    const done = addReview?.done;
+    id('m12-add-relay').hidden = !done?.relay;
+    id('m12-add-relay-block').textContent = done?.relay ?? '';
+    id('m12-add-relay-check').textContent = done?.relay_check ?? '';
+    if (addReview?.error || done) {
+      id('m12-devices-status').textContent = addReview.error ?? (done.error ? done.error
+        : (done.servers ?? []).map(server => `${server.machine}: ${server.added ? 'added' : server.refused}`).join(' · '));
+    }
+    // Request access from an existing device.
+    const servers = id('m12-request-servers');
+    servers.replaceChildren();
+    if (requestList?.error) appendText(servers, 'li', requestList.error);
+    for (const server of requestList?.servers ?? []) {
+      appendText(servers, 'li', `${server.machine} · ${server.user}@${server.host}:${server.port} · ${server.pin}${server.saved ? ' · already saved' : ''}`);
+    }
+    id('m12-request-save').hidden = !requestList?.servers || requestList.adopted;
+    id('m12-request-name').hidden = id('m12-request-make').hidden = !requestList?.adopted;
+    id('m12-request-result').hidden = !requestList?.code;
+    id('m12-request-code').value = requestList?.code ?? '';
+  }
+  id('m12-devices-check').addEventListener('click', () => {
+    if (!ready || devicesBusy()) return;
+    for (const server of targets()) if (!removed(server.machine)) askDevices({kind: 'keys', machine: server.machine}, server.machine);
+    render();
+  });
+  id('m12-add-check').addEventListener('click', () => {
+    addReview = undefined;
+    askDevices({kind: 'inspect', code: id('m12-add-code').value});
+    render();
+  });
+  id('m12-add-approve').addEventListener('click', () => {
+    if (!addReview?.code || devicesBusy()) return;
+    askDevices({kind: 'authorize', code: addReview.code});
+    render();
+  });
+  id('m12-request-preview').addEventListener('click', () => {
+    requestList = undefined;
+    askDevices({kind: 'preview', list: id('m12-request-list').value});
+    render();
+  });
+  id('m12-request-save').addEventListener('click', () => {
+    if (devicesBusy()) return;
+    askDevices({kind: 'adopt', list: id('m12-request-list').value});
+    render();
+  });
+  id('m12-request-make').addEventListener('click', () => {
+    askDevices({kind: 'request', label: id('m12-request-label').value.trim()});
+    render();
+  });
+  id('m12-request-copy').addEventListener('click', () => copy(id('m12-request-code').value, id('m12-devices-status'), 'Copy failed. Select the code and copy it.'));
+
   // Restore points. Every step that changes a server is shown first on an approval card, runs
   // as a fixed step with no AI request, and its result comes back from the vault's own record.
   const provenIds = name => Object.keys(known(name).tools);
@@ -1027,6 +1269,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function workerChanged() {
     const affected = new Set([...pointRequests.values()].map(item => item.machine));
     pointRequests.clear();
+    deviceRequests.clear();
     healthRequests.clear();
     if (log?.pending) log = {...log, pending: false, waiting: false, error: 'The log could not be read. Try again.'};
     if (approval) failApproval('The app reopened. It checks the server for the last step before you can try again.');
@@ -1313,6 +1556,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     renderHealth(server, session);
     renderPoints(server, session, initial);
+    renderAccess(server, session, initial);
     id('m8-backups').hidden = !server || initial;
     const backup = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)/.exec(known(machine).backup ?? '');
     id('m8-backup-latest').textContent = backup
@@ -1765,6 +2009,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (screen === 'machine-detail' && ready && target(machine) && !points.has(machine) &&
         ![...pointRequests.values()].some(item => item.machine === machine)) askPoints(machine, {kind: 'view'});
     renderApproval();
+    if (screen === 'home') renderDevices();
+    applyRevocations();
     const steps = path === 'rent' ? rentSteps : pairSteps;
     const step = steps.indexOf(screen) + 1;
     id('m4-step').textContent = step ? `Step ${step} of ${steps.length}` : '';
@@ -1799,7 +2045,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
 
   return {
-    sync, render, workOutcome, receiveHealth, receivePoints, workerChanged, tick: tickHealth,
+    sync, render, workOutcome, receiveHealth, receivePoints, receiveDevices, workerChanged, tick: tickHealth,
     // A held step was sent or cancelled: the server's restore points are shown from the vault again.
     heldSettled: name => {
       if (pointResults.get(name)?.[2] === 'Held — sends when you are back online.') pointResults.delete(name);

@@ -135,6 +135,33 @@
 <p class="hint">Keep it where you would look after losing this phone: a password manager, a note, or an email to yourself.</p>
 </div>
 </section>
+<section id="m12-devices" aria-labelledby="m12-devices-title">
+<h2 id="m12-devices-title">Devices</h2>
+<p id="m12-devices-this" class="hint"></p>
+<button id="m12-devices-check" type="button">Show devices on my servers</button>
+<p id="m12-devices-status" role="status"></p>
+<div id="m12-devices-servers"></div>
+<details id="m12-add-device"><summary>Add a device</summary>
+<p class="hint">Paste the access request from the new device. It holds that device’s public keys only.</p>
+<label>Access request <textarea id="m12-add-code" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea></label>
+<button id="m12-add-check" type="button">Review request</button>
+<div id="m12-add-review" hidden><ul id="m12-add-lines" class="tool-status"></ul>
+<button id="m12-add-approve" type="button">Approve this device</button></div>
+<div id="m12-add-relay" hidden><p class="hint">Give your relay operator this entry, then have them run the check below.</p>
+<pre id="m12-add-relay-block" class="log-lines"></pre><pre id="m12-add-relay-check" class="log-lines"></pre></div>
+</details>
+<details id="m12-request"><summary>Request access from an existing device</summary>
+<p class="hint">On a second device: paste the server list exported on your first device. This device makes keys of its own; nothing secret is copied.</p>
+<label>Server list code <textarea id="m12-request-list" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea></label>
+<button id="m12-request-preview" type="button">Review servers</button>
+<ul id="m12-request-servers" class="tool-status"></ul>
+<button id="m12-request-save" type="button" hidden>Save these servers on this device</button>
+<label id="m12-request-name" hidden>Name for this device <input id="m12-request-label" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="laptop"></label>
+<button id="m12-request-make" type="button" hidden>Make access request</button>
+<div id="m12-request-result" hidden><label>Access request <textarea id="m12-request-code" readonly autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea></label>
+<button id="m12-request-copy" type="button">Copy access request</button></div>
+</details>
+</section>
 <section id="m8-removed" aria-labelledby="m8-removed-title" hidden>
 <h2 id="m8-removed-title">Removed servers</h2>
 <p class="hint">Hidden on this phone only. Nothing was changed on the servers.</p>
@@ -450,6 +477,23 @@
 <button id="m11-points-refresh" type="button">Refresh list</button>
 </div>
 </div>
+<details id="m12-access"><summary>Access &amp; keys</summary>
+<p id="m12-access-state" class="hint" role="status"></p>
+<p class="hint">This device signs in with its own key, tagged on the server. Rotating it adds a new key, checks that it signs in, and only then removes the old one.</p>
+<button id="m12-rotate" type="button">Rotate this device’s key</button>
+<button id="m12-repair-open" type="button">Re-pair this server</button>
+<div id="m12-repair" hidden>
+<p class="hint">Run the pairing command again on the server’s own console, then paste the fresh code. Nothing is saved until you compare the fingerprints.</p>
+<label>Fresh pairing code <textarea id="m12-repair-code" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea></label>
+<button id="m12-repair-check" type="button">Compare fingerprints</button>
+<dl id="m12-repair-compare" class="compare" hidden>
+<dt>Saved fingerprint</dt><dd><code id="m12-repair-old"></code></dd>
+<dt>New fingerprint</dt><dd><code id="m12-repair-new"></code></dd>
+<dt>Address</dt><dd id="m12-repair-address"></dd>
+</dl>
+<button id="m12-repair-confirm" type="button" hidden>Re-pair with the new fingerprint</button>
+</div>
+</details>
 <details id="m8-backups"><summary>Settings backups</summary>
 <p id="m8-backup-latest"></p>
 <p class="hint">A backup copies your AI tools’ settings into a dated folder on this server. Take one before a risky change.</p>
