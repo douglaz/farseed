@@ -911,7 +911,10 @@ fi
 own() { [ -z "$O" ] || chown -hR "$O" "$@"; }
 num() { case $1 in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 free() { num "$(df -P -k "$1" 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)"; }
-isn() { printf '%s\n' "$1" | grep -Eq '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$'; }
+isn() {
+case $1 in *[!0-9TZa-f-]*) return 1 ;; esac
+printf '%s\n' "$1" | grep -Eq '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$'
+}
 isp() {
 isn "$1" && [ -d "$B/$1" ] && [ ! -L "$B/$1" ] || return 1
 mfile=$B/$1/manifest.json
@@ -1296,6 +1299,7 @@ k=$#
 for n in "$@"; do
 [ $k -gt @KEEP@ ] || break
 if [ -n "$M" ]; then case $n in "$ma"|"$mb") continue ;; esac; fi
+isp "$n" || continue
 rm -rf "$B/$n" && echo "removed $n" && k=$((k-1))
 done
 list
