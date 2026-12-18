@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import signal
 import subprocess
 import sys
@@ -22,6 +23,26 @@ else:
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = '{"name": "Farseed", "display": "standalone", "icons": [{"src": "icon.svg"}]}'
 ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>'
+
+
+class AppShell(unittest.TestCase):
+    def test_fixture_asset_types(self):
+        command = """import {fixtureAssetType} from './scripts/live-www.mjs';
+console.log(JSON.stringify(process.argv.slice(1).map(fixtureAssetType)));
+"""
+        names = ['app.webmanifest', 'icon.svg', 'apple-touch-icon.png', 'unrelated.png', 'nested/icon.svg']
+        types = subprocess.check_output(['node', '--input-type=module', '-e', command, *names], cwd=ROOT)
+        self.assertEqual(json.loads(types), ['application/manifest+json', 'image/svg+xml', 'image/png', None, None])
+
+    def test_install_metadata_uses_local_icons(self):
+        page = (ROOT / 'www/index.html').read_text()
+        manifest = json.loads((ROOT / 'www/app.webmanifest').read_text())
+        self.assertIn('<link rel="manifest" href="app.webmanifest">', page)
+        self.assertIn('<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">', page)
+        self.assertEqual({(icon['src'], icon['type']) for icon in manifest['icons']}, {('icon.svg', 'image/svg+xml')})
+        png = (ROOT / 'www/apple-touch-icon.png').read_bytes()
+        self.assertEqual(png[:16], b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR')
+        self.assertEqual(struct.unpack('>II', png[16:24]), (180, 180))
 
 
 class PinWatch(unittest.TestCase):
@@ -120,6 +141,7 @@ class Preparation(unittest.TestCase):
         (self.root / 'www/styles.css').write_text('body {}')
         (self.root / 'www/app.webmanifest').write_text(MANIFEST)
         (self.root / 'www/icon.svg').write_text(ICON)
+        shutil.copyfile(ROOT / 'www/apple-touch-icon.png', self.root / 'www/apple-touch-icon.png')
         (self.root / 'www/poc-defaults.json').write_text('{}')
         (self.root / 'www/ui/alias.js').symlink_to('workspace.js')
         self.program('cargo', '''
@@ -205,6 +227,9 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
             self.assertEqual((root / name).read_bytes(), content)
             self.assertEqual(gzip.decompress((root / (name + '.gz')).read_bytes()), content)
             self.assertTrue((root / (name + '.br')).is_file())
+        self.assertEqual((root / 'apple-touch-icon.png').read_bytes(), (ROOT / 'www/apple-touch-icon.png').read_bytes())
+        for suffix in ('.br', '.gz'):
+            self.assertFalse((root / ('apple-touch-icon.png' + suffix)).exists())
         self.assertFalse((root / 'poc-defaults.json').exists())
         self.assertFalse((root / 'ui/alias.js').exists())
         fetch = 'await fetch(wasmUrl, {redirect: "error"});' if variant == 'tracer' else 'await fetch(wasmUrl);'
@@ -341,7 +366,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 with patch.object(preparation.ctypes, 'get_errno', return_value=errno.EIO):
                     with self.assertRaises(OSError): preparation.build(self.root, 'served', lock)
             self.bundle('served')
-        for name in ('index.html', 'styles.css', 'app.webmanifest', 'icon.svg', 'ui/workspace.js', 'ui/goals.js',
+        for name in ('index.html', 'styles.css', 'app.webmanifest', 'icon.svg', 'apple-touch-icon.png', 'ui/workspace.js', 'ui/goals.js',
                      'ui/pairing.js', 'ui/recipes.js'):
             with self.subTest(missing=name):
                 source = self.root / 'www' / name

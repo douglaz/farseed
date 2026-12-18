@@ -28,7 +28,7 @@ function setupTheme() {
     const next = root.dataset.theme === 'light' ? 'dark' : 'light';
     button.setAttribute('aria-label', `Switch to ${next} theme`);
     // The phone's status bar follows the theme when the app runs from the home screen.
-    document.querySelector('[name="theme-color"]')?.setAttribute('content', next === 'dark' ? '#f4f7f4' : '#0b1511');
+    document.querySelector('[name="theme-color"]')?.setAttribute('content', next === 'dark' ? '#f4f7f4' : '#0b1310');
     return next;
   };
   button.addEventListener('click', () => {

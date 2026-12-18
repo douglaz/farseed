@@ -13,9 +13,18 @@ export async function pageSources() {
   const boot = await readFile('www/boot.js', 'utf8');
   const ui = (await Promise.all(uiModules.map(name => readFile(`www/ui/${name}.js`, 'utf8'))))
     .map(source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
-  // A file URL cannot load the home-screen manifest and icon: check-m9-release.mjs reads those from a host.
+  // Only the shipped install links are stripped from the file URL.
+  const shellLinks = new Set([
+    '<link rel="manifest" href="app.webmanifest">',
+    '<link rel="icon" href="icon.svg" type="image/svg+xml">',
+    '<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">',
+  ]);
   const html = (await readFile('www/index.html', 'utf8')).replace('<script type="module" src="boot.js"></script>', '')
-    .replace(/<link rel="(?:manifest|icon)"[^>]*>\n/g, '');
+    .replace(/<link\b[^>]*>/gi, tag => {
+      if (shellLinks.delete(tag)) return '';
+      if (tag === '<link rel="stylesheet" href="styles.css">') return tag;
+      throw Error('offline page contains an unexpected <link> tag');
+    });
   const styles = await readFile('www/styles.css', 'utf8');
   return {boot: boot.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', 'location.href'), ui, html, styles};
 }
@@ -32,12 +41,17 @@ export async function launchBrowser(directory, name = 'profile', network = ['--n
   const args = ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
     '--disable-sync', '--disable-default-apps', '--no-first-run', ...network,
     '--user-data-dir=' + join(directory, name), '--remote-debugging-pipe', 'about:blank'];
-  const child = spawn(process.env.CHROME ?? 'chromium', args, {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
-  const stopped = new Promise(resolve => child.once('exit', resolve));
+  const child = spawn(process.env.CHROME ?? 'chromium', args, {stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-8192); });
+  const stopped = new Promise(resolve => {
+    child.once('error', error => resolve(error.code));
+    child.once('exit', (code, signal) => resolve(signal ?? `exit ${code}`));
+  });
   let sequence = 0, buffer = '';
   const calls = new Map();
   const listeners = new Set();
-  child.stdio[4].on('data', chunk => {
+  child.stdio[4].setEncoding('utf8').on('data', chunk => {
     buffer += chunk;
     let end;
     while ((end = buffer.indexOf('\0')) !== -1) {
@@ -51,14 +65,17 @@ export async function launchBrowser(directory, name = 'profile', network = ['--n
       }
     }
   });
-  const rejectCalls = error => {
-    for (const {reject} of calls.values()) reject(error);
+  let disconnected;
+  const disconnect = reason => {
+    disconnected ??= Error(`browser control pipe closed (${reason})${stderr ? '\n' + stderr.trim() : ''}`);
+    for (const {reject} of calls.values()) reject(disconnected);
     calls.clear();
   };
-  for (const pipe of [child.stdio[3], child.stdio[4]]) pipe.on('error', rejectCalls);
-  child.once('exit', () => rejectCalls(Error('browser exited')));
+  for (const pipe of [child.stdio[3], child.stdio[4]]) pipe.on('error', error => disconnect(error.code));
+  child.stdio[4].on('end', () => disconnect('EOF'));
+  stopped.then(disconnect);
   const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    if (child.stdio[3].destroyed) { reject(Error('browser pipe closed')); return; }
+    if (disconnected) { reject(disconnected); return; }
     const id = ++sequence;
     calls.set(id, {resolve, reject});
     child.stdio[3].write(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}) + '\0');
@@ -99,11 +116,16 @@ export async function launchBrowser(directory, name = 'profile', network = ['--n
     return {evaluate, afterLoad, close, issues, sessionId};
   }
 
-  const close = async () => {
+  let closing;
+  const close = () => closing ??= (async () => {
+    disconnect('stopping');
     child.kill('SIGTERM');
     const force = setTimeout(() => child.kill('SIGKILL'), 5000);
-    try { await stopped; } finally { clearTimeout(force); }
-  };
+    try { await stopped; } finally {
+      clearTimeout(force);
+      for (const stream of child.stdio.slice(2)) stream?.destroy();
+    }
+  })();
   const timeout = setTimeout(() => child.kill('SIGKILL'), 10 * 60 * 1000);
   stopped.then(() => clearTimeout(timeout));
   return {open, close, call, listeners};

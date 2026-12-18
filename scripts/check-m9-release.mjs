@@ -12,7 +12,7 @@ import {createServer as createHTTPS} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {gzipSync} from 'node:zlib';
+import {brotliCompressSync, gzipSync} from 'node:zlib';
 import {leftovers, pass, root, runCheck} from './bundle-lab.mjs';
 import {launchBrowser} from './offline-page.mjs';
 import {bundleFiles, checkBundle, inspectOrigin, loopbackCertificate, policy, serveBundle} from './release-origin.mjs';
@@ -22,7 +22,7 @@ const mode = process.argv[2];
 assert.ok(process.argv.length === 2 || (process.argv.length === 3 && ['--fail', '--interrupt'].includes(mode)), `Usage: node ${process.argv[1]}`);
 const bundle = join(root, 'dist/served');
 const passphrase = 'release check vault phrase';
-const themes = {dark: '#0b1511', light: '#f4f7f4'};
+const themes = {dark: '#0b1310', light: '#f4f7f4'};
 
 // Runs `body` with a scratch directory and stops everything it registered, whatever happens.
 async function withScratch(body) {
@@ -104,7 +104,7 @@ async function brokenHostsAreRefused(tls) {
     try {
       const {problems} = await inspectOrigin(host.origin + '/', {ca: tls.cert, bundle});
       assert.ok(problems.length && problems.every(problem => expected.test(problem)), `${what}: ${JSON.stringify(problems)}`);
-    } finally { host.close(); }
+    } finally { await host.close(); }
   }
   pass(`a host is refused for each broken header alone: ${cases.map(([what]) => what).join('; ')}`);
 }
@@ -163,10 +163,15 @@ async function brokenBundlesAreRefused(scratch, tls, closing) {
     return copy;
   };
   const dropSidecars = (copy, name) => Promise.all(['.br', '.gz'].map(suffix => rm(join(copy, name + suffix))));
-  const rewrite = async (copy, name, change) => writeFile(join(copy, name), change(await readFile(join(copy, name), 'utf8')));
+  const rewrite = async (copy, name, change) => {
+    const file = join(copy, name);
+    const text = change(await readFile(file, 'utf8'));
+    await Promise.all([writeFile(file, text), writeFile(file + '.br', brotliCompressSync(text)),
+      writeFile(file + '.gz', gzipSync(text))]);
+  };
 
   const served = [
-    ['a changed file', async copy => { await rewrite(copy, 'icon.svg', text => text.replace('#8ee0a9', '#ff0000')); await dropSidecars(copy, 'icon.svg'); },
+    ['a changed file', copy => rewrite(copy, 'icon.svg', text => text.replace('#8ee0a9', '#ff0000')),
       /^icon\.svg: differs from /],
     ['a missing manifest', async copy => { await rm(join(copy, 'app.webmanifest')); await dropSidecars(copy, 'app.webmanifest'); }, /^app\.webmanifest: answered 404/],
     ['an uncompressed app', copy => dropSidecars(copy, 'pkg/tau_web_bg.wasm'), /^pkg\/tau_web_bg\.wasm: sent uncompressed/],
@@ -188,7 +193,7 @@ async function brokenBundlesAreRefused(scratch, tls, closing) {
         assert.equal(plain.status, 1, plain.output);
         assert.match(plain.output, /the address must be https:/);
       }
-    } finally { host.close(); }
+    } finally { await host.close(); }
   }
 
   const built = [
@@ -200,11 +205,11 @@ async function brokenBundlesAreRefused(scratch, tls, closing) {
       /^index\.html: lacks <link rel="manifest"/],
     ['a looser policy in the page', copy => rewrite(copy, 'index.html', text => text.replace("script-src 'self'", "script-src 'self' https:")),
       /^index\.html: in its <meta>, the policy differs from ARC-33 in script-src/],
-    ['a stale compressed file', copy => appendFile(join(copy, 'styles.css'), '\n'), /^styles\.css: its \.br file is missing or does not decode to it/],
+    ['a stale compressed file', copy => rm(join(copy, 'styles.css.br')), /^styles\.css: its \.br file is missing or does not decode to it/],
   ];
   for (const [what, change, expected] of built) {
     const {problems} = await checkBundle(await altered(change));
-    assert.ok(problems.some(problem => expected.test(problem)), `${what}: ${JSON.stringify(problems)}`);
+    assert.ok(problems.length === 1 && expected.test(problems[0]), `${what}: ${JSON.stringify(problems)}`);
   }
   // The absence check reads this bundle too: a test switch's name planted in it is found.
   const planted = await altered(copy => appendFile(join(copy, 'boot.js'), '\n// fail_append\n'));
@@ -223,7 +228,10 @@ async function openPhone(scratch, tls, closing) {
   proxy.on('connect', (_, socket) => socket.destroy());
   proxy.listen(0, '127.0.0.1');
   await once(proxy, 'listening');
-  closing(async () => { proxy.closeAllConnections(); proxy.close(); });
+  closing(() => new Promise(resolve => {
+    proxy.closeAllConnections();
+    proxy.close(resolve);
+  }));
   const browser = await launchBrowser(scratch, 'profile', [`--proxy-server=http://127.0.0.1:${proxy.address().port}`,
     `--ignore-certificate-errors-spki-list=${tls.pin}`]);
   closing(browser.close);
@@ -231,11 +239,13 @@ async function openPhone(scratch, tls, closing) {
     "addEventListener('securitypolicyviolation', event => console.error('CSP violation: ' + event.violatedDirective + ' ' + event.blockedURI));"});
   const call = (method, params = {}, session = page.sessionId) => browser.call(method, params, session);
   const requests = [], responses = [], attaching = [];
+  let attachFailure;
   const attach = {autoAttach: true, waitForDebuggerOnStart: true, flatten: true};
   browser.listeners.add(({method, params}) => {
     if (method === 'Target.attachedToTarget') {
       attaching.push(Promise.all([call('Network.enable', {}, params.sessionId), call('Target.setAutoAttach', attach, params.sessionId)])
-        .then(() => call('Runtime.runIfWaitingForDebugger', {}, params.sessionId)));
+        .then(() => call('Runtime.runIfWaitingForDebugger', {}, params.sessionId))
+        .catch(error => { attachFailure ??= error; }));
     } else if (method === 'Network.requestWillBeSent' || method === 'Network.webSocketCreated') {
       requests.push(params.request?.url ?? params.url);
       if (params.redirectResponse) responses.push({url: params.redirectResponse.url, status: params.redirectResponse.status});
@@ -262,6 +272,7 @@ async function openPhone(scratch, tls, closing) {
   const guard = async (screen, theme) => {
     await until(`document.body.dataset.screen === ${JSON.stringify(screen)}`, `no ${screen} screen`);
     assert.equal(await page.evaluate('document.documentElement.dataset.theme ?? "dark"'), theme);
+    assert.equal(await page.evaluate(`getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()`), themes[theme]);
     assert.equal(await page.evaluate(`document.querySelector('meta[name="theme-color"]').content`), themes[theme]);
     assert.equal(await page.evaluate(`(${assertMobileLayout})()`), screen);
     assert.deepEqual(await page.evaluate(`(${screenProblems})()`), [], `on ${screen} in the ${theme} theme`);
@@ -271,7 +282,11 @@ async function openPhone(scratch, tls, closing) {
     await until("document.readyState === 'complete' && ['vault-create', 'vault-unlock'].includes(document.body.dataset.screen) && " +
       "['#tau-create', '#tau-unlock'].some(id => document.querySelector(id).checkVisibility())", 'the vault screen did not come up');
   };
-  return {host, page, call, requests, responses, attaching, until, tap, guard, load};
+  const finishAttaching = async () => {
+    await Promise.all(attaching);
+    if (attachFailure) throw attachFailure;
+  };
+  return {host, page, call, requests, responses, finishAttaching, until, tap, guard, load};
 }
 
 await withScratch(async (scratch, closing) => {
@@ -306,16 +321,22 @@ await withScratch(async (scratch, closing) => {
   const {installabilityErrors} = await call('Page.getInstallabilityErrors');
   const blamed = installabilityErrors.map(error => error.errorId).filter(id => /manifest|icon|start-url|display/.test(id));
   assert.deepEqual(blamed, [], 'the browser finds the manifest and its icon installable');
-  const icon = await page.evaluate(`(async () => {
-    const response = await fetch(document.querySelector('link[rel=icon]').href);
-    const image = new Image();
-    image.src = response.url;
-    await image.decode();
-    return {status: response.status, type: response.headers.get('Content-Type'), url: response.url, width: image.naturalWidth};
-  })()`);
-  assert.deepEqual({...icon, width: icon.width > 0}, {status: 200, type: 'image/svg+xml', url: host.origin + '/icon.svg', width: true});
+  for (const [rel, filename, type] of [['icon', 'icon.svg', 'image/svg+xml'],
+    ['apple-touch-icon', 'apple-touch-icon.png', 'image/png']]) {
+    const icon = await page.evaluate(`(async () => {
+      const response = await fetch(document.querySelector('link[rel=${rel}]').href);
+      const image = new Image();
+      image.src = response.url;
+      await image.decode();
+      return {status: response.status, type: response.headers.get('Content-Type'), url: response.url,
+        width: image.naturalWidth, height: image.naturalHeight};
+    })()`);
+    assert.deepEqual({status: icon.status, type: icon.type, url: icon.url}, {status: 200, type, url: host.origin + '/' + filename});
+    if (rel === 'apple-touch-icon') assert.deepEqual([icon.width, icon.height], [180, 180]);
+    else assert.ok(icon.width > 0);
+  }
   assert.equal(await page.evaluate('navigator.serviceWorker.getRegistrations().then(found => found.length)'), 0, 'no Service Worker is registered');
-  pass(`app.webmanifest (standalone) and icon.svg load from the page's origin; no Service Worker (other install notes: ${
+  pass(`app.webmanifest (standalone) and both icons load from the page's origin; no Service Worker (other install notes: ${
     installabilityErrors.map(error => error.errorId).join(', ') || 'none'})`);
 
   // 3. A vault made on this phone, then a reload: every file is asked for again and the vault opens.
@@ -337,7 +358,7 @@ await withScratch(async (scratch, closing) => {
   pass('after a reload the page, worker and app are fetched again and the vault unlocks: no stale copy is kept');
 
   // 4. Nothing left the origin, nothing was redirected, and no test control is in the page.
-  await Promise.all(phone.attaching);
+  await phone.finishAttaching();
   const names = new Set(['/', '/poc-defaults.json', ...(await bundleFiles(bundle)).map(name => '/' + name)]);
   assert.ok(phone.requests.includes(host.origin + '/pkg/tau_web_bg.wasm'), 'the worker’s own fetch of the app was recorded');
   for (const url of phone.requests) {

@@ -1,27 +1,44 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer as createProxy } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { leftovers } from './bundle-lab.mjs';
+import { launchBrowser } from './offline-page.mjs';
+import { loopbackCertificate } from './release-origin.mjs';
 
 const { CHROME, TMPDIR } = process.env;
 assert(CHROME && TMPDIR, 'CHROME and TMPDIR are required');
 const scratch = await mkdtemp(join(TMPDIR, 'served-network-'));
 
-// Ephemeral TLS serves the shipped policies without disabling certificate validation.
-function certificate() {
-  const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', '-'],
-  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  assert.equal(made.status, 0, 'create ephemeral TLS certificate');
-  const key = made.stdout.match(/-----BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----/)[0];
-  const cert = made.stdout.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/)[0];
-  const pub = new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' });
-  return { key, cert, pin: createHash('sha256').update(pub).digest('base64') };
+const interrupted = new AbortController();
+let activeBrowser;
+const stop = signal => {
+  interrupted.abort(Error(signal));
+  void activeBrowser?.close();
+};
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop);
+
+async function startBrowser(profile, network) {
+  // Only retry a lost control channel before any page navigation or observation.
+  for (const attempt of [1, 2]) {
+    interrupted.signal.throwIfAborted();
+    const browser = await launchBrowser(profile, `chrome-${attempt}`, network);
+    activeBrowser = browser;
+    const startup = setTimeout(() => void browser.close(), 45000);
+    try {
+      interrupted.signal.throwIfAborted();
+      await browser.call('Browser.getVersion');
+      return browser;
+    } catch (error) {
+      await browser.close();
+      interrupted.signal.throwIfAborted();
+      if (attempt === 2 || !error.message.startsWith('browser control pipe closed')) throw error;
+      console.warn(`Chrome closed before the startup probe completed. Retrying with a fresh profile.\n${error.message}`);
+    } finally { clearTimeout(startup); }
+  }
 }
 
 async function listen(server) {
@@ -47,6 +64,7 @@ async function observe(tls, settings) {
   const shell = new Map([
     ['/app.webmanifest', ['app.webmanifest', 'application/manifest+json']],
     ['/icon.svg', ['icon.svg', 'image/svg+xml']],
+    ['/apple-touch-icon.png', ['apple-touch-icon.png', 'image/png']],
   ]);
   const bundle = new URL('../dist/served/', import.meta.url);
   const pageRequests = [];
@@ -65,63 +83,24 @@ async function observe(tls, settings) {
   // Keep a regression from sending a packet to any non-loopback destination.
   const proxy = createProxy((_, res) => res.writeHead(502).end());
   proxy.on('connect', (_, socket) => socket.destroy());
-  const [port, proxyPort] = await Promise.all([listen(page), listen(proxy)]);
-  const origin = `https://127.0.0.1:${port}`;
-  const profile = await mkdtemp(join(scratch, 'profile-'));
-  const child = spawn(CHROME, ['--headless', '--no-sandbox', '--disable-gpu', '--no-first-run',
-    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps',
-    `--proxy-server=http://127.0.0.1:${proxyPort}`, `--ignore-certificate-errors-spki-list=${tls.pin}`,
-    '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-  const exited = new Promise(resolve => {
-    let spawnError;
-    child.once('error', error => { spawnError = error; });
-    // The streams may still have output when the process emits 'exit'.
-    child.once('close', (code, signal) => resolve(spawnError?.message ?? (signal || `exit ${code}`)));
-  });
-  const stop = () => {
-    child.kill('SIGKILL');
-    // A browser subprocess can keep the inherited pipe open after Chrome has exited.
-    child.stderr.destroy();
-  };
-  const watchdog = setTimeout(stop, 30_000);
-  const observations = [], workerSessions = new Set(), pending = new Map();
-  let socket, serial = 0, attachFailure;
+  const observations = [], workerSessions = new Set(), attaching = [];
+  let watchdog, attachFailure;
   try {
-    const endpoint = await new Promise((resolve, reject) => {
-      let tail = '';
-      child.stderr.on('data', chunk => {
-        tail = (tail + chunk).slice(-8192);
-        const match = tail.match(/DevTools listening on (ws:\/\/\S+)/);
-        if (match) resolve(match[1]);
-      });
-      exited.then(status => reject(Error(
-        `browser exited before opening its control socket (${status})\nChrome stderr: ${tail.trim() || '(empty)'}`)));
-    });
-    socket = new WebSocket(endpoint);
-    await once(socket, 'open');
-    const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-      const id = ++serial;
-      pending.set(id, { resolve, reject });
-      socket.send(JSON.stringify({ id, method, params, sessionId }));
-    });
-    socket.addEventListener('close', () => {
-      for (const { reject } of pending.values()) reject(Error('browser control socket closed'));
-      pending.clear();
-    });
+    const [port, proxyPort] = await Promise.all([listen(page), listen(proxy)]);
+    const origin = `https://127.0.0.1:${port}`;
+    const profile = await mkdtemp(join(scratch, 'profile-'));
+    const {call, listeners, close} = await startBrowser(profile, [
+      `--proxy-server=http://127.0.0.1:${proxyPort}`, `--ignore-certificate-errors-spki-list=${tls.pin}`,
+    ]);
+    watchdog = setTimeout(() => void close(), 45000);
     const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
-    socket.addEventListener('message', ({ data }) => {
-      const { id, method, params, result, error, sessionId } = JSON.parse(data);
-      if (id) {
-        const reply = pending.get(id);
-        pending.delete(id);
-        if (error) reply?.reject(Error(error.message));
-        else reply?.resolve(result);
-      } else if (method === 'Target.attachedToTarget') {
+    listeners.add(({ method, params, sessionId }) => {
+      if (method === 'Target.attachedToTarget') {
         const attached = params.sessionId;
         if (params.targetInfo.type === 'worker') workerSessions.add(attached);
-        Promise.all([call('Network.enable', {}, attached), call('Target.setAutoAttach', autoAttach, attached)])
+        attaching.push(Promise.all([call('Network.enable', {}, attached), call('Target.setAutoAttach', autoAttach, attached)])
           .then(() => call('Runtime.runIfWaitingForDebugger', {}, attached))
-          .catch(error => { attachFailure ??= error; });
+          .catch(error => { attachFailure ??= error; }));
       } else if (method === 'Network.requestWillBeSent' || method === 'Network.webSocketCreated') {
         observations.push({ url: params.request?.url ?? params.url, sessionId });
       }
@@ -154,6 +133,7 @@ async function observe(tls, settings) {
       assert.match(status.defaults, /^The provider is not configured\./);
       assert.equal(status.provider, '');
     }
+    await Promise.all(attaching);
     if (attachFailure) throw attachFailure;
     assert(observations.some(({ url, sessionId }) => workerSessions.has(sessionId) &&
       url === `${origin}/pkg/tau_web_bg.wasm`), 'recorded the worker’s own WASM fetch');
@@ -168,16 +148,17 @@ async function observe(tls, settings) {
     console.log(`${settings ? 'Local settings' : 'Missing settings'}: ${observations.length} browser requests, ${workerSessions.size} worker, no service contact`);
   } finally {
     clearTimeout(watchdog);
-    socket?.close();
-    stop();
-    await exited;
-    page.close();
-    proxy.close();
+    await activeBrowser?.close();
+    activeBrowser = undefined;
+    await Promise.all([page, proxy].map(server => {
+      server.closeAllConnections();
+      return new Promise(resolve => server.close(resolve));
+    }));
   }
 }
 
 try {
-  const tls = certificate();
+  const tls = loopbackCertificate();
   await observe(tls, null);
   await observe(tls, {
     provider_origin: 'https://127.0.0.2:8443',
@@ -185,6 +166,14 @@ try {
     chat_endpoint: 'https://127.0.0.2:8445/v1/chat/completions',
     model: 'fixture', topup_sat: 1000,
   });
+} catch (error) {
+  if (!interrupted.signal.aborted) throw error;
+  process.exitCode = interrupted.signal.reason.message === 'SIGINT' ? 130 : 143;
 } finally {
-  await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+  try {
+    assert.deepEqual(await leftovers(scratch), [], 'browser processes left behind');
+  } finally {
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+    for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop);
+  }
 }

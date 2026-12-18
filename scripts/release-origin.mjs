@@ -16,10 +16,11 @@ import {brotliDecompressSync, gunzipSync} from 'node:zlib';
 // ARC-33, as www/index.html carries it and `tracer check-csp` requires it.
 export const policy = "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:";
 const types = {'.html': ['text/html'], '.js': ['text/javascript', 'application/javascript'], '.css': ['text/css'],
-  '.wasm': ['application/wasm'], '.svg': ['image/svg+xml'], '.webmanifest': ['application/manifest+json', 'application/json']};
+  '.wasm': ['application/wasm'], '.png': ['image/png'], '.svg': ['image/svg+xml'], '.webmanifest': ['application/manifest+json', 'application/json']};
 const codings = [['br', '.br', brotliDecompressSync], ['gzip', '.gz', gunzipSync]];
-const core = ['index.html', 'boot.js', 'worker.js', 'app.webmanifest', 'icon.svg', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm'];
+const core = ['index.html', 'boot.js', 'worker.js', 'app.webmanifest', 'icon.svg', 'apple-touch-icon.png', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm'];
 const settings = 'poc-defaults.json';
+const dark = '#0b1310';
 const maxBody = 64 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -46,6 +47,10 @@ export function policyProblem(text = '') {
 
 // What is wrong inside one file of the bundle, wherever its bytes came from.
 function contentProblems(name, bytes) {
+  if (name === 'apple-touch-icon.png') {
+    const prefix = Buffer.from('89504e470d0a1a0a0000000d49484452000000b4000000b4', 'hex');
+    return bytes.subarray(0, prefix.length).equals(prefix) ? [] : ['must be a 180x180 PNG'];
+  }
   const text = extname(name) === '.wasm' ? '' : bytes.toString();
   const problems = [];
   if (/serviceWorker/.test(text)) problems.push('registers or mentions a Service Worker, which can keep an old app alive after an update');
@@ -54,7 +59,8 @@ function contentProblems(name, bytes) {
     if (policyProblem(meta?.[1])) problems.push('in its <meta>, ' + policyProblem(meta?.[1]));
     if (meta && /<script/.test(text.slice(0, meta.index))) problems.push('a script comes before the policy');
     for (const tag of ['<link rel="manifest" href="app.webmanifest">', '<link rel="icon" href="icon.svg" type="image/svg+xml">',
-      '<meta name="theme-color" content="#0b1511">']) {
+      '<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">',
+      `<meta name="theme-color" content="${dark}">`]) {
       if (!text.includes(tag)) problems.push(`lacks ${tag}`);
     }
   } else if (name === 'app.webmanifest') {
@@ -65,7 +71,7 @@ function contentProblems(name, bytes) {
       if (manifest?.[field] !== value) problems.push(`${field} must be ${JSON.stringify(value)}`);
     }
     for (const field of ['theme_color', 'background_color']) {
-      if (!/^#[0-9a-f]{6}$/.test(manifest?.[field] ?? '')) problems.push(`${field} is not a colour`);
+      if (manifest?.[field] !== dark) problems.push(`${field} must match the dark page background (${dark})`);
     }
     const icons = Array.isArray(manifest?.icons) ? manifest.icons : [];
     if (!icons.length || icons.some(icon => icon?.src !== 'icon.svg' || icon.type !== 'image/svg+xml')) problems.push('its icons are not icon.svg alone');
@@ -98,6 +104,7 @@ export async function checkBundle(directory) {
     files.push({name, sha256: sha256(bytes), bytes: bytes.length});
     problems.push(...contentProblems(name, bytes).map(problem => `${name}: ${problem}`));
     if (!types[extname(name)]) { problems.push(`${name}: a file type the host rules do not cover`); continue; }
+    if (extname(name) === '.png') continue; // PNG is already compressed.
     for (const [coding, suffix, decode] of codings) {
       const decoded = await readFile(join(directory, name + suffix)).then(decode, () => null);
       if (!decoded?.equals(bytes)) problems.push(`${name}: its ${suffix} file is missing or does not decode to it (${coding})`);
@@ -146,7 +153,10 @@ export async function serveBundle(directory, tls, alter = headers => headers) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return {origin: `https://127.0.0.1:${server.address().port}`, requests, close: () => { server.closeAllConnections(); server.close(); }};
+  return {origin: `https://127.0.0.1:${server.address().port}`, requests, close: () => new Promise(resolve => {
+    server.closeAllConnections();
+    server.close(resolve);
+  })};
 }
 
 function get(url, ca, limit = maxBody) {
@@ -224,7 +234,7 @@ export async function inspectOrigin(base, {ca, bundle, allowWildcardCors = false
     const body = decodedBody(raw, coding);
     if (!body) { fail('Content-Encoding is unsupported or the body failed bounded decompression'); continue; }
     files.push({name, sha256: sha256(body), bytes: body.length, coding: coding ?? 'identity'});
-    if (!coding && body.length >= 4096) fail(`sent uncompressed (${body.length} bytes); serve the .br or .gz file built beside it`);
+    if (!coding && extname(name) !== '.png' && body.length >= 4096) fail(`sent uncompressed (${body.length} bytes); serve the .br or .gz file built beside it`);
     if (coding && !String(headers.vary ?? '').toLowerCase().split(',').some(value => value.trim() === 'accept-encoding')) {
       fail('compressed response lacks Vary: Accept-Encoding');
     }
@@ -288,7 +298,7 @@ async function main([mode, target, ...rest]) {
     try {
       return report(`Loopback host for ${target}, with the headers a real host must send`,
         await inspectOrigin(host.origin + '/', {ca: tls.cert, bundle: target}));
-    } finally { host.close(); }
+    } finally { await host.close(); }
   }
   console.error('usage: release-origin.mjs bundle DIR | fixture DIR | url https://HOST/PATH/ [--bundle DIR] [--ca-file PEM] [--allow-wildcard-cors]');
   return 2;
