@@ -1,0 +1,33 @@
+#!/bin/bash
+# The lab's journalctl: the newest lines the lab's systemctl recorded for one of its units.
+# Like a real journal, it is closed to the login user.
+set -eu
+unit=
+lines=10
+while (($#)); do
+    case "$1" in
+        -u) unit=${2:-}; shift 2 ;;
+        -n) lines=${2:-}; shift 2 ;;
+        --no-pager) shift ;;
+        -o)
+            [[ ${2:-} == short-iso ]] || { echo "unsupported output format: ${2:-}" >&2; exit 1; }
+            shift 2
+            ;;
+        *) echo "unsupported argument: $1" >&2; exit 1 ;;
+    esac
+done
+case "$unit" in
+    demo-harness.service|hermes.service|openclaw.service) ;;
+    *) echo 'specify demo-harness.service, hermes.service or openclaw.service' >&2; exit 1 ;;
+esac
+[[ $lines =~ ^[0-9]+$ ]] || { echo "unsupported line count: $lines" >&2; exit 1; }
+if [[ $EUID != 0 ]]; then
+    echo 'No journal files were opened due to insufficient permissions.' >&2
+    exit 1
+fi
+log=/var/log/farseed-lab/${unit%.service}.log
+if [[ -s $log ]]; then
+    tail -n "$lines" -- "$log"
+else
+    echo '-- No entries --'
+fi

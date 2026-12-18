@@ -5,6 +5,14 @@ action=${1:-}
 shift
 # gateway-run reads the unit at every start, so there is nothing to reload.
 if [[ $action == daemon-reload && $# == 0 ]]; then exit 0; fi
+# The units whose last start failed, one per row as systemd lists them.
+if [[ $action == --failed ]]; then
+    [[ $# == 0 || $* == --no-legend ]] || { echo "unsupported arguments: $*" >&2; exit 2; }
+    for failed in /run/dev-lab/failed/*; do
+        [[ -e $failed ]] && printf '%s.service loaded failed failed %s\n' "${failed##*/}" "${failed##*/}"
+    done
+    exit 0
+fi
 now=false
 for word in "$@"; do
     case "$word" in
@@ -20,17 +28,42 @@ if [[ ! ${name:-} ]]; then
 fi
 unit=/etc/sv/$name
 
+# One line per state change, as journalctl prints them. A caller that cannot write the log
+# still gets its answer.
+log() {
+    { install -d -m 0755 /var/log/farseed-lab /run/dev-lab/failed \
+        && printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S+0000)" "$(hostname)" "$1" >> "/var/log/farseed-lab/$name.log"; } 2> /dev/null || true
+}
+# A start that does not come up healthy leaves the unit failed, with the check's own words.
+bring_up() {
+    log "systemd[1]: Starting $name.service..."
+    if sv "$1" "$unit"; then
+        rm -f -- "/run/dev-lab/failed/$name"
+        log "systemd[1]: Started $name.service."
+        return 0
+    fi
+    "$unit/check" 2>&1 > /dev/null | head -n 5 | while IFS= read -r line; do log "$name[1]: $line"; done || true
+    log "systemd[1]: $name.service: Main process exited, code=exited, status=1/FAILURE"
+    log "systemd[1]: $name.service: Failed with result 'exit-code'."
+    : > "/run/dev-lab/failed/$name" 2> /dev/null || true
+    return 1
+}
+bring_down() {
+    sv stop "$unit" || return
+    log "systemd[1]: Stopped $name.service."
+}
+
 case "$action" in
-    start) sv start "$unit" ;;
-    stop) sv stop "$unit" ;;
-    restart) sv restart "$unit" ;;
+    start) bring_up start ;;
+    stop) bring_down ;;
+    restart) bring_up restart ;;
     enable)
         rm -f -- "$unit/down"
-        if "$now"; then sv start "$unit"; fi
+        if "$now"; then bring_up start; fi
         ;;
     disable)
         touch "$unit/down"
-        if "$now"; then sv stop "$unit"; fi
+        if "$now"; then bring_down; fi
         ;;
     is-active)
         if sv status "$unit" | grep -q '^run:' && "$unit/check"; then

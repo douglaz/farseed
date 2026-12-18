@@ -7,14 +7,15 @@ RUN apt-get update \
     && chmod 0440 /etc/sudoers.d/farseed \
     && visudo -cf /etc/sudoers.d/farseed
 COPY sshd_config /etc/ssh/dev-lab.conf
-COPY --chmod=0755 lab-control systemctl /usr/local/bin/
+COPY --chmod=0755 lab-control systemctl journalctl df /usr/local/bin/
 COPY --chmod=0755 run check /etc/sv/demo-harness/
 COPY --chmod=0755 probe farseed-lab-install packages distro-profile os-release.ubuntu os-release.arch /opt/farseed-lab/
 COPY --chmod=0755 gateway-run /etc/sv/hermes/run
 COPY --chmod=0755 gateway-check /etc/sv/hermes/check
 COPY --chmod=0755 gateway-run /etc/sv/openclaw/run
 COPY --chmod=0755 gateway-check /etc/sv/openclaw/check
-RUN mkdir -p /etc/demo-harness /var/lib/demo-harness \
+RUN mkdir -p /etc/demo-harness /var/lib/demo-harness /etc/farseed-lab \
+    && printf '20971520 15728640\n' > /etc/farseed-lab/disk \
     && printf '8080\n' > /etc/demo-harness/port \
     && printf 'demo-harness ready\n' > /var/lib/demo-harness/index.html \
     && touch /etc/sv/demo-harness/down /etc/sv/hermes/down /etc/sv/openclaw/down \

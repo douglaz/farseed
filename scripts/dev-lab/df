@@ -1,0 +1,13 @@
+#!/bin/bash
+# The lab's disk. Every lab reports the same size whatever the host's disk holds, so a check reads
+# the same health on any computer. /etc/farseed-lab/disk holds "TOTAL_KIB AVAILABLE_KIB"; a check
+# rewrites it to fill the disk. Only the form the page's fixed steps use is answered here,
+# df -P -k PATH; anything else is the real df.
+set -euo pipefail
+if [[ $# != 3 || $1 != -P || $2 != -k || ! -r /etc/farseed-lab/disk ]]; then exec /usr/bin/df "$@"; fi
+real=$(/usr/bin/df -P -k -- "$3")
+read -r _ _ _ _ _ mount <<< "$(tail -n 1 <<< "$real")"
+read -r total available < /etc/farseed-lab/disk
+[[ $total =~ ^[1-9][0-9]*$ && $available =~ ^[0-9]+$ && $available -le $total ]] || { echo 'the lab disk file is not two sizes' >&2; exit 1; }
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf 'lab %s %s %s %s%% %s\n' "$total" "$((total - available))" "$available" "$(((total - available) * 100 / total))" "$mount"
