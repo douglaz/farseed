@@ -23,6 +23,7 @@ pub(crate) mod proposal;
 )]
 pub mod provisioning;
 pub(crate) mod question;
+pub mod restore_points;
 pub mod run;
 pub mod targets;
 pub mod template;

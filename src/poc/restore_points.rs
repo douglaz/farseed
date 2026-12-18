@@ -1,0 +1,2941 @@
+//! Fixed restore points for the Standard AI Bundle's tools.
+//!
+//! A restore point is a directory on the server, `~/.farseed/restore-points/<name>/`, holding one
+//! tar archive per tool and a `manifest.json` written last. Four steps exist: `list`, `snapshot`,
+//! `restore` and `prune`. Their shell text is written here and nowhere else, from parameters this
+//! module has validated, so no path, unit or word the page or the server supplies reaches a shell
+//! unchecked. Archive bytes never leave the server: a step prints only typed lines, and
+//! [`Step::outcome`] refuses anything else.
+//!
+//! A mutating step is never run twice blindly. Every step ends with a listing, and `list` alone is
+//! enough to learn what an interrupted step left behind.
+
+use serde::{Deserialize, Serialize};
+
+pub const FORMAT: &str = "farseed-restore-point-v1";
+/// The newest restore points kept on a machine.
+pub const KEEP: u8 = 5;
+/// A snapshot refuses when less than this would remain free.
+pub const MIN_FREE_KIB: u64 = 200 * 1024;
+/// A `localBin` binary larger than this is not archived.
+pub const BIN_LIMIT_KIB: u64 = 300 * 1024;
+/// The job launch escapes each command byte fivefold into one argument of at most
+/// `jobs::MAX_LAUNCH_BYTES`, so a step's text stays well inside it.
+pub const MAX_COMMAND_BYTES: usize = 23_000;
+
+const MAX_TOOLS: usize = 5;
+const MAX_PATHS: usize = 4;
+const MAX_CHECKS: usize = 3;
+const MAX_PATH_BYTES: usize = 64;
+const MAX_MANIFEST_BYTES: usize = 16_384;
+/// A listing carries the newest points only, which bounds its size.
+const LISTED: usize = 12;
+const UNIT_DIRECTORY: &str = "/etc/systemd/system";
+/// The largest count or size a step prints or a manifest records: fifteen digits.
+const MAX_NUMBER: u64 = 999_999_999_999_999;
+
+/// One recipe tool, as `www/ui/recipes.js` names it. Every field is validated before any use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    /// The recipe `id`.
+    pub id: String,
+    /// The recipe `preserve` paths, one to four, each `~/.name` with an optional trailing slash.
+    pub paths: Vec<String>,
+    /// The recipe `service`, such as `hermes.service`.
+    pub service: Option<String>,
+    /// The recipe `localBin`, a command in the login user's `~/.local/bin`.
+    pub local_bin: Option<String>,
+    /// The npm package of an npm tool, such as `@openai/codex`.
+    pub npm: Option<String>,
+    /// The recipe `checks`, at most three, each the tool's own command followed by one to three
+    /// plain words.
+    pub checks: Vec<String>,
+    /// The recipe `advisory` checks: run and recorded, never required.
+    #[serde(default)]
+    pub advisory: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    List,
+    Snapshot {
+        name: String,
+        tools: Vec<Tool>,
+    },
+    /// `point` is the validated manifest of the restore point being put back, from a listing.
+    /// `safety` names the pre-rollback point saved first, so the rollback can be undone. `tools`
+    /// are the current recipes, whose checks run afterwards. `resume` is the manifest of an
+    /// existing `safety` point: after an interrupted restore the same point is reused, because a
+    /// fresh one would record the half-restored state.
+    Restore {
+        name: String,
+        safety: String,
+        point: Manifest,
+        tools: Vec<Tool>,
+        #[serde(default)]
+        resume: Option<Box<Manifest>>,
+    },
+    /// Keep the newest `keep` points, 1 to [`KEEP`].
+    Prune {
+        keep: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Manual,
+    PreRollback,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub format: String,
+    pub name: String,
+    /// The server's clock when the point was saved, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub created_utc: String,
+    pub kind: Kind,
+    pub tools: Vec<SavedTool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedTool {
+    pub id: String,
+    pub archive: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub files: u64,
+    /// Paths that existed and are in the archive, without a trailing slash.
+    pub present: Vec<String>,
+    /// Paths that did not exist: a restore moves them away again.
+    pub absent: Vec<String>,
+    pub unit: Option<SavedUnit>,
+    pub local_bin: Option<SavedBin>,
+    pub npm: Option<SavedNpm>,
+    /// The first line the first check printed, reduced to a plain character set.
+    pub version: Option<String>,
+    pub checks: Vec<SavedCheck>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedUnit {
+    pub name: String,
+    /// Whether the unit file existed and is in the archive.
+    pub file: bool,
+    pub enabled: bool,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedBin {
+    pub name: String,
+    pub present: bool,
+    /// False for a missing binary, one outside the home, or one over [`BIN_LIMIT_KIB`].
+    pub included: bool,
+    /// The file a symlinked binary points at, when it is archived on its own.
+    pub target: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedNpm {
+    pub package: String,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedCheck {
+    pub command: String,
+    pub passed: bool,
+    pub advisory: bool,
+}
+
+/// One restore point as a listing reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Point {
+    pub manifest: Manifest,
+    /// Every archive the manifest names is there with the recorded size. Hashes are re-read by
+    /// `snapshot` after publishing and by `restore` before any change.
+    pub verified: bool,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Swapping,
+    Reverting,
+}
+
+/// A restore that did not reach its end. Its safety point holds the state from before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Interrupted {
+    pub point: String,
+    pub safety: String,
+    pub phase: Phase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listing {
+    /// Newest first, at most the newest twelve.
+    pub points: Vec<Point>,
+    /// Older points the listing left out.
+    pub more: u32,
+    /// Entries that are not restore points. No step touches them.
+    pub foreign: u32,
+    /// Points whose manifest carries the format marker but does not validate.
+    pub damaged: u32,
+    /// Staging directories an interrupted step left; `prune` removes them.
+    pub leftover: u32,
+    pub free_kib: u64,
+    pub interrupted: Option<Interrupted>,
+}
+
+impl Listing {
+    pub fn point(&self, name: &str) -> Option<&Point> {
+        self.points.iter().find(|point| point.manifest.name == name)
+    }
+
+    /// The safety point an interrupted restore of `name` saved before it changed anything: the
+    /// next restore of `name` takes its name as `safety` and its manifest as `resume`.
+    pub fn resumable(&self, name: &str) -> Option<&Manifest> {
+        let state = self.interrupted.as_ref()?;
+        self.point(&state.safety)
+            .filter(|point| state.point == name && point.verified)
+            .map(|point| &point.manifest)
+            .filter(|manifest| manifest.kind == Kind::PreRollback)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Refusal {
+    /// Less than [`MIN_FREE_KIB`] would remain: `prune` may make room.
+    LowDisk {
+        free_kib: u64,
+        need_kib: u64,
+    },
+    NoPoint,
+    /// An archive does not have the recorded SHA-256, or could not be unpacked.
+    Corrupt,
+    /// The name is taken: a listing shows the point an earlier attempt saved.
+    Exists,
+    WriteFailed,
+    NoHome,
+    NotPermitted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Verdict {
+    Verified,
+    /// Everything is back and verified except an npm version that could not be reinstalled.
+    Partial,
+    /// The point did not verify, so the pre-rollback state was put back once.
+    Incomplete {
+        reverted: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckResult {
+    pub tool: String,
+    pub command: String,
+    pub passed: bool,
+    /// The check passed when the point was saved and is not advisory.
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitResult {
+    pub unit: String,
+    pub active: bool,
+    pub enabled: bool,
+    pub want_active: bool,
+    pub want_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NpmResult {
+    pub package: String,
+    pub version: String,
+    pub installed: bool,
+}
+
+/// What a step established. It holds typed, validated values only, never command output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Outcome {
+    Listed {
+        listing: Listing,
+    },
+    Saved {
+        name: String,
+        /// The archives were hashed and listed again after publishing and match the manifest.
+        verified: bool,
+        bytes: u64,
+        files: u64,
+        listing: Listing,
+    },
+    Refused {
+        reason: Refusal,
+        listing: Option<Listing>,
+    },
+    Restored {
+        name: String,
+        safety: String,
+        verdict: Verdict,
+        checks: Vec<CheckResult>,
+        units: Vec<UnitResult>,
+        npm: Vec<NpmResult>,
+        listing: Listing,
+    },
+    Pruned {
+        removed: Vec<String>,
+        listing: Listing,
+    },
+    /// The output is not one this step writes: nothing is known, and `list` comes next.
+    Failed {
+        why: String,
+    },
+}
+
+impl Outcome {
+    /// Every completed step ends with a fresh listing, so the vault's list converges after any
+    /// step.
+    pub fn listing(&self) -> Option<&Listing> {
+        match self {
+            Self::Listed { listing }
+            | Self::Saved { listing, .. }
+            | Self::Restored { listing, .. }
+            | Self::Pruned { listing, .. } => Some(listing),
+            Self::Refused { listing, .. } => listing.as_ref(),
+            Self::Failed { .. } => None,
+        }
+    }
+}
+
+fn word(text: &str, max: usize, first: fn(u8) -> bool, rest: fn(u8) -> bool) -> bool {
+    let bytes = text.as_bytes();
+    !bytes.is_empty() && bytes.len() <= max && first(bytes[0]) && bytes.iter().all(|&b| rest(b))
+}
+
+fn lower_digit(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit()
+}
+
+fn lower_digit_dash(b: u8) -> bool {
+    lower_digit(b) || b == b'-'
+}
+
+/// A tool id or command name.
+fn valid_id(text: &str) -> bool {
+    word(text, 32, |b| b.is_ascii_lowercase(), lower_digit_dash)
+}
+
+fn number(text: &str) -> Option<u64> {
+    (!text.is_empty() && text.len() <= 15 && text.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| text.parse().ok())
+        .flatten()
+}
+
+fn days_in_month(year: u64, month: u64) -> u64 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => 31,
+    }
+}
+
+/// Six fixed-width decimal fields at the given offsets form a real UTC date and time.
+fn valid_time(text: &str, offsets: [usize; 6]) -> bool {
+    let field = |index: usize| {
+        let width = if index == 0 { 4 } else { 2 };
+        text.get(offsets[index]..offsets[index] + width)
+            .and_then(number)
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) =
+        (field(0), field(1), field(2), field(3), field(4), field(5))
+    else {
+        return false;
+    };
+    year >= 1970
+        && (1..=12).contains(&month)
+        && (1..=days_in_month(year, month)).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60
+}
+
+/// `YYYYMMDDTHHMMSSZ-<8 hex>`: the phone's UTC time and four random bytes.
+pub fn valid_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 25
+        && name.is_ascii()
+        && bytes[8] == b'T'
+        && bytes[15] == b'Z'
+        && bytes[16] == b'-'
+        && bytes[17..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        && valid_time(name, [0, 4, 6, 9, 11, 13])
+}
+
+fn valid_created(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 20
+        && text.is_ascii()
+        && [
+            (4, b'-'),
+            (7, b'-'),
+            (10, b'T'),
+            (13, b':'),
+            (16, b':'),
+            (19, b'Z'),
+        ]
+        .iter()
+        .all(|&(at, byte)| bytes[at] == byte)
+        && valid_time(text, [0, 5, 8, 11, 14, 17])
+}
+
+pub fn point_name(unix_seconds: u64, random: [u8; 4]) -> String {
+    // The last second of year 9999 keeps the name at its fixed width.
+    let seconds = unix_seconds.min(253_402_300_799);
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    // Days to a civil date, counting from 1 March of year 0.
+    let shifted = days + 719_468;
+    let (era, day_of_era) = (shifted / 146_097, shifted % 146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z-{}",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60,
+        hex::encode(random)
+    )
+}
+
+/// The home-relative form the scripts use: no `~/`, no trailing slash.
+fn relative(path: &str) -> &str {
+    let rest = path.strip_prefix("~/").unwrap_or(path);
+    rest.strip_suffix('/').unwrap_or(rest)
+}
+
+fn covers(outer: &str, inner: &str) -> bool {
+    inner == outer
+        || inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Home paths no restore point may hold or replace: sign-in keys, this module's own storage,
+/// login profiles, and directories many programs share.
+const DENIED_TREES: [&str; 4] = [".ssh", ".farseed", ".gnupg", ".local/bin"];
+const DENIED_EXACT: [&str; 11] = [
+    ".config",
+    ".local",
+    ".local/share",
+    ".cache",
+    ".profile",
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".zshrc",
+    ".zprofile",
+];
+
+/// Only a dot-path in the login user's home: `~/.name` or `~/.name/more`, optionally ending in a
+/// slash. No absolute path, parent step, glob, whitespace or shell character passes, so nothing
+/// under `/etc` can be named here: a unit file is reached only through [`valid_unit`].
+pub fn valid_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("~/") else {
+        return false;
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    path.len() <= MAX_PATH_BYTES
+        && rest.starts_with('.')
+        && rest.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        && !DENIED_TREES.iter().any(|tree| covers(tree, rest))
+        && !DENIED_EXACT.contains(&rest)
+}
+
+/// Units that carry sign-in, network or firewall state are never stopped, replaced or started.
+const DENIED_UNITS: [&str; 19] = [
+    "ssh",
+    "sshd",
+    "sudo",
+    "dbus",
+    "network",
+    "networking",
+    "network-manager",
+    "networkmanager",
+    "dhcpcd",
+    "wpa-supplicant",
+    "nftables",
+    "iptables",
+    "ip6tables",
+    "netfilter-persistent",
+    "ufw",
+    "firewalld",
+    "tailscaled",
+    "getty",
+    "cron",
+];
+
+/// `<name>.service` with a plain lower-case name. Its file is `/etc/systemd/system/<unit>`,
+/// written by this module and never taken from a parameter.
+pub fn valid_unit(unit: &str) -> bool {
+    unit.strip_suffix(".service").is_some_and(|name| {
+        word(name, 63, |b| b.is_ascii_lowercase(), lower_digit_dash)
+            && !DENIED_UNITS.contains(&name)
+            && !name.starts_with("systemd-")
+            && !name.starts_with("ssh-")
+    })
+}
+
+fn valid_package(package: &str) -> bool {
+    let name = |text: &str| word(text, 64, lower_digit, |b| lower_digit_dash(b) || b == b'.');
+    package.len() <= 64
+        && match package.strip_prefix('@') {
+            Some(scoped) => scoped.split_once('/').is_some_and(|(scope, rest)| {
+                word(scope, 64, lower_digit, lower_digit_dash) && name(rest)
+            }),
+            None => name(package),
+        }
+}
+
+fn valid_npm_version(version: &str) -> bool {
+    word(
+        version,
+        40,
+        |b| b.is_ascii_digit(),
+        |b| b.is_ascii_alphanumeric() || b".+-".contains(&b),
+    )
+}
+
+fn valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 80
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._()+,@/-".contains(&b))
+}
+
+fn valid_sha256(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The command a tool's checks must start with.
+fn own_binary<'a>(id: &'a str, local_bin: Option<&'a str>, npm: Option<&'a str>) -> &'a str {
+    local_bin
+        .or(npm.map(|package| package.rsplit('/').next().unwrap_or(package)))
+        .unwrap_or(id)
+}
+
+/// The tool's own command, then one to three plain words or `--flags`.
+fn valid_check(check: &str, binary: &str) -> bool {
+    let mut words = check.split(' ');
+    words.next() == Some(binary)
+        && (1..=3).contains(&words.clone().count())
+        && words.all(|text| {
+            word(
+                text.strip_prefix("--").unwrap_or(text),
+                16,
+                |b| b.is_ascii_lowercase(),
+                lower_digit_dash,
+            )
+        })
+}
+
+fn unique<T: PartialEq>(items: &[T]) -> bool {
+    items
+        .iter()
+        .enumerate()
+        .all(|(index, item)| !items[..index].contains(item))
+}
+
+impl Tool {
+    fn binary(&self) -> &str {
+        own_binary(&self.id, self.local_bin.as_deref(), self.npm.as_deref())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let refuse = |what: &str| Err(format!("restore point tool {}: {what}", self.id));
+        if !valid_id(&self.id) {
+            return Err("restore point tool id is not a plain name".into());
+        }
+        if self.paths.is_empty() || self.paths.len() > MAX_PATHS {
+            return refuse("needs one to four paths");
+        }
+        if !self.paths.iter().all(|path| valid_path(path)) {
+            return refuse("a path is not a plain dot-path in the login user's home");
+        }
+        if self
+            .service
+            .as_deref()
+            .is_some_and(|unit| !valid_unit(unit))
+        {
+            return refuse("the service is not a permitted unit name");
+        }
+        if self
+            .local_bin
+            .as_deref()
+            .is_some_and(|name| !valid_id(name))
+        {
+            return refuse("the command name is not a plain name");
+        }
+        if self.npm.as_deref().is_some_and(|name| !valid_package(name)) {
+            return refuse("the npm package is not a plain package name");
+        }
+        if self.checks.len() > MAX_CHECKS
+            || !unique(&self.checks)
+            || !self
+                .checks
+                .iter()
+                .all(|check| valid_check(check, self.binary()))
+        {
+            return refuse("a check is not the tool's own command with plain words");
+        }
+        if !self
+            .advisory
+            .iter()
+            .all(|check| self.checks.contains(check))
+        {
+            return refuse("an advisory check is not one of the checks");
+        }
+        Ok(())
+    }
+
+    /// The paths to archive: a path inside another listed directory is already covered by it.
+    fn covered_paths(&self) -> Vec<&str> {
+        let all: Vec<&str> = self.paths.iter().map(|path| relative(path)).collect();
+        let mut kept: Vec<&str> = Vec::new();
+        for path in &all {
+            let inside = all.iter().any(|other| other != path && covers(other, path));
+            if !inside && !kept.contains(path) {
+                kept.push(path);
+            }
+        }
+        kept
+    }
+}
+
+/// Two tools never share an id, a unit, a command or a path, so each swap has one owner.
+fn validate_set<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    units: impl Iterator<Item = &'a str>,
+    bins: impl Iterator<Item = &'a str>,
+    paths: Vec<(usize, &'a str)>,
+) -> Result<(), String> {
+    let ids: Vec<&str> = ids.collect();
+    if ids.is_empty() || ids.len() > MAX_TOOLS {
+        return Err("a restore point holds one to five tools".into());
+    }
+    if !unique(&ids) || !unique(&units.collect::<Vec<_>>()) || !unique(&bins.collect::<Vec<_>>()) {
+        return Err("two restore point tools share an id, a unit or a command".into());
+    }
+    let overlap = paths.iter().any(|(tool, path)| {
+        paths
+            .iter()
+            .any(|(other, inner)| other != tool && covers(path, inner))
+    });
+    if overlap {
+        return Err("two restore point tools share a path".into());
+    }
+    Ok(())
+}
+
+fn validate_tools(tools: &[Tool]) -> Result<(), String> {
+    tools.iter().try_for_each(Tool::validate)?;
+    validate_set(
+        tools.iter().map(|tool| tool.id.as_str()),
+        tools.iter().filter_map(|tool| tool.service.as_deref()),
+        tools.iter().filter_map(|tool| tool.local_bin.as_deref()),
+        tools
+            .iter()
+            .enumerate()
+            .flat_map(|(index, tool)| {
+                tool.covered_paths()
+                    .into_iter()
+                    .map(move |path| (index, path))
+            })
+            .collect(),
+    )
+}
+
+impl SavedTool {
+    fn binary(&self) -> &str {
+        own_binary(
+            &self.id,
+            self.local_bin.as_ref().map(|bin| bin.name.as_str()),
+            self.npm.as_ref().map(|npm| npm.package.as_str()),
+        )
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let refuse = |what: &str| Err(format!("restore point manifest: {what}"));
+        if !valid_id(&self.id) || self.archive != format!("{}.tar", self.id) {
+            return refuse("a tool or its archive is misnamed");
+        }
+        if !valid_sha256(&self.sha256) {
+            return refuse("an archive hash is not SHA-256");
+        }
+        if self.bytes > MAX_NUMBER || self.files > MAX_NUMBER {
+            return refuse("an archive size is out of range");
+        }
+        let paths: Vec<&String> = self.present.iter().chain(&self.absent).collect();
+        if paths.is_empty()
+            || paths.len() > MAX_PATHS
+            || !unique(&paths)
+            || !paths
+                .iter()
+                .all(|path| valid_path(path) && !path.ends_with('/'))
+        {
+            return refuse("a path is not a plain dot-path in the login user's home");
+        }
+        if self
+            .unit
+            .as_ref()
+            .is_some_and(|unit| !valid_unit(&unit.name))
+        {
+            return refuse("a unit is not a permitted unit name");
+        }
+        if let Some(bin) = &self.local_bin {
+            let target = bin.target.as_deref();
+            if !valid_id(&bin.name)
+                || (bin.included && !bin.present)
+                || (target.is_some() && !bin.included)
+                || target.is_some_and(|path| {
+                    !valid_path(path)
+                        || path.ends_with('/')
+                        || paths
+                            .iter()
+                            .any(|other| covers(relative(other), relative(path)))
+                })
+            {
+                return refuse("a command record is not valid");
+            }
+        }
+        if let Some(npm) = &self.npm
+            && (!valid_package(&npm.package)
+                || npm
+                    .version
+                    .as_deref()
+                    .is_some_and(|version| !valid_npm_version(version)))
+        {
+            return refuse("an npm record is not valid");
+        }
+        if self
+            .version
+            .as_deref()
+            .is_some_and(|version| !valid_version(version))
+        {
+            return refuse("a recorded version has unexpected characters");
+        }
+        let commands: Vec<&str> = self
+            .checks
+            .iter()
+            .map(|check| check.command.as_str())
+            .collect();
+        if commands.len() > MAX_CHECKS
+            || !unique(&commands)
+            || !commands
+                .iter()
+                .all(|command| valid_check(command, self.binary()))
+        {
+            return refuse("a recorded check is not the tool's own command");
+        }
+        Ok(())
+    }
+
+    /// One line of the plan a restore applies: every field is a single validated word.
+    fn plan(&self) -> String {
+        let list = |paths: &[String]| {
+            if paths.is_empty() {
+                "-".to_owned()
+            } else {
+                paths
+                    .iter()
+                    .map(|path| relative(path))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }
+        };
+        let flag = |on: bool| u8::from(on);
+        let unit = self.unit.as_ref();
+        let bin = self.local_bin.as_ref();
+        let npm = self.npm.as_ref();
+        format!(
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            self.id,
+            self.sha256,
+            unit.map_or("-", |unit| unit.name.as_str()),
+            flag(unit.is_some_and(|unit| unit.file)),
+            flag(unit.is_some_and(|unit| unit.enabled)),
+            flag(unit.is_some_and(|unit| unit.active)),
+            bin.map_or("-", |bin| bin.name.as_str()),
+            bin.map_or("-", |bin| match (bin.present, bin.included) {
+                (false, _) => "a",
+                (true, true) => "i",
+                (true, false) => "s",
+            }),
+            bin.and_then(|bin| bin.target.as_deref())
+                .map_or("-", relative),
+            npm.map_or("-", |npm| npm.package.as_str()),
+            npm.and_then(|npm| npm.version.as_deref()).unwrap_or("-"),
+            list(&self.present),
+            list(&self.absent),
+            self.files,
+        )
+    }
+}
+
+impl Manifest {
+    /// Strict: the format marker, and every name, path, unit and hash against the same grammar a
+    /// step's own parameters pass.
+    pub fn parse(json: &str) -> Result<Manifest, String> {
+        if json.len() > MAX_MANIFEST_BYTES {
+            return Err("restore point manifest: too large".into());
+        }
+        let manifest: Manifest = serde_json::from_str(json)
+            .map_err(|_| "restore point manifest: not the expected record".to_owned())?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.format != FORMAT {
+            return Err("restore point manifest: not a Farseed restore point".into());
+        }
+        if !valid_name(&self.name) || !valid_created(&self.created_utc) {
+            return Err("restore point manifest: the name or time is not valid".into());
+        }
+        self.tools.iter().try_for_each(SavedTool::validate)?;
+        validate_set(
+            self.tools.iter().map(|tool| tool.id.as_str()),
+            self.tools
+                .iter()
+                .filter_map(|tool| tool.unit.as_ref().map(|unit| unit.name.as_str())),
+            self.tools
+                .iter()
+                .filter_map(|tool| tool.local_bin.as_ref().map(|bin| bin.name.as_str())),
+            self.tools
+                .iter()
+                .enumerate()
+                .flat_map(|(index, tool)| {
+                    let target = tool.local_bin.as_ref().and_then(|bin| bin.target.as_ref());
+                    tool.present
+                        .iter()
+                        .chain(&tool.absent)
+                        .chain(target)
+                        .map(move |path| (index, relative(path)))
+                })
+                .collect(),
+        )
+    }
+
+    fn plan(&self) -> String {
+        self.tools
+            .iter()
+            .map(SavedTool::plan)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn kib(&self) -> u64 {
+        self.tools
+            .iter()
+            .map(|tool| tool.bytes)
+            .sum::<u64>()
+            .div_ceil(1024)
+    }
+}
+
+// The shell text. It is sent with every step, so it is terse: one- and two-letter names, no
+// comments. `H` is the login user's home, `B` the restore-point directory, `au` runs a command as
+// the login user, and `list` prints the listing every step ends with. Each output line is a
+// keyword and plain words; `end <step>` is last, so a cut-off output is recognised.
+const PRELUDE: &str = r#"set -uf
+LC_ALL=C
+export LC_ALL
+umask 077
+S=@STEP@
+echo "rp $S"
+fin() { echo "end $S"; exit 0; }
+U=${SUDO_USER:-$(id -un)}
+H=$(getent passwd "$U" | cut -d: -f6)
+case $H in /*) H=$(cd "$H" 2>/dev/null && pwd -P) ;; *) H= ;; esac
+[ -n "$H" ] || { echo refused home; fin; }
+B=$H/.farseed/restore-points
+if [ -L "$H/.farseed" ] || [ -L "$B" ]; then echo refused notpermitted; fin; fi
+O=
+if [ "$(id -un)" = "$U" ]; then
+au() { env HOME="$H" PATH="$H/.local/bin:$PATH" "$@" </dev/null; }
+else
+O=$(id -u "$U"):$(id -g "$U")
+au() { sudo -n -u "$U" -H env PATH="$H/.local/bin:$PATH" "$@" </dev/null; }
+fi
+own() { [ -z "$O" ] || chown -hR "$O" "$@"; }
+num() { case $1 in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
+free() { num "$(df -P -k "$1" 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)"; }
+isn() { case $1 in *[!0-9TZa-f-]*) return 1 ;; esac; [ ${#1} = 25 ]; }
+isp() { isn "$1" && [ -d "$B/$1" ] && [ ! -L "$B/$1" ] && [ -f "$B/$1/manifest.json" ] && grep -q '"format":"@FORMAT@"' "$B/$1/manifest.json"; }
+scan() {
+N= F=0 L=0
+[ -d "$B" ] || return 0
+set +f
+for e in "$B"/* "$B"/.[!.]*; do
+set -f
+[ -e "$e" ] || [ -L "$e" ] || continue
+n=${e##*/}
+case $n in
+.staging-*|.work-*) L=$((L+1)) ;;
+.restore-state*) ;;
+*) if isp "$n"; then N="$N $n"; else F=$((F+1)); fi ;;
+esac
+done
+set -f
+}
+mark() {
+M=
+[ -f "$B/.restore-state" ] || return 0
+read -r ma mb mc md < "$B/.restore-state" || return 0
+isn "$ma" && isn "$mb" || return 0
+case $mc in swapping|reverting) M=1 ;; esac
+}
+list() {
+scan
+mark
+if [ -d "$B" ]; then w=$B; else w=$H; fi
+echo "free $(free "$w")"
+set -- $N
+m=0
+while [ $# -gt @LISTED@ ]; do shift; m=$((m+1)); done
+echo "foreign $F"
+echo "leftover $L"
+echo "more $m"
+[ -z "$M" ] || echo "interrupted $ma $mb $mc"
+for n in "$@"; do
+echo "point $n"
+set +f
+for f in "$B/$n"/*.tar; do
+set -f
+[ -f "$f" ] || continue
+a=${f##*/}
+case $a in *[!a-z0-9.-]*) continue ;; esac
+echo "archive $a $(($(wc -c < "$f")))"
+done
+set -f
+printf 'manifest '
+tr -d '\n\r' < "$B/$n/manifest.json" | head -c @MANIFEST@
+echo
+done
+}
+"#;
+
+// `snap NAME EXTRA` saves the tools the generated `st` names. It measures first (`P=m`) and
+// returns 1 with nothing written when too little would remain free, then writes (`P=w`) into a
+// staging directory whose rename is the point's completeness mark, and re-reads every archive.
+// `Sp` is the plan of what it saved, in the form a restore applies.
+const SNAPSHOT: &str = r#"bo() { if [ "$1" = 1 ]; then echo true; else echo false; fi; }
+jl() { j=; for p in $1; do j="$j${j:+,}\"~/$p\""; done; echo "[$j]"; }
+cs() { c=; for p in $1; do c="$c${c:+,}$p"; done; echo "${c:--}"; }
+nv() {
+v=$(au npm ls -g --depth=0 "$1" 2>/dev/null | grep -o "$1@[0-9][0-9A-Za-z.+-]*" | head -n 1)
+[ -n "$v" ] || v=$(au npm ls -g --depth=0 --prefix "$H/.local" "$1" 2>/dev/null | grep -o "$1@[0-9][0-9A-Za-z.+-]*" | head -n 1)
+v=${v##*@}
+[ ${#v} -le 40 ] || v=
+echo "${v:--}"
+}
+tb() { ti=$1 tp= ta= tu=- tf=0 te=0 tc=0 tn=- ts=- tg=- tm=- tv=- tx= tk=; }
+tpa() {
+if [ -e "$H/$1" ] || [ -L "$H/$1" ]; then
+tp="$tp $1"
+[ $P = w ] || Sn=$((Sn+$(num "$(du -sk "$H/$1" 2>/dev/null | cut -f1)")))
+else ta="$ta $1"; fi
+}
+tun() {
+tu=$1
+[ ! -f "@UNITS@/$1" ] || tf=1
+[ $P = w ] || return 0
+case $(systemctl is-enabled "$1" 2>/dev/null) in enabled) te=1 ;; esac
+case $(systemctl is-active "$1" 2>/dev/null) in active|reloading) tc=1 ;; esac
+}
+tbi() {
+tn=$1 ts=a
+b=$H/.local/bin/$1
+[ -e "$b" ] || [ -L "$b" ] || return 0
+ts=s
+r=$(readlink -f "$b" 2>/dev/null) || return 0
+[ -f "$r" ] || return 0
+case $r in "$H"/.*) ;; *) return 0 ;; esac
+q=${r#"$H"/}
+case $q in *[!A-Za-z0-9._/-]*|*/.|*/..|*/./*|*/../*|*//*|.ssh|.ssh/*|.farseed|.farseed/*|.gnupg|.gnupg/*) return 0 ;; esac
+[ ${#q} -le @PATHMAX@ ] || return 0
+k=$(num "$(du -k "$r" 2>/dev/null | cut -f1)")
+[ "$k" -lt @BINLIMIT@ ] || return 0
+ts=i
+[ $P = w ] || Sn=$((Sn+k))
+[ "$r" != "$b" ] || return 0
+for p in $tp; do case $q in "$p"|"$p"/*) return 0 ;; esac; done
+case $q in .local/bin/*) return 0 ;; esac
+tg=$q
+}
+tnm() { tm=$1; [ $P = m ] || tv=$(nv "$1"); }
+tck() {
+[ $P = w ] || return 0
+ad=$1
+shift
+if o=$(au timeout 60 "$@" 2>/dev/null); then ok=true; else ok=false; fi
+[ -n "$tk" ] || [ $ok = false ] || tx=$(printf '%s\n' "$o" | head -n 1 | tr -cd 'A-Za-z0-9 ._()+,@/-' | cut -c1-80)
+tk="$tk${tk:+,}{\"command\":\"$*\",\"passed\":$ok,\"advisory\":$ad}"
+}
+ten() {
+[ $P = w ] || return 0
+m=$tp
+if [ $ts = i ]; then m="$m .local/bin/$tn"; [ $tg = - ] || m="$m $tg"; fi
+x=
+[ $tf = 0 ] || x="-C @UNITS@ $tu"
+a=$Sd/$ti.tar
+if [ -n "$m$x" ]; then tar -cpf "$a" -C "$H" $m $x 2>/dev/null; else tar -cf "$a" -T /dev/null; fi
+[ $? -le 1 ] || Sf=1
+h=$(sha256sum "$a" | cut -d' ' -f1)
+[ ${#h} = 64 ] || Sf=1
+c=$(($(tar -tf "$a" 2>/dev/null | wc -l)))
+ju=null jb=null jn=null jx=null jg=null jv=null
+[ $tu = - ] || ju="{\"name\":\"$tu\",\"file\":$(bo $tf),\"enabled\":$(bo $te),\"active\":$(bo $tc)}"
+[ $tg = - ] || jg="\"~/$tg\""
+case $ts in
+i) jb="{\"name\":\"$tn\",\"present\":true,\"included\":true,\"target\":$jg}" ;;
+s) jb="{\"name\":\"$tn\",\"present\":true,\"included\":false,\"target\":null}" ;;
+a) jb="{\"name\":\"$tn\",\"present\":false,\"included\":false,\"target\":null}" ;;
+esac
+[ $tv = - ] || jv="\"$tv\""
+[ $tm = - ] || jn="{\"package\":\"$tm\",\"version\":$jv}"
+[ -z "$tx" ] || jx="\"$tx\""
+Sj="$Sj${Sj:+,}{\"id\":\"$ti\",\"archive\":\"$ti.tar\",\"sha256\":\"$h\",\"bytes\":$(($(wc -c < "$a"))),\"files\":$c,\"present\":$(jl "$tp"),\"absent\":$(jl "$ta"),\"unit\":$ju,\"local_bin\":$jb,\"npm\":$jn,\"version\":$jx,\"checks\":[$tk]}"
+Sp="$Sp$ti $h $tu $tf $te $tc $tn $ts $tg $tm $tv $(cs "$tp") $(cs "$ta") $c
+"
+}
+snap() {
+Sd=$B/.staging-$1
+mkdir -p "$B" && chmod 700 "$B" || return 2
+[ -z "$O" ] || chown "$O" "$H/.farseed" "$B"
+rm -rf "$Sd"
+P=m Sn=$2
+st
+Sr=$(free "$B")
+[ $((Sr-Sn)) -ge @MINFREE@ ] || return 1
+mkdir "$Sd" || return 2
+P=w Sj= Sp= Sf=0
+st
+[ $Sf = 0 ] && printf '{"format":"@FORMAT@","name":"%s","created_utc":"%s","kind":"%s","tools":[%s]}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$K" "$Sj" > "$Sd/manifest.json" && own "$Sd" && mv -T "$Sd" "$B/$1" || { rm -rf "$Sd"; return 2; }
+Sv=1 Sb=0 Sc=0
+while read -r i h x x x x x x x x x x x c <&3; do
+[ -n "$i" ] || continue
+a=$B/$1/$i.tar
+[ "$(sha256sum "$a" | cut -d' ' -f1)" = "$h" ] && [ $(($(tar -tf "$a" 2>/dev/null | wc -l))) = "$c" ] || Sv=0
+Sb=$((Sb+$(wc -c < "$a"))) Sc=$((Sc+c))
+done 3<<E
+$Sp
+E
+}
+"#;
+
+const SNAPSHOT_MAIN: &str = r#"[ ! -e "$B/@NAME@" ] || { echo refused exists; list; fin; }
+K=manual
+snap @NAME@ 0
+case $? in
+0) echo "saved @NAME@ $Sv $Sb $Sc" ;;
+1) echo "refused lowdisk $Sr $Sn" ;;
+*) echo refused failed ;;
+esac
+list
+fin
+"#;
+
+// `each FN PLAN` calls FN once per plan line with the line's fields in one-letter variables.
+// `c1` checks an archive's hash, `c2` unpacks it into the work directory, `c3` stops a unit, `c4`
+// swaps each path into place by rename and puts the unit file back, `c5` restores the unit's
+// state and the npm version, `c6` reads the unit back. `A` records a failed swap, `V` a failed
+// verification, `NF` a failed npm reinstall. `Q` silences the lines while reverting.
+const RESTORE: &str = r#"each() {
+while read -r i h u uf ue ua b bs g np nw pp pa c <&3; do
+[ -n "$i" ] || continue
+"$1"
+done 3<<E
+$2
+E
+}
+c1() { [ "$(sha256sum "$B/$X/$i.tar" 2>/dev/null | cut -d' ' -f1)" = "$h" ] || A=1; }
+c2() { mkdir "$W/new/$i" && tar -xpf "$B/$X/$i.tar" -C "$W/new/$i" 2>/dev/null || A=1; }
+c3() { [ $u = - ] || systemctl stop "$u" >/dev/null 2>&1; }
+out() {
+d=$H/$2
+[ -e "$d" ] || [ -L "$d" ] || return 0
+o=$W/old/$1/$2
+mkdir -p "${o%/*}" && mv -T "$d" "$o" || A=1
+}
+put() {
+s=$W/new/$1/$2
+[ -e "$s" ] || [ -L "$s" ] || { A=1; return 0; }
+out "$1" "$2"
+[ -d "${d%/*}" ] || au mkdir -p "${d%/*}" || { A=1; return 0; }
+mv -T "$s" "$d" || A=1
+}
+c4() {
+[ $pp = - ] || for p in $(echo $pp | tr , ' '); do put $i $p; done
+[ $pa = - ] || for p in $(echo $pa | tr , ' '); do out $i $p; done
+case $bs in
+i) [ $g = - ] || put $i $g; put $i .local/bin/$b ;;
+a) out $i .local/bin/$b ;;
+esac
+[ $u != - ] || return 0
+f=@UNITS@/$u
+if [ $uf = 1 ]; then cmp -s "$W/new/$i/$u" "$f" || { cp -p "$W/new/$i/$u" "$f.farseed-tmp" && mv -f "$f.farseed-tmp" "$f" || A=1; }
+elif [ -e "$f" ]; then systemctl disable "$u" >/dev/null 2>&1; rm -f "$f" || A=1
+fi
+}
+c5() {
+if [ $u != - ]; then
+if [ $ue = 1 ]; then systemctl enable "$u"; else systemctl disable "$u"; fi >/dev/null 2>&1
+if [ $ua = 1 ]; then systemctl start "$u"; else systemctl stop "$u"; fi >/dev/null 2>&1
+fi
+[ $nw != - ] || return 0
+[ "$(nv $np)" != $nw ] || return 0
+z=$(au npm prefix -g 2>/dev/null)
+if [ -n "$z" ] && au test -w "$z/lib/node_modules"; then au timeout 900 npm install -g "$np@$nw"; else au timeout 900 npm install -g --prefix "$H/.local" "$np@$nw"; fi >/dev/null 2>&1
+if [ "$(nv $np)" = $nw ]; then r=ok; else r=failed NF=1; fi
+[ -n "$Q" ] || echo "npm $np $r"
+}
+c6() {
+[ $u != - ] || return 0
+t=0
+while [ $t -lt 15 ]; do case $(systemctl is-active "$u" 2>/dev/null) in activating) sleep 1; t=$((t+1)) ;; *) break ;; esac; done
+sa=0 se=0
+case $(systemctl is-active "$u" 2>/dev/null) in active|reloading) sa=1 ;; esac
+case $(systemctl is-enabled "$u" 2>/dev/null) in enabled) se=1 ;; esac
+[ $ua = 0 ] || [ $sa = 1 ] || V=1
+[ -n "$Q" ] || echo "unit $u $sa $se $ua $ue"
+}
+ck() {
+i=$1 n=$2 r=$3
+shift 3
+if au timeout 60 "$@" >/dev/null 2>&1; then p=1; else p=0; [ $r = 0 ] || V=1; fi
+echo "check $i $n $p $r"
+}
+vfy() { X=$1 A=0; isp $1 || A=1; each c1 "$2"; }
+stg() {
+X=$1 A=0 V=0 W=$B/.work-$1
+rm -rf "$W"
+mkdir -p "$W/new" "$W/old" || A=1
+[ $A = 1 ] || each c2 "$2"
+}
+swp() {
+each c3 "$1"
+each c4 "$1"
+systemctl daemon-reload >/dev/null 2>&1
+each c5 "$1"
+}
+mk() { echo "@NAME@ @SAFETY@ $1" > "$B/.restore-state.tmp" && mv -f "$B/.restore-state.tmp" "$B/.restore-state"; }
+"#;
+
+const RESTORE_MAIN: &str = r#"isp @NAME@ || { echo refused nopoint; list; fin; }
+vfy @NAME@ "$PL"
+[ $A = 0 ] || { echo refused corrupt; list; fin; }
+@SAFETY_STEP@Q= NF=0
+stg @NAME@ "$PL"
+[ $A = 0 ] || { rm -rf "$W"; echo refused corrupt; list; fin; }
+mk swapping
+swp "$PL"
+chk
+each c6 "$PL"
+if [ $A = 0 ] && [ $V = 0 ]; then
+if [ $NF = 0 ]; then echo verdict verified; else echo verdict partial; fi
+else
+rm -rf "$W"
+mk reverting
+Q=1
+stg @SAFETY@ "$SP"
+if [ $A = 0 ]; then swp "$SP"; each c6 "$SP"; fi
+if [ $A = 0 ] && [ $V = 0 ]; then echo verdict incomplete 1; else echo verdict incomplete 0; fi
+fi
+rm -rf "$W" "$B/.restore-state"
+list
+fin
+"#;
+
+const SAFETY_FRESH: &str = r#"[ ! -e "$B/@SAFETY@" ] || { echo refused exists; list; fin; }
+K=pre_rollback
+snap @SAFETY@ @EXTRA@
+case $? in
+0) ;;
+1) echo "refused lowdisk $Sr $Sn"; list; fin ;;
+*) echo refused failed; list; fin ;;
+esac
+SP=$Sp
+echo "safety @SAFETY@ fresh"
+"#;
+
+const SAFETY_REUSED: &str = r#"vfy @SAFETY@ "$SP"
+[ $A = 0 ] || { echo refused corrupt; list; fin; }
+echo "safety @SAFETY@ reused"
+"#;
+
+const PRUNE_MAIN: &str = r#"scan
+mark
+set -- $N
+k=$#
+for n in "$@"; do
+[ $k -gt @KEEP@ ] || break
+if [ -n "$M" ]; then case $n in "$ma"|"$mb") continue ;; esac; fi
+rm -rf "$B/$n" && echo "removed $n" && k=$((k-1))
+done
+if [ -z "$M" ] && [ $L -gt 0 ]; then set +f; rm -rf "$B"/.staging-* "$B"/.work-*; set -f; fi
+list
+fin
+"#;
+
+fn prelude(step: &str) -> String {
+    PRELUDE
+        .replace("@STEP@", step)
+        .replace("@FORMAT@", FORMAT)
+        .replace("@LISTED@", &LISTED.to_string())
+        .replace("@MANIFEST@", &MAX_MANIFEST_BYTES.to_string())
+}
+
+fn snapshot_functions() -> String {
+    SNAPSHOT
+        .replace("@FORMAT@", FORMAT)
+        .replace("@UNITS@", UNIT_DIRECTORY)
+        .replace("@PATHMAX@", &(MAX_PATH_BYTES - 2).to_string())
+        .replace("@BINLIMIT@", &BIN_LIMIT_KIB.to_string())
+        .replace("@MINFREE@", &MIN_FREE_KIB.to_string())
+}
+
+/// Each check's position among its own tool's checks, which is how a `check` line names it.
+fn numbered(checks: &[CheckResult]) -> Vec<usize> {
+    let mut index = 0;
+    (0..checks.len())
+        .map(|at| {
+            index = if at > 0 && checks[at - 1].tool == checks[at].tool {
+                index + 1
+            } else {
+                0
+            };
+            index
+        })
+        .collect()
+}
+
+/// What one tool's snapshot covers.
+struct Covered<'a> {
+    id: &'a str,
+    paths: Vec<&'a str>,
+    unit: Option<&'a str>,
+    bin: Option<&'a str>,
+    npm: Option<&'a str>,
+    recipe: &'a Tool,
+}
+
+/// The `st` function: one fixed sequence of calls per tool, every argument a validated word.
+fn snapshot_tools(tools: &[Covered]) -> String {
+    let mut text = String::from("st() {\n");
+    for tool in tools {
+        text += &format!("tb {}\n", tool.id);
+        for path in &tool.paths {
+            text += &format!("tpa {path}\n");
+        }
+        if let Some(unit) = tool.unit {
+            text += &format!("tun {unit}\n");
+        }
+        if let Some(bin) = tool.bin {
+            text += &format!("tbi {bin}\n");
+        }
+        if let Some(npm) = tool.npm {
+            text += &format!("tnm {npm}\n");
+        }
+        for check in &tool.recipe.checks {
+            text += &format!("tck {} {check}\n", tool.recipe.advisory.contains(check));
+        }
+        text += "ten\n";
+    }
+    text + "}\n"
+}
+
+fn recipe<'a>(tools: &'a [Tool], id: &str) -> Option<&'a Tool> {
+    tools.iter().find(|tool| tool.id == id)
+}
+
+/// The checks a restore runs, in order: the current recipe's, each required only when it is not
+/// advisory and passed when the point was saved. A point of a broken state verifies as that state.
+fn restore_checks(point: &Manifest, tools: &[Tool]) -> Vec<CheckResult> {
+    point
+        .tools
+        .iter()
+        .flat_map(|saved| {
+            let tool = recipe(tools, &saved.id);
+            tool.into_iter().flat_map(move |tool| {
+                tool.checks.iter().map(move |check| CheckResult {
+                    tool: saved.id.clone(),
+                    command: check.clone(),
+                    passed: false,
+                    required: !tool.advisory.contains(check)
+                        && saved
+                            .checks
+                            .iter()
+                            .any(|recorded| recorded.passed && &recorded.command == check),
+                })
+            })
+        })
+        .collect()
+}
+
+impl Step {
+    fn word(&self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Snapshot { .. } => "snapshot",
+            Self::Restore { .. } => "restore",
+            Self::Prune { .. } => "prune",
+        }
+    }
+
+    pub fn mutating(&self) -> bool {
+        !matches!(self, Self::List)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::List => Ok(()),
+            Self::Snapshot { name, tools } => {
+                if !valid_name(name) {
+                    return Err("the restore point name is not valid".into());
+                }
+                validate_tools(tools)
+            }
+            Self::Restore {
+                name,
+                safety,
+                point,
+                tools,
+                resume,
+            } => {
+                if !valid_name(name) || !valid_name(safety) || name == safety {
+                    return Err("the restore point name is not valid".into());
+                }
+                point.validate()?;
+                validate_tools(tools)?;
+                if &point.name != name {
+                    return Err("the manifest is not the named restore point's".into());
+                }
+                if !point
+                    .tools
+                    .iter()
+                    .all(|saved| recipe(tools, &saved.id).is_some())
+                {
+                    return Err("the restore point holds a tool without a current recipe".into());
+                }
+                if let Some(resume) = resume {
+                    resume.validate()?;
+                    let ids = |manifest: &Manifest| -> Vec<String> {
+                        manifest.tools.iter().map(|tool| tool.id.clone()).collect()
+                    };
+                    if &resume.name != safety
+                        || resume.kind != Kind::PreRollback
+                        || ids(resume) != ids(point)
+                    {
+                        return Err("the safety point is not this restore's".into());
+                    }
+                }
+                Ok(())
+            }
+            Self::Prune { keep } => (1..=KEEP)
+                .contains(keep)
+                .then_some(())
+                .ok_or_else(|| "a prune keeps one to five restore points".into()),
+        }
+    }
+
+    /// The exact shell text. Err when `validate` fails: nothing unvalidated ever reaches a
+    /// command.
+    pub fn command(&self) -> Result<String, String> {
+        self.validate()?;
+        let text = match self {
+            Self::List => prelude("list") + "list\nfin\n",
+            Self::Snapshot { name, tools } => {
+                let covered: Vec<Covered> = tools
+                    .iter()
+                    .map(|tool| Covered {
+                        id: &tool.id,
+                        paths: tool.covered_paths(),
+                        unit: tool.service.as_deref(),
+                        bin: tool.local_bin.as_deref(),
+                        npm: tool.npm.as_deref(),
+                        recipe: tool,
+                    })
+                    .collect();
+                prelude("snapshot")
+                    + &snapshot_functions()
+                    + &snapshot_tools(&covered)
+                    + &SNAPSHOT_MAIN.replace("@NAME@", name)
+            }
+            Self::Restore {
+                name,
+                safety,
+                point,
+                tools,
+                resume,
+            } => {
+                // The safety point covers exactly what this restore replaces: the point's own
+                // paths, unit and command, whatever the recipes list today.
+                let covered: Vec<Covered> = point
+                    .tools
+                    .iter()
+                    .filter_map(|saved| {
+                        Some(Covered {
+                            id: &saved.id,
+                            paths: saved
+                                .present
+                                .iter()
+                                .chain(&saved.absent)
+                                .map(|path| relative(path))
+                                .collect(),
+                            unit: saved.unit.as_ref().map(|unit| unit.name.as_str()),
+                            bin: saved.local_bin.as_ref().map(|bin| bin.name.as_str()),
+                            npm: saved.npm.as_ref().map(|npm| npm.package.as_str()),
+                            recipe: recipe(tools, &saved.id)?,
+                        })
+                    })
+                    .collect();
+                let expected = restore_checks(point, tools);
+                let mut checks = String::from("chk() {\n:\n");
+                for (check, index) in expected.iter().zip(numbered(&expected)) {
+                    checks += &format!(
+                        "ck {} {index} {} {}\n",
+                        check.tool,
+                        u8::from(check.required),
+                        check.command
+                    );
+                }
+                checks += "}\n";
+                let safety_step = match resume {
+                    Some(resume) => format!("SP='{}'\n{SAFETY_REUSED}", resume.plan()),
+                    None => SAFETY_FRESH.replace("@EXTRA@", &point.kib().to_string()),
+                };
+                prelude("restore")
+                    + &snapshot_functions()
+                    + &snapshot_tools(&covered)
+                    + &RESTORE.replace("@UNITS@", UNIT_DIRECTORY)
+                    + &checks
+                    + &format!("PL='{}'\n", point.plan())
+                    + &RESTORE_MAIN.replace("@SAFETY_STEP@", &safety_step)
+            }
+            .replace("@NAME@", name)
+            .replace("@SAFETY@", safety),
+            Self::Prune { keep } => {
+                prelude("prune") + &PRUNE_MAIN.replace("@KEEP@", &keep.to_string())
+            }
+        };
+        if text.len() > MAX_COMMAND_BYTES {
+            return Err("the restore point step is too large to send".into());
+        }
+        Ok(text)
+    }
+
+    /// What the approval card says the step does to the machine.
+    pub fn approval(&self) -> Vec<String> {
+        let covered = |id: &str, paths: Vec<&str>, unit: Option<&str>, bin: Option<&str>| {
+            let mut parts: Vec<String> = paths.iter().map(|path| format!("~/{path}")).collect();
+            parts.extend(unit.map(|unit| format!("the {unit} unit file")));
+            parts.extend(bin.map(|bin| format!("the {bin} command")));
+            format!("{id}: {}", parts.join(", "))
+        };
+        match self {
+            Self::List => {
+                vec!["Reads the list of restore points on this server. Nothing changes.".into()]
+            }
+            Self::Snapshot { name, tools } => {
+                let mut lines = vec![format!(
+                    "Saves a restore point on this server, in ~/.farseed/restore-points/{name}."
+                )];
+                lines.extend(tools.iter().map(|tool| {
+                    covered(
+                        &tool.id,
+                        tool.covered_paths(),
+                        tool.service.as_deref(),
+                        tool.local_bin.as_deref(),
+                    )
+                }));
+                lines.push(
+                    "Copies only: no file changes, nothing leaves the server, no AI request."
+                        .into(),
+                );
+                lines
+            }
+            Self::Restore {
+                name,
+                safety,
+                point,
+                resume,
+                ..
+            } => {
+                let mut lines = vec![
+                    format!(
+                        "Rolls this server back to the restore point {name}, saved {}.",
+                        point.created_utc
+                    ),
+                    if resume.is_some() {
+                        format!(
+                            "Keeps the earlier pre-rollback copy {safety}, so this can be undone."
+                        )
+                    } else {
+                        format!("First saves the current state as {safety}, so this can be undone.")
+                    },
+                ];
+                let units: Vec<&str> = point
+                    .tools
+                    .iter()
+                    .filter_map(|tool| tool.unit.as_ref().map(|unit| unit.name.as_str()))
+                    .collect();
+                if !units.is_empty() {
+                    lines.push(format!(
+                        "Stops {}, then returns each to its saved enabled and running state.",
+                        units.join(", ")
+                    ));
+                }
+                lines.push("Replaces these with the saved copies:".into());
+                lines.extend(point.tools.iter().map(|tool| {
+                    covered(
+                        &tool.id,
+                        tool.present
+                            .iter()
+                            .chain(&tool.absent)
+                            .map(|path| relative(path))
+                            .collect(),
+                        tool.unit.as_ref().map(|unit| unit.name.as_str()),
+                        tool.local_bin.as_ref().map(|bin| bin.name.as_str()),
+                    )
+                }));
+                lines.extend(point.tools.iter().filter_map(|tool| {
+                    let npm = tool.npm.as_ref()?;
+                    Some(format!(
+                        "Reinstalls {}@{} with npm if another version is installed.",
+                        npm.package,
+                        npm.version.as_ref()?
+                    ))
+                }));
+                lines.push(
+                    "Then runs each tool's checks. If they fail, the current state is put back."
+                        .into(),
+                );
+                lines
+            }
+            Self::Prune { keep } => vec![
+                format!(
+                    "Deletes the oldest restore points on this server, keeping the newest {keep}."
+                ),
+                "Only folders Farseed saved are removed.".into(),
+            ],
+        }
+    }
+
+    /// A strict reading of the step's own output. Anything else, a cut-off output or an
+    /// unexpected exit status is `Failed`: the caller then lists and never re-runs blindly.
+    pub fn outcome(&self, exit: u32, stdout: &str) -> Outcome {
+        self.read(exit, stdout)
+            .unwrap_or_else(|why| Outcome::Failed { why: why.into() })
+    }
+
+    fn read(&self, exit: u32, stdout: &str) -> Result<Outcome, &'static str> {
+        const UNEXPECTED: &str = "The step's output was not the expected record.";
+        if exit != 0 {
+            return Err("The step ended with an unexpected exit status.");
+        }
+        let lines: Vec<&str> = stdout.lines().collect();
+        let [first, body @ .., last] = lines.as_slice() else {
+            return Err("The step's output was cut off.");
+        };
+        if !stdout.ends_with('\n') || *last != format!("end {}", self.word()) {
+            return Err("The step's output was cut off.");
+        }
+        if *first != format!("rp {}", self.word()) {
+            return Err(UNEXPECTED);
+        }
+        let split = body
+            .iter()
+            .position(|line| line.starts_with("free "))
+            .unwrap_or(body.len());
+        let (own, rest) = body.split_at(split);
+        let listing = if rest.is_empty() {
+            None
+        } else {
+            Some(read_listing(rest).ok_or(UNEXPECTED)?)
+        };
+        let own: Vec<Vec<&str>> = own.iter().map(|line| line.split(' ').collect()).collect();
+        if let [words] = own.as_slice()
+            && words[0] == "refused"
+        {
+            let reason = match words[1..] {
+                ["lowdisk", free, need] => Refusal::LowDisk {
+                    free_kib: number(free).ok_or(UNEXPECTED)?,
+                    need_kib: number(need).ok_or(UNEXPECTED)?,
+                },
+                ["nopoint"] => Refusal::NoPoint,
+                ["corrupt"] => Refusal::Corrupt,
+                ["exists"] => Refusal::Exists,
+                ["failed"] => Refusal::WriteFailed,
+                ["home"] => Refusal::NoHome,
+                ["notpermitted"] => Refusal::NotPermitted,
+                _ => return Err(UNEXPECTED),
+            };
+            return Ok(Outcome::Refused { reason, listing });
+        }
+        let listing = listing.ok_or(UNEXPECTED)?;
+        let flag = |text: &str| match text {
+            "0" => Ok(false),
+            "1" => Ok(true),
+            _ => Err(UNEXPECTED),
+        };
+        match self {
+            Self::List if own.is_empty() => Ok(Outcome::Listed { listing }),
+            Self::Snapshot { name, .. } => match own.as_slice() {
+                [words] => match words[..] {
+                    ["saved", saved, verified, bytes, files] if saved == name => {
+                        Ok(Outcome::Saved {
+                            name: name.clone(),
+                            verified: flag(verified)?,
+                            bytes: number(bytes).ok_or(UNEXPECTED)?,
+                            files: number(files).ok_or(UNEXPECTED)?,
+                            listing,
+                        })
+                    }
+                    _ => Err(UNEXPECTED),
+                },
+                _ => Err(UNEXPECTED),
+            },
+            Self::Restore {
+                name,
+                safety,
+                point,
+                tools,
+                resume,
+            } => {
+                let mut lines = own.iter().map(Vec::as_slice).peekable();
+                let source = if resume.is_some() { "reused" } else { "fresh" };
+                if lines.next() != Some(&["safety", safety.as_str(), source]) {
+                    return Err(UNEXPECTED);
+                }
+                let mut npm = Vec::new();
+                while let Some(["npm", package, result]) = lines.peek().copied() {
+                    lines.next();
+                    let version = point
+                        .tools
+                        .iter()
+                        .filter_map(|tool| tool.npm.as_ref())
+                        .find(|saved| saved.package == *package)
+                        .and_then(|saved| saved.version.clone())
+                        .ok_or(UNEXPECTED)?;
+                    npm.push(NpmResult {
+                        package: (*package).to_owned(),
+                        version,
+                        installed: match *result {
+                            "ok" => true,
+                            "failed" => false,
+                            _ => return Err(UNEXPECTED),
+                        },
+                    });
+                }
+                // Every check and unit the step was given answers, in the order it was given.
+                let mut checks = restore_checks(point, tools);
+                for (at, index) in numbered(&checks).into_iter().enumerate() {
+                    let Some(["check", tool, number, passed, required]) = lines.next() else {
+                        return Err(UNEXPECTED);
+                    };
+                    let check = &mut checks[at];
+                    if *tool != check.tool
+                        || *number != index.to_string()
+                        || flag(required)? != check.required
+                    {
+                        return Err(UNEXPECTED);
+                    }
+                    check.passed = flag(passed)?;
+                }
+                let mut units = Vec::new();
+                for saved in point.tools.iter().filter_map(|tool| tool.unit.as_ref()) {
+                    let Some(["unit", unit, active, enabled, want_active, want_enabled]) =
+                        lines.next()
+                    else {
+                        return Err(UNEXPECTED);
+                    };
+                    if *unit != saved.name
+                        || flag(want_active)? != saved.active
+                        || flag(want_enabled)? != saved.enabled
+                    {
+                        return Err(UNEXPECTED);
+                    }
+                    units.push(UnitResult {
+                        unit: saved.name.clone(),
+                        active: flag(active)?,
+                        enabled: flag(enabled)?,
+                        want_active: saved.active,
+                        want_enabled: saved.enabled,
+                    });
+                }
+                let verdict = match lines.next() {
+                    Some(["verdict", "verified"]) => Verdict::Verified,
+                    Some(["verdict", "partial"]) => Verdict::Partial,
+                    Some(["verdict", "incomplete", reverted]) => Verdict::Incomplete {
+                        reverted: flag(reverted)?,
+                    },
+                    _ => return Err(UNEXPECTED),
+                };
+                // A success the step's own lines contradict is not a success.
+                let holds = checks.iter().all(|check| check.passed || !check.required)
+                    && units.iter().all(|unit| unit.active || !unit.want_active);
+                let clean = npm.iter().all(|result| result.installed);
+                let consistent = match verdict {
+                    Verdict::Verified => holds && clean,
+                    Verdict::Partial => holds && !clean,
+                    Verdict::Incomplete { .. } => true,
+                };
+                if lines.next().is_some() || !consistent {
+                    return Err(UNEXPECTED);
+                }
+                Ok(Outcome::Restored {
+                    name: name.clone(),
+                    safety: safety.clone(),
+                    verdict,
+                    checks,
+                    units,
+                    npm,
+                    listing,
+                })
+            }
+            Self::Prune { .. } => {
+                let removed = own
+                    .iter()
+                    .map(|words| match words[..] {
+                        ["removed", name] if valid_name(name) => Ok(name.to_owned()),
+                        _ => Err(UNEXPECTED),
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Outcome::Pruned { removed, listing })
+            }
+            _ => Err(UNEXPECTED),
+        }
+    }
+}
+
+/// `free`, `foreign`, `leftover`, `more`, an optional `interrupted`, then per point a `point`
+/// line, its `archive` lines and its `manifest`.
+fn read_listing(lines: &[&str]) -> Option<Listing> {
+    let mut lines = lines.iter().copied().peekable();
+    let mut count = |key: &str| number(lines.next()?.strip_prefix(key)?.strip_prefix(' ')?);
+    let free_kib = count("free")?;
+    let foreign = u32::try_from(count("foreign")?).ok()?;
+    let leftover = u32::try_from(count("leftover")?).ok()?;
+    let more = u32::try_from(count("more")?).ok()?;
+    let mut interrupted = None;
+    if let Some(rest) = lines
+        .peek()
+        .and_then(|line| line.strip_prefix("interrupted "))
+    {
+        lines.next();
+        let [point, safety, phase] = rest.split(' ').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        interrupted = Some(Interrupted {
+            point: valid_name(point).then(|| point.to_owned())?,
+            safety: valid_name(safety).then(|| safety.to_owned())?,
+            phase: match phase {
+                "swapping" => Phase::Swapping,
+                "reverting" => Phase::Reverting,
+                _ => return None,
+            },
+        });
+    }
+    let mut points = Vec::new();
+    let mut damaged = 0;
+    while let Some(line) = lines.next() {
+        let name = line
+            .strip_prefix("point ")
+            .filter(|name| valid_name(name))?;
+        let mut archives: Vec<(&str, u64)> = Vec::new();
+        let json = loop {
+            let line = lines.next()?;
+            if let Some(json) = line.strip_prefix("manifest ") {
+                break json;
+            }
+            let (file, bytes) = line.strip_prefix("archive ")?.split_once(' ')?;
+            archives.push((file, number(bytes)?));
+        };
+        match Manifest::parse(json) {
+            Ok(manifest) if manifest.name == name => points.push(Point {
+                verified: manifest
+                    .tools
+                    .iter()
+                    .all(|tool| archives.contains(&(tool.archive.as_str(), tool.bytes))),
+                bytes: archives
+                    .iter()
+                    .fold(0, |sum: u64, (_, bytes)| sum.saturating_add(*bytes)),
+                manifest,
+            }),
+            _ => damaged += 1,
+        }
+    }
+    if points.len() + damaged as usize > LISTED {
+        return None;
+    }
+    points.sort_by(|a, b| b.manifest.name.cmp(&a.manifest.name));
+    Some(Listing {
+        points,
+        more,
+        foreign,
+        damaged,
+        leftover,
+        free_kib,
+        interrupted,
+    })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    fn tool(id: &str, paths: &[&str], service: Option<&str>, bin: Option<&str>) -> Tool {
+        let npm = match id {
+            "openclaw" => Some("openclaw"),
+            "codex" => Some("@openai/codex"),
+            "labcli" => Some("@lab/labcli"),
+            _ => None,
+        };
+        let command = bin.unwrap_or(id);
+        Tool {
+            id: id.into(),
+            paths: owned(paths),
+            service: service.map(Into::into),
+            local_bin: bin.map(Into::into),
+            npm: npm.map(Into::into),
+            checks: vec![format!("{command} --version")],
+            advisory: Vec::new(),
+        }
+    }
+
+    fn agent() -> Tool {
+        Tool {
+            checks: owned(&["labagent --version", "labagent config check"]),
+            ..tool(
+                "labagent",
+                &[
+                    "~/.labagent/config.yaml",
+                    "~/.labagent/.env",
+                    "~/.labagent/",
+                ],
+                Some("labagent.service"),
+                Some("labagent"),
+            )
+        }
+    }
+
+    fn name(number: u8) -> String {
+        point_name(1_800_000_000 + u64::from(number), [number; 4])
+    }
+
+    fn manifest(point: &str) -> Manifest {
+        Manifest {
+            format: FORMAT.into(),
+            name: point.into(),
+            created_utc: "2027-01-15T08:00:01Z".into(),
+            kind: Kind::Manual,
+            tools: vec![SavedTool {
+                id: "labagent".into(),
+                archive: "labagent.tar".into(),
+                sha256: "ab".repeat(32),
+                bytes: 10_240,
+                files: 4,
+                present: owned(&["~/.labagent"]),
+                absent: Vec::new(),
+                unit: Some(SavedUnit {
+                    name: "labagent.service".into(),
+                    file: true,
+                    enabled: true,
+                    active: true,
+                }),
+                local_bin: Some(SavedBin {
+                    name: "labagent".into(),
+                    present: true,
+                    included: true,
+                    target: None,
+                }),
+                npm: None,
+                version: Some("Lab Agent v1.2.3 (lab)".into()),
+                checks: ["labagent --version", "labagent config check"]
+                    .map(|command| SavedCheck {
+                        command: command.into(),
+                        passed: true,
+                        advisory: false,
+                    })
+                    .into(),
+            }],
+        }
+    }
+
+    fn restore(point: &Manifest, safety: &str, resume: Option<Manifest>) -> Step {
+        Step::Restore {
+            name: point.name.clone(),
+            safety: safety.into(),
+            point: point.clone(),
+            tools: vec![agent(), tool("labcli", &["~/.labcli/"], None, None)],
+            resume: resume.map(Box::new),
+        }
+    }
+
+    /// The recipes as the page ships them: their ids, paths, units, commands and checks.
+    fn recipes() -> Vec<Tool> {
+        let text = include_str!("../../www/ui/recipes.js");
+        let (_, rest) = text.split_once("export const recipes = [").unwrap();
+        let (list, _) = rest.split_once("\n];").unwrap();
+        let field = |body: &str, key: &str| {
+            let (_, rest) = body.split_once(key)?;
+            Some(rest.split_once('\'')?.0.to_owned())
+        };
+        let items = |body: &str, key: &str| -> Vec<String> {
+            body.split_once(key).map_or(Vec::new(), |(_, rest)| {
+                let (inside, _) = rest.split_once(']').unwrap();
+                inside
+                    .split('\'')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_owned)
+                    .collect()
+            })
+        };
+        list.split("\n  {\n")
+            .skip(1)
+            .map(|body| {
+                let id = field(body, "id: '").unwrap();
+                Tool {
+                    npm: tool(&id, &[], None, None).npm,
+                    id,
+                    paths: items(body, "preserve: ["),
+                    service: field(body, "service: '"),
+                    local_bin: field(body, "localBin: '"),
+                    checks: items(body, "checks: ["),
+                    advisory: items(body, "advisory: ["),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_shipped_recipes_pass_the_grammar_and_make_a_step() {
+        let tools = recipes();
+        assert_eq!(tools.len(), 5);
+        assert!(tools.iter().flat_map(|tool| &tool.paths).count() >= 12);
+        assert!(tools.iter().all(|tool| !tool.checks.is_empty()));
+        let step = Step::Snapshot {
+            name: name(1),
+            tools,
+        };
+        let command = step.command().unwrap();
+        // A path inside another listed directory is archived once, through that directory.
+        assert!(command.contains("\ntpa .hermes\n") && !command.contains("config.yaml"));
+        assert!(command.contains("\ntck true claude doctor\n"));
+        assert!(step.mutating() && !Step::List.mutating());
+        assert!(step.approval().iter().any(|line| {
+            line == "hermes: ~/.hermes, the hermes.service unit file, the hermes command"
+        }));
+    }
+
+    #[test]
+    fn only_plain_home_dot_paths_and_bundle_units_pass() {
+        for path in [
+            "~/.labagent",
+            "~/.claude.json",
+            "~/.config/Antigravity/",
+            "~/.a/b-c/d_e.f",
+        ] {
+            assert!(valid_path(path), "{path}");
+        }
+        let long = format!("~/.{}", "a".repeat(MAX_PATH_BYTES));
+        for path in [
+            "",
+            "~",
+            "~/",
+            "~/labagent",
+            "~/.",
+            "~/..",
+            "~/../etc",
+            "~/.labagent/../.ssh",
+            "~/.labagent/./x",
+            "~/.labagent//x",
+            "~/.labagent/*",
+            "~/.herme?",
+            "~/.labagent/[a]",
+            "~/.labagent x",
+            "~/.labagent\tx",
+            "~/.labagent\nx",
+            "~/.labagent\0",
+            "~/.labagent;id",
+            "~/.labagent|id",
+            "~/.labagent&",
+            "~/.$HOME",
+            "~/.`id`",
+            "~/.\"x\"",
+            "~/.'x'",
+            "~/.x<y",
+            "~/.x>y",
+            "~/.x(y)",
+            "~/.x{y}",
+            "~/.x!",
+            "~/.x#",
+            "~/.x~",
+            "~/.x\\y",
+            "~/.é",
+            "~/.ssh",
+            "~/.ssh/authorized_keys",
+            "~/.farseed/restore-points",
+            "~/.gnupg/",
+            "~/.config",
+            "~/.local/",
+            "~/.local/bin/labagent",
+            "~/.profile",
+            "~/.bashrc",
+            ".labagent",
+            "/home/farseed/.labagent",
+            "/etc/systemd/system/labagent.service",
+            "/etc/ssh/sshd_config",
+            "/etc/sudoers",
+            "/etc/sudoers.d/farseed",
+            "/etc/nftables.conf",
+            "/etc/network/interfaces",
+            "/etc/netplan/50-cloud-init.yaml",
+            "/etc/iptables/rules.v4",
+            "/etc/ufw/ufw.conf",
+            "/etc/hosts",
+            "/etc/resolv.conf",
+            long.as_str(),
+        ] {
+            assert!(!valid_path(path), "{path:?}");
+            let refused = Step::Snapshot {
+                name: name(1),
+                tools: vec![tool("labagent", &[path], None, None)],
+            };
+            assert!(refused.command().is_err(), "{path:?}");
+        }
+        for unit in ["hermes.service", "openclaw.service", "demo-harness.service"] {
+            assert!(valid_unit(unit), "{unit}");
+        }
+        let long = format!("{}.service", "a".repeat(64));
+        for unit in [
+            "labagent",
+            ".service",
+            "labagent.timer",
+            "Hermes.service",
+            "labagent .service",
+            "labagent;id.service",
+            "../labagent.service",
+            "her*.service",
+            "ssh.service",
+            "sshd.service",
+            "ssh-agent.service",
+            "sudo.service",
+            "networking.service",
+            "systemd-networkd.service",
+            "systemd-resolved.service",
+            "NetworkManager.service",
+            "networkmanager.service",
+            "wpa_supplicant.service",
+            "nftables.service",
+            "iptables.service",
+            "ufw.service",
+            "firewalld.service",
+            long.as_str(),
+        ] {
+            assert!(!valid_unit(unit), "{unit:?}");
+            let refused = Step::Snapshot {
+                name: name(1),
+                tools: vec![tool("labagent", &["~/.labagent"], Some(unit), None)],
+            };
+            assert!(refused.command().is_err(), "{unit:?}");
+        }
+    }
+
+    #[test]
+    fn every_other_parameter_is_refused_before_any_command_exists() {
+        let with = |change: fn(&mut Tool)| {
+            let mut changed = agent();
+            change(&mut changed);
+            Step::Snapshot {
+                name: name(1),
+                tools: vec![changed],
+            }
+        };
+        assert!(with(|_| ()).command().is_ok());
+        let refused: [fn(&mut Tool); 12] = [
+            |tool| tool.id = "labagent;id".into(),
+            |tool| tool.id = "Hermes".into(),
+            |tool| tool.paths.clear(),
+            |tool| tool.paths = (0..=MAX_PATHS).map(|at| format!("~/.p{at}")).collect(),
+            |tool| tool.local_bin = Some("../bin/sh".into()),
+            |tool| tool.npm = Some("labagent; id".into()),
+            |tool| tool.npm = Some("@scope".into()),
+            |tool| tool.checks = owned(&["labagent --version; rm -rf /"]),
+            |tool| tool.checks = owned(&["sh --version"]),
+            |tool| tool.checks = owned(&["labagent"]),
+            |tool| tool.checks = owned(&["labagent a b c d"]),
+            |tool| tool.advisory = owned(&["labagent doctor"]),
+        ];
+        for (index, change) in refused.into_iter().enumerate() {
+            assert!(with(change).command().is_err(), "case {index}");
+        }
+        for check in [
+            "labagent --version && id",
+            "labagent $(id)",
+            "labagent  --version",
+            "labagent --Version",
+            "labagent -v",
+            "labagent config ../check",
+            "labagent --version ",
+        ] {
+            assert!(!valid_check(check, "labagent"), "{check:?}");
+        }
+        assert!(valid_package("@openai/codex") && valid_package("openclaw"));
+        for bad in [
+            "",
+            "20270115T080000Z-0000000",
+            "20270230T080000Z-00000000",
+            "20270115T250000Z-00000000",
+            "20270115T080000Z-0000000G",
+            "20270115T080000Z_00000000",
+            "../../../../../../../etc/x",
+        ] {
+            assert!(!valid_name(bad), "{bad:?}");
+            let refused = Step::Snapshot {
+                name: bad.into(),
+                tools: vec![agent()],
+            };
+            assert!(refused.command().is_err(), "{bad:?}");
+        }
+        // Two tools never share a path, a unit or an id.
+        let shared = |second: Tool| {
+            Step::Snapshot {
+                name: name(1),
+                tools: vec![agent(), second],
+            }
+            .command()
+        };
+        assert!(shared(tool("other", &["~/.labagent/skills"], None, None)).is_err());
+        assert!(shared(tool("other", &["~/.o"], Some("labagent.service"), None)).is_err());
+        assert!(shared(agent()).is_err());
+        assert!(shared(tool("other", &["~/.o"], None, None)).is_ok());
+        assert!(Step::Prune { keep: 0 }.command().is_err());
+        assert!(Step::Prune { keep: KEEP + 1 }.command().is_err());
+        assert!(Step::Prune { keep: KEEP }.command().is_ok());
+    }
+
+    #[test]
+    fn point_names_are_utc_and_sort_by_time() {
+        assert_eq!(point_name(0, [0; 4]), "19700101T000000Z-00000000");
+        assert_eq!(
+            point_name(951_782_399, [0xab; 4]),
+            "20000228T235959Z-abababab"
+        );
+        assert_eq!(
+            point_name(951_782_400, [1, 2, 3, 4]),
+            "20000229T000000Z-01020304"
+        );
+        assert_eq!(
+            point_name(1_798_761_599, [0; 4]),
+            "20261231T235959Z-00000000"
+        );
+        assert!(valid_name(&point_name(u64::MAX, [0xff; 4])));
+        assert!(name(1) < name(2));
+    }
+
+    #[test]
+    fn a_manifest_is_accepted_only_whole() {
+        let good = manifest(&name(1));
+        let json = serde_json::to_string(&good).unwrap();
+        assert_eq!(Manifest::parse(&json), Ok(good.clone()));
+        let refused: [(&str, &str); 10] = [
+            (FORMAT, "farseed-restore-point-v2"),
+            ("\"kind\":\"manual\"", "\"kind\":\"manual\",\"extra\":1"),
+            ("abababab", "ABABABAB"),
+            ("~/.labagent", "~/.ssh"),
+            ("~/.labagent", "/etc/sudoers"),
+            ("labagent.service", "sshd.service"),
+            ("labagent.tar", "other.tar"),
+            ("\"bytes\":10240", "\"bytes\":1000000000000000"),
+            ("2027-01-15T08:00:01Z", "2027-13-15T08:00:01Z"),
+            ("Lab Agent v1.2.3 (lab)", "$(id)"),
+        ];
+        for (from, to) in refused {
+            assert!(json.contains(from));
+            assert!(Manifest::parse(&json.replace(from, to)).is_err(), "{to}");
+        }
+        assert!(Manifest::parse(&json.replace(&name(1), "latest")).is_err());
+        assert!(Manifest::parse(&format!("{json}{}", " ".repeat(MAX_MANIFEST_BYTES))).is_err());
+        // A restore names its own point, another safety point, and tools with a recipe.
+        let point = good;
+        assert!(restore(&point, &name(2), None).command().is_ok());
+        assert!(restore(&point, &name(1), None).command().is_err());
+        let mut other = point.clone();
+        other.name = name(3);
+        let mismatched = Step::Restore {
+            name: name(1),
+            safety: name(2),
+            point: other.clone(),
+            tools: vec![agent()],
+            resume: None,
+        };
+        assert!(mismatched.command().is_err());
+        other.tools[0].id = "unknown".into();
+        other.tools[0].archive = "unknown.tar".into();
+        other.tools[0].local_bin = None;
+        other.tools[0].checks.clear();
+        assert!(other.validate().is_ok());
+        assert!(restore(&other, &name(2), None).command().is_err());
+        // Only a pre-rollback point with the safety name resumes.
+        let mut safety = manifest(&name(2));
+        assert!(
+            restore(&point, &name(2), Some(safety.clone()))
+                .command()
+                .is_err()
+        );
+        safety.kind = Kind::PreRollback;
+        assert!(restore(&point, &name(2), Some(safety)).command().is_ok());
+    }
+
+    #[test]
+    fn the_largest_step_fits_one_job_launch() {
+        // Every field at its longest: five tools, each with four paths, a unit, a command, an npm
+        // package and three checks, restored onto an existing safety point.
+        let tools: Vec<Tool> = (0..MAX_TOOLS)
+            .map(|at| {
+                let binary = format!("b{at}{}", "a".repeat(30));
+                Tool {
+                    id: format!("t{at}{}", "a".repeat(30)),
+                    paths: (0..MAX_PATHS)
+                        .map(|index| format!("~/.{at}{index}{}", "a".repeat(MAX_PATH_BYTES - 5)))
+                        .collect(),
+                    service: Some(format!("u{at}{}.service", "a".repeat(61))),
+                    npm: Some(format!("@s{at}/{}", "a".repeat(60))),
+                    checks: (0..MAX_CHECKS)
+                        .map(|index| {
+                            let word = format!("--c{index}{}", "a".repeat(14));
+                            format!("{binary} {word} {word} {word}")
+                        })
+                        .collect(),
+                    local_bin: Some(binary),
+                    advisory: Vec::new(),
+                }
+            })
+            .collect();
+        let saved = |point: &str, kind: Kind| Manifest {
+            format: FORMAT.into(),
+            name: point.into(),
+            created_utc: "2027-01-15T08:00:01Z".into(),
+            kind,
+            tools: tools
+                .iter()
+                .enumerate()
+                .map(|(at, tool)| SavedTool {
+                    id: tool.id.clone(),
+                    archive: format!("{}.tar", tool.id),
+                    sha256: "0".repeat(64),
+                    bytes: 1 << 40,
+                    files: 999_999_999_999_999,
+                    present: tool.paths.clone(),
+                    absent: Vec::new(),
+                    unit: tool.service.clone().map(|name| SavedUnit {
+                        name,
+                        file: true,
+                        enabled: true,
+                        active: true,
+                    }),
+                    local_bin: tool.local_bin.clone().map(|name| SavedBin {
+                        name,
+                        present: true,
+                        included: true,
+                        target: Some(format!("~/.t{at}{}", "a".repeat(MAX_PATH_BYTES - 5))),
+                    }),
+                    npm: tool.npm.clone().map(|package| SavedNpm {
+                        package,
+                        version: Some("1".repeat(40)),
+                    }),
+                    version: None,
+                    checks: Vec::new(),
+                })
+                .collect(),
+        };
+        let step = Step::Restore {
+            name: name(1),
+            safety: name(2),
+            point: saved(&name(1), Kind::Manual),
+            resume: Some(Box::new(saved(&name(2), Kind::PreRollback))),
+            tools: tools.clone(),
+        };
+        let command = step.command().unwrap();
+        assert!(command.len() > 15_000, "{}", command.len());
+        let launch = |bytes: &[u8]| {
+            crate::jobs::launch_size_with_elevation(
+                &"m".repeat(64),
+                bytes,
+                crate::jobs::Elevation::SudoNoninteractive,
+            )
+        };
+        assert!(crate::jobs::launch_fits(launch(command.as_bytes())));
+        assert!(crate::jobs::launch_fits(launch(&vec![
+            b'x';
+            MAX_COMMAND_BYTES
+        ])));
+    }
+
+    const LISTING: &str = "free 900000\nforeign 1\nleftover 0\nmore 0\n";
+
+    #[test]
+    fn only_the_steps_own_output_is_an_outcome() {
+        let failed =
+            |step: &Step, text: &str| matches!(step.outcome(0, text), Outcome::Failed { .. });
+        let listed = format!("rp list\n{LISTING}end list\n");
+        let Outcome::Listed { listing } = Step::List.outcome(0, &listed) else {
+            panic!("a plain listing reads");
+        };
+        assert_eq!(
+            (listing.free_kib, listing.foreign, listing.points.len()),
+            (900_000, 1, 0)
+        );
+        assert!(matches!(
+            Step::List.outcome(1, &listed),
+            Outcome::Failed { .. }
+        ));
+        for text in [
+            listed.trim_end().to_owned(),
+            listed.replace("end list\n", ""),
+            listed.replace("rp list", "rp prune"),
+            listed.replace("free 900000", "free -1"),
+            listed.replace("more 0\n", "more 0\nrm -rf /\n"),
+            format!("rp list\nsaved x 1 1 1\n{LISTING}end list\n"),
+            String::new(),
+        ] {
+            assert!(failed(&Step::List, &text), "{text:?}");
+        }
+        assert!(failed(&Step::Prune { keep: 5 }, &listed));
+        assert_eq!(
+            Step::List.outcome(0, "rp list\nrefused home\nend list\n"),
+            Outcome::Refused {
+                reason: Refusal::NoHome,
+                listing: None
+            }
+        );
+
+        // A point reads with its manifest; one whose manifest does not validate is damaged.
+        let point = manifest(&name(1));
+        let json = serde_json::to_string(&point).unwrap();
+        let read = |before: &str, json: &str, bytes: u64| {
+            let text = format!(
+                "rp list\n{LISTING}{before}point {}\narchive labagent.tar {bytes}\nmanifest {json}\nend list\n",
+                name(1)
+            );
+            let Outcome::Listed { listing } = Step::List.outcome(0, &text) else {
+                panic!("{text}");
+            };
+            listing
+        };
+        let interrupted = format!("interrupted {} {} swapping\n", name(1), name(2));
+        let good = read(&interrupted, &json, 10_240);
+        assert_eq!(
+            good.point(&name(1))
+                .map(|point| (point.verified, point.bytes)),
+            Some((true, 10_240))
+        );
+        assert_eq!(
+            good.interrupted.map(|state| state.phase),
+            Some(Phase::Swapping)
+        );
+        assert!(!read("", &json, 512).points[0].verified);
+        let damaged = read("", &json.replace("~/.labagent", "~/.ssh"), 10_240);
+        assert_eq!((damaged.points.len(), damaged.damaged), (0, 1));
+
+        // A restore answers for every check and unit it was given, and a verdict its own lines
+        // contradict is no verdict.
+        let step = restore(&point, &name(2), None);
+        let lines = format!(
+            "rp restore\nsafety {} fresh\ncheck labagent 0 1 1\ncheck labagent 1 1 1\nunit labagent.service 1 1 1 1\nverdict verified\n{LISTING}end restore\n",
+            name(2)
+        );
+        let Outcome::Restored {
+            verdict,
+            checks,
+            units,
+            ..
+        } = step.outcome(0, &lines)
+        else {
+            panic!("a complete restore reads");
+        };
+        assert_eq!(verdict, Verdict::Verified);
+        assert_eq!(checks[1].command, "labagent config check");
+        assert!(checks[1].required && checks[1].passed && units[0].active);
+        for (from, to) in [
+            ("check labagent 1 1 1\n", ""),
+            ("check labagent 1 1 1", "check labagent 1 0 1"),
+            ("check labagent 1 1 1", "check labagent 1 1 0"),
+            (
+                "unit labagent.service 1 1 1 1",
+                "unit labagent.service 0 1 1 1",
+            ),
+            ("unit labagent.service 1 1 1 1", "unit sshd.service 1 1 1 1"),
+            ("fresh", "reused"),
+            ("verdict verified", "verdict partial"),
+            ("verdict verified\n", ""),
+        ] {
+            assert!(failed(&step, &lines.replace(from, to)), "{to:?}");
+        }
+        let reverted = lines
+            .replace("check labagent 1 1 1", "check labagent 1 0 1")
+            .replace("verdict verified", "verdict incomplete 1");
+        assert!(matches!(
+            step.outcome(0, &reverted),
+            Outcome::Restored {
+                verdict: Verdict::Incomplete { reverted: true },
+                ..
+            }
+        ));
+        let low = format!("rp restore\nrefused lowdisk 100 5000\n{LISTING}end restore\n");
+        assert!(matches!(
+            step.outcome(0, &low),
+            Outcome::Refused {
+                reason: Refusal::LowDisk {
+                    free_kib: 100,
+                    need_kib: 5000
+                },
+                listing: Some(_)
+            }
+        ));
+    }
+
+    // The scripts run for real below, as the job wrapper runs them: `sh` on the step's text. The
+    // login user's home is a temporary directory a `getent` stand-in answers with, and stand-ins
+    // for systemctl and npm keep their state in files.
+    struct Lab {
+        root: PathBuf,
+    }
+
+    const GETENT: &str = "#!/bin/sh\necho \"lab:x:1000:1000::$LAB_HOME:/bin/sh\"\n";
+    const SYSTEMCTL: &str = r#"#!/bin/sh
+d=${LAB_STATE:?}
+if [ "$1" = daemon-reload ]; then [ ! -f "$d/die-at-reload" ] || kill -9 $PPID; exit 0; fi
+u=${2:?}
+case $1 in
+is-active) if [ -f "$d/$u.active" ]; then echo active; else echo inactive; exit 3; fi ;;
+is-enabled) if [ -f "$d/$u.enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
+start) if PATH="$LAB_HOME/.local/bin:$PATH" "${u%.service}" config check >/dev/null 2>&1; then : > "$d/$u.active"; else rm -f "$d/$u.active"; exit 1; fi ;;
+stop) rm -f "$d/$u.active" ;;
+enable) : > "$d/$u.enabled" ;;
+disable) rm -f "$d/$u.enabled" ;;
+*) exit 2 ;;
+esac
+"#;
+    const AGENT: &str = r#"#!/bin/sh
+case "$*" in
+--version) echo "Lab Agent v1.2.3 (lab)" ;;
+"config check") grep -q '^model: good' "$HOME/.labagent/config.yaml" ;;
+*) exit 2 ;;
+esac
+"#;
+    const CLI: &str = "#!/bin/sh\necho \"labcli $(cat \"$LAB_STATE/npm-version\")\"\n";
+    const NPM: &str = r#"#!/bin/sh
+case $1 in
+ls) echo "+-- @lab/labcli@$(cat "$LAB_STATE/npm-version")" ;;
+prefix) echo "$LAB_STATE" ;;
+install) [ ! -f "$LAB_STATE/npm-offline" ] || exit 1; for a; do case $a in @lab/labcli@*) echo "${a##*@}" > "$LAB_STATE/npm-version" ;; esac; done ;;
+esac
+"#;
+    const FULL_DISK: &str = "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho '/dev/lab 1000000 900000 100000 90% /'\n";
+
+    impl Lab {
+        /// None where the scripts' tools are missing or the tests run as root.
+        fn new(case: &str) -> Option<Lab> {
+            let needs =
+                "command -v tar sha256sum timeout cmp readlink du df && [ \"$(id -u)\" != 0 ]";
+            let ready = Command::new("sh")
+                .args(["-c", needs])
+                .output()
+                .is_ok_and(|output| output.status.success());
+            if !ready {
+                return None;
+            }
+            let root =
+                std::env::temp_dir().join(format!("farseed-rp-{}-{case}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let lab = Lab { root };
+            for directory in [
+                "home/.labagent/skills",
+                "home/.local/bin",
+                "home/.labcli",
+                "stub",
+                "state",
+            ] {
+                fs::create_dir_all(lab.path(directory)).unwrap();
+            }
+            lab.write("home/.labagent/config.yaml", "model: good\n");
+            lab.write("home/.labagent/.env", "KEY=kept\n");
+            lab.write("home/.labagent/skills/note.md", "a skill\n");
+            lab.write("home/.labcli/config.toml", "model = \"good\"\n");
+            lab.write("state/npm-version", "1.0.0\n");
+            lab.write("state/labagent.service.active", "");
+            lab.write("state/labagent.service.enabled", "");
+            lab.script("home/.local/bin/labagent", AGENT);
+            for (stub, text) in [
+                ("getent", GETENT),
+                ("systemctl", SYSTEMCTL),
+                ("labcli", CLI),
+                ("npm", NPM),
+            ] {
+                lab.script(&format!("stub/{stub}"), text);
+            }
+            Some(lab)
+        }
+
+        fn path(&self, relative: &str) -> PathBuf {
+            self.root.join(relative)
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            fs::write(self.path(relative), text).unwrap();
+        }
+
+        fn script(&self, relative: &str, text: &str) {
+            self.write(relative, text);
+            fs::set_permissions(self.path(relative), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        fn text(&self, relative: &str) -> String {
+            fs::read_to_string(self.path(relative)).unwrap()
+        }
+
+        fn has(&self, relative: &str) -> bool {
+            self.path(relative).exists()
+        }
+
+        fn archive(&self, point: u8, tool: &str) -> PathBuf {
+            self.path("home/.farseed/restore-points")
+                .join(name(point))
+                .join(format!("{tool}.tar"))
+        }
+
+        fn tools(&self) -> Vec<Tool> {
+            vec![agent(), tool("labcli", &["~/.labcli/"], None, None)]
+        }
+
+        fn run(&self, step: &Step) -> Outcome {
+            let path = format!(
+                "{}:{}",
+                self.path("stub").display(),
+                std::env::var("PATH").unwrap()
+            );
+            let output = Command::new("sh")
+                .args(["-c", &step.command().unwrap()])
+                .env("PATH", path)
+                .env("HOME", self.path("home"))
+                .env("LAB_HOME", self.path("home"))
+                .env("LAB_STATE", self.path("state"))
+                .env_remove("SUDO_USER")
+                .output()
+                .unwrap();
+            let exit = output.status.code().map_or(137, |code| code as u32);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let outcome = step.outcome(exit, &stdout);
+            // A completed step always reads: the output shows which line did not.
+            assert!(
+                exit != 0 || !matches!(outcome, Outcome::Failed { .. }),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            outcome
+        }
+
+        fn snapshot(&self, number: u8) -> Manifest {
+            let step = Step::Snapshot {
+                name: name(number),
+                tools: self.tools(),
+            };
+            let Outcome::Saved {
+                verified: true,
+                listing,
+                ..
+            } = self.run(&step)
+            else {
+                panic!("the snapshot is saved and verified");
+            };
+            listing.point(&name(number)).unwrap().manifest.clone()
+        }
+
+        fn restore(&self, point: &Manifest, safety: u8, resume: Option<Manifest>) -> Outcome {
+            self.run(&Step::Restore {
+                name: point.name.clone(),
+                safety: name(safety),
+                point: point.clone(),
+                tools: self.tools(),
+                resume: resume.map(Box::new),
+            })
+        }
+
+        fn listing(&self) -> Listing {
+            self.run(&Step::List).listing().unwrap().clone()
+        }
+
+        /// What `break-config` and `break-binary` leave in the lab, plus a file an edit added.
+        fn break_agent(&self) {
+            self.write("home/.labagent/config.yaml", "model: invalid\n");
+            self.write("home/.labagent/added-later", "new\n");
+            fs::remove_file(self.path("home/.local/bin/labagent")).unwrap();
+            fs::remove_file(self.path("state/labagent.service.active")).unwrap();
+        }
+
+        fn assert_good(&self) {
+            assert_eq!(self.text("home/.labagent/config.yaml"), "model: good\n");
+            assert_eq!(self.text("home/.labagent/.env"), "KEY=kept\n");
+            assert_eq!(self.text("home/.local/bin/labagent"), AGENT);
+            assert!(!self.has("home/.labagent/added-later"));
+            assert!(self.has("state/labagent.service.active"));
+        }
+
+        fn assert_broken(&self) {
+            assert_eq!(self.text("home/.labagent/config.yaml"), "model: invalid\n");
+            assert!(self.has("home/.labagent/added-later"));
+            assert!(!self.has("home/.local/bin/labagent"));
+            assert!(!self.has("state/labagent.service.active"));
+        }
+    }
+
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn sha256(path: &Path) -> String {
+        hex::encode(Sha256::digest(fs::read(path).unwrap()))
+    }
+
+    #[test]
+    fn a_snapshot_is_listed_verified_with_the_archives_own_hash() {
+        let Some(lab) = Lab::new("snapshot") else {
+            return;
+        };
+        assert_eq!(lab.listing().points, Vec::new());
+        let saved = lab.snapshot(1);
+        let listing = lab.listing();
+        let point = listing.point(&name(1)).unwrap();
+        assert!(point.verified && point.manifest == saved && listing.foreign == 0);
+        let directory = lab.archive(1, "labagent").parent().unwrap().to_owned();
+        let mode = fs::metadata(directory).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let labagent = &saved.tools[0];
+        assert_eq!(labagent.sha256, sha256(&lab.archive(1, "labagent")));
+        assert_eq!(labagent.present, ["~/.labagent"]);
+        assert_eq!(labagent.version.as_deref(), Some("Lab Agent v1.2.3 (lab)"));
+        assert!(labagent.checks.iter().all(|check| check.passed) && labagent.checks.len() == 2);
+        let unit = labagent.unit.as_ref().unwrap();
+        assert!(unit.active && unit.enabled);
+        assert_eq!(
+            labagent.local_bin.as_ref().map(|bin| bin.included),
+            Some(true)
+        );
+        let npm = saved.tools[1].npm.as_ref().unwrap();
+        assert_eq!(npm.version.as_deref(), Some("1.0.0"));
+        assert_eq!(saved.kind, Kind::Manual);
+        // The name is taken now: a second attempt changes nothing and shows the point.
+        let again = lab.run(&Step::Snapshot {
+            name: name(1),
+            tools: lab.tools(),
+        });
+        assert!(matches!(
+            again,
+            Outcome::Refused {
+                reason: Refusal::Exists,
+                listing: Some(_)
+            }
+        ));
+    }
+
+    #[test]
+    fn a_rollback_restores_the_bytes_and_undo_returns_the_broken_state() {
+        let Some(lab) = Lab::new("rollback") else {
+            return;
+        };
+        let saved = lab.snapshot(1);
+        let before = sha256(&lab.archive(1, "labagent"));
+        lab.break_agent();
+        let Outcome::Restored {
+            verdict,
+            checks,
+            units,
+            listing,
+            ..
+        } = lab.restore(&saved, 2, None)
+        else {
+            panic!("the rollback completes");
+        };
+        assert_eq!(verdict, Verdict::Verified);
+        assert!(checks.iter().all(|check| check.passed && check.required));
+        assert!(units[0].active && units[0].enabled);
+        lab.assert_good();
+        assert_eq!(sha256(&lab.archive(1, "labagent")), before);
+        assert!(listing.interrupted.is_none() && listing.leftover == 0);
+        // The pre-rollback point holds the broken state, and restoring it is the undo.
+        let safety = listing.point(&name(2)).unwrap();
+        assert!(safety.verified && safety.manifest.kind == Kind::PreRollback);
+        let broken = &safety.manifest.tools[0];
+        assert_eq!(
+            broken.local_bin.as_ref().map(|bin| bin.present),
+            Some(false)
+        );
+        assert!(broken.checks.iter().all(|check| !check.passed));
+        let Outcome::Restored {
+            verdict, checks, ..
+        } = lab.restore(&safety.manifest, 3, None)
+        else {
+            panic!("the undo completes");
+        };
+        assert_eq!(verdict, Verdict::Verified);
+        let mut labagent = checks.iter().filter(|check| check.tool == "labagent");
+        assert!(labagent.all(|check| !check.passed && !check.required));
+        lab.assert_broken();
+    }
+
+    #[test]
+    fn a_corrupt_archive_refuses_and_changes_nothing() {
+        let Some(lab) = Lab::new("corrupt") else {
+            return;
+        };
+        let saved = lab.snapshot(1);
+        lab.break_agent();
+        let mut bytes = fs::read(lab.archive(1, "labagent")).unwrap();
+        bytes[600] ^= 1;
+        fs::write(lab.archive(1, "labagent"), bytes).unwrap();
+        let Outcome::Refused {
+            reason: Refusal::Corrupt,
+            listing: Some(listing),
+        } = lab.restore(&saved, 2, None)
+        else {
+            panic!("a changed archive refuses");
+        };
+        assert_eq!(listing.points.len(), 1);
+        lab.assert_broken();
+        let missing = lab.restore(&manifest(&name(9)), 2, None);
+        assert!(matches!(
+            missing,
+            Outcome::Refused {
+                reason: Refusal::NoPoint,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn prune_keeps_the_newest_and_leaves_foreign_entries() {
+        let Some(lab) = Lab::new("prune") else {
+            return;
+        };
+        for number in 1..=7 {
+            lab.snapshot(number);
+        }
+        let base = lab.path("home/.farseed/restore-points");
+        fs::create_dir(base.join("my-notes")).unwrap();
+        fs::write(base.join("my-notes/keep.txt"), "mine").unwrap();
+        // A directory with a point's name but no manifest is not one of ours either.
+        fs::create_dir(base.join(name(0))).unwrap();
+        fs::create_dir(base.join(format!(".staging-{}", name(8)))).unwrap();
+        let Outcome::Pruned { removed, listing } = lab.run(&Step::Prune { keep: KEEP }) else {
+            panic!("the prune completes");
+        };
+        assert_eq!(removed, [name(1), name(2)]);
+        let kept: Vec<&str> = listing
+            .points
+            .iter()
+            .map(|point| point.manifest.name.as_str())
+            .collect();
+        assert_eq!(kept, [name(7), name(6), name(5), name(4), name(3)]);
+        assert_eq!((listing.foreign, listing.leftover), (2, 0));
+        assert!(base.join("my-notes/keep.txt").exists() && base.join(name(0)).exists());
+    }
+
+    #[test]
+    fn a_full_disk_refuses_the_snapshot_and_writes_nothing() {
+        let Some(lab) = Lab::new("disk") else {
+            return;
+        };
+        let saved = lab.snapshot(1);
+        lab.script("stub/df", FULL_DISK);
+        let step = Step::Snapshot {
+            name: name(2),
+            tools: lab.tools(),
+        };
+        let Outcome::Refused {
+            reason: Refusal::LowDisk { free_kib, need_kib },
+            listing: Some(listing),
+        } = lab.run(&step)
+        else {
+            panic!("a full disk refuses");
+        };
+        assert!(free_kib == 100_000 && need_kib > 0);
+        assert_eq!(
+            (listing.points.len(), listing.leftover, listing.free_kib),
+            (1, 0, 100_000)
+        );
+        // The same holds for the safety point a rollback saves first.
+        lab.break_agent();
+        assert!(matches!(
+            lab.restore(&saved, 3, None),
+            Outcome::Refused {
+                reason: Refusal::LowDisk { .. },
+                ..
+            }
+        ));
+        lab.assert_broken();
+    }
+
+    #[test]
+    fn an_interrupted_restore_is_listed_and_converges_on_its_safety_point() {
+        let Some(lab) = Lab::new("interrupted") else {
+            return;
+        };
+        let saved = lab.snapshot(1);
+        lab.break_agent();
+        // The step dies after the paths were swapped, before units and checks.
+        lab.write("state/die-at-reload", "");
+        assert!(matches!(
+            lab.restore(&saved, 2, None),
+            Outcome::Failed { .. }
+        ));
+        let listing = lab.listing();
+        assert_eq!(
+            listing.interrupted,
+            Some(Interrupted {
+                point: name(1),
+                safety: name(2),
+                phase: Phase::Swapping
+            })
+        );
+        assert_eq!(listing.leftover, 1);
+        assert!(listing.resumable(&name(3)).is_none());
+        let safety = listing.resumable(&name(1)).unwrap().clone();
+        assert_eq!(safety.name, name(2));
+        fs::remove_file(lab.path("state/die-at-reload")).unwrap();
+        // The second run reuses the safety point, so undo still means the state before the first.
+        let Outcome::Restored {
+            verdict, listing, ..
+        } = lab.restore(&saved, 2, Some(safety.clone()))
+        else {
+            panic!("the second restore completes");
+        };
+        assert_eq!(verdict, Verdict::Verified);
+        lab.assert_good();
+        assert!(listing.interrupted.is_none() && listing.leftover == 0);
+        assert_eq!(listing.points.len(), 2);
+        assert!(matches!(
+            lab.restore(&safety, 3, None),
+            Outcome::Restored {
+                verdict: Verdict::Verified,
+                ..
+            }
+        ));
+        lab.assert_broken();
+    }
+
+    #[test]
+    fn a_failed_check_puts_the_current_state_back_and_npm_is_reinstalled() {
+        let Some(lab) = Lab::new("revert") else {
+            return;
+        };
+        let saved = lab.snapshot(1);
+        // An upgrade moved the npm tool on and rewrote its settings: the rollback reinstalls.
+        lab.write("state/npm-version", "2.0.0\n");
+        lab.write("home/.labcli/config.toml", "model = \"newer\"\n");
+        let Outcome::Restored { verdict, npm, .. } = lab.restore(&saved, 2, None) else {
+            panic!("the rollback completes");
+        };
+        assert_eq!(verdict, Verdict::Verified);
+        assert_eq!(npm.len(), 1);
+        assert!(npm[0].installed && npm[0].package == "@lab/labcli" && npm[0].version == "1.0.0");
+        assert_eq!(lab.text("state/npm-version"), "1.0.0\n");
+        assert_eq!(lab.text("home/.labcli/config.toml"), "model = \"good\"\n");
+        // A reinstall that fails is reported, and the rest stands.
+        lab.write("state/npm-version", "2.0.0\n");
+        lab.write("state/npm-offline", "");
+        let Outcome::Restored { verdict, npm, .. } = lab.restore(&saved, 3, None) else {
+            panic!("the rollback completes");
+        };
+        assert_eq!(verdict, Verdict::Partial);
+        assert!(!npm[0].installed);
+        // A tool that no longer passes its check fails the rollback: the state from before it
+        // comes back, once.
+        lab.write("home/.labcli/config.toml", "model = \"newest\"\n");
+        fs::remove_file(lab.path("stub/labcli")).unwrap();
+        let Outcome::Restored {
+            verdict,
+            checks,
+            listing,
+            ..
+        } = lab.restore(&saved, 4, None)
+        else {
+            panic!("the rollback completes");
+        };
+        assert_eq!(verdict, Verdict::Incomplete { reverted: true });
+        assert!(
+            checks
+                .iter()
+                .any(|check| check.tool == "labcli" && check.required && !check.passed)
+        );
+        assert_eq!(lab.text("home/.labcli/config.toml"), "model = \"newest\"\n");
+        assert!(listing.interrupted.is_none() && listing.leftover == 0);
+    }
+}
