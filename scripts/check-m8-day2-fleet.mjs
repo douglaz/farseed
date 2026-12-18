@@ -103,9 +103,12 @@ await withBundleLab('m8-day2-fleet', async lab => {
     assert.deepEqual(await lab.toolPills(), verified, `${name}: every tool is verified`);
   }
   await toHome();
+  const enrollmentPill = `${card('relay-enrollment')} .pill`;
+  await wait(`document.querySelector(${JSON.stringify(enrollmentPill)})?.textContent === 'Unreachable'`,
+    'Home did not show the refused enrollment address as unreachable');
   const reach = name => `${servers[name].target.split(':')[0]} · Via relay ${relayHost}`;
   const fleet = {
-    'relay-enrollment': {health: 'Setup pending', reach: 'home-lab · Direct SSH', tools: 'No AI tools verified yet'},
+    'relay-enrollment': {health: 'Unreachable', reach: 'home-lab · Direct SSH', tools: 'No AI tools verified yet'},
     alpha: {...healthy, reach: reach('alpha')}, beta: {...healthy, reach: reach('beta')},
   };
   assert.deepEqual(await cards(), fleet, 'each server has its own card');
