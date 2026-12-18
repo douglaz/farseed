@@ -964,7 +964,14 @@ fn provisioning_fixed_and_custom_encrypted_same_identity_handoff_and_replay() {
         block_on(loaded.procurement_resume(&mut api, false)).unwrap();
         assert_eq!(loaded.poc_target("machine-a"), s.poc_target("machine-a"));
         assert_eq!(loaded.poc_target("machine-a").unwrap().host, "192.0.2.10");
-        assert_eq!(loaded.poc_public_keys("machine-a").unwrap(), before);
+        // The same keys, and the line to install carries this vault's tag.
+        let mut keys = loaded.poc_public_keys("machine-a").unwrap();
+        let tagged = keys.as_object_mut().unwrap().remove("tagged").unwrap();
+        assert_eq!(keys, before);
+        assert!(tagged.as_str().unwrap().starts_with(&format!(
+            "{} # farseed:device-",
+            before["authorized_keys"].as_str().unwrap()
+        )));
         assert_eq!(
             loaded.dispatch.approved_entries["machine-a"]
                 .approved
