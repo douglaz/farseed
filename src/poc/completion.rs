@@ -16,12 +16,91 @@ const SIGN_IN_COMMAND: &str = r#"(visit=$(curl -q --silent --show-error --locati
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Read {
-    Running { service: Service },
-    Enabled { service: Service },
+    Running {
+        service: Service,
+    },
+    Enabled {
+        service: Service,
+    },
     Listeners,
-    SignIn { url: String },
-    ControlCenter { hashes: [String; 2] },
+    SignIn {
+        url: String,
+    },
+    ControlCenter {
+        hashes: [String; 2],
+    },
+    /// Load, memory, disk and the bundle units' states, in one fixed script.
+    Vitals,
+    /// The last lines of one bundle unit's log.
+    UnitLog {
+        service: Unit,
+    },
 }
+
+/// The bundle's own units. A health or log read can name no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unit {
+    Hermes,
+    Openclaw,
+    DemoHarness,
+}
+impl Unit {
+    pub const ALL: [Unit; 3] = [Unit::Hermes, Unit::Openclaw, Unit::DemoHarness];
+    pub fn name(self) -> &'static str {
+        match self {
+            Unit::Hermes => "hermes",
+            Unit::Openclaw => "openclaw",
+            Unit::DemoHarness => "demo-harness",
+        }
+    }
+    pub fn parse(name: &str) -> Option<Unit> {
+        let name = name.strip_suffix(".service").unwrap_or(name);
+        Unit::ALL.into_iter().find(|unit| unit.name() == name)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitState {
+    pub unit: Unit,
+    pub active: bool,
+    pub enabled: bool,
+}
+
+pub const LOG_LINES: usize = 200;
+const LOG_LINE_CHARS: usize = 500;
+const FAILED_UNITS: usize = 16;
+
+// One connection reads everything a server card shows. Every word is fixed here.
+const VITALS_COMMAND: &str = r#"LC_ALL=C
+export LC_ALL
+read -r load rest < /proc/loadavg
+printf 'load %s\n' "$load"
+printf 'cores %s\n' "$(nproc)"
+while read -r key value rest; do
+case "$key" in
+MemTotal:) printf 'mem_total %s\n' "$value" ;;
+MemAvailable:) printf 'mem_available %s\n' "$value" ;;
+esac
+done < /proc/meminfo
+read -r up rest < /proc/uptime
+printf 'uptime %s\n' "${up%%.*}"
+read -r boot < /proc/sys/kernel/random/boot_id
+printf 'boot %s\n' "$boot"
+df -P -k / | { read -r header; read -r fs total used available rest; printf 'disk %s %s\n' "$total" "$available"; }
+systemctl --failed --no-legend 2>/dev/null | while read -r first second rest; do
+case "$first" in
+*.*) printf 'failed %s\n' "$first" ;;
+*) printf 'failed %s\n' "$second" ;;
+esac
+done | head -n {failed}
+for unit in {units}; do
+active=$(systemctl is-active "$unit.service" 2>/dev/null | head -n 1)
+enabled=$(systemctl is-enabled "$unit.service" 2>/dev/null | head -n 1)
+printf 'unit %s %s %s\n' "$unit" "${active:-unknown}" "${enabled:-unknown}"
+done
+printf 'end\n'"#;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Socket {
@@ -50,6 +129,23 @@ pub enum Observation {
         passed: bool,
         names: Vec<String>,
         checks_failed: bool,
+    },
+    /// Sizes are KiB; `load1` is the one-minute load in hundredths.
+    Vitals {
+        load1: u32,
+        cores: u32,
+        mem_total: u64,
+        mem_available: u64,
+        disk_total: u64,
+        disk_available: u64,
+        uptime_secs: u64,
+        boot_id: String,
+        failed_units: Vec<String>,
+        units: Vec<UnitState>,
+    },
+    UnitLog {
+        lines: Vec<String>,
+        truncated: bool,
     },
     Failed(String),
 }
@@ -80,6 +176,13 @@ impl Read {
             Self::ControlCenter { hashes } => format!(
                 "printf '%s  /etc/nixos/cc-rebuild.sh\\n%s  /etc/nixos/cc-check.sh\\n' {} {} | sha256sum -c --quiet && sh /etc/nixos/cc-check.sh done",
                 hashes[0], hashes[1]
+            ),
+            Self::Vitals => VITALS_COMMAND
+                .replace("{failed}", &FAILED_UNITS.to_string())
+                .replace("{units}", &Unit::ALL.map(Unit::name).join(" ")),
+            Self::UnitLog { service } => format!(
+                "journalctl -u {}.service -n {LOG_LINES} --no-pager -o short-iso",
+                service.name()
             ),
             Self::SignIn { url } => {
                 #[cfg(target_arch = "wasm32")]
@@ -148,9 +251,173 @@ impl Read {
                     checks_failed,
                 }
             }
+            Self::Vitals if exit == 0 => vitals(stdout).unwrap_or_else(|why| {
+                Observation::Failed(format!("The health reading was not understood: {why}"))
+            }),
+            Self::UnitLog { .. } if exit == 0 => unit_log(stdout),
+            Self::Vitals | Self::UnitLog { .. } => {
+                Observation::Failed(format!("The read exited with status {exit}"))
+            }
             _ => Observation::Failed(format!("Read {} exited with status {exit}", self.command())),
         }
     }
+    /// A read the page may ask for with no session approval: it changes nothing on the machine.
+    pub fn model_free(&self) -> bool {
+        matches!(self, Self::Vitals | Self::UnitLog { .. })
+    }
+}
+
+fn vitals(stdout: &str) -> Result<Observation, String> {
+    fn once<T>(slot: &mut Option<T>, value: Option<T>, name: &str) -> Result<(), String> {
+        if slot.is_some() {
+            return Err(format!("{name} repeats"));
+        }
+        *slot = Some(value.ok_or_else(|| format!("{name} is not a number"))?);
+        Ok(())
+    }
+    let number = |text: &str| {
+        (!text.is_empty() && text.len() <= 15 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    let (mut load1, mut cores, mut mem_total, mut mem_available) = (None, None, None, None);
+    let (mut disk, mut uptime_secs, mut boot_id) = (None, None, None);
+    let mut failed_units = Vec::new();
+    let mut units = Vec::new();
+    let mut lines = stdout.lines();
+    let mut ended = false;
+    for line in lines.by_ref() {
+        let mut words = line.split(' ');
+        let key = words.next().unwrap_or_default();
+        let fields: Vec<_> = words.collect();
+        match (key, fields.as_slice()) {
+            ("load", [value]) => {
+                let hundredths = value.split_once('.').and_then(|(whole, part)| {
+                    (part.len() == 2)
+                        .then(|| Some(number(whole)? * 100 + number(part)?))
+                        .flatten()
+                        .and_then(|value| u32::try_from(value).ok())
+                });
+                once(&mut load1, hundredths, "load")?;
+            }
+            ("cores", [value]) => once(
+                &mut cores,
+                number(value)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0),
+                "cores",
+            )?,
+            ("mem_total", [value]) => once(&mut mem_total, number(value), "mem_total")?,
+            ("mem_available", [value]) => once(&mut mem_available, number(value), "mem_available")?,
+            ("uptime", [value]) => once(&mut uptime_secs, number(value), "uptime")?,
+            ("disk", [total, available]) => once(
+                &mut disk,
+                number(total)
+                    .zip(number(available))
+                    .filter(|(total, available)| available <= total),
+                "disk",
+            )?,
+            ("boot", [value]) => once(
+                &mut boot_id,
+                (value.len() == 36
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || b == b'-'))
+                .then(|| (*value).to_owned()),
+                "boot",
+            )?,
+            ("failed", [name]) => {
+                if name.is_empty()
+                    || name.len() > 128
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"@_.:\\-".contains(&b))
+                    || failed_units.len() == FAILED_UNITS
+                {
+                    return Err("a failed unit's name is not a unit name".into());
+                }
+                failed_units.push((*name).to_owned());
+            }
+            ("unit", [name, active, enabled]) => {
+                let unit = Unit::ALL
+                    .into_iter()
+                    .find(|unit| unit.name() == *name)
+                    .filter(|unit| units.iter().all(|seen: &UnitState| seen.unit != *unit))
+                    .ok_or("a unit row names no bundle unit")?;
+                let word = |text: &str| {
+                    !text.is_empty()
+                        && text.len() <= 24
+                        && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                };
+                if !word(active) || !word(enabled) {
+                    return Err("a unit row has an unsupported state".into());
+                }
+                units.push(UnitState {
+                    unit,
+                    active: matches!(*active, "active" | "reloading"),
+                    enabled: matches!(*enabled, "enabled" | "enabled-runtime"),
+                });
+            }
+            ("end", []) => {
+                ended = true;
+                break;
+            }
+            _ => return Err("an unsupported row".into()),
+        }
+    }
+    if !ended || lines.next().is_some() || units.len() != Unit::ALL.len() {
+        return Err("the reading is incomplete".into());
+    }
+    let missing = "the reading is incomplete";
+    let (disk_total, disk_available) = disk.ok_or(missing)?;
+    let (mem_total, mem_available) = (mem_total.ok_or(missing)?, mem_available.ok_or(missing)?);
+    if mem_available > mem_total {
+        return Err("more memory is available than exists".into());
+    }
+    Ok(Observation::Vitals {
+        load1: load1.ok_or(missing)?,
+        cores: cores.ok_or(missing)?,
+        mem_total,
+        mem_available,
+        disk_total,
+        disk_available,
+        uptime_secs: uptime_secs.ok_or(missing)?,
+        boot_id: boot_id.ok_or(missing)?,
+        failed_units,
+        units,
+    })
+}
+
+/// The newest lines, each without terminal controls and cut to a width a phone can wrap.
+fn unit_log(stdout: &str) -> Observation {
+    let all: Vec<&str> = stdout.lines().collect();
+    let mut truncated = all.len() > LOG_LINES;
+    let lines = all[all.len().saturating_sub(LOG_LINES)..]
+        .iter()
+        .map(|line| {
+            let mut text = String::new();
+            let mut chars = line.chars().peekable();
+            let mut kept = 0;
+            while let Some(c) = chars.next() {
+                // A colour sequence is dropped whole, so no stray parameters remain.
+                if c == '\u{1b}' {
+                    if chars.next_if_eq(&'[').is_some() {
+                        while chars.next_if(|c| !('@'..='~').contains(c)).is_some() {}
+                        chars.next();
+                    }
+                    continue;
+                }
+                if kept == LOG_LINE_CHARS {
+                    truncated = true;
+                    break;
+                }
+                text.push(if c.is_control() { ' ' } else { c });
+                kept += 1;
+            }
+            text
+        })
+        .collect();
+    Observation::UnitLog { lines, truncated }
 }
 
 pub fn unstated(d: &Declaration) -> Option<&'static str> {
@@ -578,3 +845,6 @@ pub fn judge_with_files(
     }
     result
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod health_tests;

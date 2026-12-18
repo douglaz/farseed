@@ -1052,8 +1052,10 @@ fn request_context<S: Storage>(
                         serde_json::to_string(&declaration.listeners.inbound)
                             .map_err(|_| "inbound encoding")?
                     ),
-                    super::completion::Read::SignIn { .. } => {
-                        unreachable!("declaration reads have no URLs")
+                    super::completion::Read::SignIn { .. }
+                    | super::completion::Read::Vitals
+                    | super::completion::Read::UnitLog { .. } => {
+                        unreachable!("declaration reads have no URLs or health reads")
                     }
                     super::completion::Read::ControlCenter { .. } => {
                         "exit 0 and the last non-empty line starts with CHECKS done PASS".into()

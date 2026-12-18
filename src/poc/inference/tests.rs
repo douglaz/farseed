@@ -206,6 +206,9 @@ fn vendored_template_requests_have_headroom_with_full_history() {
                                 names: vec!["n".repeat(64); 8],
                                 checks_failed: true,
                             },
+                            Read::Vitals | Read::UnitLog { .. } => {
+                                unreachable!("handover reads only")
+                            }
                         })
                     })
                     .collect::<Vec<_>>();
