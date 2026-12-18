@@ -4107,6 +4107,10 @@ const start = ({quiet = false} = {}) => {
       if (worker === current && data.server_health.generation === current.generation) workspace.receiveHealth(data.server_health);
       return;
     }
+    if (data.restore_points) {
+      if (worker === current && data.restore_points.generation === current.generation) workspace.receivePoints(data.restore_points);
+      return;
+    }
     if (data.machine_file_download) {
       receiveFileDownload({...data.machine_file_download, id: `machine:${data.machine_file_download.machine}`, offer: data.machine_file_download.name}, current);
       return;

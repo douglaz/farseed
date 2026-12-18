@@ -264,3 +264,5 @@ button[data-armed] { border-color: var(--warn); color: var(--warn); }
 .switcher { position: absolute; z-index: 3; inset-inline: 12px; top: 100%; display: grid; gap: 6px; padding: 10px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
 .switcher button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; margin: 0; }
 .switcher [aria-current="true"] { border-color: var(--accent); }
+#m11-approve-lines { display: grid; gap: 6px; margin: 10px 0; padding-left: 1.2em; overflow-wrap: anywhere; }
+#m11-points-list li > span:first-child { overflow-wrap: anywhere; }

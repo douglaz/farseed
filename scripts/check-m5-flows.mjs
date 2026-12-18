@@ -399,6 +399,11 @@ const scenarios = {
       `tools follow their proof: ${JSON.stringify(tools)}`);
     for (const [action, prefix] of [['repair', 'Diagnose broken services'], ['health', 'Check this machine’s health']]) {
       tap(`[data-maintenance="${action}"]`, action);
+      // Repair can change verified tools, so a restore point is offered first; health only reads.
+      if (action === 'repair') {
+        check(q('#m11-approve').open && q('#m11-approve-title').textContent === 'Save a restore point first', 'repair offers a restore point first');
+        tap('#m11-approve-skip');
+      }
       expect('installing', `${action} plan`);
       const goal = q('#m2-goal-text').textContent;
       check(goal.startsWith(prefix) && goal.includes('hermes.service') && goal.includes('agy --version'), `${action} goal carries the recipes`);
@@ -510,6 +515,7 @@ const scenarios = {
     q('#m2-custom-goal').value = 'Use the staging profile.';
     tap('#m2-customize button[value="apply"]');
     await settled();
+    tap('#m11-approve-skip');
     expect('installing', 'machine-a manage plan');
     const goal = q('#m2-goal-text').textContent;
     check(goal.includes('Use the staging profile.') && !goal.includes('Codex'), 'the plan carries machine-a’s own choices');

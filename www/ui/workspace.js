@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {latestBackup, newSnapshot, provenTools, toolStates, validBackupStamp} from './recipes.js';
+import {latestBackup, newSnapshot, provenTools, restoreTools, toolStates, validBackupStamp} from './recipes.js';
 import {connectionProblem, pairCommand, parsePairingCode, validRelayUrl} from './pairing.js';
 
 const id = name => document.getElementById(name);
@@ -99,6 +99,48 @@ const severity = text => {
   const rank = order.indexOf(text);
   return rank >= 0 ? rank : text === 'Healthy' ? order.length + 1 : order.length;
 };
+
+// Restore points: how a saved point and a finished step read on the server's card.
+const pointWhen = text => {
+  const at = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)/.exec(text ?? '');
+  return at ? `${at[1]} ${at[2]} UTC` : 'unknown time';
+};
+const sizeText = bytes => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+const refusals = {
+  no_point: 'That restore point is no longer on the server. Nothing was changed.',
+  corrupt: 'That restore point is damaged on the server, so nothing was changed.',
+  exists: 'A restore point with that name already exists. Refresh the list.',
+  write_failed: 'The server could not write the restore point. Nothing was changed.',
+  no_home: 'The login user’s home folder was not found on the server.',
+  not_permitted: 'The restore point folder on the server is not a plain folder, so nothing was written.',
+};
+// What a finished step says: [pill, tone, sentence, offer to delete old points].
+function stepResult(outcome) {
+  if (outcome.kind === 'saved') {
+    return outcome.verified
+      ? ['Saved · verified', 'ok', `Restore point saved on this server (${sizeText(outcome.bytes)}, ${outcome.files} files) and read back.`]
+      : ['Saved · not verified', 'warn', 'The restore point was saved, but reading it back did not match. Save another one.'];
+  }
+  if (outcome.kind === 'refused') {
+    const reason = outcome.reason ?? {};
+    return reason.kind === 'low_disk'
+      ? ['Not saved', 'warn', `Only ${Math.floor(reason.free_kib / 1024)} MiB is free on this server, and a restore point is saved only while 200 MiB stays free. Delete old restore points to make room.`, true]
+      : ['Nothing changed', 'warn', refusals[reason.kind] ?? 'The server refused the step. Nothing was changed.'];
+  }
+  if (outcome.kind === 'restored') {
+    const verdict = outcome.verdict?.kind;
+    if (verdict === 'verified') return ['Rolled back · verified', 'ok', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'];
+    if (verdict === 'partial') return ['Rolled back · verified', 'ok', 'Everything is back and checked, except a tool version that npm could not reinstall.'];
+    const failed = (outcome.checks ?? []).filter(check => check.required && !check.passed).map(check => check.command);
+    return ['Rollback incomplete', 'err', `${failed.length ? `These checks failed: ${failed.join(', ')}. ` : ''}${outcome.verdict?.reverted
+      ? 'The server was put back as it was before the rollback.' : 'The server could not be put back as it was. Use Fix a problem.'}`];
+  }
+  if (outcome.kind === 'pruned') {
+    const count = outcome.removed?.length ?? 0;
+    return ['', '', count ? `${count} old restore point${count === 1 ? '' : 's'} deleted.` : 'There was nothing old to delete.'];
+  }
+  return ['', 'warn', 'The step’s result could not be read. The list is being read again.'];
+}
 
 function add(parent, tag, text, name) {
   const node = document.createElement(tag);
@@ -276,6 +318,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let healthQueue = [];
   let homeChecked = false;
   let log;
+  // Restore points: the vault's view of each server, requests in flight, each server's last
+  // step result, and the approval card that is open.
+  const points = new Map();
+  const pointRequests = new Map();
+  const pointResults = new Map();
+  const approveDialog = id('m11-approve');
+  let approval;
+  let lastSettle = 0;
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
   const draftGoal = () => draft && draft.machine === machine ? goalText(draft.action, draft.tools, draft.extra) : undefined;
@@ -518,17 +568,18 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   document.querySelectorAll('[data-maintenance]').forEach(button => button.addEventListener('click', () => {
     if (!ready || !target(machine) || work(machine).session) return;
     const action = button.dataset.maintenance;
+    // Work that can change verified tools starts from a restore point, unless it is declined.
+    const guarded = goal => {
+      if (!(provenIds(machine).length && openApproval({kind: 'snapshot', then: goal}))) beginWork(goal);
+    };
     if (action === 'bundle') {
       bundleDialog.showModal();
       bundleDialog.addEventListener('close', () => {
         if (bundleDialog.returnValue !== 'apply' || !ready) return;
-        setGoal('manage');
-        prepareWork();
+        guarded('manage');
       }, {once: true});
-    } else {
-      setGoal(action);
-      prepareWork();
-    }
+    } else if (action === 'repair') guarded(action);
+    else beginWork(action);
   }));
   bundleDialog.addEventListener('cancel', () => { bundleDialog.returnValue = ''; });
   for (const box of checkboxes) box.addEventListener('change', () => {
@@ -698,6 +749,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         healthQueue = [];
         homeChecked = false;
         log = undefined;
+        points.clear();
+        pointRequests.clear();
+        pointResults.clear();
+        closeApproval();
         relayBeforeCode = undefined;
         relayEdited = false;
         if (store.state === 'none') {
@@ -892,6 +947,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     lastTick = Date.now();
     if (view === 'machine-detail' && navigator.onLine && watched(machine) && due(machine)) checkHealth([machine]);
     else pumpHealth();
+    tickPoints();
     if (view === 'home' || view === 'machine-detail') render();
   }
   id('m11-check-now').addEventListener('click', () => checkHealth([machine]));
@@ -908,6 +964,127 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (!menu.hidden && !menu.contains(event.target) && !id('m4-header-name').contains(event.target)) menu.hidden = true;
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape') id('m11-switcher').hidden = true; });
+
+  // Restore points. Every step that changes a server is shown first on an approval card, runs
+  // as a fixed step with no AI request, and its result comes back from the vault's own record.
+  const provenIds = name => Object.keys(known(name).tools);
+  const pointsBusy = name => [...pointRequests.values()].some(item => item.machine === name && item.kind !== 'view');
+  function askPoints(name, ask, kind = ask.kind) {
+    const request = crypto.randomUUID();
+    pointRequests.set(request, {machine: name, kind, sent: Date.now()});
+    post?.({restore_points: {machine: name, request, ask}});
+    return request;
+  }
+  function closeApproval() {
+    approval = undefined;
+    if (approveDialog.open) approveDialog.close();
+  }
+  function beginWork(action) {
+    setGoal(action);
+    prepareWork();
+  }
+  function openApproval(next) {
+    if (!ready || !readable(machine) || pointsBusy(machine) || points.get(machine)?.unsettled) return false;
+    const want = next.kind === 'snapshot' ? {kind: 'snapshot', tools: restoreTools(provenIds(machine))}
+      : next.kind === 'restore' ? {kind: 'restore', name: next.name, tools: restoreTools(tools.map(tool => tool.id))} : {kind: 'prune'};
+    approval = {...next, machine, state: 'preview'};
+    approval.request = askPoints(machine, {kind: 'preview', want}, 'preview');
+    if (!approveDialog.open) approveDialog.showModal();
+    render();
+    return true;
+  }
+  const failApproval = text => { approval = {...approval, state: 'failed', error: text}; };
+  function settlePoints(name, data) {
+    const running = approval?.machine === name && approval.state === 'running' ? approval : undefined;
+    if (data.settled === 'done' && data.outcome) {
+      const result = stepResult(data.outcome);
+      if (data.outcome.kind !== 'listed') pointResults.set(name, result);
+      // A rollback changed what runs on the server: its health is read again.
+      if (data.outcome.kind === 'restored') checkHealth([name]);
+      if (!running) return;
+      const good = data.outcome.kind === 'pruned' || (data.outcome.kind === 'saved' && data.outcome.verified) ||
+        (data.outcome.kind === 'restored' && data.outcome.verdict?.kind !== 'incomplete');
+      if (!good) return failApproval(result[2]);
+      closeApproval();
+      if (running.then && machine === name && readable(name)) beginWork(running.then);
+      return;
+    }
+    const text = data.settled === 'not_run' ? 'The server was not reached, so nothing was changed. Try again.'
+      : data.settled === 'running' ? 'The step is still running on the server. This page checks again in a moment.'
+      : data.settled === 'unknown' ? 'The step’s result is unknown. The server’s restore points are being read again.'
+      : typeof data.error === 'string' && data.error.length < 240 ? data.error : 'No answer yet. This page checks again in a moment.';
+    if (running) failApproval(text);
+    pointResults.set(name, ['', 'warn', text]);
+  }
+  function receivePoints(data) {
+    const asked = pointRequests.get(data.request);
+    if (!asked || !ready) return;
+    pointRequests.delete(data.request);
+    if (data.view && typeof data.view === 'object') points.set(asked.machine, data.view);
+    if (asked.kind === 'preview') {
+      if (approval?.request === data.request) {
+        approval = Array.isArray(data.approval) && data.step
+          ? {...approval, state: 'ready', step: data.step, lines: data.approval.filter(line => typeof line === 'string')}
+          : {...approval, state: 'failed', error: typeof data.error === 'string' && data.error.length < 240 ? data.error : 'This step could not be prepared.'};
+      }
+    } else if (asked.kind !== 'view') settlePoints(asked.machine, data);
+    render();
+  }
+  // A step whose result never arrived is read back, and an unknown result is followed by a
+  // listing, without a tap: neither changes the server.
+  function tickPoints() {
+    const now = Date.now();
+    for (const [request, item] of pointRequests) {
+      if (Math.abs(now - item.sent) <= (['view', 'preview'].includes(item.kind) ? 30000 : 400000)) continue;
+      pointRequests.delete(request);
+      if (approval?.machine === item.machine && ['preview', 'running'].includes(approval.state)) {
+        failApproval('No answer yet. The step is checked again when this server is read.');
+      }
+      if (ready && target(item.machine)) askPoints(item.machine, {kind: 'view'});
+    }
+    const saved = points.get(machine);
+    if (view !== 'machine-detail' || !readable(machine) || pointsBusy(machine) || !(saved?.unsettled || saved?.relist) ||
+        Math.abs(now - lastSettle) < 15000) return;
+    lastSettle = now;
+    askPoints(machine, {kind: saved.unsettled ? 'recover' : 'list'});
+  }
+  id('m11-points-save').addEventListener('click', () => openApproval({kind: 'snapshot'}));
+  id('m11-points-prune').addEventListener('click', () => openApproval({kind: 'prune'}));
+  id('m11-points-undo').addEventListener('click', () => {
+    const last = points.get(machine)?.rollback;
+    if (last) openApproval({kind: 'restore', name: last.safety, undo: true});
+  });
+  id('m11-points-finish').addEventListener('click', () => {
+    const state = points.get(machine)?.interrupted;
+    if (state) openApproval({kind: 'restore', name: state.point});
+  });
+  id('m11-points-refresh').addEventListener('click', () => {
+    if (!ready || !readable(machine) || pointsBusy(machine) || points.get(machine)?.unsettled) return;
+    askPoints(machine, {kind: 'list'});
+    render();
+  });
+  id('m11-approve-yes').addEventListener('click', () => {
+    if (approval?.state !== 'ready' || !readable(approval.machine)) return;
+    approval = {...approval, state: 'running'};
+    askPoints(approval.machine, {kind: 'run', step: approval.step}, 'run');
+    render();
+  });
+  id('m11-approve-skip').addEventListener('click', () => {
+    if (!approval || approval.state === 'running') return;
+    const {then, machine: name} = approval;
+    closeApproval();
+    if (then && ready && machine === name && readable(name)) beginWork(then);
+    else render();
+  });
+  id('m11-approve-no').addEventListener('click', () => {
+    if (approval?.state === 'running') return;
+    closeApproval();
+    render();
+  });
+  approveDialog.addEventListener('cancel', event => {
+    if (approval?.state === 'running') event.preventDefault();
+    else approval = undefined;
+  });
 
   function serverStatus(name) {
     return healthStatus(savedStatus(name), healthView(name));
@@ -1073,6 +1250,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       button.disabled = !maintenance;
     }
     renderHealth(server, session);
+    renderPoints(server, session, initial);
     id('m8-backups').hidden = !server || initial;
     const backup = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)/.exec(known(machine).backup ?? '');
     id('m8-backup-latest').textContent = backup
@@ -1140,6 +1318,94 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     lines.hidden = !mine.lines?.length;
     for (const name of ['m11-log-end', 'm11-log-copy']) id(name).hidden = !mine.lines?.length;
     lines.scrollTop = lines.scrollHeight;
+  }
+
+  function renderPoints(server, session, initial) {
+    const card = id('m11-points');
+    const saved = server ? points.get(machine) : undefined;
+    const proven = server ? provenIds(machine) : [];
+    const rows = saved?.points ?? [];
+    card.hidden = !server || initial || !(proven.length || rows.length);
+    if (card.hidden) return;
+    const busy = pointsBusy(machine);
+    const stop = busy || Boolean(session) || !readable(machine) || Boolean(saved?.unsettled);
+    const result = pointResults.get(machine) ?? [];
+    const shown = JSON.stringify([machine, saved ?? null, proven, stop, busy, result]);
+    if (card.dataset.shown === shown) return;
+    card.dataset.shown = shown;
+    const [label, tone, text, offer] = result;
+    const state = id('m11-points-state');
+    state.replaceChildren();
+    if (label && !busy) pill(appendText(state, 'span', ''), label, tone);
+    appendText(state, 'span', `${label && !busy ? ' ' : ''}${saved?.unsettled ? 'Checking what the last step did on the server…'
+      : busy ? 'Working on the server…'
+      : text || (session ? 'A work session is open on this server. Restore points wait until it ends.'
+        : saved?.interrupted ? 'A rollback was interrupted. Finish it to leave the server in a known state.'
+        : rows.length ? `${rows.length}${saved.more ? ` of ${rows.length + saved.more}` : ''} on this server. Saving and rolling back are free: no AI request, no sats.`
+        : 'No restore point saved from this phone yet. Saving one is free: no AI request, no sats.')}`);
+    const list = id('m11-points-list');
+    list.replaceChildren();
+    for (const point of rows) {
+      const names = point.tools.map(tool => tools.find(item => item.id === tool)?.name ?? tool).join(', ');
+      const row = appendText(list, 'li', '');
+      row.dataset.point = point.name;
+      appendText(row, 'span', `${pointWhen(point.created_utc)}${point.before_rollback ? ' · before a rollback' : ''} · ${names} · ${sizeText(point.bytes)}`);
+      const side = appendText(row, 'span', '');
+      side.className = 'health-service';
+      pill(appendText(side, 'span', ''), point.verified ? 'Verified' : 'Not from this phone', point.verified ? 'ok' : '');
+      if (!point.verified) continue;
+      const button = appendText(side, 'button', 'Roll back');
+      button.type = 'button';
+      button.dataset.rollback = point.name;
+      button.disabled = stop;
+      button.setAttribute('aria-label', `Roll back to ${pointWhen(point.created_utc)}`);
+      button.addEventListener('click', () => openApproval({kind: 'restore', name: point.name}));
+    }
+    id('m11-points-save').disabled = stop || !proven.length;
+    const last = saved?.rollback;
+    const undo = id('m11-points-undo');
+    undo.hidden = !(last && last.verdict?.kind !== 'incomplete' && rows.some(point => point.name === last.safety && point.verified));
+    undo.disabled = stop;
+    const finish = id('m11-points-finish');
+    finish.hidden = !saved?.interrupted;
+    finish.disabled = stop;
+    const prune = id('m11-points-prune');
+    prune.hidden = !(offer || rows.length + (saved?.more ?? 0) > 5 || saved?.leftover);
+    prune.disabled = stop;
+    id('m11-points-refresh').disabled = stop;
+  }
+
+  function renderApproval() {
+    if (approval && approval.state !== 'running' && (!ready || approval.machine !== machine || view !== 'machine-detail')) approval = undefined;
+    if (!approval) {
+      if (approveDialog.open) approveDialog.close();
+      return;
+    }
+    const {kind, state, then, undo} = approval;
+    id('m11-approve-title').textContent = kind === 'snapshot' ? (then ? 'Save a restore point first' : 'Save a restore point')
+      : kind === 'restore' ? (undo ? 'Undo the rollback' : 'Roll back this server') : 'Delete old restore points';
+    const lines = id('m11-approve-lines');
+    const shown = JSON.stringify(approval.lines ?? []);
+    if (lines.dataset.shown !== shown) {
+      lines.dataset.shown = shown;
+      lines.replaceChildren();
+      for (const line of approval.lines ?? []) appendText(lines, 'li', line);
+    }
+    id('m11-approve-state').textContent = state === 'preview' ? 'Preparing the step…'
+      : state === 'ready' ? `${then ? 'If the next change goes wrong, one tap brings this state back. ' : ''}Free: no AI request and no sats.`
+      : state === 'running' ? (kind === 'snapshot' ? 'Saving on the server…' : kind === 'restore' ? 'Rolling back on the server. This can take a minute…' : 'Deleting on the server…')
+      : approval.error ?? '';
+    const yes = id('m11-approve-yes');
+    yes.textContent = kind === 'snapshot' ? (then ? 'Save and continue' : 'Save restore point')
+      : kind === 'restore' ? (undo ? 'Undo rollback now' : 'Roll back now') : 'Delete old restore points';
+    yes.hidden = state === 'failed';
+    yes.disabled = state !== 'ready';
+    const skip = id('m11-approve-skip');
+    skip.hidden = !then;
+    skip.disabled = state === 'running';
+    const no = id('m11-approve-no');
+    no.textContent = state === 'failed' ? 'Close' : 'Cancel';
+    no.disabled = state === 'running';
   }
 
   // The server named in the header opens a list of the others: one tap to switch.
@@ -1433,6 +1699,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       checkHealth(targets().map(server => server.machine).filter(watched));
     }
     if (screen === 'machine-detail' && watched(machine) && due(machine)) checkHealth([machine]);
+    // What the vault already knows of this server's restore points: nothing is sent to it.
+    if (screen === 'machine-detail' && ready && target(machine) && !points.has(machine) &&
+        ![...pointRequests.values()].some(item => item.machine === machine)) askPoints(machine, {kind: 'view'});
+    renderApproval();
     const steps = path === 'rent' ? rentSteps : pairSteps;
     const step = steps.indexOf(screen) + 1;
     id('m4-step').textContent = step ? `Step ${step} of ${steps.length}` : '';
@@ -1467,7 +1737,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
 
   return {
-    sync, render, workOutcome, receiveHealth, tick: tickHealth,
+    sync, render, workOutcome, receiveHealth, receivePoints, tick: tickHealth,
     selectedMachine() { return machine; },
     reviewPurchase() { path = 'rent'; reviewRequested = true; },
     approvePurchase(name) {

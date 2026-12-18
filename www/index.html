@@ -435,6 +435,19 @@
 <h2>Installed AI tools</h2>
 <ul id="m2-machine-tools" class="tool-status"></ul>
 </div>
+<div class="step" id="m11-points" hidden>
+<h2>Restore points</h2>
+<p class="hint">A restore point is a copy of your AI tools’ settings, service files and commands, kept on this server. It protects against a bad software or settings change, not against a lost disk, and it never changes SSH, network or firewall settings.</p>
+<p id="m11-points-state" role="status"></p>
+<ul id="m11-points-list" class="tool-status"></ul>
+<div class="quick-actions">
+<button id="m11-points-save" type="button">Save a restore point</button>
+<button id="m11-points-undo" type="button" hidden>Undo rollback</button>
+<button id="m11-points-finish" type="button" hidden>Finish rollback</button>
+<button id="m11-points-prune" type="button" hidden>Delete old restore points</button>
+<button id="m11-points-refresh" type="button">Refresh list</button>
+</div>
+</div>
 <details id="m8-backups"><summary>Settings backups</summary>
 <p id="m8-backup-latest"></p>
 <p class="hint">A backup copies your AI tools’ settings into a dated folder on this server. Take one before a risky change.</p>
@@ -488,6 +501,16 @@
 <p id="m8-remove-blocked" class="step-error" role="status"></p>
 <div class="sticky-cta"><button class="primary" id="m8-remove-confirm" type="button">Remove from list</button></div>
 </section>
+<dialog id="m11-approve" aria-labelledby="m11-approve-title">
+<h2 id="m11-approve-title"></h2>
+<ul id="m11-approve-lines"></ul>
+<p id="m11-approve-state" class="hint" role="status"></p>
+<div class="quick-actions">
+<button id="m11-approve-yes" type="button"></button>
+<button id="m11-approve-skip" type="button" hidden>Continue without saving</button>
+<button id="m11-approve-no" type="button">Cancel</button>
+</div>
+</dialog>
 <dialog id="m2-customize" aria-labelledby="m4-bundle-title">
 <h2 id="m4-bundle-title">Standard AI Bundle</h2>
 <fieldset><legend>Include at least one tool</legend>

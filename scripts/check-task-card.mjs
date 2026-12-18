@@ -310,6 +310,8 @@ function checkDemoPage() {
     check(checks() === 'done', 'selected machine keeps its result outside the recent task window');
     document.getElementById('m4-open-server').click();
     document.querySelector('[data-maintenance="repair"]').click();
+    // A server with verified tools is offered a restore point first; this plan goes on without one.
+    document.getElementById('m11-approve-skip').click();
     check(checks() === 'todo', 'a fresh repair plan does not reuse the selected machine’s old result');
     document.getElementById('m4-back').click();
     document.getElementById('m4-back').click();

@@ -5,6 +5,7 @@
 // `advisory` checks inform the report but can fail on a good install, so they never withdraw proof.
 // `localBin` is a command its installer puts in the login user's ~/.local/bin; `npm` tools need Node.
 // `settings` are the paths in the login user's home that a settings backup copies.
+// `npmPackage` is the package an npm tool is installed from.
 
 const recipeApprovals = 'Ask the operator before any sign-in, API key or credential entry, subscription or paid action; never read, print or copy secrets.';
 
@@ -22,7 +23,7 @@ export const recipes = [
   {
     id: 'openclaw', name: 'OpenClaw', role: 'messaging gateway assistant',
     docs: 'https://docs.openclaw.ai/install',
-    install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard', npm: true,
+    install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard', npm: true, npmPackage: 'openclaw',
     configure: 'Run its gateway as the login user with openclaw gateway run under the system unit openclaw.service, enabled at boot. Set gateway.mode to local and gateway.bind to loopback in openclaw.json. Use the absolute path to the login user’s openclaw executable in ExecStart.',
     upgrade: 'npm install -g openclaw@latest, then openclaw config validate.',
     preserve: ['~/.openclaw/openclaw.json', '~/.openclaw/workspace/', '~/.openclaw/'], settings: ['~/.openclaw/'],
@@ -41,7 +42,7 @@ export const recipes = [
   {
     id: 'codex', name: 'Codex', role: 'coding agent CLI',
     docs: 'https://developers.openai.com/codex/cli',
-    install: 'npm install -g @openai/codex', npm: true,
+    install: 'npm install -g @openai/codex', npm: true, npmPackage: '@openai/codex',
     configure: 'Install for the login user; leave sign-in to the operator.',
     upgrade: 'npm install -g @openai/codex@latest, then codex --version.',
     preserve: ['~/.codex/config.toml', '~/.codex/'], settings: ['~/.codex/'],
@@ -76,6 +77,13 @@ export const distros = [
 ];
 
 export const recipeFor = id => recipes.find(item => item.id === id);
+
+// What a restore point covers for these tools, in the closed form the fixed restore-point steps
+// take: names, home paths, a unit and the tool's own checks. No field is a command to run as is.
+export const restoreTools = ids => recipes.filter(item => ids.includes(item.id)).map(item => ({
+  id: item.id, paths: item.preserve, service: item.service ?? null, local_bin: item.localBin ?? null,
+  npm: item.npmPackage ?? null, checks: item.checks, advisory: item.advisory ?? [],
+}));
 
 const recipeBackup = 'Before editing any existing configuration or unit file, copy it to a timestamped backup next to it with cp -a. Use an unused FILE.bak-YYYYMMDDTHHMMSSZ name in UTC and keep every earlier backup. A re-run changes only what is missing or broken and never replaces user settings, keys or state. After an edit run the tool’s config check and, where applicable, start its service or restart it if it was running. If validation or activation fails, for each edited file restore that backup or remove the file if it was created by this change. Reload systemd and restore the previous service state where applicable, then report the rollback.';
 

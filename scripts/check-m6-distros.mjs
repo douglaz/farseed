@@ -125,6 +125,7 @@ async function day2(lab, page, machine, distro, faults) {
 
   previous = await lab.taskIds(distro, repair);
   await page.tap('[data-maintenance=repair]');
+  await page.tap('#m11-approve-skip');
   await page.screen('installing');
   await startUntil(distro, `document.querySelector(${JSON.stringify(approve)})?.checkVisibility()`, `${distro}: no repair approval`);
   const question = await page.evaluate("document.querySelector('[data-operator-question]').textContent");

@@ -66,6 +66,7 @@ await withBundleLab('m5-bundle', async lab => {
     await page.screen('machine-detail');
     const previous = await lab.taskIds('machine-a', repair);
     await page.tap('[data-maintenance=repair]');
+    await page.tap('#m11-approve-skip');
     await page.screen('installing');
     const approve = '[data-operator-choice][data-choice="Approve repair"]';
     await startUntil('machine-a', `document.querySelector(${JSON.stringify(approve)})?.checkVisibility()`, `${fault}: no repair approval`);
