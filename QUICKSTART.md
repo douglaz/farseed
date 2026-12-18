@@ -123,6 +123,8 @@ With several machines, each card in **Your machines** shows the machine's health
 
 `node scripts/check-m11-health-rollback.mjs` is the health and rollback drill, on disposable Debian, Ubuntu and Arch servers behind one local relay. It checks that Home shows each server's load, memory, disk and services from fixed read-only commands, with no task, no session, no credit and no model request; that a wrong host key is refused, an old reading is greyed, a stopped service turns only its own server to Needs attention with a log that can be read and copied, and a switched-off server is Unreachable. It measures the routine report with four and with eight saved servers. It then installs the bundle, lets Manage tools save a restore point first, breaks the settings and removes a binary, and rolls back in one tap to byte-identical files and a running service; undoes that; is refused a save on a full disk; prunes seven points to five; and cuts the connection in the middle of a rollback, which is read back from its recorded job and never sent twice.
 
+`node scripts/check-m12-devices-offline.mjs` is the devices and offline drill, with two browser profiles and two disposable servers behind one local relay. It installs the bundle on one server as the measure, then on the other: an approval tapped offline waits under the offline banner with Cancel and is sent once when the network returns; the server freezes in the middle of a command, the page drops the silent link after about 45 seconds, the network is cut, and when it returns the task is read again at once and finishes with one job record per command and the same number of model requests. It then gives a server a new host key, which is refused with no way to trust it until a fresh pairing code re-pairs it side by side; rotates the first profile's key on the other server; has the second profile ask for access with a `farseed-access-v1:` code that the first adds on both servers; and revokes it, at once on one server and on the other once its connector is back. Lines in `authorized_keys` without a Farseed tag stay byte-identical throughout.
+
 `node scripts/check-m3-day2.mjs` pairs the disposable Docker machine, delivers its demo service, breaks the port configuration, and approves and verifies a repair. It runs a fresh health check and checks container cleanup. The lab simulates charges and uses 0 sat.
 
 ### Keep a way back to your servers
@@ -134,6 +136,16 @@ On a new phone, or after **Forgot passphrase?** and **Start over on this phone**
 A restore brings back the servers on the list and nothing else. AI credit, the provider account and past tasks stay only in the original browser, and a restored vault cannot add a new server yet. A recovery phrase with no server list restores nothing.
 
 A wrong passphrase on the unlock screen says so and lets you try again; nothing is erased. The passphrase cannot be reset: **Forgot passphrase?** explains this and erases the local vault only after a second press on **Erase local vault**.
+
+### More than one device, new keys and going offline
+
+**Vault settings** has **Devices**. **Show devices on my servers** reads each server's `authorized_keys` and lists the lines Farseed added, each tagged `# farseed:<device>:<fingerprint>`. This device's own line has no Revoke button. Lines without a tag are counted and never changed.
+
+To add a second phone or laptop, export the server list on the first device. On the new device, open **Request access from an existing device**, paste the list, compare the fingerprints, save the servers, name the device and copy the `farseed-access-v1:` code it makes. On the first device, paste that code under **Add a device**, check the servers and keys it names and approve. Each server gets one tagged line for the new device. If the new device has a relay key of its own, the page shows the `[[client]]` entry your relay operator adds, with the `farseed-relay check-config` command to check it; if both devices use the deployment's relay key, it says the relay needs no change. **Revoke** removes a device's lines from every server that answers. A server that is offline gets the removal when it next answers a health check.
+
+On a server's page, **Access & keys** has **Rotate this device's key**: the new key is added and must sign in before the old line is removed. If a server answers with a different host key, nothing is sent and there is no button that trusts the new key. After a reinstall, paste a fresh pairing code under **Re-pair this server**, compare the saved and new fingerprints, and confirm. The server keeps its name and history.
+
+While the phone is offline, a banner says so. An approval or a restore-point step you tap is held, with Cancel, and sent once when the network returns. If a server stops answering in the middle of a command, the page drops the link after 45 seconds of silence and reads the command's record when it can. It never runs the command again.
 
 ### Tailnet proxy support
 

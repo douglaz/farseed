@@ -441,6 +441,23 @@ function createLab(scratch, children, ownLabel, checkActive) {
     return final.status;
   }
 
-  return {scratch, machine, certificate, connectorKey, startRelay, openPage, publicKeys, pair, addMachine, startUntil, approveUntil, wait, taskFor,
+  // A second browser profile on the same page, with a vault of its own and the lab's passphrase.
+  async function secondPage(name) {
+    checkActive();
+    const other = await harness.browserFor({...serve, pins: [...serve.pins, relayPin]}, join(scratch, name), {captureIssues: true});
+    await other.call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true}, other.sessionId);
+    await other.call('Page.navigate', {url: serve.addresses.page + '/'}, other.sessionId);
+    await other.wait("reports.at(-1)?.store_state==='none'", 90000);
+    await other.invoke(value => {
+      document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = value;
+    }, passphrase);
+    await other.tap('#tau-create');
+    await other.tap('#tau-seed-backup-answer');
+    await other.tap('#tau-seed-backup-skip');
+    await other.screen('home');
+    return other;
+  }
+
+  return {scratch, machine, certificate, connectorKey, startRelay, openPage, secondPage, publicKeys, pair, addMachine, startUntil, approveUntil, wait, taskFor,
     taskIds, newTask, endSession, toolPills, enterInferenceKey, unlock, guard, finish};
 }

@@ -61,12 +61,19 @@ case "${1:-}" in
         ;;
     rotate-host-key)
         # As after a reinstall: a new host key, served from the next connection on. The boot's
-        # sshd is the container's first process, and a hangup makes it read its keys again.
-        [[ $(cat /proc/1/comm) == sshd ]] || { echo "rotate-host-key requires a running disposable lab" >&2; exit 2; }
+        # sshd is the child of the container's init, and a hangup makes it read its keys again;
+        # each connection's own process has that sshd as its parent instead.
+        listener=
+        for proc in /proc/[0-9]*; do
+            if [[ $(cat "$proc/comm" 2>/dev/null) == sshd ]] && [[ $(cut -d ' ' -f 4 "$proc/stat" 2>/dev/null) == 1 ]]; then
+                listener=${proc#/proc/}
+            fi
+        done
+        [[ $listener ]] || { echo "rotate-host-key requires a running disposable lab" >&2; exit 2; }
         ssh-keygen -q -t ed25519 -N '' -f /run/dev-lab/host_key.new
         mv -f /run/dev-lab/host_key.new /run/dev-lab/host_key
         mv -f /run/dev-lab/host_key.new.pub /run/dev-lab/host_key.pub
-        kill -HUP 1
+        kill -HUP "$listener"
         ;;
     break-config)
         needs_service

@@ -1,0 +1,323 @@
+// Devices, re-pair, key rotation and offline resilience: the real browser harness at 390x844 ->
+// farseed-relay serve -> one farseed-relay agent per machine -> disposable Docker sshd, with two
+// browser profiles, A and B, each a vault of its own. A loses its network and then its server
+// freezes mid-command: a tap made offline is held and sent once, the page's own timer drops the
+// silent link, and the command runs once with no extra model request. A server's host key changes
+// and is re-paired side by side from a fresh code. A rotates its key on a server. B asks for access,
+// A adds it on both servers and revokes it, on one of them once it is back. Lines in authorized_keys
+// without a Farseed tag stay byte-identical. Scripted model, 0 sat, no internet, loopback only.
+// Usage: node scripts/check-m12-devices-offline.mjs (web shell).
+import assert from 'node:assert/strict';
+import {checkTeardowns, delivered, docker, pass, relayBinary, run, teardownCase, withBundleLab} from './bundle-lab.mjs';
+
+const servers = {alpha: {target: 'alpha-lab:22'}, beta: {target: 'beta-lab:22'}};
+const install = 'Install and configure these selected tools';
+const keysFile = '/home/farseed/.ssh/authorized_keys';
+// Lines the operator wrote by hand: no step may change them.
+const byHand = ['# written by hand', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl operator@laptop'];
+const unreachable = "Can't reach the machine.";
+// Each service start on the frozen server takes this long, so the freeze lands mid-command.
+const slow = 37;
+const deviceB = 'phone-b';
+
+await teardownCase('m12-teardown', async lab => {
+  const binary = relayBinary();
+  const machine = await lab.machine();
+  await lab.certificate();
+  const client = await lab.connectorKey(binary, 'client');
+  await lab.startRelay(binary, client.pubkey, [{target: servers.alpha.target, sshPort: machine.sshPort, key: await lab.connectorKey(binary)}]);
+});
+
+const pause = ms => new Promise(done => setTimeout(done, ms));
+async function until(test, what, limit) {
+  const deadline = Date.now() + limit;
+  while (!(await test())) {
+    assert.ok(Date.now() < deadline, what);
+    await pause(250);
+  }
+}
+// The Farseed tag of an authorized_keys line: [label, fingerprint].
+const tagOf = line => line.match(/ # farseed:([a-z0-9][a-z0-9-]*):(SHA256:[A-Za-z0-9+/]{43})$/)?.slice(1);
+const tags = ({inside}) => inside(['cat', keysFile]).split('\n').map(tagOf).filter(Boolean);
+const untagged = ({inside}) => inside(['sh', '-c', `grep -v ' # farseed:' ${keysFile} | sha256sum`]);
+// The job records on a server whose command is exactly `command`.
+const jobs = ({inside}, command) => Number(inside(['sh', '-c', 'grep -lxF -e "$1" /var/lib/tau-web/jobs/*/command | wc -l', 'sh', command]));
+
+await withBundleLab('m12-devices-offline', async lab => {
+  const {guard, wait} = lab;
+  const binary = relayBinary();
+  for (const [name, server] of Object.entries(servers)) {
+    server.machine = await lab.machine('debian');
+    server.route = {target: server.target, sshPort: server.machine.sshPort, key: await lab.connectorKey(binary, name)};
+  }
+  const {alpha, beta} = servers;
+  await lab.certificate();
+  const {page, keys} = await lab.openPage(alpha.machine, 'distros');
+  const relay = await lab.startRelay(binary, keys.relay_pubkey, [alpha.route, beta.route]);
+  const card = name => `#tau-poc-targets [data-work-machine="${name}"]`;
+  const homeCard = name => `#m2-home-machines [data-machine-name="${name}"]`;
+  const task = name => page.evaluate(lab.taskFor(name, install));
+  const offline = (browser, value) => browser.call('Network.emulateNetworkConditions',
+    {offline: value, latency: 0, downloadThroughput: -1, uploadThroughput: -1}, browser.sessionId);
+  const sessionsTo = server => relay.relay.lines.filter(line => line.includes('session for') && line.includes(` to ${server.target} `)).length;
+  const write = (browser, selector, value) => browser.invoke((selector, value) => {
+    const field = document.querySelector(selector);
+    field.value = value;
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+  }, selector, value);
+  async function toHome() {
+    if (await page.evaluate('document.body.dataset.screen') !== 'home') await page.tap('#m4-back');
+    await guard('home');
+  }
+  async function openServer(name) {
+    await toHome();
+    await page.tap(homeCard(name));
+    await guard('machine-detail');
+  }
+  // Every server on a page read again from its home screen, each newer than before.
+  async function checkAll(browser, names) {
+    const checked = () => browser.evaluate(`Object.fromEntries(Object.entries((JSON.parse(localStorage.getItem('farseed-servers'))?.known ?? {}))
+      .map(([name, server]) => [name, server.health?.checked_utc ?? 0]))`);
+    const before = await checked();
+    await browser.tap('#m11-check-all');
+    await browser.wait(`(() => { const known = (JSON.parse(localStorage.getItem('farseed-servers'))?.known ?? {});
+      return ${JSON.stringify(names)}.every(name => (known[name]?.health?.checked_utc ?? 0) > (${JSON.stringify(before)}[name] ?? 0)) &&
+        !${JSON.stringify(names)}.some(name => document.querySelector('#m2-home-machines [data-machine-name="' + name + '"] [data-checking]')); })()`, 180000)
+      .catch(async () => { throw Error(`The servers were not all read again: ${JSON.stringify(await checked())} after ${JSON.stringify(before)}`); });
+    return browser.evaluate(`Object.fromEntries([...document.querySelectorAll('#m2-home-machines [data-machine-name]')].map(card =>
+      [card.dataset.machineName, card.querySelector('.health')?.dataset.health]))`);
+  }
+
+  // Both servers paired from A. Each login's authorized_keys holds the lines written by hand and A's
+  // tagged line. The first install, on beta, is the measure for the interrupted one.
+  for (const name of ['beta', 'alpha']) {
+    const {machine, target} = servers[name];
+    await lab.addMachine(machine.pairCode(target.split(':')[0], '--relay', relay.url), name, relay.url);
+    const shown = await lab.publicKeys(name);
+    servers[name].own = shown.tagged;
+    machine.inside(['lab-control', 'install-key'], [...byHand, shown.tagged].join('\n') + '\n');
+    servers[name].untagged = untagged(machine);
+    if (name === 'alpha') break;
+    await lab.startUntil(name, lab.newTask(name, install, []), 'beta: the install did not complete');
+    const measured = await task(name);
+    assert.equal(measured.verdict, delivered, measured.pause_reason);
+    beta.requests = measured.requests;
+    await page.screen('ready');
+    await lab.endSession(measured);
+    await page.tap('#m4-open-server');
+    await page.screen('machine-detail');
+  }
+  const [[labelA, fingerprintA]] = tags(alpha.machine);
+  assert.match(labelA, /^device-[0-9a-f]{6}$/);
+  assert.deepEqual(tags(beta.machine), [[labelA, tagOf(beta.own)[1]]]);
+
+  // 1. Offline, the requirements approval is held with Cancel and the banner says so.
+  alpha.machine.inside(['sh', '-c', `echo ${slow} > /run/dev-lab/slow-start`]);
+  await page.tap(card('alpha') + ' [data-m2-start]');
+  const approve = "document.querySelector('[data-requirements-decision=approve]')";
+  await wait(`${approve}?.checkVisibility() && !${approve}.disabled`, 'No requirements card');
+  const asked = (await task('alpha')).requests;
+  await page.call('Network.enable', {}, page.sessionId);
+  await offline(page, true);
+  await wait("!document.querySelector('#m12-offline').hidden && !navigator.onLine", 'The offline banner did not show');
+  await page.click('[data-requirements-decision=approve]');
+  await wait("reports.at(-1)?.held?.length === 1 && document.querySelector('#m12-held [data-held]')?.checkVisibility()", 'The approval was not held');
+  assert.match(await page.evaluate("document.querySelector('#m12-held [data-held]').textContent"), /^Held — sends when you are back online\. alpha: /);
+  await guard('installing');
+  await page.tap('#m12-held [data-held] button');
+  await wait(`!reports.at(-1)?.held && document.querySelector('#m12-held').hidden && !${approve}.disabled`, 'Cancel did not give the approval back');
+  await page.click('[data-requirements-decision=approve]');
+  await wait('reports.at(-1)?.held?.length === 1', 'The approval was not held again');
+  assert.equal((await task('alpha')).requests, asked, 'nothing more was asked of the model while the approval was held');
+  await offline(page, false);
+  await wait("!reports.at(-1)?.held && document.querySelector('#m12-offline').hidden", 'The held approval was not sent');
+  pass('offline, the banner showed and the approval was held with Cancel; back online it was sent once');
+
+  // The server freezes mid-command: the page's timer drops the silent link and connects again.
+  const frozen = `for p in /proc/[0-9]*; do [ "$(tr '\\0' ' ' < "$p/cmdline" 2>/dev/null)" = 'sleep ${slow} ' ] && exit 0; done; exit 1`;
+  await until(() => alpha.machine.attempt('sh', '-c', frozen).status === 0, 'The service start did not begin', 240000);
+  const links = sessionsTo(alpha);
+  run('docker', [...docker, 'pause', alpha.machine.container]);
+  const frozenAt = Date.now();
+  await until(() => sessionsTo(alpha) > links, 'The page did not drop the stalled link', 120000);
+  const stalled = Math.round((Date.now() - frozenAt) / 1000);
+  assert.ok(stalled >= 25 && stalled <= 80, `the silent link was dropped after ${stalled} s`);
+  pass(`a frozen server's silent link was dropped by the browser timer after ${stalled} s and connected again`);
+
+  // The network is cut too: the task pauses with its reason and nothing is sent again.
+  assert.deepEqual(page.issues, [], 'no page errors before the cut');
+  await relay.stopRelay();
+  await wait(`${lab.taskFor('alpha', install)}?.pause_reason?.startsWith(${JSON.stringify(unreachable)})`, 'The task did not pause as unreachable', 300000);
+  run('docker', [...docker, 'unpause', alpha.machine.container]);
+  alpha.machine.inside(['rm', '-f', '/run/dev-lab/slow-start']);
+  await relay.restartRelay();
+  // The browser logs each connection the stopped relay refused.
+  assert.ok(page.issues.splice(0).every(issue => issue === 'browser error'), 'only the refused connections were logged');
+  assert.ok((await task('alpha')).pause_reason.startsWith(unreachable), 'the task waits for its next read');
+  // The network returns: the task is read again at once, not at its next timer.
+  const waiting = sessionsTo(alpha);
+  await offline(page, true);
+  await pause(500);
+  await offline(page, false);
+  const back = Date.now();
+  await until(() => sessionsTo(alpha) > waiting, 'The returning network did not wake the task', 20000);
+  const woke = Math.round((Date.now() - back) / 1000);
+  await lab.approveUntil('alpha', lab.newTask('alpha', install, []), 'alpha: the interrupted install did not complete');
+  const finished = await task('alpha');
+  assert.equal(finished.verdict, delivered, finished.pause_reason);
+  assert.equal(finished.requests, beta.requests, 'the interrupted install asked the model exactly what the uninterrupted one did');
+  const starts = beta.machine.inside(['sh', '-c', 'grep -hx "systemctl enable --now .*" /var/lib/tau-web/jobs/*/command | sort -u']).split('\n');
+  assert.ok(starts.length > 0 && starts.every(Boolean), starts.join(' | '));
+  for (const command of starts) {
+    assert.deepEqual([jobs(alpha.machine, command), jobs(beta.machine, command)], [1, 1], `${command} ran once on each server`);
+  }
+  await page.screen('ready');
+  await lab.endSession(finished);
+  pass(`back online the task was read within ${woke} s and delivered: each command has one job record, and ${finished.requests} model requests as without the interruptions`);
+
+  // 2. beta is reinstalled with a new host key: refused with no way to trust it, then re-paired
+  // side by side from a fresh pairing code, keeping its history.
+  const history = (await page.report()).tasks.filter(item => item.machine === 'beta').map(item => item.id);
+  beta.machine.inside(['lab-control', 'rotate-host-key']);
+  await page.tap('#m4-open-server');
+  await toHome();
+  assert.equal((await checkAll(page, ['alpha', 'beta'])).beta, 'unreachable');
+  await openServer('beta');
+  await wait("document.querySelector('#m12-access').open && /different host key/.test(document.querySelector('#m12-access-state').textContent)",
+    'The host key change was not explained');
+  const choices = await page.evaluate("[...document.querySelectorAll('#m12-access button')].filter(b => b.checkVisibility()).map(b => [b.textContent, b.disabled])");
+  assert.deepEqual(choices, [['Rotate this device’s key', true], ['Re-pair this server', false]], 'no button trusts the new key');
+  await guard('machine-detail');
+  await page.tap('#m12-repair-open');
+  await write(page, '#m12-repair-code', beta.machine.pairCode('beta-lab', '--relay', relay.url));
+  await page.tap('#m12-repair-check');
+  await wait("!document.querySelector('#m12-repair-compare').hidden", 'The fingerprints were not compared');
+  const [saved, fresh] = await page.evaluate("[document.querySelector('#m12-repair-old').textContent, document.querySelector('#m12-repair-new').textContent]");
+  assert.match(saved, /^SHA256:/);
+  assert.match(fresh, /^SHA256:/);
+  assert.notEqual(saved, fresh);
+  await guard('machine-detail');
+  await page.tap('#m12-repair-confirm');
+  await wait("/re-paired with the new fingerprint/.test(document.querySelector('#m12-access-state').textContent)", 'The re-pair did not finish', 120000);
+  await wait("document.querySelector('#m11-health-meters .health')?.dataset.health === 'ok'", 'beta was not read after the re-pair', 120000);
+  const kept = (await page.report()).tasks.filter(item => item.machine === 'beta').map(item => item.id);
+  assert.deepEqual(kept, history, 'beta keeps its task history');
+  assert.equal(untagged(beta.machine), beta.untagged);
+  pass('a changed host key was refused with no trust button, and a fresh pairing code re-paired beta side by side with its history kept');
+
+  // 3. A rotates its key on alpha: the new key signs in before the old line is removed.
+  await openServer('alpha');
+  if (!(await page.evaluate("document.querySelector('#m12-access').open"))) await page.tap('#m12-access summary');
+  await page.tap('#m12-rotate');
+  const accessState = "document.querySelector('#m12-access-state').textContent";
+  await page.wait(`${accessState} && ${accessState} !== 'Working on this server’s keys…'`, 180000)
+    .catch(async () => { throw Error(`The key rotation did not end: ${await page.evaluate(accessState)}`); });
+  assert.match(await page.evaluate(accessState), /^The key was rotated\. Its new fingerprint is SHA256:/);
+  const rotated = tags(alpha.machine);
+  assert.equal(rotated.length, 1, JSON.stringify(rotated));
+  assert.equal(rotated[0][0], labelA);
+  assert.notEqual(rotated[0][1], fingerprintA);
+  const oldBlob = alpha.own.split(' ')[1];
+  assert.ok(!alpha.machine.inside(['cat', keysFile]).includes(oldBlob), 'the old key is no longer accepted');
+  await page.tap('#m11-check-now');
+  await wait("document.querySelector('#m11-health-meters .health')?.dataset.health === 'ok' && !document.querySelector('#m11-check-now').disabled",
+    'alpha was not read with the new key', 120000);
+  assert.equal(untagged(alpha.machine), alpha.untagged);
+  await guard('machine-detail');
+  pass('A rotated its key on alpha: the new key signs in and the old line is gone, with the lines written by hand untouched');
+
+  // 4. B asks for access with A's server list; A adds B on both servers.
+  await toHome();
+  await page.tap('#m4-vault-options summary');
+  await page.tap('#m10-export-button');
+  const list = await wait("document.querySelector('#m10-export-code').value.startsWith('farseed-servers-v1:') && document.querySelector('#m10-export-code').value",
+    'The server list was not exported');
+  const other = await lab.secondPage('profile-b');
+  const waitB = (expression, what, limit = 90000) => other.wait(expression, limit).catch(() => { throw Error(what); });
+  await other.tap('#m4-vault-options summary');
+  await other.tap('#m12-request summary');
+  await write(other, '#m12-request-list', list);
+  await other.tap('#m12-request-preview');
+  await waitB("!document.querySelector('#m12-request-save').hidden", 'B did not read the server list');
+  const listed = await other.evaluate("[...document.querySelectorAll('#m12-request-servers li')].map(li => li.textContent)");
+  for (const name of ['alpha', 'beta']) assert.ok(listed.some(line => line.startsWith(`${name} · farseed@`)), listed.join(' | '));
+  await other.tap('#m12-request-save');
+  await waitB("!document.querySelector('#m12-request-make').hidden", 'B did not save the servers');
+  await write(other, '#m12-request-label', deviceB);
+  await other.tap('#m12-request-make');
+  const request = await waitB("document.querySelector('#m12-request-code').value.startsWith('farseed-access-v1:') && document.querySelector('#m12-request-code').value",
+    'B made no access request');
+  await other.screen('home');
+
+  await page.tap('#m12-add-device summary');
+  await write(page, '#m12-add-code', request);
+  await page.tap('#m12-add-check');
+  await wait("!document.querySelector('#m12-add-review').hidden", 'A did not read the access request');
+  const review = await page.evaluate("[...document.querySelectorAll('#m12-add-lines li')].map(li => li.textContent)");
+  assert.equal(review[0], `Device: ${deviceB}`);
+  for (const name of ['alpha', 'beta']) assert.ok(review.some(line => new RegExp(`^${name}: add key SHA256:`).test(line)), review.join(' | '));
+  await page.tap('#m12-add-approve');
+  const status = "document.querySelector('#m12-devices-status').textContent";
+  await wait(`/alpha: added · beta: added/.test(${status})`, 'A did not add B', 180000);
+  // The lab's pages sign in to the relay with the deployment's key, so the relay already lets B in
+  // and no relay entry is shown.
+  assert.match(await page.evaluate(status), /This device uses the same relay key as this one, so the relay needs no change\.$/);
+  assert.equal(await page.evaluate("document.querySelector('#m12-add-relay').hidden"), true);
+  for (const server of [alpha, beta]) {
+    assert.deepEqual(tags(server.machine).map(([label]) => label).sort(), [deviceB, labelA].sort());
+    assert.equal(untagged(server.machine), server.untagged);
+  }
+  const reached = await checkAll(other, ['alpha', 'beta']);
+  assert.deepEqual([reached.alpha, reached.beta], ['ok', 'ok'], JSON.stringify(reached));
+  pass('B asked for access with a code, A added it on both servers with one tagged line each, and B reads both');
+
+  // A sees both devices; its own key has no Revoke. B is revoked while beta's connector is down.
+  await page.tap('#m12-devices-check');
+  await wait(`['alpha', 'beta'].every(name => document.querySelectorAll('[data-device-server="' + name + '"] [data-device-label]').length === 2)`,
+    'A did not list the devices', 120000);
+  const rows = await page.evaluate(`[...document.querySelectorAll('[data-device-server] [data-device-label]')].map(row =>
+    [row.closest('[data-device-server]').dataset.deviceServer, row.dataset.deviceLabel, row.textContent.includes('This device'), Boolean(row.querySelector('[data-revoke]'))])`);
+  assert.deepEqual(rows.filter(([, label]) => label === labelA).map(([, , own, revoke]) => [own, revoke]), [[true, false], [true, false]], 'A cannot revoke its own key');
+  assert.deepEqual(rows.filter(([, label]) => label === deviceB).map(([, , own, revoke]) => [own, revoke]), [[false, true], [false, true]]);
+  // Every server's read has to end first: the enrollment address the lab never serves takes longest.
+  await wait(`!document.querySelector('[data-revoke="${deviceB}"]').disabled`, 'Revoke stayed disabled', 120000);
+  await relay.stopAgent();
+  await page.tap(`[data-revoke="${deviceB}"]`);
+  await page.wait("/alpha: removed/.test(document.querySelector('#m12-devices-status').textContent)", 300000).catch(async () => {
+    throw Error(`B was not revoked: ${await page.evaluate("document.querySelector('#m12-devices-status').textContent")}`);
+  });
+  assert.match(await page.evaluate("document.querySelector('#m12-devices-status').textContent"), /beta: waiting until it is reachable/);
+  assert.deepEqual(tags(alpha.machine).map(([label]) => label), [labelA], 'B left alpha at once');
+  assert.ok(tags(beta.machine).some(([label]) => label === deviceB), 'beta was not reached');
+  assert.deepEqual((await page.report()).revocations?.beta, [deviceB]);
+  assert.match(await page.evaluate("document.querySelector('[data-device-server=\"beta\"]').textContent"), new RegExp(`${deviceB}: removal waits until this server is reachable`));
+  await guard('home');
+  await relay.startAgent(beta.route);
+  await page.tap('#m4-vault-options summary');
+  // Both lab pages share the relay's client key, so a read can be paced: Check now is tapped again.
+  const applied = () => !tags(beta.machine).some(([label]) => label === deviceB);
+  for (let tries = 0; !applied(); tries++) {
+    if (tries === 3) {
+      throw Error(`The waiting revocation was not applied: ${await page.evaluate("JSON.stringify([(JSON.parse(localStorage.getItem('farseed-servers'))?.known ?? {}).beta?.health, reports.at(-1)?.revocations])")}`);
+    }
+    await checkAll(page, ['alpha', 'beta']);
+    await until(applied, 'not yet', 60000).catch(() => {});
+  }
+  await wait('!reports.at(-1)?.revocations?.beta', 'The revocation stayed waiting');
+  for (const server of [alpha, beta]) {
+    assert.deepEqual(tags(server.machine).map(([label]) => label), [labelA]);
+    assert.equal(untagged(server.machine), server.untagged, 'the lines written by hand are byte-identical');
+  }
+  const refused = await checkAll(other, ['alpha', 'beta']);
+  assert.ok(refused.alpha !== 'ok' && refused.beta !== 'ok', JSON.stringify(refused));
+  assert.deepEqual(other.issues, [], 'no console, CSP, browser or uncaught page errors on B');
+  await other.close();
+  pass('A revoked B at once on alpha and on beta once it was back; B is refused on both, and untagged lines are byte-identical');
+
+  const final = await lab.finish();
+  assert.equal(final.model_requests, beta.requests * 2, 'every model request belongs to the two installs');
+  await relay.stop();
+  pass(`devices, re-pair, rotation and the offline drill asked the model ${final.model_requests} times, for the two installs only, and cost 0 sat`);
+});
+
+await checkTeardowns(import.meta.url);
