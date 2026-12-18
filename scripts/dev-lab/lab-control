@@ -2,15 +2,20 @@
 # The lab's control: boot, key handoff and fault injection. Faults take an optional service or tool:
 # demo-harness (the default), hermes, openclaw, claude-code, codex or antigravity.
 set -euo pipefail
-keys=/home/farseed/.ssh
+home=/home/farseed
+keys=$home/.ssh
 name=${2:-demo-harness}
 service=$name.service
 command=$name
+# Each tool's settings, as the page's recipes and farseed-lab-install list them.
+settings=()
 case "$name" in
-    demo-harness|hermes|openclaw) ;;
-    claude-code) command=claude service= ;;
-    codex) service= ;;
-    antigravity) command=agy service= ;;
+    demo-harness) ;;
+    hermes) settings=("$home/.hermes") ;;
+    openclaw) settings=("$home/.openclaw") ;;
+    claude-code) command=claude service= settings=("$home/.claude" "$home/.claude.json") ;;
+    codex) service= settings=("$home/.codex") ;;
+    antigravity) command=agy service= settings=("$home/.antigravity" "$home/.config/Antigravity") ;;
     *) echo "unknown service or tool: $name" >&2; exit 2 ;;
 esac
 
@@ -18,8 +23,8 @@ esac
 broken() {
     case "$name" in
         demo-harness) printf 'invalid\n' > /etc/demo-harness/port ;;
-        hermes) printf 'model: invalid\n' > /home/farseed/.hermes/config.yaml ;;
-        openclaw) printf '{"gateway": "invalid"}\n' > /home/farseed/.openclaw/openclaw.json ;;
+        hermes) printf 'model: invalid\n' > "$home/.hermes/config.yaml" ;;
+        openclaw) printf '{"gateway": "invalid"}\n' > "$home/.openclaw/openclaw.json" ;;
     esac
 }
 # The fault must keep the service down, so a later start has to repair it.
@@ -62,6 +67,12 @@ case "${1:-}" in
     break-service)
         needs_service
         systemctl stop "$service"
+        ;;
+    wipe-config)
+        # Every setting of the tool is gone, as after a careless clean-up; only a backup has them.
+        [[ ${#settings[@]} -gt 0 ]] || { echo "$name has no tool settings" >&2; exit 2; }
+        rm -rf -- "${settings[@]}"
+        if [[ $service ]]; then must_stay_down; fi
         ;;
     break-binary)
         [[ $name != demo-harness ]] || { echo 'demo-harness has no tool binary' >&2; exit 2; }

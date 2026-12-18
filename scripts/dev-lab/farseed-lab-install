@@ -5,6 +5,11 @@ It installs the probe under each tool's command name where the distribution puts
 and units, and follows the recipes' rules: nothing existing is edited without a timestamped backup
 beside it, user values stay, and a rejected update is rolled back. A re-run changes only what is
 missing. Usage: farseed-lab-install [--repair | --reject-update config|unit] TOOL...
+
+It also takes and restores the settings backups of the page's backup and restore goals: a copy of
+each tool's settings under ~/.farseed/backups/YYYYMMDDTHHMMSSZ, for the login user only. A restore
+first copies the settings it replaces beside them, as YYYYMMDDTHHMMSSZ-before-restore.
+Usage: farseed-lab-install --backup | --backups | --restore NAME|latest [TOOL...]
 """
 
 import argparse
@@ -28,6 +33,14 @@ COMMANDS = {'hermes': 'hermes', 'openclaw': 'openclaw', 'claude-code': 'claude',
 NPM = ('openclaw', 'codex')
 SERVICES = ('hermes', 'openclaw')
 GATEWAY = {'mode': 'local', 'bind': 'loopback'}
+# Each tool's settings, relative to the login user's home, as the page's recipes list them.
+SETTINGS = {
+    'hermes': ('.hermes',), 'openclaw': ('.openclaw',), 'claude-code': ('.claude', '.claude.json'),
+    'codex': ('.codex',), 'antigravity': ('.antigravity', '.config/Antigravity'),
+}
+BACKUPS = '.farseed/backups'
+STAMP = '%Y%m%dT%H%M%SZ'
+UNDO = '-before-restore'
 FIRST_RUN = {
     'hermes': 'model: farseed-lab\n',
     'openclaw': json.dumps({'gateway': {**GATEWAY, 'port': 18789}}) + '\n',
@@ -183,6 +196,13 @@ class Tool:
                 self.activate()
             raise Rejected(f'{error}; {"rolled back" if changed else "nothing changed"}') from None
 
+    def settle(self):
+        """Restored settings pass their check, and an installed service runs on them."""
+        if self.config.exists() and not self.valid():
+            raise Rejected(f'{self.config} fails its check')
+        if self.unit and self.unit.exists():
+            self.activate()
+
     def repair(self):
         """Fix only what is broken, from the newest valid backup when the settings are."""
         changed = []
@@ -196,6 +216,57 @@ class Tool:
                 self.activate()
 
 
+def kept_backups(undo=True):
+    """The settings backups on this machine, oldest first, with or without the copies a restore took."""
+    stamp = '[0-9]' * 8 + 'T' + '[0-9]' * 6 + 'Z'
+    found = [path for suffix in ('', UNDO)[:1 + undo] for path in (probe.HOME / BACKUPS).glob(stamp + suffix)]
+    return sorted(path for path in found if path.is_dir())
+
+
+def copy_settings(source, target, tools):
+    """Copy the tools' settings that exist under `source` to the same paths under `target`. The
+    login user copies its own files, so a backup is readable by nobody else, and files that are
+    only in `target` stay."""
+    paths = [path for tool in tools for path in SETTINGS[tool] if (source / path).exists()]
+    script = 'umask 077 && mkdir -p "$2" && cd "$1" && target=$2 && shift 2 && for path; do cp -a --parents -- "$path" "$target/"; done'
+    subprocess.run(['su', 'farseed', '-c', script, 'copy', str(source), str(target), *paths], check=True)
+
+
+def take_backup(suffix=''):
+    """Copy every tool's settings into a new backup named for the time; earlier backups stay."""
+    while True:
+        target = probe.HOME / BACKUPS / (time.strftime(STAMP, time.gmtime()) + suffix)
+        if not target.exists():
+            break
+        time.sleep(0.1)
+    copy_settings(probe.HOME, target, COMMANDS)
+    return target
+
+
+def restore_backup(name, tools, system):
+    """Put the tools' settings back from a backup, after backing up the current ones. A tool whose
+    restored settings fail their check, or whose service does not start, gets the current ones back.
+    The newest backup is the newest one somebody took, never the copy an earlier restore kept."""
+    chosen = kept_backups(undo=False)[-1:] if name == 'latest' else [path for path in kept_backups() if path.name == name]
+    if not chosen:
+        raise SystemExit('no settings backup' + ('' if name == 'latest' else f' named {name}'))
+    before = take_backup(UNDO)
+    print(f'current settings kept in {before}', flush=True)
+    failed = 0
+    for tool in (Tool(name, system) for name in tools):
+        try:
+            copy_settings(chosen[0], probe.HOME, [tool.name])
+            tool.settle()
+            print(f'restored {tool.name} from {chosen[0]}', flush=True)
+        except Rejected as error:
+            copy_settings(before, probe.HOME, [tool.name])
+            if tool.unit and tool.unit.exists():
+                systemctl('restart', tool.unit.name)
+            failed = 1
+            print(f'failed {tool.name}: {error}; rolled back to {before}', file=sys.stderr, flush=True)
+    return failed
+
+
 def systemctl(*words):
     return subprocess.run(['systemctl', *words], stdout=subprocess.DEVNULL, env=dict(os.environ, SVWAIT='3')).returncode
 
@@ -205,9 +276,22 @@ def main(arguments):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--repair', action='store_true', help='fix only the broken parts of each tool')
     mode.add_argument('--reject-update', choices=('config', 'unit'), help='simulate an update that must be rolled back')
-    parser.add_argument('tools', nargs='+', choices=COMMANDS, metavar='TOOL')
+    mode.add_argument('--backup', action='store_true', help='copy every tool\'s settings into a new timestamped backup')
+    mode.add_argument('--backups', action='store_true', help='list the settings backups, oldest first')
+    mode.add_argument('--restore', metavar='NAME', help='restore settings from the backup NAME, or the newest with "latest"')
+    parser.add_argument('tools', nargs='*', choices=COMMANDS, metavar='TOOL')
     args = parser.parse_args(arguments)
+    if args.backup or args.backups:
+        if args.tools:
+            parser.error('a backup covers every tool: name none')
+        for path in [take_backup()] if args.backup else kept_backups():
+            print(path, flush=True)
+        return 0
     system = distro()
+    if args.restore:
+        return restore_backup(args.restore, args.tools or list(COMMANDS), system)
+    if not args.tools:
+        parser.error('name at least one tool')
     prerequisites(system, args.tools)
     failed = 0
     for name in args.tools:

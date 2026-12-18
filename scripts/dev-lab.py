@@ -36,7 +36,7 @@ DISTROS = ('debian', 'ubuntu', 'arch')
 IMAGE = image_tag()
 LABEL = 'org.farseed.dev-lab'
 CONTROL = '/usr/local/bin/lab-control'
-FAULT_ACTIONS = ('break-config', 'break-service', 'break-binary', 'restore-check', 'status')
+FAULT_ACTIONS = ('break-config', 'break-service', 'break-binary', 'wipe-config', 'restore-check', 'status')
 FAULT_SERVICES = ('demo-harness', 'hermes', 'openclaw')
 BUNDLE = ('hermes', 'openclaw', 'claude-code', 'codex', 'antigravity')
 BUNDLE_COMMANDS = ('hermes', 'openclaw', 'claude', 'codex', 'agy')
@@ -58,7 +58,7 @@ def fault_targets(kind):
     """The services and tools a fault action applies to."""
     if kind in ('break-config', 'break-service'):
         return FAULT_SERVICES
-    return BUNDLE if kind == 'break-binary' else (*FAULT_SERVICES, *BUNDLE[2:])
+    return BUNDLE if kind in ('break-binary', 'wipe-config') else (*FAULT_SERVICES, *BUNDLE[2:])
 
 
 def parse_args(arguments):
@@ -381,6 +381,30 @@ def smoke_bundle(name, distro):
         raise LabError('break-binary left codex working')
     docker('exec', name, CONTROL, 'restore-check', 'codex')
     print('PASS break-binary removed codex and restore-check recovered it', flush=True)
+    smoke_backup(name)
+
+
+def smoke_backup(name):
+    """A settings backup, a tool whose settings are wiped, and the restore that brings them back."""
+    settings = ('exec', name, 'cat', '/home/farseed/.hermes/config.yaml')
+    kept = docker(*settings).stdout
+    backup = docker('exec', name, 'farseed-lab-install', '--backup').stdout.strip()
+    if not re.fullmatch(r'/home/farseed/\.farseed/backups/\d{8}T\d{6}Z', backup):
+        raise LabError('unexpected settings backup name')
+    if docker('exec', name, 'stat', '-c', '%U %a', backup).stdout.strip() != 'farseed 700':
+        raise LabError('the settings backup is readable by others')
+    docker('exec', name, CONTROL, 'wipe-config', 'hermes')
+    if docker(*settings, check=False).returncode == 0:
+        raise LabError('wipe-config left the Hermes settings')
+    docker('exec', name, 'farseed-lab-install', '--restore', 'latest')
+    if docker(*settings).stdout != kept:
+        raise LabError('the restore did not bring back the Hermes settings')
+    docker('exec', name, 'systemctl', 'is-active', 'hermes.service')
+    # The restore first kept the settings it was about to replace, under a name of its own.
+    listed = docker('exec', name, 'farseed-lab-install', '--backups').stdout.split()
+    if len(listed) != 2 or listed[0] != backup or not re.fullmatch(re.escape(backup[:-16]) + r'\d{8}T\d{6}Z-before-restore', listed[1]):
+        raise LabError('the restore did not keep the current settings first')
+    print('PASS a settings backup outlived wipe-config and its restore brought Hermes back', flush=True)
 
 
 def main(arguments):

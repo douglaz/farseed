@@ -94,8 +94,9 @@ class DevLab(unittest.TestCase):
     def test_break_binary_takes_bundle_tools_and_service_faults_take_services(self):
         self.assertEqual(lab.parse_args(['fault', 'lab', 'break-binary', 'codex']).service, 'codex')
         self.assertEqual(lab.parse_args(['fault', 'lab', 'restore-check', 'antigravity']).service, 'antigravity')
+        self.assertEqual(lab.parse_args(['fault', 'lab', 'wipe-config', 'claude-code']).service, 'claude-code')
         for arguments in (['break-binary'], ['break-binary', 'demo-harness'], ['break-config', 'codex'],
-                          ['break-service', 'claude-code']):
+                          ['break-service', 'claude-code'], ['wipe-config'], ['wipe-config', 'demo-harness']):
             with self.subTest(arguments=arguments), patch('sys.stderr'), self.assertRaises(SystemExit) as failed:
                 lab.parse_args(['fault', 'lab', *arguments])
             self.assertEqual(failed.exception.code, 2)
