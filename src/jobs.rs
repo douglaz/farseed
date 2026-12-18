@@ -103,6 +103,14 @@ fn elevated(script: String, elevation: Elevation) -> String {
     }
 }
 
+/// A fixed read's text, run by `sh` whatever the login shell is.
+pub fn fixed_read(script: &str, elevation: Elevation) -> String {
+    match elevation {
+        Elevation::None => format!("sh -c {}", quote(script)),
+        Elevation::SudoNoninteractive => format!("sudo -n sh -c {}", quote(script)),
+    }
+}
+
 pub fn launch_with_elevation(
     id: &str,
     machine: &str,

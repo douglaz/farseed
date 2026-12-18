@@ -288,9 +288,11 @@ impl PinCheck {
             let owner = crate::lifecycle::owner();
             let eligible = owner.generation() == generation
                 && owner.ordinary().is_ok()
-                && local
-                    .store()
-                    .is_some_and(|store| store.live_goal_session(&session).is_ok());
+                && local.store().is_some_and(|store| {
+                    // A health session is checked against the same pin as a goal session.
+                    store.live_goal_session(&session).is_ok()
+                        || store.live_probe_session(&session).is_ok()
+                });
             let _ = reply.send(eligible);
         });
         let eligible = answer.await.unwrap_or(false);
@@ -1163,6 +1165,126 @@ async fn resend_missing(
     }
 }
 
+/// Fires a stop when a synchronous read has taken too long; dropping it cancels the timer.
+struct Deadline {
+    worker: web_sys::WorkerGlobalScope,
+    timer: i32,
+    _callback: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+impl Deadline {
+    fn arm(stop: &std::rc::Rc<wait::Stop>, milliseconds: i32) -> Option<Deadline> {
+        use wasm_bindgen::{JsCast, closure::Closure};
+        let worker: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
+        let weak = std::rc::Rc::downgrade(stop);
+        let callback = Closure::<dyn FnMut()>::new(move || {
+            if let Some(stop) = weak.upgrade() {
+                stop.fire();
+            }
+        });
+        let timer = worker
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                callback.as_ref().unchecked_ref(),
+                milliseconds,
+            )
+            .ok()?;
+        Some(Deadline {
+            worker,
+            timer,
+            _callback: callback,
+        })
+    }
+}
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        self.worker.clear_timeout_with_handle(self.timer);
+    }
+}
+
+/// One read's output and exit status, as the machine returned them.
+pub(crate) type ProbeOutput = (Vec<u8>, Option<u32>);
+
+/// A health session's reads, each on its own channel of one pinned connection. No command
+/// text is passed in: every exec sends the store's rendering of the session's recorded plan.
+/// Nothing is reported or retried here; an unfinished read is no reading.
+pub(crate) async fn probe_read(
+    pins: &impl PinSource,
+    journal: &mut impl BoundJournal,
+    target: &Target,
+    session: &std::rc::Rc<Session>,
+    reads: usize,
+    output_limit: usize,
+) -> Result<Vec<ProbeOutput>, Refusal> {
+    let (target, _, _) = access(target).await.map_err(Refusal::Failed)?;
+    let stop = wait::Stop::collection();
+    let _deadline =
+        Deadline::arm(&stop, 60_000).ok_or_else(|| Refusal::Failed("no deadline timer".into()))?;
+    let work = async {
+        let (ssh, _, _, _socket) = connect(
+            pins,
+            journal,
+            session,
+            &target,
+            &stop,
+            #[cfg(feature = "tracer")]
+            false,
+        )
+        .await?;
+        let mut outputs = Vec::new();
+        for index in 0..reads {
+            journal.current(session).await.map_err(Refusal::Journal)?;
+            let mut channel = ssh
+                .channel_open_session()
+                .await
+                .map_err(|e| Refusal::Transport(format!("session channel: {e}")))?;
+            {
+                // The writer is held from the plan's rendering through the enqueue, so the
+                // session cannot end or change between the check and the send.
+                let local = crate::worker::local();
+                let mut local = local.lock().await;
+                let command = local
+                    .store()
+                    .ok_or_else(|| Refusal::Journal("the store is locked".into()))?
+                    .probe_command(session, index)
+                    .map_err(Refusal::Journal)?;
+                channel
+                    .exec(true, command.as_bytes())
+                    .await
+                    .map_err(|e| Refusal::Transport(format!("exec: {e}")))?;
+            }
+            let mut output = Vec::new();
+            let mut status = None;
+            let mut closed = false;
+            while let Some(message) = channel.wait().await {
+                match message {
+                    ChannelMsg::Data { data } => {
+                        // More than a reading can hold is no reading; the rest is not kept.
+                        let room = output_limit.saturating_sub(output.len());
+                        output.extend_from_slice(&data[..data.len().min(room)]);
+                    }
+                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                    ChannelMsg::Close => {
+                        closed = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if !closed {
+                return Err(Refusal::Transport("the read did not finish".into()));
+            }
+            outputs.push((output, status));
+        }
+        let _ = ssh
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        journal.current(session).await.map_err(Refusal::Journal)?;
+        Ok(outputs)
+    };
+    stop.until(work)
+        .await
+        .ok_or_else(|| Refusal::Transport("the read was interrupted".into()))?
+}
+
 /// Click-only synchronous harness reads share connection admission, elevation, pinned SSH,
 /// deadline and private buffers. No intent, command evidence, task or report is created.
 async fn private_file_read(
@@ -1182,35 +1304,7 @@ async fn private_file_read(
         .map_err(|_| UNAVAILABLE)?;
     let stop = wait::Stop::collection();
     // A read with no established outcome returns to its row; it never holds the task.
-    use wasm_bindgen::{JsCast, closure::Closure};
-    struct Deadline {
-        worker: web_sys::WorkerGlobalScope,
-        timer: i32,
-        _callback: Closure<dyn FnMut()>,
-    }
-    impl Drop for Deadline {
-        fn drop(&mut self) {
-            self.worker.clear_timeout_with_handle(self.timer);
-        }
-    }
-    let worker: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
-    let weak = std::rc::Rc::downgrade(&stop);
-    let callback = Closure::<dyn FnMut()>::new(move || {
-        if let Some(stop) = weak.upgrade() {
-            stop.fire();
-        }
-    });
-    let timer = worker
-        .set_timeout_with_callback_and_timeout_and_arguments_0(
-            callback.as_ref().unchecked_ref(),
-            60_000,
-        )
-        .map_err(|_| UNAVAILABLE)?;
-    let _deadline = Deadline {
-        worker,
-        timer,
-        _callback: callback,
-    };
+    let _deadline = Deadline::arm(&stop, 60_000).ok_or(UNAVAILABLE)?;
     let work = async {
         let (ssh, _, _, _socket) = connect(
             pins,

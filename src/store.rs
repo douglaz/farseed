@@ -160,6 +160,7 @@ pub mod provisioning;
 pub mod reinstall;
 pub mod restore;
 pub(crate) mod unlock_marks;
+pub mod utility;
 
 /// The directory the store owns in the origin-private file system.
 pub const DIRECTORY: &str = "tau-web-store";
@@ -352,6 +353,8 @@ pub(crate) enum Event {
     PocCredit(credit::Record),
     PocAiKey(ai_keys::Record),
     PocCreditExposure(Exposure),
+    /// A session of fixed steps only: no goal and no inference approval.
+    Utility(utility::Record),
 }
 
 impl Drop for Event {
@@ -514,6 +517,7 @@ pub struct Store<S> {
     ai_key_retirements: std::collections::BTreeMap<String, ai_keys::Retirement>,
     reinstall: reinstall::State,
     poc_targets: std::collections::BTreeMap<String, poc_targets::Record>,
+    utility: utility::State,
     /// The targets a restore brought back, by machine name.
     restored_targets: std::collections::BTreeSet<String>,
     procurement: Option<provisioning::Purchase>,
@@ -732,6 +736,7 @@ impl<S: Storage> Store<S> {
             ai_key_retirements: Default::default(),
             reinstall: Default::default(),
             poc_targets: Default::default(),
+            utility: Default::default(),
             restored_targets: Default::default(),
             procurement: None,
             procurement_recovery: Default::default(),
@@ -1002,10 +1007,7 @@ impl<S: Storage> Store<S> {
         self.dispatch
             .check_binding(machine)
             .map_err(|e| format!("{e:?}"))?;
-        if self.exposure_ledger.iter().any(|e| {
-            !self.ended_sessions.contains(&e.session)
-                && e.bound_set.iter().any(|bound| bound.machine == machine)
-        }) {
+        if self.machine_bound(machine) {
             return Err("already bound".into());
         }
         let identity = self.dispatch.approved_entries[machine]
@@ -1034,6 +1036,8 @@ impl<S: Storage> Store<S> {
             Event::Exposure(exposure.clone())
         };
         self.commit(&event).await?;
+        // One open session per machine: the goal takes it from a health read in flight.
+        self.end_utility(machine);
         if credit {
             self.credit.sessions.insert(session.clone());
         }
@@ -2154,6 +2158,9 @@ impl<S: Storage> Store<S> {
                     self.replay_reinstall(number, record)?;
                 }
                 (_, Event::End(end)) => self.apply_end(end)?,
+                (_, Event::Utility(record)) => self
+                    .replay_utility(record)
+                    .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::Exposure(exposure) | Event::PocCreditExposure(exposure)) => {
                     if matches!(event, Event::PocCreditExposure(_))
                         && (self.credit.account.is_none()
