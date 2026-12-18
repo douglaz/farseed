@@ -103,6 +103,8 @@ fn a_restored_vault_reaches_every_listed_server_on_its_original_keys_and_allocat
         let refused = block_on(vault.poc_enroll(enrollment("new-server", "192.0.2.9")));
         assert!(refused.unwrap_err().contains("restored"));
         assert_eq!(vault.storage.files(), before);
+        // Work on a restored server needs no allocation: a session binds to it.
+        block_on(vault.poc_bind("home-lab")).unwrap();
         // The exporter never writes a list its own import refuses, and the list round-trips.
         let again = vault.server_list().unwrap()["code"]
             .as_str()
@@ -328,6 +330,24 @@ fn a_retired_server_is_listed_and_not_restored() {
         restored.allocation().entries(),
         store.allocation().entries()
     );
+    // A list whose every server is retired would restore a vault that reaches nothing.
+    let last = store.poc_targets["home-lab"].listed().1.clone();
+    block_on(store.observe(allocation::Event::Failed(last))).unwrap();
+    let words = Zeroizing::new(store.seed().unwrap().phrase().as_bytes().to_vec());
+    let storage = MemoryStorage::default();
+    let code = store.server_list().unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let why = input(block_on(restore(
+        storage.clone(),
+        &Fixed,
+        pass(),
+        words,
+        &code,
+    )));
+    assert!(why.contains("no server left to restore"));
+    assert!(storage.files().is_empty());
 }
 
 /// `STA-22b`: an import killed at any storage operation reopens as no store or refused, never

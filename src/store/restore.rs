@@ -93,6 +93,7 @@ pub const NOT_A_LIST: &str =
     "This is not a Farseed server list. Paste the whole code that starts with farseed-servers-v1:";
 pub const OTHER_PHRASE: &str = "This server list belongs to a different recovery phrase. Use the words and the list from the same vault.";
 pub const CHANGED: &str = "This server list was changed after it was exported, so it is not used. Paste an unedited copy, or export it again from the original phone.";
+const NO_SERVERS: &str = "This server list has no server left to restore, so it would bring nothing back. Create a new vault instead.";
 const INCONSISTENT: &str = "This server list does not agree with itself, so it is not used. Export it again from the original phone.";
 
 /// The twelve words as a seed, or what is wrong with them in plain words. The strict import is
@@ -193,6 +194,9 @@ fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
             }
             _ => return Err(INCONSISTENT.into()),
         }
+    }
+    if targets.is_empty() {
+        return Err(NO_SERVERS.into());
     }
     Ok(Restorable {
         allocation: body.allocation,

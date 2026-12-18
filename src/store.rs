@@ -3385,7 +3385,6 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 "seed_backup_owed": store.allocation().seed_backup_owed(),
                 "seed_backup_completion": store.allocation().seed_backup(),
                 "seed_backup_stage": self.seed_backup,
-                "restored": store.allocation().restored_from_import(),
                 "setup": setup,
                 "delivery": delivery,
                 "sessions": sessions,
@@ -3395,6 +3394,10 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 "connection_refusals": connection_rows,
                 "setup_offer": if cfg!(any(test, feature = "tracer")) && store.dispatch.approved_entries.is_empty() { serde_json::to_value(crate::dispatch::fixture_setup()).expect("fixture serializes") } else { Value::Null },
         });
+        // Named only on a vault a recovery phrase brought back, so every other report keeps its shape.
+        if store.allocation().restored_from_import() {
+            report["restored"] = true.into();
+        }
         if include_history {
             report["goals"] = json!(store.goals);
             report["mode_acceptances"] = json!(store.mode_acceptances());
