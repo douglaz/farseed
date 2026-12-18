@@ -271,3 +271,9 @@ button[data-armed] { border-color: var(--warn); color: var(--warn); }
 .switcher [aria-current="true"] { border-color: var(--accent); }
 #m11-approve-lines { display: grid; gap: 6px; margin: 10px 0; padding-left: 1.2em; overflow-wrap: anywhere; }
 #m11-points-list li > span:first-child { overflow-wrap: anywhere; }
+
+/* M12: the offline banner and taps held until the network returns. */
+.offline-banner { margin: 0; padding: 8px 16px; background: var(--warn-soft); border-top: 1px solid var(--warn); font-weight: 600; }
+.held-list { padding: 8px 16px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.held-list .held-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.held-list .held-item p { margin: 0; flex: 1 1 200px; overflow-wrap: anywhere; }

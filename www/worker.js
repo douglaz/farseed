@@ -6,6 +6,7 @@ import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
+import { poc_held } from './pkg/tau_web.js';
 
 const unlockNow = performance.now.bind(performance);
 // Marks belong to one unlock request and are passed explicitly, so a request that interleaves
@@ -625,7 +626,7 @@ onmessage = async ({ data: envelope }) => {
   let report;
   const step = data.poc_configure || data.credit_request ? 'credit'
     : data.provider_configure || data.provider_request || data.poc_enroll || data.setup_approve || data.setup_answer ? 'machine'
-    : data.poc_bind || data.poc_public_keys || data.poc_accept || data.bind || data.verify_clock || data.withdraw_reinstall || data.task || data.goal || data.requirements_answer || data.delivery || data.goal_accept ? 'task' : 'store';
+    : data.poc_bind || data.poc_public_keys || data.poc_accept || data.bind || data.verify_clock || data.withdraw_reinstall || data.task || data.goal || data.requirements_answer || data.delivery || data.goal_accept || data.held ? 'task' : 'store';
   const session = data.task?.action === 'end-session' ? '' : data.goal?.session ?? data.goal_accept?.session ?? data.requirements_answer?.session ?? data.delivery?.session ?? data.task?.session ?? '';
   if (data.create instanceof Uint8Array) report = await create(data.create);
   else if (data.restore) {
@@ -738,6 +739,8 @@ onmessage = async ({ data: envelope }) => {
   }
   else if (data.goal && typeof data.goal === 'object') report = await goal_request(JSON.stringify(data.goal));
   else if (data.requirements_answer && typeof data.requirements_answer === 'object') report = await requirements_answer(JSON.stringify(data.requirements_answer));
+  // A held tap names its typed step or card answer, never a command.
+  else if (exactMembers(data.held, ['ask']) && data.held.ask && typeof data.held.ask === 'object') report = await poc_held(JSON.stringify(data.held.ask));
   else if (data.delivery && typeof data.delivery === 'object') report = await delivery_request(JSON.stringify(data.delivery));
   else if (data.goal_accept && typeof data.goal_accept === 'object') {
     report = await accept_page_goal(data.goal_accept.session);

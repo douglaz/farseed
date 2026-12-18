@@ -447,6 +447,49 @@ const updateCreatePassphrase = (state, error) => {
     ? "With no passphrase, anyone using this browser can access your keys and accounts."
     : "A passphrase shorter than 16 characters can be guessed by anyone with this browser’s data.";
 };
+// Offline, a tap that would send something is held in the vault with Cancel, and released once
+// when the network returns. The vault records each release before it is sent.
+let heldItems = [];
+const heldReleasing = new Set();
+const renderOffline = () => { document.getElementById('m12-offline').hidden = navigator.onLine; };
+const releaseHeld = () => {
+  if (!navigator.onLine || !worker) return;
+  for (const item of heldItems) {
+    if (heldReleasing.has(item.id)) continue;
+    heldReleasing.add(item.id);
+    worker.postMessage({held: {ask: {kind: 'release', id: item.id}}});
+  }
+};
+const holdTap = (sender, tap) => sender?.postMessage({held: {ask: {kind: 'hold', tap}}});
+const renderHeld = items => {
+  const before = heldItems;
+  heldItems = Array.isArray(items) ? items.filter(item => typeof item?.id === 'string') : [];
+  for (const item of before) {
+    if (item.kind === 'step' && !heldItems.some(held => held.id === item.id)) workspace.heldSettled(item.machine);
+  }
+  const list = document.getElementById('m12-held');
+  list.hidden = !heldItems.length;
+  list.replaceChildren(...heldItems.map(item => {
+    const row = document.createElement('div');
+    row.className = 'held-item';
+    row.dataset.held = item.id;
+    const text = document.createElement('p');
+    const what = (Array.isArray(item.lines) ? item.lines : []).filter(line => typeof line === 'string').join(' ');
+    text.textContent = `Held — sends when you are back online. ${item.machine ?? ''}: ${what}`;
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'secondary';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => { cancel.disabled = true; worker?.postMessage({held: {ask: {kind: 'cancel', id: item.id}}}); });
+    row.append(text, cancel);
+    return row;
+  }));
+  releaseHeld();
+};
+addEventListener('online', () => { renderOffline(); releaseHeld(); });
+addEventListener('offline', () => { renderOffline(); heldReleasing.clear(); });
+renderOffline();
+
 const render = (store, forceRender = false) => {
   let report;
   if (store.payment_timer === true) {
@@ -508,6 +551,7 @@ const render = (store, forceRender = false) => {
   $('persist').hidden = state !== 'unlocked' || ceremony;
   if (state !== 'none' && state !== 'working') vaultMode = 'create';
   workspace.sync(store, ceremony, state === 'none' && vaultMode === 'restore');
+  renderHeld(state === 'unlocked' && !ceremony ? store.held ?? [] : []);
   $('session-controls').replaceChildren();
   renderSetup(store);
   renderPoc(store);
@@ -1254,6 +1298,7 @@ const renderRequirementsCard = (session, store, previous) => {
     button.addEventListener('click', () => {
       if (button.disabled || !approval.isConnected) return;
       for (const b of approval.querySelectorAll('button')) b.disabled = true;
+      if (!navigator.onLine) return holdTap(sender, { kind: 'requirements', session: session.identity, machine: pending.proposal.machine, candidate: pending.candidate, approve: decision === 'approve' });
       sender.postMessage({ requirements_answer: { session: session.identity, machine: pending.proposal.machine, candidate: pending.candidate, decision } });
     });
     approval.append(button);

@@ -1120,6 +1120,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   });
   id('m11-approve-yes').addEventListener('click', () => {
     if (approval?.state !== 'ready' || !readable(approval.machine)) return;
+    if (!navigator.onLine) {
+      // Held in the vault and sent once on return; the server's list is read again then.
+      post?.({held: {ask: {kind: 'hold', tap: {kind: 'step', machine: approval.machine, step: approval.step}}}});
+      pointResults.set(approval.machine, ['', 'warn', 'Held — sends when you are back online.']);
+      closeApproval();
+      render();
+      return;
+    }
     approval = {...approval, state: 'running', run: askPoints(approval.machine, {kind: 'run', step: approval.step}, 'run')};
     render();
   });
@@ -1792,6 +1800,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
 
   return {
     sync, render, workOutcome, receiveHealth, receivePoints, workerChanged, tick: tickHealth,
+    // A held step was sent or cancelled: the server's restore points are shown from the vault again.
+    heldSettled: name => {
+      if (pointResults.get(name)?.[2] === 'Held — sends when you are back online.') pointResults.delete(name);
+      if (ready && target(name)) askPoints(name, {kind: 'view'});
+    },
     selectedMachine() { return machine; },
     reviewPurchase() { path = 'rent'; reviewRequested = true; },
     approvePurchase(name) {

@@ -146,6 +146,7 @@ mod journal;
 mod provider;
 mod sessions;
 use journal::journal;
+pub mod held;
 #[cfg(all(feature = "history-bench", not(target_arch = "wasm32")))]
 pub mod history_bench;
 pub(crate) mod inference;
@@ -358,6 +359,8 @@ pub(crate) enum Event {
     PocCreditExposure(Exposure),
     /// A session of fixed steps only: no goal and no inference approval.
     Utility(utility::Record),
+    /// A tap made offline, held until the network returns.
+    Held(held::Record),
 }
 
 impl Drop for Event {
@@ -521,6 +524,7 @@ pub struct Store<S> {
     reinstall: reinstall::State,
     poc_targets: std::collections::BTreeMap<String, poc_targets::Record>,
     utility: utility::State,
+    held: held::State,
     /// The targets a restore brought back, by machine name.
     restored_targets: std::collections::BTreeSet<String>,
     procurement: Option<provisioning::Purchase>,
@@ -740,6 +744,7 @@ impl<S: Storage> Store<S> {
             reinstall: Default::default(),
             poc_targets: Default::default(),
             utility: Default::default(),
+            held: Default::default(),
             restored_targets: Default::default(),
             procurement: None,
             procurement_recovery: Default::default(),
@@ -2167,6 +2172,9 @@ impl<S: Storage> Store<S> {
                 (_, Event::Utility(record)) => self
                     .replay_utility(record)
                     .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
+                (_, Event::Held(record)) => self
+                    .replay_held(record)
+                    .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::Exposure(exposure) | Event::PocCreditExposure(exposure)) => {
                     if matches!(event, Event::PocCreditExposure(_))
                         && (self.credit.account.is_none()
@@ -3413,6 +3421,11 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 "connection_refusals": connection_rows,
                 "setup_offer": if cfg!(any(test, feature = "tracer")) && store.dispatch.approved_entries.is_empty() { serde_json::to_value(crate::dispatch::fixture_setup()).expect("fixture serializes") } else { Value::Null },
         });
+        // Named only while a tap is held, so every other report keeps its shape.
+        let held = store.held_view();
+        if !held.is_empty() {
+            report["held"] = held.into();
+        }
         // Named only on a vault a recovery phrase brought back, so every other report keeps its shape.
         if store.allocation().restored_from_import() {
             report["restored"] = true.into();

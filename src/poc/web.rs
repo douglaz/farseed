@@ -191,12 +191,15 @@ fn turn(task: &Task) -> bool {
 
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn task_presence(visible: bool, online: bool) {
-    // The operator returning to the page starts the spacing again at one minute.
-    if visible && !VISIBLE.replace(visible) {
+    // The operator returning to the page, or the network returning, reads an unreachable
+    // machine again now, and restarts its spacing at one minute.
+    let returned = (visible && !VISIBLE.replace(visible)) | (online && !ONLINE.get());
+    if returned {
         REREAD_AT.with_borrow_mut(|at| {
             for read in at.values_mut() {
                 if matches!(read.reason, RereadReason::Unreachable(_)) {
                     read.reason = RereadReason::Unreachable(0);
+                    read.at = f64::NEG_INFINITY;
                 }
             }
         });

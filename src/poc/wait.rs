@@ -156,3 +156,137 @@ pub(crate) fn render(pattern: &str, number: u64, job: &str, payload: &str) -> St
         .replace("{job}", job)
         .replace("{payload}", payload)
 }
+
+/// How often a connection's liveness is checked. The browser's own timer drives it (ADR-0024).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const LIVENESS_TICK_MS: f64 = 5_000.0;
+/// Silence after which the client asks the server for a reply, and again at each multiple.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const KEEPALIVE_AFTER_MS: f64 = 15_000.0;
+/// Silence after which the link counts as lost, though its socket never closed.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const STALL_AFTER_MS: f64 = 45_000.0;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const STALLED: &str = "the connection stalled: nothing arrived for 45 seconds";
+
+/// What one liveness check asks of the link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) enum Beat {
+    Quiet,
+    /// Ask the server for a reply, so a healthy but silent command still shows the link works.
+    Keepalive,
+    /// Close the socket: what was waiting on it ends as a lost connection.
+    Stalled,
+}
+
+/// Silence on one SSH link, counted in the page's awake time. A gap between checks longer than
+/// two ticks is a frozen or sleeping page, and counts as two ticks: returning to the page asks
+/// the server first instead of dropping a link that may still be fine.
+#[derive(Debug)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) struct Liveness {
+    silent_ms: f64,
+    next_keepalive_ms: f64,
+    last_tick: Option<f64>,
+}
+
+impl Default for Liveness {
+    fn default() -> Self {
+        Liveness {
+            silent_ms: 0.0,
+            next_keepalive_ms: KEEPALIVE_AFTER_MS,
+            last_tick: None,
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+impl Liveness {
+    pub(crate) fn stalled(&self) -> bool {
+        self.silent_ms >= STALL_AFTER_MS
+    }
+
+    /// One check at `now` (milliseconds); `heard` says whether any byte arrived since the last.
+    pub(crate) fn tick(&mut self, now: f64, heard: bool) -> Beat {
+        let elapsed = self
+            .last_tick
+            .map_or(0.0, |last| (now - last).clamp(0.0, 2.0 * LIVENESS_TICK_MS));
+        self.last_tick = Some(now);
+        if heard {
+            *self = Liveness {
+                last_tick: self.last_tick,
+                ..Liveness::default()
+            };
+            return Beat::Quiet;
+        }
+        self.silent_ms += elapsed;
+        if self.silent_ms >= STALL_AFTER_MS {
+            Beat::Stalled
+        } else if self.silent_ms >= self.next_keepalive_ms {
+            self.next_keepalive_ms += KEEPALIVE_AFTER_MS;
+            Beat::Keepalive
+        } else {
+            Beat::Quiet
+        }
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::*;
+
+    fn run(liveness: &mut Liveness, ticks: &[(f64, bool)]) -> Vec<Beat> {
+        ticks
+            .iter()
+            .map(|&(now, heard)| liveness.tick(now, heard))
+            .collect()
+    }
+
+    #[test]
+    fn silence_asks_twice_then_stalls_at_forty_five_seconds() {
+        let mut liveness = Liveness::default();
+        let ticks: Vec<_> = (0..=9).map(|i| (f64::from(i) * 5_000.0, false)).collect();
+        let beats = run(&mut liveness, &ticks);
+        use Beat::*;
+        assert_eq!(
+            beats,
+            [
+                Quiet, Quiet, Quiet, Keepalive, Quiet, Quiet, Keepalive, Quiet, Quiet, Stalled
+            ]
+        );
+    }
+
+    #[test]
+    fn any_reply_restarts_the_count() {
+        let mut liveness = Liveness::default();
+        for i in 0..=8 {
+            liveness.tick(f64::from(i) * 5_000.0, false);
+        }
+        assert_eq!(liveness.tick(45_000.0, true), Beat::Quiet);
+        let beats: Vec<_> = (10..=17)
+            .map(|i| liveness.tick(f64::from(i) * 5_000.0, false))
+            .collect();
+        assert_eq!(beats.iter().filter(|b| **b == Beat::Keepalive).count(), 2);
+        assert!(!beats.contains(&Beat::Stalled));
+        assert_eq!(liveness.tick(90_000.0, false), Beat::Stalled);
+    }
+
+    #[test]
+    fn a_frozen_page_counts_two_ticks_and_asks_before_dropping() {
+        let mut liveness = Liveness::default();
+        assert_eq!(liveness.tick(0.0, false), Beat::Quiet);
+        // Ten minutes asleep: counted as ten seconds of silence.
+        assert_eq!(liveness.tick(600_000.0, false), Beat::Quiet);
+        assert_eq!(liveness.tick(605_000.0, false), Beat::Keepalive);
+        assert_eq!(liveness.tick(610_000.0, true), Beat::Quiet);
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_counts_nothing() {
+        let mut liveness = Liveness::default();
+        liveness.tick(100_000.0, false);
+        assert_eq!(liveness.tick(0.0, false), Beat::Quiet);
+        assert_eq!(liveness.silent_ms, 0.0);
+    }
+}

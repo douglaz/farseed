@@ -1613,6 +1613,84 @@ async fn exec_record(
     delivered.record()
 }
 
+type Ssh = std::rc::Rc<client::Handle<PinCheck>>;
+
+/// One connection's socket registration and its liveness check, dropped together.
+struct Link {
+    _socket: wait::SocketRegistration,
+    _watch: Watch,
+}
+
+struct WatchState {
+    heard: Arc<std::sync::atomic::AtomicBool>,
+    liveness: RefCell<crate::poc::wait::Liveness>,
+    ssh: RefCell<std::rc::Weak<client::Handle<PinCheck>>>,
+    websocket: web_sys::WebSocket,
+}
+
+/// Checks the link every five seconds with the browser's own timer (ADR-0024): a silent link
+/// is asked for a reply, and one that stays silent is closed, so whatever waits on it ends as a
+/// lost connection (`Refusal::Transport`) instead of waiting for ever.
+struct Watch {
+    worker: web_sys::WorkerGlobalScope,
+    timer: i32,
+    state: std::rc::Rc<WatchState>,
+    _callback: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+impl Watch {
+    fn start(websocket: web_sys::WebSocket) -> Result<Watch, Refusal> {
+        use crate::poc::wait::{Beat, LIVENESS_TICK_MS};
+        use wasm_bindgen::{JsCast, closure::Closure};
+        let state = std::rc::Rc::new(WatchState {
+            heard: Arc::default(),
+            liveness: RefCell::default(),
+            ssh: RefCell::default(),
+            websocket,
+        });
+        let weak = std::rc::Rc::downgrade(&state);
+        let callback = Closure::<dyn FnMut()>::new(move || {
+            let Some(state) = weak.upgrade() else { return };
+            let heard = state
+                .heard
+                .swap(false, std::sync::atomic::Ordering::Relaxed);
+            match state.liveness.borrow_mut().tick(js_sys::Date::now(), heard) {
+                Beat::Quiet => {}
+                Beat::Keepalive => {
+                    if let Some(ssh) = state.ssh.borrow().upgrade() {
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let _ = ssh.send_keepalive(true).await;
+                        });
+                    }
+                }
+                Beat::Stalled => {
+                    let _ = state.websocket.close();
+                }
+            }
+        });
+        let worker: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
+        let timer = worker
+            .set_interval_with_callback_and_timeout_and_arguments_0(
+                callback.as_ref().unchecked_ref(),
+                LIVENESS_TICK_MS as i32,
+            )
+            .map_err(|_| Refusal::Failed("no liveness timer".into()))?;
+        Ok(Watch {
+            worker,
+            timer,
+            state,
+            _callback: callback,
+        })
+    }
+    fn stalled(&self) -> bool {
+        self.state.liveness.borrow().stalled()
+    }
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.worker.clear_interval_with_handle(self.timer);
+    }
+}
+
 async fn connect(
     pins: &impl PinSource,
     journal: &impl BoundJournal,
@@ -1620,15 +1698,7 @@ async fn connect(
     target: &Target,
     stop: &std::rc::Rc<wait::Stop>,
     #[cfg(feature = "tracer")] tamper_auth: bool,
-) -> Result<
-    (
-        client::Handle<PinCheck>,
-        String,
-        String,
-        wait::SocketRegistration,
-    ),
-    Refusal,
-> {
+) -> Result<(Ssh, String, String, Link), Refusal> {
     stop.associate(&session.identity);
     let (target, _, stored_pin) = access(target).await.map_err(Refusal::Failed)?;
     let target = &target;
@@ -1772,31 +1842,33 @@ async fn connect(
         cycle,
         handshake_started: None,
     };
-    // ADR-0024: no keepalive and no inactivity timeout, which need a tokio timer the browser
-    // does not have.
+    // ADR-0024: russh's own keepalive and inactivity timeout need a tokio timer the browser does
+    // not have; `Watch` does both on the browser's timer.
     let config = Arc::new(client::Config::default());
+    let watch = Watch::start(websocket.clone())?;
     journal.current(session).await.map_err(Refusal::Journal)?;
     let handler = PinCheck {
         handshake_started: cycle.and_then(|_| timings::now()),
         ..handler
     };
-    let mut ssh =
-        match client::connect_stream(config, super::relay_io::RelayIo(ws.into_io()), handler).await
-        {
-            Ok(ssh) => ssh,
-            Err(e) => {
-                let presented = presented.lock().expect("pin check lock").clone();
-                return Err(match presented {
-                    Some(presented) if presented != pinned => {
-                        Refusal::HostKey { pinned, presented }
-                    }
-                    _ if websocket.ready_state() >= web_sys::WebSocket::CLOSING => {
-                        Refusal::Transport(format!("ssh: {e}"))
-                    }
-                    _ => Refusal::Failed(format!("ssh: {e}")),
-                });
-            }
-        };
+    let io = super::relay_io::RelayIo {
+        stream: ws.into_io(),
+        heard: watch.state.heard.clone(),
+    };
+    let mut ssh = match client::connect_stream(config, io, handler).await {
+        Ok(ssh) => ssh,
+        Err(e) => {
+            let presented = presented.lock().expect("pin check lock").clone();
+            return Err(match presented {
+                Some(presented) if presented != pinned => Refusal::HostKey { pinned, presented },
+                _ if watch.stalled() => Refusal::Transport(crate::poc::wait::STALLED.into()),
+                _ if websocket.ready_state() >= web_sys::WebSocket::CLOSING => {
+                    Refusal::Transport(format!("ssh: {e}"))
+                }
+                _ => Refusal::Failed(format!("ssh: {e}")),
+            });
+        }
+    };
     let host_key = presented
         .lock()
         .expect("pin check lock")
@@ -1832,7 +1904,17 @@ async fn connect(
         }
     }
     journal.current(session).await.map_err(Refusal::Journal)?;
-    Ok((ssh, pinned, host_key, socket))
+    let ssh = std::rc::Rc::new(ssh);
+    *watch.state.ssh.borrow_mut() = std::rc::Rc::downgrade(&ssh);
+    Ok((
+        ssh,
+        pinned,
+        host_key,
+        Link {
+            _socket: socket,
+            _watch: watch,
+        },
+    ))
 }
 
 /// The next frame, which the handshake requires to be a JSON text frame.
