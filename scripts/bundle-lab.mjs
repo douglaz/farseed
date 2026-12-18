@@ -92,7 +92,7 @@ async function stopChild(child, children) {
 }
 
 // Processes still running with the scratch directory on their command line.
-async function leftovers(scratch) {
+export async function leftovers(scratch) {
   const found = [];
   for (const pid of (await readdir('/proc')).filter(name => /^\d+$/.test(name) && Number(name) !== process.pid)) {
     try {

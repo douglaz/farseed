@@ -27,9 +27,10 @@ export async function writePage(directory, {html, styles}) {
   return pathToFileURL(file).href;
 }
 
-export async function launchBrowser(directory, name = 'profile') {
+// `network` replaces the flags that keep an offline page off the network.
+export async function launchBrowser(directory, name = 'profile', network = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND']) {
   const args = ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
-    '--disable-sync', '--disable-default-apps', '--no-first-run', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
+    '--disable-sync', '--disable-default-apps', '--no-first-run', ...network,
     '--user-data-dir=' + join(directory, name), '--remote-debugging-pipe', 'about:blank'];
   const child = spawn(process.env.CHROME ?? 'chromium', args, {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
   const stopped = new Promise(resolve => child.once('exit', resolve));
@@ -95,7 +96,7 @@ export async function launchBrowser(directory, name = 'profile') {
       listeners.delete(listener);
       await call('Target.closeTarget', {targetId});
     };
-    return {evaluate, afterLoad, close, issues};
+    return {evaluate, afterLoad, close, issues, sessionId};
   }
 
   const close = async () => {
@@ -105,5 +106,5 @@ export async function launchBrowser(directory, name = 'profile') {
   };
   const timeout = setTimeout(() => child.kill('SIGKILL'), 10 * 60 * 1000);
   stopped.then(() => clearTimeout(timeout));
-  return {open, close};
+  return {open, close, call, listeners};
 }
