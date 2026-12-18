@@ -13,7 +13,9 @@ export async function pageSources() {
   const boot = await readFile('www/boot.js', 'utf8');
   const ui = (await Promise.all(uiModules.map(name => readFile(`www/ui/${name}.js`, 'utf8'))))
     .map(source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
-  const html = (await readFile('www/index.html', 'utf8')).replace('<script type="module" src="boot.js"></script>', '');
+  // A file URL cannot load the home-screen manifest and icon: check-m9-release.mjs reads those from a host.
+  const html = (await readFile('www/index.html', 'utf8')).replace('<script type="module" src="boot.js"></script>', '')
+    .replace(/<link rel="(?:manifest|icon)"[^>]*>\n/g, '');
   const styles = await readFile('www/styles.css', 'utf8');
   return {boot: boot.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', 'location.href'), ui, html, styles};
 }

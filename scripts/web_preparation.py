@@ -85,8 +85,8 @@ def copy_assets(source, stage):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)
-    for name in ("index.html", "boot.js", "worker.js", "styles.css", "ui/workspace.js", "ui/goals.js", "ui/pairing.js",
-                 "ui/recipes.js"):
+    for name in ("index.html", "boot.js", "worker.js", "styles.css", "app.webmanifest", "icon.svg", "ui/workspace.js",
+                 "ui/goals.js", "ui/pairing.js", "ui/recipes.js"):
         if not (stage / name).is_file():
             raise ValueError(f"missing required web asset: {name}")
 
@@ -142,7 +142,7 @@ def build(root, variant, lock):
             # Deployment defaults are supplied later and must never get stale sidecars.
             for path in sorted(stage.rglob("*")):
                 if (not path.is_file() or path.name == "poc-defaults.json" or
-                        path.suffix not in (".html", ".js", ".css", ".json", ".wasm")):
+                        path.suffix not in (".html", ".js", ".css", ".json", ".wasm", ".svg", ".webmanifest")):
                     continue
                 command([brotli, "-q", "11", "-f", "-o", str(path) + ".br", str(path)],
                         (lock, consumption.fileno()))

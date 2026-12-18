@@ -43,6 +43,11 @@ async function observe(tls, settings) {
     ['/pkg/tau_web.js', ['pkg/tau_web.js', 'text/javascript']],
     ['/pkg/tau_web_bg.wasm', ['pkg/tau_web_bg.wasm', 'application/wasm']],
   ]);
+  // The home-screen files: the browser fetches them when it chooses, so neither is required here.
+  const shell = new Map([
+    ['/app.webmanifest', ['app.webmanifest', 'application/manifest+json']],
+    ['/icon.svg', ['icon.svg', 'image/svg+xml']],
+  ]);
   const bundle = new URL('../dist/served/', import.meta.url);
   const pageRequests = [];
   const page = createServer(tls, async (req, res) => {
@@ -50,8 +55,8 @@ async function observe(tls, settings) {
     try {
       if (req.url === '/poc-defaults.json' && settings) {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(settings));
-      } else if (files.has(req.url)) {
-        const [file, type] = files.get(req.url);
+      } else if (files.has(req.url) || shell.has(req.url)) {
+        const [file, type] = files.get(req.url) ?? shell.get(req.url);
         const body = await readFile(new URL(file, bundle));
         res.writeHead(200, { 'Content-Type': type }).end(body);
       } else res.writeHead(404).end();
@@ -156,9 +161,10 @@ async function observe(tls, settings) {
       const parsed = new URL(url);
       if (parsed.protocol === 'data:' || parsed.protocol === 'blob:') continue;
       assert.equal(parsed.origin, origin, `unexpected startup request: ${url}`);
-      assert(files.has(parsed.pathname) || parsed.pathname === '/poc-defaults.json', `unexpected startup path: ${url}`);
+      assert(files.has(parsed.pathname) || shell.has(parsed.pathname) || parsed.pathname === '/poc-defaults.json', `unexpected startup path: ${url}`);
     }
-    assert.deepEqual(new Set(pageRequests), new Set([...files.keys(), '/poc-defaults.json']), 'only the app and settings file were served');
+    assert.deepEqual(new Set(pageRequests.filter(url => !shell.has(url))), new Set([...files.keys(), '/poc-defaults.json']),
+      'only the app, its home-screen files and the settings file were served');
     console.log(`${settings ? 'Local settings' : 'Missing settings'}: ${observations.length} browser requests, ${workerSessions.size} worker, no service contact`);
   } finally {
     clearTimeout(watchdog);

@@ -20,6 +20,8 @@ else:
     import web_preparation as preparation
 
 ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = '{"name": "Farseed", "display": "standalone", "icons": [{"src": "icon.svg"}]}'
+ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>'
 
 
 class PinWatch(unittest.TestCase):
@@ -116,6 +118,8 @@ class Preparation(unittest.TestCase):
         (self.root / 'www/ui/pairing.js').write_text('export {};')
         (self.root / 'www/ui/recipes.js').write_text('export const recipes = [];')
         (self.root / 'www/styles.css').write_text('body {}')
+        (self.root / 'www/app.webmanifest').write_text(MANIFEST)
+        (self.root / 'www/icon.svg').write_text(ICON)
         (self.root / 'www/poc-defaults.json').write_text('{}')
         (self.root / 'www/ui/alias.js').symlink_to('workspace.js')
         self.program('cargo', '''
@@ -196,7 +200,8 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         for name in ('index.html', 'boot.js'):
             self.assertEqual((root / name).read_text(), name)
         for name, content in (('ui/workspace.js', b'export {};'), ('ui/pairing.js', b'export {};'),
-                              ('ui/recipes.js', b'export const recipes = [];'), ('styles.css', b'body {}')):
+                              ('ui/recipes.js', b'export const recipes = [];'), ('styles.css', b'body {}'),
+                              ('app.webmanifest', MANIFEST.encode()), ('icon.svg', ICON.encode())):
             self.assertEqual((root / name).read_bytes(), content)
             self.assertEqual(gzip.decompress((root / (name + '.gz')).read_bytes()), content)
             self.assertTrue((root / (name + '.br')).is_file())
@@ -215,6 +220,28 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 outer = self.root / (target or 'target')
                 self.assertTrue((outer / 'web/served/wasm32-unknown-unknown/release/tau_web.wasm').is_file())
                 self.assertFalse((outer / 'debug').exists())
+
+    def test_sidecars_are_complete_and_the_same_on_every_build(self):
+        def sidecars():
+            root = self.root / 'dist/served'
+            return {str(path.relative_to(root)): path.read_bytes()
+                    for path in sorted(root.rglob('*')) if path.suffix in ('.br', '.gz')}
+
+        self.finish(self.start())
+        first = sidecars()
+        sources = {'index.html', 'boot.js', 'worker.js', 'styles.css', 'app.webmanifest', 'icon.svg', 'ui/workspace.js',
+                   'ui/goals.js', 'ui/pairing.js', 'ui/recipes.js', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm'}
+        self.assertEqual(set(first), {name + suffix for name in sources for suffix in ('.br', '.gz')})
+        for name, data in first.items():
+            if name.endswith('.gz'):
+                # No stored name and a zero time: the bytes depend on the content alone.
+                self.assertEqual((data[3], data[4:8]), (0, bytes(4)), name)
+        # A later build from sources with new timestamps publishes the same bytes.
+        for path in (self.root / 'www').rglob('*'):
+            if path.is_file() and not path.is_symlink():
+                os.utime(path, (1, 1))
+        self.finish(self.start())
+        self.assertEqual(sidecars(), first)
 
     def test_failure_status_and_previous_complete_output(self):
         self.finish(self.start())
@@ -314,7 +341,8 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 with patch.object(preparation.ctypes, 'get_errno', return_value=errno.EIO):
                     with self.assertRaises(OSError): preparation.build(self.root, 'served', lock)
             self.bundle('served')
-        for name in ('index.html', 'styles.css', 'ui/workspace.js', 'ui/goals.js', 'ui/pairing.js', 'ui/recipes.js'):
+        for name in ('index.html', 'styles.css', 'app.webmanifest', 'icon.svg', 'ui/workspace.js', 'ui/goals.js',
+                     'ui/pairing.js', 'ui/recipes.js'):
             with self.subTest(missing=name):
                 source = self.root / 'www' / name
                 content = source.read_bytes()

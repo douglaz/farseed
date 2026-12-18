@@ -109,6 +109,8 @@ that refusal before reporting it. The connection path is whole in the served was
 The page in `www/` holds no key or pin; it briefly displays mnemonic words only in the seed-backup ceremony:
 
 - `index.html` carries `ARC-33`'s policy in a `<meta>` element, before any script;
+- `app.webmanifest` and `icon.svg` let a phone add the page to its home screen. There is no
+  Service Worker: the host's `no-cache` headers keep a phone on the files it serves now;
 - `boot.js` starts the harness worker, shows whether it came up and the store's one state, sends
   passphrase and re-entry buffers once, displays the seed-backup ceremony, locks, and reports the persistent-storage request
   (below);
