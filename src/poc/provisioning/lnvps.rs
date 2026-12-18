@@ -641,9 +641,14 @@ pub(crate) fn catalogue_public(
     }
     Ok((offers, images))
 }
+/// The distributions a purchase may run: those the bundle recipes cover, and NixOS, which the
+/// vendored control-centre template needs and the page no longer offers for a new purchase.
 pub fn supported_image(image: &Value) -> bool {
     id(image).is_ok()
-        && matches!(image["distribution"].as_str(), Some("archlinux" | "nixos"))
+        && matches!(
+            image["distribution"].as_str(),
+            Some("debian" | "ubuntu" | "archlinux" | "nixos")
+        )
         && image["encrypted"] == false
         && image_user(image).is_ok()
         && text(image, "flavour", 128).is_ok()

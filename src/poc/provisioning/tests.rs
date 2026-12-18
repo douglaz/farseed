@@ -232,6 +232,19 @@ fn provisioning_selection_and_full_association_negative_controls() {
         let mut encrypted = selected.clone();
         encrypted.image["encrypted"] = true.into();
         assert!(encrypted.validate().is_err());
+        // The recipe distributions and NixOS validate; anything else is refused.
+        for (distribution, supported) in [
+            ("debian", true),
+            ("ubuntu", true),
+            ("archlinux", true),
+            ("nixos", true),
+            ("fedora", false),
+            ("Debian", false),
+        ] {
+            let mut other = selected.clone();
+            other.image["distribution"] = distribution.into();
+            assert_eq!(other.validate().is_ok(), supported, "{distribution}");
+        }
         let mut hourly = selected.clone();
         hourly.charge.interval_type = "hour".into();
         if custom {

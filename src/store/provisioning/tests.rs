@@ -4025,6 +4025,58 @@ fn provisioning_readiness_boundary_is_paid_only_and_stops_at_handoff() {
 }
 
 #[test]
+fn provisioning_first_contact_timeout_archives_a_paid_purchase_only_on_request() {
+    let (store, mut api) = paid_wait();
+    let paid = store.procurement.as_ref().unwrap().paid_at.unwrap();
+    // Inside the wait the purchase cannot be archived, and the refusal writes nothing.
+    let mut early = reopen(&store);
+    api.clock = paid + 10799;
+    let before = early.storage.files();
+    assert!(block_on(early.procurement_stop(&mut api, StopStage::FirstContact)).is_err());
+    assert_eq!(early.storage.files(), before);
+    assert!(early.procurement.is_some());
+    // The timeout alone archives nothing: the purchase stays until the operator asks.
+    let mut late = reopen(&store);
+    api.clock = paid + 10800;
+    api.calls.clear();
+    assert_eq!(
+        block_on(late.procurement_readiness_check(&mut api)).unwrap_err(),
+        protocol::READINESS_STOP
+    );
+    assert!(late.procurement.is_some());
+    assert!(!late.procurement_can_start());
+    // On request it is archived without a provider request, and another purchase can start.
+    block_on(late.procurement_stop(&mut api, StopStage::FirstContact)).unwrap();
+    assert!(api.calls.is_empty());
+    assert!(late.procurement.is_none());
+    assert!(late.procurement_can_start());
+    let closed = late.procurement_view()["closed"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(closed.starts_with("Stopped: machine 11 never answered its first contact"));
+    assert!(closed.contains("stays paid for and untouched at the provider"));
+    let loaded = reopen(&late);
+    assert!(loaded.procurement.is_none());
+    assert_eq!(loaded.closed_purchases, late.closed_purchases);
+    assert_eq!(loaded.procurement_view()["closed"], closed.as_str());
+    // A stop record that claims a provider read, or one dated before the payment, is refused.
+    for (read_status, checked_at) in [(200, paid + 10800), (0, paid - 1)] {
+        let mut forged = reopen(&store);
+        assert!(
+            block_on(forged.procurement_commit(Record::PurchaseStopped(Stopped {
+                checked_at,
+                stage: StopStage::FirstContact,
+                read_status,
+                failing_ids: Vec::new(),
+                history: Vec::new(),
+            })))
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn provisioning_readiness_paid_clock_is_atomic_immutable_and_fences_late_reads() {
     let (store, mut api) = paid_wait();
     let paid = store.procurement.as_ref().unwrap().paid_at.unwrap();

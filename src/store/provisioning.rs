@@ -60,6 +60,15 @@ fn stopped_message(p: &Purchase, stage: StopStage, entered: bool) -> String {
                 )
             }
         }
+        StopStage::FirstContact => {
+            let vm =
+                p.vm.as_ref()
+                    .map(|vm| &vm["id"])
+                    .expect("stopped associated purchase");
+            format!(
+                "Stopped: machine {vm} never answered its first contact, so this purchase is archived on this phone. The machine stays paid for and untouched at the provider; send the provider the copied details to keep it or ask for a refund. This page will never use it."
+            )
+        }
     }
 }
 fn stop_prompt(p: &Purchase, stop: &Stopped, entered: bool) -> String {
@@ -223,6 +232,9 @@ impl InvoiceRecoveryBlock {
 pub enum StopStage {
     BeforeMachine,
     PaymentConflict,
+    /// A paid machine whose published host key never arrived inside the wait: the operator
+    /// archives the purchase so another can start. Nothing is read or changed at the provider.
+    FirstContact,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1735,11 +1747,23 @@ impl<S: Storage> Store<S> {
             Record::PurchaseStopped(stop) => {
                 if p.target.is_some()
                     || p.invoice_recovery_block.is_some()
-                    || !(200..300).contains(&stop.read_status)
+                    || (stop.stage != StopStage::FirstContact
+                        && !(200..300).contains(&stop.read_status))
                 {
                     return Err(REFUSED.into());
                 }
                 match stop.stage {
+                    StopStage::FirstContact => {
+                        // No provider read backs this stop: the wait is the page's own clock.
+                        if stop.read_status != 0
+                            || !stop.failing_ids.is_empty()
+                            || !stop.history.is_empty()
+                            || p.vm.is_none()
+                            || p.paid_at.is_none_or(|paid| stop.checked_at < paid)
+                        {
+                            return Err(REFUSED.into());
+                        }
+                    }
                     StopStage::BeforeMachine => {
                         // The first send's bound, so earlier stores replay; both writers wait for
                         // `stop_after`, which is never earlier.
@@ -2806,6 +2830,29 @@ impl<S: Storage> Store<S> {
                     .await?;
                 let history = initial_history(&p, &value)?;
                 self.offer_payment_stop(history, status, checked_at)?;
+            }
+            StopStage::FirstContact => {
+                let p = self.procurement.as_ref().ok_or(REFUSED)?;
+                let checked_at = api.now();
+                if p.target.is_some()
+                    || p.vm.is_none()
+                    || p.invoice_recovery_block.is_some()
+                    || p.paid_at.is_none_or(|paid| {
+                        checked_at < paid.saturating_add(protocol::readiness_wait_seconds())
+                    })
+                {
+                    return Err(REFUSED.into());
+                }
+                self.check_api(api)?;
+                return self
+                    .procurement_commit(Record::PurchaseStopped(Stopped {
+                        checked_at,
+                        stage: StopStage::FirstContact,
+                        read_status: 0,
+                        failing_ids: Vec::new(),
+                        history: Vec::new(),
+                    }))
+                    .await;
             }
         }
         self.check_api(api)?;

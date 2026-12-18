@@ -742,7 +742,7 @@ pub(crate) mod browser;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) const READINESS_STOP: &str = "Published host-key wait expired after three hours from recorded payment. First contact is stopped; this page cannot reinstall or abandon a paid purchase.";
+pub(crate) const READINESS_STOP: &str = "Published host-key wait expired after three hours from recorded payment. First contact is stopped. This page cannot reinstall the machine: copy the details for the provider, then archive this purchase to start another.";
 
 fn readiness_seconds(name: &str) -> u64 {
     let timing = crate::BUNDLE
