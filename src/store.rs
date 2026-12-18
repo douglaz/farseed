@@ -158,6 +158,7 @@ pub mod poc_targets;
 )]
 pub mod provisioning;
 pub mod reinstall;
+pub mod restore;
 pub(crate) mod unlock_marks;
 
 /// The directory the store owns in the origin-private file system.
@@ -342,6 +343,8 @@ pub(crate) enum Event {
     InferenceTerminal(crate::inference::Terminal),
     DedicatedReinstall(reinstall::Record),
     PocTarget(poc_targets::Record),
+    /// A target a restore brought back on its recorded identity: nothing is reserved for it.
+    PocRestoredTarget(poc_targets::Record),
     Procurement(provisioning::Record),
     ProviderProtection(crate::poc::inference::EchoFingerprints),
     PocProviderAccount(crate::poc::provisioning::AccountRecord),
@@ -509,6 +512,8 @@ pub struct Store<S> {
     ai_key_retirements: std::collections::BTreeMap<String, ai_keys::Retirement>,
     reinstall: reinstall::State,
     poc_targets: std::collections::BTreeMap<String, poc_targets::Record>,
+    /// The targets a restore brought back, by machine name.
+    restored_targets: std::collections::BTreeSet<String>,
     procurement: Option<provisioning::Purchase>,
     procurement_recovery: provisioning::Recovery,
     procurement_email: provisioning::EmailState,
@@ -583,6 +588,26 @@ pub async fn create<S: Storage>(
         Ok(Found::Envelope) => return Err(Failure::Refused("a store already exists".into())),
         Err(e) => return Err(Failure::Refused(e)),
     }
+    let (key, id, envelope) = new_envelope(kdf, passphrase).await?;
+    storage
+        .write(STAGING, &envelope)
+        .await
+        .map_err(Failure::Refused)?;
+    storage
+        .rename(STAGING, ENVELOPE)
+        .await
+        .map_err(Failure::Refused)?;
+    let mut store = Store::new(storage, key, id);
+    store.finish_creation().await.map_err(Failure::Refused)?;
+    Ok(store)
+}
+
+/// A fresh data key, its store's identifier, and the v1 local envelope that wraps the key under
+/// the passphrase. Nothing is written here.
+async fn new_envelope(
+    kdf: &impl Kdf,
+    passphrase: LocalPassphrase,
+) -> Result<(DataKey, String, Vec<u8>), Failure> {
     let refused = Failure::Refused;
     let id = URL_SAFE_NO_PAD.encode(StoreId(random()?).0);
     let salt = Salt(random().map_err(refused)?);
@@ -612,11 +637,7 @@ pub async fn create<S: Storage>(
         wrapped_key: URL_SAFE_NO_PAD.encode(wrapped_key),
     })
     .expect("the envelope serializes");
-    storage.write(STAGING, &envelope).await.map_err(refused)?;
-    storage.rename(STAGING, ENVELOPE).await.map_err(refused)?;
-    let mut store = Store::new(storage, key, id);
-    store.finish_creation().await.map_err(refused)?;
-    Ok(store)
+    Ok((key, id, envelope))
 }
 
 impl From<String> for Failure {
@@ -709,6 +730,7 @@ impl<S: Storage> Store<S> {
             ai_key_retirements: Default::default(),
             reinstall: Default::default(),
             poc_targets: Default::default(),
+            restored_targets: Default::default(),
             procurement: None,
             procurement_recovery: Default::default(),
             procurement_email: Default::default(),
@@ -2120,6 +2142,10 @@ impl<S: Storage> Store<S> {
                     self.replay_poc_target(number, record)
                         .map_err(|e| format!("record {number}: {e}; replay stopped"))?;
                 }
+                (_, Event::PocRestoredTarget(record)) => {
+                    self.replay_restored_target(number, record)
+                        .map_err(|e| format!("record {number}: {e}; replay stopped"))?;
+                }
                 (_, Event::Procurement(record)) => self.replay_procurement(number, record)?,
                 (_, Event::ProviderProtection(_)) => {}
                 (_, Event::DedicatedReinstall(record)) => {
@@ -2388,7 +2414,10 @@ impl<S: Storage> Store<S> {
                 return Err("task record shape".into());
             }
         }
-        if matches!(&event, Event::DedicatedReinstall(_) | Event::PocTarget(_)) {
+        if matches!(
+            &event,
+            Event::DedicatedReinstall(_) | Event::PocTarget(_) | Event::PocRestoredTarget(_)
+        ) {
             let mut value: Value = serde_json::from_slice::<Value>(&plaintext)
                 .map(|mut wrapper| wrapper["event"].take())
                 .map_err(|_| "dedicated record shape")?;
@@ -3356,6 +3385,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
                 "seed_backup_owed": store.allocation().seed_backup_owed(),
                 "seed_backup_completion": store.allocation().seed_backup(),
                 "seed_backup_stage": self.seed_backup,
+                "restored": store.allocation().restored_from_import(),
                 "setup": setup,
                 "delivery": delivery,
                 "sessions": sessions,
@@ -6166,7 +6196,7 @@ mod tests {
 
     /// The consultation's condition on criterion 3: a restore event is an ordinary allocation
     /// record, so it goes through the store's encoding and back into the core, and the restriction
-    /// holds after replay. No store method writes one: durable import is twr-ggw.27's.
+    /// holds after replay. The store's own writer of one is `restore::restore`.
     #[test]
     fn a_journaled_restore_refuses_allocation_in_every_family_after_replay() {
         let (storage, mut ours) = store(PASS, 0);

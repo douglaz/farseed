@@ -209,6 +209,25 @@ impl Dispatch {
         approved: ApprovedEntry,
         answer: ClassAnswer,
     ) -> Result<(), String> {
+        self.check_poc_machine(&approved)?;
+        allocation
+            .apply(&allocation::Event::Reserve(approved.identity.clone()))
+            .map_err(|e| e.to_string())?;
+        self.enter_poc_machine(approved, answer);
+        Ok(())
+    }
+    /// A machine a restore brings back: its identity is already listed in the restored
+    /// allocation metadata, so nothing is reserved (`STA-22b`).
+    pub(crate) fn apply_restored_machine(
+        &mut self,
+        approved: ApprovedEntry,
+        answer: ClassAnswer,
+    ) -> Result<(), String> {
+        self.check_poc_machine(&approved)?;
+        self.enter_poc_machine(approved, answer);
+        Ok(())
+    }
+    fn check_poc_machine(&self, approved: &ApprovedEntry) -> Result<(), String> {
         if self.approved_entries.contains_key(&approved.entry.machine)
             || approved.identity.family != Family::Machines
         {
@@ -218,10 +237,9 @@ impl Dispatch {
             .access
             .as_ref()
             .ok_or("setup access missing")?
-            .validate()?;
-        allocation
-            .apply(&allocation::Event::Reserve(approved.identity.clone()))
-            .map_err(|e| e.to_string())?;
+            .validate()
+    }
+    fn enter_poc_machine(&mut self, approved: ApprovedEntry, answer: ClassAnswer) {
         let name = approved.entry.machine.clone();
         self.associations.push(Association {
             target: Target::AllocationIndex(approved.identity.index),
@@ -238,7 +256,6 @@ impl Dispatch {
                 requirements: Vec::new(),
             },
         );
-        Ok(())
     }
     /// The entry and its index must be journaled, then its class and access model, before binding.
     /// Access at binding is an implementation reading of ARC-44's installation boundary.

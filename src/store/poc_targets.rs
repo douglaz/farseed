@@ -46,6 +46,52 @@ pub struct Enrollment {
     pub approve_maintained_access: bool,
 }
 
+impl Record {
+    /// A target as a restore brings it back: its connection, its recorded machine identity, the
+    /// vault's relay pass and its class answer. Application keys and key-card answers stay in
+    /// the browser that made them.
+    pub(super) fn restored(
+        target: TargetRecord,
+        machine_identity: Identity,
+        relay_identity: Identity,
+        class_answer: ClassAnswer,
+    ) -> Record {
+        Record {
+            target,
+            machine_identity,
+            relay_identity,
+            class_answer,
+            access: Access::ad_hoc(),
+            application_inference_keys: Vec::new(),
+            key_card_class: None,
+        }
+    }
+
+    /// These facts describe an already owned machine; zero is no new procurement charge.
+    fn approved(&self) -> ApprovedEntry {
+        ApprovedEntry {
+            entry: MachineEntry {
+                machine: self.target.machine.clone(),
+                vendor: "operator".into(),
+                product: "existing machine".into(),
+                region: "operator supplied".into(),
+                cost: RecurringCost {
+                    amount: 0,
+                    unit: Unit::Sat,
+                    period: Period::Month,
+                },
+            },
+            identity: self.machine_identity.clone(),
+            access: Some(self.access.clone()),
+        }
+    }
+
+    /// What the exported server list names: the target, its machine identity and class answer.
+    pub(super) fn listed(&self) -> (&TargetRecord, &Identity, ClassAnswer) {
+        (&self.target, &self.machine_identity, self.class_answer)
+    }
+}
+
 pub(super) fn eligible_pass(allocation: &Metadata) -> Option<&Identity> {
     allocation
         .entries()
@@ -249,6 +295,9 @@ impl<S: Storage> Store<S> {
                 value["ai_key_needs_class_answer"] =
                     json!(self.ai_key_needs_class_answer(&record.target.machine));
                 value["key_card_class"] = json!(record.key_card_class);
+                if self.restored_targets.contains(&record.target.machine) {
+                    value["restored"] = true.into();
+                }
                 value
             })
             .collect::<Vec<_>>()
@@ -350,23 +399,7 @@ impl<S: Storage> Store<S> {
         }
         let mut allocation = self.allocation().clone();
         let mut dispatch = self.measured_dispatch_copy();
-        // These facts describe an already owned machine; zero is no new procurement charge.
-        let approved = ApprovedEntry {
-            entry: MachineEntry {
-                machine: record.target.machine.clone(),
-                vendor: "operator".into(),
-                product: "existing machine".into(),
-                region: "operator supplied".into(),
-                cost: RecurringCost {
-                    amount: 0,
-                    unit: Unit::Sat,
-                    period: Period::Month,
-                },
-            },
-            identity: record.machine_identity.clone(),
-            access: Some(record.access.clone()),
-        };
-        dispatch.apply_poc_machine(&mut allocation, approved, record.class_answer)?;
+        dispatch.apply_poc_machine(&mut allocation, record.approved(), record.class_answer)?;
         if let Some(existing) = eligible_pass(&allocation) {
             if existing != &record.relay_identity {
                 return Err("enrollment relay identity differs from eligible pass".into());
@@ -459,6 +492,45 @@ impl<S: Storage> Store<S> {
         self.allocation = Some(allocation);
         self.poc_targets
             .insert(record.target.machine.clone(), record.clone());
+        Ok(())
+    }
+
+    /// A target a restore brought back (`STA-17`'s Restore). Its machine identity is already
+    /// listed, usable and its own in the restored allocation metadata, and its relay pass is the
+    /// vault's, so the same seed re-derives the same keys and nothing is reserved (`STA-22b`).
+    pub(super) fn replay_restored_target(
+        &mut self,
+        number: u64,
+        record: &Record,
+    ) -> Result<(), String> {
+        if !self.allocation().restored_from_import() {
+            return Err("a restored target outside a restored store".into());
+        }
+        record.target.validate()?;
+        if !record.application_inference_keys.is_empty()
+            || record.key_card_class.is_some()
+            || record.access != Access::ad_hoc()
+        {
+            return Err("a restored target carries more than its connection and identity".into());
+        }
+        let machine = &record.target.machine;
+        if self.poc_targets.contains_key(machine)
+            || self
+                .poc_targets
+                .values()
+                .any(|other| other.machine_identity == record.machine_identity)
+        {
+            return Err("a restored target repeats a machine name or identity".into());
+        }
+        self.check_bindable_identity(&record.machine_identity, "restored client key")?;
+        if eligible_pass(self.allocation()) != Some(&record.relay_identity) {
+            return Err("a restored target names another relay pass".into());
+        }
+        self.dispatch
+            .apply_restored_machine(record.approved(), record.class_answer)?;
+        self.dispatch.poc_approvals.insert(machine.clone(), number);
+        self.restored_targets.insert(machine.clone());
+        self.poc_targets.insert(machine.clone(), record.clone());
         Ok(())
     }
 

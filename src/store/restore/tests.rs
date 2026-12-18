@@ -1,0 +1,380 @@
+use super::*;
+use crate::dispatch::ClassAnswer;
+
+struct Fixed;
+impl Kdf for Fixed {
+    async fn derive(&self, _: LocalPassphrase, _: &Salt) -> Result<WrappingKey, String> {
+        Ok(WrappingKey([9; 32]))
+    }
+}
+fn pass() -> LocalPassphrase {
+    LocalPassphrase::new(b"restore test passphrase".to_vec())
+}
+fn enrollment(machine: &str, host: &str) -> poc_targets::Enrollment {
+    poc_targets::Enrollment {
+        target: TargetRecord {
+            machine: machine.into(),
+            relay: "wss://relay.invalid/".into(),
+            profile: "v1".into(),
+            host: host.into(),
+            port: 22,
+            user: "farseed".into(),
+            elevation: Elevation::SudoNoninteractive,
+            pin: format!(
+                "SHA256:{}",
+                base64::engine::general_purpose::STANDARD_NO_PAD.encode([5; 32])
+            ),
+        },
+        approve_existing: true,
+        class_answer: ClassAnswer::No,
+        approve_maintained_access: true,
+    }
+}
+/// A vault with two saved servers, its twelve words and its exported list.
+fn original() -> (Store<MemoryStorage>, Zeroizing<Vec<u8>>, String) {
+    let mut store = block_on(create(MemoryStorage::default(), &Fixed, pass())).unwrap();
+    block_on(store.seed_backup(allocation::Completion::Skipped)).unwrap();
+    for (machine, host) in [("home-lab", "192.0.2.1"), ("office", "office.example")] {
+        block_on(store.poc_enroll(enrollment(machine, host))).unwrap();
+    }
+    let words = Zeroizing::new(store.seed().unwrap().phrase().as_bytes().to_vec());
+    let code = store.server_list().unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (store, words, code)
+}
+fn body(code: &str) -> Body {
+    decode(code).unwrap().body
+}
+fn input(result: Result<Store<MemoryStorage>, Failure>) -> String {
+    match result {
+        Err(Failure::Input(why)) => why,
+        Err(Failure::Refused(why)) => panic!("refused, not an input problem: {why}"),
+        Ok(_) => panic!("restored"),
+    }
+}
+
+#[test]
+fn a_restored_vault_reaches_every_listed_server_on_its_original_keys_and_allocates_nothing() {
+    let (store, words, code) = original();
+    assert!(code.starts_with(PREFIX));
+    let fresh = MemoryStorage::default();
+    let restored = block_on(restore(fresh.clone(), &Fixed, pass(), words, &code)).unwrap();
+    // The same after the next unlock: the journal alone carries the restore.
+    let reopened = block_on(unlock(
+        MemoryStorage::with_files(fresh.files()),
+        &Fixed,
+        pass(),
+    ))
+    .unwrap();
+    for mut vault in [restored, reopened] {
+        assert_eq!(vault.seed().unwrap().id(), store.seed().unwrap().id());
+        assert!(vault.allocation().restored_from_import());
+        assert_eq!(vault.allocation().entries(), store.allocation().entries());
+        assert_eq!(
+            vault.allocation().seed_backup(),
+            Some(allocation::Completion::FullReentry),
+            "the typed words are the re-entry, so no ceremony is owed"
+        );
+        assert!(!vault.allocation().seed_backup_owed());
+        for machine in ["home-lab", "office"] {
+            assert_eq!(vault.poc_target(machine), store.poc_target(machine));
+            assert_eq!(
+                vault.poc_public_keys(machine).unwrap(),
+                store.poc_public_keys(machine).unwrap(),
+                "{machine}: the same SSH client key and relay key"
+            );
+            let (_, pins) = crate::poc::targets::resolve(&vault, machine).unwrap();
+            assert_eq!(
+                crate::harness::PinSource::pin(&pins, machine).unwrap().0,
+                store.poc_target(machine).unwrap().pin
+            );
+        }
+        let view = vault.poc_targets_view();
+        assert!(
+            view.as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["restored"] == true)
+        );
+        // `STA-22b`: a restored seed reaches what is listed and allocates nothing new.
+        let before = vault.storage.files();
+        let refused = block_on(vault.poc_enroll(enrollment("new-server", "192.0.2.9")));
+        assert!(refused.unwrap_err().contains("restored"));
+        assert_eq!(vault.storage.files(), before);
+        // The exporter never writes a list its own import refuses, and the list round-trips.
+        let again = vault.server_list().unwrap()["code"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(body(&again).servers, body(&code).servers);
+        assert!(checked(vault.seed().unwrap(), decode(&again).unwrap()).is_ok());
+    }
+}
+
+#[test]
+fn the_list_holds_no_secret_and_names_only_what_reconnecting_needs() {
+    let (store, words, code) = original();
+    let signed = URL_SAFE_NO_PAD
+        .decode(code.strip_prefix(PREFIX).unwrap())
+        .unwrap();
+    let text = String::from_utf8(signed).unwrap();
+    let seed = store.seed().unwrap();
+    for secret in [
+        String::from_utf8(words.to_vec()).unwrap(),
+        hex::encode(seed.bytes()),
+        hex::encode(seed.ssh_client_key(1, 0).unwrap().0),
+        hex::encode(seed.relay_key(1, 0).unwrap().0),
+    ] {
+        assert!(!text.contains(&secret));
+    }
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["body"]["version"], 1);
+    assert_eq!(value["body"]["seed_id"], seed.id());
+    let server = value["body"]["servers"][0].as_object().unwrap();
+    let mut names: Vec<_> = server.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "allocation_index",
+            "audience",
+            "elevation",
+            "host",
+            "machine",
+            "pin",
+            "port",
+            "profile",
+            "relay",
+            "state",
+            "user"
+        ]
+    );
+    // A connection field that later matches a held credential keeps the list in the vault.
+    let (mut store, _, _) = original();
+    store.hold_test_credential(b"office.example");
+    assert!(store.server_list().is_err());
+}
+
+#[test]
+fn wrong_words_and_foreign_or_edited_lists_are_refused_before_anything_is_written() {
+    let (store, words, code) = original();
+    let (other, other_words, other_code) = original();
+    let seed = store.seed().unwrap();
+    let phrase = String::from_utf8(words.to_vec()).unwrap();
+    let edit = |change: &dyn Fn(&mut Body)| {
+        let mut changed = body(&code);
+        change(&mut changed);
+        changed
+    };
+    // A list whose text was edited keeps its old check; one rebuilt with the right seed is
+    // checked for what it says.
+    let stale = |changed: Body| {
+        let check = decode(&code).unwrap().check;
+        let bytes = serde_json::to_vec(&Signed {
+            body: changed,
+            check,
+        })
+        .unwrap();
+        format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes))
+    };
+    let eleven = phrase.rsplit_once(' ').unwrap().0.to_string();
+    let misspelt = phrase.replacen(' ', "x ", 1);
+    let reordered = {
+        let mut list: Vec<&str> = phrase.split(' ').collect();
+        list.swap(0, 11);
+        // A swap of two different words fails the checksum 15 times in 16; equal words or a
+        // lucky checksum would make this case a different phrase, which is refused as one.
+        list.join(" ")
+    };
+    let tombstoned = {
+        let mut changed = body(&code);
+        changed.servers[0].state = ServerState::Retired;
+        encode(seed, changed)
+    };
+    let cases: Vec<(String, String, &str)> = vec![
+        (eleven, code.clone(), "twelve words. You entered 11"),
+        (misspelt, code.clone(), "Word 1 is not a recovery word"),
+        (
+            phrase.to_uppercase(),
+            code.clone(),
+            "Word 1 is not a recovery word",
+        ),
+        (phrase.clone(), String::new(), NO_LIST),
+        (phrase.clone(), "farseed-pair-v1:abc".into(), NOT_A_LIST),
+        (phrase.clone(), format!("{PREFIX}not base64!"), NOT_A_LIST),
+        (phrase.clone(), format!("{code}="), NOT_A_LIST),
+        (phrase.clone(), other_code.clone(), OTHER_PHRASE),
+        (
+            String::from_utf8(other_words.to_vec()).unwrap(),
+            code.clone(),
+            OTHER_PHRASE,
+        ),
+        (
+            phrase.clone(),
+            stale(edit(&|b| b.servers[0].host = "attacker.example".into())),
+            CHANGED,
+        ),
+        (
+            phrase.clone(),
+            stale(edit(&|b| {
+                b.servers[1].pin = b.servers[0].pin.replace('B', "C")
+            })),
+            CHANGED,
+        ),
+        (
+            phrase.clone(),
+            stale(edit(&|b| b.servers.truncate(1))),
+            CHANGED,
+        ),
+        (
+            phrase.clone(),
+            encode(other.seed().unwrap(), body(&code)),
+            CHANGED,
+        ),
+        (
+            phrase.clone(),
+            encode(seed, edit(&|b| b.servers[1].machine = "home-lab".into())),
+            INCONSISTENT,
+        ),
+        (
+            phrase.clone(),
+            encode(seed, edit(&|b| b.servers[1].allocation_index = 0)),
+            INCONSISTENT,
+        ),
+        (
+            phrase.clone(),
+            encode(seed, edit(&|b| b.servers[1].allocation_index = 7)),
+            INCONSISTENT,
+        ),
+        (
+            phrase.clone(),
+            encode(seed, edit(&|b| b.servers[0].host = "not a host".into())),
+            INCONSISTENT,
+        ),
+        (phrase.clone(), tombstoned, INCONSISTENT),
+    ];
+    for (typed, list, expected) in cases {
+        let storage = MemoryStorage::default();
+        let mut local = Local::new(storage.clone(), Fixed);
+        assert_eq!(block_on(local.open())["state"], "none");
+        let typed = Zeroizing::new(typed.into_bytes());
+        let report = block_on(local.restore(pass(), typed, &list));
+        assert_eq!(report["state"], "none", "{expected}: still no store");
+        assert!(
+            report["error"].as_str().unwrap().contains(expected),
+            "{expected}: {report}"
+        );
+        assert!(storage.files().is_empty(), "{expected}: nothing written");
+        assert_eq!(
+            storage.memory().log,
+            ["list"],
+            "{expected}: only the first look"
+        );
+    }
+    if Seed::import(&reordered).is_err() {
+        let typed = Zeroizing::new(reordered.into_bytes());
+        let why = input(block_on(restore(
+            MemoryStorage::default(),
+            &Fixed,
+            pass(),
+            typed,
+            &code,
+        )));
+        assert!(why.contains("wrong or out of order"), "{why}");
+    }
+    // After every refusal the same place still takes a fresh vault or the right restore.
+    let storage = MemoryStorage::default();
+    let mut local = Local::new(storage, Fixed);
+    block_on(local.open());
+    let report = block_on(local.restore(pass(), Zeroizing::new(b"one two".to_vec()), &code));
+    assert_eq!(report["state"], "none");
+    let report = block_on(local.restore(pass(), words, &code));
+    assert_eq!(report["state"], "unlocked", "{report}");
+    assert_eq!(report["restored"], true);
+    assert_eq!(report["seed_backup_stage"], "inactive");
+    assert_eq!(report["seed_backup_owed"], false);
+    assert_eq!(report["poc_targets"].as_array().unwrap().len(), 2);
+    assert!(local.seed_backup_display().is_null());
+    // A vault that exists is never restored over.
+    let report = block_on(local.restore(pass(), Zeroizing::new(Vec::new()), &code));
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("only where there is none")
+    );
+}
+
+#[test]
+fn a_retired_server_is_listed_and_not_restored() {
+    let (mut store, words, _) = original();
+    let retired = store.poc_targets["office"].listed().1.clone();
+    block_on(store.observe(allocation::Event::Failed(retired))).unwrap();
+    let list = store.server_list().unwrap();
+    assert_eq!(list["servers"][1]["state"], "retired");
+    let restored = block_on(restore(
+        MemoryStorage::default(),
+        &Fixed,
+        pass(),
+        words,
+        list["code"].as_str().unwrap(),
+    ))
+    .unwrap();
+    assert!(restored.poc_target("home-lab").is_some());
+    assert!(restored.poc_target("office").is_none());
+    assert_eq!(
+        restored.allocation().entries(),
+        store.allocation().entries()
+    );
+}
+
+/// `STA-22b`: an import killed at any storage operation reopens as no store or refused, never
+/// as a store that allocates and never as one holding a freshly generated seed.
+#[test]
+fn a_restore_killed_at_any_storage_operation_never_opens_as_another_vault() {
+    let (store, words, code) = original();
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for at in 1.. {
+        let storage = MemoryStorage::default();
+        storage.fault(Fault::Die(at));
+        let result = block_on(restore(
+            storage.clone(),
+            &Fixed,
+            pass(),
+            words.clone(),
+            &code,
+        ));
+        let files = storage.files();
+        let mut local = Local::new(MemoryStorage::with_files(files.clone()), Fixed);
+        let state = block_on(local.open())["state"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        *outcomes.entry(state.clone()).or_default() += 1;
+        match state.as_str() {
+            "none" => assert!(files.keys().all(|name| name == STAGING), "op {at}"),
+            "refused" => assert!(!files.contains_key(ENVELOPE), "op {at}"),
+            _ => {
+                // An envelope exists only once every record does.
+                assert_eq!(state, "locked", "op {at}");
+                let report = block_on(local.unlock(pass()));
+                assert_eq!(report["restored"], true, "op {at}: {report}");
+                let vault = local.store().unwrap();
+                assert_eq!(vault.seed().unwrap().id(), store.seed().unwrap().id());
+                assert_eq!(vault.poc_targets.len(), 2, "op {at}");
+                assert!(block_on(vault.allocate(Family::Machines)).is_err());
+            }
+        }
+        if result.is_ok() {
+            break;
+        }
+    }
+    assert!(
+        outcomes["none"] >= 1 && outcomes["refused"] >= 1,
+        "{outcomes:?}"
+    );
+    // Only the restore that was not killed leaves an envelope.
+    assert_eq!(outcomes["locked"], 1, "{outcomes:?}");
+}

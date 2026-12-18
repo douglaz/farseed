@@ -186,6 +186,22 @@ impl Seed {
         )
     }
 
+    /// The integrity check of this seed's exported server list: lowercase hex HMAC-SHA256 over
+    /// `body`, under SHA-256 of `farseed server list check v1`, one zero byte and the 64-byte
+    /// seed. Only the seed's holder can compute it, so a list edited outside the vault is
+    /// refused at restore. It is a tag, not a key, and derives nothing.
+    pub(crate) fn server_list_check(&self, body: &[u8]) -> String {
+        let key = zeroize::Zeroizing::new(<[u8; 32]>::from(
+            Sha256::new()
+                .chain_update(b"farseed server list check v1\0")
+                .chain_update(self.bytes)
+                .finalize(),
+        ));
+        let mut mac = Hmac::<Sha256>::new_from_slice(&*key).expect("HMAC takes any key length");
+        mac.update(body);
+        hex::encode(mac.finalize().into_bytes())
+    }
+
     /// Role 0 at `machine`: the SSH client key.
     pub fn ssh_client_key(&self, version: u32, machine: u32) -> Result<SshClientKey, DeriveError> {
         self.child(version, Role::SshClient, machine)
@@ -992,6 +1008,23 @@ mod tests {
                 Seed::import(&seed.words.join(" ")).unwrap().bytes,
                 seed.bytes
             );
+        }
+    }
+
+    /// The exported server list's check belongs to one seed and one body, and is no child key.
+    #[test]
+    fn the_server_list_check_binds_the_seed_and_the_body() {
+        let seed = vector_seed();
+        let other = Seed::generate().unwrap();
+        let check = seed.server_list_check(b"{\"servers\":[]}");
+        assert_eq!(check.len(), 64);
+        assert_eq!(check, seed.server_list_check(b"{\"servers\":[]}"));
+        assert_ne!(check, seed.server_list_check(b"{\"servers\":[ ]}"));
+        assert_ne!(check, other.server_list_check(b"{\"servers\":[]}"));
+        assert_ne!(check, seed.id());
+        for index in 0..2 {
+            let key = seed.ssh_client_key(VERSION, index).unwrap();
+            assert_ne!(check, hex::encode(key.public_key()));
         }
     }
 

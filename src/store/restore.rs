@@ -1,0 +1,355 @@
+//! The non-secret server list (`farseed-servers-v1:`) and restoring a vault from the twelve words
+//! and that list (`STA-17`'s Restore, `STA-22b`'s import checks).
+//!
+//! The list carries what re-deriving the keys and reconnecting needs, and nothing secret: the
+//! seed identifier, the allocation metadata, and each saved server's connection, pin, allocation
+//! index and class answer. Its `check` is an HMAC under a key only the seed gives
+//! (`Seed::server_list_check`), so a list edited outside the vault is refused.
+//!
+//! Restore validates the words and the list before any file is written. It then writes every
+//! record and the envelope last: until the envelope lands there is no store to unlock, so an
+//! interrupted restore never opens as a store that allocates or as one holding another seed. A
+//! restored store keeps `STA-22b`'s restriction: it reaches the listed servers and allocates
+//! nothing new.
+
+use super::*;
+use crate::dispatch::ClassAnswer;
+use crate::jobs::Elevation;
+use crate::poc::targets::TargetRecord;
+
+/// What an exported server list starts with. The version is part of it.
+pub const PREFIX: &str = "farseed-servers-v1:";
+/// The list's own version member, which must agree with the prefix.
+const VERSION: u32 = 1;
+/// The longest code read. A server is a few hundred bytes, so this is thousands of them.
+const MAX_CODE: usize = 1 << 20;
+
+/// Whether a listed server's identity is still usable. A retired one is a tombstone in the
+/// allocation metadata; it is listed for the reader and never restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerState {
+    Active,
+    Retired,
+}
+
+/// One saved server: the non-secret fields of its target, its machine index and its class answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    pub machine: String,
+    pub relay: String,
+    pub profile: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub elevation: Elevation,
+    pub pin: String,
+    pub allocation_index: u32,
+    pub audience: ClassAnswer,
+    pub state: ServerState,
+}
+
+impl Server {
+    fn target(&self) -> TargetRecord {
+        TargetRecord {
+            machine: self.machine.clone(),
+            relay: self.relay.clone(),
+            profile: self.profile.clone(),
+            host: self.host.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            elevation: self.elevation,
+            pin: self.pin.clone(),
+        }
+    }
+}
+
+/// What the check covers, serialized exactly as written here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Body {
+    pub version: u32,
+    pub seed_id: String,
+    pub allocation: Metadata,
+    pub servers: Vec<Server>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Signed {
+    body: Body,
+    check: String,
+}
+
+/// What a checked list restores: the metadata, and a target record per active server.
+pub(super) struct Restorable {
+    allocation: Metadata,
+    targets: Vec<poc_targets::Record>,
+}
+
+pub const NO_LIST: &str = "A recovery phrase alone brings back no servers. Paste the server list you exported, or go back and create a new vault.";
+pub const NOT_A_LIST: &str =
+    "This is not a Farseed server list. Paste the whole code that starts with farseed-servers-v1:";
+pub const OTHER_PHRASE: &str = "This server list belongs to a different recovery phrase. Use the words and the list from the same vault.";
+pub const CHANGED: &str = "This server list was changed after it was exported, so it is not used. Paste an unedited copy, or export it again from the original phone.";
+const INCONSISTENT: &str = "This server list does not agree with itself, so it is not used. Export it again from the original phone.";
+
+/// The twelve words as a seed, or what is wrong with them in plain words. The strict import is
+/// `Seed::import`'s (`STA-22a`); the page folds ASCII case and whitespace before it sends them.
+fn import_words(words: &[u8]) -> Result<Seed, String> {
+    let text = std::str::from_utf8(words).map_err(|_| "The words are not text.")?;
+    Seed::import(text).map_err(|error| match error {
+        crate::seed::ImportError::WordCount(found) => {
+            format!("A recovery phrase has twelve words. You entered {found}.")
+        }
+        crate::seed::ImportError::UnknownWord { position } => {
+            format!("Word {position} is not a recovery word. Check its spelling.")
+        }
+        crate::seed::ImportError::Checksum => "These are all recovery words, but at least one is wrong or out of order. Compare each word with your written copy.".into(),
+    })
+}
+
+fn encode(seed: &Seed, body: Body) -> String {
+    let check = seed.server_list_check(&serde_json::to_vec(&body).expect("a list serializes"));
+    let signed = serde_json::to_vec(&Signed { body, check }).expect("a list serializes");
+    format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(signed))
+}
+
+/// Reads a code strictly: the prefix, unpadded base64url, and exactly the members written.
+fn decode(code: &str) -> Result<Signed, String> {
+    if code.is_empty() {
+        return Err(NO_LIST.into());
+    }
+    let encoded = code.strip_prefix(PREFIX).ok_or(NOT_A_LIST)?;
+    if code.len() > MAX_CODE {
+        return Err(NOT_A_LIST.into());
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| NOT_A_LIST)?;
+    let signed: Signed = serde_json::from_slice(&bytes).map_err(|_| NOT_A_LIST)?;
+    if signed.body.version != VERSION {
+        return Err(NOT_A_LIST.into());
+    }
+    Ok(signed)
+}
+
+/// `STA-22b`'s import checks, before anything is written: the seed identifier, the check, the
+/// metadata's own consistency, and every active server on a usable machine index of its own with
+/// the vault's relay pass behind it.
+fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
+    let Signed { body, check } = signed;
+    let seed_id = seed.id();
+    if body.seed_id != seed_id || body.allocation.seed() != seed_id {
+        return Err(OTHER_PHRASE.into());
+    }
+    let expected = seed.server_list_check(&serde_json::to_vec(&body).expect("a list serializes"));
+    // The tag is public and the list is not a secret: an ordinary comparison leaks nothing.
+    if check != expected {
+        return Err(CHANGED.into());
+    }
+    body.allocation
+        .check_import(&seed_id)
+        .map_err(|_| INCONSISTENT)?;
+    let relay_identity = poc_targets::eligible_pass(&body.allocation).cloned();
+    let mut targets: Vec<poc_targets::Record> = Vec::new();
+    for server in &body.servers {
+        let target = server.target();
+        target.validate().map_err(|_| INCONSISTENT)?;
+        if body
+            .servers
+            .iter()
+            .filter(|other| other.machine == server.machine)
+            .count()
+            != 1
+        {
+            return Err(INCONSISTENT.into());
+        }
+        let entry = body.allocation.entries().iter().find(|entry| {
+            entry.identity.seed == seed_id
+                && entry.identity.family == Family::Machines
+                && entry.identity.index == server.allocation_index
+        });
+        let usable = entry.is_some_and(|entry| {
+            matches!(
+                entry.status,
+                allocation::Status::Reserved | allocation::Status::Created
+            )
+        });
+        match (server.state, entry, usable) {
+            (ServerState::Retired, Some(_), false) => continue,
+            (ServerState::Active, Some(entry), true) => {
+                if targets
+                    .iter()
+                    .any(|other| *other.listed().1 == entry.identity)
+                {
+                    return Err(INCONSISTENT.into());
+                }
+                targets.push(poc_targets::Record::restored(
+                    target,
+                    entry.identity.clone(),
+                    relay_identity.clone().ok_or(INCONSISTENT)?,
+                    server.audience,
+                ));
+            }
+            _ => return Err(INCONSISTENT.into()),
+        }
+    }
+    Ok(Restorable {
+        allocation: body.allocation,
+        targets,
+    })
+}
+
+impl<S: Storage> Store<S> {
+    /// The server list of this vault: its code, and the servers it lists by name. Nothing a held
+    /// credential matches leaves in it.
+    pub fn server_list(&self) -> Result<Value, String> {
+        const UNAVAILABLE: &str = "The server list is unavailable right now. Try again.";
+        let seed = self.seed().ok_or(UNAVAILABLE)?;
+        let allocation = self.allocation();
+        if seed.id() != allocation.seed() {
+            return Err(UNAVAILABLE.into());
+        }
+        let servers: Vec<Server> = self
+            .poc_targets
+            .values()
+            .map(|record| {
+                let (target, identity, audience) = record.listed();
+                let active = self
+                    .check_bindable_identity(identity, "listed server")
+                    .is_ok();
+                Server {
+                    machine: target.machine.clone(),
+                    relay: target.relay.clone(),
+                    profile: target.profile.clone(),
+                    host: target.host.clone(),
+                    port: target.port,
+                    user: target.user.clone(),
+                    elevation: target.elevation,
+                    pin: target.pin.clone(),
+                    allocation_index: identity.index,
+                    audience,
+                    state: if active {
+                        ServerState::Active
+                    } else {
+                        ServerState::Retired
+                    },
+                }
+            })
+            .collect();
+        let summary: Vec<Value> = servers
+            .iter()
+            .map(|server| {
+                json!({"machine": server.machine, "host": server.host, "port": server.port,
+                    "user": server.user, "state": server.state})
+            })
+            .collect();
+        let body = Body {
+            version: VERSION,
+            seed_id: seed.id(),
+            allocation: allocation.export(),
+            servers,
+        };
+        let value = serde_json::to_value(&body).map_err(|_| UNAVAILABLE)?;
+        if !crate::poc::inference::safe(self, &value, &[])
+            || self
+                .check_output_bytes(value.to_string().as_bytes())
+                .is_err()
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(json!({"code": encode(seed, body), "servers": summary}))
+    }
+
+    /// Writes a restored store's records: the imported seed, the restored metadata, the ceremony
+    /// record the typed words earned, and each target. The caller writes the envelope afterwards.
+    async fn write_restored(&mut self, seed: Seed, restorable: Restorable) -> Result<(), String> {
+        assert_eq!(
+            self.next, FIRST,
+            "a restore only into a store with no record"
+        );
+        self.commit(&Event::Seed {
+            mnemonic: seed.phrase().to_string(),
+        })
+        .await?;
+        self.allocation = Some(Metadata::new(seed.id()));
+        self.seed = Some(seed);
+        self.record(allocation::Event::Restore(restorable.allocation))
+            .await?;
+        self.seed_backup(allocation::Completion::FullReentry)
+            .await?;
+        for record in restorable.targets {
+            let number = self
+                .commit(&Event::PocRestoredTarget(record.clone()))
+                .await?;
+            self.replay_restored_target(number, &record)?;
+        }
+        Ok(())
+    }
+}
+
+/// Restores a store where there is none, from the twelve words and the exported server list.
+/// A wrong word, a foreign or edited list or a seed with no list is `Failure::Input`, and nothing
+/// was written. Storage that fails part-way is `Failure::Refused`, with no envelope written.
+pub async fn restore<S: Storage>(
+    storage: S,
+    kdf: &impl Kdf,
+    passphrase: LocalPassphrase,
+    words: Zeroizing<Vec<u8>>,
+    list: &str,
+) -> Result<Store<S>, Failure> {
+    std::str::from_utf8(&passphrase.0)
+        .map_err(|_| Failure::Input("The passphrase is not UTF-8.".into()))?;
+    let seed = import_words(&words).map_err(Failure::Input)?;
+    let restorable = decode(list)
+        .and_then(|signed| checked(&seed, signed))
+        .map_err(Failure::Input)?;
+    match probe(&storage).await {
+        Ok(Found::NoStore) => {}
+        Ok(Found::Envelope) => return Err(Failure::Refused("a store already exists".into())),
+        Err(e) => return Err(Failure::Refused(e)),
+    }
+    let (key, id, envelope) = new_envelope(kdf, passphrase).await?;
+    let mut store = Store::new(storage, key, id);
+    store.write_restored(seed, restorable).await?;
+    store.storage.write(STAGING, &envelope).await?;
+    store.storage.rename(STAGING, ENVELOPE).await?;
+    Ok(store)
+}
+
+impl<S: Storage + Clone, K: Kdf> Local<S, K> {
+    /// Restores a vault from its twelve words and server list, only where there is no store.
+    pub async fn restore(
+        &mut self,
+        passphrase: LocalPassphrase,
+        words: Zeroizing<Vec<u8>>,
+        list: &str,
+    ) -> Value {
+        if !matches!(self.state, State::NoStore) {
+            return self.report(Some("a store is restored only where there is none"));
+        }
+        match restore(self.storage.clone(), &self.kdf, passphrase, words, list).await {
+            Ok(mut store) => {
+                self.restore_deployment(&mut store);
+                self.state = State::Unlocked(Box::new(store));
+            }
+            Err(Failure::Input(why)) => return self.report(Some(&why)),
+            Err(Failure::Refused(why)) => self.state = State::Refused(why),
+        }
+        self.report(None)
+    }
+
+    /// The unlocked vault's server list, or why it is not given.
+    pub fn server_list(&mut self) -> Value {
+        if let Some(why) = self.dispatch_refusal() {
+            return json!({"refused": why});
+        }
+        match self.store().expect("unlocked").server_list() {
+            Ok(list) => list,
+            Err(why) => json!({"refused": why}),
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

@@ -92,6 +92,27 @@ mod worker {
         local().lock().await.create(passphrase).await.to_string()
     }
 
+    /// Restores a vault where there is none, from its twelve words and exported server list.
+    /// The words and the passphrase are zero-filled at once.
+    #[wasm_bindgen]
+    pub async fn restore(words: Uint8Array, list: String, passphrase: Uint8Array) -> String {
+        let secret = zeroize::Zeroizing::new(words.to_vec());
+        words.fill(0, 0, words.length());
+        let passphrase = take(&passphrase);
+        local()
+            .lock()
+            .await
+            .restore(passphrase, secret, &list)
+            .await
+            .to_string()
+    }
+
+    /// The unlocked vault's non-secret server list (`farseed-servers-v1:`), or its refusal.
+    #[wasm_bindgen]
+    pub async fn server_list() -> String {
+        local().lock().await.server_list().to_string()
+    }
+
     /// Unlocks the store with the passphrase's UTF-8 bytes, which are zero-filled at once.
     #[wasm_bindgen]
     pub async fn unlock(passphrase: Uint8Array) -> String {

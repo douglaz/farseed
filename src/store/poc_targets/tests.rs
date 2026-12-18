@@ -79,6 +79,53 @@ fn poc_targets_resolution_refuses_later_held_connection_fields() {
     }
 }
 
+/// `STA-22b`: replay refuses a restored-target record anywhere the restore path does not put
+/// it: in a store that was not restored, and on an identity the restored metadata does not list.
+#[test]
+fn poc_targets_replay_refuses_a_restored_target_the_restore_path_did_not_write() {
+    // A second name on the first target's record, in a store that holds that record.
+    let renamed = |store: &Store<MemoryStorage>| {
+        let mut record = store.poc_targets["machine-a"].clone();
+        record.target.machine = "machine-b".into();
+        record
+    };
+    let restored = || {
+        let mut store = ready();
+        enroll(&mut store);
+        let export = store.allocation().export();
+        block_on(store.commit(&Event::Allocation(allocation::Event::Restore(export)))).unwrap();
+        store
+    };
+    let refusal = |mut store: Store<MemoryStorage>, record: Record| {
+        block_on(store.commit(&Event::PocRestoredTarget(record))).unwrap();
+        reopen(&store).err().unwrap()
+    };
+
+    let mut store = ready();
+    enroll(&mut store);
+    let record = renamed(&store);
+    let refused = refusal(store, record);
+    assert!(refused.contains("outside a restored store"), "{refused}");
+
+    let store = restored();
+    let mut unlisted = renamed(&store);
+    unlisted.machine_identity.index = 5;
+    let refused = refusal(store, unlisted);
+    assert!(
+        refused.contains("not listed under the current seed"),
+        "{refused}"
+    );
+
+    // The identity the first target already holds is not given to a second name.
+    let store = restored();
+    let record = renamed(&store);
+    let refused = refusal(store, record);
+    assert!(
+        refused.contains("repeats a machine name or identity"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn poc_targets_atomic_encrypted_enrollment_replay_and_public_identity() {
     let mut store = ready();

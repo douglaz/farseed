@@ -12,7 +12,8 @@
 //!
 //! An imported seed keeps the listed identities and refuses every allocation, in every family,
 //! until a Replace (`STA-22b`). A generated seed needs its `STA-23` ceremony record first. Restore
-//! is an ordinary event here; the durable import path that would journal one is twr-ggw.27's.
+//! is an ordinary event here; `store::restore` journals one for a vault restored from its twelve
+//! words and exported server list, after [`Metadata::check_import`] passes.
 
 use crate::seed::{MAX_INDEX, VERSION};
 use serde::{Deserialize, Serialize};
@@ -187,7 +188,72 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+/// Why exported metadata is not importable (`STA-22b`'s import checks that need no key).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ImportRefusal {
+    /// The metadata belongs to another seed identifier.
+    WrongSeed,
+    /// `STA-22a`: "Unknown versions are refused".
+    UnknownVersion(u32),
+    /// Two entries share one identity.
+    Duplicate(Family, u32),
+    /// A family's next unused index is not above every index listed under the seed, or is
+    /// beyond 2^31.
+    Counter(Family),
+}
+
+impl std::fmt::Display for ImportRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            ImportRefusal::WrongSeed => write!(f, "the metadata belongs to another seed"),
+            ImportRefusal::UnknownVersion(version) => {
+                write!(f, "unknown derivation version {version}")
+            }
+            ImportRefusal::Duplicate(family, index) => {
+                write!(f, "{family:?} {index} is listed twice")
+            }
+            ImportRefusal::Counter(family) => {
+                write!(f, "the {family:?} counter is not above its listed indices")
+            }
+        }
+    }
+}
+
 impl Metadata {
+    /// `STA-22b`: "Import checks the seed identifier … validates unique indices within each
+    /// family and next-unused counters above all listed indices". `seed` is the identifier of the
+    /// seed being imported. Changes nothing; [`Event::Restore`] applies metadata that passed.
+    pub fn check_import(&self, seed: &str) -> Result<(), ImportRefusal> {
+        if self.seed != seed {
+            return Err(ImportRefusal::WrongSeed);
+        }
+        let mut versions = std::iter::once(self.derivation_version)
+            .chain(self.entries.iter().map(|e| e.identity.derivation_version));
+        if let Some(version) = versions.find(|v| *v != VERSION) {
+            return Err(ImportRefusal::UnknownVersion(version));
+        }
+        for family in Family::ALL {
+            if self.next_unused.get(family) > MAX_INDEX + 1 {
+                return Err(ImportRefusal::Counter(family));
+            }
+        }
+        for (at, entry) in self.entries.iter().enumerate() {
+            let Identity { family, index, .. } = entry.identity;
+            let same = |other: &Entry| {
+                other.identity.seed == entry.identity.seed
+                    && other.identity.family == family
+                    && other.identity.index == index
+            };
+            if self.entries[..at].iter().any(same) {
+                return Err(ImportRefusal::Duplicate(family, index));
+            }
+            if entry.identity.seed == self.seed && index >= self.next_unused.get(family) {
+                return Err(ImportRefusal::Counter(family));
+            }
+        }
+        Ok(())
+    }
+
     /// The metadata of a freshly generated seed: nothing allocated.
     pub fn new(seed: String) -> Metadata {
         Metadata {
@@ -229,8 +295,8 @@ impl Metadata {
         self.seed_backup
     }
 
-    /// The export: the whole metadata (`STA-22b`). The sheet's export time and journal sequence
-    /// are twr-ggw.27's.
+    /// The export: the whole metadata (`STA-22b`), as the server list carries it. The recovery
+    /// sheet's export time and journal sequence are twr-ggw.27's.
     pub fn export(&self) -> Metadata {
         self.clone()
     }
@@ -412,6 +478,49 @@ pub(crate) mod tests {
                 assert_eq!(reserve(&mut core, family), Err(Refusal::Restored));
             }
         }
+    }
+
+    /// `STA-22b`'s keyless import checks: the seed identifier, unique identities and counters
+    /// above every listed index. Metadata the core itself produced always passes.
+    #[test]
+    fn import_checks_the_seed_unique_indices_and_counters() {
+        let seed = "seed-a".to_string();
+        let mut core = recorded(seed.clone());
+        for family in [Family::Machines, Family::Machines, Family::Passes] {
+            let identity = core.issue(family).unwrap();
+            core.apply(&Event::Reserve(identity)).unwrap();
+        }
+        let export = core.export();
+        assert_eq!(export.check_import(&seed), Ok(()));
+        assert_eq!(export.check_import("seed-b"), Err(ImportRefusal::WrongSeed));
+        let edited = |edit: &dyn Fn(&mut Metadata)| {
+            let mut changed = export.clone();
+            edit(&mut changed);
+            changed.check_import(&seed)
+        };
+        assert_eq!(
+            edited(&|m| m.entries[1].identity.index = 0),
+            Err(ImportRefusal::Duplicate(Family::Machines, 0))
+        );
+        assert_eq!(
+            edited(&|m| m.next_unused.machines = 1),
+            Err(ImportRefusal::Counter(Family::Machines))
+        );
+        assert_eq!(
+            edited(&|m| m.next_unused.handoffs = MAX_INDEX + 2),
+            Err(ImportRefusal::Counter(Family::Handoffs))
+        );
+        assert_eq!(
+            edited(&|m| m.entries[2].identity.derivation_version = 2),
+            Err(ImportRefusal::UnknownVersion(2))
+        );
+        // A counter at 2^31 is a family with no index left, and still imports.
+        assert_eq!(edited(&|m| m.next_unused.handoffs = MAX_INDEX + 1), Ok(()));
+        // What passed is what Restore applies, and the restriction follows.
+        let mut restored = Metadata::new(seed.clone());
+        restored.apply(&Event::Restore(export.clone())).unwrap();
+        assert_eq!(restored.entries(), export.entries());
+        assert_eq!(restored.issue(Family::Machines), Err(Refusal::Restored));
     }
 
     #[test]
