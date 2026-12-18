@@ -77,6 +77,16 @@ progress::-moz-progress-bar { background: var(--accent); }
 .action-card > span { display: block; color: var(--muted); font-size: .9rem; }
 .action-card.featured, .action-card[aria-pressed="true"], .action-card:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .action-card .pill { flex-shrink: 0; }
+.action-card > [data-server-work] { color: var(--rec); font-weight: 650; }
+#m2-home-machines { display: grid; gap: 10px; }
+#m2-home-machines .action-card { margin: 0; }
+#tau-persist { border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); font-size: .9rem; }
+#m4-vault-options #tau-persist { margin: 10px 0; padding: 0; border: 0; background: none; color: var(--muted); }
+#tau-persist button { display: block; margin: 10px 0 0; }
+#m8-removed-list button, #m8-remove { margin: 0; }
+#m8-remove-steps { margin: 10px 0 0; padding-inline-start: 20px; }
+#m8-remove-steps li { margin-bottom: 8px; }
+button.danger { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
 .compact-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .compact-line p { margin-bottom: 0; }
 .sticky-cta {
@@ -97,7 +107,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 #tau-credit-invoices details .hint { margin: 6px 0; }
 .step { margin: 14px 0; padding: 16px; min-width: 0; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
 .step-error { color: var(--err); font-weight: 650; }
-:is(.step-error, #tau-session-controls, #m2-active-work, #tau-step-machine-action, #tau-seed-backup-words-slot):empty { display: none; }
+:is(.step-error, #tau-session-controls, #m2-active-work, #tau-step-machine-action, #tau-seed-backup-words-slot, #m8-home-notice):empty { display: none; }
 .sr-only {
   position: absolute;
   width: 1px;

@@ -9,7 +9,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {launchBrowser, pageSources, writePage} from './offline-page.mjs';
-import {assertMobileLayout} from './serve-browser.mjs';
+import {assertMobileLayout, screenProblems} from './serve-browser.mjs';
 
 // ---------------------------------------------------------------------------------------------
 // In-page helpers. These functions are serialized into the page and share its scope.
@@ -25,61 +25,6 @@ function flowKit() {
   const delivered = 'Delivered (service and TCP checks only)';
   const expiry = () => Math.floor(Date.now() / 1000) + 600;
 
-  const parse = text => {
-    let match = /^rgba?\(([^)]+)\)$/.exec(text);
-    if (match) {
-      const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-      return [parts[0], parts[1], parts[2], parts[3] ?? 1];
-    }
-    match = /^color\(srgb ([^)]+)\)$/.exec(text);
-    if (match) {
-      const parts = match[1].split(/[\s/]+/).filter(Boolean).map(Number);
-      return [parts[0] * 255, parts[1] * 255, parts[2] * 255, parts[3] ?? 1];
-    }
-    return null;
-  };
-  const over = (top, bottom) => [0, 1, 2].map(i => top[i] * top[3] + bottom[i] * (1 - top[3])).concat(1);
-  const luminance = color => {
-    const [r, g, b] = color.slice(0, 3).map(value => {
-      const c = value / 255;
-      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  // The colour behind `node`: its own and its ancestors' backgrounds, composed over white.
-  const backdrop = node => {
-    const layers = [];
-    for (let current = node; current; current = current.parentElement) {
-      const style = getComputedStyle(current);
-      if (style.backgroundImage !== 'none') return null;
-      const colour = parse(style.backgroundColor);
-      if (colour === null) return null;
-      if (colour[3] > 0) layers.push(colour);
-      if (colour[3] >= 1) break;
-    }
-    return layers.reverse().reduce((below, layer) => over(layer, below), [255, 255, 255, 1]);
-  };
-  const contrastIssues = () => {
-    const issues = [];
-    for (const node of document.body.querySelectorAll('*')) {
-      const text = ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) ? node.value
-        : [...node.childNodes].filter(child => child.nodeType === Node.TEXT_NODE).map(child => child.textContent).join('');
-      if (!text.trim() || node.matches(':disabled, :disabled *, option, script, style') || !visible(node)) continue;
-      if (['checkbox', 'radio', 'hidden'].includes(node.type)) continue;
-      const box = node.getBoundingClientRect();
-      if (box.width <= 1 || box.height <= 1) continue;
-      const style = getComputedStyle(node);
-      const background = backdrop(node), foreground = parse(style.color);
-      if (!background || !foreground) continue;
-      const [light, dark] = [luminance(over(foreground, background)), luminance(background)].sort((a, b) => b - a);
-      const ratio = (light + 0.05) / (dark + 0.05);
-      if (ratio < 4.5) issues.push(`${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''} "${text.trim().slice(0, 40)}" ${ratio.toFixed(2)}:1`);
-    }
-    return issues;
-  };
-  const controls = root => [...root.querySelectorAll('button, a[href], summary, input:not([type=hidden]), select')]
-    .filter(node => visible(node) && !node.matches(':disabled') && !node.closest('[inert]'));
-
   // The guard after every transition.
   const describe = node => `${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''} "${node.textContent.trim().slice(0, 30)}"`;
   const guard = label => {
@@ -90,13 +35,9 @@ function flowKit() {
     check(document.documentElement.scrollWidth <= 390, `${label}: horizontal overflow on ${current}`);
     const sticky = [...document.querySelectorAll('.sticky-cta button.primary, .sticky-cta a.primary')].filter(visible);
     check(sticky.length <= 1, `${label}: ${sticky.length} sticky primary actions on ${current}`);
-    check(!document.body.innerText.includes('Harness failed:'), `${label}: Harness failed on ${current}`);
     check(window.pageIssues.length === 0, `${label}: ${window.pageIssues.join('; ')}`);
-    const low = contrastIssues();
-    check(low.length === 0, `${label}: contrast below 4.5:1 on ${current} (${document.documentElement.dataset.theme ?? 'dark'}): ${low.slice(0, 4).join(', ')}`);
-    const header = q('header');
-    const forward = controls(document.body).filter(node => !header?.contains(node));
-    check(forward.length > 0 || visible(q('#m4-back')), `${label}: dead end on ${current}`);
+    const problems = screenProblems();
+    check(problems.length === 0, `${label}: ${problems.slice(0, 4).join(', ')}`);
     return current;
   };
   const expect = (name, label) => {
@@ -110,12 +51,20 @@ function flowKit() {
   };
   const tapText = (text, label) => tap([...document.querySelectorAll('button')].find(button => visible(button) && button.textContent === text), label ?? `tap "${text}"`);
 
-  // Reports go through the page's real worker message path.
+  // Reports go through the page's real worker message path, to the worker it started last.
+  const message = data => workers.at(-1).onmessage({data});
   const send = report => {
     const {state, ...rest} = structuredClone(report);
-    firstWorker.onmessage({data: {store: {store_state: state, ...rest}}});
+    message({store: {store_state: state, ...rest}});
   };
-  const message = data => firstWorker.onmessage({data});
+  // The locking worker acknowledges, the page starts the next one, and the vault reports locked.
+  const relock = () => {
+    for (const heard of workers.at(-1).heard) heard({data: {runtime_retired: true}});
+    message({harness_ready: 'flows'});
+    send({state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '2'});
+  };
+  const settled = () => new Promise(resolve => setTimeout(resolve, 20));
+  const pin = letter => 'SHA256:' + letter.repeat(43);
   const posted = () => window.postedToWorker;
   const base = () => ({state: 'unlocked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1',
     credit: {can_start: false}, poc_targets: [], tasks: [], sessions: []});
@@ -158,7 +107,7 @@ function flowKit() {
   // The stand-in worker reports a loaded harness, as the real one does before any store.
   message({harness_ready: 'flows'});
   return {q, visible, screen, check, fail, guard, expect, tap, tapText, send, message, posted, base, bundleTask, session, exec,
-    backToHome, payControls, delivered, expiry, contrastIssues, log};
+    backToHome, payControls, delivered, expiry, log, relock, settled, pin};
 }
 
 // Each scenario receives the kit; it runs in the page after the boot code.
@@ -477,7 +426,7 @@ const scenarios = {
     send(report);
     expect('home', 'two machines');
     const rows = [...document.querySelectorAll('[data-machine-name]')].map(button => button.textContent);
-    check(rows.some(text => text.includes('a.lan · 4 AI tools verified')) && rows.some(text => text.includes('b.lan · 0 AI tools verified')),
+    check(rows.some(text => text.includes('a.lan · Direct SSH4 AI tools verified')) && rows.some(text => text.includes('b.lan · Direct SSHNo AI tools verified yet')),
       `server list counts proven tools: ${rows.join(' | ')}`);
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'machine-a');
@@ -500,6 +449,266 @@ const scenarios = {
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'back to machine-a');
     check(q('#m2-machine-name').textContent === 'machine-a', 'switching back shows machine-a');
+  },
+
+  // Several servers on the home screen: each card's health, route, tools and open work, and each
+  // server's own choices and folds while the page moves between them.
+  async fleet({q, send, base, expect, check, tap, bundleTask, session, backToHome, relock, settled, delivered, pin}) {
+    const health = 'Check this machine’s health using only read-only commands.';
+    const live = session('live-c', 'machine-c', {goal: {text: health}});
+    const paused = {id: 'check-c', machine: 'machine-c', start_session: 'live-c', status: 'paused', pause_reason: 'interrupted', goal: health,
+      requests: 1, steps: 1, limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []};
+    const report = {...base(), credit: {account: true, can_start: true}, sessions: [live],
+      tasks: [bundleTask('machine-a'), bundleTask('machine-b'), paused],
+      poc_targets: [{machine: 'machine-a', host: 'home-lab', port: 22, user: 'farseed', pin: pin('A'), relay: 'wss://relay.example.org/farseed/'},
+        {machine: 'machine-b', host: 'b.lan', port: 22, user: 'farseed', pin: pin('B'), latest_work: {status: 'complete', verdict: delivered}},
+        {machine: 'machine-c', host: 'c.lan', port: 22, user: 'farseed', pin: pin('C')},
+        {machine: 'machine-d', host: 'd.lan', port: 22, user: 'farseed', pin: pin('D')}]};
+    send(report);
+    expect('installing', 'the open session reopens');
+    backToHome('open session');
+    const cards = () => Object.fromEntries([...document.querySelectorAll('#m2-home-machines [data-machine-name]')].map(card =>
+      [card.dataset.machineName, [card.querySelector('.pill').textContent, ...[...card.querySelectorAll(':scope > span')].map(line => line.textContent)]]));
+    const proven = '4 AI tools verified · Hermes is the default assistant';
+    const fleet = JSON.stringify({
+      'machine-a': ['Healthy', 'home-lab · Via relay relay.example.org', proven],
+      'machine-b': ['Healthy', 'b.lan · Direct SSH', proven],
+      'machine-c': ['Paused', 'c.lan · Direct SSH', 'No AI tools verified yet', 'Work session paused · Check Health'],
+      'machine-d': ['Setup pending', 'd.lan · Direct SSH', 'No AI tools verified yet'],
+    });
+    check(JSON.stringify(cards()) === fleet, `fleet cards: ${JSON.stringify(cards())}`);
+
+    // Newer work elsewhere leaves only a heading of machine-b's install in the report.
+    const heading = {id: 'install-machine-b', machine: 'machine-b', summary: true, status: 'complete', verdict: delivered,
+      start_session: 'session-install-machine-b', goal: 'Install and configure these selected tools on this machine: Hermes.'};
+    const later = {...report, tasks: [bundleTask('machine-a'), heading, paused]};
+    send(later);
+    expect('home', 'machine-b’s install is now a heading');
+    check(JSON.stringify(cards()) === fleet, `the cards keep what was verified: ${JSON.stringify(cards())}`);
+    const pills = () => JSON.stringify([...document.querySelectorAll('#m2-machine-tools li')].map(li => li.dataset.verified));
+
+    tap('[data-machine-name="machine-a"]');
+    expect('machine-detail', 'machine-a');
+    check(q('#m2-machine-summary').textContent === 'home-lab · farseed · Via relay relay.example.org', 'machine-a names its relay');
+    tap('#m8-backups summary');
+    tap('#m2-task-logs summary');
+    tap('[data-maintenance="bundle"]');
+    q('[name="bundle-tool"][value="codex"]').click();
+    q('#m2-custom-goal').value = 'Use the staging profile.';
+    tap('#m2-customize button[value="apply"]');
+    await settled();
+    expect('installing', 'machine-a manage plan');
+    const goal = q('#m2-goal-text').textContent;
+    check(goal.includes('Use the staging profile.') && !goal.includes('Codex'), 'the plan carries machine-a’s own choices');
+    tap('#m4-back');
+    expect('machine-detail', 'back on machine-a');
+    tap('#m4-back');
+    tap('[data-machine-name="machine-b"]');
+    expect('machine-detail', 'machine-b');
+    check(pills() === JSON.stringify(['service', 'service', 'cli', 'cli', '']), `machine-b keeps its verified tools: ${pills()}`);
+    check(!q('#m8-backups').open && !q('#m2-task-logs').open, 'folds opened on machine-a stay closed on machine-b');
+    tap('[data-maintenance="bundle"]');
+    check([...document.querySelectorAll('[name="bundle-tool"]')].every(box => box.checked) && q('#m2-custom-goal').value === '',
+      'machine-b starts from the standard bundle, without machine-a’s text');
+    q('#m2-customize').close('');
+    expect('machine-detail', 'machine-b unchanged');
+    tap('#m4-back');
+    tap('[data-machine-name="machine-a"]');
+    expect('machine-detail', 'machine-a again');
+    check(q('#m8-backups').open && q('#m2-task-logs').open, 'machine-a keeps its open folds');
+    tap('[data-maintenance="bundle"]');
+    check(!q('[name="bundle-tool"][value="codex"]').checked && q('#m2-custom-goal').value === 'Use the staging profile.', 'machine-a keeps its choices');
+    q('#m2-customize').close('');
+    tap('#m4-back');
+    expect('home', 'home again');
+
+    // A lock forgets the choices but not what this phone saw verified.
+    tap('#tau-lock');
+    relock();
+    expect('vault-unlock', 'locked');
+    send({...later, sessions: [], tasks: [heading]});
+    expect('home', 'unlocked with only a heading left');
+    check(cards()['machine-a'][2] === proven && cards()['machine-b'][2] === proven, `verified tools outlive the lock: ${JSON.stringify(cards())}`);
+    tap('[data-machine-name="machine-a"]');
+    check(!q('#m8-backups').open && pills() === JSON.stringify(['service', 'service', 'cli', 'cli', '']), 'machine-a after the lock');
+  },
+
+  // Settings backups on the machine page: out of the quick actions, with their own plans.
+  backups({q, send, base, expect, check, tap, bundleTask, session, exec, visible, delivered, pin}) {
+    const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
+      poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]};
+    send(report);
+    tap('[data-machine-name="machine-a"]');
+    expect('machine-detail', 'machine with the bundle');
+    const quick = [...q('#m2-dashboard .step .quick-actions').querySelectorAll('button')].filter(visible).map(button => button.textContent);
+    check(JSON.stringify(quick) === JSON.stringify(['Fix a problem', 'Check health', 'Manage tools']), `quick actions: ${quick}`);
+    check(!visible(q('[data-maintenance="backup"]')), 'backups stay folded until asked for');
+    tap('#m8-backups summary');
+    expect('machine-detail', 'backups open');
+    check(q('#m8-backup-latest').textContent === 'No backup taken from this phone yet.', 'no backup yet');
+    for (const [action, title, words] of [['backup', 'Back up settings', ['Back up the settings', '~/.farseed/backups/YYYYMMDDTHHMMSSZ', '~/.claude.json', 'umask 077']],
+      ['restore', 'Restore settings', ['Restore the settings', 'Ask me to approve', 'followed by -before-restore', 'restart hermes.service']]]) {
+      tap(`[data-maintenance="${action}"]`);
+      expect('installing', `${action} plan`);
+      const goal = q('#m2-goal-text').textContent;
+      check(q('#installing-title').textContent === title && words.every(word => goal.includes(word)) && goal.startsWith(words[0]), `${action} goal: ${goal.slice(0, 80)}`);
+      tap('#m4-back');
+      expect('machine-detail', `back from ${action}`);
+    }
+    const goal = 'Back up the settings of the AI tools on this machine, so they can be put back after a risky change.';
+    const saved = {...bundleTask('machine-a', 'backup-a'), goal, completed: [
+      exec('farseed-lab-install --backup', 0, '/home/farseed/.farseed/backups/20261218T014000Z\n')]};
+    send({...report, tasks: [saved, bundleTask('machine-a')]});
+    expect('machine-detail', 'backup taken');
+    check(q('#m8-backup-latest').textContent === 'Last backup: 2026-12-18 01:40 UTC.', q('#m8-backup-latest').textContent);
+    send({...report, tasks: [{id: 'backup-a', machine: 'machine-a', summary: true, status: 'complete', verdict: delivered, goal}]});
+    check(q('#m8-backup-latest').textContent === 'Last backup: 2026-12-18 01:40 UTC.', 'the backup stays known once its task is only a heading');
+    // A session reopened after a reload has no draft: its saved goal still names the action.
+    const live = session('live', 'machine-a', {goal: {text: goal}});
+    send({...report, sessions: [live], tasks: [{id: 'running', machine: 'machine-a', start_session: 'live', status: 'running', goal,
+      requests: 1, steps: 1, limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []}]});
+    tap('#m2-continue');
+    expect('installing', 'open backup session');
+    check(q('#installing-title').textContent === 'Back up settings', 'the reopened session names its action');
+    tap('#m4-back');
+    tap('#m4-back');
+    expect('home', 'home with open work');
+    check(q('[data-machine-name="machine-a"] [data-server-work]').textContent === 'Work session open · Back Up Settings', 'the card names the open work');
+  },
+
+  // Removing a server from the list: reminders first, nothing sent anywhere, and a way back.
+  offboard({q, send, base, expect, check, tap, bundleTask, session, message, posted, visible, relock, pin}) {
+    const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
+      procurement: {phase: 'handed_off', machine: 'machine-b'},
+      poc_targets: [{machine: 'machine-a', host: 'home-lab', port: 22, user: 'farseed', pin: pin('A'), relay: 'wss://relay.example.org/farseed/',
+        application_inference_keys: [{application: 'Hermes Agent'}]},
+      {machine: 'machine-b', host: '192.0.2.10', port: 22, user: 'arch', pin: pin('B')}]};
+    send(report);
+    tap('[data-machine-name="machine-a"]');
+    tap('#m2-task-logs summary');
+    tap('#m8-remove');
+    expect('remove-server', 'removal reminders');
+    const steps = q('#m8-remove-steps').innerText;
+    check(q('#remove-server-title').textContent === 'Remove machine-a?' && steps.includes('stop farseed-relay agent') && steps.includes('[[agent]] entry')
+      && steps.includes('home-lab:22 from this browser’s [[client]] destinations') && steps.includes('~/.ssh/authorized_keys for farseed'), steps);
+    const keys = () => q('#m8-remove-keys').textContent;
+    check(keys().startsWith('No AI key left over from an ended session is known.') && keys().includes('Removing the server here revokes nothing.')
+      && !visible(q('#m8-review-keys')), keys());
+    message({credit_leftover: {count: 1, line: 'leftover-line'}});
+    expect('remove-server', 'a leftover AI key');
+    check(keys().startsWith('An AI key left over from ended sessions is still active. Revoke stops it from being used.'), keys());
+    tap('#m8-review-keys');
+    expect('ai-credit', 'AI keys');
+    const revoke = q('[data-credit-leftover] button');
+    check(visible(revoke) && revoke.textContent === 'Revoke' && !revoke.disabled && revoke.getBoundingClientRect().height >= 44, 'Revoke is offered at touch size');
+    check(q('#m4-credit-note').textContent.includes('Revoke'), 'the screen says where Revoke is');
+    const sent = posted().length;
+    tap(revoke);
+    check(posted().length === sent + 1 && posted().at(-1).request.credit_request.action === 'revoke_leftover'
+      && posted().at(-1).request.credit_request.line === 'leftover-line', 'only the press revokes, and it names the key');
+    message({credit_leftover: null});
+    expect('ai-credit', 'revoked');
+    check(!q('[data-credit-leftover]'), 'the line clears once revoked');
+    tap('#m4-back');
+    expect('remove-server', 'back to the reminders');
+    check(keys().startsWith('No AI key left over'), keys());
+
+    // Open work blocks the removal: it would run unseen.
+    const live = session('live', 'machine-a');
+    send({...report, sessions: [live]});
+    expect('remove-server', 'open work');
+    check(q('#m8-remove-confirm').disabled && q('#m8-remove-blocked').textContent.includes('End the open work session first'), 'open work blocks removal');
+    send(report);
+    const before = posted().length;
+    tap('#m8-remove-confirm');
+    expect('home', 'removed');
+    check(posted().length === before, 'removing a server sends nothing to the vault, the server or a provider');
+    check(!q('[data-machine-name="machine-a"]') && visible(q('[data-machine-name="machine-b"]')) && q('#m8-home-notice').textContent.includes('machine-a was removed'),
+      'machine-a left the list');
+    tap('#m4-vault-options summary');
+    expect('home', 'vault settings');
+    check(visible(q('[data-restore-server="machine-a"]')), 'Vault settings offers the restore');
+
+    tap('[data-machine-name="machine-b"]');
+    tap('#m2-task-logs summary');
+    tap('#m8-remove');
+    expect('remove-server', 'rented server');
+    check(q('#m8-remove-steps').innerText.includes('cancels nothing with the provider') && q('#m8-remove-steps').innerText.includes('If it connects through a relay you run'),
+      'a rented server keeps its own reminders');
+    tap('#m8-remove-confirm');
+    expect('home', 'no servers listed');
+    check(visible(q('#m4-empty-hero')) && visible(q('#m2-new')) && visible(q('#m2-existing')) && !visible(q('#m2-home-machines-card')),
+      'an empty list offers both paths again');
+    check(JSON.parse(localStorage.getItem('farseed-servers')).removed.join() === 'machine-a,machine-b', 'the removed names are kept on this phone');
+
+    tap('#tau-lock');
+    relock();
+    send(report);
+    expect('home', 'unlocked');
+    check(!q('[data-machine-name]') && document.querySelectorAll('[data-restore-server]').length === 2, 'removed servers stay removed after a lock');
+    tap('[data-restore-server="machine-a"]');
+    expect('home', 'restored');
+    const card = q('[data-machine-name="machine-a"]');
+    check(card?.querySelector('.pill').textContent === 'Healthy' && card.textContent.includes('4 AI tools verified')
+      && q('#m8-home-notice').textContent === 'machine-a is back in your list.', 'machine-a is back as it was');
+    // Open work on a removed server brings it back into view.
+    send({...report, sessions: [session('live-b', 'machine-b')]});
+    check(document.body.dataset.screen === 'installing' && q('#m2-plan-approvals').textContent === 'machine-b', 'open work on a removed server is shown');
+  },
+
+  // The storage warning, the recovery phrase shown again, App Lock and unlock, with no dead end.
+  async recovery({q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, settled, pin}) {
+    const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')], seed_backup_completion: 'skipped',
+      poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]};
+    send(report);
+    await settled();
+    expect('home', 'home');
+    const note = q('#tau-persist');
+    check(visible(note) && note.dataset.state === 'refused' && !note.closest('details') && note.textContent.includes('Bookmark this page in Chrome'),
+      'a refused storage request is in view on the home screen');
+    window.storageGranted = true;
+    tap('[data-persist-check]');
+    await settled();
+    expect('home', 'storage granted');
+    check(note.dataset.state === 'granted' && !visible(note) && note.closest('#m4-vault-options'), 'a granted request moves into Vault settings');
+    tap('#m4-vault-options summary');
+    expect('home', 'vault settings');
+    check(visible(note) && visible(q('#tau-redisplay')) && q('#tau-redisplay').textContent === 'Show recovery phrase again', 'Vault settings offers the phrase again');
+
+    const words = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
+    tap('#tau-redisplay');
+    expect('vault-unlock', 'locking to show the phrase');
+    relock();
+    expect('vault-unlock', 'locked to show the phrase');
+    check(q('#tau-store-explanation').textContent.includes('Enter the local passphrase again to show the seed backup'), 'the lock says why');
+    q('#tau-passphrase').value = 'correct horse battery';
+    tap('#tau-unlock');
+    check(posted().at(-1).request.seed_backup_redisplay instanceof Uint8Array, 'unlocking asks for the phrase');
+    send({...report, seed_backup_stage: 'showing_words'});
+    message({seed_backup_display: words});
+    expect('vault-seed', 'the phrase again');
+    const shown = [...document.querySelectorAll('#tau-seed-backup-words li')].filter(visible).map(item => item.textContent);
+    check(shown.join(' ') === words, `twelve words: ${shown.length}`);
+    tap('#tau-seed-backup-answer');
+    check(!q('#tau-seed-backup-words'), 'the words are cleared once written down');
+    send({...report, seed_backup_stage: 'answering'});
+    expect('vault-seed', 're-entry');
+    check(q('#tau-seed-backup-state').textContent.includes('You asked to see the words again') && visible(q('#tau-seed-backup-skip')), 're-entry or skip');
+    q('#tau-seed-backup-input').value = words;
+    tap('#tau-seed-backup-check');
+    check(posted().at(-1).request.seed_backup_reentry instanceof Uint8Array && q('#tau-seed-backup-input').value === '', 'the check sends the words and clears them');
+    send({...report, seed_backup_completion: 'full_reentry'});
+    expect('home', 'home after the phrase');
+    check(q('[data-machine-name="machine-a"] .pill').textContent === 'Healthy', 'the servers are as they were');
+
+    tap('#tau-lock');
+    expect('vault-unlock', 'App Lock');
+    relock();
+    expect('vault-unlock', 'locked');
+    check(visible(q('#tau-unlock')) && !visible(q('#tau-poc')), 'a locked vault shows only its unlock');
+    send(report);
+    expect('home', 'unlocked');
+    check(q('[data-machine-name="machine-a"] [data-server-tools]').textContent.startsWith('4 AI tools verified'), 'unlock returns to the same servers');
   },
 
   // Worker messages that are not errors leave no failure text; a harness error still shows.
@@ -535,16 +744,21 @@ window.postedToWorker = [];
 addEventListener('securitypolicyviolation', event => pageIssues.push('CSP violation: ' + event.violatedDirective));
 addEventListener('error', event => pageIssues.push('page error: ' + event.message));
 addEventListener('unhandledrejection', event => pageIssues.push('unhandled rejection: ' + event.reason));
-try { ${theme === 'light' ? "localStorage.setItem('farseed-theme', 'light')" : "localStorage.removeItem('farseed-theme')"}; } catch {}
-globalThis.Worker = class { postMessage(message) { postedToWorker.push(message); } terminate() {} addEventListener() {} };
+try { ${theme === 'light' ? "localStorage.setItem('farseed-theme', 'light')" : "localStorage.removeItem('farseed-theme')"}; localStorage.removeItem('farseed-servers'); } catch {}
+window.workers = [];
+globalThis.Worker = class { constructor() { workers.push(this); this.heard = []; } postMessage(message) { postedToWorker.push(message); } terminate() {} addEventListener(type, heard) { this.heard.push(heard); } };
+// Chrome's answer to the page's storage request, which a scenario can change.
+window.storageGranted = false;
+Object.defineProperty(navigator, 'storage', {configurable: true, value: {persisted: async () => storageGranted, persist: async () => storageGranted}});
 globalThis.fetch = async () => ({ok: false});
 addEventListener('DOMContentLoaded', () => {
 ${sources.ui}
 ${sources.boot}
 ${assertMobileLayout.toString()}
+${screenProblems.toString()}
 const kit = (${flowKit.toString()})();
-const scenario = ${scenarios[name].toString().replace(/^(\w+)\(/, 'function (')};
-globalThis.runFlow = () => { scenario(kit); return {steps: kit.log.length, theme: document.documentElement.dataset.theme ?? 'dark'}; };
+const scenario = ${scenarios[name].toString().replace(/^(async )?(\w+)\(/, '$1function (')};
+globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.length, theme: document.documentElement.dataset.theme ?? 'dark'}; };
 });`;
       const page = await browser.open({url, script, width: 390});
       try {

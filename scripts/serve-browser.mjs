@@ -162,3 +162,70 @@ export function assertMobileLayout() {
   }
   return screen;
 }
+
+// What a phone user could not read or get past on the current screen, as a list: text or controls
+// under 4.5:1 contrast, a harness failure, more than one sticky action, or a dead end. It runs in
+// the page and needs nothing outside itself.
+export function screenProblems() {
+  const visible = node => Boolean(node?.checkVisibility());
+  const screen = document.body.dataset.screen;
+  const parse = text => {
+    let match = /^rgba?\(([^)]+)\)$/.exec(text);
+    if (match) {
+      const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      return [parts[0], parts[1], parts[2], parts[3] ?? 1];
+    }
+    match = /^color\(srgb ([^)]+)\)$/.exec(text);
+    if (match) {
+      const parts = match[1].split(/[\s/]+/).filter(Boolean).map(Number);
+      return [parts[0] * 255, parts[1] * 255, parts[2] * 255, parts[3] ?? 1];
+    }
+    return null;
+  };
+  const over = (top, bottom) => [0, 1, 2].map(i => top[i] * top[3] + bottom[i] * (1 - top[3])).concat(1);
+  const luminance = color => {
+    const [r, g, b] = color.slice(0, 3).map(value => {
+      const c = value / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  // The colour behind `node`: its own and its ancestors' backgrounds, composed over white.
+  const backdrop = node => {
+    const layers = [];
+    for (let current = node; current; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.backgroundImage !== 'none') return null;
+      const colour = parse(style.backgroundColor);
+      if (colour === null) return null;
+      if (colour[3] > 0) layers.push(colour);
+      if (colour[3] >= 1) break;
+    }
+    return layers.reverse().reduce((below, layer) => over(layer, below), [255, 255, 255, 1]);
+  };
+  const problems = [];
+  for (const node of document.body.querySelectorAll('*')) {
+    const text = ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) ? node.value
+      : [...node.childNodes].filter(child => child.nodeType === Node.TEXT_NODE).map(child => child.textContent).join('');
+    if (!text.trim() || node.matches(':disabled, :disabled *, option, script, style') || !visible(node)) continue;
+    if (['checkbox', 'radio', 'hidden'].includes(node.type)) continue;
+    const box = node.getBoundingClientRect();
+    if (box.width <= 1 || box.height <= 1) continue;
+    const background = backdrop(node), foreground = parse(getComputedStyle(node).color);
+    if (!background || !foreground) continue;
+    const [light, dark] = [luminance(over(foreground, background)), luminance(background)].sort((a, b) => b - a);
+    const ratio = (light + 0.05) / (dark + 0.05);
+    if (ratio < 4.5) {
+      problems.push(`contrast below 4.5:1 on ${screen} (${document.documentElement.dataset.theme ?? 'dark'}): ` +
+        `${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''} "${text.trim().slice(0, 40)}" ${ratio.toFixed(2)}:1`);
+    }
+  }
+  if (document.body.innerText.includes('Harness failed:')) problems.push(`Harness failed on ${screen}`);
+  const sticky = [...document.querySelectorAll('.sticky-cta')].filter(bar => getComputedStyle(bar).display !== 'none' && visible(bar));
+  if (sticky.length > 1) problems.push(`${sticky.length} sticky actions on ${screen}`);
+  const header = document.querySelector('header');
+  const forward = [...document.querySelectorAll('button, a[href], summary, input:not([type=hidden]), select')]
+    .filter(node => visible(node) && !node.matches(':disabled') && !node.closest('[inert]') && !header?.contains(node));
+  if (!forward.length && !visible(document.querySelector('#m4-back'))) problems.push(`dead end on ${screen}`);
+  return problems;
+}

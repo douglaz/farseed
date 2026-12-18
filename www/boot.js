@@ -91,6 +91,7 @@ const loadDefaults = async () => {
 };
 let defaultsPublished = false;
 let providerConfigured = false;
+let deploymentRelay;
 const publishDefaults = (material, accepted) => {
   if (defaultsPublished || !material.fields) return;
   defaultsPublished = true;
@@ -99,6 +100,7 @@ const publishDefaults = (material, accepted) => {
     return;
   }
   providerConfigured = true;
+  deploymentRelay = material.fields.relay_url;
   for (const [id, field] of [['provider-origin', 'provider_origin'], ['provider-relay', 'relay_url'], ['poc-relay', 'relay_url'], ['poc-endpoint', 'chat_endpoint'], ['poc-model', 'model'], ['credit-amount', 'topup_sat']]) {
     if ($(id) && !defaultsEdited.has(id) && !providerReviewToken) $(id).value = material.fields[field];
   }
@@ -3828,6 +3830,7 @@ const workspace = createWorkspace({
     foldChoices.set(name, open);
     $(`step-${name}-fold`).open = open;
   },
+  defaultRelay: () => deploymentRelay,
 });
 let worker;
 let firstStart = true;
@@ -3918,6 +3921,7 @@ const start = () => {
       if (data.credit_leftover === null && !renderedReport.credit.leftover) return;
       renderedReport.credit.leftover = data.credit_leftover;
       renderCredit(renderedReport, !ceremony && !['suspended', 'reconciling', 'ended'].includes(renderedReport.lifecycle_state));
+      workspace.render();
       return;
     }
     if (typeof data.store?.lifecycle_generation === 'string') current.generation = data.store.lifecycle_generation;
@@ -4109,10 +4113,10 @@ const renderPersistence = (generation, granted) => {
     ? "Chrome has agreed to keep Farseed's data on this phone. It can still be lost if the phone is lost or reset, or its browser data is cleared."
     : "Chrome hasn't promised to keep Farseed's data on this phone. If the phone runs short of space, Chrome may delete it, and with it your AI credit and your provider account. Your machines would keep running, but this page could no longer reach them. Bookmark this page in Chrome, then press Check again: when we tested Chrome on Android, a bookmark was enough for it to agree to keep the data. ";
   if (!granted) persist.append(persistCheck);
-  // A refusal stays visible in the store step (STA-23: visibly report a refusal); the granted line sits in Store options.
-  const fold = $('step-store-fold');
+  // A refusal stays in view on the home screen (STA-23: visibly report a refusal); the granted line sits in Vault settings.
+  const fold = document.getElementById('m4-vault-options');
   if (granted) fold.append(persist);
-  else fold.after(persist);
+  else fold.before(persist);
 };
 const request = async () => {
   try {

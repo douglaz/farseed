@@ -1,5 +1,5 @@
-import {goalText, tools} from './goals.js';
-import {provenTools, toolStates} from './recipes.js';
+import {actions, goalAction, goalText, tools} from './goals.js';
+import {latestBackup, provenTools, toolStates} from './recipes.js';
 import {connectionProblem, pairCommand, parsePairingCode} from './pairing.js';
 
 const id = name => document.getElementById(name);
@@ -37,6 +37,32 @@ function setupTheme() {
   label();
 }
 
+// What this phone keeps about the vault's servers outside the vault, in localStorage: the names
+// removed from the list, and each server's last verified tools and settings backup. The report
+// stops carrying the tasks that proved them once newer work on another server replaces them. It
+// holds no secret and grants nothing, and a new vault starts without it.
+const fleetKey = 'farseed-servers';
+const toolIds = tools.map(tool => tool.id);
+function readFleet() {
+  const fleet = {removed: new Set(), known: new Map()};
+  try {
+    const saved = JSON.parse(localStorage.getItem(fleetKey)) ?? {};
+    for (const name of Array.isArray(saved.removed) ? saved.removed : []) if (typeof name === 'string') fleet.removed.add(name);
+    for (const [name, entry] of Object.entries(saved.known ?? {})) {
+      const proven = toolIds.filter(id => ['service', 'cli', 'failed'].includes(entry?.tools?.[id])).map(id => [id, entry.tools[id]]);
+      fleet.known.set(name, {tools: Object.fromEntries(proven), ...(/^\d{8}T\d{6}Z$/.test(entry?.backup) && {backup: entry.backup})});
+    }
+  } catch { /* Unreadable or refused storage starts empty. */ }
+  return fleet;
+}
+function writeFleet(fleet) {
+  try {
+    if (fleet.removed.size || fleet.known.size) {
+      localStorage.setItem(fleetKey, JSON.stringify({removed: [...fleet.removed], known: Object.fromEntries(fleet.known)}));
+    } else localStorage.removeItem(fleetKey);
+  } catch { /* The list still holds for this page. */ }
+}
+
 const rentSteps = ['rent-server', 'rent-confirm', 'rent-pay', 'ai-credit', 'installing'];
 const pairSteps = ['pair-connect', 'pair-confirm', 'pair-goal'];
 const waitingStates = ['suspended', 'reconciling'];
@@ -46,7 +72,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, openFold, defaultRelay}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -58,6 +84,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
   const pairRelay = id('m7-pair-relay');
   const pairTarget = id('m7-pair-target');
   const bundleDialog = id('m2-customize');
+  const pairGoals = [...document.querySelectorAll('[name="pair-goal"]')];
+  const serverFolds = ['m8-backups', 'm2-task-logs'];
+  // Each server keeps its own bundle choice, custom text, first goal and open folds while the
+  // vault is open. '' is a server that has no name yet.
+  const choices = new Map();
+  let shownFor = '';
+  let fleet = readFleet();
+  let notice = '';
+  let reviewingKeys = false;
   let report = {};
   let ready = false;
   let ceremony = false;
@@ -110,7 +145,52 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     return {task: draft?.machine === name ? undefined : task ?? target(name)?.latest_work};
   }
 
+  // What the full tasks in this report, and the ones this phone saw before them, prove.
+  const known = name => fleet.known.get(name) ?? {tools: {}};
+  const fullTasks = name => work(name).tasks.filter(task => !task.summary);
+  const states = name => toolStates(fullTasks(name), checksPassed, known(name).tools);
+  // A server with open work is never hidden: its session would run unseen.
+  const removed = name => fleet.removed.has(name) && !work(name).session;
+
+  function remember() {
+    let changed = false;
+    const saved = new Set(targets().map(server => server.machine));
+    for (const name of saved) {
+      const full = fullTasks(name);
+      const backup = [latestBackup(full), known(name).backup].filter(Boolean).sort().at(-1);
+      const entry = {tools: Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how])), ...(backup && {backup})};
+      if (JSON.stringify(entry) === JSON.stringify(known(name))) continue;
+      changed = true;
+      fleet.known.set(name, entry);
+    }
+    // Reconciling can withhold the list for a moment; only a list that is there retires a name.
+    for (const names of saved.size && !waiting() ? [fleet.removed, fleet.known] : []) {
+      for (const name of [...names.keys()]) if (!saved.has(name)) changed = names.delete(name);
+    }
+    if (changed) writeFleet(fleet);
+  }
+
+  function showChoices(saved) {
+    for (const box of checkboxes) box.checked = saved ? saved.tools.includes(box.value) : true;
+    custom.value = saved?.extra ?? '';
+    for (const radio of pairGoals) radio.checked = radio.value === (saved?.goal ?? 'bundle');
+    for (const name of serverFolds) id(name).open = Boolean(saved?.folds.includes(name));
+    id('m2-bundle-notice').textContent = '';
+  }
+  // Puts the selected server's own choices in the shared controls. A server named in the middle
+  // of its setup (`adopt`) keeps what was chosen for it so far.
+  function followServer(adopt) {
+    const next = machine ?? '';
+    if (next === shownFor) return;
+    choices.set(shownFor, {tools: selectTools().map(tool => tool.id), extra: custom.value,
+      goal: pairGoals.find(radio => radio.checked)?.value, folds: serverFolds.filter(name => id(name).open)});
+    if (adopt && shownFor === '' && !choices.has(next)) choices.delete('');
+    else showChoices(choices.get(next));
+    shownFor = next;
+  }
+
   function go(next) {
+    if (next !== 'home') notice = '';
     view = next;
     refresh();
   }
@@ -126,6 +206,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
 
   function showServer(name) {
     machine = name;
+    followServer();
     draft = undefined;
     startAttempt = undefined;
     topUp = false;
@@ -150,11 +231,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
 
   const backTo = {
     'add-server': 'home', 'rent-confirm': 'rent-server', 'rent-pay': 'home',
-    'pair-confirm': 'pair-connect', 'pair-goal': 'home', 'machine-detail': 'home',
+    'pair-confirm': 'pair-connect', 'pair-goal': 'home', 'machine-detail': 'home', 'remove-server': 'machine-detail',
   };
   function backScreen() {
     if (view === 'rent-server' || view === 'pair-connect') return startFrom;
     if (view === 'rent-confirm' && purchaseOpen()) return 'home';
+    if (view === 'ai-credit' && reviewingKeys) return 'remove-server';
     if (view === 'ai-credit' && restoringInference) return 'installing';
     if (view === 'ai-credit' && path === 'pair') return 'pair-goal';
     if (['ai-credit', 'installing', 'ready'].includes(view)) return path ? 'home' : 'machine-detail';
@@ -170,6 +252,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     topUp = false;
     restoringInference = false;
     path = next;
+    followServer();
     if (next === 'pair') {
       document.querySelector('[name="pair-goal"][value="bundle"]').checked = true;
       const relay = relayBeforeCode ?? tau('poc-relay').value;
@@ -191,7 +274,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
   id('m4-back').addEventListener('click', () => {
     const next = backScreen();
     if (view === 'rent-confirm' && !purchaseOpen()) catalogueRequested = true;
-    if (view === 'ai-credit') { topUp = false; topUpBaseline = 0; restoringInference = false; }
+    if (view === 'ai-credit') { topUp = false; topUpBaseline = 0; restoringInference = false; reviewingKeys = false; }
     go(next);
   });
   id('m4-add').addEventListener('click', () => go('add-server'));
@@ -223,11 +306,29 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     openFold?.('credit', true);
   });
   id('m4-credit-continue').addEventListener('click', () => {
-    const next = topUp ? 'machine-detail' : 'installing';
+    const next = reviewingKeys ? 'remove-server' : topUp ? 'machine-detail' : 'installing';
     topUp = false;
     topUpBaseline = 0;
     restoringInference = false;
+    reviewingKeys = false;
     go(next);
+  });
+  id('m8-remove').addEventListener('click', () => {
+    if (ready && target(machine)) go('remove-server');
+  });
+  // The leftover-key line and its Revoke button live on the AI credit screen.
+  id('m8-review-keys').addEventListener('click', () => {
+    topUp = reviewingKeys = true;
+    topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
+    go('ai-credit');
+  });
+  id('m8-remove-confirm').addEventListener('click', () => {
+    if (!ready || !target(machine) || work(machine).session) return;
+    fleet.removed.add(machine);
+    writeFleet(fleet);
+    view = 'home';
+    notice = `${machine} was removed from this list. To bring it back, open Vault settings below.`;
+    refresh();
   });
   id('m4-pair-goal-next').addEventListener('click', () => {
     setGoal(document.querySelector('[name="pair-goal"]:checked').value);
@@ -403,13 +504,23 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
         topUp = false;
         topUpBaseline = 0;
         restoringInference = false;
-        custom.value = '';
+        reviewingKeys = false;
+        notice = '';
+        choices.clear();
+        shownFor = '';
+        showChoices();
         pairingCode.value = '';
         clearPairing();
         updatePairAccess();
+        // Without a vault there are no servers to remember: a new vault starts clean.
+        if (store.state === 'none' && (fleet.removed.size || fleet.known.size)) {
+          fleet = {removed: new Set(), known: new Map()};
+          writeFleet(fleet);
+        }
       }
       return;
     }
+    remember();
 
     if (enrollment && target(enrollment)) {
       machine = enrollment;
@@ -468,6 +579,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     if (view === 'installing' && workOutcome(machine).task?.verdict?.startsWith('Delivered (')) {
       view = 'ready';
     }
+    if (view === 'remove-server' && !target(machine)) view = 'home';
+    followServer(true);
   }
 
   function updateOffers() {
@@ -524,38 +637,80 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     return ['Setup pending', 'warn'];
   }
 
+  // How the page reaches a server: through a relay its pairing code named, or the default route.
+  function reach(server) {
+    if (!server?.relay || server.relay === defaultRelay?.()) return 'Direct SSH';
+    return `Via relay ${server.relay.slice('wss://'.length).split('/')[0]}`;
+  }
+
+  // The verified tools and the default assistant, in one line.
+  function toolSummary(name) {
+    const found = states(name);
+    const count = found.filter(tool => tool.how === 'service' || tool.how === 'cli').length;
+    const hermes = found.find(tool => tool.id === 'hermes')?.how;
+    return [count ? `${count} AI tool${count === 1 ? '' : 's'} verified` : 'No AI tools verified yet',
+      hermes === 'failed' ? 'Hermes needs attention' : hermes ? 'Hermes is the default assistant' : count && 'no default assistant',
+    ].filter(Boolean).join(' · ');
+  }
+
+  // A server's open work session, by what it is for.
+  function workNote(name) {
+    const {session, task} = work(name);
+    if (!session) return;
+    const state = task?.verdict ? 'finished, ready to end' : task?.status === 'paused' ? 'paused' : 'open';
+    return `Work session ${state} · ${actions[goalAction(session.goal?.text)] ?? 'Setup'}`;
+  }
+
   function renderServers() {
     const names = new Set([
       ...(report.setup ?? []).map(row => row.entry?.machine),
       ...targets().map(row => row.machine),
       ...(purchaseOpen() ? [purchase().machine ?? ''] : []),
     ].filter(name => name !== undefined));
-    const rows = [...names].map(name => {
+    const rows = [...names].filter(name => !removed(name)).map(name => {
       const server = target(name);
-      const count = provenTools(work(name).tasks, checksPassed).length;
-      return [name, server?.host, count, serverStatus(name)];
+      return [name, serverStatus(name), ...(server ? [`${server.host} · ${reach(server)}`, toolSummary(name), workNote(name)] : [])];
     });
-    const signature = JSON.stringify(rows);
+    const hidden = [...names].filter(removed);
+    const signature = JSON.stringify([rows, hidden]);
     if (listSignature !== signature) {
       listSignature = signature;
       const slot = id('m2-home-machines');
       const focused = slot.contains(document.activeElement) ? document.activeElement.dataset.machineName : null;
       slot.replaceChildren();
-      for (const [name, host, count, [text, tone]] of rows) {
+      for (const [name, [text, tone], address, summary, note] of rows) {
         const button = appendText(slot, 'button', '');
         button.type = 'button';
         button.className = 'action-card';
         button.dataset.machineName = name;
         const line = appendText(button, 'strong', name || 'Continue server purchase');
         pill(appendText(line, 'span', ''), text, tone);
-        if (host) appendText(button, 'span', `${host} · ${count} AI tools verified`);
+        if (address) appendText(button, 'span', address).dataset.serverReach = '';
+        if (summary) appendText(button, 'span', summary).dataset.serverTools = '';
+        if (note) appendText(button, 'span', note).dataset.serverWork = '';
         button.addEventListener('click', () => {
           if (name) showServer(name);
           else { path = 'rent'; go('rent-pay'); }
         });
         if (focused === name) button.focus({preventScroll: true});
       }
+      const list = id('m8-removed-list');
+      list.replaceChildren();
+      for (const name of hidden) {
+        const restore = appendText(appendText(list, 'li', name), 'button', 'Restore');
+        restore.type = 'button';
+        restore.dataset.restoreServer = name;
+        restore.setAttribute('aria-label', `Restore ${name}`);
+        restore.addEventListener('click', () => {
+          fleet.removed.delete(name);
+          writeFleet(fleet);
+          notice = `${name} is back in your list.`;
+          refresh();
+        });
+      }
+      id('m8-removed').hidden = !hidden.length;
     }
+    id('m8-home-notice').textContent = notice;
     id('m4-empty-hero').hidden = Boolean(rows.length);
     id('m4-server-choices').hidden = view === 'home' && Boolean(rows.length);
     id('m2-home-machines-card').hidden = !rows.length;
@@ -563,11 +718,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
 
   function renderDashboard() {
     const server = target(machine);
-    const {session, task, tasks} = work(machine);
+    const {session, task} = work(machine);
     const outcome = task ?? server?.latest_work;
     const [status, tone] = serverStatus(machine);
     id('m2-machine-name').textContent = machine ?? '';
-    id('m2-machine-summary').textContent = server ? `${server.host} · ${server.user}` : '';
+    id('m2-machine-summary').textContent = server ? `${server.host} · ${server.user} · ${reach(server)}` : '';
     id('m2-machine-live').textContent = status;
     id('m2-machine-live').dataset.tone = tone;
     const latest = id('m2-machine-latest');
@@ -589,9 +744,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
       button.hidden = !maintenance || (button === health && needsRepair);
       button.disabled = !maintenance;
     }
+    id('m8-backups').hidden = !server || initial;
+    const backup = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)/.exec(known(machine).backup ?? '');
+    id('m8-backup-latest').textContent = backup
+      ? `Last backup: ${backup[1]}-${backup[2]}-${backup[3]} ${backup[4]}:${backup[5]} UTC.`
+      : 'No backup taken from this phone yet.';
+    id('m8-remove').hidden = !server;
     const slot = id('m2-machine-tools');
     slot.replaceChildren();
-    for (const tool of toolStates(tasks, checksPassed)) {
+    for (const tool of states(machine)) {
       const [text, tone, verified] = ({
         service: ['Running · verified', 'ok', 'service'], cli: ['Installed · verified', 'ok', 'cli'], failed: ['Check failed', 'warn', ''],
       })[tool.how] ?? ['Not yet verified', '', ''];
@@ -602,6 +763,42 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     }
     if (initial || session) return resume;
     if (maintenance) return needsRepair ? repair : health;
+  }
+
+  // The reminders before a server leaves the list. Nothing here touches the server, the relay or
+  // an AI key: each is the operator's own step.
+  function renderRemoval() {
+    const server = target(machine);
+    if (!server) return;
+    const {session} = work(machine);
+    const address = `${server.host}:${server.port}`;
+    id('remove-server-title').textContent = `Remove ${machine}?`;
+    id('m8-remove-summary').textContent = `${server.host} · ${server.user} · ${reach(server)}`;
+    const steps = [
+      reach(server) === 'Direct SSH'
+        ? 'If it connects through a relay you run, stop farseed-relay agent on the server and remove its [[agent]] entry from the relay’s configuration.'
+        : `On the server, stop farseed-relay agent. In your relay’s configuration, remove the server’s [[agent]] entry and ${address} from this browser’s [[client]] destinations, then restart the relay.`,
+      `On the server, remove this vault’s line from ~/.ssh/authorized_keys for ${server.user}, so this phone can no longer sign in.`,
+      rented(machine) && 'A rented server keeps running until its paid period ends. Removing it here cancels nothing with the provider.',
+    ].filter(Boolean);
+    const list = id('m8-remove-steps');
+    if (list.dataset.shown !== JSON.stringify(steps)) {
+      list.dataset.shown = JSON.stringify(steps);
+      list.replaceChildren();
+      for (const step of steps) appendText(list, 'li', step);
+    }
+    const leftover = report.credit?.leftover;
+    const placed = server.application_inference_keys?.length ?? 0;
+    id('m8-remove-keys').textContent = [
+      leftover?.count > 0 ? `${leftover.count === 1 ? 'An AI key' : `${leftover.count} AI keys`} left over from ended sessions ${leftover.count === 1 ? 'is' : 'are'} still active. Revoke stops ${leftover.count === 1 ? 'it' : 'them'} from being used.`
+        : leftover?.incomplete ? 'The AI key list was incomplete, so a key left over from an ended session may not be listed. Check it on the AI credit screen.'
+          : report.credit?.account ? 'No AI key left over from an ended session is known.'
+            : 'This vault has no AI credit account, so it has no AI credit key to revoke.',
+      placed > 0 && `${placed === 1 ? 'An AI key' : `${placed} AI keys`} created for this server’s tools ${placed === 1 ? 'stays' : 'stay'} on it and can spend up to ${placed === 1 ? 'its' : 'their'} limit until revoked. Removing the server here revokes nothing.`,
+    ].filter(Boolean).join(' ');
+    id('m8-review-keys').hidden = !(leftover?.count > 0 || leftover?.incomplete);
+    id('m8-remove-blocked').textContent = session ? 'End the open work session first. Its work would continue unseen.' : '';
+    id('m8-remove-confirm').disabled = Boolean(session);
   }
 
   // Why the server could not be reached and what to do next, above the task's own details.
@@ -628,9 +825,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
   function renderWork() {
     const {session, task: latest} = workOutcome(machine);
     const passed = latest?.verdict?.startsWith('Delivered (');
+    // A reopened session has no draft: its saved goal names the action.
+    const action = draft?.action ?? goalAction(session?.goal?.text ?? latest?.goal);
     id('installing-title').textContent = ({
       repair: 'Diagnose & repair', health: 'Check server health', manage: 'Manage tools',
-    })[draft?.action] ?? 'Setting up your server';
+      backup: 'Back up settings', restore: 'Restore settings',
+    })[action] ?? 'Setting up your server';
     const inferenceReady = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
     id('m4-restore-inference').hidden = !session || inferenceReady;
     id('m2-plan-approvals').textContent = waiting() ? 'Checking saved work after an interruption…'
@@ -639,7 +839,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     id('m2-plan-goal').hidden = !goal;
     id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
     const rows = id('m2-progress').children;
-    rows[1].firstChild.textContent = draft?.action === 'repair' ? 'Repair ' : 'Install ';
+    rows[1].firstChild.textContent = ({repair: 'Repair ', backup: 'Back up ', restore: 'Restore '})[action] ?? 'Install ';
     const problem = session && !latest?.verdict ? connectionProblem(latest?.pause_reason, target(machine)) : undefined;
     const statuses = [
       problem ? [problem.pill, problem.tone]
@@ -651,7 +851,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     ];
     statuses.forEach((status, index) => pill(rows[index].lastElementChild, ...status));
     renderConnectionHelp(problem);
-    id('ready-title').textContent = draft?.action === 'health' ? `${machine} passed its health check` : `${machine} is ready!`;
+    id('ready-title').textContent = ({
+      health: `${machine} passed its health check`, backup: `${machine} settings are backed up`, restore: `${machine} settings are restored`,
+    })[action] ?? `${machine} is ready!`;
     id('m4-verdict').textContent = latest?.verdict ?? '';
     const verified = id('m4-verified-tools');
     if (view === 'ready') {
@@ -762,7 +964,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
       note.textContent = 'Previous payment recorded. Tap Check now to refresh your credit balance before creating another invoice.';
     } else if (topUp && !topUpDone && !unresolved) {
       note.hidden = false;
-      note.textContent = 'Add more credit below, or tap Back when finished.';
+      note.textContent = reviewingKeys ? 'A leftover AI key shows below with Revoke. Tap Back when finished.'
+        : 'Add more credit below, or tap Back when finished.';
     } else {
       note.hidden = true;
     }
@@ -816,6 +1019,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     renderServers();
     renderBundle();
     const dashboardAction = screen === 'machine-detail' ? renderDashboard() : undefined;
+    if (screen === 'remove-server') renderRemoval();
     renderWork();
     if (screen !== 'installing') {
       approvalVisible = false;
@@ -849,7 +1053,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold}) 
     },
     enroll(name) {
       if (target(name)) {
-        pairName.setCustomValidity('Server name already in use. Choose a new name.');
+        pairName.setCustomValidity(fleet.removed.has(name) ? 'A removed server has this name. Restore it from Vault settings, or choose a new name.'
+          : 'Server name already in use. Choose a new name.');
         pairName.reportValidity();
         return false;
       }

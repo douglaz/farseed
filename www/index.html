@@ -66,7 +66,7 @@
 </section>
 </section>
 
-<div id="tau-poc" inert data-on="home add-server rent-server rent-confirm rent-pay ai-credit pair-connect pair-confirm pair-goal installing ready machine-detail">
+<div id="tau-poc" inert data-on="home add-server rent-server rent-confirm rent-pay ai-credit pair-connect pair-confirm pair-goal installing ready machine-detail remove-server">
 <section id="m2-home" data-on="home add-server">
 <div id="m4-empty-hero" class="intro" data-on="home">
 <h1 id="home-title" tabindex="-1">Your AI server, under your control.</h1>
@@ -85,9 +85,15 @@
 <div id="m2-home-machines"></div>
 <div class="sticky-cta"><button class="primary" id="m4-add" type="button">+ Add a server</button></div>
 </section>
+<p id="m8-home-notice" class="hint" data-on="home" role="status"></p>
+<p id="tau-persist" class="step" data-on="home" role="status" hidden></p>
 <details data-on="home" id="m4-vault-options"><summary>Vault settings</summary>
 <button id="tau-redisplay" type="button" hidden>Show recovery phrase again</button>
-<p id="tau-persist" role="status" hidden></p>
+<section id="m8-removed" aria-labelledby="m8-removed-title" hidden>
+<h2 id="m8-removed-title">Removed servers</h2>
+<p class="hint">Hidden on this phone only. Nothing was changed on the servers.</p>
+<ul id="m8-removed-list" class="tool-status"></ul>
+</section>
 </details>
 </section>
 <section id="m4-machine" data-step="machine" data-on="rent-server rent-confirm rent-pay installing">
@@ -353,10 +359,19 @@
 <h2>Installed AI tools</h2>
 <ul id="m2-machine-tools" class="tool-status"></ul>
 </div>
+<details id="m8-backups"><summary>Settings backups</summary>
+<p id="m8-backup-latest"></p>
+<p class="hint">A backup copies your AI tools’ settings into a dated folder on this server. Take one before a risky change.</p>
+<div class="quick-actions">
+<button type="button" data-maintenance="backup">Back up settings</button>
+<button type="button" data-maintenance="restore">Restore a backup</button>
+</div>
+</details>
 <details id="m2-task-logs"><summary>Settings &amp; technical details</summary>
 <p id="m4-server-connection"></p>
 <button id="m4-top-up" type="button">Top up AI credit</button>
 <div id="m4-dashboard-logs"></div>
+<button id="m8-remove" class="danger" type="button">Remove server from list</button>
 </details>
 </section>
 <div id="m4-work-slot" data-on="installing ready">
@@ -377,6 +392,25 @@
 </div>
 </div>
 <details id="m4-progress-details" data-on="installing ready"><summary>Detailed progress</summary><ol id="tau-progress" aria-label="Where you are" hidden></ol></details>
+</section>
+<section id="m8-remove-server" data-on="remove-server">
+<h1 id="remove-server-title" tabindex="-1">Remove this server?</h1>
+<p id="m8-remove-summary" class="subtitle"></p>
+<div class="step">
+<h2>What removing does</h2>
+<p>It hides the server on this phone. Nothing on the server is stopped, changed or deleted, and its saved work stays in your vault. You can bring it back from Vault settings on the home screen.</p>
+</div>
+<div class="step">
+<h2>If you are shutting it down</h2>
+<ol id="m8-remove-steps"></ol>
+</div>
+<div class="step">
+<h2>AI keys</h2>
+<p id="m8-remove-keys" role="status"></p>
+<button id="m8-review-keys" type="button" hidden>Review and revoke AI keys</button>
+</div>
+<p id="m8-remove-blocked" class="step-error" role="status"></p>
+<div class="sticky-cta"><button class="primary" id="m8-remove-confirm" type="button">Remove from list</button></div>
 </section>
 <dialog id="m2-customize" aria-labelledby="m4-bundle-title">
 <h2 id="m4-bundle-title">Standard AI Bundle</h2>
