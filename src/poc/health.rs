@@ -139,7 +139,7 @@ pub async fn poc_probe(
         if !live {
             return Err("busy".into());
         }
-        let observation = match &outcome {
+        let observation = match outcome {
             Ok((bytes, status, cut)) => {
                 let bytes = if cut && matches!(read, Read::UnitLog { .. }) {
                     // Drop the first partial line before redaction and UTF-8 decoding.
