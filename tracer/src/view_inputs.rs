@@ -127,12 +127,12 @@ impl View {
         let expected = match *n {
             1 => (
                 "refused",
-                "Chrome hasn't promised to keep Farseed's data on this phone.",
-                "If the phone runs short of space, Chrome may delete it, and with it your AI credit and your provider account.",
+                "Your browser hasn't promised to keep Farseed's data on this phone.",
+                "If the phone runs short of space, your browser may delete it, and with it your AI credit and your provider account.",
             ),
             2 => (
                 "granted",
-                "Chrome has agreed to keep Farseed's data on this phone.",
+                "Your browser has agreed to keep Farseed's data on this phone.",
                 "It can still be lost if the phone is lost or reset, or its browser data is cleared.",
             ),
             _ => ("", "", ""),

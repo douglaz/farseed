@@ -1,9 +1,9 @@
-// The page's flows as a state machine, at 390x844 in the dark and the light theme. Each scenario
+// The page's flows as a state machine, at 390x844 (or --viewport=WIDTHxHEIGHT) in the dark and the light theme. Each scenario
 // opens a fresh page (the real HTML, CSS, boot.js and UI modules, with a stand-in worker) and
 // drives it with synthetic worker reports and taps. Every transition is guarded: no console,
 // uncaught or CSP error, no "Harness failed:", no horizontal overflow, text and controls at 4.5:1
 // contrast or better, one sticky primary action at most, and a forward action or a way back.
-// Usage: node scripts/check-m5-flows.mjs [scenario...] (web shell; offline, about a minute).
+// Usage: node scripts/check-m5-flows.mjs [--viewport=360x740] [scenario...] (web shell; offline, about a minute).
 import assert from 'node:assert/strict';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -32,7 +32,15 @@ function flowKit() {
     const primaries = [...document.querySelectorAll('button.primary, .sticky-cta a[href^="lightning:"]')].filter(visible);
     check(primaries.length <= 1, `${label}: ${primaries.length} primary actions on ${screen()}: ${primaries.map(describe).join(', ')}`);
     const current = assertMobileLayout();
-    check(document.documentElement.scrollWidth <= 390, `${label}: horizontal overflow on ${current}`);
+    check(document.documentElement.scrollWidth <= innerWidth, `${label}: horizontal overflow on ${current}`);
+    // The fixed action bar leaves the last field or hint reachable: the page scrolls it clear.
+    const bar = [...document.querySelectorAll('.sticky-cta')].find(visible);
+    const last = [...document.querySelectorAll('main input, main textarea, main select, main .hint, main button')]
+      .filter(node => visible(node) && !node.closest('.sticky-cta')).at(-1);
+    if (bar && last) {
+      const hidden = last.getBoundingClientRect().bottom + scrollY - (document.documentElement.scrollHeight - bar.getBoundingClientRect().height);
+      check(hidden <= 0, `${label}: the sticky action covers ${describe(last)} by ${Math.round(hidden)}px on ${current}`);
+    }
     const sticky = [...document.querySelectorAll('.sticky-cta button.primary, .sticky-cta a.primary')].filter(visible);
     check(sticky.length <= 1, `${label}: ${sticky.length} sticky primary actions on ${current}`);
     check(window.pageIssues.length === 0, `${label}: ${window.pageIssues.join('; ')}`);
@@ -198,9 +206,9 @@ const scenarios = {
       tasks: [], credit: {account: true, can_start: false, invoices: [...paid, {id: 'inv-6', outcome: 'pending', amount_sat: 800,
         bolt11: 'lnbc8u1hist6', expires_at: expiry()}]}};
     send(report);
-    tap('[data-machine-name="rented-a"]');
-    tap('#m2-continue');
-    expect('ai-credit', 'seven invoices');
+    // An unresolved invoice comes back by itself after unlock, with its Check now.
+    expect('ai-credit', 'seven invoices, reopened on the unresolved one');
+    check(!q('#tau-credit-check').hidden, 'the reopened invoice offers Check now');
     const fold = q('#tau-credit-invoices details');
     check(fold?.querySelector('summary')?.textContent === 'Earlier invoices (6)' && fold.open === false, 'six earlier invoices folded');
     const cards = q('#tau-credit-invoices').querySelectorAll(':scope [data-credit-invoice]');
@@ -693,7 +701,7 @@ const scenarios = {
     await settled();
     expect('home', 'home');
     const note = q('#tau-persist');
-    check(visible(note) && note.dataset.state === 'refused' && !note.closest('details') && note.textContent.includes('Bookmark this page in Chrome'),
+    check(visible(note) && note.dataset.state === 'refused' && !note.closest('details') && note.textContent.includes('Bookmark this page') && !note.textContent.includes('Chrome'),
       'a refused storage request is in view on the home screen');
     window.storageGranted = true;
     tap('[data-persist-check]');
@@ -740,6 +748,351 @@ const scenarios = {
     check(q('[data-machine-name="machine-a"] [data-server-tools]').textContent.startsWith('4 AI tools verified'), 'unlock returns to the same servers');
   },
 
+  // A wrong passphrase: Show and Hide, the inline message, a fresh worker and no reload; a press
+  // made before that worker is ready is kept for it. A real refusal keeps its Reload page.
+  wrongPassphrase({q, send, base, expect, check, tap, message, posted, visible}) {
+    const locked = {state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'};
+    const unlocks = () => posted().filter(sent => sent.request?.unlock instanceof Uint8Array);
+    send(locked);
+    expect('vault-unlock', 'locked');
+    const field = q('#tau-passphrase'), reveal = q('[data-reveal="tau-passphrase"]');
+    field.value = 'not the passphrase';
+    tap(reveal);
+    check(field.type === 'text' && reveal.textContent === 'Hide' && reveal.getAttribute('aria-pressed') === 'true' &&
+      reveal.getAttribute('aria-label') === 'Hide passphrase' && field.autocomplete === 'current-password' && field.value === 'not the passphrase',
+      'Show draws the passphrase and keeps the field a password field for the browser');
+    expect('vault-unlock', 'passphrase shown');
+    tap(reveal);
+    check(field.type === 'password' && reveal.textContent === 'Show' && reveal.getAttribute('aria-pressed') === 'false', 'Hide covers it again');
+    tap(reveal);
+    const before = workers.length;
+    tap('#tau-unlock');
+    check(field.type === 'password' && field.value === '' && unlocks().length === 1, 'sending covers and clears the passphrase');
+    message({store: {store_state: 'refused', store_reason: 'wrong passphrase, or the store was modified'}});
+    expect('vault-unlock', 'wrong passphrase');
+    check(workers.length === before + 1, 'a fresh worker replaced the refused one');
+    check(visible(field) && visible(q('#tau-unlock')) && !q('#tau-unlock').disabled && !q('#tau-store').inert && q('#tau-loading').hidden &&
+      document.activeElement === field, 'the passphrase field and Unlock stay in use');
+    check(q('#tau-step-store-error').textContent === 'That passphrase is not right. Try again.', 'the wrong passphrase is named inline');
+    check(!visible(q('#m10-reload')) && !posted().some(sent => sent.request?.erase_vault), 'nothing asks for a reload and nothing is erased');
+    field.value = 'the right passphrase';
+    tap('#tau-unlock');
+    check(unlocks().length === 1, 'a press before the fresh worker is ready is held');
+    message({harness_ready: 'flows'});
+    message({store: {store_state: 'in-use'}});
+    check(unlocks().length === 1 && document.body.dataset.screen === 'vault-unlock', 'the old worker’s lock is waited for');
+    send(locked);
+    check(unlocks().length === 2 && new TextDecoder().decode(unlocks().at(-1).request.unlock) === 'the right passphrase',
+      'the held press reaches the fresh worker');
+    send(base());
+    expect('home', 'the right passphrase opens the vault without a reload');
+    send(locked);
+    expect('vault-unlock', 'locked again');
+    check(q('#tau-step-store-error').textContent === '', 'the earlier message is gone');
+    const count = workers.length;
+    message({store: {store_state: 'refused', store_reason: 'records without an envelope'}});
+    expect('vault-unlock', 'a store this browser refuses');
+    check(workers.length === count && visible(q('#m10-reload')) && q('#tau-store-explanation').textContent.includes('records without an envelope') &&
+      !visible(field), 'a real refusal stays refused, with Reload page');
+    check(q('#m10-forgot summary').textContent === 'Start over without this vault', 'a refused vault can still be started over');
+  },
+
+  // Forgot passphrase: collapsed, two presses of the operator's own, and back to creating a vault.
+  forgot({q, send, expect, check, tap, message, posted, visible}) {
+    const locked = {state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'};
+    const erases = () => posted().filter(sent => sent.request?.erase_vault === true).length;
+    send(locked);
+    expect('vault-unlock', 'locked');
+    const fold = q('#m10-forgot');
+    check(visible(fold) && !fold.open && !visible(q('#m10-start-over')) && fold.querySelector('summary').textContent === 'Forgot passphrase?', 'the way out is collapsed');
+    tap('#m10-forgot summary');
+    expect('vault-unlock', 'forgot opened');
+    check(fold.innerText.includes('cannot be reset') && fold.innerText.includes('12 recovery words') && !visible(q('#m10-erase')), 'what starting over costs is said first');
+    tap('#m10-start-over');
+    expect('vault-unlock', 'start over asked');
+    check(erases() === 0 && visible(q('#m10-erase')) && q('#m10-erase').textContent === 'Erase local vault', 'the first press only asks');
+    tap('#m10-erase-cancel');
+    check(erases() === 0 && !visible(q('#m10-erase')) && visible(q('#m10-start-over')), 'Keep the vault withdraws the question');
+    tap('#m10-start-over');
+    tap('#m10-erase');
+    check(erases() === 1 && q('#m10-erase').disabled, 'the second press asks the worker to erase, once');
+    message({vault_erased: false});
+    expect('vault-unlock', 'erase failed');
+    check(q('#m10-erase-status').textContent.includes('could not be erased') && !q('#m10-erase').disabled, 'a failed erase says so and keeps the vault');
+    tap('#m10-erase');
+    const before = workers.length;
+    message({vault_erased: true});
+    check(workers.length === before + 1, 'the erased vault’s worker is replaced');
+    message({harness_ready: 'flows'});
+    send({state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
+    expect('vault-create', 'starting over returns to creating a vault');
+    check(visible(q('#m10-mode-restore')) && visible(q('#tau-create')) && !visible(fold), 'a new vault or a restore is offered');
+  },
+
+  // Restore from a recovery phrase: its own mode, folded words, what does not come back, a form
+  // that survives a refusal, and the restored servers on Home.
+  restoreForm({q, send, base, expect, check, tap, posted, visible, pin}) {
+    const none = {state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'};
+    const restores = () => posted().filter(sent => sent.request?.restore);
+    send(none);
+    expect('vault-create', 'no vault');
+    check(visible(q('#m10-words-warning')) && q('#m10-words-warning').textContent.includes('Stay on this screen until you have copied them. Leaving it hides them.'),
+      'the warning comes before the words');
+    tap('#m10-mode-restore');
+    expect('vault-create', 'restore mode');
+    check(q('#vault-title').textContent === 'Restore your vault' && visible(q('#m10-restore-submit')) && !visible(q('#tau-create')) &&
+      !visible(q('#m10-words-warning')), 'restoring is its own mode');
+    const lost = q('#m10-restore-lost').textContent;
+    check(['AI credit', 'provider account', 'task history', 'cannot add new ones'].every(words => lost.includes(words)), 'what does not come back is said');
+    const words = q('#m10-restore-words'), list = q('#m10-restore-list'), passphrase = q('#tau-passphrase'), confirm = q('#tau-confirm');
+    for (const field of [words, list]) {
+      check(field.getAttribute('autocapitalize') === 'none' && field.getAttribute('autocorrect') === 'off' && field.getAttribute('spellcheck') === 'false',
+        `${field.id} is left alone by the keyboard`);
+    }
+    words.value = '  Legal WINNER thank\tyear  wave sausage worth useful legal winner thank yellow \n';
+    list.value = ' farseed-servers-v1:AAAA\n BBBB ';
+    passphrase.value = 'a new passphrase for this phone';
+    passphrase.dispatchEvent(new Event('input', {bubbles: true}));
+    confirm.value = 'another passphrase';
+    tap('#m10-restore-submit');
+    expect('vault-create', 'passphrases differ');
+    check(restores().length === 0 && q('#tau-step-store-error').textContent === 'The two passphrases differ.' && visible(words) && list.value !== '',
+      'differing passphrases send nothing and keep the form');
+    confirm.value = passphrase.value;
+    tap('#m10-restore-submit');
+    const sent = restores().at(-1).request.restore;
+    check(new TextDecoder().decode(sent.words) === 'legal winner thank year wave sausage worth useful legal winner thank yellow' &&
+      sent.list === 'farseed-servers-v1:AAAABBBB' && new TextDecoder().decode(sent.passphrase) === 'a new passphrase for this phone',
+      'case and spacing are folded before the words are sent');
+    send({...none, store_error: 'Word 3 is not a recovery word. Check its spelling.'});
+    expect('vault-create', 'a refused word');
+    check(visible(words) && words.value.startsWith('legal winner thank') && list.value !== '' && passphrase.value !== '' &&
+      q('#tau-step-store-error').textContent.includes('Word 3') && q('#vault-title').textContent === 'Restore your vault',
+      'a refused restore keeps every field and says which word');
+    send({...base(), restored: true, seed_backup_completion: 'full_reentry',
+      poc_targets: [{machine: 'home-lab', host: '192.0.2.1', port: 22, user: 'farseed', pin: pin('A'), restored: true}]});
+    expect('home', 'restored');
+    check(words.value === '' && list.value === '' && passphrase.value === '' && confirm.value === '', 'the form is cleared once the vault is open');
+    check(q('[data-machine-name="home-lab"] .pill').textContent === 'Restored · not yet checked', 'a restored server says it is not yet checked');
+    check(!visible(q('#m4-add')) && !visible(q('#m2-new')) && visible(q('#m10-restored-note')) && !visible(q('#m10-export-prompt')),
+      'a restored vault adds no server and is not asked to export again');
+    tap('[data-machine-name="home-lab"]');
+    expect('machine-detail', 'restored server');
+    check(visible(q('[data-maintenance="health"]')) && !visible(q('#m2-continue')), 'a restored server starts with a check, not a setup');
+  },
+
+  // The backup re-entry: folded case and spacing, and a mistyped word that keeps what was typed.
+  reentry({q, send, base, expect, check, tap, posted}) {
+    const answering = {...base(), seed_backup_stage: 'answering', seed_backup_owed: true};
+    send({...base(), seed_backup_stage: 'showing_words', seed_backup_owed: true});
+    expect('vault-seed', 'the words');
+    check(q('#tau-seed-backup-state').textContent.includes('Stay on this screen until you have copied them. Leaving it hides them.'), 'the words screen says to stay');
+    const slot = q('#tau-seed-backup-words-slot');
+    check(!slot.closest('[aria-live]') && !slot.closest('[role="status"]') && !slot.closest('[role="alert"]'), 'the words are in no live region');
+    send(answering);
+    expect('vault-seed', 're-entry');
+    const field = q('#tau-seed-backup-input');
+    field.value = '  Legal WINNER thxnk\tyear  wave sausage worth useful legal winner thank yellow \n';
+    tap('#tau-seed-backup-check');
+    const typed = 'legal winner thxnk year wave sausage worth useful legal winner thank yellow';
+    check(new TextDecoder().decode(posted().at(-1).request.seed_backup_reentry) === typed, 'case and spacing are folded before the check');
+    // A failed check goes back to the words, as the store does, and the typed words wait.
+    send({...base(), seed_backup_stage: 'showing_words', seed_backup_owed: true, store_error: 'The word at position 3 is not on the English word list.'});
+    expect('vault-seed', 'a mistyped word');
+    check(field.value === '' && q('#tau-seed-backup-state').textContent.includes('position 3'), 'the words screen names the mistyped word');
+    send(answering);
+    check(field.value === typed && field.value.slice(field.selectionStart, field.selectionEnd) === 'thxnk' &&
+      q('#tau-seed-backup-state').textContent.includes('position 3'), 'the typed words come back and the mistyped one is named and selected');
+    send(answering);
+    field.value = `${typed} edited`;
+    send(answering);
+    check(field.value === `${typed} edited`, 'a later report leaves an edit alone');
+    send({...base(), seed_backup_completion: 'full_reentry'});
+    expect('home', 'backup recorded');
+    check(field.value === '', 'the words leave the field once recorded');
+  },
+
+  // A load that fails or stalls offers Retry, which starts another worker without a reload.
+  loadRetry({q, send, base, expect, check, tap, message, visible}) {
+    send(base());
+    expect('home', 'home');
+    const text = () => q('#tau-loading-text').textContent, retry = q('#m10-load-retry');
+    const watches = [], timeout = window.setTimeout;
+    window.setTimeout = (run, delay, ...rest) => delay === 30000 ? watches.push(run) : timeout(run, delay, ...rest);
+    try {
+      let count = workers.length;
+      workers.at(-1).onerror({message: 'the app did not load'});
+      expect('vault-unlock', 'the worker failed');
+      check(visible(retry) && text() === 'The app could not load. Check your connection, then retry.', 'a failed start offers Retry');
+      tap(retry);
+      check(workers.length === count + 1 && !visible(retry) && text() === 'Loading the app…' && watches.length === 1, 'Retry starts another worker and a 30-second watch');
+      watches.at(-1)();
+      expect('vault-unlock', 'the load stalled');
+      check(visible(retry) && text() === 'This is taking long. Check your connection.', 'a stalled load says so and offers Retry');
+      count = workers.length;
+      tap(retry);
+      check(workers.length === count + 1 && !visible(retry), 'Retry replaces the stalled worker');
+      message({app_loading: {loaded: 1000000, total: 4000000}});
+      check(watches.length === 3 && !visible(retry) && text().startsWith('Loading the app: 1.0 of 4.0 MB'), 'progress restarts the watch');
+      message({harness_ready: 'flows'});
+      send({state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
+      expect('vault-unlock', 'loaded');
+      check(q('#tau-loading').hidden && visible(q('#tau-unlock')), 'the retried load reaches the vault');
+    } finally { window.setTimeout = timeout; }
+  },
+
+  // Server offers that cannot load say so on the rent screen, and Try again works once the
+  // connection returns: the settings reach a new worker, which starts locked.
+  async defaultsRetry({q, send, base, expect, check, tap, tapText, message, posted, visible, relock, settled}) {
+    send(base());
+    tap('#m2-new');
+    expect('rent-server', 'offers unavailable');
+    const slot = q('#m10-offers-retry');
+    check(visible(slot) && slot.textContent.startsWith('Could not load server offers.') && !visible(q('#tau-provider-catalogue')), 'the rent screen says the offers did not load');
+    tapText('Try again');
+    await settled();
+    expect('rent-server', 'still unavailable');
+    check(visible(slot), 'a retry that fails keeps the line and its button');
+    const defaults = {provider_origin: 'https://provider.example', relay_url: 'wss://relay.example/', chat_endpoint: 'https://chat.example/v1/chat/completions',
+      model: 'fixture-a', topup_sat: 500};
+    const bytes = new TextEncoder().encode(JSON.stringify(defaults));
+    let options;
+    globalThis.fetch = async (url, given) => {
+      options = given;
+      let sent = false;
+      return {ok: true, url: location.href, body: {getReader: () => ({read: async () => sent ? {done: true} : (sent = true, {done: false, value: bytes})})}};
+    };
+    tapText('Try again');
+    await settled();
+    check(options.signal instanceof AbortSignal && document.body.dataset.vaultState === 'locking', 'the settings load and the vault locks for a new worker');
+    relock();
+    await settled();
+    message({deployment_ready: true});
+    expect('vault-unlock', 'locked with the settings loaded');
+    check(q('#tau-step-store-error').textContent === 'The site settings loaded. Unlock to continue.' &&
+      q('#tau-defaults-status').textContent.startsWith('Deployment defaults loaded.'), 'the lock is explained');
+    check(posted().some(sent => sent.initialize && sent.deployment?.origin === 'https://provider.example'), 'the new worker is given the settings');
+    send({...base(), lifecycle_generation: '2'});
+    tap('#m2-new');
+    expect('rent-server', 'offers requested');
+    check(!visible(slot) && posted().some(sent => sent.request?.provider_request?.action === 'catalogue'), 'the offers are asked for again');
+  },
+
+  // Only the systems the bundle recipes cover can be chosen for a rented server.
+  imageFilter({q, send, base, expect, check, tap, visible}) {
+    const image = (id, distribution, extra = {}) => ({id, distribution, flavour: 'server', version: '1', release_date: '2026-10-01T00:00:00Z',
+      cpu_arch: 'x86_64', default_username: 'admin', encrypted: false, popularity: 0.5, ...extra});
+    const offer = {id: 1, name: 'Small', region: {id: 1, name: 'Dublin'}, cpu: 1, memory: 1073741824, disk_size: 10737418240, cpu_arch: 'x86_64',
+      cost_plan: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}};
+    send({...base(), provider_catalogue: {offers: {templates: [offer]}, images: [image(1, 'debian'), image(2, 'ubuntu'), image(3, 'archlinux'),
+      image(4, 'nixos'), image(5, 'fedora'), image(6, 'debian', {encrypted: true}), image(7, 'ubuntu', {default_username: 'Not A Login'})]}});
+    tap('#m2-new');
+    expect('rent-server', 'offers and images');
+    const options = Object.fromEntries([...q('#tau-provider-image').options].filter(option => option.value).map(option => [option.value, option]));
+    check([1, 2, 3].every(id => !options[id].disabled && !options[id].text.includes('unsupported')), 'debian, ubuntu and archlinux can be chosen');
+    check([4, 5].every(id => options[id].disabled && options[id].text.endsWith('— unsupported (no automatic tool install for this system)')),
+      'nixos and other systems are marked and cannot be chosen');
+    check([6, 7].every(id => options[id].disabled && options[id].text.includes('requires a supported unencrypted image')), 'an encrypted image or one with no usable login is refused');
+    check(visible(q('#m10-rent-preview')) && q('#m10-rent-preview').textContent.startsWith('Preview:'), 'renting is labelled a preview');
+  },
+
+  // Stop and Close ask twice; a paid purchase whose server never answered can be handed to the
+  // provider and archived.
+  async purchaseExits({q, send, base, expect, check, tap, posted, visible, settled}) {
+    const requests = () => posted().map(sent => sent.request?.provider_request).filter(Boolean);
+    const report = base();
+    const twice = (selector, question, request, label) => {
+      const button = q(selector), text = button.textContent, before = requests().length;
+      tap(button);
+      check(requests().length === before && button.textContent === question && button.dataset.armed === '', `${label}: the first press only asks`);
+      expect('rent-pay', `${label} asked`);
+      tap(button);
+      check(requests().length === before + 1 && JSON.stringify(requests().at(-1)) === JSON.stringify(request) && button.textContent === text &&
+        button.dataset.armed === undefined, `${label}: the second press acts`);
+    };
+    send({...report, procurement: {phase: 'ordering', machine: 'rented-a', stop: {stage: 'before_machine', message: 'No machine has appeared for this order.'}}});
+    expect('rent-pay', 'a purchase that can be stopped');
+    twice('#tau-provider-stop', 'Tap again to stop this purchase', {action: 'stop', stage: 'before_machine'}, 'Stop this purchase');
+    send({...report, procurement: {phase: 'initial_invoice', machine: 'rented-a', vm_id: 7}});
+    expect('rent-pay', 'a purchase that can be closed');
+    twice('#tau-provider-close', 'Tap again to close this purchase', {action: 'close'}, 'Close purchase');
+    tap('#tau-provider-close');
+    send({...report, procurement: {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, target: {machine: 'rented-a'}}});
+    check(!visible(q('#tau-provider-close')) && q('#tau-provider-close').dataset.armed === undefined, 'a question is withdrawn when its button goes');
+    const paid = {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, origin: 'https://provider.example', paid_at: 1790000000,
+      payment: {id: 8, vm_id: 7, is_paid: true, expires: new Date(Date.now() + 600000).toISOString(), amount: 100000, tax: 0, processing_fee: 0, currency: 'BTC'},
+      approved_selection: {offer: {name: 'Small', region: {name: 'Dublin'}}, image: {distribution: 'debian', flavour: 'server', version: '13'}}};
+    send({...report, procurement: paid, readiness: {kind: 'checking', checked_at: null, inactive: null, expired: false}});
+    expect('rent-pay', 'paid, waiting for the server');
+    check(!visible(q('#m10-purchase-exit')), 'a server still awaited offers no archive');
+    send({...report, procurement: paid, readiness: {kind: 'checking', checked_at: null, inactive: null, expired: true},
+      provider_configuration: {recorded: true, account: 'ab'.repeat(32)}});
+    expect('rent-pay', 'first contact timed out');
+    check(visible(q('#m10-purchase-exit')) && q('#tau-provider-progress').textContent.includes('First contact is stopped'), 'a stranded paid purchase has a way out');
+    tap('#m10-purchase-copy');
+    await settled();
+    const details = q('#m10-purchase-details').value;
+    check(visible(q('#m10-purchase-details')) && ['https://provider.example', 'Machine at the provider: 7', 'Payment: 8', 'ab'.repeat(32), 'Small, Dublin, debian server 13',
+      new Date(paid.paid_at * 1000).toISOString()].every(words => details.includes(words)) && q('#m10-purchase-copy-status').textContent !== '', `the details name the purchase: ${details}`);
+    expect('rent-pay', 'details shown');
+    twice('#m10-purchase-archive', 'Tap again to archive this purchase', {action: 'stop', stage: 'first_contact'}, 'Archive this purchase');
+    send({...report, procurement: {closed: 'Stopped: machine 7 never answered its first contact, so this purchase is archived on this phone.'}});
+    expect('rent-server', 'archived');
+    check(q('#m10-purchase-closed').textContent.startsWith('Stopped: machine 7 never answered') && !visible(q('#m10-purchase-exit')), 'the archived purchase is named and another can start');
+  },
+
+  // End session sits beside the line that asks for it.
+  endSession({q, send, base, expect, check, tap, bundleTask, session, posted, visible, pin}) {
+    const live = session('live-a', 'machine-a');
+    const report = {...base(), credit: {account: true, can_start: true}, sessions: [live], tasks: [bundleTask('machine-a', 'install-a', 'live-a')],
+      poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]};
+    send(report);
+    expect('ready', 'finished work, session open');
+    tap('#m4-open-server');
+    expect('machine-detail', 'server with an open session');
+    const line = q('#m2-active-work'), end = q('#m10-end-session button');
+    check(line.textContent === 'End the open session before starting a different goal.' && line.nextElementSibling === q('#m10-end-session') &&
+      visible(end) && end.textContent === 'End session', 'End session is beside the line that asks for it');
+    tap(end);
+    check(JSON.stringify(posted().at(-1).request.task) === JSON.stringify({action: 'end-session', session: 'live-a'}) && end.disabled, 'it ends that session, once');
+    send({...report, sessions: [{...live, session_state: 'ended'}]});
+    expect('machine-detail', 'session ended');
+    check(!q('#m10-end-session button') && line.textContent === '' && visible(q('[data-maintenance="health"]')), 'the line and its button go with the session');
+  },
+
+  // The server list: asked for until exported, shown with its servers, and asked for again when a
+  // server was added since.
+  exportList({q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, pin}) {
+    const server = name => ({machine: name, host: `${name}.lan`, port: 22, user: 'farseed', pin: pin('A')});
+    const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('alpha')], poc_targets: [server('alpha')]};
+    send(report);
+    expect('home', 'a server and no export yet');
+    const prompt = q('#m10-export-prompt');
+    check(visible(prompt) && prompt.textContent.includes('Export your server list') && !prompt.closest('details'), 'Home asks for a first export');
+    tap('#m10-export-open');
+    check(q('#m4-vault-options').open && posted().at(-1).request.server_list === true, 'the export is asked of the worker');
+    const code = 'farseed-servers-v1:' + 'Ab0_-'.repeat(160);
+    message({server_list: {code, servers: [{machine: 'alpha', host: 'alpha.lan', port: 22, user: 'farseed', state: 'active'},
+      {machine: 'old', host: 'old.lan', port: 22, user: 'farseed', state: 'retired'}]}});
+    expect('home', 'exported');
+    const summary = q('#m10-export-summary').innerText;
+    check(q('#m10-export-code').value === code && q('#m10-export-code').readOnly && summary.includes('alpha · farseed@alpha.lan:22') &&
+      summary.includes('old · farseed@old.lan:22 · no longer used') && q('#m10-export-status').textContent.startsWith('1 server in this list.'),
+      'the code and the servers it lists are shown');
+    check(!visible(prompt), 'an up-to-date export is not asked for again');
+    send({...report, poc_targets: [server('alpha'), server('beta')]});
+    expect('home', 'a server added since the export');
+    check(visible(prompt) && prompt.textContent.includes('does not include beta'), 'a server added since the export is named');
+    tap('#m10-export-button');
+    message({server_list: {refused: 'The server list is unavailable right now. Try again.'}});
+    expect('home', 'export refused');
+    check(q('#m10-export-code').value === '' && q('#m10-export-status').textContent === 'The server list is unavailable right now. Try again.', 'a refused export shows no stale code');
+    message({server_list: {code, servers: [{machine: 'alpha', host: 'alpha.lan', port: 22, user: 'farseed', state: 'active'}]}});
+    tap('#tau-lock');
+    relock();
+    check(q('#m10-export-code').value === '' && !visible(q('#m10-export-result')), 'locking clears the shown list');
+  },
+
   // Worker messages that are not errors leave no failure text; a harness error still shows.
   workerEvents({q, send, base, message, expect, check}) {
     send(base());
@@ -757,7 +1110,9 @@ const scenarios = {
 // The runner.
 // ---------------------------------------------------------------------------------------------
 
-const chosen = process.argv.slice(2);
+const viewport = /^--viewport=(\d+)x(\d+)$/.exec(process.argv[2] ?? '');
+const [width, height] = viewport ? [Number(viewport[1]), Number(viewport[2])] : [390, 844];
+const chosen = process.argv.slice(viewport ? 3 : 2);
 for (const name of chosen) assert.ok(scenarios[name], `unknown scenario ${name}; known: ${Object.keys(scenarios).join(', ')}`);
 const names = chosen.length ? chosen : Object.keys(scenarios);
 let directory, browser, signal, browserClosed;
@@ -801,7 +1156,7 @@ const kit = (${flowKit.toString()})();
 const scenario = ${scenarios[name].toString().replace(/^(async )?(\w+)\(/, '$1function (')};
 globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.length, theme: document.documentElement.dataset.theme ?? 'dark'}; };
 });`;
-      const page = await browser.open({url, script, width: 390});
+      const page = await browser.open({url, script, width, height});
       try {
         const result = await page.afterLoad('runFlow()');
         if (result?.error) failures.push(`${theme} ${name}: ${result.error.split('\n').slice(0, 2).join(' ')}`);
@@ -825,4 +1180,4 @@ globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.l
 }
 if (signal) process.exit(signal === 'SIGINT' ? 130 : 143);
 assert.deepEqual(failures, [], failures.join('\n'));
-console.log(`check-m5-flows: ${names.length} scenarios passed in both themes`);
+console.log(`check-m5-flows: ${names.length} scenarios passed in both themes at ${width}x${height}`);

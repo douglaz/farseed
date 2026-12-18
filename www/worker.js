@@ -5,6 +5,7 @@ import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_i
 import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
+import { restore, server_list } from './pkg/tau_web.js';
 
 const unlockNow = performance.now.bind(performance);
 // Marks belong to one unlock request and are passed explicitly, so a request that interleaves
@@ -20,6 +21,9 @@ const clearInput = request => {
   if (request?.provider_request && Object.hasOwn(request.provider_request, 'email')) delete request.provider_request.email;
   for (const field of ['create','unlock','seed_backup_redisplay','seed_backup_reentry']) {
     if (request?.[field] instanceof Uint8Array) request[field].fill(0);
+  }
+  for (const field of ['words', 'passphrase']) {
+    if (request?.restore?.[field] instanceof Uint8Array) request.restore[field].fill(0);
   }
   for (const field of ['poc_configure','provider_configure','deployment']) {
     if (request?.[field]?.key instanceof Uint8Array) request[field].key.fill(0);
@@ -504,6 +508,29 @@ onmessage = async ({ data: envelope }) => {
     if (data.task_presence.visible && data.task_presence.online && lastReport?.state === 'unlocked') void leftoverLine();
     return;
   }
+  if (data.erase_vault === true) {
+    // Only an explicit request erases, and only a vault that is not open: a locked one whose
+    // passphrase is lost, or one this browser refuses to read. This worker holds the store lock.
+    let erased = false;
+    if (!retirementRequested && ['locked', 'refused'].includes(lastReport?.state)) {
+      try {
+        const root = await navigator.storage.getDirectory();
+        await root.removeEntry('tau-web-store', {recursive: true});
+        erased = true;
+      } catch (error) { erased = error?.name === 'NotFoundError'; }
+    }
+    // The page replaces this worker: its module still holds the erased vault's state.
+    postMessage({vault_erased: erased});
+    return;
+  }
+  if (data.server_list === true) {
+    const generation = publication_generation();
+    let list;
+    try { list = JSON.parse(await server_list()); }
+    catch { list = {refused: 'The server list could not be read.'}; }
+    if (!retirementRequested && pageVisible && generation === publication_generation()) postMessage({server_list: list});
+    return;
+  }
   if (data.task_details) {
     const request = data.task_details;
     if (typeof request.request !== 'string' || request.request.length !== 36) return;
@@ -587,6 +614,12 @@ onmessage = async ({ data: envelope }) => {
     : data.poc_bind || data.poc_public_keys || data.poc_accept || data.bind || data.verify_clock || data.withdraw_reinstall || data.task || data.goal || data.requirements_answer || data.delivery || data.goal_accept ? 'task' : 'store';
   const session = data.task?.action === 'end-session' ? '' : data.goal?.session ?? data.goal_accept?.session ?? data.requirements_answer?.session ?? data.delivery?.session ?? data.task?.session ?? '';
   if (data.create instanceof Uint8Array) report = await create(data.create);
+  else if (data.restore) {
+    const request = data.restore;
+    if (!exactMembers(request, ['words', 'list', 'passphrase']) || !(request.words instanceof Uint8Array) ||
+        !(request.passphrase instanceof Uint8Array) || typeof request.list !== 'string') { clearInput(data); return; }
+    report = await restore(request.words, request.list, request.passphrase);
+  }
   else if (data.unlock instanceof Uint8Array || data.seed_backup_redisplay instanceof Uint8Array) {
     const marks = { unlock_call_ms: 0, worker_json_ms: 0 };
     unlockMarks = marks;
@@ -709,7 +742,7 @@ onmessage = async ({ data: envelope }) => {
     return;
   }
   else return;
-  if ((data.create || data.unlock || data.seed_backup_redisplay) &&
+  if ((data.create || data.restore || data.unlock || data.seed_backup_redisplay) &&
       unlockJson(unlockMarks, JSON.parse, report).state === 'unlocked') await publishFleetVault();
   Object.assign(wake, {generation:publication_generation(), identity:unlockJson(unlockMarks, JSON.stringify, unlockJson(unlockMarks, JSON.parse, report).procurement?.identity)});
   await reportStore(report, generation, session, step, false, unlockMarks);

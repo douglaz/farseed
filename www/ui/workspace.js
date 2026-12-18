@@ -41,7 +41,8 @@ function setupTheme() {
 
 // One local vault per origin. Store only display preferences and derived evidence.
 const fleetKey = 'farseed-servers';
-const emptyFleet = () => ({removed: new Set(), known: new Map()});
+// `exported` holds the server names in the last server list export, or null before the first.
+const emptyFleet = () => ({removed: new Set(), known: new Map(), exported: null});
 const toolIds = tools.map(tool => tool.id);
 function readFleet(vault) {
   const fleet = emptyFleet();
@@ -52,6 +53,7 @@ function readFleet(vault) {
       return fleet;
     }
     for (const name of Array.isArray(saved.removed) ? saved.removed : []) if (typeof name === 'string') fleet.removed.add(name);
+    if (Array.isArray(saved.exported)) fleet.exported = new Set(saved.exported.filter(name => typeof name === 'string'));
     for (const [name, entry] of Object.entries(saved.known ?? {})) {
       const proven = toolIds.filter(id => ['service', 'cli', 'failed'].includes(entry?.tools?.[id])).map(id => [id, entry.tools[id]]);
       fleet.known.set(name, {tools: Object.fromEntries(proven),
@@ -71,7 +73,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, openFold, defaultRelay}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, openFold, defaultRelay, endSession}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -96,6 +98,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let report = {};
   let ready = false;
   let ceremony = false;
+  let restoring = false;
   let view = 'home';
   let machine;
   let path;
@@ -159,7 +162,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function writeFleet() {
     if (!vault) return false;
     try {
-      localStorage.setItem(fleetKey, JSON.stringify({vault, removed: [...fleet.removed], known: Object.fromEntries(fleet.known)}));
+      localStorage.setItem(fleetKey, JSON.stringify({vault, removed: [...fleet.removed], known: Object.fromEntries(fleet.known),
+        ...(fleet.exported && {exported: [...fleet.exported]})}));
       return true;
     } catch { return false; }
   }
@@ -239,7 +243,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function needsInitialGoal() {
     const server = target(machine);
     const {session, task} = work(machine);
-    return Boolean(server && !session && !task && !server.latest_work);
+    // A restored server was set up from another phone: it starts with a check, not a setup.
+    return Boolean(server && !server.restored && !session && !task && !server.latest_work);
   }
 
   const backTo = {
@@ -252,7 +257,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (view === 'ai-credit' && reviewingKeys) return 'remove-server';
     if (view === 'ai-credit' && restoringInference) return 'installing';
     if (view === 'ai-credit' && path === 'pair') return 'pair-goal';
-    if (['ai-credit', 'installing', 'ready'].includes(view)) return path ? 'home' : 'machine-detail';
+    if (['ai-credit', 'installing', 'ready'].includes(view)) return path || !target(machine) ? 'home' : 'machine-detail';
     return backTo[view];
   }
 
@@ -320,7 +325,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     openFold?.('credit', true);
   });
   id('m4-credit-continue').addEventListener('click', () => {
-    const next = reviewingKeys ? 'remove-server' : topUp ? 'machine-detail' : 'installing';
+    const next = reviewingKeys ? 'remove-server' : topUp ? (target(machine) ? 'machine-detail' : 'home') : 'installing';
     topUp = false;
     topUpBaseline = 0;
     restoringInference = false;
@@ -501,9 +506,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   document.querySelectorAll('[name="credit-preset"]').forEach(radio => radio.addEventListener('change', setCreditAmount));
   setupTheme();
 
-  function sync(store, seedCeremony) {
+  function sync(store, seedCeremony, restoreMode) {
     report = store;
     ceremony = Boolean(seedCeremony);
+    restoring = Boolean(restoreMode);
     ready = store.state === 'unlocked' && !ceremony;
     if (!ready) {
       bundleDialog.close();
@@ -537,7 +543,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           try { localStorage.removeItem(fleetKey); } catch { /* Storage is unavailable. */ }
         }
         for (const name of ['m2-machine-name', 'm2-machine-summary', 'm2-machine-latest', 'm2-machine-tools',
-          'm2-active-work', 'm4-server-connection', 'm8-backup-latest', 'remove-server-title',
+          'm2-active-work', 'm10-end-session', 'm4-server-connection', 'm8-backup-latest', 'remove-server-title',
           'm8-remove-summary', 'm8-remove-steps', 'm8-remove-keys']) id(name)?.replaceChildren();
         delete id('m8-remove-steps').dataset.shown;
       }
@@ -568,6 +574,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         path = 'rent';
         machine = purchase().machine;
         view = purchase().phase === 'terms_changed' ? 'rent-confirm' : 'rent-pay';
+      } else if (reopening && view === 'home' && creditInvoicePending(store.credit?.invoices?.at(-1))) {
+        // An invoice that is unpaid, or paid and not yet confirmed, comes back with Check now.
+        machine = active?.bound_set[0];
+        topUp = true;
+        topUpBaseline = (store.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
+        view = 'ai-credit';
       } else if (active && view === 'home' && active.identity !== activeSessionIdentity) {
         machine = active.bound_set[0];
         view = 'installing';
@@ -666,11 +678,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (session && !verdict) return ['Working', 'rec'];
     if (verdict?.startsWith('Delivered (') && !snapshotFinding(task)) return ['Healthy', 'ok'];
     if (verdict) return ['Needs attention', 'warn'];
+    if (target(name)?.restored) return ['Restored · not yet checked', 'warn'];
     return ['Setup pending', 'warn'];
   }
 
   function route(server) {
-    return rented(server.machine) ? 'direct' : known(server.machine).route ?? (!server.relay ? 'direct' : undefined);
+    // The route was recorded on the phone that paired the server; for a restored one, the relay says it.
+    return rented(server.machine) ? 'direct' : known(server.machine).route
+      ?? (!server.relay ? 'direct' : server.restored ? (server.relay === defaultRelay?.() ? 'direct' : 'relay') : undefined);
   }
 
   function reach(server) {
@@ -748,8 +763,18 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     id('m8-home-notice').textContent = notice;
     id('m4-empty-hero').hidden = Boolean(rows.length);
-    id('m4-server-choices').hidden = view === 'home' && Boolean(rows.length);
+    // A restored vault allocates no new server identity until its seed is replaced (`STA-22b`).
+    const restored = Boolean(ready && report.restored);
+    id('m4-server-choices').hidden = restored || (view === 'home' && Boolean(rows.length));
+    id('m4-add').hidden = restored;
+    id('m10-restored-note').hidden = !restored;
     id('m2-home-machines-card').hidden = !rows.length;
+    // The list a restore came from already names its servers.
+    const unlisted = restored || !ready ? [] : targets().map(server => server.machine).filter(name => !fleet.exported?.has(name));
+    id('m10-export-prompt').hidden = !unlisted.length;
+    id('m10-export-prompt').firstElementChild.textContent = !unlisted.length ? ''
+      : fleet.exported ? `Your exported server list does not include ${unlisted.join(', ')}. Export it again so a lost phone does not cost you ${unlisted.length === 1 ? 'that server' : 'those servers'}.`
+        : 'Export your server list. With your 12 recovery words, it brings these servers back if this phone is lost.';
   }
 
   function renderDashboard() {
@@ -771,6 +796,20 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     resume.textContent = initial ? 'Continue setup' : session ? 'Open work session' : 'See last result';
     id('m4-dashboard-logs').closest('details').hidden = !server && !outcome;
     id('m2-active-work').textContent = session ? 'End the open session before starting a different goal.' : '';
+    const endSlot = id('m10-end-session');
+    if (endSlot.firstElementChild?.dataset.session !== session?.identity) {
+      endSlot.replaceChildren();
+      if (session) {
+        const end = appendText(endSlot, 'button', 'End session');
+        end.type = 'button';
+        end.dataset.session = session.identity;
+        end.addEventListener('click', () => {
+          end.disabled = true;
+          endSession(session.identity);
+        });
+      }
+    }
+    if (report.error && endSlot.firstElementChild) endSlot.firstElementChild.disabled = false;
     const repair = document.querySelector('[data-maintenance="repair"]');
     const health = document.querySelector('[data-maintenance="health"]');
     const needsRepair = tone === 'warn' && Boolean(outcome?.verdict);
@@ -983,7 +1022,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (canContinue) {
       continueButton.hidden = false;
       continueButton.classList.add('primary');
-      continueButton.textContent = topUp ? 'Done — back to server' : 'Continue to setup';
+      continueButton.textContent = !topUp ? 'Continue to setup' : target(machine) ? 'Done — back to server' : 'Done — back to servers';
       invoiceBar.classList.remove('sticky-cta');
       invoiceButton.classList.remove('primary');
       invoiceButton.textContent = 'Add more credit';
@@ -1038,7 +1077,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     body.dataset.vaultState = ready ? 'open' : ceremony ? 'ceremony' : report.state ?? 'starting';
     tau('store-state').textContent = ready ? 'Vault open' : ceremony ? 'Back up vault'
       : report.state === 'locked' ? 'Vault locked' : report.state === 'none' ? 'Set up vault' : 'Opening vault';
-    id('vault-title').textContent = ceremony ? 'Save your recovery phrase' : report.state === 'none' ? 'Create your vault'
+    id('vault-title').textContent = ceremony ? 'Save your recovery phrase' : report.state === 'none' ? (restoring ? 'Restore your vault' : 'Create your vault')
       : report.state === 'locked' ? 'Unlock your vault' : 'Your vault';
     const back = id('m4-back');
     back.hidden = !ready || !backScreen();
@@ -1092,6 +1131,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (relayEdited) return;
       if (relayBeforeCode !== undefined) relayBeforeCode = value;
       else tau('poc-relay').value = value;
+    },
+    // The names in the server list just exported: the home prompt compares saved servers with them.
+    exported(names) {
+      fleet.exported = new Set(names);
+      writeFleet();
+      refresh();
     },
     setVault(value) {
       if (vault === value || !/^[A-Za-z0-9_-]{22}$/.test(value)) return;

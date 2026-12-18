@@ -29,24 +29,49 @@
 <progress id="m4-wizard-progress" hidden aria-label="Wizard progress"></progress>
 </header>
 <main>
-<p id="tau-loading" role="status" aria-label="Loading the app"><span id="tau-loading-text">Loading the app…</span></p>
-<section id="tau-store" data-on="vault-unlock vault-create vault-seed" aria-live="polite" inert>
+<div id="tau-loading"><p role="status" aria-label="Loading the app"><span id="tau-loading-text">Loading the app…</span></p>
+<button id="m10-load-retry" type="button" hidden>Retry</button></div>
+<section id="tau-store" data-on="vault-unlock vault-create vault-seed" inert>
 <section class="step vault-card" data-step="store">
 <h1 id="vault-title" tabindex="-1">Your vault</h1>
 <div class="vault-fields" data-on="vault-unlock vault-create">
-<p id="tau-step-store-status" class="step-status"></p>
+<p id="tau-step-store-status" class="step-status" role="status"></p>
 <p id="tau-step-store-error" class="step-error" role="status"></p>
 <div id="tau-step-store-action"></div>
 <p id="tau-seed-completion"></p>
-<p id="tau-store-explanation"></p>
+<p id="tau-store-explanation" role="status"></p>
+<button id="m10-reload" type="button" hidden>Reload page</button>
+<div id="m10-vault-mode" class="segments" role="group" aria-label="New or restored vault" hidden>
+<button id="m10-mode-create" type="button" aria-pressed="true">Create a new vault</button>
+<button id="m10-mode-restore" type="button" aria-pressed="false">Restore from recovery phrase</button>
+</div>
+<div id="m10-restore" hidden>
+<p class="hint">Bring your servers back on this phone with your 12 recovery words and the server list you exported from the old one.</p>
+<label>Recovery phrase (12 words) <textarea id="m10-restore-words" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="tau-step-store-error"></textarea></label>
+<label>Server list <textarea id="m10-restore-list" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="farseed-servers-v1:…" aria-describedby="tau-step-store-error"></textarea></label>
+<p id="m10-restore-lost" class="hint">What does not come back: your AI credit, your provider account and your task history stay only in the original browser. A restored vault reaches the servers on the list; it cannot add new ones.</p>
+<p class="hint">Choose a new passphrase for this phone.</p>
+</div>
 <p id="tau-create-help" class="hint" hidden>Use 16 characters or more (a password manager helps), or leave it empty.</p>
-<p id="tau-passphrase-field" hidden><label>Passphrase <input id="tau-passphrase" type="password" autocomplete="current-password" enterkeyhint="go"></label></p>
-<p id="tau-confirm-field" hidden><label>Confirm <input id="tau-confirm" type="password" autocomplete="new-password" enterkeyhint="go"></label></p>
+<p id="tau-passphrase-field" class="reveal-field" hidden><label>Passphrase <input id="tau-passphrase" type="password" autocomplete="current-password" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go"></label><button type="button" class="reveal" data-reveal="tau-passphrase" aria-pressed="false" aria-label="Show passphrase">Show</button></p>
+<p id="tau-confirm-field" class="reveal-field" hidden><label>Confirm <input id="tau-confirm" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go"></label><button type="button" class="reveal" data-reveal="tau-confirm" aria-pressed="false" aria-label="Show confirmation">Show</button></p>
 <p id="tau-passphrase-warning" hidden></p>
+<p id="m10-words-warning" class="hint" hidden>Next you will see your 12 recovery words. Stay on this screen until you have copied them. Leaving it hides them.</p>
 <div class="sticky-cta">
 <button class="primary" id="tau-create" type="button" hidden>Create vault</button>
+<button class="primary" id="m10-restore-submit" type="button" hidden>Restore vault</button>
 <button class="primary" id="tau-unlock" type="button" hidden>Unlock vault</button>
 </div>
+<details id="m10-forgot" hidden><summary>Forgot passphrase?</summary>
+<p>The passphrase cannot be reset or looked up: it never left this phone. Starting over erases the vault in this browser, with its AI credit, provider account and task history. Your servers keep running. With your 12 recovery words and an exported server list, you can restore them afterwards.</p>
+<button id="m10-start-over" type="button">Start over on this phone</button>
+<div id="m10-erase-confirm" hidden>
+<p><strong>This cannot be undone.</strong> Without the 12 words and a server list, this phone loses its servers for good.</p>
+<button id="m10-erase" class="danger" type="button">Erase local vault</button>
+<button id="m10-erase-cancel" type="button">Keep the vault</button>
+</div>
+<p id="m10-erase-status" class="step-error" role="status"></p>
+</details>
 <details id="tau-store-disclosure-slot"><summary>About locking and saved work</summary>
 <p id="tau-lifecycle-disclosure">Switching apps or locking the screen can leave your keys and account unlocked in memory indefinitely. Approved work, including disk wipes, may continue unseen or after a reload without asking again. End stops new work; Lock pauses it and keeps each session’s machine. Remote work already accepted can continue after End. Your phone can freeze or close this page without warning.</p>
 </details>
@@ -56,12 +81,12 @@
 </details>
 </div>
 <section id="tau-seed-backup" hidden aria-label="Seed-backup ceremony">
-<p id="tau-seed-backup-state"></p>
+<p id="tau-seed-backup-state" role="status"></p>
 <div id="tau-seed-backup-words-slot"></div>
 <details id="m4-seed-about"><summary>What this phrase backs up</summary><p>These words back up the keys for your servers. Your AI credit and provider account stay only in this browser. No commands run while this screen is open.</p></details>
 <div class="sticky-cta"><button class="primary" id="tau-seed-backup-answer" type="button" hidden>I wrote them down: hide the words</button></div>
 <div id="tau-seed-backup-entry" hidden>
-<label>Re-enter all twelve words <textarea id="tau-seed-backup-input" autocomplete="OFF" spellcheck="FALSE" autocapitalize="none"></textarea></label>
+<label>Re-enter all twelve words <textarea id="tau-seed-backup-input" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="tau-seed-backup-state"></textarea></label>
 <button id="tau-seed-backup-skip" type="button">Skip the re-entry check</button>
 <div class="sticky-cta"><button class="primary" id="tau-seed-backup-check" type="button">Check all twelve words</button></div>
 </div>
@@ -89,9 +114,23 @@
 <div class="sticky-cta"><button class="primary" id="m4-add" type="button">+ Add a server</button></div>
 </section>
 <p id="m8-home-notice" class="hint" data-on="home" role="status"></p>
+<p id="m10-export-prompt" class="step" data-on="home" hidden><span></span> <button id="m10-export-open" type="button">Export server list</button></p>
+<p id="m10-restored-note" class="hint" data-on="home add-server" hidden>This vault was restored from a recovery phrase. It reaches the servers you restored, and cannot add new ones yet.</p>
 <p id="tau-persist" class="step" data-on="home" role="status" hidden></p>
 <details data-on="home" id="m4-vault-options"><summary>Vault settings</summary>
 <button id="tau-redisplay" type="button" hidden>Show recovery phrase again</button>
+<section id="m10-export" aria-labelledby="m10-export-title">
+<h2 id="m10-export-title">Server list</h2>
+<p class="hint">With your 12 recovery words, this list brings your servers back on another phone. It holds addresses and host-key fingerprints, and no keys or passphrases.</p>
+<button id="m10-export-button" type="button">Export server list</button>
+<p id="m10-export-status" role="status"></p>
+<div id="m10-export-result" hidden>
+<ul id="m10-export-summary" class="tool-status"></ul>
+<label>Server list code <textarea id="m10-export-code" readonly autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea></label>
+<button id="m10-export-copy" type="button">Copy server list</button>
+<p class="hint">Keep it where you would look after losing this phone: a password manager, a note, or an email to yourself.</p>
+</div>
+</section>
 <section id="m8-removed" aria-labelledby="m8-removed-title" hidden>
 <h2 id="m8-removed-title">Removed servers</h2>
 <p class="hint">Hidden on this phone only. Nothing was changed on the servers.</p>
@@ -109,7 +148,10 @@
 <div data-on="rent-server" class="requires-store" hidden>
 <div class="step compact-line"><div><h2>Standard AI Bundle</h2><p id="m4-bundle-summary"></p></div>
 <button id="m4-edit-bundle" type="button">Edit</button></div>
+<p id="m10-rent-preview" class="hint">Preview: renting from this page is new and still being proven. It is paid in real bitcoin, and a paid server cannot be refunded here.</p>
+<p id="m10-purchase-closed" class="hint" role="status"></p>
 <button id="tau-provider-catalogue" type="button" hidden disabled>Load server offers</button>
+<div id="m10-offers-retry" role="status"></div>
 <form id="tau-provider-selection-form" hidden>
 <div id="m4-offer-cards" class="stack" aria-label="Server offers"></div>
 <p class="sr-only"><label>Server offer <select id="tau-provider-offer" required><option value="">Choose an offer</option></select></label></p>
@@ -129,7 +171,7 @@
 <p id="tau-provider-relay-guidance">Registering the machine SSH public key with the provider does not enroll the relay. Before configuration, copy the separate relay public key and ask your relay operator to enroll it. You still need published pins and approvals for the goal, class, access and installation declaration.</p>
 <p><label>Existing v1 relay URL (wss://, ending in /) <input id="tau-provider-relay" type="url" required autocomplete="off"></label></p>
 </details>
-<p><label>Machine name <input id="tau-provider-machine" required autocomplete="off"></label></p>
+<p><label>Machine name <input id="tau-provider-machine" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label></p>
 <small class="hint">Letters, digits, - and _</small>
 
 <fieldset class="audience"><legend>Will strangers use this server?</legend>
@@ -159,7 +201,7 @@
 <section id="tau-provider-email" hidden aria-label="Verify your email with the machine provider">
 <p>The machine provider requires a verified email address before it creates a machine. Your address goes to the provider only; Farseed uses it for nothing else. It is kept encrypted in this browser so the page can check that the provider verified the address you entered.</p>
 <form id="tau-provider-email-form">
-<label>Your email address <input id="tau-provider-email-address" type="email" maxlength="254" required autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+<label>Your email address <input id="tau-provider-email-address" type="email" maxlength="254" required autocomplete="email" autocorrect="off" spellcheck="false" autocapitalize="none"></label>
 <div class="sticky-cta"><button class="primary" type="submit">Send verification link</button></div>
 </form>
 <div id="tau-provider-email-wait" hidden>
@@ -173,6 +215,13 @@
 <div id="tau-provider-stop-notice" hidden></div>
 <button id="tau-provider-stop" type="button" hidden>Stop this purchase</button>
 <div id="tau-provider-progress" class="step" aria-live="polite"></div>
+<div id="m10-purchase-exit" class="step" hidden>
+<p>The provider holds your payment and the server. Send them these details to keep the server or ask for a refund, then archive this purchase so you can start another.</p>
+<button id="m10-purchase-copy" type="button">Copy details for the provider</button>
+<p id="m10-purchase-copy-status" role="status"></p>
+<textarea id="m10-purchase-details" readonly hidden aria-label="Details for the provider"></textarea>
+<button id="m10-purchase-archive" type="button">Archive this purchase</button>
+</div>
 <button id="tau-provider-close" type="button" hidden>Close purchase</button>
 <div class="sticky-cta">
 <button id="tau-provider-resume" type="button" hidden>Create the server</button>
@@ -231,11 +280,11 @@
 <dl><dt>Server</dt><dd></dd><dt>Login</dt><dd></dd><dt>Trusted Ed25519 fingerprint</dt><dd></dd><dt>Relay</dt><dd></dd></dl></section>
 <div id="m4-pair-access"></div>
 <details id="m4-pair-manual"><summary>Enter SSH details manually</summary>
-<p><label>Host <input id="tau-poc-host" required autocomplete="off"></label></p>
+<p><label>Host <input id="tau-poc-host" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label></p>
 <p><label>Port <input id="tau-poc-port" type="number" required min="1" max="65535" value="22"></label></p>
-<p><label>Login name <input id="tau-poc-user" required autocomplete="off"></label></p>
+<p><label>Login name <input id="tau-poc-user" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label></p>
 <p id="m4-ssh-access"><label>Administrator access <select id="tau-poc-elevation" required><option value="">Choose access</option><option value="none">Use the login’s normal access</option><option value="sudo -n">Allow passwordless sudo</option></select></label></p>
-<p><label>Trusted Ed25519 fingerprint <input id="tau-poc-pin" required autocomplete="off" placeholder="SHA256:…"></label></p>
+<p><label>Trusted Ed25519 fingerprint <input id="tau-poc-pin" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="SHA256:…"></label></p>
 
 <p><label>Relay URL (wss://, ending in /) <input id="tau-poc-relay" type="url" required autocomplete="off"></label></p>
 <p><label>Relay profile <select id="tau-poc-profile"><option value="v1">v1</option></select></label></p>
@@ -250,7 +299,8 @@
 <button id="m2-copy-connection" type="button">Copy connection details</button>
 <p id="m2-copy-status" role="status"></p></div>
 <p id="m4-pair-confirm-error" class="step-error" role="status"></p>
-<p><label>Machine name <input id="tau-poc-machine" required autocomplete="off"></label></p>
+<p><label>Machine name <input id="tau-poc-machine" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="m10-pair-name-hint"></label></p>
+<p id="m10-pair-name-hint" class="hint">Letters, digits, - and _, up to 64 characters. For example: home-lab.</p>
 <fieldset class="audience"><legend>Will strangers use this server?</legend>
 <div class="segments">
 <label><input type="radio" name="poc-audience" value="no">No — just me</label>
@@ -278,6 +328,7 @@
 </section>
 <section id="ai-credit" data-step="credit" data-on="ai-credit">
 <h1 id="ai-credit-title" tabindex="-1">Add AI credit</h1>
+<p id="m10-credit-preview" class="hint">Preview: built-in AI credit is new and still being proven. Start with a small amount; it stays in this browser only.</p>
 <p id="tau-credit-status" class="step-status" role="status">No inference credit yet.</p>
 <p id="tau-step-credit-error" class="step-error" role="status"></p>
 <div id="tau-step-credit-action"></div>
@@ -307,7 +358,7 @@
 </section></div>
 <details id="tau-step-credit-fold"><summary>Use your own inference endpoint</summary>
 <div class="requires-store" hidden>
-<details><summary>Details</summary><p id="tau-defaults-status">Reading deployment defaults…</p></details>
+<details><summary>Details</summary><p id="tau-defaults-status">Reading deployment defaults…</p><button id="m10-defaults-retry" type="button" hidden>Try again</button></details>
 
 <p><label>HTTPS chat completions endpoint <input id="tau-poc-endpoint" form="tau-poc-inference-form" type="url" required autocomplete="off"></label></p>
 <p><label>Model identifier <input id="tau-poc-model" form="tau-poc-inference-form" required autocomplete="off"></label></p>
@@ -351,6 +402,7 @@
 <h2 id="m2-machine-live"></h2>
 <p id="m2-machine-latest" hidden></p>
 <p id="m2-active-work"></p>
+<div id="m10-end-session"></div>
 <button id="m2-continue" type="button" hidden>Open work session</button>
 <div class="quick-actions">
 <button type="button" data-maintenance="repair">Fix a problem</button>

@@ -56,7 +56,7 @@ export async function edgePaidInvoices(c, {request, report}) {
   const reports = await c.evaluate('fixtureReports.length');
   await c.wait("!document.querySelector('#tau-provider-close').hidden && !document.querySelector('#tau-provider-close').disabled");
   assert.equal(await c.evaluate('fixtureReports.length'), reports, 'expiry offers Close without another report');
-  const sent=await c.evaluate(`(() => {const worker=fixtureWorkers.at(-1),original=worker.postMessage,sent=[];worker.postMessage=data=>sent.push(data);try{document.querySelector('#tau-provider-close').click();}finally{worker.postMessage=original;}return sent;})()`);
+  const sent=await c.evaluate(`(() => {const worker=fixtureWorkers.at(-1),original=worker.postMessage,sent=[];worker.postMessage=data=>sent.push(data);try{const close=document.querySelector('#tau-provider-close');close.click();if(sent.length||close.dataset.armed===undefined)throw Error('the first press only asks');close.click();}finally{worker.postMessage=original;}return sent;})()`);
   assert.deepEqual(sent,[{provider_request:{action:'close'}}],'expiry retains the same explicit Close handler');
   const expired = structuredClone(value);
   expired.procurement.payment.expires = new Date(Date.now()-60000).toISOString();

@@ -1193,7 +1193,7 @@ if (${readinessCase}) {
           await reload();await setOrigin(alternateOrigin);await restoredAccount();
           const before=await journalMetadata(),beforeEffects=structuredClone(effects),beforeCounts=structuredClone(counts);
           await collectDispatches();const beforeDispatch=dispatches.length;
-          await sleep(1100);const reportsBefore=await evaluate('reports.length');await click('#tau-provider-close');await wait(`reports.length>${reportsBefore}`);current=await report();await collectDispatches();
+          await sleep(1100);const reportsBefore=await evaluate('reports.length');await click('#tau-provider-close');check(await evaluate("document.querySelector('#tau-provider-close').dataset.armed===''")&&await evaluate('reports.length')===reportsBefore,'the first Close press only asks');await click('#tau-provider-close');await wait(`reports.length>${reportsBefore}`);current=await report();await collectDispatches();
           check(!current.store_error&&!current.procurement.phase,'explicit close ends outstanding purchase');
           check(current.procurement.closed==='Closed: the provider no longer has machine 11 or any payment record for it, and this purchase recorded no payment. You can approve a new purchase.'+(scenario==='close-invoice'?' If you paid invoice aabb, the provider no longer has a record of that payment; keep your proof of payment.':''),'retained close and invoice proof text');
           check(await evaluate("document.querySelector('#tau-provider-progress').textContent.includes('You can approve a new purchase.')&&!document.querySelector('#tau-provider-selection-form button').disabled"),'returns to offer selection');

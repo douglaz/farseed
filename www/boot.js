@@ -66,9 +66,11 @@ const validDefaults = value => {
 const validRelayKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key) &&
   BigInt('0x' + key) > 0n && BigInt('0x' + key) < 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const defaultsMissing = 'The provider is not configured. Deployment defaults are missing or invalid.';
+// Whether the last read of the deployment defaults failed: a slow or lost connection, not a choice.
+let defaultsFailed = false;
 const loadDefaults = async () => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const response = await fetch(new URL('poc-defaults.json', location.href), {credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal});
     if (!response.ok || new URL(response.url).origin !== location.origin) throw Error();
@@ -82,9 +84,11 @@ const loadDefaults = async () => {
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     const value = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes));
     if (!validDefaults(value)) throw Error();
+    defaultsFailed = false;
     return {provider_origin: value.provider_origin, relay_key: validRelayKey(value.relay_key) ? value.relay_key : null,
       fields: Object.fromEntries(defaultsFields.map(field => [field, value[field]]))};
   } catch {
+    defaultsFailed = true;
     $('defaults-status').textContent = defaultsMissing;
     return {provider_origin: null, relay_key: null};
   } finally { clearTimeout(timer); }
@@ -109,7 +113,7 @@ const publishDefaults = (material, accepted) => {
   updateCreditAmount(renderedReport?.credit);
   $('defaults-status').textContent = 'Deployment defaults loaded. Public fields remain editable; review and approval use the displayed values.';
 };
-const defaultsReady = loadDefaults();
+let defaultsReady = loadDefaults();
 
 const texts = {
   starting: 'Opening the local store…',
@@ -119,10 +123,53 @@ const texts = {
   locked: 'The local store is locked.',
   locking: 'Locking: waiting for the worker to finish any begun write and clear working secrets…',
   unlocked: 'The local store is unlocked.',
-  lost: 'The app worker stopped. Your saved vault data stays in this browser — reload this page to reopen it locked.',
+  lost: 'The app worker stopped. Your saved vault data stays in this browser. Press Retry to reopen it locked.',
   refused: 'This browser refused access to local storage.',
 };
 const clearWords = () => $('seed-backup-words-slot').replaceChildren();
+const el = id => document.getElementById(id);
+// `Seed::import` is strict (`STA-22a`): the page folds ASCII case and whitespace before it sends words.
+const normalizeWords = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase()).trim().split(/\s+/).join(' ');
+const selectWord = (field, position) => {
+  const words = field.value.split(' ');
+  if (!(position >= 1 && position <= words.length)) return;
+  const start = words.slice(0, position - 1).join(' ').length + (position > 1 ? 1 : 0);
+  field.focus();
+  field.setSelectionRange(start, start + words[position - 1].length);
+};
+const WRONG_PASSPHRASE = 'wrong passphrase, or the store was modified';
+// The line a fresh locked worker shows after a wrong passphrase, and the typed words a failed
+// re-entry gives back to its field.
+let unlockNotice = '';
+let reentryDraft = '';
+let reentryMiss = '';
+let vaultMode = 'create';
+// Show and Hide change only how the field draws: its name, autocomplete and value stay.
+const setReveal = (button, shown) => {
+  const input = el(button.dataset.reveal);
+  input.type = shown ? 'text' : 'password';
+  button.setAttribute('aria-pressed', String(shown));
+  button.textContent = shown ? 'Hide' : 'Show';
+  button.setAttribute('aria-label', `${shown ? 'Hide' : 'Show'} ${input.id === 'tau-confirm' ? 'confirmation' : 'passphrase'}`);
+};
+function hidePassphrases() {
+  for (const button of document.querySelectorAll('button[data-reveal]')) setReveal(button, false);
+}
+// Starting over is two presses, both the operator's own: an unlock refusal never erases (ADR-0072).
+function resetForgot() {
+  el('m10-forgot').open = false;
+  el('m10-start-over').hidden = false;
+  el('m10-erase-confirm').hidden = true;
+  el('m10-erase').disabled = false;
+  el('m10-erase-status').textContent = '';
+}
+// The exported list is drawn only on request and cleared with the vault.
+function clearServerList() {
+  el('m10-export-result').hidden = true;
+  el('m10-export-code').value = '';
+  el('m10-export-summary').replaceChildren();
+  el('m10-export-status').textContent = '';
+}
 let redisplay = false;
 let ceremony = false;
 let suspended = false;
@@ -250,7 +297,7 @@ const renderSteps = store => {
     retained.add(node);
     $(`step-${name}-action`).append(node);
   };
-  emphasize('store', [$('create'), $('unlock'), $('seed-backup-answer'), $('seed-backup-check'), $('redisplay')]);
+  emphasize('store', [$('create'), el('m10-restore-submit'), $('unlock'), $('seed-backup-answer'), $('seed-backup-check'), $('redisplay')]);
   emphasize('credit', [$('credit-invoice'), $('credit-check'), $('credit-configure'), $('poc-inference-form').querySelector('button')]);
   const purchase = store.procurement;
   const catalogue = $('provider-catalogue');
@@ -456,7 +503,8 @@ const render = (store, forceRender = false) => {
   if (['locked', 'none', 'refused'].includes(state)) ceremony = false;
   // The storage note belongs to an open store, after the seed words: nothing on the create or locked screens.
   $('persist').hidden = state !== 'unlocked' || ceremony;
-  workspace.sync(store, ceremony);
+  if (state !== 'none' && state !== 'working') vaultMode = 'create';
+  workspace.sync(store, ceremony, state === 'none' && vaultMode === 'restore');
   $('session-controls').replaceChildren();
   renderSetup(store);
   renderPoc(store);
@@ -471,7 +519,26 @@ const render = (store, forceRender = false) => {
   $('store').dataset.state = state;
   $('store-explanation').textContent = state === 'refused'
     ? `The local store is refused: ${store.reason}. Reload the page to try again.` : '';
-  $('create-help').hidden = $('create').hidden = state !== 'none';
+  el('m10-reload').hidden = state !== 'refused';
+  const restoring = state === 'none' && vaultMode === 'restore';
+  el('m10-vault-mode').hidden = state !== 'none';
+  el('m10-mode-create').setAttribute('aria-pressed', String(!restoring));
+  el('m10-mode-restore').setAttribute('aria-pressed', String(restoring));
+  el('m10-restore').hidden = !restoring;
+  el('m10-restore-submit').hidden = !restoring;
+  if (state === 'unlocked' || state === 'refused') {
+    el('m10-restore-words').value = el('m10-restore-list').value = $('passphrase').value = $('confirm').value = '';
+  }
+  el('m10-words-warning').hidden = !(state === 'none' && !restoring) && !(state === 'locked' && redisplay);
+  const forgot = el('m10-forgot');
+  if (forgot.hidden !== !['locked', 'refused'].includes(state)) {
+    forgot.hidden = !forgot.hidden;
+    resetForgot();
+  }
+  forgot.querySelector('summary').textContent = state === 'refused' ? 'Start over without this vault' : 'Forgot passphrase?';
+  if (!['none', 'locked'].includes(state)) hidePassphrases();
+  $('create-help').hidden = state !== 'none';
+  $('create').hidden = state !== 'none' || restoring;
   updateCreatePassphrase(state, store.error);
   $('passphrase-field').hidden = state !== 'none' && state !== 'locked';
   $('passphrase').autocomplete = state === 'none' ? 'new-password' : 'current-password';
@@ -484,6 +551,18 @@ const render = (store, forceRender = false) => {
   $('seed-backup').hidden = !active;
   $('seed-backup-answer').hidden = stage !== 'showing_words';
   $('seed-backup-entry').hidden = stage !== 'answering';
+  // A failed check shows the words again. What was typed waits here, and goes back into the field
+  // with the word the list does not hold selected once the re-entry opens again.
+  if (!active || (stage !== 'showing_words' && stage !== 'answering')) $('seed-backup-input').value = reentryDraft = reentryMiss = '';
+  else if (reentryDraft && store.error) reentryMiss = store.error;
+  else if (!reentryMiss) reentryDraft = '';
+  if (stage === 'showing_words') $('seed-backup-input').value = '';
+  else if (stage === 'answering' && reentryMiss && reentryDraft) {
+    $('seed-backup-input').value = reentryDraft;
+    reentryDraft = '';
+    const position = Number(/position (\d+)/.exec(reentryMiss)?.[1]);
+    if (position) selectWord($('seed-backup-input'), position);
+  }
   $('redisplay').hidden = state !== 'unlocked' || active;
   const completion = store.seed_backup_completion;
   $('seed-completion').textContent = '';
@@ -494,13 +573,13 @@ const render = (store, forceRender = false) => {
   }
   $('seed-backup-state').textContent = active
     ? [stage === 'showing_words'
-      ? 'Write these 12 words on paper in order and keep them private.'
+      ? 'Write these 12 words on paper in order and keep them private. Stay on this screen until you have copied them. Leaving it hides them.'
       : stage === 'answering' ? 'Type all 12 words to confirm your copy, or skip.'
       : stage === 'append_failed' ? 'Your seed backup could not be saved. Reload this page to try again.' : 'Seed backup.',
     store.seed_backup_owed
       ? 'Until this is recorded, no new machine, relay pass or handover is allowed.'
       : stage !== 'append_failed' && 'You asked to see the words again: confirm all 12 words or skip.',
-    store.error].filter(Boolean).join(' ')
+    store.error || (stage === 'answering' && reentryMiss)].filter(Boolean).join(' ')
     : '';
   if (state === 'locked' && redisplay) $('store-explanation').textContent += ' Enter the local passphrase again to show the seed backup.';
   renderSteps(store);
@@ -2966,6 +3045,82 @@ const updateCreditCheckAction = () => {
   button.classList.toggle('primary', primary);
   button.parentElement.classList.toggle('sticky-cta', primary);
 };
+// A press that ends or abandons a purchase asks once more: only a second press within a few
+// seconds acts. Returns how to withdraw the question.
+const confirmPress = (button, question, act) => {
+  const label = button.textContent;
+  let timer;
+  const disarm = () => {
+    clearTimeout(timer);
+    if (button.dataset.armed === undefined) return;
+    delete button.dataset.armed;
+    button.textContent = label;
+  };
+  button.addEventListener('click', () => {
+    if (button.dataset.armed === undefined) {
+      button.dataset.armed = '';
+      button.textContent = question;
+      timer = setTimeout(disarm, 8000);
+      return;
+    }
+    disarm();
+    act();
+  });
+  return disarm;
+};
+let providerStopStage;
+const disarmStop = confirmPress($('provider-stop'), 'Tap again to stop this purchase',
+  () => providerStopStage && providerRequest({action: 'stop', stage: providerStopStage}));
+const disarmClose = confirmPress($('provider-close'), 'Tap again to close this purchase',
+  () => providerRequest({action: 'close'}));
+const disarmArchive = confirmPress(el('m10-purchase-archive'), 'Tap again to archive this purchase',
+  () => providerRequest({action: 'stop', stage: 'first_contact'}));
+// What the provider needs to find a paid machine this page never reached. Nothing here is secret.
+const purchaseDetails = store => {
+  const purchase = store.procurement ?? {};
+  const selected = purchase.approved_selection ?? purchase.selection;
+  return [
+    'A paid server never became reachable.',
+    `Provider: ${purchase.origin ?? 'unavailable'}`,
+    `Provider account (public identity): ${store.provider_configuration?.account ?? 'unavailable'}`,
+    `Machine at the provider: ${purchase.vm_id ?? 'unavailable'}`,
+    `Payment: ${purchase.payment?.id ?? 'unavailable'}`,
+    `Paid at: ${purchase.paid_at ? new Date(purchase.paid_at * 1000).toISOString() : 'unavailable'}`,
+    selected ? `Server: ${selected.offer?.name ?? 'unavailable'}, ${selected.offer?.region?.name ?? 'region unavailable'}, ${selected.image?.distribution} ${selected.image?.flavour} ${selected.image?.version}` : '',
+    'Problem: the machine was paid for, and its SSH host key was not published within three hours, so it was never contacted.',
+  ].filter(Boolean).join('\n');
+};
+el('m10-purchase-copy').addEventListener('click', async () => {
+  const details = el('m10-purchase-details');
+  details.value = purchaseDetails(renderedReport ?? {});
+  details.hidden = false;
+  try {
+    await navigator.clipboard.writeText(details.value);
+    el('m10-purchase-copy-status').textContent = 'Details copied.';
+  } catch {
+    details.focus();
+    details.select();
+    el('m10-purchase-copy-status').textContent = 'Copy the selected details.';
+  }
+});
+// The worker takes deployment settings only before it opens the store, so settings that load on a
+// later try reach a new worker, which starts locked.
+const retryDefaults = async button => {
+  button.disabled = true;
+  $('defaults-status').textContent = 'Reading deployment defaults…';
+  defaultsReady = loadDefaults();
+  await defaultsReady;
+  button.disabled = false;
+  if (defaultsFailed) {
+    render(taskDetailsStore ?? {state: 'starting'}, true);
+    return;
+  }
+  defaultsPublished = false;
+  if (!worker || renderedReport?.state === 'lost') { el('m10-load-retry').click(); return; }
+  lock();
+  unlockNotice = 'The site settings loaded. Unlock to continue.';
+};
+el('m10-defaults-retry').addEventListener('click', event => retryDefaults(event.currentTarget));
 const updateProviderClose = () => {
   const {purchase, enabled} = providerCloseState;
   const closeEligible = Boolean(purchase.vm_id) && !purchase.target && !purchase.invoice_recovery_blocked && (!purchase.payment || (purchase.payment.is_paid === false && invoiceExpired(providerInvoiceDeadline(purchase))));
@@ -2973,6 +3128,8 @@ const updateProviderClose = () => {
   $('provider-close').disabled = !enabled || !closeEligible;
   $('provider-stop').hidden = !purchase.stop;
   $('provider-stop').disabled = !enabled || !purchase.stop;
+  if ($('provider-close').hidden || $('provider-close').disabled) disarmClose();
+  if ($('provider-stop').hidden || $('provider-stop').disabled) disarmStop();
 };
 setInterval(() => {
   refreshProviderInvoice?.();
@@ -3321,9 +3478,11 @@ const renderProvider = (store, enabled) => {
     const images = $('provider-image'); images.replaceChildren(new Option('Choose a fetched image', ''));
     for (const image of providerCatalogue.images) {
       const user = !Object.hasOwn(image, 'default_username') && image.distribution === 'archlinux' ? 'arch' : image.default_username;
-      const unsupported = image.encrypted !== false || !['archlinux', 'nixos'].includes(image.distribution) || typeof user !== 'string' || !/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user !== user.trim();
-      const label = `${image.distribution} ${image.flavour} ${image.version}${unsupported ? ' — unsupported (requires a supported unencrypted image without console unlock)' : ''}`;
-      const option = new Option(label, String(image.id)); option.disabled = unsupported; images.add(option);
+      // Only the systems the bundle recipes cover are offered; any other has no automatic tool install.
+      const recipe = ['debian', 'ubuntu', 'archlinux'].includes(image.distribution);
+      const unsupported = image.encrypted !== false || typeof user !== 'string' || !/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user !== user.trim();
+      const label = `${image.distribution} ${image.flavour} ${image.version}${!recipe ? ' — unsupported (no automatic tool install for this system)' : unsupported ? ' — unsupported (requires a supported unencrypted image without console unlock)' : ''}`;
+      const option = new Option(label, String(image.id)); option.disabled = !recipe || unsupported; images.add(option);
     }
     offerSelect.value = previousOffer;
     images.value = previousImage;
@@ -3362,7 +3521,30 @@ const renderProvider = (store, enabled) => {
   const stopNotice = $('provider-stop-notice'); stopNotice.replaceChildren();
   stopNotice.hidden = !purchase.stop;
   if (purchase.stop) paragraph(stopNotice, purchase.stop.message);
-  $('provider-stop').onclick = () => providerRequest({action: 'stop', stage: purchase.stop.stage});
+  providerStopStage = purchase.stop?.stage;
+  el('m10-purchase-closed').textContent = !purchase.phase && purchase.closed?.startsWith('Stopped:') ? purchase.closed : '';
+  const stranded = Boolean(payReadiness(purchase) && store.readiness?.expired);
+  if (el('m10-purchase-exit').hidden === stranded) {
+    el('m10-purchase-exit').hidden = !stranded;
+    el('m10-purchase-details').hidden = true;
+    el('m10-purchase-details').value = el('m10-purchase-copy-status').textContent = '';
+    disarmArchive();
+  }
+  el('m10-purchase-archive').disabled = !enabled;
+  const offersFailed = !providerCatalogue && !purchase.phase &&
+    (defaultsFailed || (store.page_error_step === 'machine' && Boolean(store.error)));
+  const offersRetry = el('m10-offers-retry');
+  if (offersFailed !== Boolean(offersRetry.firstChild)) {
+    offersRetry.replaceChildren();
+    if (offersFailed) {
+      paragraph(offersRetry, 'Could not load server offers.');
+      const again = document.createElement('button');
+      again.type = 'button'; again.textContent = 'Try again';
+      again.addEventListener('click', () => defaultsFailed ? retryDefaults(again) : providerRequest({action: 'catalogue'}));
+      offersRetry.append(again);
+    }
+  }
+  el('m10-defaults-retry').hidden = !defaultsFailed;
   if (purchase.phase) {
     if (purchase.duplicate_orders?.length) {
       const ids = purchase.duplicate_orders.join(', ');
@@ -3465,7 +3647,7 @@ const renderProvider = (store, enabled) => {
     }
     if (payReadiness(purchase)) {
       const readiness = store.readiness;
-      if (readiness?.expired) paragraph(progress, 'Published host-key wait expired after three hours from recorded payment. First contact is stopped; this page cannot reinstall or abandon a paid purchase.');
+      if (readiness?.expired) paragraph(progress, 'Published host-key wait expired after three hours from recorded payment. First contact is stopped. This page cannot reinstall the machine: copy the details for the provider, then archive this purchase to start another.');
       else if (readiness?.inactive) {
         paragraph(progress, readiness.inactive === 'the page is hidden' ? 'Return to this page to continue checking the machine.' : readiness.inactive === 'the provider key is missing' ? 'Resupply the provider key to continue checking the machine.' : readiness.inactive === 'a command response is pending' ? 'Waiting for the earlier command before checking the machine.' : 'Machine checks are paused. Unlock again before continuing.');
         rawDetails(progress, readiness, ['readiness', purchase.machine]);
@@ -3538,7 +3720,6 @@ $('provider-approval-form').addEventListener('submit', event => {
   workspace.approvePurchase($('provider-machine').value);
   providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: $('provider-relay').value, class_answer: $('provider-class').value, approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
 });
-$('provider-close').addEventListener('click', () => providerRequest({action: 'close'}));
 $('provider-email-form').addEventListener('submit', event => {
   event.preventDefault();
   const field = $('provider-email-address');
@@ -3834,6 +4015,7 @@ const workspace = createWorkspace({
     $(`step-${name}-fold`).open = open;
   },
   defaultRelay: () => deploymentRelay,
+  endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
 });
 let worker;
 let firstStart = true;
@@ -3842,16 +4024,43 @@ const setLoadingText = text => {
   if (line.textContent !== text) line.textContent = text;
 };
 
-const start = () => {
+// A load that stops making progress for this long offers Retry (a new worker fetches the app again).
+const STALL_MS = 30000;
+let stallTimer;
+const loadRetry = el('m10-load-retry');
+const watchStall = () => {
+  clearTimeout(stallTimer);
+  loadRetry.hidden = true;
+  stallTimer = setTimeout(() => {
+    setLoadingText('This is taking long. Check your connection.');
+    loadRetry.hidden = false;
+  }, STALL_MS);
+};
+// After a wrong passphrase the refused worker is replaced: until the fresh one reports its locked
+// store, an Unlock press waits here instead of being lost.
+let recovering = null;
+const dropRecovery = () => {
+  clearTimeout(recovering?.timer);
+  recovering?.pending?.bytes.fill(0);
+  recovering = null;
+};
+// `quiet` replaces the worker behind a screen that stays usable.
+const start = ({quiet = false} = {}) => {
   unlockPageMarks = null;
   worker = firstStart ? firstWorker : new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   firstStart = false;
-  $('loading').hidden = false;
-  setLoadingText('Loading the app…');
-  $('store').inert = $('poc').inert = true;
+  clearTimeout(stallTimer);
+  loadRetry.hidden = true;
+  if (!quiet) {
+    dropRecovery();
+    $('loading').hidden = false;
+    setLoadingText('Loading the app…');
+    $('store').inert = $('poc').inert = true;
+    watchStall();
+  }
   goalOutcomes.clear();
   show('starting', 'Starting the harness…');
-  render({ state: 'starting' });
+  if (!quiet) render({ state: 'starting' });
   suspended = false;
   ceremony = false;
   const current = worker;
@@ -3903,6 +4112,7 @@ const start = () => {
       return;
     }
     if (data.app_loading) {
+      if (!$('loading').hidden) watchStall();
       const {loaded, total, complete} = data.app_loading;
       setLoadingText(total
         ? `Loading the app: ${(loaded / 1000000).toFixed(1)} of ${(total / 1000000).toFixed(1)} MB${complete ? ' — preparing the app…' : ''}`
@@ -3922,6 +4132,25 @@ const start = () => {
       workspace.setVault(data.fleet_vault);
       return;
     }
+    if (typeof data.vault_erased === 'boolean') {
+      if (!data.vault_erased) {
+        el('m10-erase').disabled = false;
+        el('m10-erase-status').textContent = 'The vault could not be erased. Close other Farseed tabs, then try again.';
+        return;
+      }
+      // The erased vault's worker still holds its state: a new one finds no store.
+      worker = undefined;
+      current.terminate();
+      unlockNotice = '';
+      redisplay = false;
+      $('passphrase').value = $('confirm').value = '';
+      start();
+      return;
+    }
+    if (data.server_list && typeof data.server_list === 'object') {
+      renderServerList(data.server_list);
+      return;
+    }
     if ('credit_leftover' in data) {
       // Only redraw the credit step when showing or clearing a leftover-key line.
       if (renderedReport?.state !== 'unlocked' || !renderedReport.credit) return;
@@ -3933,6 +4162,8 @@ const start = () => {
     }
     if (typeof data.store?.lifecycle_generation === 'string') current.generation = data.store.lifecycle_generation;
     if (data.harness_ready) {
+      clearTimeout(stallTimer);
+      loadRetry.hidden = true;
       $('loading').hidden = true;
       $('store').inert = $('poc').inert = false;
       show('ready', `Harness ready (spec ${data.harness_ready}).`);
@@ -3941,10 +4172,46 @@ const start = () => {
       const marks = unlockPageMarks;
       const received = marks ? unlockNow() : null;
       const { store_state: state, store_error: error, store_reason: reason, ...rest } = data.store;
+      if (state === 'refused' && reason === WRONG_PASSPHRASE) {
+        // `STA-23` keeps the refused worker closed. A fresh worker reopens the same vault locked:
+        // nothing is erased, the page is not reloaded and the passphrase field stays in use.
+        const again = current.redisplayAttempt === true;
+        worker = undefined;
+        current.terminate();
+        unlockNotice = 'That passphrase is not right. Try again.';
+        start({quiet: true});
+        redisplay = again;
+        recovering = {pending: null, timer: null};
+        render({ state: 'locked', error: unlockNotice });
+        $('passphrase').focus();
+        return;
+      }
+      if (recovering) {
+        if (state === 'in-use') {
+          // The replaced worker's lock can take a moment to free; another tab may also have taken it.
+          recovering.timer ??= setTimeout(() => {
+            if (worker !== current || !recovering) return;
+            dropRecovery();
+            unlockNotice = '';
+            render({ state: 'in-use' });
+          }, 3000);
+          return;
+        }
+        const pending = recovering.pending;
+        recovering.pending = null;
+        dropRecovery();
+        if (state === 'locked' && pending) {
+          current.redisplayAttempt = pending.operation === 'seed_backup_redisplay';
+          current.postMessage({ [pending.operation]: pending.bytes }, [pending.bytes.buffer]);
+          return;
+        }
+        pending?.bytes.fill(0);
+      }
+      if (state === 'unlocked' || state === 'none') unlockNotice = '';
       if (rest.goal_outcome) goalOutcomes.set(rest.goal_outcome.session, rest.goal_outcome.outcome);
       if (marks) marks.rendering = true;
       const renderStarted = marks ? unlockNow() : null;
-      render({ state, error, reason, ...rest });
+      render({ state, error: error ?? (state === 'locked' && unlockNotice ? unlockNotice : undefined), reason, ...rest });
       if (marks) {
         const renderEnded = unlockNow();
         unlockPageMarks = null;
@@ -3974,15 +4241,27 @@ const start = () => {
     if (worker !== current) return;
     unlockPageMarks = null;
     current.terminate();
+    dropRecovery();
+    unlockNotice = '';
+    clearTimeout(stallTimer);
     clearWords();
-    $('seed-backup-input').value = '';
+    $('seed-backup-input').value = reentryDraft = reentryMiss = '';
     $('passphrase').value = $('confirm').value = '';
     render({ state: 'lost' });
     $('loading').hidden = false;
-    setLoadingText('The app could not load. Reload this page to retry.');
-    show('failed', `Background worker unavailable: ${event.message ?? 'the worker did not load'}. Your saved vault data stays in this browser — reload to reopen locked.`);
+    setLoadingText('The app could not load. Check your connection, then retry.');
+    loadRetry.hidden = false;
+    show('failed', `Background worker unavailable: ${event.message ?? 'the worker did not load'}. Your saved vault data stays in this browser — retry to reopen it locked.`);
   };
 };
+loadRetry.addEventListener('click', () => {
+  // Nothing was opened or is abandoned mid-write that the next open does not recover.
+  const previous = worker;
+  worker = undefined;
+  previous?.terminate();
+  start();
+});
+el('m10-reload').addEventListener('click', () => location.reload());
 
 // Retirement acknowledges only after a begun append and secret disposal finish.
 const RETIRE_EXPLANATION_MS = 5000;
@@ -3992,10 +4271,15 @@ const lock = () => {
   worker = undefined;
   clearWords();
   clearPocInputs();
-  $('seed-backup-input').value = '';
+  $('seed-backup-input').value = reentryDraft = reentryMiss = '';
   redisplay = false;
+  dropRecovery();
+  unlockNotice = '';
+  hidePassphrases();
   $('passphrase').value = '';
   $('confirm').value = '';
+  el('m10-restore-words').value = el('m10-restore-list').value = '';
+  clearServerList();
   render({state: 'locking'});
   const timer = setTimeout(() => {
     if (!worker) $('store-explanation').textContent = 'Still locking while the worker finishes a write. You can reload or close the page to stop it and recover at the next unlock.';
@@ -4050,8 +4334,25 @@ const send = (kind) => {
   }
   const passphrase = $('passphrase');
   const confirm = $('confirm');
-  const differ = kind === 'create' && passphrase.value !== '' && passphrase.value !== confirm.value;
+  const differ = kind !== 'unlock' && passphrase.value !== '' && passphrase.value !== confirm.value;
   const bytes = differ ? null : new TextEncoder().encode(passphrase.value);
+  hidePassphrases();
+  if (kind === 'restore') {
+    // The typed words, list and passphrase stay in their fields until the restore succeeds, so a
+    // mistyped word costs one correction and not the whole form.
+    const words = el('m10-restore-words');
+    words.value = normalizeWords(words.value);
+    if (differ) {
+      render({ state: 'none', error: 'The two passphrases differ.' });
+      return;
+    }
+    const wordBytes = new TextEncoder().encode(words.value);
+    requestPersistence();
+    render({ state: 'working' });
+    worker.postMessage({ restore: { words: wordBytes, list: el('m10-restore-list').value.replace(/\s+/g, ''), passphrase: bytes } },
+      [wordBytes.buffer, bytes.buffer]);
+    return;
+  }
   passphrase.value = '';
   confirm.value = '';
   if (differ) {
@@ -4060,28 +4361,108 @@ const send = (kind) => {
   }
   // Ask within the Create/Unlock gesture, before posting the store operation.
   requestPersistence();
-  render({ state: 'working' });
   const operation = kind === 'unlock' && redisplay ? 'seed_backup_redisplay' : kind;
   redisplay = false;
+  if (recovering) {
+    // The fresh worker has not reported its locked store yet: this press is sent when it does.
+    recovering.pending?.bytes.fill(0);
+    recovering.pending = { operation, bytes };
+    unlockNotice = '';
+    render({ state: 'working' });
+    return;
+  }
+  unlockNotice = '';
+  render({ state: 'working' });
+  worker.redisplayAttempt = operation === 'seed_backup_redisplay';
   worker.postMessage({ [operation]: bytes }, [bytes.buffer]);
 };
 $('create').addEventListener('click', () => send('create'));
+el('m10-restore-submit').addEventListener('click', () => send('restore'));
 $('unlock').addEventListener('click', () => send('unlock'));
+for (const button of document.querySelectorAll('button[data-reveal]')) {
+  button.addEventListener('click', () => setReveal(button, button.getAttribute('aria-pressed') !== 'true'));
+}
+for (const mode of ['create', 'restore']) {
+  el(`m10-mode-${mode}`).addEventListener('click', () => {
+    vaultMode = mode;
+    render({ state: 'none' });
+    (mode === 'restore' ? el('m10-restore-words') : $('passphrase')).focus();
+  });
+}
+el('m10-start-over').addEventListener('click', () => {
+  el('m10-start-over').hidden = true;
+  el('m10-erase-confirm').hidden = false;
+  el('m10-erase-cancel').focus();
+});
+el('m10-erase-cancel').addEventListener('click', () => {
+  el('m10-start-over').hidden = false;
+  el('m10-erase-confirm').hidden = true;
+  el('m10-start-over').focus();
+});
+el('m10-erase').addEventListener('click', () => {
+  if (!worker || recovering || !['locked', 'refused'].includes($('store').dataset.state)) return;
+  el('m10-erase').disabled = true;
+  el('m10-erase-status').textContent = '';
+  worker.postMessage({ erase_vault: true });
+});
+function renderServerList(list) {
+  clearServerList();
+  if (typeof list.code !== 'string' || !Array.isArray(list.servers)) {
+    el('m10-export-status').textContent = typeof list.refused === 'string' ? list.refused : 'The server list is unavailable right now. Try again.';
+    return;
+  }
+  const active = list.servers.filter(server => server.state === 'active');
+  if (!active.length) {
+    el('m10-export-status').textContent = 'There is no server to list yet. Add a server first.';
+    return;
+  }
+  for (const server of list.servers) {
+    const row = document.createElement('li');
+    row.textContent = `${server.machine} · ${server.user}@${server.host}:${server.port}`;
+    if (server.state !== 'active') row.textContent += ' · no longer used';
+    el('m10-export-summary').append(row);
+  }
+  el('m10-export-code').value = list.code;
+  el('m10-export-result').hidden = false;
+  el('m10-export-status').textContent = `${active.length} server${active.length === 1 ? '' : 's'} in this list. Copy it and keep it with your recovery words in mind: both are needed.`;
+  workspace.exported(active.map(server => server.machine));
+}
+el('m10-export-button').addEventListener('click', () => {
+  el('m10-export-status').textContent = 'Preparing the server list…';
+  worker.postMessage({ server_list: true });
+});
+el('m10-export-open').addEventListener('click', () => {
+  el('m4-vault-options').open = true;
+  el('m10-export-button').click();
+  el('m10-export-title').scrollIntoView({block: 'start'});
+});
+el('m10-export-copy').addEventListener('click', async () => {
+  const code = el('m10-export-code');
+  try {
+    await navigator.clipboard.writeText(code.value);
+    el('m10-export-status').textContent = 'Server list copied.';
+  } catch {
+    code.focus();
+    code.select();
+    el('m10-export-status').textContent = 'Copy the selected code.';
+  }
+});
 $('passphrase').addEventListener('input', () => updateCreatePassphrase($('store').dataset.state));
 $('passphrase').addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.isComposing) return;
   if (!$('unlock').hidden && !$('unlock').disabled) {
     event.preventDefault();
     $('unlock').click();
-  } else if (!$('create').hidden) {
+  } else if (!$('create').hidden || !el('m10-restore-submit').hidden) {
     event.preventDefault();
     if ($('passphrase').value !== '') $('confirm').focus();
   }
 });
 $('confirm').addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.isComposing || $('create').hidden || $('create').disabled) return;
+  const button = $('create').hidden ? el('m10-restore-submit') : $('create');
+  if (event.key !== 'Enter' || event.isComposing || button.hidden || button.disabled) return;
   event.preventDefault();
-  $('create').click();
+  button.click();
 });
 
 $('redisplay').addEventListener('click', () => {
@@ -4094,12 +4475,14 @@ $('seed-backup-answer').addEventListener('click', () => {
 });
 $('seed-backup-check').addEventListener('click', () => {
   const field = $('seed-backup-input');
-  const bytes = new TextEncoder().encode(field.value);
+  reentryDraft = normalizeWords(field.value);
+  reentryMiss = '';
+  const bytes = new TextEncoder().encode(reentryDraft);
   field.value = '';
   worker.postMessage({ seed_backup_reentry: bytes }, [bytes.buffer]);
 });
 $('seed-backup-skip').addEventListener('click', () => {
-  $('seed-backup-input').value = '';
+  $('seed-backup-input').value = reentryDraft = reentryMiss = '';
   worker.postMessage({ seed_backup_skip: true });
 });
 
@@ -4107,7 +4490,7 @@ $('seed-backup-skip').addEventListener('click', () => {
 const persist = $('persist');
 // Only the most recently started request may draw the line; an older answer arriving late is dropped.
 let persistGeneration = 0;
-// A refusal carries its own re-check: the press asks Chrome again inside the gesture, as Create and Unlock do.
+// A refusal carries its own re-check: the press asks the browser again inside the gesture, as Create and Unlock do.
 const persistCheck = document.createElement('button');
 persistCheck.type = 'button';
 persistCheck.dataset.persistCheck = '';
@@ -4117,8 +4500,8 @@ const renderPersistence = (generation, granted) => {
   if (generation !== persistGeneration) return;
   persist.dataset.state = granted ? 'granted' : 'refused';
   persist.textContent = granted
-    ? "Chrome has agreed to keep Farseed's data on this phone. It can still be lost if the phone is lost or reset, or its browser data is cleared."
-    : "Chrome hasn't promised to keep Farseed's data on this phone. If the phone runs short of space, Chrome may delete it, and with it your AI credit and your provider account. Your machines would keep running, but this page could no longer reach them. Bookmark this page in Chrome, then press Check again: when we tested Chrome on Android, a bookmark was enough for it to agree to keep the data. ";
+    ? "Your browser has agreed to keep Farseed's data on this phone. It can still be lost if the phone is lost or reset, or its browser data is cleared."
+    : "Your browser hasn't promised to keep Farseed's data on this phone. If the phone runs short of space, your browser may delete it, and with it your AI credit and your provider account. Your machines would keep running, but this page could no longer reach them. Bookmark this page or add it to your home screen, then press Check again: on the Android phones we tested, a bookmark was enough for the browser to agree to keep the data. ";
   if (!granted) persist.append(persistCheck);
   // A refusal stays in view on the home screen (STA-23: visibly report a refusal); the granted line sits in Vault settings.
   const fold = document.getElementById('m4-vault-options');
