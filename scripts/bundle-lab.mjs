@@ -197,6 +197,7 @@ function createLab(scratch, children, ownLabel, checkActive) {
   let serve;
   let page;
   let relayPin;
+  let keyTests = 0;
   const cert = join(scratch, 'relay-cert.pem'), key = join(scratch, 'relay-key.pem');
   const wait = (expression, what, limit = 90000) => page.wait(expression, limit).catch(() => { throw Error(what); });
   const taskFor = (machine, prefix) => `reports.at(-1)?.tasks?.find(t=>t.machine===${JSON.stringify(machine)} && t.goal?.startsWith(${JSON.stringify(prefix)}))`;
@@ -366,9 +367,15 @@ function createLab(scratch, children, ownLabel, checkActive) {
     return wait("document.querySelector('#m2-pair-command').textContent.match(/--authorize '([^']+)'/)?.[1]", 'The pairing command holds no key');
   }
 
-  // The operator's own inference key, which a lock or a reload clears: from the AI credit screen on to the work.
+  // The operator's own inference key, which a lock or a reload clears: from the AI gate's own
+  // endpoint choice (one test turn) or the work's own key form, on to the work.
   async function enterInferenceKey() {
-    await page.screen('ai-credit');
+    await wait("['ai-gate', 'ai-credit'].includes(document.body.dataset.screen)", 'No inference step before the work');
+    if (await page.evaluate("document.body.dataset.screen === 'ai-gate'")) {
+      await page.tap('#v1-choose-own');
+      await page.screen('ai-own');
+      keyTests++;
+    }
     await sendInferenceKey();
     await page.screen('installing');
   }
@@ -431,7 +438,6 @@ function createLab(scratch, children, ownLabel, checkActive) {
 
   // A paired machine ready to start its first goal; the first one turns on the operator's own AI,
   // which the page tests with one model turn (`keyTests` counts them).
-  let keyTests = 0;
   async function addMachine(code, machine, relayUrl) {
     await connectScreen();
     await pair(code, machine, relayUrl);
