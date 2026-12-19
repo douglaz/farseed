@@ -1,0 +1,16 @@
+# Vulnerability advisories on locked crates, each accepted with its reason. Every fix is a patch or
+# minor bump of a crate already in Cargo.lock; bumping third-party versions waits for the owner's go.
+# The scan fails when an entry here no longer applies, so the list shrinks as crates move.
+RUSTSEC-2026-0387 crypto-bigint timing variability: local timing only (browser worker signing and the relay's AUTH check); no remote timing channel shown. Fix: elliptic-curve releases on crypto-bigint 0.7.6.
+RUSTSEC-2026-0385 ctutils non-constant-time masks: local timing only, inside the browser worker and the relay. Fix: 0.4.4.
+RUSTSEC-2026-0620 curve25519-dalek AVX-512 backend: the served build is wasm32 (no AVX-512) and the relay does not use the crate; only host tests do. Fix: 5.1.0.
+RUSTSEC-2026-0662 p521 prehash signing: Farseed signs with Ed25519 and secp256k1 only, never P-521. Fix: 0.14.1.
+RUSTSEC-2026-0495 russh agent server: Farseed runs no SSH agent server. Fix: russh 0.65.
+RUSTSEC-2026-0346 rustls Debug output: no client session value is ever formatted with Debug. Fix: 0.23.46.
+RUSTSEC-2026-0347 rustls ECH: Encrypted Client Hello is not configured. Fix: 0.23.46.
+RUSTSEC-2026-0348 rustls brotli certificates: the brotli feature is off (default features disabled). Fix: 0.23.46.
+RUSTSEC-2026-0349 rustls key-exchange downgrade: affects the connector's TLS to the relay only; it can fall back to classical X25519, which is still sound, and SSH inside stays pinned end to end. Fix: 0.23.46.
+RUSTSEC-2026-0382 rustls-webpki distrusted intermediates: affects the connector's check of the relay certificate only; SSH inside stays pinned end to end, so a relay impostor sees metadata and no session content. Fix: 0.103.16.
+RUSTSEC-2026-0649 serde_json RawValue validation: no locked crate enables the raw_value feature. Fix: 1.0.157.
+RUSTSEC-2026-0650 serde_json RawValue stack use: needs the raw_value feature, which no locked crate enables. Fix: 1.0.157.
+RUSTSEC-2026-0659 serde_json bool map-key error text: an error message only; no map with bool keys is parsed. Fix: 1.0.156.
