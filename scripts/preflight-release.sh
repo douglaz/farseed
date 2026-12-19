@@ -82,6 +82,7 @@ if [ "$dry_run" = yes ]; then
       [ "$system" = x86_64 ] || package=farseed-relay-static-$system
       path=$(nix --extra-experimental-features 'nix-command flakes' build ".#$package" --no-link --print-out-paths) || return 1
       install -m 0755 "$path/bin/farseed-relay" "$out/farseed-relay-$system-linux" || return 1
+      touch -d @1 "$out/farseed-relay-$system-linux" || return 1
     done
     "$out/farseed-relay-x86_64-linux" --version
   }

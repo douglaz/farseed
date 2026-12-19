@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile} from 'node:fs/promises';
 import {get} from 'node:https';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
@@ -104,6 +104,8 @@ async function staticRelaySection() {
   await mkdir(release, {recursive: true});
   await copyFile(binary, relayFile);
   await chmod(relayFile, 0o755);
+  // A fixed time, so the relay image's layer, and so the image, is the same on every run.
+  await utimes(relayFile, 1, 1);
   if (!quick) {
     run('nix', [...nix, 'build', '.#farseed-relay-static', '--rebuild', '--no-link'], {timeout: 1800000});
     pass('the static relay rebuilds to the same bytes (nix build --rebuild)');
