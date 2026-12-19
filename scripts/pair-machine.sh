@@ -36,12 +36,15 @@ need_value() {
 
 label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
 valid_name() {
+    case $1 in *[!A-Za-z0-9.-]*) return 1 ;; esac
     [ ${#1} -le 253 ] && printf '%s\n' "$1" | grep -Eqx "$label(\\.$label)*"
 }
 valid_port() {
+    case $1 in *[!0-9]*) return 1 ;; esac
     printf '%s\n' "$1" | grep -Eqx '[1-9][0-9]{0,4}' && [ "$1" -le 65535 ]
 }
 valid_relay() {
+    case $1 in *[!A-Za-z0-9_.:/-]*) return 1 ;; esac
     [ ${#1} -le 2048 ] || return 1
     printf '%s\n' "$1" | grep -Eqx 'wss://[^/:]+(:[0-9]{1,5})?/([A-Za-z0-9_.-]+/)*' || return 1
     authority=${1#wss://}
@@ -83,6 +86,7 @@ done
 
 me=$(id -un)
 [ -n "$user" ] || user=$me
+case $user in *[!A-Za-z0-9_-]*) fail "use --user with a valid SSH login" ;; esac
 printf '%s\n' "$user" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9_-]{0,63}|_[a-z0-9_-]{0,31}' || fail "use --user with a valid SSH login"
 [ "$relay_set" = 0 ] || valid_relay "$relay" || fail "use --relay with wss://host[:port]/path/ ending in /"
 # shellcheck disable=SC2086 # SSH_CONNECTION is four words: client, its port, this address, this port.
@@ -100,6 +104,7 @@ fi
 if [ "$check" = 1 ]; then
     [ -z "$authorize" ] || fail "--check changes nothing: use it without --authorize"
     ssh_port=${port:-$sshd_port}
+    valid_port "$ssh_port" || fail "SSH_CONNECTION must contain a valid local SSH port"
     failures=0
     report() { # STATUS WHAT [HINT]
         if [ "$1" = PASS ]; then
@@ -118,7 +123,7 @@ if [ "$check" = 1 ]; then
         sshd=stopped
         report FAIL "SSH service on port $ssh_port" "nothing is listening; start it with: sudo systemctl start ssh"
     fi
-    if [ -r "$host_key" ] && grep -q '^ssh-ed25519 ' "$host_key"; then
+    if [ -f "$host_key" ] && [ -r "$host_key" ] && grep -q '^ssh-ed25519 ' -- "$host_key"; then
         hostkey=true
         report PASS "Ed25519 host key present"
     else
@@ -161,12 +166,13 @@ if [ "$check" = 1 ]; then
         if ! command -v curl >/dev/null 2>&1; then
             report FAIL "connection to the relay" "curl is not installed, so it could not be tested"
         else
-            set -- -sS -o /dev/null -D - --max-time 10
+            set -- -q -sS -o /dev/null -D - --max-time 10 -w '\n%{http_code}'
             [ -z "$ca_file" ] || set -- "$@" --cacert "$ca_file"
             status=0
             headers=$(curl "$@" "$url" 2>/dev/null) || status=$?
             # A proxy in front of a stopped relay still answers, with another status than 200.
-            code=$(printf '%s\n' "$headers" | tr -d '\r' | sed -n '1s/^HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p')
+            code=${headers##*
+}
             [ "$status" != 0 ] || [ "$code" = 200 ] || status=22
             case $status in
                 0) tls='"ok"'; report PASS "secure connection to the relay at $authority" ;;
@@ -175,14 +181,15 @@ if [ "$check" = 1 ]; then
                     report FAIL "relay certificate" "the relay's TLS certificate is invalid or expired; renew it on the relay" ;;
                 22)
                     tls='"unreachable"'
-                    report FAIL "connection to the relay" "$authority answered HTTP ${code:-without a status} instead of the relay's ok; check farseed-relay serve runs behind it" ;;
+                    report FAIL "connection to the relay" "$authority answered HTTP $code instead of the relay's ok; check farseed-relay serve runs behind it" ;;
                 *)
                     tls='"unreachable"'
                     report FAIL "connection to the relay" "$authority did not answer; check the relay is running and this server can reach it" ;;
             esac
             if [ "$status" = 0 ]; then
-                relay_date=$(printf '%s\n' "$headers" | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n 1)
-                relay_secs=$(date -u -d "$relay_date" +%s 2>/dev/null || true)
+                relay_date=$(printf '%s\n' "$headers" | tr -d '\r' | awk '/^HTTP\// {date=""} /^[Dd]ate: / {date=substr($0, 7)} END {print date}')
+                relay_secs=''
+                [ -z "$relay_date" ] || relay_secs=$(date -u -d "$relay_date" +%s 2>/dev/null || true)
                 if [ -n "$relay_secs" ]; then
                     offset=$(( $(date -u +%s) - relay_secs ))
                     clock=$offset
@@ -278,9 +285,9 @@ ed25519_blob() { # BASE64: succeeds when it is one canonical ssh-ed25519 blob
     [ "$(printf '%s' "$1" | base64 -d 2>/dev/null | od -An -tx1 -N19 | tr -d ' \n')" = 0000000b7373682d6564323535313900000020 ] || return 1
     [ "$(printf '%s' "$1" | base64 -d | base64 | tr -d '\n')" = "$1" ]
 }
-[ -r "$host_key" ] || fail "could not read one Ed25519 public host key"
+[ -f "$host_key" ] && [ -r "$host_key" ] || fail "could not read one Ed25519 public host key"
 [ "$(wc -l < "$host_key")" -le 1 ] && [ "$(wc -c < "$host_key")" -le 8192 ] || fail "could not read one Ed25519 public host key"
-set -- $(head -n 1 "$host_key")
+set -- $(head -n 1 -- "$host_key")
 [ $# -ge 2 ] && [ "$1" = ssh-ed25519 ] && ed25519_blob "$2" || fail "could not read one Ed25519 public host key"
 fingerprint() { # KEY_LINE: its SHA256 fingerprint, as ssh-keygen prints it
     printf '%s\n' "$1" | ssh-keygen -l -f - 2>/dev/null | awk '{print $2}'
@@ -291,26 +298,36 @@ printf '%s\n' "$pin" | grep -Eqx 'SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]' ||
 authorized=false
 if [ -n "$authorize" ]; then
     [ "$user" = "$me" ] || fail "--authorize adds the key for the current login: run it as $user"
+    case $authorize in *'
+'*) fail "--authorize needs exactly one tagged key line" ;; esac
     printf '%s\n' "$authorize" | grep -Eqx 'ssh-ed25519 [A-Za-z0-9+/]{68} # farseed:[a-z0-9][a-z0-9-]{0,31}:SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]' ||
         fail "--authorize needs the whole line Farseed shows, from ssh-ed25519 to the end of its farseed: tag"
     set -- $authorize
     ed25519_blob "$2" || fail "--authorize holds no valid Ed25519 key"
     [ "$(fingerprint "ssh-ed25519 $2")" = "${4#farseed:*:}" ] || fail "--authorize: the key does not match its tag; copy the line again"
     keys_dir=$HOME/.ssh
-    keys_file=$keys_dir/authorized_keys
     [ -d "$keys_dir" ] || mkdir -m 700 "$keys_dir"
+    keys_file=$(readlink -f -- "$keys_dir/authorized_keys") || fail "could not resolve authorized_keys"
+    if [ -e "$keys_file" ]; then
+        [ -f "$keys_file" ] && [ -r "$keys_file" ] || fail "authorized_keys must be a readable file"
+    fi
     if [ -f "$keys_file" ] && grep -qxF -- "$authorize" "$keys_file"; then
         printf 'This key is already in %s:\n  %s\n' "$keys_file" "$authorize" >&2
     else
         printf 'Adding this key to %s:\n  %s\n' "$keys_file" "$authorize" >&2
         if [ ! -f "$keys_file" ]; then
-            printf '%s\n' "$authorize" > "$keys_file"
+            (set -C; printf '%s\n' "$authorize" > "$keys_file")
         elif [ -s "$keys_file" ] && [ "$(tail -c 1 "$keys_file" | od -An -tx1 | tr -d ' \n')" != 0a ]; then
             # The last line has no line end: the key goes first, so every existing byte stays.
-            temporary=$(mktemp "$keys_dir/.authorized_keys.XXXXXX")
+            [ -w "$keys_file" ] || fail "authorized_keys is not writable"
+            temporary=$(mktemp "${keys_file%/*}/.authorized_keys.XXXXXX")
+            trap 'rm -f -- "$temporary"' 0
             { printf '%s\n' "$authorize"; cat "$keys_file"; } > "$temporary"
-            chmod "$(stat -c %a "$keys_file")" "$temporary"
-            mv -f "$temporary" "$keys_file"
+            cp --attributes-only --preserve=mode,ownership -- "$keys_file" "$temporary"
+            [ "$(stat -c '%u:%g:%a' "$keys_file")" = "$(stat -c '%u:%g:%a' "$temporary")" ] ||
+                fail "could not preserve authorized_keys ownership and permissions"
+            mv -f -- "$temporary" "$keys_file"
+            trap - 0
         else
             printf '%s\n' "$authorize" >> "$keys_file"
         fi
