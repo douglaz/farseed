@@ -10,7 +10,7 @@ import {parsePairingCode} from '../www/ui/pairing.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
+import {lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import {request} from 'node:https';
 import {createServer} from 'node:http';
 import {createConnection} from 'node:net';
@@ -639,7 +639,8 @@ async function pairingCode() {
     {host:'home-lab', port:22, user:'operator', pin, relay:'wss://relay.example.org:8443/farseed/'});
   const relayJson = Buffer.from(relayed.stdout.trim().split(':')[1], 'base64url').toString();
   for (const relay of ['ws://relay.example.org/', 'wss://relay.example.org', 'wss://relay.example.org/../', 'wss://u@relay.example.org/',
-    'wss://relay.example.org/?q/', 'wss://relay.example.org:0/', 'wss://relay.example.org/a b/']) {
+    'wss://relay.example.org/?q/', 'wss://relay.example.org:0/', 'wss://relay.example.org/a b/',
+    'wss://relay.example.org//', 'wss://relay.example.org:022/']) {
     const refused = pair(['--host', 'home-lab', '--host-key', path, '--relay', relay]);
     assert.equal(refused.status, 2, relay);
     assert.match(refused.stderr, /--relay/);
@@ -656,6 +657,26 @@ async function pairingCode() {
     assert.equal(refused.status, 2, line);
     assert.match(refused.stderr, /--authorize/);
     assert.equal(refused.stdout, '');
+  }
+  const login = join(temp, 'pairing-home');
+  await mkdir(join(login, '.ssh'), {recursive: true});
+  const keyFile = join(login, '.ssh', 'authorized_keys');
+  const linked = join(login, 'login-keys');
+  await symlink('../login-keys', keyFile);
+  const authorize = line => pair(['--host', 'h', '--host-key', path, '--authorize', line], {HOME: login});
+  assert.match(authorize(tagged + '\n').stderr, /exactly one tagged key line/);
+  const missing = authorize(tagged);
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.equal(await readFile(linked, 'utf8'), tagged + '\n', 'a missing symlink target receives exactly the tagged line');
+  const prior = Buffer.from('# existing\r\n# last line without a newline');
+  await writeFile(linked, prior);
+  const priorMode = (await stat(linked)).mode;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const added = authorize(tagged);
+    assert.equal(added.status, 0, added.stderr);
+    assert.deepEqual(await readFile(linked), Buffer.concat([Buffer.from(tagged + '\n'), prior]));
+    assert.equal((await stat(linked)).mode, priorMode, 'the key file keeps its mode');
+    assert.ok((await lstat(keyFile)).isSymbolicLink(), 'the key file link remains in place');
   }
   // Behind NAT: --target names the machine on its relay, and the connector's matching flags follow on stderr.
   const behindNat = (...args) => pair(['--user', 'operator', '--host-key', path, ...args], {SSH_CONNECTION: '192.0.2.1 50000 192.0.2.2 2022'});

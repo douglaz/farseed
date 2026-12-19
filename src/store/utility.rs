@@ -731,7 +731,7 @@ impl<S: Storage> Store<S> {
     pub fn trial_open(
         &mut self,
         target: crate::poc::targets::TargetRecord,
-    ) -> Result<(String, Rc<Session>), String> {
+    ) -> Result<(String, Rc<Session>, u32), String> {
         self.authority.ordinary()?;
         if self.inference.ended {
             return Err(crate::poc::wait::SESSIONS_ENDED.into());
@@ -767,7 +767,7 @@ impl<S: Storage> Store<S> {
             session: Rc::clone(&session),
             target,
         });
-        Ok((name, session))
+        Ok((name, session, identity.index))
     }
 
     fn end_trial(&mut self) {

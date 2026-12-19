@@ -2,7 +2,7 @@
 
 Generated from `www/ui/diagnostics.js` by `node scripts/troubleshooting.mjs`; do not edit by hand.
 Each row is what Farseed shows when something fails: what happened, the likely cause and one next step.
-The same causes come from the page and from the server check, `sh farseed-pair.sh --check`.
+The same causes come from the page and from the server check. Copy its command under **Check the server**.
 
 ## Farseed could not reach your relay.
 

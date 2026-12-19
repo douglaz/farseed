@@ -5,7 +5,7 @@
 // server's live health card with no model request and no payment screen. Then each fault the failure
 // table names is caused for real and shown with its plain cause and one next step, and the read-only
 // server check, pasted back, names the same cause. Scripted responses, 0 sat, loopback only.
-// Usage: node scripts/check-m13-onboarding.mjs (web shell).
+// Usage: node scripts/check-m13-onboarding.mjs [--quick] (web shell).
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {chmod, mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
@@ -13,15 +13,16 @@ import {createServer as createHttpsServer} from 'node:https';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
 import {checkTeardowns, pass, relayBinary, root, runCheck, teardownCase, withBundleLab} from './bundle-lab.mjs';
-import {diagnose, parseDiagCode, table} from '../www/ui/diagnostics.js';
+import {parseDiagCode, table} from '../www/ui/diagnostics.js';
 
 const docker = ['--host', 'unix:///var/run/docker.sock'];
 const alphaTarget = 'alpha-lab:22', betaTarget = 'beta-lab:22';
+const quick = process.argv.length === 3 && process.argv[2] === '--quick';
 // What a person must never see on a failure: the harness's own words or a raw relay reason.
 const raw = /Harness failed|harness|refused the connection|websocket|transport or authentication|pending call|\b(?:pace|dial|AUTH)\b|Refusal|close code/;
 
 // A run that fails or is interrupted with the relay and a server running still removes both.
-await teardownCase('m13-teardown', async lab => {
+if (!quick) await teardownCase('m13-teardown', async lab => {
   const binary = relayBinary();
   const machine = await lab.machine('debian', {hostname: 'alpha-lab'});
   await lab.certificate();
@@ -37,8 +38,9 @@ assert.equal(flows.status, 0, flows.stdout + flows.stderr);
 pass('docs/troubleshooting.md matches the failure table, and the offline pairing, check and health screens have no dead end');
 
 // Every lab fault the table names, and where this check saw it explained.
-const expectedFaults = table.flatMap(entry => entry.faults);
-assert.equal(expectedFaults.length, 14, 'the table names the 14 lab faults');
+const allFaults = table.flatMap(entry => entry.faults);
+assert.equal(allFaults.length, 14, 'the table names the 14 lab faults');
+const expectedFaults = quick ? allFaults.filter(fault => fault !== 'connection stalled') : allFaults;
 const seen = new Map();
 const mapped = (fault, how) => {
   assert.ok(expectedFaults.includes(fault), `unknown fault ${fault}`);
@@ -127,7 +129,7 @@ await withBundleLab('m13-onboarding', async lab => {
   assert.equal(command, await page.evaluate("document.querySelector('#m2-pair-command').textContent"));
   const sum = await page.evaluate("document.querySelector('#m13-script-sum').textContent");
   assert.ok(command.includes(`echo '${sum}  farseed-pair.sh' | sha256sum -c -`), command);
-  const download = /^curl -fsSL https:\/\/raw\.githubusercontent\.com\/douglaz\/farseed\/[0-9a-f]{40}\/scripts\/pair-machine\.sh -o farseed-pair\.sh && /;
+  const download = /curl -q -fsSL https:\/\/raw\.githubusercontent\.com\/douglaz\/farseed\/[0-9a-f]{40}\/scripts\/pair-machine\.sh -o farseed-pair\.sh && /;
   assert.match(command, download);
   // On the server: the download becomes a copy of /tmp/farseed-pair.sh; the rest runs as printed.
   const asPrinted = command.replace(download, 'cp /tmp/farseed-pair.sh farseed-pair.sh && ');
@@ -341,14 +343,16 @@ await withBundleLab('m13-onboarding', async lab => {
   await connect('server-offline', 'SSH down behind the connector');
   await relay.stopAgent(betaTarget);
   mapped('connector offline or SSH service down', 'connection test: server-offline when SSH is down, relay-destination naming the agent when the connector is off');
-  await relay.startAgent({...betaRoute, sshPort: blackhole.address().port});
-  await connect('stalled', 'a server that never answers');
-  await relay.stopAgent(betaTarget);
-  mapped('connection stalled', 'connection test: stalled');
+  if (!quick) {
+    await relay.startAgent({...betaRoute, sshPort: blackhole.address().port});
+    await connect('stalled', 'a server that never answers');
+    await relay.stopAgent(betaTarget);
+    mapped('connection stalled', 'connection test: stalled');
+  }
   await relay.startAgent(betaRoute);
   await connect('key-refused', 'key not authorized');
   mapped('key not authorized', 'connection test: key-refused');
-  pass('relay down, untrusted certificate, wrong time window, unknown phone, unlisted server, no connector, SSH down, stall and an unauthorized key are each explained');
+  pass('real relay and sign-in failures are explained');
 
   // 5. The server check, pasted back, names the same causes.
   await pasted(codes.keys, 'key-refused', 'no Farseed key');
@@ -387,17 +391,17 @@ await withBundleLab('m13-onboarding', async lab => {
     return parseDiagCode(/^farseed-diag-v1:\S+$/m.exec(result.stdout)[0]);
   };
   const good = parseDiagCode(codes.healthy);
+  const pasteRelayFact = (facts, cause, description) =>
+    pasted('farseed-diag-v1:' + Buffer.from(JSON.stringify({...good, ...facts})).toString('base64url'), cause, description);
   const cert = hostCheck();
   assert.equal(cert.tls, 'cert');
-  assert.equal(diagnose({diag: {...good, tls: cert.tls}}).id, 'relay-certificate');
+  await pasteRelayFact({tls: cert.tls}, 'relay-certificate', 'untrusted relay certificate');
   const skewed = hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
   assert.equal(skewed.tls, 'ok');
   assert.ok(Math.abs(skewed.clock - 3600) <= 5, `clock ${skewed.clock}`);
-  assert.equal(diagnose({diag: {...good, clock: skewed.clock}}).id, 'clock');
   await relay.stopRelay();
   const down = hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
   assert.equal(down.tls, 'unreachable');
-  assert.equal(diagnose({diag: {...good, tls: down.tls}}).id, 'relay-unreachable');
   // A proxy still answering for the stopped relay, with its certificate and a 502.
   const proxy = createHttpsServer({key: await readFile(join(lab.scratch, 'relay-key.pem')), cert: await readFile(join(lab.scratch, 'relay-cert.pem'))},
     (request, response) => { response.writeHead(502); response.end(); });
@@ -406,6 +410,8 @@ await withBundleLab('m13-onboarding', async lab => {
   await new Promise(done => proxy.close(done));
   assert.equal(proxied.tls, 'unreachable', 'a proxy’s 502 is not the relay');
   await relay.restartRelay();
+  await pasteRelayFact({clock: skewed.clock}, 'clock', 'clock skew');
+  await pasteRelayFact({tls: down.tls}, 'relay-unreachable', 'stopped relay');
   mapped('certificate invalid or expired', 'server check on this computer: relay-certificate');
   mapped('clock skew', 'server check on this computer: clock');
   mapped('relay unreachable', 'server check on this computer: relay-unreachable');
@@ -416,6 +422,11 @@ await withBundleLab('m13-onboarding', async lab => {
   const authorized = asLogin(beta, ['sh', '-s', '--', '--host-key', '/run/dev-lab/host_key.pub', '--relay', relay.url, '--target', betaTarget,
     '--authorize', line], script);
   assert.equal(authorized.status, 0, authorized.stderr);
+  const pinned = await page.evaluate("document.querySelector('#tau-poc-pin').value");
+  await page.invoke(pin => { document.querySelector('#tau-poc-pin').value = pin; },
+    pinned.replace(/^SHA256:./, pinned.startsWith('SHA256:A') ? 'SHA256:B' : 'SHA256:A'));
+  await connect('host-key', 'a valid pin for a different host');
+  await page.invoke(pin => { document.querySelector('#tau-poc-pin').value = pin; }, pinned);
   await page.tap('#m13-connect');
   await wait("JSON.parse(localStorage.getItem('farseed-servers')).known['beta-lab'] && document.body.dataset.screen === 'machine-detail'", 'The v1 code did not pair', 120000);
   pass('a farseed-pair-v1 code still pairs, with the access chosen on the page');
@@ -440,7 +451,7 @@ await withBundleLab('m13-onboarding', async lab => {
   const status = await lab.finish();
   assert.equal(status.model_requests, 0, 'no model request on the way');
   await relay.stop();
-  pass('all 14 lab faults were caused for real and each was explained with one next step; no model request');
+  pass(`all ${expectedFaults.length} selected lab faults were caused for real and explained with one next step; no model request`);
 });
 
-await checkTeardowns(import.meta.url);
+if (!quick) await checkTeardowns(import.meta.url);

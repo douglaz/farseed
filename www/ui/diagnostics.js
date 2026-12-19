@@ -344,9 +344,23 @@ export function parseDiagCode(text) {
   if (!match) return undefined;
   try {
     const encoded = match[1].replaceAll('-', '+').replaceAll('_', '/');
-    const json = new TextDecoder('utf-8', {fatal: true}).decode(Uint8Array.from(atob(encoded), byte => byte.charCodeAt(0)));
+    const bytes = atob(encoded);
+    if (btoa(bytes).replace(/=+$/, '') !== encoded) return undefined;
+    const json = new TextDecoder('utf-8', {fatal: true}).decode(Uint8Array.from(bytes, byte => byte.charCodeAt(0)));
     const diag = JSON.parse(json);
-    if (!diag || typeof diag !== 'object' || diag.v !== 1) return undefined;
+    if (!diag || diag.v !== 1 || Object.keys(diag).length !== 14 ||
+        !['running', 'stopped'].includes(diag.sshd) ||
+        !Number.isInteger(diag.port) || diag.port < 1 || diag.port > 65535 ||
+        typeof diag.host_key !== 'boolean' || typeof diag.sudo !== 'boolean' ||
+        !['ok', 'missing', 'mode'].includes(diag.keys) ||
+        ![null, 'ok', 'cert', 'unreachable'].includes(diag.tls) ||
+        !(diag.clock === null || Number.isSafeInteger(diag.clock)) ||
+        ![null, 'running', 'stopped'].includes(diag.connector) ||
+        !Number.isInteger(diag.disk_used) || diag.disk_used < 0 || diag.disk_used > 100 ||
+        !Number.isSafeInteger(diag.disk_free_mib) || diag.disk_free_mib < 0 ||
+        !['systemd', 'other'].includes(diag.init) ||
+        typeof diag.os !== 'string' || !/^[a-z0-9._-]{1,32}$/.test(diag.os) ||
+        typeof diag.os_like !== 'string' || !/^[a-z0-9 ._-]{0,64}$/.test(diag.os_like)) return undefined;
     return diag;
   } catch { return undefined; }
 }
@@ -363,7 +377,7 @@ export function troubleshootingMarkdown() {
   const lines = ['# Troubleshooting', '',
     'Generated from `www/ui/diagnostics.js` by `node scripts/troubleshooting.mjs`; do not edit by hand.',
     'Each row is what Farseed shows when something fails: what happened, the likely cause and one next step.',
-    'The same causes come from the page and from the server check, `sh farseed-pair.sh --check`.', ''];
+    'The same causes come from the page and from the server check. Copy its command under **Check the server**.', ''];
   for (const entry of table) {
     lines.push(`## ${entry.title}`, '', entry.cause, '');
     const command = entry.next.command?.({});

@@ -582,14 +582,14 @@ fn a_connection_test_journals_nothing_and_signs_in_with_the_next_saved_key() {
     let allocation = store.allocation().export();
     let records = store.next;
     let keys = store.poc_pairing_keys().unwrap();
-    let (name, session) = store.trial_open(target("machine-b")).unwrap();
+    let (name, session, index) = store.trial_open(target("machine-b")).unwrap();
 
     // Nothing is written and nothing is reserved: an abandoned test leaks no key index.
     assert_eq!(store.next, records);
     assert_eq!(store.allocation().export(), allocation);
     assert_eq!(store.poc_pairing_keys().unwrap(), keys);
     // The session signs in with the key the pairing command authorized.
-    let index = keys["key_index"].as_u64().unwrap() as u32;
+    assert_eq!(keys["key_index"], index);
     let expected = store
         .seed()
         .unwrap()
@@ -639,8 +639,8 @@ fn a_connection_test_refuses_a_saved_name_and_gives_way_to_a_newer_one() {
     let mut bad = target("machine-b");
     bad.pin = "SHA256:short".into();
     assert!(store.trial_open(bad).is_err());
-    let (_, first) = store.trial_open(target("machine-b")).unwrap();
-    let (_, second) = store.trial_open(target("machine-c")).unwrap();
+    let (_, first, _) = store.trial_open(target("machine-b")).unwrap();
+    let (_, second, _) = store.trial_open(target("machine-c")).unwrap();
     assert!(store.check_probe_session(&first).is_err());
     assert!(store.check_probe_session(&second).is_ok());
     // A saved machine's own health session is unaffected by a test.

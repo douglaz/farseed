@@ -1,6 +1,6 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
 import {latestBackup, newSnapshot, provenTools, restoreTools, toolStates, validBackupStamp} from './recipes.js';
-import {checkCommand, connectionProblem, pairCommand, pairingCodeFacts, pairScriptPin, parsePairingCode, validRelayUrl} from './pairing.js';
+import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, parseDiagCode} from './diagnostics.js';
 
 const id = name => document.getElementById(name);
@@ -442,6 +442,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
 
   function go(next) {
     if (next !== 'home') notice = '';
+    if (view === 'pair-confirm' && next !== view && trial?.status === 'testing') trial = undefined;
     view = next;
     refresh();
   }
@@ -730,7 +731,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     clearTrial();
   }
   function clearTrial() {
-    if (trial?.status === 'testing') return;
     trial = undefined;
     renderDiagnosis();
   }
@@ -739,14 +739,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     let advance = false;
     clearPairing();
     try {
-      const fields = pairingCode.value.trim() ? parsePairingCode(pairingCode.value) : {};
+      const {fields, facts} = pairingCode.value.trim() ? readPairingCode(pairingCode.value) : {fields: {}};
       // A code naming its own relay replaces the relay field until a code without one, or none, restores it.
       if (fields.relay !== undefined) relayBeforeCode ??= tau('poc-relay').value;
       else if (relayBeforeCode !== undefined) [tau('poc-relay').value, relayBeforeCode] = [relayBeforeCode, undefined];
       for (const [field, value] of Object.entries(fields)) tau('poc-' + field).value = value;
       tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
       showPairSummary(fields);
-      const facts = pairingCode.value.trim() ? pairingCodeFacts(pairingCode.value) : null;
       advance = showPairFacts(fields, facts);
     } catch {
       const message = 'Check the pairing code or clear it to enter the details manually.';
@@ -798,17 +797,21 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       relayKey: pairKeys?.relay_pubkey, relayHost: validRelayUrl(relay) ? relay.slice('wss://'.length).split('/')[0] : undefined};
   }
   function connect() {
-    if (!ready || view !== 'pair-confirm' || trial?.status === 'testing' || enrollment) return;
+    if (!ready || view !== 'pair-confirm' || trial?.status === 'testing' || enrollment || !pairingForm.reportValidity()) return;
     if (!nameFree(pairName.value)) return;
     trial = {request: crypto.randomUUID(), status: 'testing', target: trialTarget()};
     post?.({pair_trial: {request: trial.request, target: trial.target}});
     render();
   }
   function receiveTrial(data) {
-    if (!ready || trial?.request !== data.request) return;
-    if (data.health && savedReading(data.health)?.state === 'read') {
-      trial = {...trial, status: 'passed', health: savedReading(data.health)};
-      saveServer();
+    if (!ready || view !== 'pair-confirm' || trial?.status !== 'testing' || trial.request !== data.request) return;
+    const health = savedReading(data.health);
+    if (health?.state === 'read' && Number.isInteger(data.key_index)) {
+      if (pairingForm.reportValidity() && enrollGuard(trial.target.machine, trial.target.relay)) {
+        trial = {...trial, status: 'passed', health};
+        post?.({poc_enroll: {target: trial.target, approve_existing: tau('poc-approve-existing').checked, class_answer: tau('poc-class').value,
+          approve_maintained_access: tau('poc-approve-access').checked, key_index: data.key_index}});
+      } else trial = undefined;
     } else if (data.error === 'Machine name already in use. Choose a new name.') {
       trial = undefined;
       pairName.setCustomValidity(data.error);
@@ -820,12 +823,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       trial = {...trial, status: 'failed', found: diagnose(input, diagnosisContext()), saved: data.error ?? JSON.stringify(data.refused)};
     }
     render();
-  }
-  function saveServer() {
-    const server = trial.target;
-    if (!enrollGuard(server.machine, server.relay)) return;
-    post?.({poc_enroll: {target: server, approve_existing: tau('poc-approve-existing').checked, class_answer: tau('poc-class').value,
-      approve_maintained_access: tau('poc-approve-access').checked, ...(pairKeys && {key_index: pairKeys.key_index})}});
   }
   // A failure's one next step: a button that does it, or a command with its Copy button.
   // `act` does a button's action; the connect screen's by default.
@@ -852,8 +849,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   function pairAction(action, found) {
     // Try again asks the form first, so a cleared approval is never signed in with.
-    if (action === 'retry') { if (pairingForm.reportValidity()) connect(); }
-    else if (['copy-pair-command', 'repair', 'edit-details'].includes(action)) go('pair-connect');
+    if (action === 'retry') connect();
+    else if (['copy-pair-command', 'repair', 'edit-details'].includes(action)) {
+      if (action === 'copy-pair-command') askPairingKeys();
+      go('pair-connect');
+    }
     else if (action === 'relay-check') openRelayCheck(tau('poc-relay').value);
     else if (action === 'copy-details') copy(detailsText(found, trial?.saved), id('m13-diagnosis-status'), 'Copy failed.');
   }
@@ -1036,6 +1036,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       view = 'machine-detail';
     }
     if (store.page_error_step === 'machine' && (store.error || store.store_error)) {
+      if (enrollment && store.error === 'The key in the pairing command is out of date. Copy the command again and run it on the server.') {
+        askPairingKeys();
+        showPairCommand();
+        view = 'pair-connect';
+      }
       enrollment = pendingRoute = undefined;
       if (trial?.status === 'passed') trial = undefined;
     }
@@ -1546,6 +1551,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     render();
   }
   function workerChanged() {
+    if (trial?.status === 'testing') clearTrial();
     const affected = new Set([...pointRequests.values()].map(item => item.machine));
     pointRequests.clear();
     deviceRequests.clear();

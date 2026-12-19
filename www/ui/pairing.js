@@ -5,7 +5,7 @@ const hostName = name => name.length <= 253 &&
 
 // A pairing code's fields: v1 carries the connection, v2 adds whether the command authorized this
 // device's key and whether passwordless sudo works. `facts` is null for a v1 code.
-function readPairingCode(code) {
+export function readPairingCode(code) {
   code = code.trim();
   const version = code.startsWith('farseed-pair-v2:') ? 2 : code.startsWith('farseed-pair-v1:') ? 1 : 0;
   if (!version || code.length > 1024) throw Error('Invalid pairing code');
@@ -38,17 +38,16 @@ function readPairingCode(code) {
 }
 
 export const parsePairingCode = code => readPairingCode(code).fields;
-export const pairingCodeFacts = code => readPairingCode(code).facts;
 
 // The pairing script, pinned to a commit of the main branch (no release tag exists yet) and to
 // its SHA-256, which the page shows. The command checks the download before running it.
 // A change to scripts/pair-machine.sh needs a new pin: commit the script, then point both here.
 export const pairScriptPin = {
-  commit: '1fe82c21fd0b67869afea697c11c24f89576e7af',
-  sha256: 'b233a7e7199002a446891f5b4f88a70c8063d7b506b9fda98e7ad4a69471ad06',
+  commit: '8c9d3a5008613cb4791a4a0ed15360e9b5b07664',
+  sha256: '456d33245ccfcb5591b3b808fa6fd5e195a3e6b69bfdafb1c7ec2f19949cf0db',
 };
 const pairScriptUrl = `https://raw.githubusercontent.com/douglaz/farseed/${pairScriptPin.commit}/scripts/pair-machine.sh`;
-const pairScript = `curl -fsSL ${pairScriptUrl} -o farseed-pair.sh && echo '${pairScriptPin.sha256}  farseed-pair.sh' | sha256sum -c - && sh farseed-pair.sh`;
+const pairScript = `(dir=$(mktemp -d) && trap 'rm -f -- "$dir/farseed-pair.sh"; rmdir -- "$dir"' 0 && cd "$dir" && curl -q -fsSL ${pairScriptUrl} -o farseed-pair.sh && echo '${pairScriptPin.sha256}  farseed-pair.sh' | sha256sum -c - && sh farseed-pair.sh`;
 
 // The command to run on the server. `key` is this device's tagged authorized_keys line, which the
 // command adds; with `nat` it also names the relay and the server's name there. `missing` says what
@@ -57,18 +56,18 @@ export function pairCommand(nat, key) {
   const authorize = /^ssh-ed25519 [A-Za-z0-9+/]{68} # farseed:[a-z0-9][a-z0-9-]{0,31}:SHA256:[A-Za-z0-9+/]{43}$/.test(key ?? '')
     ? ` --authorize '${key}'` : '';
   const waiting = authorize ? undefined : 'Preparing this phone’s key…';
-  if (!nat) return {text: `${pairScript}${authorize}`, missing: waiting};
+  if (!nat) return {text: `${pairScript}${authorize})`, missing: waiting};
   const relay = nat.relay.trim(), target = nat.target.trim().toLowerCase();
   const [name, port, ...rest] = target.split(':');
   const missing = !validRelayUrl(relay) ? 'Enter your relay address first. It looks like wss://relay.example.org/ and ends in /.'
     : rest.length || !hostName(name) || !/^[1-9][0-9]{0,4}$/.test(port ?? '22') || Number(port ?? 22) > 65535
       ? 'Enter a server name such as home-lab:22.' : waiting;
-  return {text: `${pairScript}${authorize} --relay ${validRelayUrl(relay) ? relay : 'wss://relay.example.org/'} --target ${missing && missing !== waiting ? 'home-lab:22' : `${name}:${port ?? 22}`}`, missing};
+  return {text: `${pairScript}${authorize} --relay ${validRelayUrl(relay) ? relay : 'wss://relay.example.org/'} --target ${missing && missing !== waiting ? 'home-lab:22' : `${name}:${port ?? 22}`})`, missing};
 }
 
 // The read-only server check, with this server's relay when it has one.
 export function checkCommand(relay) {
-  return `${pairScript} --check${validRelayUrl(relay) ? ` --relay ${relay}` : ''}`;
+  return `${pairScript} --check${validRelayUrl(relay) ? ` --relay ${relay}` : ''})`;
 }
 
 // What stopped a connection on its way to a server, from the failure table, or nothing when the
@@ -107,7 +106,7 @@ export function connectionProblem(reason, target = {}, relayKey) {
 // path of plain segments ending in /, with no user, query, fragment, escapes or dot segments.
 export function validRelayUrl(text) {
   if (typeof text !== 'string' || text.length > 2048 || !text.endsWith('/') || /[^A-Za-z0-9_.:/-]/.test(text)) return false;
-  const match = /^wss:\/\/([^/:]+)(?::([0-9]{1,5}))?(\/.*)$/.exec(text);
+  const match = /^wss:\/\/([^/:]+)(?::([1-9][0-9]{0,4}))?(\/(?:[A-Za-z0-9_.-]+\/)*)$/.exec(text);
   if (!match) return false;
   const [, name, port, path] = match;
   return hostName(name) &&

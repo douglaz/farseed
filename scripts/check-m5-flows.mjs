@@ -310,8 +310,8 @@ const scenarios = {
     const blob = 'AAAAC3NzaC1lZDI1NTE5AAAAI' + 'B'.repeat(43);
     const tagged = `ssh-ed25519 ${blob} # farseed:device-abcdef:SHA256:${'C'.repeat(43)}`;
     message({pairing_keys: {request: asked.request, generation: '1', keys: {key_index: 3, authorized_keys: `ssh-ed25519 ${blob}`, tagged, relay_pubkey: 'ab'.repeat(32)}}});
-    check(/^curl -fsSL https:\/\/raw\.githubusercontent\.com\/douglaz\/farseed\/[0-9a-f]{40}\/scripts\/pair-machine\.sh -o farseed-pair\.sh && echo '[0-9a-f]{64}  farseed-pair\.sh' \| sha256sum -c - && sh farseed-pair\.sh --authorize '/.test(command())
-      && command().endsWith(`--authorize '${tagged}'`) && !visible(q('#m7-pair-relay')), `direct SSH: a pinned, checked script that authorizes this phone: ${command()}`);
+    check(/curl -q -fsSL https:\/\/raw\.githubusercontent\.com\/douglaz\/farseed\/[0-9a-f]{40}\/scripts\/pair-machine\.sh -o farseed-pair\.sh && echo '[0-9a-f]{64}  farseed-pair\.sh' \| sha256sum -c - && sh farseed-pair\.sh --authorize '/.test(command())
+      && command().endsWith(`--authorize '${tagged}')`) && !visible(q('#m7-pair-relay')), `direct SSH: a pinned, checked script that authorizes this phone: ${command()}`);
     check(q('#m13-script-sum').textContent === command().match(/echo '([0-9a-f]{64})/)[1], 'the page shows the checksum the command checks');
     check(q('#m13-relay-entry').textContent.includes(`pubkey = "${'ab'.repeat(32)}"`), 'the relay entry names this phone’s relay key');
     tap('[name=pair-reach][value=nat]');
@@ -322,12 +322,12 @@ const scenarios = {
       type('#m7-pair-relay', address);
       type('#m7-pair-target', name);
       tap('#m2-copy-pair-command');
-      check(q('#m2-pair-copy-status').textContent.includes(advice) && command().endsWith(' --relay wss://relay.example.org/ --target home-lab:22'),
+      check(q('#m2-pair-copy-status').textContent.includes(advice) && command().endsWith(' --relay wss://relay.example.org/ --target home-lab:22)'),
         `unusable ${advice} is explained and never put in the command`);
     }
     type('#m7-pair-relay', 'wss://relay.example.net:8443/farseed/');
     type('#m7-pair-target', 'Den-Lab');
-    check(command().endsWith(`--authorize '${tagged}' --relay wss://relay.example.net:8443/farseed/ --target den-lab:22`), 'the command names the relay and the server');
+    check(command().endsWith(`--authorize '${tagged}' --relay wss://relay.example.net:8443/farseed/ --target den-lab:22)`), 'the command names the relay and the server');
     expect('pair-connect', 'behind NAT, filled in');
     tap('[name=pair-reach][value=direct]');
     const relay = q('#tau-poc-relay');
@@ -397,10 +397,18 @@ const scenarios = {
     check(trials() === before, `Try again with the sign-in approval cleared sends nothing: ${trials() - before}`);
     tap('#tau-poc-approve-access');
     tap('#m13-connect');
-    message({pair_trial: {request: tested().request, generation: '1', health: {checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 12, cores: 2,
-      mem_total: 2048, mem_available: 1024, disk_total: 100, disk_available: 60, uptime_secs: 3600, units: [], failed_units: []}}});
+    const passed = {pair_trial: {generation: '1', key_index: 4, health: {checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 12, cores: 2,
+      mem_total: 2048, mem_available: 1024, disk_total: 100, disk_available: 60, uptime_secs: 3600, units: [], failed_units: []}}};
+    const discarded = tested().request;
+    tap('#m4-back');
+    message({pair_trial: {...passed.pair_trial, request: discarded}});
+    check(saves() === 0, 'a result that arrives after leaving confirmation cannot save');
+    tap('#m4-pair-next');
+    tap('#m13-connect');
+    check(tested().request !== discarded, 'a new test may start after going back');
+    message({pair_trial: {...passed.pair_trial, request: tested().request}});
     const enrollment = posted().map(item => item?.poc_enroll ?? item?.request?.poc_enroll).filter(Boolean).at(-1);
-    check(enrollment?.target?.machine === 'paired-a' && enrollment.key_index === 3, `a passed test saves the server with the command's key: ${JSON.stringify(enrollment)}`);
+    check(enrollment?.target?.machine === 'paired-a' && enrollment.key_index === 4, `a passed test saves the server with the tested key: ${JSON.stringify(enrollment)}`);
     send({...report, poc_targets: [{...machine, machine: 'paired-a', relay: 'wss://default.example/'}]});
     expect('machine-detail', 'the server page after pairing');
     check(q('#m4-step').textContent === 'Step 3 of 3', 'step 3 of 3 on the server page');
@@ -437,6 +445,7 @@ const scenarios = {
       check(paste(diag) === cause, `${JSON.stringify(diag)} reads as ${cause}`);
       expect('pair-connect', `check result ${cause}`);
     }
+    check(paste({os_like: {toString: false}}) === 'invalid', 'a malformed diagnostic field is refused');
     paste({disk_used: 95});
     check(visible(q('#m13-diag-next pre')) && q('#m13-diag-title').textContent === 'Your server’s disk is almost full.', 'the cause comes with its command');
     q('#m13-diag-code').value = 'farseed-diag-v1:nope';

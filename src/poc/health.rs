@@ -273,7 +273,7 @@ pub async fn poc_trial(request: String) -> Result<String, wasm_bindgen::JsValue>
             user: record.user.clone(),
             stored: false,
         };
-        let (name, session) = {
+        let (name, session, key_index) = {
             let local = local();
             let mut writer = local.lock().await;
             continuation.check()?;
@@ -315,7 +315,7 @@ pub async fn poc_trial(request: String) -> Result<String, wasm_bindgen::JsValue>
                     }
                     Observation::Failed(_) => serde_json::json!({"refused": {"cause": "reading"}}),
                     observation => {
-                        serde_json::json!({"health": Reading::from_observation(now(), &observation)})
+                        serde_json::json!({"health": Reading::from_observation(now(), &observation), "key_index": key_index})
                     }
                 }
             }
