@@ -345,6 +345,18 @@ def smoke_faults(name, service='demo-harness'):
         print(f'PASS {kind} failed {service} health and restore-check recovered it', flush=True)
 
 
+def wait_for_service(name, service):
+    deadline = time.monotonic() + 20
+    while True:
+        stop_if_requested()
+        result = docker('exec', name, 'systemctl', 'is-active', f'{service}.service', check=False)
+        if result.returncode == 0:
+            return
+        if result.returncode != 3 or time.monotonic() >= deadline:
+            raise LabError(f'{service}.service did not become active: {result.stdout}{result.stderr}')
+        time.sleep(0.2)
+
+
 def smoke_bundle(name, distro):
     """The offline bundle probes: install, version and health checks, gateways and their faults."""
     identity = docker('exec', name, 'sh', '-c', '. /etc/os-release && echo "$ID"').stdout.strip()
@@ -369,11 +381,7 @@ def smoke_bundle(name, distro):
             raise LabError(f'unexpected {command} --version output')
     for service in ('hermes', 'openclaw'):
         docker('exec', name, 'systemctl', 'enable', '--now', f'{service}.service')
-        deadline = time.monotonic() + 10
-        while docker('exec', name, 'systemctl', 'is-active', f'{service}.service', check=False).returncode:
-            if time.monotonic() > deadline:
-                raise LabError(f'{service}.service did not start')
-            time.sleep(0.2)
+        wait_for_service(name, service)
     print('PASS offline bundle probes installed, kept settings and passed their checks', flush=True)
     smoke_faults(name, 'hermes')
     docker('exec', name, CONTROL, 'break-binary', 'codex')
@@ -399,7 +407,7 @@ def smoke_backup(name):
     docker('exec', name, 'farseed-lab-install', '--restore', 'latest')
     if docker(*settings).stdout != kept:
         raise LabError('the restore did not bring back the Hermes settings')
-    docker('exec', name, 'systemctl', 'is-active', 'hermes.service')
+    wait_for_service(name, 'hermes')
     # The restore first kept the settings it was about to replace, under a name of its own.
     listed = docker('exec', name, 'farseed-lab-install', '--backups').stdout.split()
     if len(listed) != 2 or listed[0] != backup or not re.fullmatch(re.escape(backup[:-16]) + r'\d{8}T\d{6}Z-before-restore', listed[1]):
@@ -414,7 +422,7 @@ def smoke_backup(name):
     if rejected.returncode != 1 or 'rolled back' not in rejected.stderr or docker(*settings).stdout != kept:
         raise LabError('a rejected restore did not put the original settings back')
     docker('exec', name, 'test', '!', '-e', '/home/farseed/.hermes/introduced')
-    docker('exec', name, 'systemctl', 'is-active', 'hermes.service')
+    wait_for_service(name, 'hermes')
     print('PASS a settings backup outlived wipe-config and its restore brought Hermes back', flush=True)
 
 

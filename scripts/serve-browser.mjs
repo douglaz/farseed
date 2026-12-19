@@ -82,7 +82,7 @@ export function serveBrowserHarness(root, temp, children) {
     await once(socket, 'open');
     let sequence = 0;
     const issues = [];
-    let stoppedRelay;
+    let refusedRelaySockets = [];
     const calls = new Map();
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data), call = calls.get(message.id);
@@ -94,8 +94,8 @@ export function serveBrowserHarness(root, temp, children) {
       if (captureIssues && message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') issues.push('console error');
       if (captureIssues && message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
         const entry = message.params.entry;
-        const expected = stoppedRelay && entry.source === 'network' &&
-          entry.text === `WebSocket connection to '${stoppedRelay}' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED`;
+        const expected = entry.source === 'network' && refusedRelaySockets.some(url =>
+          entry.text === `WebSocket connection to '${url}' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED`);
         if (!expected) issues.push('browser error');
       }
     });
@@ -142,7 +142,7 @@ export function serveBrowserHarness(root, temp, children) {
       children.delete(browser);
       socket.close();
     };
-    return {call, sessionId, evaluate, invoke, wait, report, screen, close, issues, expectRelayRefusals: url => { stoppedRelay = url; }, tap, click: selector => invoke(s => document.querySelector(s).click(), selector)};
+    return {call, sessionId, evaluate, invoke, wait, report, screen, close, issues, expectRelayRefusals: (urls = []) => { refusedRelaySockets = urls; }, tap, click: selector => invoke(s => document.querySelector(s).click(), selector)};
   }
 
   return {startServe, stopServe, browserFor};

@@ -1024,7 +1024,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function askDevices(ask, machineName) {
     const request = crypto.randomUUID();
     deviceRequests.set(request, {kind: ask.kind, machine: machineName,
-      ...(signsIn(ask.kind) && {held: ask}), ...(ask.kind === 'inspect' && {code: ask.code})});
+      ...(signsIn(ask.kind) && {held: ask}),
+      ...(ask.kind === 'inspect' && {code: ask.code}), ...(ask.kind === 'preview' && {list: ask.list})});
     if (signsIn(ask.kind)) pumpDevices();
     else post?.({devices: {ask, request}});
     return request;
@@ -1073,7 +1074,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         }
       }
     } else if (asked.kind === 'preview') {
-      requestList = data.preview ? {servers: data.preview} : {error: said(data, 'This server list could not be read.')};
+      requestList = data.preview ? {servers: data.preview, list: asked.list} : {error: said(data, 'This server list could not be read.')};
     } else if (asked.kind === 'adopt') {
       requestList = {...requestList, adopted: !data.error, error: data.error};
     } else if (asked.kind === 'request') {
@@ -1249,8 +1250,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     render();
   });
   id('m12-request-save').addEventListener('click', () => {
-    if (devicesBusy()) return;
-    askDevices({kind: 'adopt', list: id('m12-request-list').value});
+    if (!requestList?.list || devicesBusy()) return;
+    askDevices({kind: 'adopt', list: requestList.list});
     render();
   });
   id('m12-request-make').addEventListener('click', () => {

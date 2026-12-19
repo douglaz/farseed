@@ -106,12 +106,13 @@ async function day2(lab, page, machine, distro, faults) {
   const healthy = ids.filter(id => !broken.includes(id));
   const withdrawn = Object.fromEntries(ids.map(id => [id, broken.includes(id) ? '' : verified[id]]));
   const untouched = fileStates(machine, healthy);
-  for (const [kind, tool] of faults) machine.fault(kind, tool);
-  const kept = backups(machine);
-
+  // Open Check health while the server is healthy, then inject faults before starting it.
+  // A free read after a fault can legitimately replace this action with Diagnose & fix.
   let previous = await lab.taskIds(distro, health);
   await page.tap('[data-maintenance=health]');
   await page.screen('installing');
+  for (const [kind, tool] of faults) machine.fault(kind, tool);
+  const kept = backups(machine);
   const checked = lab.newTask(distro, health, previous);
   await startUntil(distro, checked, `${distro}: the health check did not complete`);
   const found = await page.evaluate(checked);

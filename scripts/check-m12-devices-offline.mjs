@@ -147,7 +147,10 @@ await withBundleLab('m12-devices-offline', async lab => {
   // The network is cut too: the task pauses with its reason and nothing is sent again.
   assert.deepEqual(page.issues, [], 'no page errors before the cut');
   await relay.stopRelay();
-  page.expectRelayRefusals(relay.url);
+  page.expectRelayRefusals(Object.values(servers).map(({target}) => {
+    const [host, port] = target.split(':');
+    return new URL(`v1/tcp/${host}/${port}`, relay.url).href;
+  }));
   await wait(`${lab.taskFor('alpha', install)}?.pause_reason?.startsWith(${JSON.stringify(unreachable)})`, 'The task did not pause as unreachable', 300000);
   run('docker', [...docker, 'unpause', alpha.machine.container]);
   alpha.machine.inside(['rm', '-f', '/run/dev-lab/slow-start']);
