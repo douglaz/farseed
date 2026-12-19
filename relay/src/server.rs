@@ -37,9 +37,51 @@ const DIAL_LIMIT: usize = 8;
 const CONNECTOR_GRACE: Duration = Duration::from_secs(5);
 /// The largest request head read while telling a health check from a WebSocket upgrade.
 const HEAD_LIMIT: usize = 16 * 1024;
-const HEALTHY: &[u8] =
-    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 3\r\n\
-Cache-Control: no-store\r\nConnection: close\r\n\r\nok\n";
+/// The health answer. Its `Date` header is the relay's clock, which a server's check compares
+/// with its own: a connector whose clock is off is refused.
+fn healthy(now: std::time::SystemTime) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 3\r\n\
+Cache-Control: no-store\r\nDate: {}\r\nConnection: close\r\n\r\nok\n",
+        http_date(now)
+    )
+    .into_bytes()
+}
+
+/// An HTTP date (RFC 9110 IMF-fixdate), such as `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn http_date(now: std::time::SystemTime) -> String {
+    let secs = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
+    // The civil date of a day count (Howard Hinnant's days-to-date algorithm).
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{}, {day:02} {} {year} {:02}:{:02}:{:02} GMT",
+        WEEKDAYS[days.rem_euclid(7) as usize],
+        MONTHS[(month - 1) as usize],
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
 
 #[derive(Default)]
 struct DialPace(VecDeque<Instant>);
@@ -156,7 +198,9 @@ async fn answer_health(mut stream: Box<dyn Io>, prefix: &str) -> Option<Box<dyn 
         }
     }
     if is_health_check(&head, prefix) {
-        let _ = stream.write_all(HEALTHY).await;
+        let _ = stream
+            .write_all(&healthy(std::time::SystemTime::now()))
+            .await;
         let _ = stream.shutdown().await;
         return None;
     }
@@ -660,6 +704,18 @@ enum Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_dates_are_http_dates() {
+        let at = |secs| http_date(std::time::UNIX_EPOCH + Duration::from_secs(secs));
+        assert_eq!(at(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(at(784_111_777), "Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(at(951_782_400), "Tue, 29 Feb 2000 00:00:00 GMT");
+        assert_eq!(at(1_798_761_599), "Thu, 31 Dec 2026 23:59:59 GMT");
+        let answer = String::from_utf8(healthy(std::time::UNIX_EPOCH)).unwrap();
+        assert!(answer.contains("\r\nDate: Thu, 01 Jan 1970 00:00:00 GMT\r\n"));
+        assert!(answer.ends_with("\r\n\r\nok\n"));
+    }
 
     #[test]
     fn dial_window_expires_each_attempt_independently() {
