@@ -76,7 +76,7 @@ export function checkCommand(relay) {
 // `check` opens the relay's health page, where the operator can see it.
 const pills = {
   'relay-unreachable': 'Relay unreachable', clock: 'Relay access needed', 'relay-key': 'Relay access needed',
-  'relay-destination': 'Relay route missing', 'server-offline': 'Server offline', paced: 'Relay busy',
+  'relay-destination': 'Server offline', 'server-offline': 'SSH not answering', paced: 'Relay busy',
   'relay-protocol': 'Relay refused', 'host-key': 'Check fingerprint', 'key-refused': 'Sign-in refused',
   stalled: 'Connection lost', connection: 'Connection lost',
 };

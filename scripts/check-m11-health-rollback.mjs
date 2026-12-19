@@ -496,9 +496,9 @@ await withBundleLab('m11-rollback', async lab => {
   pass('a connection cut mid-rollback converged on Rolled back · verified from the recorded job, with the step sent once');
 
   const final = await lab.finish();
-  assert.equal(final.model_requests, requests, 'every model request belongs to the three bundle installs');
+  assert.equal(final.model_requests, requests + lab.keyTests(), 'every model request belongs to the three bundle installs or the key test');
   await relay.stop();
-  pass(`restore points, rollback, undo and pruning asked the model nothing (${final.model_requests} requests, all from the installs) and cost 0 sat`);
+  pass(`restore points, rollback, undo and pruning asked the model nothing (${final.model_requests} requests, all from the installs and the key test) and cost 0 sat`);
 });
 
 await checkTeardowns(import.meta.url);

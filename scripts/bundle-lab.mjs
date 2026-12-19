@@ -429,7 +429,9 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await page.tap('#m2-existing');
   }
 
-  // A paired machine ready to start its first goal; the first one turns on the operator's own AI.
+  // A paired machine ready to start its first goal; the first one turns on the operator's own AI,
+  // which the page tests with one model turn (`keyTests` counts them).
+  let keyTests = 0;
   async function addMachine(code, machine, relayUrl) {
     await connectScreen();
     await pair(code, machine, relayUrl);
@@ -439,6 +441,7 @@ function createLab(scratch, children, ownLabel, checkActive) {
       await page.tap('#v1-choose-own');
       await page.screen('ai-own');
       await sendInferenceKey();
+      keyTests++;
     }
     await page.screen('installing');
   }
@@ -530,5 +533,5 @@ function createLab(scratch, children, ownLabel, checkActive) {
   }
 
   return {scratch, labels: ['--label', `${label}=1`, '--label', ownLabel], machine, certificate, connectorKey, startRelay, openPage, secondPage, publicKeys, deviceLine, confirm, pair, connectScreen, addMachine, startUntil, approveUntil, wait, taskFor,
-    taskIds, newTask, endSession, toolPills, enterInferenceKey, unlock, guard, finish};
+    taskIds, newTask, endSession, toolPills, enterInferenceKey, unlock, guard, finish, keyTests: () => keyTests};
 }

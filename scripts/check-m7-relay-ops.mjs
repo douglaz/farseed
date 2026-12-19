@@ -55,7 +55,8 @@ await withBundleLab('m7-relay-ops', async lab => {
   await relay.stopAgent();
   const installed = lab.newTask('home', install, []);
   await startUntil('home', "document.querySelector('#m7-connection-help').checkVisibility()", 'No explanation for an offline connector');
-  await explains('Server offline', `start farseed-relay agent with --target ${target}`);
+  await explains('Server offline', 'start its farseed-relay agent with the same --target');
+  assert.ok((await page.evaluate('document.body.innerText')).includes(`destinations = ["${target}"]`), 'the entry names this server');
   pass('an offline connector is named with its next step');
   await relay.startAgent(route);
   await resume();
@@ -77,7 +78,7 @@ await withBundleLab('m7-relay-ops', async lab => {
   await page.tap('[data-maintenance=health]');
   await page.screen('installing');
   await startUntil('home', "document.querySelector('#m7-connection-help').checkVisibility()", 'No explanation for a stopped relay');
-  await explains('Relay unreachable', 'open the relay check');
+  await explains('Relay unreachable', 'Open the relay check, the relay’s /healthz page');
   const check = await page.evaluate("document.querySelector('[data-relay-check]').href");
   assert.equal(check, relay.url.replace('wss:', 'https:') + 'healthz');
   // The browser itself logs each WebSocket a stopped relay refused; nothing else may fail.

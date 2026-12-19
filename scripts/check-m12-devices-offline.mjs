@@ -319,9 +319,9 @@ await withBundleLab('m12-devices-offline', async lab => {
   pass('A revoked B at once on alpha and on beta once it was back; B is refused on both, and untagged lines are byte-identical');
 
   const final = await lab.finish();
-  assert.equal(final.model_requests, beta.requests * 2, 'every model request belongs to the two installs');
+  assert.equal(final.model_requests, beta.requests * 2 + lab.keyTests(), 'every model request belongs to the two installs or the key test');
   await relay.stop();
-  pass(`devices, re-pair, rotation and the offline drill asked the model ${final.model_requests} times, for the two installs only, and cost 0 sat`);
+  pass(`devices, re-pair, rotation and the offline drill asked the model ${final.model_requests} times, for the two installs and the key test only, and cost 0 sat`);
 });
 
 await checkTeardowns(import.meta.url);

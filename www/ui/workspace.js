@@ -407,8 +407,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const full = fullTasks(name);
       const backup = [latestBackup(full), known(name).backup].filter(Boolean).sort().at(-1);
       const route = pendingRoute?.name === name ? pendingRoute.route : known(name).route;
-      const entry = {tools: Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how])), ...(backup && {backup}), ...(route && {route}),
-        ...(known(name).health && {health: known(name).health})};
+      const tools = Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how]));
+      // A reading from before a service was proven cannot say whether it runs: it is read again.
+      const health = Object.entries(tools).some(([id, how]) => how === 'service' && known(name).tools[id] !== 'service') ? undefined : known(name).health;
+      const entry = {tools, ...(backup && {backup}), ...(route && {route}), ...(health && {health})};
       if (JSON.stringify(entry) === JSON.stringify(known(name))) continue;
       changed = true;
       fleet.known.set(name, entry);
@@ -2107,7 +2109,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
     const rows = id('m2-progress').children;
     rows[1].firstChild.textContent = ({repair: 'Repair ', backup: 'Back up ', restore: 'Restore '})[action] ?? 'Install ';
-    const problem = session && !latest?.verdict ? connectionProblem(latest?.pause_reason, target(machine)) : undefined;
+    const problem = session && !latest?.verdict ? connectionProblem(latest?.pause_reason, target(machine), pairKeys?.relay_pubkey) : undefined;
+    // The relay entry to copy names this phone's relay key, which the worker reads once per unlock.
+    if (['relay-key', 'relay-destination'].includes(problem?.id) && !pairKeys && !keysRequest) askPairingKeys();
     const statuses = [
       // Green only once the server has answered this phone.
       problem ? [problem.pill, problem.tone]

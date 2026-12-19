@@ -8,7 +8,7 @@ The same causes come from the page and from the server check, `sh farseed-pair.s
 
 The relay is not running, its address is wrong, its certificate is invalid or expired, or this phone is offline.
 
-**Next step:** Open the relay check. Open https://<relay>/healthz in this browser. "ok" means the relay works; a certificate warning means its certificate needs renewing.
+**Next step:** Open the relay check. Open the relay check, the relay’s /healthz page, in this browser. "ok" means the relay works; a certificate warning means its certificate needs renewing.
 
 Details: The relay WebSocket did not open or closed before its verdict. Browsers do not say why, so the relay check shows it.
 
@@ -70,7 +70,7 @@ Lab fault: device key not enrolled at the relay.
 
 A server at home has no farseed-relay agent connected to the relay, or the relay’s configuration does not list this server for this phone.
 
-**Next step:** Copy the relay entry. For a server at home, first check that its farseed-relay agent runs (the server check says). Otherwise add the server to this phone’s entry and restart the relay.
+**Next step:** Copy the relay entry. For a server at home, start its farseed-relay agent with the same --target first: the server check says whether it runs. Otherwise add the server to this phone’s entry and restart the relay.
 
 ```toml
 [[client]]
