@@ -56,6 +56,7 @@ async function observe(tls, settings) {
     ['/ui/goals.js', ['ui/goals.js', 'text/javascript']],
     ['/ui/pairing.js', ['ui/pairing.js', 'text/javascript']],
     ['/ui/recipes.js', ['ui/recipes.js', 'text/javascript']],
+    ['/ui/voice.js', ['ui/voice.js', 'text/javascript']],
     ['/worker.js', ['worker.js', 'text/javascript']],
     ['/pkg/tau_web.js', ['pkg/tau_web.js', 'text/javascript']],
     ['/pkg/tau_web_bg.wasm', ['pkg/tau_web_bg.wasm', 'application/wasm']],
