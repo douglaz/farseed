@@ -165,11 +165,17 @@ if [ "$check" = 1 ]; then
             [ -z "$ca_file" ] || set -- "$@" --cacert "$ca_file"
             status=0
             headers=$(curl "$@" "$url" 2>/dev/null) || status=$?
+            # A proxy in front of a stopped relay still answers, with another status than 200.
+            code=$(printf '%s\n' "$headers" | tr -d '\r' | sed -n '1s/^HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p')
+            [ "$status" != 0 ] || [ "$code" = 200 ] || status=22
             case $status in
                 0) tls='"ok"'; report PASS "secure connection to the relay at $authority" ;;
                 35 | 51 | 58 | 59 | 60 | 77 | 83 | 90 | 91)
                     tls='"cert"'
                     report FAIL "relay certificate" "the relay's TLS certificate is invalid or expired; renew it on the relay" ;;
+                22)
+                    tls='"unreachable"'
+                    report FAIL "connection to the relay" "$authority answered HTTP ${code:-without a status} instead of the relay's ok; check farseed-relay serve runs behind it" ;;
                 *)
                     tls='"unreachable"'
                     report FAIL "connection to the relay" "$authority did not answer; check the relay is running and this server can reach it" ;;

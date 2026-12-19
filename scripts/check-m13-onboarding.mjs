@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {chmod, mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
+import {createServer as createHttpsServer} from 'node:https';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
 import {checkTeardowns, pass, relayBinary, root, runCheck, teardownCase, withBundleLab} from './bundle-lab.mjs';
@@ -397,11 +398,18 @@ await withBundleLab('m13-onboarding', async lab => {
   const down = hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
   assert.equal(down.tls, 'unreachable');
   assert.equal(diagnose({diag: {...good, tls: down.tls}}).id, 'relay-unreachable');
+  // A proxy still answering for the stopped relay, with its certificate and a 502.
+  const proxy = createHttpsServer({key: await readFile(join(lab.scratch, 'relay-key.pem')), cert: await readFile(join(lab.scratch, 'relay-cert.pem'))},
+    (request, response) => { response.writeHead(502); response.end(); });
+  await new Promise(done => proxy.listen(new URL(relay.url).port, '127.0.0.1', done));
+  const proxied = hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
+  await new Promise(done => proxy.close(done));
+  assert.equal(proxied.tls, 'unreachable', 'a proxy’s 502 is not the relay');
   await relay.restartRelay();
   mapped('certificate invalid or expired', 'server check on this computer: relay-certificate');
   mapped('clock skew', 'server check on this computer: clock');
   mapped('relay unreachable', 'server check on this computer: relay-unreachable');
-  pass('the check reads an untrusted relay certificate, a clock an hour off and a stopped relay');
+  pass('the check reads an untrusted relay certificate, a clock an hour off, a stopped relay and a proxy answering for it');
 
   // 6. An older code still pairs once the key is on the server.
   const line = /--authorize '([^']+)'/.exec(await page.evaluate("document.querySelector('#m2-pair-command').textContent"))[1];
