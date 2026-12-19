@@ -54,7 +54,9 @@ await withBundleLab('m10-restore', async lab => {
   const route = {target, sshPort: machine.sshPort, key: await lab.connectorKey(binary, 'alpha')};
   await lab.certificate();
   const {page, keys} = await lab.openPage(machine, 'distros');
-  const relay = await lab.startRelay(binary, keys.relay_pubkey, [route]);
+  // A second address, answered by the same machine until its connector stops for good.
+  const relay = await lab.startRelay(binary, keys.relay_pubkey,
+    [route, {target: 'spare-lab:22', sshPort: machine.sshPort, key: await lab.connectorKey(binary, 'spare')}]);
   const relayHost = new URL(relay.url).host;
   const text = selector => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
   const shown = selector => page.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.checkVisibility())`);
@@ -93,9 +95,10 @@ await withBundleLab('m10-restore', async lab => {
   const notReloaded = async what => assert.equal(await page.evaluate('window.sameDocument === true'), true, `${what}: the page was reloaded`);
 
   // 1. A server behind the relay, with its tools installed and verified.
-  await lab.addMachine(machine.pairCode(target.split(':')[0], '--relay', relay.url), 'alpha', relay.url);
+  await lab.pair(line => machine.pairCode('spare-lab', '--authorize', line, '--relay', relay.url), 'spare', relay.url);
+  await relay.stopAgent();
+  await lab.addMachine(line => machine.pairCode(target.split(':')[0], '--authorize', line, '--relay', relay.url), 'alpha', relay.url);
   const original = await lab.publicKeys('alpha');
-  machine.inside(['lab-control', 'install-key'], original.authorized_keys + '\n');
   const authorized = machine.inside(['cat', '/home/farseed/.ssh/authorized_keys']);
   const installed = lab.newTask('alpha', install, []);
   await startUntil('alpha', installed, 'alpha: the bundle install did not complete');
@@ -267,10 +270,10 @@ await withBundleLab('m10-restore', async lab => {
     'the restored vault is open and owes no backup ceremony');
   const uncheckedTools = 'No AI tools verified yet';
   await lab.wait(`document.querySelector('[data-machine-name="alpha"] .health')?.dataset.health === 'ok' &&
-    document.querySelector('[data-machine-name="relay-enrollment"] .health')?.dataset.health === 'unreachable'`,
+    document.querySelector('[data-machine-name="spare"] .health')?.dataset.health === 'unreachable'`,
     'Home did not check the restored servers');
   assert.deepEqual(await cards(), {
-    'relay-enrollment': {health: 'Unreachable', tools: uncheckedTools, reach: before['relay-enrollment'].reach},
+    spare: {health: 'Unreachable', tools: uncheckedTools, reach: before.spare.reach},
     alpha: {health: 'Healthy', tools: uncheckedTools, reach},
   }, 'both restored servers are checked, and full tool verification is still available');
   assert.deepEqual([await shown('#m4-add'), await shown('#m10-restored-note'), await shown('#m10-export-prompt')], [false, true, false],
@@ -298,7 +301,7 @@ await withBundleLab('m10-restore', async lab => {
   assert.deepEqual(await lab.toolPills(), verified, 'every tool is verified again, live');
   await page.tap('#m4-back');
   await guard('home');
-  const after = {'relay-enrollment': {health: 'Unreachable', tools: uncheckedTools, reach: before['relay-enrollment'].reach}, alpha: before.alpha};
+  const after = {spare: {health: 'Unreachable', tools: uncheckedTools, reach: before.spare.reach}, alpha: before.alpha};
   assert.deepEqual(await cards(), after, 'the verified server is Healthy; the other is Unreachable');
   pass('the restored server was reached through the relay on its original pin and SSH key, and its tools verified live');
 

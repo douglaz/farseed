@@ -2,6 +2,7 @@ import {phoneSnapshot} from './layout-page.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {edgeCases, edgePaidInvoices, edgeSession, edgeFocusPending} from './edges-page.mjs';
+import {enrollFixture} from './enroll-fixture.mjs';
 export const creditCases = ['credit-restart-history','credit-approval-mint','credit-funding','credit-expiry','credit-failures','credit-key','credit-lock','credit-reload','credit-loss','credit-defaults','credit-defaults-invalid','credit-defaults-missing','credit-control-account','credit-control-key','credit-control-name','credit-lifecycle','credit-refusals','credit-account-write','credit-double-press','credit-late-lock','credit-late-end','credit-poll-bounds','credit-defaults-directory','credit-defaults-late','credit-mint-pause','credit-existing-balance','credit-defaults-urls','credit-defaults-relay','credit-defaults-overlap','credit-new-balance-failure','credit-resolved-history','credit-goal-drafts','credit-refresh-contention','credit-ensure-contention','credit-balance-loss-refresh','credit-balance-loss-mint',...['collection','verification'].flatMap(phase=>['refused','lost','wrong-cap'].map(mode=>`credit-mint-${phase}-${mode}`))];
 creditCases.push('credit-stop-during-mint','credit-byo-wake','credit-configure-admitted',...edgeCases);
 export const creditId = 'synthetic-credit-identity-482700';
@@ -462,7 +463,7 @@ export async function creditProof(c) {
   check(true,'pending top-up preserves existing credit across unlock while withholding another invoice');return;
  }
  if(name==='credit-funding'||name==='credit-failures'){check(true,'settlement reads balance and keeps account values out of page messages');return;}
- await invoke(info=>{for(const [id,value] of Object.entries({machine:'machine-a',relay:info.relay,profile:'v1',host:'127.0.0.1',port:info.port,user:'tracer',elevation:'none',pin:info.pin,class:'no'}))document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-approve-existing').checked=document.querySelector('#tau-poc-approve-access').checked=true;document.querySelector('#tau-poc-target-form').requestSubmit();},info);
+ await enrollFixture(invoke,info);
  await wait('fixtureReports.at(-1)?.poc_targets?.length===1');
  await invoke(endpoint=>{document.querySelector('#tau-poc-endpoint').value=endpoint;document.querySelector('#tau-poc-model').value='example-model';const goal=document.querySelector('[data-credit-goal]');goal.value='Install and check a small service';goal.dispatchEvent(new Event('input',{bubbles:true}));},inferenceEndpoint);
  if(name==='credit-goal-drafts'){

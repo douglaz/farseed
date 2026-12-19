@@ -180,8 +180,7 @@ await withBundleLab('m6-distros', async lab => {
   const relay = await lab.startRelay(binary, keys.relay_pubkey, routes);
   for (const [distro, profile] of Object.entries(matrix)) {
     const machine = machines[distro];
-    await lab.addMachine(machine.pairCode(`${distro}-lab`, '--relay', relay.url), distro, relay.url);
-    machine.inside(['lab-control', 'install-key'], (await lab.publicKeys(distro)).authorized_keys + '\n');
+    await lab.addMachine(line => machine.pairCode(`${distro}-lab`, '--authorize', line, '--relay', relay.url), distro, relay.url);
     const installed = lab.newTask(distro, install, []);
     await lab.startUntil(distro, installed, `${distro}: the bundle install did not complete`);
     const task = await page.evaluate(installed);

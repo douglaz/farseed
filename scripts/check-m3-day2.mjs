@@ -31,9 +31,13 @@ async function browserCheck() {
   assert.match(fixture.container, /^farseed-dev-lab-[a-f0-9]{12}$/);
   const inside = (args, input) => command('docker', [...docker, 'exec', '-i', fixture.container, ...args], input);
   const fault = action => command('scripts/dev-lab.sh', ['fault', fixture.container, action]);
-  const pairing = inside(['sh', '-s', '--', '--host', '192.0.2.10', '--user', 'farseed', '--host-key', '/run/dev-lab/host_key.pub'],
-    await readFile(join(root, 'scripts/pair-machine.sh')));
-  const expected = parsePairingCode(pairing);
+  const script = await readFile(join(root, 'scripts/pair-machine.sh'));
+  // A server's public host key is readable by its logins, who run the pairing command.
+  inside(['chmod', '755', '/run/dev-lab']);
+  // The pairing command as the login runs it, with this phone's tagged line when given.
+  const pair = (...args) => command('docker', [...docker, 'exec', '-i', '--user', 'farseed', '--env', 'HOME=/home/farseed', fixture.container,
+    'sh', '-s', '--', '--host', '192.0.2.10', '--host-key', '/run/dev-lab/host_key.pub', ...args], script);
+  const expected = parsePairingCode(pair());
   assert.equal(expected.pin, machineHostKey(fixture.key).fingerprint_sha256);
 
   const scratch = await mkdtemp(join(process.env.TMPDIR, 'm3-day2-'));
@@ -64,27 +68,29 @@ async function browserCheck() {
     await page.screen('home');
     await page.tap('#m2-existing');
     await page.screen('pair-connect');
-    const observed = await page.invoke((code, name) => {
+    const line = await wait("document.querySelector('#m2-pair-command').textContent.match(/--authorize '([^']+)'/)?.[1]", 'The pairing command holds no key');
+    const pairing = pair('--authorize', line);
+    const observed = await page.invoke(code => {
       const field = document.querySelector('#tau-poc-pairing-code');
       field.value = code;
       field.dispatchEvent(new Event('input', {bubbles: true}));
-      document.querySelector('#tau-poc-machine').value = name;
-      document.querySelector('#tau-poc-elevation').value = 'sudo -n';
       const value = part => document.querySelector('#tau-poc-' + part).value;
-      return {host:value('host'), port:Number(value('port')), user:value('user'), pin:value('pin')};
-    }, pairing, machine);
-    assert.deepEqual(observed, expected);
-    await page.tap('#m4-pair-next');
+      return {host:value('host'), port:Number(value('port')), user:value('user'), pin:value('pin'), elevation:value('elevation')};
+    }, pairing);
+    assert.deepEqual(observed, {...expected, elevation: 'sudo -n'}, 'the code fills the connection and the access it found');
     await page.screen('pair-confirm');
+    await page.invoke(name => { document.querySelector('#tau-poc-machine').value = name; }, machine);
     await page.tap('[name=poc-audience][value=no]');
     await page.tap('#tau-poc-approve-existing');
     await page.tap('#tau-poc-approve-access');
-    await page.tap('#tau-poc-target-form button[type=submit]');
+    await page.tap('#m13-connect');
     await wait("reports.at(-1)?.poc_targets?.some(t=>t.machine==='machine-a')",
       'Existing machine was not saved');
-    await page.screen('pair-goal');
-    await page.tap('#m4-pair-goal-next');
-    await page.screen('ai-credit');
+    await page.screen('machine-detail');
+    await page.tap('#m2-continue');
+    await page.screen('ai-gate');
+    await page.tap('#v1-choose-own');
+    await page.screen('ai-own');
     await page.invoke((url, value) => {
       document.querySelector('#tau-poc-endpoint').value = url;
       document.querySelector('#tau-poc-model').value = 'fixture-a';
@@ -93,9 +99,6 @@ async function browserCheck() {
     }, fixture.settings.chat_endpoint, fixture.inference);
     await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
     await page.screen('installing');
-    await page.tap(card + ' [data-m4-public-keys]');
-    const keys = await wait("reports.at(-1)?.poc_keys?.authorized_keys", 'No SSH public key for the enrolled machine');
-    inside(['/usr/local/bin/lab-control', 'install-key'], keys + '\n');
     await page.tap(start);
     await page.tap('[data-requirements-decision=approve]');
     const initial = await done(selectors.install);

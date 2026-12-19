@@ -92,10 +92,10 @@ await withBundleLab('m12-devices-offline', async lab => {
   // tagged line. The first install, on beta, is the measure for the interrupted one.
   for (const name of ['beta', 'alpha']) {
     const {machine, target} = servers[name];
-    await lab.addMachine(machine.pairCode(target.split(':')[0], '--relay', relay.url), name, relay.url);
-    const shown = await lab.publicKeys(name);
-    servers[name].own = shown.tagged;
-    machine.inside(['lab-control', 'install-key'], [...byHand, shown.tagged].join('\n') + '\n');
+    machine.inside(['lab-control', 'install-key'], byHand.join('\n') + '\n');
+    await lab.addMachine(line => machine.pairCode(target.split(':')[0], '--authorize', line, '--relay', relay.url), name, relay.url);
+    servers[name].own = (await lab.publicKeys(name)).tagged;
+    assert.equal(machine.inside(['cat', keysFile]), [...byHand, servers[name].own].join('\n'), 'the pairing command only appended this phone’s line');
     servers[name].untagged = untagged(machine);
     if (name === 'alpha') break;
     await lab.startUntil(name, lab.newTask(name, install, []), 'beta: the install did not complete');

@@ -31,15 +31,15 @@ await withBundleLab('m5-bundle', async lab => {
   const {page, keys: relayKeys} = await lab.openPage(machine, '1');
   const {url: relayUrl, relay, stop} = await lab.startRelay(binary, relayKeys.relay_pubkey, [{target, sshPort: machine.sshPort, key}]);
 
-  const pairing = pairCode('home-lab', '--relay', relayUrl);
-  const expected = parsePairingCode(pairing);
+  const pairing = line => pairCode('home-lab', '--authorize', line, '--relay', relayUrl);
+  const expected = parsePairingCode(pairCode('home-lab', '--relay', relayUrl));
   assert.deepEqual(expected, {host: 'home-lab', port: 22, user: 'farseed', pin: machineHostKey(hostKey).fingerprint_sha256, relay: relayUrl});
   const wrongPairing = 'farseed-pair-v1:' + Buffer.from(JSON.stringify({...expected, pin: machineHostKey(otherKey).fingerprint_sha256}))
     .toString('base64url');
   await lab.addMachine(pairing, 'machine-a', relayUrl);
   const keys = await lab.publicKeys('machine-a');
   assert.equal(keys.relay_pubkey, relayKeys.relay_pubkey);
-  inside(['/usr/local/bin/lab-control', 'install-key'], keys.authorized_keys + '\n');
+  assert.equal(inside(['cat', '/home/farseed/.ssh/authorized_keys']), keys.tagged, 'the pairing command authorized the saved key');
 
   pass('the connector registered home-lab:22 with its own key; the relay has no direct route');
 
@@ -92,17 +92,16 @@ await withBundleLab('m5-bundle', async lab => {
     assert.equal(logs.status, 0, 'reading the disposable sshd logs');
     return (logs.stdout + logs.stderr).split('\n').filter(line => line.includes('Accepted publickey')).length;
   };
-  await lab.addMachine(wrongPairing, 'machine-pin', relayUrl);
+  await lab.connectScreen();
   // Passing Home read machine-a's health on its own saved pin; that login is counted first.
-  await wait("!document.querySelector('#m2-home-machines [data-checking]')", 'A health read stayed open');
+  await wait("!document.querySelector('[data-checking]')", 'A health read stayed open');
   const loginsBefore = logins();
   assert.ok(loginsBefore > 0, 'the sshd logs show the earlier authenticated connections');
-  const pinned = taskFor('machine-pin', install);
-  await startUntil('machine-pin', `(${pinned})?.pause_reason?.includes('host-key')`, 'The mismatched pin was not refused');
-  const refused = await page.evaluate(pinned);
-  assert.equal(refused.verdict ?? null, null);
-  const ran = refused.completed.filter(([, tool, outcome]) => tool.name === 'exec' && Number.isInteger(outcome?.content?.exit_status));
-  assert.deepEqual(ran, [], 'no command ran on a mismatched key');
+  await lab.confirm(wrongPairing, 'machine-pin', relayUrl);
+  await page.tap('#m13-connect');
+  await wait("document.querySelector('#m13-diagnosis').dataset.cause === 'host-key'", 'The mismatched pin was not refused');
+  await lab.guard('pair-confirm');
+  assert.equal(await page.evaluate("reports.at(-1).poc_targets.some(target => target.machine === 'machine-pin')"), false, 'a refused server is not saved');
   assert.equal(logins(), loginsBefore, 'the machine accepted no login for the mismatched pin');
   pass('a mismatched Ed25519 pin was refused through the relay before any command (no TOFU)');
 

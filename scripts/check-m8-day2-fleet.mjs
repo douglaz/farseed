@@ -46,6 +46,8 @@ await withBundleLab('m8-day2-fleet', async lab => {
     routes.push({target: server.target, sshPort: server.machine.sshPort, key: await lab.connectorKey(binary, name)});
   }
   const {alpha, beta} = servers;
+  // A third address, answered by alpha until its connector stops for good.
+  routes.push({target: 'spare-lab:22', sshPort: alpha.machine.sshPort, key: await lab.connectorKey(binary, 'spare')});
   for (const [path, text] of Object.entries(seeded)) {
     alpha.machine.inside(['su', 'farseed', '-c', `umask 077 && mkdir -p "$(dirname "${path}")" && cat > "${path}"`], text);
   }
@@ -87,11 +89,13 @@ await withBundleLab('m8-day2-fleet', async lab => {
     return {task: await page.evaluate(done)};
   }
 
+  await lab.pair(line => alpha.machine.pairCode('spare-lab', '--authorize', line, '--relay', relay.url), 'spare', relay.url);
+  await relay.stopAgent();
+
   // 1. Two servers, each with the bundle, each with its own state.
   for (const [name, {machine, target}] of Object.entries(servers)) {
-    const code = name === 'alpha' ? machine.pairBehindNat(relay.url, target) : machine.pairCode(target.split(':')[0], '--relay', relay.url);
-    await lab.addMachine(code, name, relay.url);
-    machine.inside(['lab-control', 'install-key'], (await lab.publicKeys(name)).authorized_keys + '\n');
+    await lab.addMachine(line => name === 'alpha' ? machine.pairBehindNat(relay.url, target, '--authorize', line)
+      : machine.pairCode(target.split(':')[0], '--authorize', line, '--relay', relay.url), name, relay.url);
     const installed = lab.newTask(name, install, []);
     await startUntil(name, installed, `${name}: the bundle install did not complete`);
     const task = await page.evaluate(installed);
@@ -103,12 +107,12 @@ await withBundleLab('m8-day2-fleet', async lab => {
     assert.deepEqual(await lab.toolPills(), verified, `${name}: every tool is verified`);
   }
   await toHome();
-  const enrollmentPill = `${card('relay-enrollment')} .pill`;
-  await wait(`document.querySelector(${JSON.stringify(enrollmentPill)})?.textContent === 'Unreachable'`,
-    'Home did not show the refused enrollment address as unreachable');
+  const sparePill = `${card('spare')} .pill`;
+  await wait(`document.querySelector(${JSON.stringify(sparePill)})?.textContent === 'Unreachable'`,
+    'Home did not show the server whose connector stopped as unreachable');
   const reach = name => `${servers[name].target.split(':')[0]} · Via relay ${relayHost}`;
   const fleet = {
-    'relay-enrollment': {health: 'Unreachable', reach: 'home-lab · Direct SSH', tools: 'No AI tools verified yet'},
+    spare: {health: 'Unreachable', reach: `spare-lab · Via relay ${relayHost}`, tools: 'No AI tools verified yet'},
     alpha: {...healthy, reach: reach('alpha')}, beta: {...healthy, reach: reach('beta')},
   };
   assert.deepEqual(await cards(), fleet, 'each server has its own card');

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {enrollFixture} from './enroll-fixture.mjs';
 export const completionCases = ['delivery-web','delivery-local','delivery-report-failure','delivery-report-stopped','delivery-reject','delivery-unknown','delivery-correction'];
 export const minimum = {version:2,listeners:{inbound:[{proto:'tcp',port:22,from:'any'}],outbound:[]},services:[],key_material:{spendable:false,permitted:[]},drift_checks:[],required:[],default_credentials:'none'};
 export async function completionProof(c) {
@@ -20,7 +21,7 @@ export async function completionProof(c) {
  await wait("!document.querySelector('#tau-seed-backup-answer').disabled");await click('#tau-seed-backup-answer');
  await wait("!document.querySelector('#tau-seed-backup-skip').disabled");await click('#tau-seed-backup-skip');
  await configure('normal-synthetic-key-482700');await wait('fixtureReports.at(-1)?.poc_configuration?.key_set');
- await invoke(info=>{for(const [id,value]of Object.entries({machine:'machine-a',relay:info.relay,profile:'v1',host:'127.0.0.1',port:info.port,user:'tracer',elevation:'none',pin:info.pin,class:'no'}))document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-approve-existing').checked=document.querySelector('#tau-poc-approve-access').checked=true;document.querySelector('#tau-poc-target-form').requestSubmit();},info);
+ await enrollFixture(invoke,info);
  await wait('fixtureReports.at(-1)?.poc_targets?.length===1');
  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());
  const keys=await wait('fixtureReports.at(-1)?.poc_keys');assert.equal((await control({keys})).installed,true);

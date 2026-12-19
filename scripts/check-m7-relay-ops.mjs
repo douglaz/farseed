@@ -51,9 +51,8 @@ await withBundleLab('m7-relay-ops', async lab => {
   }
   const resume = () => page.tap('#m4-task-action button.primary');
 
+  await lab.addMachine(line => machine.pairBehindNat(relay.url, target, '--authorize', line), 'home', relay.url);
   await relay.stopAgent();
-  await lab.addMachine(machine.pairBehindNat(relay.url, target), 'home', relay.url);
-  machine.inside(['/usr/local/bin/lab-control', 'install-key'], (await lab.publicKeys('home')).authorized_keys + '\n');
   const installed = lab.newTask('home', install, []);
   await startUntil('home', "document.querySelector('#m7-connection-help').checkVisibility()", 'No explanation for an offline connector');
   await explains('Server offline', `start farseed-relay agent with --target ${target}`);

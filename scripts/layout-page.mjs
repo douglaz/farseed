@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
+import {enrollFixture} from './enroll-fixture.mjs';
 
 export const layoutCases = ['layout-steps', 'layout-phone', 'layout-fixture', 'layout-keys'];
 export const lifecycleText = "Switching apps or locking the device screen may leave data-key, seed, account and machine authority unlocked in memory indefinitely. Permitted work, including already approved destructive actions such as a disk wipe, may run unseen. End is the kill switch; Lock pauses, and dormant sessions retain their machines. An already approved destructive action may run after reload or worker loss without a new tap. Already accepted remote work may continue after End. The phone may freeze or discard this page without a final callback.";
@@ -368,11 +369,7 @@ export async function publicKeysLayout(c) {
  await c.wait("!document.querySelector('#tau-seed-backup-answer').disabled");
  await c.click('#tau-seed-backup-answer');await c.wait("!document.querySelector('#tau-seed-backup-skip').disabled");await c.click('#tau-seed-backup-skip');
  await c.wait("!document.querySelector('#tau-poc-target-form button').disabled");
- await c.invoke(info=>{
-  for(const [id,value]of Object.entries({machine:'machine-a',relay:info.relay,profile:'v1',host:'127.0.0.1',port:info.port,user:'tracer',elevation:'none',pin:info.pin,class:'no'}))document.querySelector('#tau-poc-'+id).value=value;
-  document.querySelector('#tau-poc-approve-existing').checked=document.querySelector('#tau-poc-approve-access').checked=true;
-  document.querySelector('#tau-poc-target-form').requestSubmit();
- },c.info);
+ await enrollFixture(c.invoke,c.info);
  await c.wait('fixtureReports.at(-1)?.poc_targets?.length===1');
  await observeSends(c);
  try {

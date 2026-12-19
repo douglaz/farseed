@@ -55,9 +55,13 @@ async function fleet(lab, extra = [], {install = false} = {}) {
   const {page, keys} = await lab.openPage(servers.alpha.machine, 'distros');
   const relay = await lab.startRelay(binary, keys.relay_pubkey, routes);
   for (const [name, {machine, target}] of Object.entries(servers)) {
-    await lab.addMachine(machine.pairCode(target.split(':')[0], '--relay', relay.url), name, relay.url);
-    machine.inside(['lab-control', 'install-key'], (await lab.publicKeys(name)).authorized_keys + '\n');
-    if (!install) continue;
+    const code = line => machine.pairCode(target.split(':')[0], '--authorize', line, '--relay', relay.url);
+    if (!install) {
+      await lab.connectScreen();
+      await lab.pair(code, name, relay.url);
+      continue;
+    }
+    await lab.addMachine(code, name, relay.url);
     const goal = 'Install and configure these selected tools';
     const installed = lab.newTask(name, goal, []);
     await lab.startUntil(name, installed, `${name}: the bundle install did not complete`);
@@ -69,7 +73,7 @@ async function fleet(lab, extra = [], {install = false} = {}) {
     await page.tap('#m4-open-server');
     await page.screen('machine-detail');
   }
-  return {page, relay, requests};
+  return {page, relay, requests, routes};
 }
 
 // The page's own view of the servers.
@@ -122,9 +126,16 @@ const percent = value => Number.isInteger(value) && value >= 0 && value <= 100;
 
 await withBundleLab('m11-health', async lab => {
   const {guard, wait} = lab;
-  const {page, relay} = await fleet(lab, [{name: 'moved', target: moved, machine: 'alpha'}]);
+  const spares = ['spare-1', 'spare-2', 'spare-3', 'spare-4'];
+  const {page, relay, routes} = await fleet(lab, [...spares.map(name => ({name, target: `${name}-lab:22`, machine: 'alpha'})),
+    {name: 'moved', target: moved, machine: 'beta'}]);
   const {card, cards, checked, toHome, openServer, checkAll, shiftClock, free, settled} = views(lab, page);
   const {alpha, beta, gamma} = servers;
+  // A server paired at beta's address, which alpha's sshd answers from now on.
+  await lab.connectScreen();
+  await lab.pair(line => beta.machine.pairCode(moved.split(':')[0], '--authorize', line, '--relay', relay.url), 'moved', relay.url);
+  await relay.stopAgent();
+  await relay.startAgent({...routes.at(-1), sshPort: alpha.machine.sshPort});
   // The routine report's size while the vault holds four servers, for the last step below.
   const sizes = async () => {
     const report = await page.report();
@@ -138,16 +149,7 @@ await withBundleLab('m11-health', async lab => {
     machine.inside(['farseed-lab-install', 'hermes', 'openclaw']);
     for (const unit of ['hermes.service', 'openclaw.service']) machine.inside(['systemctl', 'enable', '--now', unit]);
   }
-  // The address beta's pairing code names is answered by alpha's sshd.
-  await lab.addMachine(beta.machine.pairCode(moved.split(':')[0], '--relay', relay.url), 'moved', relay.url);
   await toHome();
-  // The fixture relay cannot dial the enrollment address.
-  await openServer('relay-enrollment');
-  await page.tap('#m2-task-logs summary');
-  await page.tap('#m8-remove');
-  await guard('remove-server');
-  await page.tap('#m8-remove-confirm');
-  await guard('home');
 
   // 1. Three paired servers on the home screen, read without the AI.
   await wait(`${settled} && ${JSON.stringify(['alpha', 'beta', 'gamma'])}.every(name =>
@@ -270,10 +272,10 @@ await withBundleLab('m11-health', async lab => {
   pass('a switched-off server is Unreachable with its next step while the others stay live');
 
   // 3. Twice the servers: the routine report says less about each, and every card stays whole.
-  // The vault keeps the server that left the list, so three more make eight.
   await openServer('alpha');
-  for (const spare of ['spare-1', 'spare-2', 'spare-3']) {
-    await lab.addMachine(alpha.machine.pairCode(`${spare}-lab`, '--relay', relay.url), spare, relay.url);
+  for (const spare of spares) {
+    await lab.connectScreen();
+    await lab.pair(line => alpha.machine.pairCode(`${spare}-lab`, '--authorize', line, '--relay', relay.url), spare, relay.url);
   }
   await toHome();
   const eight = await sizes();
@@ -283,7 +285,7 @@ await withBundleLab('m11-health', async lab => {
   const each = Math.round((eight.whole - four.whole) / 4);
   assert.ok(each < 1000, `each added server costs ${each} bytes of routine report`);
   fleetCards = await cards();
-  assert.equal(Object.keys(fleetCards).length, 7, 'every listed server keeps its card');
+  assert.equal(Object.keys(fleetCards).length, 8, 'every listed server keeps its card');
   assert.deepEqual([fleetCards.alpha.health, Object.keys(fleetCards.alpha.meters), fleetCards.alpha.services],
     ['ok', ['cpu', 'ram', 'disk'], '2 of 2 services running'], 'a card with a reading is unchanged');
   await guard('home');

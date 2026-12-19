@@ -204,11 +204,12 @@ function createLab(scratch, children, ownLabel, checkActive) {
 
   // A machine whose sshd is published on loopback for its connector only. The relay has no direct
   // route, so every session has to come through the reverse connector.
-  async function machine(distro = 'debian') {
+  // `hostname` is the name the pairing command finds for itself.
+  async function machine(distro = 'debian', {hostname} = {}) {
     checkActive();
     const container = `farseed-dev-lab-${randomBytes(6).toString('hex')}`;
     run('docker', [...docker, 'run', '--detach', '--rm', '--init', '--pull', 'never', '--label', `${label}=1`, '--label', ownLabel,
-      '--dns', '127.0.0.1', '--name', container, '--publish', '127.0.0.1::22', image(distro)]);
+      '--dns', '127.0.0.1', '--name', container, ...(hostname ? ['--hostname', hostname] : []), '--publish', '127.0.0.1::22', image(distro)]);
     const sshPort = Number(run('docker', [...docker, 'port', container, '22/tcp']).match(/^127\.0\.0\.1:(\d+)$/)[1]);
     const attempt = (...args) => spawnSync('docker', [...docker, 'exec', container, ...args], {encoding: 'utf8', timeout: 60000});
     for (let tries = 0; attempt('test', '-s', '/run/dev-lab/host_key.pub').status !== 0; tries++) {
@@ -217,23 +218,30 @@ function createLab(scratch, children, ownLabel, checkActive) {
     }
     const inside = (args, input) => run('docker', [...docker, 'exec', '-i', container, ...args], {input});
     const hostKey = inside(['cat', '/run/dev-lab/host_key.pub']).split(' ').slice(0, 2).join(' ');
+    // A server's public host key is readable by its logins, who run the pairing command.
+    inside(['chmod', '755', '/run/dev-lab']);
     const pairingScript = await readFile(join(root, 'scripts/pair-machine.sh'));
-    const pair = (...args) => inside(['sh', '-s', '--', '--user', 'farseed', '--host-key', '/run/dev-lab/host_key.pub', ...args], pairingScript);
+    // As the person runs it: in the login's own shell, with the public host key this lab publishes.
+    const pair = (...args) => run('docker', [...docker, 'exec', '-i', '--user', 'farseed', '--env', 'HOME=/home/farseed', container,
+      'sh', '-s', '--', '--host-key', '/run/dev-lab/host_key.pub', ...args], {input: pairingScript});
     return {
       container, sshPort, hostKey, inside, attempt,
       // The machine is switched off: its container is gone and its connector finds nothing to reach.
       stop: () => run('docker', [...docker, 'stop', '--time', '1', container]),
       fault: (kind, tool) => run('scripts/dev-lab.sh', ['fault', container, kind, tool]),
       pairCode: (host, ...args) => pair('--host', host, '--port', '22', ...args),
-      pairBehindNat: (relay, target) => pair('--relay', relay, '--target', target),
+      pairBehindNat: (relay, target, ...args) => pair('--relay', relay, '--target', target, ...args),
     };
   }
 
-  // The relay's certificate and its pin for the browser.
-  async function certificate() {
+  // The relay's certificate and its pin for the browser. `untrusted` makes another one, which the
+  // browser was never told to trust, and returns its files.
+  async function certificate(untrusted) {
+    const files = untrusted ? {cert: join(scratch, 'untrusted-cert.pem'), key: join(scratch, 'untrusted-key.pem')} : {cert, key};
     run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
       '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-addext', 'basicConstraints=critical,CA:FALSE',
-      '-addext', 'keyUsage=critical,digitalSignature', '-addext', 'extendedKeyUsage=serverAuth', '-keyout', key, '-out', cert]);
+      '-addext', 'keyUsage=critical,digitalSignature', '-addext', 'extendedKeyUsage=serverAuth', '-keyout', files.key, '-out', files.cert]);
+    if (untrusted) return files;
     relayPin = createHash('sha256').update(new X509Certificate(await readFile(cert)).publicKey.export({type: 'spki', format: 'der'}))
       .digest('base64');
   }
@@ -250,11 +258,13 @@ function createLab(scratch, children, ownLabel, checkActive) {
   }
 
   // The relay for one client key and one connector per {target, sshPort, key}, once each holds its target.
+  // A route marked `direct` is dialled by the relay itself at its sshPort, read again at each start.
   // A restart keeps the relay's address, and waits for connectors that are still running to return.
-  async function startRelay(binary, clientKey, routes) {
+  async function startRelay(binary, firstClient, routes) {
+    let clientKey = firstClient;
     const list = JSON.stringify(routes.map(route => route.target));
     const config = join(scratch, 'relay.toml');
-    const secrets = routes.map(route => route.key.secret);
+    const secrets = routes.filter(route => !route.direct).map(route => route.key.secret);
     const started = [];
     const watch = args => {
       checkActive();
@@ -263,13 +273,19 @@ function createLab(scratch, children, ownLabel, checkActive) {
       return child;
     };
     const holds = (relay, target) => relay.next(line => line.includes(`holds ${target}`), 60000);
-    async function serve(address) {
-      await writeFile(config, `url = "wss://${address}/"\nlisten = "${address}"\ntls_cert = "${cert}"\ntls_key = "${key}"\n` +
-        `[[client]]\npubkey = "${clientKey}"\ndestinations = ${list}\n` +
-        routes.map(route => `[[agent]]\npubkey = "${route.key.pubkey}"\ntargets = ["${route.target}"]\n`).join(''));
+    // `change` alters one start: {client, destinations, announce (the URL the relay says it is), sessions,
+    // tls: {cert, key} instead of the certificate the browser trusts}.
+    async function serve(address, change = {}) {
+      const tls = change.tls ?? {cert, key};
+      await writeFile(config, `url = "${change.announce ?? `wss://${address}/`}"\nlisten = "${address}"\ntls_cert = "${tls.cert}"\ntls_key = "${tls.key}"\n` +
+        (change.sessions ? `max_sessions_per_client = ${change.sessions}\n` : '') +
+        `[[client]]\npubkey = "${change.client ?? clientKey}"\ndestinations = ${change.destinations ? JSON.stringify(change.destinations) : list}\n` +
+        routes.map(route => route.direct ? `[[direct]]\ntarget = "${route.target}"\naddress = "127.0.0.1:${route.sshPort}"\n`
+          : `[[agent]]\npubkey = "${route.key.pubkey}"\ntargets = ["${route.target}"]\n`).join(''));
       run(binary, ['check-config', '--config', config]);
       const relay = watch(['serve', '--config', config]);
-      const listening = /^farseed-relay: listening on (127\.0\.0\.1:[1-9]\d{0,4}) for (wss:\/\/\1\/)$/;
+      const listeningAt = /^farseed-relay: listening on (127\.0\.0\.1:[1-9]\d{0,4}) for (wss:\/\/\1\/)$/;
+      const listening = change.announce ? /^farseed-relay: listening on (127\.0\.0\.1:[1-9]\d{0,4}) for (wss:\/\/\S+)$/ : listeningAt;
       const [, , url] = listening.exec(await relay.next(line => listening.test(line)));
       return {relay, url};
     }
@@ -278,37 +294,49 @@ function createLab(scratch, children, ownLabel, checkActive) {
     lab.startAgent = async ({target, sshPort, key: agentKey}) => {
       const agent = watch(['agent', '--relay', lab.url, '--key-file', agentKey.file, '--target', target,
         '--local', `127.0.0.1:${sshPort}`, '--ca-file', cert]);
+      agent.target = target;
       lab.agents.push(agent);
       await holds(lab.relay, target);
     };
-    lab.stopAgent = async () => stopChild(lab.agents.pop(), children);
+    // The connector for `target`, or the newest one.
+    lab.stopAgent = async target => {
+      const index = target ? lab.agents.findIndex(agent => agent.target === target) : lab.agents.length - 1;
+      assert.ok(index >= 0, `no connector holds ${target}`);
+      await stopChild(lab.agents.splice(index, 1)[0], children);
+    };
     lab.stopRelay = () => stopChild(lab.relay, children);
-    lab.restartRelay = async (onListening = () => {}) => {
-      const {relay, url} = await serve(new URL(lab.url).host);
-      assert.equal(url, lab.url, 'the restarted relay kept its address');
+    // The phone's key, once the page shows it: the next start lets that phone through.
+    lab.setClient = key => { clientKey = key; };
+    lab.restartRelay = async (onListening = () => {}, change = {}) => {
+      const {relay, url} = await serve(new URL(lab.url).host, change);
+      if (!change.announce) assert.equal(url, lab.url, 'the restarted relay kept its address');
       lab.relay = relay;
       onListening();
-      for (const {target} of routes) await holds(relay, target);
+      const running = new Set(lab.agents.map(agent => agent.target));
+      for (const {target} of routes) if (running.has(target)) await holds(relay, target);
     };
     lab.stop = async () => {
       for (const child of started.reverse()) await stopChild(child, children);
       const lines = started.flatMap(child => child.lines);
       assert.ok(!secrets.some(secret => lines.some(line => line.includes(secret))), 'a connector secret is never logged');
     };
-    for (const route of routes) await lab.startAgent(route);
+    for (const route of routes) if (!route.direct) await lab.startAgent(route);
     return lab;
   }
 
-  // The page on a phone-sized screen with a new vault and a first enrollment, whose saved relay key
-  // is vault-wide and shown without any SSH work. `replies` names the scripted model.
-  async function openPage(lab, replies) {
+  // The page on a phone-sized screen with a new vault, left on the connect screen, whose relay entry
+  // shows the vault-wide relay key before anything is saved. `replies` names the scripted model.
+  // With `gate`, the new vault's AI gate is left by its "I already have a server" link; `serve`
+  // adds fixture options. `waited` is the time from opening the page to a pairing command shown.
+  async function openPage(lab, replies, {gate = false, serve: serveArgs = []} = {}) {
     checkActive();
     process.env.TAU_DEV_LAB = '1';
     process.env.TAU_DEV_LAB_BUNDLE = replies;
-    serve = await harness.startServe(['--machine-ssh', `127.0.0.1:${lab.sshPort}`, '--machine-host-key', lab.hostKey, '--machine-user', 'farseed']);
+    serve = await harness.startServe(['--machine-ssh', `127.0.0.1:${lab.sshPort}`, '--machine-host-key', lab.hostKey, '--machine-user', 'farseed', ...serveArgs]);
     checkActive();
     page = await harness.browserFor({...serve, pins: [...serve.pins, relayPin]}, join(scratch, 'profile'), {captureIssues: true});
     await page.call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true}, page.sessionId);
+    const opened = performance.now();
     await page.call('Page.navigate', {url: serve.addresses.page + '/'}, page.sessionId);
     await wait("reports.at(-1)?.store_state==='none'", 'Vault did not load');
     await page.invoke(value => {
@@ -319,18 +347,33 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await page.tap('#tau-seed-backup-skip');
     // A new vault opens on the AI gate; the lab starts from the step-by-step screens.
     await page.screen('ai-gate');
-    await page.tap('#v1-typed');
-    await page.screen('home');
-    await page.tap('#m2-existing');
-    await pair(lab.pairCode('home-lab'), 'relay-enrollment');
-    await page.tap('#m4-pair-goal-next');
-    await enterInferenceKey();
-    return {page, keys: await publicKeys('relay-enrollment')};
+    if (gate) await page.tap('#v1-have-server');
+    else {
+      await page.tap('#v1-typed');
+      await page.screen('home');
+      await page.tap('#m2-existing');
+    }
+    await deviceLine();
+    const waited = performance.now() - opened;
+    const relay_pubkey = await page.evaluate("document.querySelector('#m13-relay-entry').textContent.match(/pubkey = \"([0-9a-f]{64})\"/)?.[1]");
+    assert.match(relay_pubkey ?? '', /^[0-9a-f]{64}$/, 'the connect screen shows this phone’s relay key');
+    return {page, keys: {relay_pubkey}, waited};
+  }
+
+  // The tagged authorized_keys line the pairing command on the connect screen carries.
+  async function deviceLine() {
+    await page.screen('pair-connect');
+    return wait("document.querySelector('#m2-pair-command').textContent.match(/--authorize '([^']+)'/)?.[1]", 'The pairing command holds no key');
   }
 
   // The operator's own inference key, which a lock or a reload clears: from the AI credit screen on to the work.
   async function enterInferenceKey() {
     await page.screen('ai-credit');
+    await sendInferenceKey();
+    await page.screen('installing');
+  }
+
+  async function sendInferenceKey() {
     await page.invoke((url, value) => {
       document.querySelector('#tau-poc-endpoint').value = url;
       document.querySelector('#tau-poc-model').value = 'fixture-a';
@@ -338,7 +381,6 @@ function createLab(scratch, children, ownLabel, checkActive) {
       document.querySelector('#tau-poc-inference-form').requestSubmit();
     }, serve.settings.chat_endpoint, serve.inference);
     await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
-    await page.screen('installing');
   }
 
   async function publicKeys(machine) {
@@ -346,35 +388,58 @@ function createLab(scratch, children, ownLabel, checkActive) {
     return wait(`reports.at(-1)?.poc_keys?.machine===${JSON.stringify(machine)} && reports.at(-1).poc_keys`, `No public keys for ${machine}`);
   }
 
-  async function pair(code, machine, relayUrl) {
-    await page.screen('pair-connect');
-    const observed = await page.invoke((code, name) => {
+  // Pairs from the connect screen: `code` is a pairing code, or a function that runs the pairing
+  // command with this phone's line and returns its code. Leaves the confirm screen ready to send.
+  async function confirm(code, machine, relayUrl) {
+    const line = await deviceLine();
+    const value = typeof code === 'function' ? code(line) : code;
+    const observed = await page.invoke(value => {
       const field = document.querySelector('#tau-poc-pairing-code');
-      field.value = code;
+      field.value = value;
       field.dispatchEvent(new Event('input', {bubbles: true}));
-      document.querySelector('#tau-poc-machine').value = name;
-      document.querySelector('#tau-poc-elevation').value = 'sudo -n';
       return document.querySelector('#tau-poc-relay').value;
-    }, code, machine);
+    }, value);
     if (relayUrl) assert.equal(observed, relayUrl, 'the pairing code fills the relay field');
-    await page.tap('#m4-pair-next');
+    // A code whose command added the key moves on by itself; an older code asks for the access.
+    if (typeof code !== 'function') {
+      await page.invoke(() => { document.querySelector('#tau-poc-elevation').value = 'sudo -n'; });
+      await page.tap('#m4-pair-next');
+    }
     await page.screen('pair-confirm');
+    await page.invoke(name => { document.querySelector('#tau-poc-machine').value = name; }, machine);
     await page.tap('[name=poc-audience][value=no]');
     await page.tap('#tau-poc-approve-existing');
     await page.tap('#tau-poc-approve-access');
-    await page.tap('#tau-poc-target-form button[type=submit]');
-    await wait(`reports.at(-1)?.poc_targets?.some(t=>t.machine===${JSON.stringify(machine)})`, `${machine} was not saved`);
-    await page.screen('pair-goal');
   }
 
-  // From the home screen (or a screen one step from it) to a paired machine ready to start its goal.
-  async function addMachine(code, machine, relayUrl) {
+  // Connects and saves: the page signs in once before the server is saved.
+  async function pair(code, machine, relayUrl) {
+    await confirm(code, machine, relayUrl);
+    await page.tap('#m13-connect');
+    await wait(`reports.at(-1)?.poc_targets?.some(t=>t.machine===${JSON.stringify(machine)})`, `${machine} was not saved`);
+    await page.screen('machine-detail');
+  }
+
+  // To the connect screen, from the home screen or a screen one step from it.
+  async function connectScreen() {
+    if (await page.evaluate("document.querySelector('#m2-pair-command').checkVisibility()")) return;
     await page.tap('#m4-back');
     await page.screen('home');
     await page.tap('#m4-add');
     await page.tap('#m2-existing');
+  }
+
+  // A paired machine ready to start its first goal; the first one turns on the operator's own AI.
+  async function addMachine(code, machine, relayUrl) {
+    await connectScreen();
     await pair(code, machine, relayUrl);
-    await page.tap('#m4-pair-goal-next');
+    await page.tap('#m2-continue');
+    if (!(await page.evaluate('Boolean(reports.at(-1)?.poc_configuration?.key_set)'))) {
+      await page.screen('ai-gate');
+      await page.tap('#v1-choose-own');
+      await page.screen('ai-own');
+      await sendInferenceKey();
+    }
     await page.screen('installing');
   }
 
@@ -440,8 +505,8 @@ function createLab(scratch, children, ownLabel, checkActive) {
     assert.equal(final.code, 130);
     assert.equal(final.status?.connections, 0, 'the fixture SSH server never accepted a connection');
     assert.equal(final.status?.commands, 0, 'the fixture SSH server never ran a command');
-    assert.ok(final.status.relay_dials.every(address => address === 'home-lab:22'),
-      'only the enrollment address may be refused by the fixture relay');
+    assert.ok(final.status.relay_dials.length === 0,
+      'the page never used the fixture relay');
     return final.status;
   }
 
@@ -464,6 +529,6 @@ function createLab(scratch, children, ownLabel, checkActive) {
     return other;
   }
 
-  return {scratch, machine, certificate, connectorKey, startRelay, openPage, secondPage, publicKeys, pair, addMachine, startUntil, approveUntil, wait, taskFor,
+  return {scratch, labels: ['--label', `${label}=1`, '--label', ownLabel], machine, certificate, connectorKey, startRelay, openPage, secondPage, publicKeys, deviceLine, confirm, pair, connectScreen, addMachine, startUntil, approveUntil, wait, taskFor,
     taskIds, newTask, endSession, toolPills, enterInferenceKey, unlock, guard, finish};
 }

@@ -1,5 +1,6 @@
 import {fixtureAssetType} from './live-www.mjs';
 import {createServer} from 'node:http';
+import {enrollFixture} from './enroll-fixture.mjs';
 import assert from 'node:assert/strict';
 import {readFile, mkdtemp, rm} from 'node:fs/promises';
 import {spawn, spawnSync} from 'node:child_process';
@@ -55,7 +56,7 @@ async function resumeProof(c) {
  await wait("!document.querySelector('#tau-poc-inference-form button').disabled");
  await observe('unlocked');
  await configure(normal);await wait("fixtureReports.at(-1)?.poc_configuration?.key_set");
- await invoke(info=>{for(const [id,value]of Object.entries({machine:'machine-a',relay:info.relay,profile:'v1',host:'127.0.0.1',port:info.port,user:'tracer',elevation:'none',pin:info.pin,class:'no'}))document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-approve-existing').checked=document.querySelector('#tau-poc-approve-access').checked=true;document.querySelector('#tau-poc-target-form').requestSubmit();},info);
+ await enrollFixture(invoke,info);
  await wait('fixtureReports.at(-1)?.poc_targets?.length===1');
  await observe('before-start');
  await invoke(()=>[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Show public keys machine-a').click());
@@ -715,7 +716,7 @@ try{
  await wait(`!document.querySelector('#tau-poc-inference-form button').disabled`);
  const normal='normal-synthetic-key-482700';
  if(!keyless&&!['resolver','configuration'].includes(name)) {await configure(name==='task-history'?taskHistoryFixtureKey:normal);await wait(`document.querySelector('#tau-poc-key-status').textContent==='Key set.'`);}
- await invoke(info=>{for(const [id,value]of Object.entries({machine:'machine-a',relay:info.relay,profile:'v1',host:'127.0.0.1',port:info.port,user:'tracer',elevation:'none',pin:info.pin,class:'no'}))document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-approve-existing').checked=document.querySelector('#tau-poc-approve-access').checked=true;document.querySelector('#tau-poc-target-form').requestSubmit();},info);
+ await enrollFixture(invoke,info);
  await wait(`fixtureReports.at(-1)?.poc_targets?.length===1`);
  const historyProofs = {'session-history': sessionHistoryProof, 'purchase-history': purchaseHistoryProof, 'command-history': commandHistoryProof};
  if(Object.hasOwn(historyProofs,name)){
