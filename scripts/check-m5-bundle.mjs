@@ -57,7 +57,7 @@ await withBundleLab('m5-bundle', async lab => {
   await page.tap('#m4-open-server');
   await page.screen('machine-detail');
   assert.deepEqual(await lab.toolPills(), {hermes: 'service', openclaw: 'service', 'claude-code': 'cli', codex: 'cli', antigravity: 'cli'});
-  assert.ok(relay.lines.some(line => line.includes(`to ${target} via reverse`)) && !relay.lines.some(line => line.includes('via direct')));
+  assert.ok(relay.lines.some(line => line.includes(`target=${target} route=reverse`)) && !relay.lines.some(line => line.includes(' route=direct')));
   pass('the bundle installed over the reverse relay and machine-detail shows each tool verified by service or version check');
 
   for (const [fault, question] of [['break-config', /names an invalid model/], ['break-service', /hermes\.service is stopped/]]) {

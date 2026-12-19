@@ -97,7 +97,7 @@ await withBundleLab('m7-relay-ops', async lab => {
   const result = await page.evaluate(checked);
   assert.equal(result.verdict, delivered, result.pause_reason);
   await page.screen('ready');
-  assert.ok(relay.relay.lines.some(line => line.includes(`to ${target} via reverse`)), 'the restarted relay carried the session');
+  assert.ok(relay.relay.lines.some(line => line.includes(`target=${target} route=reverse`)), 'the restarted relay carried the session');
   pass('the connector came back by itself after the relay restarted and the page finished its verified check');
 
   await lab.finish();
