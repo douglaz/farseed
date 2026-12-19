@@ -56,7 +56,7 @@ const document = {
 const source = fs.readFileSync('www/boot.js', 'utf8');
 const prefix = source.slice(0, source.indexOf('\nlet worker;'));
 const messages = [];
-const context = { document, payload, messages, AbortController, URL, performance,
+const context = { document, payload, messages, AbortController, URL, TextEncoder, performance,
   Worker: class { postMessage(value) { messages.push(value); } },
   matchMedia: () => ({ matches: false, addEventListener() {} }),
   location: {href:'https://page.example/path/index.html',origin:'https://page.example'},
