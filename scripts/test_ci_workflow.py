@@ -54,7 +54,7 @@ class Workflow(unittest.TestCase):
         return found[0]
 
     def test_build_job_checks_the_workspace_and_the_relay(self):
-        self.assertEqual(list(self.jobs), ['spec-checks', 'build', 'macos', 'web'])
+        self.assertEqual(list(self.jobs), ['spec-checks', 'build', 'macos', 'advisories', 'web'])
         for command in ('cargo fmt --check', 'cargo clippy --locked --all-targets -- -D warnings',
                         'cargo clippy --locked -p farseed-relay --all-targets -- -D warnings'):
             self.find('build', command)
@@ -67,6 +67,20 @@ class Workflow(unittest.TestCase):
         for command in ('cargo clippy --locked -p farseed-relay --all-targets -- -D warnings',
                         'cargo test --locked -p farseed-relay', 'target/debug/farseed-relay --version'):
             self.find('macos', command)
+
+    def test_advisory_job_scans_the_lock_file_at_the_pinned_snapshot(self):
+        fetch = self.find('advisories', 'git -C "$RUNNER_TEMP/advisory-db" checkout --quiet --detach "$commit"')
+        scan = self.find('advisories', 'python3 -B scripts/check-advisories.py --db "$RUNNER_TEMP/advisory-db"')
+        self.assertLess(fetch, scan)
+        self.assertIn("commit=$(cut -d' ' -f1 scripts/advisory-db.pin)", commands(self.jobs['advisories'][fetch]))
+
+    def test_web_job_runs_the_release_check_quick_and_full_at_a_checkpoint(self):
+        step = self.jobs['web'][self.find('web', 'node scripts/check-m14-release.mjs --quick')]
+        self.assertIn('node scripts/check-m14-release.mjs', commands(step))
+        self.assertIn('if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then', commands(step))
+        self.assertLess(self.find('web', 'node scripts/check-m13-onboarding.mjs'), self.jobs['web'].index(step))
+        nix = [step for step in self.jobs['web'] if step.get('uses', '').startswith('cachix/install-nix-action@')]
+        self.assertEqual([step.get('if') for step in nix], [None], 'Nix is installed on every run, for the static relay')
 
     def test_web_job_runs_every_page_lab_and_distribution_check(self):
         for command in ('scripts/check-adr-0024.sh', 'cargo run --locked -p tracer -- check-absence dist/served',

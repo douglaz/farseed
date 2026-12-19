@@ -367,8 +367,70 @@ async function pkgbuild() {
   }
 }
 
-// The sections, in order. Later milestones add theirs here (rulings, documentation, upgrade
-// contract): each is [name, function, runs in --quick].
+// Every P0 and P1 item still open carries a ruling in the release notes, none undecided, and each
+// ruled item exists in the tracker; the release documents a self-hoster reads are in place.
+async function releaseDocs() {
+  const notes = await readFile(join(root, 'docs/release-notes-1.0.md'), 'utf8');
+  const table = notes.slice(notes.indexOf('## Security rulings'), notes.indexOf('## Known limits'));
+  const rows = new Map([...table.matchAll(/^\| (twr-[0-9a-z]+) \| (P[01]) \| ([^|]+) \| ([^|]+) \|$/gm)]
+    .map(([, id, rating, ruling, reason]) => [id, {rating, ruling: ruling.trim(), reason: reason.trim()}]));
+  assert.ok(rows.size > 0, 'the release notes have a ruling table');
+  const beads = new Map((await readFile(join(root, '.beads/issues.jsonl'), 'utf8')).trim().split('\n')
+    .map(line => JSON.parse(line)).map(bead => [bead.id, bead]));
+  for (const [id, row] of rows) {
+    assert.ok(beads.has(id), `${id} in the release notes is not in the tracker`);
+    assert.match(row.ruling, /^(Fixed|Accepted|Closed)\b/, `${id} has no decided ruling`);
+    assert.ok(row.reason.length > 0 && !/undecided|\bTBD\b/i.test(row.reason), `${id} has no reason`);
+    assert.equal(`P${beads.get(id).priority}`, row.rating, `${id} is rated differently in the tracker`);
+    const closed = beads.get(id).status === 'closed';
+    assert.equal(closed, !row.ruling.startsWith('Accepted'), `${id}: ${row.ruling} does not match its tracker status`);
+  }
+  const unruled = [...beads.values()].filter(bead => bead.status !== 'closed' && bead.priority <= 1 && !rows.has(bead.id));
+  assert.deepEqual(unruled.map(bead => bead.id), [], 'every open P0 and P1 item has a ruling in the release notes');
+  pass(`release notes: ${rows.size} rulings, every open P0 and P1 item ruled`);
+
+  const readme = await readFile(join(root, 'README.md'), 'utf8');
+  assert.ok(readme.split('\n').length <= 300, 'README.md stays under 300 lines');
+  for (const link of ['QUICKSTART.md', 'docs/install.md', 'docs/upgrade.md', 'SECURITY.md', 'docs/release-notes-1.0.md']) {
+    assert.ok(readme.includes(link), `README.md links ${link}`);
+  }
+  const version = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = "([^"]+)"/m)[1];
+  assert.match(await readFile(join(root, 'CHANGELOG.md'), 'utf8'), new RegExp(`^## ${version.replaceAll('.', '\\.')} `, 'm'),
+    `CHANGELOG.md has a section for ${version}`);
+  assert.match(await readFile(join(root, 'SECURITY.md'), 'utf8'), /private/i, 'SECURITY.md says how to report privately');
+  const journal = (await readFile(join(root, 'src/store/journal.rs'), 'utf8')).match(/JOURNAL_VERSION: u64 = (\d+);/)[1];
+  assert.ok((await readFile(join(root, 'docs/upgrade.md'), 'utf8')).includes(`journal format ${journal} written`),
+    `docs/upgrade.md names journal format ${journal}`);
+  pass(`README.md, QUICKSTART.md, CHANGELOG.md ${version}, SECURITY.md and docs/upgrade.md (journal format ${journal})`);
+
+  const index = await readFile(join(root, 'dist/served/index.html'), 'utf8');
+  assert.ok(index.includes('id="m14-rent-preview">Preview<'), 'renting a server is labelled Preview in the served page');
+  assert.ok(index.includes('id="m14-withheld"'), 'the served page carries the whole-page check notice');
+  pass('served page: renting labelled Preview, whole-page check notice present');
+}
+
+// Cargo.lock against the pinned RustSec snapshot, offline. M14_ADVISORY_DB names an unpacked
+// snapshot; without it the pinned commit is fetched read-only into a temporary folder.
+async function advisories() {
+  const [commit] = (await readFile(join(root, 'scripts/advisory-db.pin'), 'utf8')).trim().split(/\s+/);
+  let db = process.env.M14_ADVISORY_DB;
+  let fetched;
+  if (!db) {
+    await mkdir(join(root, 'dist'), {recursive: true});
+    fetched = db = await mkdtemp(join(root, 'dist/advisory-db-'));
+    run('git', ['init', '--quiet', db]);
+    run('git', ['-C', db, 'fetch', '--quiet', '--depth', '1', 'https://github.com/rustsec/advisory-db', commit], {timeout: 300000});
+    run('git', ['-C', db, 'checkout', '--quiet', '--detach', commit]);
+  }
+  try {
+    run('python3', ['-B', 'scripts/check-advisories.py', '--db', db]);
+  } finally {
+    if (fetched) await rm(fetched, {recursive: true, force: true});
+  }
+  pass(`Cargo.lock: no unaccepted advisory in the RustSec snapshot ${commit.slice(0, 12)}`);
+}
+
+// The sections, in order. Each is [name, function, runs in --quick].
 const sections = [
   ['artifacts', artifacts, true],
   ['static relay', staticRelaySection, true],
@@ -379,6 +441,8 @@ const sections = [
   ['docker compose', compose, true],
   ['source archive', sourceArchive, false],
   ['Arch PKGBUILD', pkgbuild, false],
+  ['release documents', releaseDocs, true],
+  ['advisories', advisories, false],
 ];
 
 const started = performance.now();

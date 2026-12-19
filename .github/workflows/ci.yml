@@ -65,6 +65,20 @@ jobs:
           target/debug/farseed-relay --version
           test -f /etc/ssl/cert.pem
 
+  # Cargo.lock against the pinned RustSec advisory snapshot (SECURITY.md), after one read-only fetch.
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: the pinned advisory snapshot
+        run: |
+          commit=$(cut -d' ' -f1 scripts/advisory-db.pin)
+          git init --quiet "$RUNNER_TEMP/advisory-db"
+          git -C "$RUNNER_TEMP/advisory-db" fetch --quiet --depth 1 https://github.com/rustsec/advisory-db "$commit"
+          git -C "$RUNNER_TEMP/advisory-db" checkout --quiet --detach "$commit"
+      - name: no advisory outside the reviewed ignore list
+        run: python3 -B scripts/check-advisories.py --db "$RUNNER_TEMP/advisory-db"
+
   # The browser harness (twr-ggw.2), from a clean checkout with nothing manual (CNF-1): the wasm32
   # build on ADR-0024's configuration and its checks, the served build (ARC-32) and its checks,
   # the tracer and the page's flows in headless Chrome, and the bundle on disposable Docker machines.
@@ -169,8 +183,7 @@ jobs:
         with:
           path: dist/voice
           key: voice-${{ hashFiles('voice/assets.json', 'voice/espeak-ng/*', 'voice/piper-requirements.txt', 'scripts/piper-fp16.py', 'flake.lock') }}
-      - name: Nix for the pinned eSpeak NG build
-        if: steps.voice-cache.outputs.cache-hit != 'true'
+      - name: Nix for the pinned eSpeak NG build and the static relay
         uses: cachix/install-nix-action@v31
       - name: build or restore the pinned voice files
         run: |
@@ -187,6 +200,14 @@ jobs:
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-v1-voice.mjs
       - name: an existing server paired in one command onto its live health card, and every lab fault explained
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m13-onboarding.mjs
+      - name: the release candidate (install matrix, compose file, release documents; full at a checkpoint)
+        run: |
+          export CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            node scripts/check-m14-release.mjs
+          else
+            node scripts/check-m14-release.mjs --quick
+          fi
       - name: admit this invocation's bounded diagnostics
         id: tracer-diagnostics
         if: ${{ always() && (steps.tracer.outcome == 'failure' || steps.tracer.outcome == 'cancelled') && steps.tracer.outputs.diagnostic_invocation != '' }}
