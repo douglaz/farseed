@@ -177,6 +177,15 @@ export const table = [
     faults: [],
   },
   {
+    id: 'details-invalid',
+    title: 'Some of the server details are not valid.',
+    cause: 'The host must be a DNS name or IPv4 address, the login a plain user name and the relay address must start with wss:// and end in /.',
+    next: {label: 'Change the details', action: 'edit-details', doc: 'Go back to Connect your server, paste the pairing code again or correct the details by hand.'},
+    details: 'The worker refused the server details before connecting: invalid relay URL, target host, port or user.',
+    sources: {trial: ['invalid server details']},
+    faults: [],
+  },
+  {
     id: 'reading',
     title: 'Your server answered, but its health could not be read.',
     cause: 'A tool the reading uses is missing on the server, or its answer was not in the expected form.',
@@ -259,6 +268,7 @@ const relayEntry = relayReasons;
 const trialEntry = {
   host_key: 'host-key', keys: 'keys-missing', key_refused: 'key-refused', stalled: 'stalled',
   relay_unreachable: 'relay-unreachable', connection: 'connection', sudo: 'sudo-password', reading: 'reading',
+  details: 'details-invalid',
 };
 const refusalEntry = {
   'host-key': 'host-key', 'no-pin': 'keys-missing', 'no-credentials': 'keys-missing', unbound: 'session-ended',

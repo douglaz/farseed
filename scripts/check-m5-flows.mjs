@@ -380,6 +380,22 @@ const scenarios = {
     check(!/pass\b|1008|refused/.test(q('#m13-diagnosis-title').textContent + q('#m13-diagnosis-cause').textContent), 'no raw reason on screen');
     check(saves() === 0, 'nothing is saved after a failed test');
     check(q('#m13-connect').textContent === 'Try again', 'the test can be run again');
+    // Details the worker refuses before connecting are named as such, with a way back to them.
+    tap('#m13-connect');
+    message({pair_trial: {request: tested().request, generation: '1', error: 'invalid target host; use a DNS name or IPv4 address'}});
+    check(box.dataset.cause === 'details-invalid' && !q('#tau-poc-machine').validationMessage && !box.innerText.includes('invalid target'),
+      `invalid details are not a dropped connection: ${box.innerText}`);
+    expect('pair-confirm', 'invalid details');
+    // Try again in the diagnosis asks the form first: a cleared approval is never signed in with.
+    const trials = () => posted().filter(item => item?.request?.pair_trial ?? item?.pair_trial).length;
+    tap('#m13-connect');
+    message({pair_trial: {request: tested().request, generation: '1', refused: {cause: 'stalled'}}});
+    check(box.dataset.cause === 'stalled' && box.querySelector('[data-next-action=retry]'), `a stalled test offers Try again: ${box.innerText}`);
+    const before = trials();
+    tap('#tau-poc-approve-access');
+    box.querySelector('[data-next-action=retry]').click();
+    check(trials() === before, `Try again with the sign-in approval cleared sends nothing: ${trials() - before}`);
+    tap('#tau-poc-approve-access');
     tap('#m13-connect');
     message({pair_trial: {request: tested().request, generation: '1', health: {checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 12, cores: 2,
       mem_total: 2048, mem_available: 1024, disk_total: 100, disk_available: 60, uptime_secs: 3600, units: [], failed_units: []}}});

@@ -1521,7 +1521,6 @@ impl<S: Storage> Store<S> {
         Err(AdmissionRefusal::Unbound)
     }
 
-    /// The harness derives this per attempt; no session receives the relay key.
     /// The relay key this vault signs AUTH with, or the one it will sign with once its first
     /// server is saved: the deployment's key, or the next pass a save reserves. Nothing changes.
     pub fn pairing_relay_key(&self) -> Option<crate::credential::RelayKey> {
@@ -1536,6 +1535,7 @@ impl<S: Storage> Store<S> {
         })
     }
 
+    /// The harness derives this per attempt; no session receives the relay key.
     pub fn relay_key(&self) -> Option<crate::credential::RelayKey> {
         let identity = &self
             .allocation()

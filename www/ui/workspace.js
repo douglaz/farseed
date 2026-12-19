@@ -809,12 +809,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (data.health && savedReading(data.health)?.state === 'read') {
       trial = {...trial, status: 'passed', health: savedReading(data.health)};
       saveServer();
-    } else if (typeof data.error === 'string' && /name/i.test(data.error) && data.error.length < 120) {
+    } else if (data.error === 'Machine name already in use. Choose a new name.') {
       trial = undefined;
       pairName.setCustomValidity(data.error);
       pairName.reportValidity();
     } else {
-      const input = data.refused ? {trial: data.refused} : {trial: {cause: 'connection'}};
+      // Details the worker refused before connecting are named as such, never as a dropped connection.
+      const invalid = typeof data.error === 'string' && /^invalid (?:relay URL|target|server details)/.test(data.error);
+      const input = data.refused ? {trial: data.refused} : {trial: {cause: invalid ? 'details' : 'connection'}};
       trial = {...trial, status: 'failed', found: diagnose(input, diagnosisContext()), saved: data.error ?? JSON.stringify(data.refused)};
     }
     render();
@@ -849,8 +851,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (validRelayUrl(relay)) window.open(`https://${relay.slice('wss://'.length)}healthz`, '_blank', 'noopener');
   }
   function pairAction(action, found) {
-    if (action === 'retry') connect();
-    else if (action === 'copy-pair-command' || action === 'repair') go('pair-connect');
+    // Try again asks the form first, so a cleared approval is never signed in with.
+    if (action === 'retry') { if (pairingForm.reportValidity()) connect(); }
+    else if (['copy-pair-command', 'repair', 'edit-details'].includes(action)) go('pair-connect');
     else if (action === 'relay-check') openRelayCheck(tau('poc-relay').value);
     else if (action === 'copy-details') copy(detailsText(found, trial?.saved), id('m13-diagnosis-status'), 'Copy failed.');
   }

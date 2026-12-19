@@ -256,6 +256,16 @@ Details: The SSH transport or channel ended early.
 
 Shown for: refusals `failed`, refusals `failed: connection_lost`, trial `connection`, health `connection`.
 
+## Some of the server details are not valid.
+
+The host must be a DNS name or IPv4 address, the login a plain user name and the relay address must start with wss:// and end in /.
+
+**Next step:** Change the details. Go back to Connect your server, paste the pairing code again or correct the details by hand.
+
+Details: The worker refused the server details before connecting: invalid relay URL, target host, port or user.
+
+Shown for: trial `invalid server details`.
+
 ## Your server answered, but its health could not be read.
 
 A tool the reading uses is missing on the server, or its answer was not in the expected form.
