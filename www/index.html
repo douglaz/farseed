@@ -143,7 +143,7 @@
 <div class="intro" data-on="add-server"><h1 id="add-server-title" tabindex="-1">Add a server</h1></div>
 <div class="home-actions" id="m4-server-choices">
 <button class="action-card featured" id="m2-new" type="button">
-<strong>Set up a new AI server <span class="pill" data-tone="ok">Fastest</span></strong>
+<strong>Set up a new AI server <span class="pill" data-tone="warn" id="m14-rent-preview">Preview</span></strong>
 <span>Rent a cloud server with Bitcoin and set up your tools.</span></button>
 <button class="action-card" id="m2-existing" type="button">
 <strong>Connect a server I already have</strong><span>Pair a Linux server with one command.</span></button>
@@ -209,6 +209,7 @@
 </section>
 <section id="m4-machine" data-step="machine" data-on="rent-server rent-confirm rent-pay installing">
 <h1 data-on="rent-server" id="rent-server-title" tabindex="-1">Choose a server</h1>
+<p class="hint" data-on="rent-server rent-confirm rent-pay" id="m14-rent-preview-note">Preview: renting a server works, with known limits listed in the release notes.</p>
 <h1 data-on="rent-confirm" id="rent-confirm-title" tabindex="-1">Review your order</h1>
 <h1 data-on="rent-pay" id="rent-pay-title" tabindex="-1">Pay for your server</h1>
 <p id="tau-step-machine-status" class="sr-only"></p>
