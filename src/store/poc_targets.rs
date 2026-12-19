@@ -5,6 +5,9 @@ use crate::dispatch::{
 };
 use crate::poc::targets::TargetRecord;
 
+/// A save whose key index moved since the pairing command was shown.
+pub const STALE_KEY: &str = "The key in the pairing command is out of date. Copy the command again and run it on the server.";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
@@ -44,6 +47,10 @@ pub struct Enrollment {
     pub approve_existing: bool,
     pub class_answer: ClassAnswer,
     pub approve_maintained_access: bool,
+    /// The key index the pairing command authorized: the save is refused when it would take
+    /// another one, so a server is never saved with a key it does not hold.
+    #[serde(default)]
+    pub key_index: Option<u32>,
 }
 
 impl Record {
@@ -451,6 +458,12 @@ impl<S: Storage> Store<S> {
             .allocation()
             .issue(Family::Machines)
             .map_err(|e| e.to_string())?;
+        if enrollment
+            .key_index
+            .is_some_and(|index| index != machine_identity.index)
+        {
+            return Err(STALE_KEY.into());
+        }
         let relay_identity = match eligible_pass(self.allocation()) {
             Some(identity) => identity.clone(),
             None => self
@@ -617,6 +630,27 @@ impl<S: Storage> Store<S> {
         )
         .into();
         Ok(keys)
+    }
+
+    /// The keys the next saved server will use, changing nothing: this device's tagged
+    /// `authorized_keys` line for the pairing command, its key index and the relay public key.
+    /// A page that is left without saving shows the same keys next time, so no index is lost.
+    pub fn poc_pairing_keys(&self) -> Result<Value, String> {
+        self.authority.ordinary()?;
+        let identity = self
+            .allocation()
+            .issue(Family::Machines)
+            .map_err(|e| e.to_string())?;
+        let key = self.client_public_key(&identity)?;
+        let relay = self
+            .pairing_relay_key()
+            .ok_or("relay public key unavailable")?;
+        Ok(json!({
+            "key_index": identity.index,
+            "authorized_keys": key.as_str(),
+            "tagged": format!("{} # farseed:{}:{}", key.as_str(), self.device_label()?, key.fingerprint()),
+            "relay_pubkey": hex::encode(relay.public_key()),
+        }))
     }
 
     pub(super) fn poc_identity_public_keys(
@@ -971,6 +1005,7 @@ pub(crate) async fn test_poc_job_evidence(
             approve_existing: true,
             class_answer: ClassAnswer::No,
             approve_maintained_access: true,
+            key_index: None,
         })
         .await?;
     let session = store.poc_bind("machine-a").await?;

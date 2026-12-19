@@ -199,6 +199,13 @@ struct Live {
     plan: Plan,
 }
 
+/// A connection test of a server that is not saved yet. It lives in this worker's memory only:
+/// nothing is journalled, and the key it signs in with is the one the next save will take.
+struct Trial {
+    session: Rc<Session>,
+    target: crate::poc::targets::TargetRecord,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     /// At most one open utility session per machine, and only in this worker's memory: a
@@ -206,6 +213,8 @@ pub(super) struct State {
     live: BTreeMap<String, Live>,
     opened: u64,
     points: BTreeMap<String, Points>,
+    trial: Option<Trial>,
+    trials: u64,
 }
 
 const NOT_LIVE: &str = "no live utility session";
@@ -377,8 +386,16 @@ impl<S: Storage> Store<S> {
         }
         self.authority.ordinary()?;
         self.live_utility(session)
-            .filter(|live| !live.session.ended.get())
-            .map(|live| Rc::clone(&live.session))
+            .map(|live| &live.session)
+            .or_else(|| {
+                self.utility
+                    .trial
+                    .as_ref()
+                    .map(|trial| &trial.session)
+                    .filter(|trial| trial.identity == session)
+            })
+            .filter(|live| !live.ended.get())
+            .map(Rc::clone)
             .ok_or_else(|| NOT_LIVE.into())
     }
 
@@ -393,6 +410,21 @@ impl<S: Storage> Store<S> {
     /// The only source of a utility session's command bytes: read `index` of its recorded plan.
     pub fn probe_command(&self, session: &Session, index: usize) -> Result<String, String> {
         self.check_probe_session(session)?;
+        if let Some(trial) = self
+            .utility
+            .trial
+            .as_ref()
+            .filter(|trial| trial.session.identity == session.identity)
+        {
+            // A connection test reads the server's health once, with the access the code reported.
+            return match index {
+                0 => Ok(crate::jobs::fixed_read(
+                    &Read::Vitals.command(),
+                    trial.target.elevation,
+                )),
+                _ => Err("the plan has no such read".into()),
+            };
+        }
         let live = self.live_utility(&session.identity).ok_or(NOT_LIVE)?;
         let machine = &session.bound_set[0];
         // The machine's recorded privilege route, as its other reads use: a unit's journal and
@@ -665,6 +697,15 @@ impl<S: Storage> Store<S> {
 
     /// Ends the session and its key holding.
     pub fn probe_close(&mut self, session: &str) {
+        if self
+            .utility
+            .trial
+            .as_ref()
+            .is_some_and(|trial| trial.session.identity == session)
+        {
+            self.end_trial();
+            return;
+        }
         if let Some(machine) = self
             .utility
             .live
@@ -681,6 +722,58 @@ impl<S: Storage> Store<S> {
         if let Some(live) = self.utility.live.remove(machine) {
             live.session.ended.set(true);
             live.session.given.borrow_mut().clear();
+        }
+    }
+
+    /// Opens the connection test of a server before it is saved. The target is checked as a
+    /// save would check it; the session signs in with the key index the next save takes, and
+    /// the pin is the pasted one. A newer test replaces an older one.
+    pub fn trial_open(
+        &mut self,
+        target: crate::poc::targets::TargetRecord,
+    ) -> Result<(String, Rc<Session>), String> {
+        self.authority.ordinary()?;
+        if self.inference.ended {
+            return Err(crate::poc::wait::SESSIONS_ENDED.into());
+        }
+        target.validate()?;
+        target.relay_url()?;
+        if !crate::poc::inference::safe(
+            self,
+            &serde_json::to_value(&target).map_err(|_| "target encoding")?,
+            &[],
+        ) {
+            return Err(
+                "existing-machine target contains protected or unscannable material".into(),
+            );
+        }
+        if self.dispatch.approved_entries.contains_key(&target.machine) {
+            return Err("Machine name already in use. Choose a new name.".into());
+        }
+        let identity = self
+            .allocation()
+            .issue(crate::allocation::Family::Machines)
+            .map_err(|e| e.to_string())?;
+        let key = self
+            .seed()
+            .ok_or("seed unavailable")?
+            .ssh_client_key(identity.derivation_version, identity.index)
+            .map_err(|_| "client key derivation refused")?;
+        self.end_trial();
+        self.utility.trials += 1;
+        let name = format!("trial-{}", self.utility.trials);
+        let session = Rc::new(Session::new(name.clone(), target.machine.clone(), key));
+        self.utility.trial = Some(Trial {
+            session: Rc::clone(&session),
+            target,
+        });
+        Ok((name, session))
+    }
+
+    fn end_trial(&mut self) {
+        if let Some(trial) = self.utility.trial.take() {
+            trial.session.ended.set(true);
+            trial.session.given.borrow_mut().clear();
         }
     }
 

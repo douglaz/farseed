@@ -1522,6 +1522,20 @@ impl<S: Storage> Store<S> {
     }
 
     /// The harness derives this per attempt; no session receives the relay key.
+    /// The relay key this vault signs AUTH with, or the one it will sign with once its first
+    /// server is saved: the deployment's key, or the next pass a save reserves. Nothing changes.
+    pub fn pairing_relay_key(&self) -> Option<crate::credential::RelayKey> {
+        self.relay_key().or_else(|| {
+            if let Some(key) = &self.deployment_relay {
+                return Some(crate::credential::RelayKey(key.0));
+            }
+            let pass = self.allocation().issue(Family::Passes).ok()?;
+            self.seed()?
+                .relay_key(pass.derivation_version, pass.index)
+                .ok()
+        })
+    }
+
     pub fn relay_key(&self) -> Option<crate::credential::RelayKey> {
         let identity = &self
             .allocation()

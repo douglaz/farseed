@@ -28,6 +28,7 @@ fn enrollment(machine: &str, host: &str) -> poc_targets::Enrollment {
         approve_existing: true,
         class_answer: ClassAnswer::No,
         approve_maintained_access: true,
+        key_index: None,
     }
 }
 /// A vault with two saved servers, its twelve words and its exported list.

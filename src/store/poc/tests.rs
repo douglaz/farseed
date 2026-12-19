@@ -41,6 +41,7 @@ fn enrolled_with_class_answer(class_answer: crate::dispatch::ClassAnswer) -> Sto
         approve_existing: true,
         class_answer,
         approve_maintained_access: true,
+        key_index: None,
     }))
     .unwrap();
     block_on(s.admit_fixture("fixture")).unwrap();

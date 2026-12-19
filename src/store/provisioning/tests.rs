@@ -1818,6 +1818,7 @@ fn poc_targets_existing_machine_coexists_with_purchase_without_name_collision() 
         approve_existing: true,
         class_answer: ClassAnswer::No,
         approve_maintained_access: true,
+        key_index: None,
     }))
     .unwrap();
     let original_approval = s.dispatch.entry_setup_approval("existing");
@@ -1845,6 +1846,7 @@ fn poc_targets_existing_machine_coexists_with_purchase_without_name_collision() 
         approve_existing: true,
         class_answer: ClassAnswer::No,
         approve_maintained_access: true,
+        key_index: None,
     }))
     .unwrap();
     assert!(issue_invoice(&mut loaded, &mut api).is_err());

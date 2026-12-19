@@ -72,7 +72,9 @@ impl BoundJournal for FixedJournal {
         Err(AdmissionRefusal::Unbound)
     }
     async fn relay_key(&self) -> Option<crate::credential::RelayKey> {
-        local().lock().await.store()?.relay_key()
+        // Equal to the vault's relay key once a server is saved; before that, the one the first
+        // save will reserve, which a connection test signs with.
+        local().lock().await.store()?.pairing_relay_key()
     }
 }
 
@@ -195,6 +197,133 @@ pub async fn poc_probe(
         }
         let value = serde_json::json!({"machine":machine,"health":reading});
         Ok::<_, String>(value.to_string())
+    }
+    .await;
+    result.map_err(Into::into)
+}
+
+/// What stopped a connection test, as a fixed word the page explains: never the raw reason.
+/// The relay's own refusal word and close code are kept, since the page explains each one.
+pub(crate) fn trial_cause(refusal: &Refusal) -> serde_json::Value {
+    const RELAY_REASONS: [&str; 5] = ["auth", "pass", "destination", "pace", "dial"];
+    match refusal {
+        Refusal::Relay { reason, close_code } => serde_json::json!({
+            "cause": "relay",
+            "reason": if RELAY_REASONS.contains(&reason.as_str()) { reason.as_str() } else { "other" },
+            "close_code": close_code,
+        }),
+        Refusal::HostKey { .. } => serde_json::json!({"cause": "host_key"}),
+        Refusal::NoPin | Refusal::NoCredentials => serde_json::json!({"cause": "keys"}),
+        Refusal::Failed(why) if why.starts_with("authentication refused") => {
+            serde_json::json!({"cause": "key_refused"})
+        }
+        Refusal::Failed(why) | Refusal::Transport(why) => {
+            let cause = if why == crate::poc::wait::STALLED {
+                "stalled"
+            } else if [
+                "relay websocket",
+                "relay events",
+                "relay verdict",
+                "challenge",
+                "AUTH",
+            ]
+            .iter()
+            .any(|stage| why.starts_with(stage))
+            {
+                "relay_unreachable"
+            } else {
+                "connection"
+            };
+            serde_json::json!({"cause": cause})
+        }
+        _ => serde_json::json!({"cause": "connection"}),
+    }
+}
+
+/// The keys a new server's pairing command authorizes, before anything is saved.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn poc_pairing_keys() -> Result<String, wasm_bindgen::JsValue> {
+    let local = local();
+    let mut writer = local.lock().await;
+    let store = writer.store().ok_or("Unlock before pairing a server.")?;
+    let keys = store.poc_pairing_keys()?;
+    store
+        .protect_publication(&keys, &[])
+        .map(|safe| safe.to_string())
+        .map_err(|_| "The pairing keys could not be shown safely.".into())
+}
+
+/// Signs in to a server that is not saved yet with the pasted pin and the key its pairing
+/// command authorized, and reads its health once. Nothing is journalled: the page saves the
+/// server only after this returns a reading. On failure it names the cause as a fixed word.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn poc_trial(request: String) -> Result<String, wasm_bindgen::JsValue> {
+    let result = async {
+        let record: crate::poc::targets::TargetRecord =
+            serde_json::from_str(&request).map_err(|_| "invalid server details")?;
+        let continuation = crate::lifecycle::owner().continuation()?;
+        let elevated = record.elevation != crate::jobs::Elevation::None;
+        let pins = crate::poc::targets::StoredPins::from_record(&record)?;
+        let target = crate::harness::Target {
+            machine: record.machine.clone(),
+            relay: record.relay.clone(),
+            profile: record.profile.clone(),
+            host: record.host.clone(),
+            port: record.port,
+            user: record.user.clone(),
+            stored: false,
+        };
+        let (name, session) = {
+            let local = local();
+            let mut writer = local.lock().await;
+            continuation.check()?;
+            let store = writer.store().ok_or("Unlock before connecting a server.")?;
+            store.trial_open(record)?
+        };
+        let outcome = crate::harness::probe_read(
+            &pins,
+            &mut FixedJournal,
+            &target,
+            &session,
+            OUTPUT_LIMIT,
+            false,
+            60_000,
+        )
+        .await;
+        let local = local();
+        let mut writer = local.lock().await;
+        let store = writer.store().ok_or("Unlock before connecting a server.")?;
+        let live = store.check_probe_session(&session).is_ok() && continuation.check().is_ok();
+        store.probe_close(&name);
+        if !live {
+            return Err::<String, String>("busy".into());
+        }
+        let value = match outcome {
+            Err(refusal) => serde_json::json!({"refused": trial_cause(&refusal)}),
+            Ok((bytes, status, _)) => {
+                let safe = crate::redaction::Redacted::for_store(store, &bytes, &[])
+                    .map_err(|_| "The reading could not be shown safely.")?;
+                let observation = match (status, std::str::from_utf8(safe.as_bytes())) {
+                    (Some(exit), Ok(text)) => Read::Vitals.observe(exit, text),
+                    _ => Observation::Failed("the read returned no status".into()),
+                };
+                match observation {
+                    // Signed in, but the read failed: with administrator access asked for, the
+                    // likeliest cause is a sudo that wants a password.
+                    Observation::Failed(_) if elevated => {
+                        serde_json::json!({"refused": {"cause": "sudo"}})
+                    }
+                    Observation::Failed(_) => serde_json::json!({"refused": {"cause": "reading"}}),
+                    observation => {
+                        serde_json::json!({"health": Reading::from_observation(now(), &observation)})
+                    }
+                }
+            }
+        };
+        store
+            .protect_publication(&value, &[])
+            .map(|safe| safe.to_string())
+            .map_err(|_| "The reading could not be shown safely.".into())
     }
     .await;
     result.map_err(Into::into)

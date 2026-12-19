@@ -45,6 +45,7 @@ fn enrollment() -> Enrollment {
         approve_existing: true,
         class_answer: ClassAnswer::No,
         approve_maintained_access: true,
+        key_index: None,
     }
 }
 fn enroll(store: &mut Store<MemoryStorage>) {

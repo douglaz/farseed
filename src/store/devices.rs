@@ -230,6 +230,7 @@ impl<S: Storage> Store<S> {
                 approve_existing: true,
                 class_answer: server.audience,
                 approve_maintained_access: true,
+                key_index: None,
             })
             .await?;
             saved.push(server.machine);

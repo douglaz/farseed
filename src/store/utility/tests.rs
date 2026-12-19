@@ -37,6 +37,7 @@ fn paired(machines: &[&str]) -> Store<MemoryStorage> {
             approve_existing: true,
             class_answer: crate::dispatch::ClassAnswer::No,
             approve_maintained_access: true,
+            key_index: None,
         }))
         .unwrap();
     }
@@ -573,4 +574,106 @@ fn a_listing_that_changes_nothing_is_not_written_again() {
         reopen(&store).unwrap().points_view("machine-a")["points"],
         json!([])
     );
+}
+
+#[test]
+fn a_connection_test_journals_nothing_and_signs_in_with_the_next_saved_key() {
+    let mut store = paired(&["machine-a"]);
+    let allocation = store.allocation().export();
+    let records = store.next;
+    let keys = store.poc_pairing_keys().unwrap();
+    let (name, session) = store.trial_open(target("machine-b")).unwrap();
+
+    // Nothing is written and nothing is reserved: an abandoned test leaks no key index.
+    assert_eq!(store.next, records);
+    assert_eq!(store.allocation().export(), allocation);
+    assert_eq!(store.poc_pairing_keys().unwrap(), keys);
+    // The session signs in with the key the pairing command authorized.
+    let index = keys["key_index"].as_u64().unwrap() as u32;
+    let expected = store
+        .seed()
+        .unwrap()
+        .ssh_client_key(allocation.derivation_version(), index)
+        .unwrap();
+    assert_eq!(
+        session.client_key("machine-b").unwrap().public_key(),
+        expected.public_key()
+    );
+    // It is live for the pin check, reads health only, with the access the code reported.
+    assert!(store.check_probe_session(&session).is_ok());
+    assert_eq!(
+        store.probe_command(&session, 0).unwrap(),
+        crate::jobs::fixed_read(&Read::Vitals.command(), Elevation::SudoNoninteractive)
+    );
+    assert!(store.probe_command(&session, 1).is_err());
+
+    // Closing ends it, and the save then takes the same index.
+    store.probe_close(&name);
+    assert!(store.check_probe_session(&session).is_err());
+    assert!(session.client_key("machine-b").is_none());
+    block_on(store.poc_enroll(Enrollment {
+        target: target("machine-b"),
+        approve_existing: true,
+        class_answer: crate::dispatch::ClassAnswer::No,
+        approve_maintained_access: true,
+        key_index: Some(index),
+    }))
+    .unwrap();
+    assert_eq!(
+        store.dispatch.approved_entries["machine-b"]
+            .approved
+            .identity
+            .index,
+        index
+    );
+    assert_ne!(store.poc_pairing_keys().unwrap(), keys);
+}
+
+#[test]
+fn a_connection_test_refuses_a_saved_name_and_gives_way_to_a_newer_one() {
+    let mut store = paired(&["machine-a"]);
+    assert_eq!(
+        store.trial_open(target("machine-a")).err().unwrap(),
+        "Machine name already in use. Choose a new name."
+    );
+    let mut bad = target("machine-b");
+    bad.pin = "SHA256:short".into();
+    assert!(store.trial_open(bad).is_err());
+    let (_, first) = store.trial_open(target("machine-b")).unwrap();
+    let (_, second) = store.trial_open(target("machine-c")).unwrap();
+    assert!(store.check_probe_session(&first).is_err());
+    assert!(store.check_probe_session(&second).is_ok());
+    // A saved machine's own health session is unaffected by a test.
+    let health = open(&mut store, "machine-a");
+    assert!(store.check_probe_session(&health).is_ok());
+}
+
+#[test]
+fn a_save_with_a_moved_key_index_is_refused() {
+    let mut store = paired(&[]);
+    let index = store.poc_pairing_keys().unwrap()["key_index"]
+        .as_u64()
+        .unwrap() as u32;
+    let records = store.next;
+    let refused = block_on(store.poc_enroll(Enrollment {
+        target: target("machine-a"),
+        approve_existing: true,
+        class_answer: crate::dispatch::ClassAnswer::No,
+        approve_maintained_access: true,
+        key_index: Some(index + 1),
+    }));
+    assert_eq!(refused.unwrap_err(), crate::store::poc_targets::STALE_KEY);
+    assert_eq!(store.next, records);
+    // Before any save the relay key is the one the first save reserves.
+    let relay = store.pairing_relay_key().unwrap();
+    assert!(store.relay_key().is_none());
+    block_on(store.poc_enroll(Enrollment {
+        target: target("machine-a"),
+        approve_existing: true,
+        class_answer: crate::dispatch::ClassAnswer::No,
+        approve_maintained_access: true,
+        key_index: Some(index),
+    }))
+    .unwrap();
+    assert_eq!(store.relay_key().unwrap().public_key(), relay.public_key());
 }
