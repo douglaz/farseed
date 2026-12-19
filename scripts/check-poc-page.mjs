@@ -1015,8 +1015,14 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   check(released.length===2&&released[0].stdout===output&&released[0].stderr===''&&released[0].exit_status===0,'full terminal output survives actual final result publication');
   check(await evaluate(`Array.from(document.querySelectorAll('[data-command-result] pre')).some(element=>element.textContent===${JSON.stringify(output)})`),'actual page renders the complete released output');
   check(counts.terminals===(name==='publication'?3:2)&&counts.launches===(name==='publication'?3:2)&&counts.collectable===0,'response boundary retains exactly the original job and any completed harness read');
-  const before=await evaluate('fixtureReports.length');await configure(attempted.at(-1));await wait(`fixtureReports.length>${before}`);
-  check(await evaluate(`!fixtureReports.at(-1).store_error && document.querySelector('#tau-poc-key-status').textContent==='Key set.'`),'same configuration succeeds after final release');
+  const before = await evaluate('fixtureReports.length');
+  const applied = "fixtureEvents.filter(event => event.poc_configure_status === 'applied').length";
+  const priorApplied = await evaluate(applied);
+  await configure(attempted.at(-1));
+  check(await wait(`fixtureReports.length > ${before} && ${applied} > ${priorApplied} &&
+    !fixtureReports.at(-1).store_error && fixtureReports.at(-1).poc_configuration?.key_set &&
+    document.querySelector('#tau-poc-key-status').textContent === 'Key set.'`),
+    'same configuration succeeds after final release');
   if(name==='first-key'){
     const reconfigure=async()=>{const before=await evaluate('fixtureReports.length');await configure(attempted.at(-1));await wait(`fixtureReports.length>${before}`);};
     await invoke(key=>{const probe=document.createElement('p');probe.id='m14-aggregate-probe';probe.append(document.createElement('span'),document.createElement('span'));probe.firstChild.textContent=key.slice(0,9);probe.lastChild.title=key.slice(9);document.getElementById('tau-poc').append(probe);},attempted.at(-1));

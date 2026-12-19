@@ -88,7 +88,7 @@ fn the_manifest_grammar_is_strict() {
     assert_eq!(manifest.files.len(), 2);
     for bad in [
         format!("{digest}  a/b\n"),
-        format!("{commit}"),
+        commit.clone(),
         format!("{commit}{commit}{digest}  a\n"),
         format!("{commit}{digest}  a/c\n{digest}  a/b\n"),
         format!("{commit}{digest}  ../x\n"),
