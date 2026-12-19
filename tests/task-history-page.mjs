@@ -87,11 +87,11 @@ const task = (rank, fields = {}) => ({
 });
 const report = {
   state: 'unlocked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1',
-  tasks: [task(44), task(45), task(46)], earlier_task_count: 44,
+  tasks: [task(44), task(45), task(46)], earlier_task_count: 44, holdings_stamp: 1,
 };
 const render = value => vm.runInContext('render(' + JSON.stringify(value) + ')', dom);
 const receive = (request, fields, generation = worker.generation) => {
-  dom.reply = {...request, ...fields, generation};
+  dom.reply = {holdings_stamp: 1, ...request, ...fields, generation};
   vm.runInContext('receiveTaskDetails(reply, worker)', dom);
 };
 const pageRows = (first, count) => Array.from({length: count}, (_, index) => task(first - index));
@@ -127,6 +127,15 @@ let detail = sent.at(-1);
 assert.equal(detail.id, older.id);
 receive(detail, {task: {...older, summary: false, verdict: 'Original result'}});
 assert.match(root.textContent, /Original result/);
+// twr-uyd: a body kept under older holdings is not drawn, and is read again under the current ones.
+render({...report, holdings_stamp: 2});
+assert.doesNotMatch(root.textContent, /Original result/);
+assert.match(root.textContent, /Opening task/);
+const reread = sent.findLast(request => request.id === older.id);
+assert.notEqual(reread.request, detail.request);
+receive(reread, {task: {...older, summary: false, verdict: 'Original result'}, holdings_stamp: 2});
+assert.match(root.textContent, /Original result/);
+render(report);
 const middle = choose('older');
 assert.equal(middle.page, 1);
 pageReply(middle, pageRows(23, 20));
