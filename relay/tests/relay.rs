@@ -972,3 +972,18 @@ async fn a_connector_reconnects_by_itself_after_the_relay_restarts() {
     assert_eq!(dials.load(Ordering::SeqCst), 2);
     connector.abort();
 }
+
+#[test]
+fn the_binary_prints_its_release() {
+    for flag in ["--version", "-V"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_farseed-relay"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flag}: {out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("farseed-relay {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}

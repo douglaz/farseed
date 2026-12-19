@@ -6,7 +6,7 @@ default-members = [".", "tracer", "relay"]
 
 [package]
 name = "tau-web"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 edition = "2024"
 publish = false
 

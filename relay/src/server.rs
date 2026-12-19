@@ -211,12 +211,38 @@ async fn answer_health(mut stream: Box<dyn Io>, prefix: &str) -> Option<Box<dyn 
     )))
 }
 
-fn short(key: &str) -> &str {
-    &key[..key.len().min(12)]
-}
-
 fn log(line: std::fmt::Arguments) {
     eprintln!("farseed-relay: {line}");
+}
+
+/// Seconds since the Unix epoch, for the audit lines' start and end.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// The audit line for a browser session that opened: the full client key, the target and the
+/// route, stamped with its start.
+fn session_start_line(pubkey: &str, target: &Target, route: &str, start: u64) -> String {
+    format!("session start client={pubkey} target={target} route={route} start={start}")
+}
+
+/// The audit line for a browser session that ended: as its start line, plus the end and the
+/// bytes each way (`up`: from the browser to the target, `down`: from the target to the browser).
+fn session_end_line(
+    pubkey: &str,
+    target: &Target,
+    route: &str,
+    start: u64,
+    end: u64,
+    bridged: net::Bridged,
+) -> String {
+    format!(
+        "session end client={pubkey} target={target} route={route} start={start} end={end} \
+         up={} down={}",
+        bridged.from_socket, bridged.to_socket
+    )
 }
 
 pub async fn serve(config: Config) -> Result<(), String> {
@@ -415,16 +441,21 @@ impl Relay {
         if !net::send_json(&mut ws, json!({"ok": true})).await {
             return;
         }
+        let route = if matches!(route, Route::Direct(_)) {
+            "direct"
+        } else {
+            "reverse"
+        };
+        let start = unix_now();
         log(format_args!(
-            "session for {} to {target} via {}",
-            short(&pubkey),
-            if matches!(route, Route::Direct(_)) {
-                "direct"
-            } else {
-                "reverse"
-            }
+            "{}",
+            session_start_line(&pubkey, &target, route, start)
         ));
-        net::bridge(ws, upstream, self.config.idle_timeout).await;
+        let bridged = net::bridge(ws, upstream, self.config.idle_timeout).await;
+        log(format_args!(
+            "{}",
+            session_end_line(&pubkey, &target, route, start, unix_now(), bridged)
+        ));
     }
 
     /// Checks 1–6 for a browser session: the AUTH, the key, its destination, a route and its
@@ -517,7 +548,10 @@ impl Relay {
                     .await
                     .map_err(|()| Refusal::Dial)?;
                 let (near, far) = tokio::io::duplex(net::FRAME_LIMIT);
-                tokio::spawn(net::bridge(ws, far, self.config.idle_timeout));
+                let idle = self.config.idle_timeout;
+                tokio::spawn(async move {
+                    net::bridge(ws, far, idle).await;
+                });
                 Ok(Box::new(near))
             }
         }
@@ -605,7 +639,7 @@ impl Relay {
         };
         if net::send_json(&mut ws, json!({"ok": true})).await {
             self.registration.notify_waiters();
-            log(format_args!("connector {} holds {target}", short(&pubkey)));
+            log(format_args!("connector {pubkey} holds {target}"));
             let mut ping = tokio::time::interval(PING_INTERVAL);
             let silence = tokio::time::sleep(SILENCE_LIMIT);
             tokio::pin!(silence);
@@ -651,10 +685,7 @@ impl Relay {
             .is_some_and(|a| a.generation == generation)
         {
             state.agents.remove(&target);
-            log(format_args!(
-                "connector {} released {target}",
-                short(&pubkey)
-            ));
+            log(format_args!("connector {pubkey} released {target}"));
         }
     }
 
@@ -715,6 +746,36 @@ mod tests {
         let answer = String::from_utf8(healthy(std::time::UNIX_EPOCH)).unwrap();
         assert!(answer.contains("\r\nDate: Thu, 01 Jan 1970 00:00:00 GMT\r\n"));
         assert!(answer.ends_with("\r\n\r\nok\n"));
+    }
+
+    #[test]
+    fn audit_lines_carry_the_full_key_route_times_and_bytes() {
+        let key = "ab".repeat(32);
+        let target = Target::parse("lab.example:22").unwrap();
+        assert_eq!(
+            session_start_line(&key, &target, "direct", 1_700_000_000),
+            format!(
+                "session start client={key} target=lab.example:22 route=direct start=1700000000"
+            )
+        );
+        let bridged = net::Bridged {
+            from_socket: 1234,
+            to_socket: 56789,
+        };
+        assert_eq!(
+            session_end_line(
+                &key,
+                &target,
+                "reverse",
+                1_700_000_000,
+                1_700_000_042,
+                bridged
+            ),
+            format!(
+                "session end client={key} target=lab.example:22 route=reverse start=1700000000 \
+                 end=1700000042 up=1234 down=56789"
+            )
+        );
     }
 
     #[test]

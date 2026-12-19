@@ -73,7 +73,7 @@
       packages.${system} = {
         farseed-relay = pkgs.rustPlatform.buildRustPackage {
           pname = "farseed-relay";
-          version = "0.0.0";
+          version = "1.0.0-rc.1";
           src = pkgs.lib.fileset.toSource {
             root = ./.;
             fileset = pkgs.lib.fileset.unions [
