@@ -13,6 +13,7 @@ const copy = {
     intro: 'Farseed needs an AI model to continue: it asks the questions and sets up your server with you. The AI has to be active first, and nothing is charged without your tap.',
     credit: 'Prepaid AI credit (recommended)',
     creditNote: price => `You pay ${price} once by Lightning, and that credit pays for the AI. No signup, card or key.`,
+    creditNoteNoPrice: 'You pay once by Lightning, and that credit pays for the AI; the invoice shows the price. No signup, card or key.',
     own: 'Use my own AI',
     ownNote: 'Your own key or local model, at an https:// address. You pay your provider directly.',
     whoPays: 'Who pays: you, through the credit you buy here or through your own AI provider. Farseed itself charges nothing.',
@@ -43,6 +44,7 @@ const copy = {
     intro: 'O Farseed precisa de um modelo de IA para continuar: ele faz as perguntas e configura o servidor com você. A IA precisa estar ativa antes, e nada é cobrado sem o seu toque.',
     credit: 'Crédito de IA pré-pago (recomendado)',
     creditNote: price => `Você paga ${price} uma vez por Lightning, e esse crédito paga a IA. Sem cadastro, cartão ou chave.`,
+    creditNoteNoPrice: 'Você paga uma vez por Lightning, e esse crédito paga a IA; a fatura mostra o preço. Sem cadastro, cartão ou chave.',
     own: 'Usar minha própria IA',
     ownNote: 'Sua própria chave ou modelo local, num endereço https://. Você paga direto ao seu provedor.',
     whoPays: 'Quem paga: você, pelo crédito que compra aqui ou pelo seu próprio provedor de IA. O Farseed não cobra nada.',
@@ -73,6 +75,7 @@ const copy = {
     intro: 'Farseed necesita un modelo de IA para continuar: hace las preguntas y configura el servidor contigo. La IA tiene que estar activa antes, y nada se cobra sin tu toque.',
     credit: 'Crédito de IA prepago (recomendado)',
     creditNote: price => `Pagas ${price} una vez por Lightning, y ese crédito paga la IA. Sin registro, tarjeta ni clave.`,
+    creditNoteNoPrice: 'Pagas una vez por Lightning, y ese crédito paga la IA; la factura muestra el precio. Sin registro, tarjeta ni clave.',
     own: 'Usar mi propia IA',
     ownNote: 'Tu propia clave o modelo local, en una dirección https://. Pagas directo a tu proveedor.',
     whoPays: 'Quién paga: tú, con el crédito que compras aquí o con tu propio proveedor de IA. Farseed no cobra nada.',
@@ -186,8 +189,10 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     byId('v1-gate-intro').textContent = w.intro;
     byId('v1-choose-credit').textContent = w.credit;
     const sats = Number(voiceTau('credit-amount').value);
-    byId('v1-credit-note').textContent = w.creditNote(gatePrice(Number.isFinite(sats) && sats > 0 ? sats : 1000, creditUsdPerSat(report.credit), lang));
-    byId('v1-gate-price').value = String(sats);
+    // Without a valid credit amount there is no figure to show: the invoice states the price.
+    const priced = Number.isFinite(sats) && sats > 0;
+    byId('v1-credit-note').textContent = priced ? w.creditNote(gatePrice(sats, creditUsdPerSat(report.credit), lang)) : w.creditNoteNoPrice;
+    byId('v1-gate-price').value = priced ? String(sats) : '';
     byId('v1-choose-own').textContent = w.own;
     byId('v1-own-note').textContent = w.ownNote;
     byId('v1-who-pays').textContent = w.whoPays;

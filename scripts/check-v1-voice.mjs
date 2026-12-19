@@ -4,7 +4,8 @@
 // the speech workers make. 0 sat, no internet, loopback only.
 //
 // Credit vault: the gate (one card, two choices of 44 px or more, who pays, the price from the
-// deployment's credit amount, the "I already have a server" link in EN, PT and ES); boot fetches
+// deployment's credit amount and no figure without a valid one, the "I already have a server" link
+// in EN, PT and ES); boot fetches
 // no voice file; Listen loads speech output only; credit -> invoice -> paid -> the AI asks its
 // opening question; the first microphone tap loads speech recognition; a typed turn answered
 // through the worker; a proposed action waits for a tap; a secret-shaped turn never reaches the
@@ -202,6 +203,25 @@ try {
     }, lang);
     assert.equal(await a.text('#v1-have-server'), link, `the link in ${lang}`);
   }
+  // Without a valid credit amount the gate shows no figure, only that the invoice states the price.
+  const gateWith = (amount, lang) => page.invoke((amount, lang) => {
+    document.querySelector('#tau-credit-amount').value = amount;
+    const select = document.querySelector('#v1-language');
+    select.value = lang;
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    return [document.querySelector('#v1-credit-note').textContent, document.querySelector('#v1-gate-price').value];
+  }, amount, lang);
+  for (const amount of ['', '0', '-5']) {
+    for (const [lang, phrase] of [['en', /the invoice shows the price/], ['pt', /a fatura mostra o preço/], ['es', /la factura muestra el precio/]]) {
+      const [note, value] = await gateWith(amount, lang);
+      assert.match(note, phrase, `the ${lang} note without a valid amount (${JSON.stringify(amount)}): ${note}`);
+      assert.doesNotMatch(note, /\d/, `no figure on the ${lang} gate without a valid amount (${JSON.stringify(amount)}): ${note}`);
+      assert.equal(value, '', `no figure recorded without a valid amount (${JSON.stringify(amount)})`);
+    }
+  }
+  const [restored, restoredValue] = await gateWith(String(price), 'en');
+  assert(restored.includes(`${price.toLocaleString('en-US')} sats`), `the price returns with the credit amount: ${restored}`);
+  assert.equal(restoredValue, String(price));
   assert.deepEqual(voiceRequests(), [], 'boot fetched no voice file');
   assert.equal(conversations().length, earlier, 'no model call before an AI is active');
   console.log('PASS gate: one card, two choices, who pays, price, link in EN/PT/ES, no voice fetch at boot');
