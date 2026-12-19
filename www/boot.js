@@ -684,7 +684,9 @@ const render = (store, forceRender = false) => {
 // rendered text and attribute values, in document order and with no separator, go back to the worker,
 // which answers only whether a held value appears. A hit hides the app's content and drops kept
 // details until a later assembled page passes. Typed fields and the vault screens are left out.
+// A page already checked is sent again when the holdings change; a new worker or generation starts afresh.
 let aggregateSent, aggregateRequest, aggregateQueued = false;
+const resetPageAggregate = () => { aggregateSent = aggregateRequest = undefined; aggregateQueued = false; };
 const pageAggregate = () => {
   const parts = [];
   const walk = node => {
@@ -702,8 +704,9 @@ const checkPageAggregate = store => {
   if (!taskDetailsAvailable(store) || !worker || !document.getElementById('tau-poc')) return;
   if (aggregateRequest) { aggregateQueued = true; return; }
   const text = pageAggregate();
-  if (text === aggregateSent) return;
-  aggregateSent = text;
+  const sent = `${store.holdings_stamp ?? ''}\n${text}`;
+  if (sent === aggregateSent) return;
+  aggregateSent = sent;
   aggregateRequest = crypto.randomUUID();
   worker.postMessage({page_aggregate: {request: aggregateRequest, text}});
 };
@@ -4247,6 +4250,7 @@ const start = ({quiet = false} = {}) => {
   if (!firstStart) {
     workspace.workerChanged();
     heldReleasing.clear();
+    resetPageAggregate();
   }
   worker = firstStart ? firstWorker : new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   firstStart = false;
@@ -4398,6 +4402,8 @@ const start = ({quiet = false} = {}) => {
         workspace.workerChanged();
         heldReleasing.clear();
       }
+      // The worker drops a request from an earlier generation unanswered: check again under this one.
+      resetPageAggregate();
       current.generation = data.store.lifecycle_generation;
     }
     if (data.harness_ready) {

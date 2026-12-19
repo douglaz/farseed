@@ -182,7 +182,7 @@ impl<S: Storage> Store<S> {
     /// held inventory changes, seed-derived and binding entries included. Each report and each
     /// task or delivery details reply the page keeps carries the stamp current at its own
     /// protection, so the page draws a kept body only while no newer holdings were reported.
-    /// It is computed on every call with no cache, and only the ordinal crosses.
+    /// The digest is recomputed on every call, and only the ordinal crosses.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn holdings_stamp(&self) -> Option<u64> {
         let digest = self.held_credentials().ok()?.custody_digest();

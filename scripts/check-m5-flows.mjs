@@ -1341,7 +1341,7 @@ const scenarios = {
   },
 
   // twr-xkh51: the assembled page goes back to the worker as a whole, and a hit hides it.
-  pageAggregate({typedEntry, q, send, base, message, posted, expect, check}) {
+  pageAggregate({typedEntry, q, send, base, message, posted, expect, check, tap, relock}) {
     const asked = () => posted().map(sent => sent.request?.page_aggregate).filter(Boolean);
     send(base());
     typedEntry('ai-gate', 'a new vault');
@@ -1370,6 +1370,26 @@ const scenarios = {
     check(!document.body.dataset.withheld && !q('#m14-withheld').checkVisibility() &&
       document.getElementById('tau-poc').checkVisibility(), 'a clean page shows again');
     expect('home', 'the page is back where it was');
+    send({...base(), holdings_stamp: 2});
+    const fourth = asked().at(-1);
+    check(asked().length === 4 && fourth.request !== third.request, 'the same page is checked again under new holdings');
+    tap('#tau-lock');
+    relock();
+    expect('vault-unlock', 'locked with the check unanswered');
+    send({...base(), lifecycle_generation: '2'});
+    typedEntry('ai-gate', 'unlocked in the next worker');
+    const fifth = asked().at(-1);
+    check(asked().length === 5 && fifth.request !== fourth.request, 'the next worker gets its own check');
+    message({page_aggregate: {request: fourth.request, clean: false}});
+    check(!document.body.dataset.withheld, 'the retired worker\'s answer changes nothing');
+    message({page_aggregate: {request: fifth.request, clean: false}});
+    check(document.body.dataset.withheld === 'aggregate', 'the next worker\'s hit hides the page');
+    document.getElementById('tau-poc').append(document.createElement('hr'));
+    document.getElementById('tau-poc').lastChild.title = 'changed';
+    send({...base(), lifecycle_generation: '2'});
+    check(asked().length === 6, 'a changed page is checked in this generation');
+    send({...base(), lifecycle_generation: '3'});
+    check(asked().length === 7, 'a check the worker dropped with its generation is sent again');
   },
 };
 
