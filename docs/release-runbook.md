@@ -11,7 +11,8 @@ in this repository deploys, edits DNS, pays or touches a live host, and no check
   menu. It ships `app.webmanifest`, `icon.svg` and an Apple touch icon (`apple-touch-icon.png`).
   It uses HTTP revalidation on reload, with no Service Worker.
 - **The relay**: the `farseed-relay` binary, for machines the page reaches through it
-  ([Self-host the relay](open-relay.md)).
+  ([Self-host the relay](open-relay.md)), as static Linux binaries, a source archive, an Arch
+  `PKGBUILD` and a Docker image ([Install matrix](install.md)).
 - **Deployment settings**: an optional `poc-defaults.json` beside `index.html`
   ([Deployment defaults](inference-credit.md#deployment-defaults)). Everything in it is public,
   a `relay_key` included.
@@ -160,6 +161,40 @@ Follow [Self-host the relay](open-relay.md) with the templates in
 
 A quick relay restart is safe during use: connectors return by themselves and work in the page continues.
 
+## The 1.0 dry run
+
+`scripts/preflight-release.sh --dry-run` is the whole release rehearsal. It runs the checks above,
+then builds every artifact into `dist/release/` (the static relay binaries, the source archive, the
+`PKGBUILD` with its checksum, the app with `SHA256SUMS`, and the relay and app images, built locally
+only), writes `dist/release/SHA256SUMS`, runs the install matrix (`scripts/check-m14-release.mjs`:
+Debian, Ubuntu and Arch containers, Docker Compose on loopback, a pairing through each relay) and
+prints the switch-on checklist below. It creates no tag, pushes nothing and contacts no live relay,
+provider or registry. Keep its output: the artifact list with checksums is what a release publishes.
+
+The advisory scan runs beside it with a local copy of the pinned snapshot:
+`python3 -B scripts/check-advisories.py --db <advisory-db at scripts/advisory-db.pin>`.
+
+## Switch-on checklist
+
+Each step is the owner's decision, taken one at a time (`D9`, `D7`, `D8`); nothing in this
+repository takes any of them.
+
+1. **Release candidate tag and artifacts (`D9`).** Tag the dry-run commit `v1.0.0-rc.N`, attach
+   `dist/release/*` and its `SHA256SUMS`, marked pre-release, no announcement.
+2. **Pin the pairing script to the tag.** The pairing command fetches `scripts/pair-machine.sh` by
+   commit and checksum; re-pin it to the tagged commit if it moved.
+3. **Final tag (`D9`).** `v1.0.0` on a commit whose dry run passed, with the same artifacts.
+4. **Images in a registry (`D9`).** Only with a separate go; until then each host builds its own.
+5. **A hosted copy of the app and its DNS name (`D9`).** The cutover below, for that origin.
+6. **The deployed relay (`D7`).** Its pass expires on 2027-01-16; renewing or replacing it, or any
+   change to a live relay, is the owner's.
+7. **Proof outside the lab (`D8`).** A real phone, a real installer run and a capped inference
+   spend, when the owner chooses.
+8. **Announcement (`D9`).**
+
+Rolling a release back is one command on the web host (step 1 of "Rollback") and one on the relay
+host (put the previous binary back and restart).
+
 ## The cutover
 
 Only with the owner's yes for this commit, this origin and this relay address.
@@ -186,8 +221,8 @@ Only with the owner's yes for this commit, this origin and this relay address.
    run `check-config` and restart the unit.
 
 A rollback changes code, not data. Vaults stay in each phone's browser storage and are not touched.
-Whether an older build reads a vault that a newer build has written depends on the two releases, so
-check that before rolling back across a change to the store.
+Within 1.x an older build refuses, unchanged, a vault that a newer build wrote in a newer journal
+format, and the newer build opens it again (`docs/upgrade.md`).
 
 ## Afterwards: watching the origin
 

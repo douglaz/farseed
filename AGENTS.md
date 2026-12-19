@@ -50,8 +50,8 @@ pipe reports the pipeline's status rather than the check's.
   reload-control, reload-progress, keyless-collection, metadata-key and mismatched-terminal
 
 The wasm32 steps need three tools: the wasm32 target, the wasm-bindgen CLI at the version in
-`Cargo.lock`, and a clang that targets wasm32 so it can compile ring (`README.md`, "Building and
-checking it locally"). The full `cargo test --locked` and the full `scripts/tracer.sh` run at
+`Cargo.lock`, and a clang that targets wasm32 so it can compile ring (`docs/internals/README.md`,
+"Building and checking it locally"). The full `cargo test --locked` and the full `scripts/tracer.sh` run at
 checkpoints, through CI's manual dispatch, and not on every edit. Never bypass host-key verification
 to make a check pass.
 
