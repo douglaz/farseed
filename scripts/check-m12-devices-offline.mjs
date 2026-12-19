@@ -59,7 +59,7 @@ await withBundleLab('m12-devices-offline', async lab => {
   const task = name => page.evaluate(lab.taskFor(name, install));
   const offline = (browser, value) => browser.call('Network.emulateNetworkConditions',
     {offline: value, latency: 0, downloadThroughput: -1, uploadThroughput: -1}, browser.sessionId);
-  const sessionsTo = server => relay.relay.lines.filter(line => line.includes('session for') && line.includes(` to ${server.target} `)).length;
+  const sessionsTo = server => relay.relay.lines.filter(line => line.includes('session start ') && line.includes(` target=${server.target} `)).length;
   const write = (browser, selector, value) => browser.invoke((selector, value) => {
     const field = document.querySelector(selector);
     field.value = value;
