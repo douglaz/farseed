@@ -283,10 +283,11 @@ function createLab(scratch, children, ownLabel, checkActive) {
     };
     lab.stopAgent = async () => stopChild(lab.agents.pop(), children);
     lab.stopRelay = () => stopChild(lab.relay, children);
-    lab.restartRelay = async () => {
+    lab.restartRelay = async (onListening = () => {}) => {
       const {relay, url} = await serve(new URL(lab.url).host);
       assert.equal(url, lab.url, 'the restarted relay kept its address');
       lab.relay = relay;
+      onListening();
       for (const {target} of routes) await holds(relay, target);
     };
     lab.stop = async () => {

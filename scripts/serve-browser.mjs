@@ -94,9 +94,15 @@ export function serveBrowserHarness(root, temp, children) {
       if (captureIssues && message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') issues.push('console error');
       if (captureIssues && message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
         const entry = message.params.entry;
-        const expected = entry.source === 'network' && refusedRelaySockets.some(url =>
+        const expected = entry.source === 'worker' && refusedRelaySockets.some(url =>
           entry.text === `WebSocket connection to '${url}' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED`);
-        if (!expected) issues.push('browser error');
+        if (!expected) {
+          if (refusedRelaySockets.length) {
+            const knownRoute = refusedRelaySockets.some(url => entry.text.includes(`'${url}'`));
+            const failure = entry.text.match(/\bnet::ERR_[A-Z_]+\b/)?.[0];
+            issues.push(`browser error (${entry.source}, ${knownRoute ? 'relay route' : 'other route'}, ${failure ?? 'no network error code'})`);
+          } else issues.push('browser error');
+        }
       }
     });
     const call = (method, params = {}, sessionId) => new Promise((done, fail) => {

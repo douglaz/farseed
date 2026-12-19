@@ -146,16 +146,15 @@ await withBundleLab('m12-devices-offline', async lab => {
 
   // The network is cut too: the task pauses with its reason and nothing is sent again.
   assert.deepEqual(page.issues, [], 'no page errors before the cut');
-  await relay.stopRelay();
   page.expectRelayRefusals(Object.values(servers).map(({target}) => {
     const [host, port] = target.split(':');
     return new URL(`v1/tcp/${host}/${port}`, relay.url).href;
   }));
+  await relay.stopRelay();
   await wait(`${lab.taskFor('alpha', install)}?.pause_reason?.startsWith(${JSON.stringify(unreachable)})`, 'The task did not pause as unreachable', 300000);
   run('docker', [...docker, 'unpause', alpha.machine.container]);
   alpha.machine.inside(['rm', '-f', '/run/dev-lab/slow-start']);
-  page.expectRelayRefusals();
-  await relay.restartRelay();
+  await relay.restartRelay(() => page.expectRelayRefusals());
   assert.deepEqual(page.issues, [], 'no unexpected browser errors during the stopped relay');
   assert.ok((await task('alpha')).pause_reason.startsWith(unreachable), 'the task waits for its next read');
   // The network returns: the task is read again at once, not at its next timer.
@@ -223,8 +222,11 @@ await withBundleLab('m12-devices-offline', async lab => {
   assert.notEqual(rotated[0][1], fingerprintA);
   const oldBlob = alpha.own.split(' ')[1];
   assert.ok(!alpha.machine.inside(['cat', keysFile]).includes(oldBlob), 'the old key is no longer accepted');
+  const alphaHealth = "JSON.parse(localStorage.getItem('farseed-servers')).known.alpha.health";
+  const checkedBeforeRotation = await page.evaluate(`${alphaHealth}?.checked_utc ?? 0`);
   await page.tap('#m11-check-now');
-  await wait("document.querySelector('#m11-health-meters .health')?.dataset.health === 'ok' && !document.querySelector('#m11-check-now').disabled",
+  await wait(`${alphaHealth}?.checked_utc > ${checkedBeforeRotation} &&
+    document.querySelector('#m11-health-meters .health')?.dataset.health === 'ok' && !document.querySelector('#m11-check-now').disabled`,
     'alpha was not read with the new key', 120000);
   assert.equal(untagged(alpha.machine), alpha.untagged);
   await guard('machine-detail');
@@ -254,8 +256,12 @@ await withBundleLab('m12-devices-offline', async lab => {
   await other.screen('home');
 
   await page.tap('#m12-add-device summary');
-  await write(page, '#m12-add-code', request);
-  await page.tap('#m12-add-check');
+  await page.invoke(code => {
+    const field = document.querySelector('#m12-add-code');
+    field.value = code;
+    document.querySelector('#m12-add-check').click();
+    field.value = '';
+  }, request);
   await wait("!document.querySelector('#m12-add-review').hidden", 'A did not read the access request');
   const review = await page.evaluate("[...document.querySelectorAll('#m12-add-lines li')].map(li => li.textContent)");
   assert.equal(review[0], `Device: ${deviceB}`);
@@ -307,7 +313,7 @@ await withBundleLab('m12-devices-offline', async lab => {
     assert.equal(untagged(server.machine), server.untagged, 'the lines written by hand are byte-identical');
   }
   const refused = await checkAll(other, ['alpha', 'beta']);
-  assert.ok(refused.alpha !== 'ok' && refused.beta !== 'ok', JSON.stringify(refused));
+  assert.deepEqual([refused.alpha, refused.beta], ['unreachable', 'unreachable'], JSON.stringify(refused));
   assert.deepEqual(other.issues, [], 'no console, CSP, browser or uncaught page errors on B');
   await other.close();
   pass('A revoked B at once on alpha and on beta once it was back; B is refused on both, and untagged lines are byte-identical');

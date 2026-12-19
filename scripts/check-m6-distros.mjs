@@ -108,8 +108,13 @@ async function day2(lab, page, machine, distro, faults) {
   const untouched = fileStates(machine, healthy);
   // Open Check health while the server is healthy, then inject faults before starting it.
   // A free read after a fault can legitimately replace this action with Diagnose & fix.
+  const checkHealth = '[data-maintenance=health]';
+  if (!(await page.evaluate(`document.querySelector(${JSON.stringify(checkHealth)}).checkVisibility()`))) {
+    // A previous round may have left a warning in the dashboard's cached reading.
+    await page.tap('#m11-check-now');
+  }
   let previous = await lab.taskIds(distro, health);
-  await page.tap('[data-maintenance=health]');
+  await page.tap(checkHealth);
   await page.screen('installing');
   for (const [kind, tool] of faults) machine.fault(kind, tool);
   const kept = backups(machine);
