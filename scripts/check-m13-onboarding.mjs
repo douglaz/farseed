@@ -183,10 +183,10 @@ await withBundleLab('m13-onboarding', async lab => {
 
   // A diagnosis box shows `id`: its plain lines from the table and one next step, nothing raw.
   async function explains(box, id, what) {
-    await wait(`(() => { const box = document.querySelector('#${box}'); return box && !box.hidden && box.dataset.cause === ${JSON.stringify(id)}; })()`,
-      `${what}: ${box} did not show ${id}, it showed ${await page.evaluate(`document.querySelector('#${box}')?.dataset.cause`)}`, 120000);
-    const shown = await page.evaluate(`(() => { const box = document.querySelector('#${box}');
-      return {text: box.innerText, next: [...box.querySelectorAll('[data-next-action], [data-next-command]')].map(node => node.dataset.nextAction ?? node.dataset.nextCommand)}; })()`);
+    const shown = await wait(`(() => { const box = document.querySelector('#${box}');
+      if (!box?.checkVisibility({visibilityProperty: true}) || box.dataset.cause !== ${JSON.stringify(id)}) return null;
+      return {text: box.innerText, next: [...box.querySelectorAll('[data-next-action], [data-next-command]')].map(node => node.dataset.nextAction ?? node.dataset.nextCommand)};
+    })()`, `${what}: ${box} did not visibly show ${id}, it showed ${await page.evaluate(`document.querySelector('#${box}')?.dataset.cause`)}`, 120000);
     const entry = entryFor(id);
     assert.ok(shown.text.includes(entry.title) && shown.text.includes(entry.cause) && shown.text.includes(entry.next.label), `${what}: ${shown.text}`);
     assert.equal(shown.next.length, 1, `${what}: one next step`);

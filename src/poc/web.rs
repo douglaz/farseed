@@ -1899,15 +1899,14 @@ pub async fn publish_task_details(
 /// The page's assembled output, checked as a whole (`twr-xkh51`). Every publication is checked
 /// before release; a held value that only forms where the page joins separate parts (a heading and
 /// an attribute, adjacent text nodes) is caught here, over the page's own rendered text. Only a yes
-/// or no goes back.
+/// or no goes back. A stale snapshot stays pending for the next report.
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn check_page_aggregate(text: String, holdings: u64) -> bool {
+pub async fn check_page_aggregate(text: String, holdings: u64) -> Option<bool> {
     let local = local();
     let mut writer = local.lock().await;
-    writer.store().is_some_and(|store| {
-        store.holdings_stamp() == Some(holdings)
-            && store.check_output_bytes(text.as_bytes()).is_ok()
-    })
+    let store = writer.store()?;
+    (store.holdings_stamp() == Some(holdings))
+        .then(|| store.check_output_bytes(text.as_bytes()).is_ok())
 }
 
 /// Read one delivery entry or one page of its commands without restoring authority.

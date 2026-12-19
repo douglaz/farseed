@@ -1375,23 +1375,28 @@ const scenarios = {
     send({...base(), holdings_stamp: 2});
     const fourth = asked().at(-1);
     check(asked().length === 4 && fourth.request !== third.request, 'the same page is checked again under new holdings');
+    message({page_aggregate: {request: fourth.request}});
+    check(!visible() && !q('#m14-withheld').checkVisibility(), 'a stale stamp waits for a new report without marking a hit');
+    send({...base(), holdings_stamp: 3});
+    const beforeLock = asked().at(-1);
+    check(asked().length === 5 && beforeLock.holdings === 3, 'the new stamp starts a fresh check');
     tap('#tau-lock');
     relock();
     expect('vault-unlock', 'locked with the check unanswered');
     send({...base(), lifecycle_generation: '2'});
     typedEntry('ai-gate', 'unlocked in the next worker');
     const fifth = asked().at(-1);
-    check(asked().length === 5 && fifth.request !== fourth.request, 'the next worker gets its own check');
-    message({page_aggregate: {request: fourth.request, clean: false}});
+    check(asked().length === 6 && fifth.request !== beforeLock.request, 'the next worker gets its own check');
+    message({page_aggregate: {request: beforeLock.request, clean: false}});
     check(document.body.dataset.withheld === 'pending' && !visible(), 'the retired worker\'s answer changes nothing');
     message({page_aggregate: {request: fifth.request, clean: false}});
     check(document.body.dataset.withheld === 'aggregate', 'the next worker\'s hit hides the page');
     document.getElementById('tau-poc').append(document.createElement('hr'));
     document.getElementById('tau-poc').lastChild.title = 'changed';
     send({...base(), lifecycle_generation: '2'});
-    check(asked().length === 6, 'a changed page is checked in this generation');
+    check(asked().length === 7, 'a changed page is checked in this generation');
     send({...base(), lifecycle_generation: '3'});
-    check(asked().length === 7, 'a check the worker dropped with its generation is sent again');
+    check(asked().length === 8, 'a check the worker dropped with its generation is sent again');
   },
 };
 

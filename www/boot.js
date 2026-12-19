@@ -439,7 +439,22 @@ const clearDetails = () => {
   commandHistoryCustody = undefined;
   endedSessions.clear();
 };
-let taskDetailsStore, latestHoldings, reportHasHoldings;
+let taskDetailsStore, latestHoldings, reportHasHoldings, aggregateFocus;
+const protectedContent = '#tau-poc, #m12-held';
+const reportFocus = () => {
+  const active = document.activeElement;
+  return active === document.body && aggregateFocus?.node.isConnected ? aggregateFocus.node : active;
+};
+const reportSelection = node => [node?.selectionStart, node?.selectionEnd, node?.selectionDirection];
+const focusReport = (node, selection) => {
+  if (!node) return;
+  if (document.body.dataset.withheld === 'pending' && node.closest(protectedContent)) {
+    aggregateFocus = {node, selection};
+    return;
+  }
+  node.focus({preventScroll: true});
+  if (Number.isInteger(selection?.[0])) node.setSelectionRange(...selection);
+};
 const observeHoldings = stamp => {
   if (Number.isSafeInteger(stamp) && stamp > (latestHoldings ?? 0)) latestHoldings = stamp;
 };
@@ -558,10 +573,10 @@ const render = (store, forceRender = false) => {
     }
   }
   taskDetailsStore = store;
-  const focused = document.activeElement;
+  const focused = reportFocus();
   const focusedHistory = focused?.closest('details[data-ended-sessions]');
   const focusedCommands = focused?.closest('[data-command-history]');
-  const selection = [focused?.selectionStart, focused?.selectionEnd, focused?.selectionDirection];
+  const selection = reportSelection(focused);
   for (const details of document.querySelectorAll('details[data-fold-key]')) {
     rawFoldChoices.set(details.dataset.foldKey, details.open);
   }
@@ -666,19 +681,18 @@ const render = (store, forceRender = false) => {
     for (const key of rawFoldChoices.keys()) if (!offered.has(key)) rawFoldChoices.delete(key);
   }
   if (focused?.isConnected && document.activeElement !== focused && focused.getClientRects().length) {
-    focused.focus({preventScroll: true});
-    if (Number.isInteger(selection[0])) focused.setSelectionRange(...selection);
+    focusReport(focused, selection);
   } else if (focusedHistory && !focused.isConnected) {
     const fold = document.querySelector(`[data-ended-sessions="${CSS.escape(focusedHistory.dataset.endedSessions)}"]`);
     const direction = focused.dataset.sessionHistoryPage;
     const button = direction && fold?.querySelector(`[data-session-history-page="${direction}"]`);
-    (button && !button.disabled ? button : fold?.querySelector('summary'))?.focus({preventScroll: true});
+    focusReport(button && !button.disabled ? button : fold?.querySelector('summary'));
   }
   if (focusedCommands && !focused.isConnected) {
     const history = document.querySelector(`[data-command-history="${CSS.escape(focusedCommands.dataset.commandHistory)}"]`);
     const action = focused.dataset.commandHistoryAction;
     const button = action && history?.querySelector(`[data-command-history-action="${action}"]`);
-    (button && !button.disabled ? button : history?.querySelector('[data-delivery-details="commands"]'))?.focus({preventScroll: true});
+    focusReport(button && !button.disabled ? button : history?.querySelector('[data-delivery-details="commands"]'));
   }
   renderProgress(store);
   workspace.render();
@@ -689,13 +703,25 @@ const render = (store, forceRender = false) => {
 // since a held value can span adjacent text or attributes.
 let aggregateChecked, aggregateRequest;
 const showAggregateState = state => {
-  if (state) document.body.dataset.withheld = state;
-  else delete document.body.dataset.withheld;
+  const {activeElement, body} = document;
+  // Visibility changes can blur the active control before the worker answers.
+  if (state === 'pending' && body.dataset.withheld !== 'pending' && activeElement?.closest(protectedContent)) {
+    aggregateFocus = {node: activeElement, selection: reportSelection(activeElement)};
+  }
+  if (state) body.dataset.withheld = state;
+  else delete body.dataset.withheld;
+  if (state !== 'pending') {
+    const saved = aggregateFocus;
+    aggregateFocus = undefined;
+    if (!state && saved?.node.isConnected && document.activeElement === body) {
+      focusReport(saved.node, saved.selection);
+    }
+  }
   const notice = document.getElementById('m14-withheld');
   if (notice) notice.hidden = state !== 'aggregate';
 };
 const resetPageAggregate = () => {
-  aggregateChecked = aggregateRequest = undefined;
+  aggregateChecked = aggregateRequest = aggregateFocus = undefined;
   showAggregateState(undefined);
 };
 const pageAggregate = () => {
@@ -720,7 +746,8 @@ const checkPageAggregate = store => {
   const text = pageAggregate();
   const snapshot = JSON.stringify([holdings, text]);
   if (snapshot === aggregateChecked?.snapshot) {
-    showAggregateState(aggregateChecked.clean ? undefined : 'aggregate');
+    const {clean} = aggregateChecked;
+    showAggregateState(clean === true ? undefined : clean === false ? 'aggregate' : 'pending');
     return;
   }
   // A mutation observer also covers smaller updates outside render(). Both paths run
@@ -733,7 +760,7 @@ const checkPageAggregate = store => {
 };
 const receivePageAggregate = data => {
   if (!aggregateRequest || data.request !== aggregateRequest.request) return;
-  aggregateChecked = {...aggregateRequest, clean: data.clean === true};
+  aggregateChecked = {...aggregateRequest, clean: data.clean};
   aggregateRequest = undefined;
   checkPageAggregate(taskDetailsStore);
   if (document.body.dataset.withheld === 'aggregate') clearDetails();
@@ -1927,9 +1954,9 @@ const receiveTaskDetails = (data, current) => {
         typeof task.creation_rank === 'string' && /^(?:[0-9a-f]{4} ){3}[0-9a-f]{4}$/.test(task.creation_rank) &&
         (index === 0 || newerTaskFirst(data.tasks[index - 1], task) < 0));
     taskHistory = valid ? {page, tasks: data.tasks} : {page, error: true};
-    const focused = document.activeElement?.dataset.taskHistory;
+    const focused = reportFocus()?.dataset.taskHistory;
     render(taskDetailsStore, true);
-    if (focused) $('tasks').querySelector(`[data-task-history="${focused}"]`)?.focus({preventScroll: true});
+    if (focused) focusReport($('tasks').querySelector(`[data-task-history="${focused}"]`));
     return;
   }
   if (receiveTaskKeyDetails(data, current)) return;
@@ -2125,7 +2152,7 @@ function* visibleTasks(store, slot) {
       else readTaskHistory(page);
       render(store, true);
       const next = $('tasks').querySelector(`[data-task-history="${action}"]`);
-      (next && !next.disabled ? next : $('tasks').querySelector('[data-task-history]'))?.focus({preventScroll: true});
+      focusReport(next && !next.disabled ? next : $('tasks').querySelector('[data-task-history]'));
     });
     line.append(button);
   };

@@ -557,7 +557,7 @@ onmessage = async ({ data: envelope }) => {
         typeof request.request !== 'string' || request.request.length !== 36) return;
     let clean = false;
     try { clean = await check_page_aggregate(request.text, BigInt(request.holdings)); } catch { clean = false; }
-    if (!retirementRequested) postMessage({page_aggregate: {request: request.request, clean: clean === true}});
+    if (!retirementRequested) postMessage({page_aggregate: {request: request.request, clean}});
     return;
   }
   if (data.delivery_details) {

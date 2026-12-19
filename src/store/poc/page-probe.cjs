@@ -58,6 +58,8 @@ const prefix = source.slice(0, source.indexOf('\nlet worker;'));
 const messages = [];
 const context = { document, payload, messages, AbortController, URL, TextEncoder, performance,
   Worker: class { postMessage(value) { messages.push(value); } },
+  // This fixture calls the individual renderers. Browser tests exercise mutation delivery.
+  MutationObserver: class { observe() {} },
   matchMedia: () => ({ matches: false, addEventListener() {} }),
   location: {href:'https://page.example/path/index.html',origin:'https://page.example'},
   fetch: async () => ({ok:false}), setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0,

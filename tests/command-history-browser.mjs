@@ -7,7 +7,10 @@ export async function commandHistoryProof({evaluate, invoke, wait, click, messag
   const held = 'old-command-history-value-734559';
   const nextHeld = 'second-command-history-value-187517';
   const commandHex = rank => Buffer.from(`fixture command ${rank}`).toString('hex');
-  const focus = expression => evaluate(`document.activeElement===document.querySelector(${JSON.stringify(expression)})`);
+  const focus = async expression => {
+    await wait('!document.body.dataset.withheld');
+    return evaluate(`document.activeElement===document.querySelector(${JSON.stringify(expression)})`);
+  };
 
   const openDelivery = async () => {
     if (!await evaluate(panel)) {

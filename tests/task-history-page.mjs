@@ -40,7 +40,7 @@ class Element {
 }
 const root = new Element();
 const setupRoot = new Element();
-const document = {createElement: tag => new Element(tag), visibilityState: 'visible', activeElement: null};
+const document = {createElement: tag => new Element(tag), visibilityState: 'visible', activeElement: null, body: {dataset: {}}};
 const sent = [];
 const deliveryLinks = [];
 const worker = {generation: '1', postMessage: data => sent.push(structuredClone(data.task_details))};
