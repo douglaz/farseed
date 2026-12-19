@@ -277,7 +277,12 @@ async function compose() {
       return result.stdout;
     };
     try {
-      composeRun(['up', '--detach', '--build', '--wait'], 900000);
+      // Built here under the fixed tags, not by compose: a compose build labels the image with its
+      // project name, so every run would leave the previous images behind untagged.
+      for (const [image, dockerfile] of [[images.relay, 'relay.Dockerfile'], [images.app, 'app.Dockerfile']]) {
+        run('docker', [...docker, 'build', '--quiet', '--tag', image, '--file', join('packaging/docker', dockerfile), '.'], {timeout: 900000});
+      }
+      composeRun(['up', '--detach', '--no-build', '--wait'], 900000);
       run('docker', [...docker, 'network', 'connect', '--alias', 'alpha-lab', `${project}_default`, machine.container]);
       const ca = await readFile(cert);
       for (let tries = 0; (await fetchTls(`https://127.0.0.1:${port}/relay/healthz`, ca).catch(() => ({}))).status !== 200; tries++) {
