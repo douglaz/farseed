@@ -428,6 +428,46 @@ const scenarios = {
     check(q('#m13-diag-result').dataset.cause === 'invalid', 'a wrong line is explained');
   },
 
+  // A saved server's health card names its problem from the failure table, with one next step.
+  healthAdvice({q, send, base, expect, check, tap, visible, posted, message, typedEntry, pin}) {
+    const reading = extra => ({checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 10, cores: 2, mem_total: 2048, mem_available: 1024,
+      disk_total: 1000, disk_available: 500, uptime_secs: 7200, units: [{unit: 'hermes', active: true, enabled: true}], failed_units: [], ...extra});
+    // Answers the page's newest health read (not a log) with `health`.
+    const answer = (health, label) => {
+      const asked = posted().map(item => item?.request?.server_health ?? item?.server_health).filter(item => item && !item.unit).at(-1);
+      check(Boolean(asked), `${label}: a health read was asked for`);
+      message({server_health: {request: asked.request, generation: '1', machine: 'machine-a', health}});
+      expect('machine-detail', label);
+      return q('#m13-health-advice');
+    };
+    send({...base(), poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]});
+    expect('home', 'a vault with a server and no AI opens on Home');
+    tap('[data-machine-name="machine-a"]');
+    expect('machine-detail', 'machine-a');
+    let advice = answer(reading({units: [{unit: 'hermes', active: false, enabled: true}]}), 'a stopped service');
+    check(visible(advice) && advice.dataset.cause === 'service-failed' && q('#m13-health-title').textContent === 'A service stopped after it was installed.',
+      `a stopped service is explained: ${advice.dataset.cause}`);
+    check(q('[data-maintenance="repair"]').textContent === 'Diagnose & fix problem', 'Diagnose & fix is offered beside the log');
+    tap('#m13-health-next [data-next-action="view-log"]');
+    check(visible(q('#m11-log')) && q('#m11-log-title').textContent === 'Hermes log', 'View log opens the stopped service’s log');
+    const logRead = posted().map(item => item?.request?.server_health ?? item?.server_health).filter(item => item?.unit === 'hermes').at(-1);
+    check(logRead?.machine === 'machine-a', 'the log of the stopped service is read');
+    message({server_health: {request: logRead.request, generation: '1', machine: 'machine-a', log: {lines: ['Stopped hermes.service.'], truncated: false}}});
+    tap('#m11-log-close');
+    const again = (health, label) => {
+      tap('#m11-check-now');
+      return answer(health, label);
+    };
+    advice = again(reading({disk_available: 40}), 'a full disk');
+    check(advice.dataset.cause === 'disk-full' && visible(q('#m13-health-next pre[data-next-command="disk-full"]')), 'a full disk offers its disk check');
+    advice = again({checked_utc: Math.floor(Date.now() / 1000), state: 'unreachable', reason: 'host_key'}, 'a changed host key');
+    check(advice.dataset.cause === 'host-key' && q('#m13-health-title').textContent === 'This is not the server you paired.', 'a changed host key is explained');
+    tap('#m13-health-next [data-next-action="repair"]');
+    check(q('#m12-access').open && visible(q('#m12-repair-code')), 'Pair again opens Re-pair this server');
+    advice = again(reading(), 'a healthy server');
+    check(!visible(advice), 'a healthy server shows no problem');
+  },
+
   // A connection that failed explains itself with next steps and Resume, never the raw reason.
   connection({q, send, base, expect, check, session, visible}) {
     const live = session('live', 'home');

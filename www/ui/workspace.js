@@ -57,7 +57,7 @@ function assess(reading, now, proven = []) {
   // A reading dated in the future means the clock moved: it is as untrustworthy as an old one.
   const view = {age, stale: age >= staleAfter || age < -60000, checked: `Checked ${ageText(age)}`};
   if (reading.state !== 'read') {
-    return {...view, kind: 'unreachable', hint: unreachable[reading.reason] ?? unreachable.connection};
+    return {...view, kind: 'unreachable', reason: reading.reason, hint: unreachable[reading.reason] ?? unreachable.connection};
   }
   const rows = services.map(service => {
     const state = reading.units.find(item => item.unit === service.unit) ?? {};
@@ -824,7 +824,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       approve_maintained_access: tau('poc-approve-access').checked, ...(pairKeys && {key_index: pairKeys.key_index})}});
   }
   // A failure's one next step: a button that does it, or a command with its Copy button.
-  function renderNext(slot, found) {
+  // `act` does a button's action; the connect screen's by default.
+  function renderNext(slot, found, act = pairAction) {
     slot.replaceChildren();
     if (!found) return;
     const next = found.next;
@@ -840,15 +841,47 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const button = appendText(slot, 'button', next.label);
     button.type = 'button';
     button.dataset.nextAction = next.action;
-    button.addEventListener('click', () => {
-      if (next.action === 'retry') connect();
-      else if (next.action === 'copy-pair-command' || next.action === 'repair') go('pair-connect');
-      else if (next.action === 'relay-check') {
-        const relay = tau('poc-relay').value;
-        if (validRelayUrl(relay)) window.open(`https://${relay.slice('wss://'.length)}healthz`, '_blank', 'noopener');
-      } else if (next.action === 'copy-details') copy(detailsText(found, trial?.saved), id('m13-diagnosis-status'), 'Copy failed.');
-    });
+    button.addEventListener('click', () => act(next.action, found));
   }
+  function openRelayCheck(relay) {
+    if (validRelayUrl(relay)) window.open(`https://${relay.slice('wss://'.length)}healthz`, '_blank', 'noopener');
+  }
+  function pairAction(action, found) {
+    if (action === 'retry') connect();
+    else if (action === 'copy-pair-command' || action === 'repair') go('pair-connect');
+    else if (action === 'relay-check') openRelayCheck(tau('poc-relay').value);
+    else if (action === 'copy-details') copy(detailsText(found, trial?.saved), id('m13-diagnosis-status'), 'Copy failed.');
+  }
+  // On a saved server's page: Check now, its first stopped service's log, or Re-pair this server.
+  function serverAction(action, found) {
+    if (action === 'retry') checkHealth([machine]);
+    else if (action === 'view-log') {
+      const stopped = healthView(machine).rows?.find(row => !row.active);
+      if (stopped) showLog(stopped.unit);
+    } else if (action === 'repair') {
+      id('m12-access').open = true;
+      id('m12-repair-open').click();
+      id('m12-repair-code').focus();
+    } else if (action === 'relay-check') openRelayCheck(target(machine)?.relay);
+    else if (action === 'copy-details') copy(detailsText(found), id('m13-health-status'), 'Copy failed.');
+  }
+  // The health card's problem, from the failure table: what happened, why, and one next step.
+  function renderAdvice(view, session) {
+    const box = id('m13-health-advice');
+    const found = session ? undefined : diagnose({health: view}, {user: target(machine)?.user,
+      server: target(machine) ? `${target(machine).host}:${target(machine).port}` : undefined});
+    box.hidden = !found;
+    box.dataset.cause = found?.id ?? '';
+    id('m13-health-status').textContent = '';
+    if (!found) return;
+    id('m13-health-title').textContent = found.title;
+    id('m13-health-cause').textContent = found.cause;
+    renderNext(id('m13-health-next'), found, serverAction);
+  }
+  id('m13-health-copy').addEventListener('click', () => {
+    const found = diagnose({health: healthView(machine)});
+    if (found) copy(detailsText(found), id('m13-health-status'), 'Copy failed. Select the text above.');
+  });
   function renderDiagnosis() {
     const box = id('m13-diagnosis');
     const found = trial?.status === 'failed' ? trial.found : undefined;
@@ -1291,9 +1324,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   function renderAccess(server, session, initial) {
     const fold = id('m12-access');
-    fold.hidden = !server || initial;
+    const hostKey = Boolean(server) && known(machine).health?.reason === 'host_key';
+    // A new server whose identity changed can be re-paired before its first install.
+    fold.hidden = !server || (initial && !hostKey);
     if (fold.hidden) return;
-    const hostKey = known(machine).health?.reason === 'host_key';
     if (hostKey && !repairing) fold.open = true;
     const busy = devicesBusy(machine);
     const note = accessNotes.get(machine);
@@ -1788,7 +1822,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (report.error && endSlot.firstElementChild) endSlot.firstElementChild.disabled = false;
     const repair = document.querySelector('[data-maintenance="repair"]');
     const health = document.querySelector('[data-maintenance="health"]');
-    const needsRepair = tone === 'warn' && Boolean(outcome?.verdict);
+    // A finished task with findings, or a service the health card sees stopped.
+    const needsRepair = (tone === 'warn' && Boolean(outcome?.verdict)) || Boolean(server && healthView(machine).rows?.some(row => !row.active));
     repair.textContent = needsRepair ? 'Diagnose & fix problem' : 'Fix a problem';
     // A new server's page offers Fix a problem beside the install; its health card is the check.
     const maintenance = Boolean(server && !session);
@@ -1839,6 +1874,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         view.failed?.length ? `Failed on the server: ${view.failed.join(', ')}` : '',
       ].filter(Boolean).join(' · ');
       renderServices(id('m11-health-services'), session ? {} : view, showLog);
+      renderAdvice(view, session);
       const check = id('m11-check-now');
       check.disabled = busy || Boolean(session);
       check.textContent = busy ? 'Checking…' : 'Check now';
