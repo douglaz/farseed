@@ -57,7 +57,8 @@ const voiceTypes = {'.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm'
   '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8'};
 async function voiceAsset(name) {
   voiceManifest ??= readFile('dist/voice/manifest.json', 'utf8')
-    .then(text => new Set(JSON.parse(text).files.map(file => file.path)), () => new Set());
+    .then(text => new Set([...JSON.parse(text).files.map(file => file.path),
+      'manifest.json', 'README.md', 'espeak-ng/SOURCE.md', 'espeak-ng/COPYING']), () => new Set());
   if (!(await voiceManifest).has(name)) return null;
   const data = await readFile(join('dist/voice', name));
   return {data, type: voiceTypes[name.slice(name.lastIndexOf('.'))] ?? (name.endsWith('COPYING') ? 'text/plain; charset=utf-8' : 'application/octet-stream')};

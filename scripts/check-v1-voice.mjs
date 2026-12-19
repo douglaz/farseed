@@ -1,0 +1,310 @@
+// The AI gate as the first screen, and the voice: the real page at 390x844 against the lab stack
+// (reproduce-local.sh serve --live-www --credit), its synthetic credit and its HTTPS stand-in
+// model. Asset fetches are counted from the lab server's own request log, which sees the requests
+// the speech workers make. 0 sat, no internet, loopback only.
+//
+// Credit vault: the gate (one card, two choices of 44 px or more, who pays, the price from the
+// deployment's credit amount, the "I already have a server" link in EN, PT and ES); boot fetches
+// no voice file; Listen loads speech output only; credit -> invoice -> paid -> the AI asks its
+// opening question; the first microphone tap loads speech recognition; a typed turn answered
+// through the worker; a proposed action waits for a tap; a secret-shaped turn never reaches the
+// model; spent credit returns to the gate with the conversation kept and no new invoice, and more
+// credit continues it; lock clears it, and unlock with credit opens the conversation again.
+//
+// Own-AI vault: the link reaches pairing with no invoice and no model call; http:// is refused
+// with the HTTPS proxy hint; the HTTPS stand-in turns on; a silent endpoint returns to the gate;
+// lock from the AI returns to the gate; a vault with a saved server and no AI unlocks on Home.
+// Usage: node scripts/check-v1-voice.mjs (web shell, after python3 scripts/voice_assets.py).
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {existsSync} from 'node:fs';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {serveBrowserHarness} from './serve-browser.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const {CHROME, TMPDIR} = process.env;
+assert(CHROME && TMPDIR, 'enter the web development shell with a temporary directory');
+assert(existsSync(join(root, 'dist/voice/manifest.json')), 'place the voice files first: python3 scripts/voice_assets.py');
+const scratch = await mkdtemp(join(TMPDIR, 'v1-voice-'));
+const children = new Set();
+const {startServe, stopServe, browserFor} = serveBrowserHarness(root, scratch, children);
+const passphrase = 'voice gate passphrase';
+let serve;
+const pages = [];
+
+// What the lab server saw: voice files by path, and the model's conversation requests.
+const voiceRequests = () => serve.lines.filter(line => line.startsWith('Fixture voice request GET /voice/'))
+  .map(line => line.split(' ')[4]);
+const fetched = prefix => voiceRequests().filter(path => path.startsWith('/voice/' + prefix));
+const times = file => voiceRequests().filter(path => path === '/voice/' + file).length;
+const conversations = () => serve.lines.filter(line => line.startsWith('Fixture conversation request '));
+const settle = page => page.evaluate("fetch('/fixture-credit-payment', {method: 'POST', redirect: 'error'}).then(r => r.status)");
+const script = (page, replies) => page.evaluate(`fetch('/fixture-conversation-script', {method: 'POST', redirect: 'error',
+  headers: {'Content-Type': 'application/json'}, body: ${JSON.stringify(JSON.stringify({version: 1, replies}))}}).then(r => r.status)`);
+
+async function open(name) {
+  const page = await browserFor(serve, join(scratch, name), {captureIssues: true, flags: ['--autoplay-policy=no-user-gesture-required']});
+  pages.push(page);
+  const cdp = (method, params = {}) => page.call(method, params, page.sessionId);
+  await cdp('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
+  // The messages behind any uncaught page error, for the failure report.
+  await cdp('Page.addScriptToEvaluateOnNewDocument', {source: `window.pageErrors = [];
+    addEventListener('error', event => pageErrors.push(String(event.message)));
+    addEventListener('unhandledrejection', event => pageErrors.push('rejection: ' + String(event.reason?.stack ?? event.reason)));`});
+  await cdp('Page.navigate', {url: serve.addresses.page + '/'});
+  await page.wait("reports.at(-1)?.store_state === 'none' && !document.querySelector('#tau-store').inert", 90000);
+  const enter = (selector, value) => page.invoke((selector, value) => {
+    const field = document.querySelector(selector);
+    field.value = value;
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+  }, selector, value);
+  const visible = selector => page.invoke(selector => document.querySelector(selector)?.checkVisibility() ?? false, selector);
+  const text = selector => page.invoke(selector => document.querySelector(selector)?.textContent ?? '', selector);
+  const transcript = () => page.invoke(() => [...document.querySelectorAll('#v1-transcript li')].map(li => [li.className, li.textContent]));
+  const say = async value => {
+    await enter('#v1-text', value);
+    await page.invoke(() => document.querySelector('#v1-text-form').requestSubmit());
+  };
+  const unlock = async () => {
+    await page.screen('vault-unlock');
+    await enter('#tau-passphrase', passphrase);
+    await page.tap('#tau-unlock');
+  };
+  await enter('#tau-passphrase', passphrase);
+  await enter('#tau-confirm', passphrase);
+  await page.tap('#tau-create');
+  await page.tap('#tau-seed-backup-answer');
+  await page.tap('#tau-seed-backup-skip');
+  return {page, cdp, enter, visible, text, transcript, say, unlock};
+}
+
+try {
+  serve = await startServe(['--live-www', '--credit']);
+  const price = serve.settings.topup_sat;
+
+  // ---- The own-AI vault --------------------------------------------------------------------------
+  const b = await open('own');
+  await b.page.screen('ai-gate');
+  const calls = conversations().length;
+  await b.page.tap('#v1-have-server');
+  await b.page.screen('pair-connect');
+  assert.equal((await b.page.report()).credit?.invoices?.length ?? 0, 0, 'no invoice on the free path');
+  assert.equal(conversations().length, calls, 'no model call on the free path');
+  await b.page.tap('#m4-back');
+  await b.page.screen('ai-gate');
+  await b.page.tap('#v1-choose-own');
+  await b.page.screen('ai-own');
+  const own = (endpoint, key) => b.page.invoke((endpoint, key) => {
+    document.querySelector('#tau-poc-endpoint').value = endpoint;
+    document.querySelector('#tau-poc-model').value = 'fixture-a';
+    document.querySelector('#tau-poc-key').value = key;
+    document.querySelector('#tau-poc-inference-form').requestSubmit();
+  }, endpoint, key);
+  await own('http://127.0.0.1:11434/v1/chat/completions', 'local-server-no-key');
+  assert.match(await b.text('#tau-step-credit-error'), /tailscale serve https \/ http:\/\/127\.0\.0\.1:11434/);
+  assert(await b.visible('#v1-own-hint'));
+  assert.equal(await b.page.evaluate("document.querySelector('#tau-poc-key').value"), '', 'the key field was cleared');
+  assert.equal((await b.page.report()).poc_configuration?.key_set ?? false, false, 'nothing was configured');
+  await b.page.screen('ai-own');
+  assert.equal(await script(b.page, [{speak: 'Your own AI is on. What do you want to set up?'}, {refuse: 'down'}]), 200);
+  await own(serve.settings.chat_endpoint, serve.inference);
+  await b.page.screen('ai-chat');
+  await b.page.wait("document.querySelectorAll('#v1-transcript li.assistant').length === 1");
+  assert.equal(await b.text('#v1-chat-source'), 'Using your own AI.');
+  assert.match(conversations().at(-1), /with the synthetic inference key: "\[The user has just turned on the AI\./);
+  console.log('PASS own AI: http:// refused with the proxy hint, HTTPS turned on after its connection test');
+
+  await b.say('Can you check my servers?');
+  await b.page.screen('ai-gate');
+  assert.match(await b.text('#v1-gate-status'), /^Your AI isn’t answering\./);
+  assert.equal((await b.page.report()).credit?.invoices?.length ?? 0, 0, 'no invoice');
+  await b.page.tap('#tau-lock');
+  await b.unlock();
+  await b.page.screen('ai-gate');
+  console.log('PASS own AI lost: gate with the plain message; lock from the AI returns to the gate');
+
+  // A vault with a saved server and no AI unlocks on Home: rent one with the lab's provider.
+  await b.page.tap('#v1-typed');
+  await b.page.screen('home');
+  await b.page.tap('#m2-new');
+  await b.page.screen('rent-server');
+  await b.page.wait("reports.at(-1)?.provider_catalogue && document.querySelector('#tau-provider-selection-form').checkVisibility()");
+  await b.page.tap('#m4-offer-cards button:not(:disabled)');
+  await b.page.invoke(() => {
+    const image = document.querySelector('#tau-provider-image');
+    image.value = [...image.options].find(option => option.value && !option.disabled).value;
+    image.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+  const providerTap = async selector => { await new Promise(done => setTimeout(done, 1100)); await b.page.tap(selector); };
+  await providerTap('#tau-provider-selection-form button[type=submit]');
+  await b.page.screen('rent-confirm');
+  await b.enter('#tau-provider-machine', 'machine-v');
+  await b.page.tap('[name=provider-audience][value=no]');
+  await b.page.tap('#tau-provider-approve-charge');
+  await b.page.tap('#tau-provider-approve-access');
+  await providerTap('#tau-provider-approval-form button[type=submit]');
+  await b.page.screen('rent-pay');
+  await b.page.wait("reports.at(-1)?.procurement?.phase === 'initial_invoice'");
+  await providerTap('#tau-provider-invoice');
+  await b.page.wait('reports.at(-1)?.procurement?.payment?.data?.lightning');
+  await b.page.tap('#fixture-pay');
+  await b.page.screen('ai-credit');
+  await b.page.wait("reports.at(-1)?.poc_targets?.some(target => target.machine === 'machine-v')");
+  await b.page.tap('#m4-back');
+  await b.page.screen('home');
+  await b.page.tap('#tau-lock');
+  await b.unlock();
+  await b.page.screen('home');
+  assert(await b.visible('#v1-open-ai'), 'the AI is one tap away');
+  await b.page.tap('#v1-open-ai');
+  await b.page.screen('ai-gate');
+  assert.deepEqual(b.page.issues, [], `no console, CSP, browser or uncaught page errors (own-AI vault): ${await b.page.evaluate('JSON.stringify(pageErrors)')}`);
+  console.log('PASS saved server and no AI: unlock lands on Home, the gate one tap away');
+  // ---- The credit vault --------------------------------------------------------------------------
+  const a = await open('credit');
+  const {page} = a;
+  const earlier = conversations().length;
+  await page.screen('ai-gate');
+  const gate = await page.invoke(() => {
+    const shown = node => node.checkVisibility();
+    const cards = [...document.querySelectorAll('.gate-card, .action-card, .step')].filter(shown);
+    const choices = [...document.querySelectorAll('#tau-poc button.choice')].filter(shown);
+    const inputs = [...document.querySelectorAll('#tau-poc textarea, #tau-poc input')].filter(shown);
+    return {cards: cards.map(node => node.id), choices: choices.map(node => [node.id, node.getBoundingClientRect().height]),
+      inputs: inputs.length, mic: shown(document.querySelector('#v1-mic')), intro: document.querySelector('#v1-gate-intro').textContent,
+      whoPays: document.querySelector('#v1-who-pays').textContent, note: document.querySelector('#v1-credit-note').textContent,
+      link: shown(document.querySelector('#v1-have-server')) && document.querySelector('#v1-have-server').textContent};
+  });
+  assert.deepEqual(gate.cards, ['v1-gate'], 'the gate is one card');
+  assert.deepEqual(gate.choices.map(([id]) => id), ['v1-choose-credit', 'v1-choose-own'], 'two choices');
+  assert(gate.choices.every(([, height]) => height >= 44), `choices are 44 px or taller: ${JSON.stringify(gate.choices)}`);
+  assert.equal(gate.inputs, 0, 'no text box before an AI is active');
+  assert.equal(gate.mic, false, 'no microphone before an AI is active');
+  assert.match(gate.intro, /needs an AI model to continue/);
+  assert.match(gate.intro, /active first/);
+  assert.match(gate.intro, /nothing is charged without your tap/);
+  assert.match(gate.whoPays, /^Who pays: you/);
+  assert(gate.note.includes(`${price.toLocaleString('en-US')} sats`), `the price is the deployment's credit amount: ${gate.note}`);
+  assert.equal(gate.link, 'I already have a server');
+  for (const [lang, link] of [['pt', 'Já tenho um servidor'], ['es', 'Ya tengo un servidor'], ['en', 'I already have a server']]) {
+    await page.invoke(lang => {
+      const select = document.querySelector('#v1-language');
+      select.value = lang;
+      select.dispatchEvent(new Event('change', {bubbles: true}));
+    }, lang);
+    assert.equal(await a.text('#v1-have-server'), link, `the link in ${lang}`);
+  }
+  assert.deepEqual(voiceRequests(), [], 'boot fetched no voice file');
+  assert.equal(conversations().length, earlier, 'no model call before an AI is active');
+  console.log('PASS gate: one card, two choices, who pays, price, link in EN/PT/ES, no voice fetch at boot');
+
+  // Listen loads speech output only: the runtime, eSpeak NG and the English voice.
+  await page.tap('#v1-listen');
+  await page.wait("document.body.dataset.speech === 'ready' || document.body.dataset.speech === 'failed'", 180000);
+  assert.equal(await page.evaluate('document.body.dataset.speech'), 'ready', await a.text('#v1-gate-status'));
+  assert(times('ort/ort-wasm-simd-threaded.wasm') === 1 && times('espeak-ng/espeak-ng.data') === 1, 'speech runtime fetched once');
+  assert(times('piper/en_US-ljspeech-medium.onnx') === 1, 'the English voice fetched once');
+  assert.deepEqual([fetched('piper/pt_BR'), fetched('piper/es_ES'), fetched('whisper-base')], [[], [], []], 'nothing else fetched');
+  console.log('PASS listen: speech output only, the chosen voice only');
+
+  // Prepaid credit: invoice, payment, and the AI's opening question.
+  assert.equal(await script(page, [{speak: 'AI active. What do you want to set up?'},
+    {speak: 'A new server, then. Review the choices when you are ready.', proposed_action: 'rent_server',
+      card_payload: {region: 'Europe', image: 'Debian 12', tools: ['hermes']}}]), 200);
+  await page.tap('#v1-choose-credit');
+  await page.screen('ai-credit');
+  await page.tap('#tau-credit-invoice');
+  await page.wait("document.querySelector('#tau-credit-invoices .invoice-qr')?.checkVisibility()");
+  assert.equal(await settle(page), 200);
+  await page.invoke(() => document.querySelector('#tau-credit-check')?.checkVisibility() && document.querySelector('#tau-credit-check').click());
+  await page.screen('ai-chat');
+  await page.wait("document.querySelectorAll('#v1-transcript li.assistant').length === 1");
+  assert.deepEqual(await a.transcript(), [['assistant', 'AI active. What do you want to set up?']]);
+  assert.match(conversations()[earlier], / with the credit account key: "\[The user has just turned on the AI\./, 'the opening turn used the worker-held credit');
+  assert(await a.visible('#v1-mic') && await a.visible('#v1-text'), 'mic and text box after activation');
+  assert.equal(await a.text('#v1-chat-source'), 'Using your prepaid AI credit.');
+  const invoices = async () => (await page.report()).credit?.invoices?.length ?? 0;
+  assert.equal(await invoices(), 1);
+  console.log('PASS credit: invoice, payment, opening question through the worker');
+
+  // The first microphone tap loads speech recognition.
+  assert.deepEqual(fetched('whisper-base'), [], 'no recognition before the mic tap');
+  await page.tap('#v1-mic');
+  await page.wait("document.body.dataset.recognition === 'ready' || document.body.dataset.recognition === 'failed'", 180000);
+  assert.equal(await page.evaluate('document.body.dataset.recognition'), 'ready');
+  assert.equal(times('whisper-base/encoder_model_quantized.onnx'), 1, 'recognition fetched on the mic tap');
+  await page.invoke(() => document.querySelector('#v1-stop').click());
+  console.log('PASS mic: recognition loads on the first tap after activation');
+
+  // A typed turn, and a proposed action that waits for a tap.
+  await a.say('I want to rent a server');
+  await page.wait("document.querySelectorAll('#v1-transcript li').length === 3");
+  assert.equal(conversations().length, earlier + 2);
+  assert(await a.visible('#v1-proposal'), 'the proposal card is shown');
+  assert.equal(await a.text('#v1-proposal-title'), 'Choose a new server');
+  await page.screen('ai-chat');
+  assert.equal((await page.report()).procurement?.phase ?? null, null, 'nothing was ordered');
+  await page.tap('#v1-proposal-open');
+  await page.screen('rent-server');
+  await page.tap('#m4-back');
+  await page.screen('ai-chat');
+  console.log('PASS typed turn and proposal: answered through the worker, acts only on a tap');
+
+  // A secret-shaped turn is dropped before it is sent or kept.
+  const before = conversations().length;
+  await a.say('my password is correct-horse-battery-staple');
+  assert(await a.visible('#v1-masked'), 'the protected field is offered');
+  assert.equal(await page.evaluate("document.querySelector('#v1-text').value"), '');
+  assert.equal(conversations().length, before, 'the secret never reached the model');
+  assert(!(await a.transcript()).some(([, line]) => line.includes('correct-horse')), 'nor the transcript');
+  console.log('PASS secret guard');
+
+  // Spent credit: back to the gate, the conversation kept, no invoice created.
+  assert.equal(await script(page, [{refuse: 'credit'}, {speak: 'Welcome back. Which region do you prefer?'}]), 200);
+  await a.say('Europe, please');
+  await page.screen('ai-gate');
+  assert.match(await a.text('#v1-gate-status'), /^Your AI credit ran out\./);
+  assert.equal(await invoices(), 1, 'no invoice was created by itself');
+  const kept = await a.transcript();
+  assert.deepEqual([kept.length, kept.at(-1)], [4, ['user', 'Europe, please']], 'the conversation is kept, with the unanswered line last');
+  await page.tap('#v1-choose-credit');
+  await page.screen('ai-credit');
+  await page.tap('#tau-credit-invoice');
+  await page.wait('reports.at(-1)?.credit?.invoices?.length === 2');
+  assert.equal(await settle(page), 200);
+  await page.invoke(() => document.querySelector('#tau-credit-check')?.checkVisibility() && document.querySelector('#tau-credit-check').click());
+  await page.screen('ai-chat');
+  await page.wait("document.querySelectorAll('#v1-transcript li').length === 5");
+  assert.deepEqual((await a.transcript()).slice(3), [['user', 'Europe, please'], ['assistant', 'Welcome back. Which region do you prefer?']]);
+  console.log('PASS spent credit: gate with the plain message, conversation kept, continued after more credit');
+
+  // Lock clears the conversation; unlock with credit goes straight to the AI, which asks again.
+  assert.equal(await script(page, [{speak: 'Welcome back. What do you want to set up?'}]), 200);
+  await page.tap('#tau-lock');
+  await page.screen('vault-unlock');
+  assert.deepEqual(await a.transcript(), [], 'lock cleared the conversation');
+  await a.unlock();
+  await page.screen('ai-chat');
+  await page.wait("document.querySelectorAll('#v1-transcript li.assistant').length === 1");
+  assert.deepEqual(await a.transcript(), [['assistant', 'Welcome back. What do you want to set up?']]);
+  assert.deepEqual(page.issues, [], `no console, CSP, browser or uncaught page errors (credit vault): ${await page.evaluate('JSON.stringify(pageErrors)')}`);
+  console.log('PASS lock and unlock with credit: no gate, a fresh opening question');
+
+  console.log('check-v1-voice: passed');
+} finally {
+  try {
+    for (const page of pages) await page.close();
+    if (serve) assert.equal((await stopServe(serve)).code, 130, 'fixture shutdown');
+  } finally {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill('SIGTERM');
+        await exited;
+      }
+    }
+    await rm(scratch, {recursive: true, force: true});
+  }
+}

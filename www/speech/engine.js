@@ -1,0 +1,220 @@
+// Speech on this device, loaded only on a tap: speech output (Piper voices with eSpeak NG
+// phonemes) on the first Listen, speech recognition (Whisper base) on the first microphone tap.
+// Both run in their own module workers from this origin; the harness worker never sees them, and
+// audio never leaves the device.
+import {spokenForm} from './spoken.js';
+
+class WorkerClient {
+  constructor(file, onEvent) {
+    this.worker = new Worker(new URL(file, import.meta.url), {type: 'module'});
+    this.next = 0;
+    this.pending = new Map();
+    this.worker.onmessage = ({data}) => {
+      if (data.event) { onEvent(data); return; }
+      const waiting = this.pending.get(data.id);
+      this.pending.delete(data.id);
+      if (data.error) waiting?.reject(new Error(data.error));
+      else waiting?.resolve(data.ok);
+    };
+    this.worker.onerror = event => {
+      event.preventDefault();
+      this.fail(new Error('the speech worker stopped'));
+    };
+  }
+  call(type, extra = {}, transfer = []) {
+    const id = ++this.next;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, {resolve, reject});
+      this.worker.postMessage({id, type, ...extra}, transfer);
+    });
+  }
+  fail(error) {
+    for (const waiting of this.pending.values()) waiting.reject(error);
+    this.pending.clear();
+  }
+  terminate() {
+    this.worker.terminate();
+    this.fail(new Error('stopped'));
+  }
+}
+
+// 16 kHz mono for Whisper, from whatever rate the microphone gives.
+async function resample(chunks, rate) {
+  const merged = new Float32Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length; }
+  if (!merged.length || rate === 16000) return merged;
+  const context = new OfflineAudioContext(1, Math.max(1, Math.ceil(merged.length * 16000 / rate)), 16000);
+  const buffer = context.createBuffer(1, merged.length, rate);
+  buffer.copyToChannel(merged, 0);
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.start();
+  return new Float32Array((await context.startRendering()).getChannelData(0));
+}
+
+const MAX_SECONDS = 28;
+const SILENCE_SECONDS = 1.4;
+
+export function createVoice({lang, onText, onStatus, onChange}) {
+  let language = lang;
+  let tts = null;
+  let ttsLoading = null;
+  let asr = null;
+  let asrLoading = null;
+  let context = null;
+  let worklet = false;
+  let mic = null;
+  let speechEpoch = 0;
+  let micEpoch = 0;
+  let playing = null;
+  const state = {ttsReady: false, asrReady: false, recording: false, transcribing: false};
+  const changed = () => onChange?.();
+  const audio = () => (context ??= new AudioContext());
+
+  async function start(file) {
+    const client = new WorkerClient(file, () => {});
+    try {
+      await client.call('load', {lang: language});
+      return client;
+    } catch (error) {
+      client.terminate();
+      throw error;
+    }
+  }
+
+  function stopSpeech() {
+    speechEpoch++;
+    if (playing) {
+      try { playing.stop(); } catch { /* Already stopped. */ }
+      playing = null;
+    }
+  }
+
+  async function play(samples, rate) {
+    const output = audio();
+    await output.resume();
+    const buffer = output.createBuffer(1, samples.length, rate);
+    buffer.copyToChannel(samples, 0);
+    const source = output.createBufferSource();
+    source.buffer = buffer;
+    source.connect(output.destination);
+    playing = source;
+    await new Promise(resolve => {
+      source.onended = resolve;
+      source.start();
+    });
+    if (playing === source) playing = null;
+  }
+
+  async function finishMic(submit) {
+    const current = mic;
+    const epoch = ++micEpoch;
+    mic = null;
+    state.recording = false;
+    changed();
+    if (!current) return;
+    current.stream.getTracks().forEach(track => track.stop());
+    current.source.disconnect();
+    current.node.disconnect();
+    current.sink.disconnect();
+    current.node.port.close();
+    if (!submit || !current.heard) return;
+    const pcm = await resample(current.chunks, audio().sampleRate);
+    if (epoch !== micEpoch || pcm.length < 4000) return;
+    state.transcribing = true;
+    changed();
+    try {
+      const result = await asr.call('transcribe', {pcm, lang: current.lang}, [pcm.buffer]);
+      if (epoch === micEpoch && result.text) onText(result.text);
+    } finally {
+      if (epoch === micEpoch) { state.transcribing = false; changed(); }
+    }
+  }
+
+  return {
+    get ttsReady() { return state.ttsReady; },
+    get recording() { return state.recording; },
+    get transcribing() { return state.transcribing; },
+    setLanguage(next) { language = next; },
+    // Speech output: the runtime, eSpeak NG and the chosen language's voice.
+    async loadTts(next = language) {
+      language = next;
+      ttsLoading ??= start('./tts-worker.js').then(client => { tts = client; }, error => { ttsLoading = null; throw error; });
+      await ttsLoading;
+      await tts.call('voice', {lang: language});
+      state.ttsReady = true;
+      changed();
+    },
+    async speak(sentences, next = language) {
+      stopSpeech();
+      if (!tts) return;
+      const epoch = speechEpoch;
+      try {
+        for (const sentence of sentences.flatMap(text => spokenForm(text, next).split(/(?<=[.!?])\s+/u))) {
+          if (!sentence.trim()) continue;
+          const result = await tts.call('speak', {text: sentence.trim(), lang: next});
+          if (epoch !== speechEpoch) return;
+          await play(result.audio, result.rate);
+          if (epoch !== speechEpoch) return;
+        }
+      } catch (error) {
+        // Stopped, or the worker ended with a lock: that is not a failure.
+        if (epoch === speechEpoch) throw error;
+      }
+    },
+    stopSpeech,
+    // Speech recognition: Whisper base, which covers English, Portuguese and Spanish.
+    async loadAsr() {
+      asrLoading ??= start('./asr-worker.js').then(client => { asr = client; state.asrReady = true; },
+        error => { asrLoading = null; throw error; });
+      await asrLoading;
+    },
+    async listen(next = language) {
+      stopSpeech();
+      if (mic || !asr) return;
+      const epoch = ++micEpoch;
+      const output = audio();
+      await output.resume();
+      const stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+      if (epoch !== micEpoch) { stream.getTracks().forEach(track => track.stop()); return; }
+      if (!worklet) {
+        await output.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url));
+        worklet = true;
+      }
+      const node = new AudioWorkletNode(output, 'farseed-mic');
+      const source = output.createMediaStreamSource(stream);
+      const sink = output.createGain();
+      sink.gain.value = 0;
+      source.connect(node).connect(sink).connect(output.destination);
+      const current = {node, stream, source, sink, chunks: [], frames: 0, lastVoice: 0, heard: false, lang: next};
+      mic = current;
+      state.recording = true;
+      changed();
+      node.port.onmessage = ({data}) => {
+        if (mic !== current) return;
+        current.chunks.push(data);
+        current.frames += data.length;
+        const level = Math.sqrt(data.reduce((sum, sample) => sum + sample * sample, 0) / data.length);
+        if (level > 0.008) { current.heard = true; current.lastVoice = current.frames; }
+        const rate = output.sampleRate;
+        if (current.frames >= rate * MAX_SECONDS || (current.heard && current.frames - current.lastVoice > rate * SILENCE_SECONDS)) {
+          void finishMic(true).catch(() => onStatus(''));
+        }
+      };
+    },
+    finishMic,
+    dispose() {
+      stopSpeech();
+      void finishMic(false);
+      tts?.terminate();
+      asr?.terminate();
+      tts = asr = ttsLoading = asrLoading = null;
+      state.ttsReady = state.asrReady = false;
+      void context?.close().catch(() => {});
+      context = null;
+      worklet = false;
+    },
+  };
+}

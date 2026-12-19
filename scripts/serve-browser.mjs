@@ -63,12 +63,12 @@ export function serveBrowserHarness(root, temp, children) {
     return {code, status: final && JSON.parse(final.slice('Fixture SSH server on this computer '.length))};
   }
 
-  async function browserFor(serve, profile, {captureIssues = false, proxyPort} = {}) {
+  async function browserFor(serve, profile, {captureIssues = false, proxyPort, flags = []} = {}) {
     const pagePort = Number(new URL(serve.addresses.page).port);
     const browserFlags = localBrowserFlags(proxyPort ?? pagePort);
     const browser = spawn(process.env.CHROME, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
       '--disable-component-update', '--disable-sync', '--disable-default-apps', '--no-first-run', '--remote-debugging-port=0',
-      `--ignore-certificate-errors-spki-list=${serve.pins.join(',')}`, ...browserFlags, `--user-data-dir=${profile}`,
+      `--ignore-certificate-errors-spki-list=${serve.pins.join(',')}`, ...browserFlags, ...flags, `--user-data-dir=${profile}`,
       'about:blank'], {stdio: ['ignore', 'ignore', 'pipe'], ...localBrowserDirectory(temp)});
     children.add(browser);
     const endpoint = await new Promise((done, fail) => {

@@ -72,12 +72,17 @@ try {
   assert.equal(await visible('#tau-poc'), false);
   await tap('#tau-seed-backup-answer');
   await tap('#tau-seed-backup-skip');
+  // A new vault opens on the AI gate; this check starts from the step-by-step screens.
+  await screen('ai-gate');
+  await tap('#v1-typed');
   await screen('home');
   await tap('#tau-lock');
   await screen('vault-unlock');
   assert.equal(await visible('#tau-poc'), false);
   await enter('#tau-passphrase', passphrase);
   await tap('#tau-unlock');
+  await screen('ai-gate');
+  await tap('#v1-typed');
   await screen('home');
 
   await tap('#m2-existing');

@@ -147,6 +147,15 @@ jobs:
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m11-health-rollback.mjs
       - name: two devices on two servers, a re-pair, a key rotation, revocation and a network cut mid-command
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m12-devices-offline.mjs
+      - name: the pinned voice files, kept between runs
+        uses: actions/cache@v4
+        with:
+          path: dist/voice
+          key: voice-${{ hashFiles('voice/assets.json') }}
+      - name: the pinned voice files, each checked by size and SHA-256
+        run: python3 scripts/voice_assets.py
+      - name: the AI gate as the first screen, AI turns through the worker, and the lazy local voice
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-v1-voice.mjs
       - name: admit this invocation's bounded diagnostics
         id: tracer-diagnostics
         if: ${{ always() && (steps.tracer.outcome == 'failure' || steps.tracer.outcome == 'cancelled') && steps.tracer.outputs.diagnostic_invocation != '' }}

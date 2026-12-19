@@ -132,7 +132,7 @@ dialog::backdrop { background: #0009; }
 dialog form button { width: 100%; }
 .focused-approval { margin: 14px 0; padding: 14px; border: 1px solid var(--warn); border-radius: 14px; background: var(--warn-soft); }
 .focused-approval::before { content: 'Approval needed'; display: block; color: var(--warn); font-weight: 750; }
-body:not([data-screen="home"]) #tau-lock { display: none; }
+body:not([data-screen="home"], [data-screen="ai-gate"], [data-screen="ai-chat"]) #tau-lock { display: none; }
 body[data-screen="vault-create"] #tau-step-store-status { display: none; }
 body[data-screen="rent-server"]:has(#m4-offer-cards > button) #tau-provider-catalogue { display: none; }
 #tau-provider-progress:empty { display: none; }

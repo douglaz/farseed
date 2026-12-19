@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "about": "Third-party voice files served under /voice/. None is committed: scripts/voice_assets.py fetches each one, checks its size and SHA-256, and writes dist/voice/. See voice/README.md for the licenses.",
+  "components": {
+    "onnxruntime-web": {
+      "version": "1.31.0-dev.20260914-8d85527a0",
+      "upstream": "https://github.com/microsoft/onnxruntime/tree/8d85527a010e294a26b274749f74294b2a32cec5",
+      "license": "MIT",
+      "archive": {
+        "url": "https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.0-dev.20260914-8d85527a0.tgz",
+        "sha256": "0de27582f3e3189dec4a2082513a0af1ea79ae7fd3039bbfe634a526e173cbe0",
+        "size": 33185781
+      }
+    },
+    "espeak-ng": {
+      "version": "@echogarden/espeak-ng-emscripten 0.3.5",
+      "upstream": "https://github.com/echogarden-project/espeak-ng (branch fork, built with build-emscripten.sh)",
+      "license": "GPL-3.0-or-later",
+      "archive": {
+        "url": "https://registry.npmjs.org/@echogarden/espeak-ng-emscripten/-/espeak-ng-emscripten-0.3.5.tgz",
+        "integrity": "sha512-Izbkm7NWccwb//RKgOp1/0k21StKN1DFIn+K7GU1XN7n6pmSi4bsk/0tYUsgQbysC4GVyrVompNmLInU/BFE+A=="
+      }
+    },
+    "whisper-base": {
+      "version": "onnx-community/whisper-base at 27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c",
+      "upstream": "https://huggingface.co/openai/whisper-base",
+      "license": "Apache-2.0 (ONNX conversion model card); the original weights are MIT"
+    },
+    "piper-voices": {
+      "version": "rhasspy/piper-voices at f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7",
+      "upstream": "https://huggingface.co/rhasspy/piper-voices",
+      "license": "MIT (repository); each voice also carries its dataset's license, below"
+    }
+  },
+  "voices": {
+    "en": {
+      "name": "en_US-ljspeech-medium",
+      "model": "piper/en_US-ljspeech-medium.onnx",
+      "config": "piper/en_US-ljspeech-medium.onnx.json",
+      "license": "Public domain (LJ Speech dataset); trained from scratch",
+      "card": "piper/en_US-ljspeech-medium.MODEL_CARD"
+    },
+    "es": {
+      "name": "es_ES-davefx-medium",
+      "model": "piper/es_ES-davefx-medium.onnx",
+      "config": "piper/es_ES-davefx-medium.onnx.json",
+      "license": "CC0 (davefx dataset); fine-tuned from a CC0 base",
+      "card": "piper/es_ES-davefx-medium.MODEL_CARD"
+    },
+    "pt": {
+      "name": "pt_BR-faber-medium",
+      "model": "piper/pt_BR-faber-medium.onnx",
+      "config": "piper/pt_BR-faber-medium.onnx.json",
+      "license": "CC0 (faber dataset); fine-tuned from a base trained on Hi-Fi TTS (CC BY 4.0), attributed in voice/README.md",
+      "card": "piper/pt_BR-faber-medium.MODEL_CARD"
+    }
+  },
+  "files": [
+    {"path": "ort/ort.wasm.min.mjs", "component": "onnxruntime-web", "group": "runtime",
+     "sha256": "1617c813ada08592706d29a9963ab6258864dce4299bd402d2196bd648b63bfe", "size": 50195,
+     "member": "package/dist/ort.wasm.min.mjs"},
+    {"path": "ort/ort-wasm-simd-threaded.mjs", "component": "onnxruntime-web", "group": "runtime",
+     "sha256": "c57ca56328877353a575e51bbca6f18450027d6c9bf2307a2cb2c41363b4de9f", "size": 24381,
+     "member": "package/dist/ort-wasm-simd-threaded.mjs"},
+    {"path": "ort/ort-wasm-simd-threaded.wasm", "component": "onnxruntime-web", "group": "runtime",
+     "sha256": "06ba057753da3847e4c24f02d91ab133455b0817c69a44993a9a53a2146df9e3", "size": 14264838,
+     "member": "package/dist/ort-wasm-simd-threaded.wasm"},
+    {"path": "espeak-ng/espeak-ng.js", "component": "espeak-ng", "group": "speech",
+     "sha256": "3502d997af2640e54518a06845776c8507bfeebd8ff75f80176370e35de9896b", "size": 841996,
+     "member": "package/espeak-ng.js"},
+    {"path": "espeak-ng/espeak-ng.data", "component": "espeak-ng", "group": "speech",
+     "sha256": "f7f8eff5685c709db9dae81e88a0e0556867d60514f7308ae99e0579369397b5", "size": 24014553,
+     "member": "package/espeak-ng.data"},
+    {"path": "piper/en_US-ljspeech-medium.onnx", "component": "piper-voices", "group": "speech-en",
+     "sha256": "6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22", "size": 63531379,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx"},
+    {"path": "piper/en_US-ljspeech-medium.onnx.json", "component": "piper-voices", "group": "speech-en",
+     "sha256": "141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860", "size": 4972,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json"},
+    {"path": "piper/en_US-ljspeech-medium.MODEL_CARD", "component": "piper-voices", "group": "notice",
+     "sha256": "fbee1529c89d36b3fe76d7e9f3f832dce17f44900a52d76a9bda735654766b4d", "size": 517,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/en/en_US/ljspeech/medium/MODEL_CARD"},
+    {"path": "piper/es_ES-davefx-medium.onnx", "component": "piper-voices", "group": "speech-es",
+     "sha256": "d2c9224e122321aac3c33343957fff4d0f465226cb74c66b0f520ca3f8c0dd07", "size": 63221984,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx"},
+    {"path": "piper/es_ES-davefx-medium.onnx.json", "component": "piper-voices", "group": "speech-es",
+     "sha256": "7d82d069eccca0f87963bd23c33166fe1ef6d24a6b231543931bfe692397f256", "size": 6175,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/es/es_ES/davefx/medium/es_ES-davefx-medium.onnx.json"},
+    {"path": "piper/es_ES-davefx-medium.MODEL_CARD", "component": "piper-voices", "group": "notice",
+     "sha256": "2d55d0d84100cde9d9ed88866c2625c89d333a45507d88aa8bae40f6de94c134", "size": 418,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/es/es_ES/davefx/medium/MODEL_CARD"},
+    {"path": "piper/pt_BR-faber-medium.onnx", "component": "piper-voices", "group": "speech-pt",
+     "sha256": "75e913eb463db0b6ac7ddf68d3e4c9ac19ace36dc3b710a81039b448352b8ffc", "size": 63221984,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx"},
+    {"path": "piper/pt_BR-faber-medium.onnx.json", "component": "piper-voices", "group": "speech-pt",
+     "sha256": "6b6801319e5a70aa4d75c63343515f55d1cd671ecd1ac511586bc16216812261", "size": 6257,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json"},
+    {"path": "piper/pt_BR-faber-medium.MODEL_CARD", "component": "piper-voices", "group": "notice",
+     "sha256": "a99caaa7e04fea58294ba4dea46a7ba07fa1f7902c6dff65b6ea2be0e98c5132", "size": 456,
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/pt/pt_BR/faber/medium/MODEL_CARD"},
+    {"path": "whisper-base/generation_config.json", "component": "whisper-base", "group": "recognition",
+     "sha256": "61070cf8de25b1e9256e8e102ded49d8d24a8369ed36ef84fdf21549e68125a0", "size": 3832,
+     "url": "https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/generation_config.json"},
+    {"path": "whisper-base/tokenizer.json", "component": "whisper-base", "group": "recognition",
+     "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566", "size": 2480466,
+     "url": "https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/tokenizer.json"},
+    {"path": "whisper-base/encoder_model_quantized.onnx", "component": "whisper-base", "group": "recognition",
+     "sha256": "5862993336bf33acd23736071aae2b32261d3b1b2f37780194460d4ef974dd46", "size": 23201314,
+     "url": "https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/onnx/encoder_model_quantized.onnx"},
+    {"path": "whisper-base/decoder_model_merged_quantized.onnx", "component": "whisper-base", "group": "recognition",
+     "sha256": "fa3ef9902734ce5ae6f9ef2bdb2ba9a6c4b5785b09f4f420ce036573dc9d090b", "size": 53693315,
+     "url": "https://huggingface.co/onnx-community/whisper-base/resolve/27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c/onnx/decoder_model_merged_quantized.onnx"}
+  ]
+}

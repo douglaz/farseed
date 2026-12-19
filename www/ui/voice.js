@@ -287,7 +287,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
         navigate('ai-chat');
       }
       render();
-      if (voice?.ttsReady) void voice.speak([message.ok.speak], lang);
+      if (voice?.ttsReady) voice.speak([message.ok.speak], lang).catch(() => status(w.voiceFailed));
       return;
     }
     // A turn that did not answer stays the last user line, to be sent again once an AI is back.
@@ -358,15 +358,20 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     return voiceLoading;
   }
 
+  // body[data-speech] and body[data-recognition] say what has loaded: 'loading', 'ready' or 'failed'.
+  const mark = (name, value) => { document.body.dataset[name] = value; };
+
   async function listen(sentences) {
     const w = t();
     try {
       const engine = await loadVoice();
-      if (!engine.ttsReady) status(w.loadingVoice);
+      if (!engine.ttsReady) { status(w.loadingVoice); mark('speech', 'loading'); }
       await engine.loadTts(lang);
+      mark('speech', 'ready');
       status('');
       await engine.speak(sentences, lang);
     } catch {
+      mark('speech', 'failed');
       status(w.voiceFailed);
       byId('v1-gate-status').textContent = w.voiceFailed;
     }
@@ -378,10 +383,13 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     try {
       const engine = await loadVoice();
       if (engine.recording) { await engine.finishMic(true); return; }
+      if (document.body.dataset.recognition !== 'ready') { mark('recognition', 'loading'); status(w.loadingVoice); }
       await engine.loadAsr();
+      mark('recognition', 'ready');
       status(w.listening);
       await engine.listen(lang);
     } catch {
+      if (document.body.dataset.recognition !== 'ready') mark('recognition', 'failed');
       status(w.micFailed);
     }
     renderChat();
@@ -446,13 +454,12 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     unlockedBefore = true;
     const view = workspace.view();
     const flow = workspace.gateFlow();
-    const configuration = store.poc_configuration?.configuration;
     const credit = store.credit ?? {};
     if (pendingTurn || activating) return;
     // Credit: once a positive balance is read, select the deployment's credit configuration, then test it.
     const creditView = !active && ((view === 'ai-credit' && flow === 'credit') || view === 'ai-chat');
     if (creditView && credit.can_start && !creditInvoiceOpen(credit)) {
-      if (credit.selected && configuration) { activate('credit'); return; }
+      if (credit.selected) { activate('credit'); return; }
       const fields = defaults();
       if (!creditAsked && fields?.chat_endpoint && fields?.model) {
         creditAsked = true;
@@ -470,7 +477,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
       return;
     }
     // Own AI: once the key is held, test it with the first turn.
-    if (view === 'ai-own' && flow === 'own' && ownAsked && store.poc_configuration?.key_set && configuration) {
+    if (view === 'ai-own' && flow === 'own' && ownAsked && store.poc_configuration?.key_set) {
       ownAsked = false;
       activate('own');
     }
@@ -495,6 +502,8 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     voice?.dispose?.();
     voice = null;
     voiceLoading = null;
+    delete document.body.dataset.speech;
+    delete document.body.dataset.recognition;
   }
 
   render();

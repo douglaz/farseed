@@ -42,6 +42,12 @@ Use `scripts/reproduce-local.sh serve` to open the same purchase fixture page ma
 
 Press Ctrl-C to stop either mode. The command closes its listeners and removes the temporary stores and profiles it owns. If you opened `serve` in your own browser, you can clear its fixture site data there. Build artifacts remain in `target/` and `dist/tracer/` for subsequent runs.
 
+### The AI gate and the voice
+
+A new vault opens on the AI gate: one card with two ways to turn on an AI, **Prepaid AI credit** or **Use my own AI**, a note on who pays, and two links, **I already have a server** (pairing and free health, no AI, no payment) and **Step-by-step screens**. A vault with saved servers and no AI opens on Home, with **Talk to the AI** one tap away. A vault holding AI credit opens on the conversation. With `serve --credit`, choose prepaid credit, get the invoice and press **Mark synthetic credit invoice paid**; the AI's first question appears once the balance is read. For your own AI, the endpoint must be `https://`; a local model needs an HTTPS proxy such as `tailscale serve https / http://127.0.0.1:11434`.
+
+The voice is local and loads only on a tap: **Listen** loads speech output, and the microphone (shown once an AI is active) loads speech recognition. Its files are served from `/voice/` and are not in the repository. Place them once with `python3 scripts/voice_assets.py`, which takes each pinned file from `--from DIR` (or `FARSEED_VOICE_DIR`) when a local copy has the same size and SHA-256, and downloads it from Hugging Face or the npm registry otherwise. About 295 MB in all; [`voice/README.md`](voice/README.md) lists each part and its license. `node scripts/check-v1-voice.mjs` checks the gate, the conversation and the voice against the lab.
+
 ### Serve options
 
 `serve` takes these options, as `--name value` or `--name=value`. The default command takes none. An unknown, repeated or malformed option, or a missing value, is refused with exit status 2 before anything is built or started.

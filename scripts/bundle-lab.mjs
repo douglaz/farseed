@@ -317,6 +317,9 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await page.tap('#tau-create');
     await page.tap('#tau-seed-backup-answer');
     await page.tap('#tau-seed-backup-skip');
+    // A new vault opens on the AI gate; the lab starts from the step-by-step screens.
+    await page.screen('ai-gate');
+    await page.tap('#v1-typed');
     await page.screen('home');
     await page.tap('#m2-existing');
     await pair(lab.pairCode('home-lab'), 'relay-enrollment');
@@ -455,6 +458,8 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await other.tap('#tau-create');
     await other.tap('#tau-seed-backup-answer');
     await other.tap('#tau-seed-backup-skip');
+    await other.screen('ai-gate');
+    await other.tap('#v1-typed');
     await other.screen('home');
     return other;
   }
