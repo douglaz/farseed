@@ -1,0 +1,78 @@
+# Farseed 1.0 release notes
+
+Release candidate `1.0.0-rc.1`. Nothing is published by this candidate: the tag, the release, any
+image in a registry, a hosted copy of the app and any announcement each wait for the owner
+(`docs/release-runbook.md`, "Switch-on").
+
+## What 1.0 is
+
+- **Core:** a phone browser connects servers you already have, through a relay you run, and works
+  on them with an inference endpoint: your own HTTPS endpoint, or the built-in prepaid credit the
+  first screen offers. Every spend, pairing and change still needs a tap.
+- **Preview:** renting a server from the app. It works, and the app labels it "Preview"; its known
+  limits are below.
+- **Relay:** self-hosted only. You run `farseed-relay` yourself (`docs/install.md`); the project runs
+  no public relay for 1.0, so 1.0 is not yet a one-tap product for someone with no relay.
+- **Supported:** Android Chrome and desktop Chromium browsers. iOS Safari and Firefox are not yet
+  verified. macOS is supported as a host for the relay and its connector, not as a server Farseed
+  manages. Servers Farseed manages are Linux with systemd (Debian, Ubuntu, Arch).
+
+## Security rulings
+
+One row per P0 and P1 item open at the release base (`main` with M13, `5d9f665`). Each ruling is
+also recorded on its tracker item. "Fixed" items are closed; "accepted" items stay open with the
+limit stated; items that concern only test drivers or old review packets are closed with that
+reason.
+
+| Item | Rating | Ruling | Reason |
+| --- | --- | --- | --- |
+| twr-uyd | P0 | Fixed | Kept task and delivery details now carry a holdings stamp; the page draws one only while no newer holdings were reported and reads it again otherwise (`docs/output-protection.md`). |
+| twr-t1rrv | P0 | Accepted, not reachable | A saved-card path in the machine provider's own code. Farseed pays by Lightning only, so it never runs this path. Reported to the provider privately; not blocking. |
+| twr-tbj | P1 | Fixed | The vault keeps an encrypted copy of each own-endpoint key as a held value, so output read after a reload is protected before the key is entered again. |
+| twr-xkh51 | P1 | Fixed, with a stated limit | The assembled page is checked as a whole after each render; a held value formed across separate parts hides the app's content. Limit: it can be on screen for the moment before the check answers (filed as a P2 follow-up). |
+| twr-g5tf6 | P1 | Accepted, with the limit stated | The browser itself can send an inference request a second time when a reused HTTP/1.1 connection drops before any reply. A page cannot turn this off (every request option was tried, `twr-82fhk`), and no endpoint in scope accepts a request id that drops repeats. Limit: one drop can bill one extra turn, capped by the turn's token limit; HTTP/2 endpoints do not repeat. |
+| twr-82fhk | P1 | Accepted, preview | The same browser behaviour for a provider purchase or invoice request while renting. The app's messages say the browser may have sent it twice. Renting is labelled preview. |
+| twr-ijx | P1 | Accepted, preview | Only vaults that entered an existing provider account before 1.0 can have provider-side automatic renewal; new vaults cannot enter one. The app cannot show or turn that renewal off. |
+| twr-u4m | P1 | Accepted, preview | Credit the provider returns to an account the app made (for example a refund) cannot be spent or withdrawn from the app. |
+| twr-iakoh | P1 | Accepted, preview | Provider-side: a repeated invoice request can create a second unpaid invoice. A provider fix exists and is offered upstream; it is not in every provider deployment. |
+| twr-1nb50 | P1 | Accepted, preview | Provider-side: a repeated invoice request after an exchange-rate refresh gets a second unpaid invoice. |
+| twr-f1dl2 | P1 | Accepted, with the limit stated | Owner ruling of 2026-12-07 ("ship the rest, list as is"): every saved server keeps its Start button and connection facts in each report, about 750 bytes per server ever saved. |
+| twr-urojq | P1 | Accepted, with the limit stated | A feature that needs scoping: services added later by control-center recipes are reported as findings by a custom-goal check on an already set up server. |
+| twr-097 | P1 | Closed: test driver | The live-run harness, outside this repository. |
+| twr-8zp5b | P1 | Closed: test driver | Rows missing from a retired live check. |
+| twr-alich | P1 | Closed: test driver | A phone lane driver's tap path. |
+| twr-auw | P1 | Closed: test driver | A live check's cleanup tool. |
+| twr-fd3nz | P1 | Closed: old review packet | A packet self-check's file-mode check. |
+| twr-gv05z | P1 | Closed: test driver | A lane driver's download binding. |
+| twr-hmdmt | P1 | Closed: test driver | A lane driver's close-out key proof. |
+| twr-jp0xf | P1 | Closed: old review packet | Review-round file paths. |
+| twr-k0jhy | P1 | Closed: test driver | A smoke driver's reload guard. |
+| twr-m8yfi | P1 | Closed: old review packet | A packet runbook's re-pin step. |
+| twr-mkri1 | P1 | Closed: test driver | A repeat-order proof's timing window. |
+| twr-ow90b | P1 | Closed: old review packet | A packet self-check's file-mode check (second packet). |
+| twr-qgsn7 | P1 | Closed: test driver | A repeat-order proof's browser timestamp. |
+| twr-vhesp | P1 | Closed: test driver | Deferred tests of an old purchase packet. |
+
+None is undecided. Open P0: 0 fixable (`twr-t1rrv` is the provider's and unreachable from Farseed).
+
+## Known limits
+
+- **Protection checks exact copies.** Output protection catches exact copies of held values, not
+  encoded, partial or transformed copies (`docs/output-protection.md`). The whole-page check runs
+  after drawing.
+- **Browser repeats.** A dropped HTTP/1.1 connection can make the browser repeat an inference turn
+  (own endpoint or credit) or a provider request (renting). One extra turn at most per drop.
+- **Built-in credit.** The first screen offers prepaid credit alongside your own endpoint. Its
+  limits: a dropped connection can repeat a turn as above; credit is spent per turn and is not
+  refunded by the app. Whether it carries a "preview" label is an open owner question; 1.0 leaves
+  the first screen's text unchanged.
+- **Renting a server (preview).** Provider-side repeats and renewal as in the table; returned
+  provider credit cannot be used from the app.
+- **Report size.** Each report grows by about 750 bytes per server ever saved.
+- **Relay.** The relay sees which client key reaches which server and how many bytes pass; it never
+  sees the SSH session's content (`SECURITY.md`).
+
+## Not in 1.0
+
+App stores, Windows, an auto-updater, telemetry, a service worker, packages in distribution
+repositories or images in registries, a hosted copy of the app, and a project-run relay.
