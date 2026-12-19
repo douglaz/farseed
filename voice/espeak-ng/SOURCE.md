@@ -1,8 +1,13 @@
 # eSpeak NG: Corresponding Source
 
-Farseed serves `/voice/espeak-ng/espeak-ng.js` and `/voice/espeak-ng/espeak-ng.data` unmodified. They
-are eSpeak NG compiled to WebAssembly with Emscripten, licensed under the GNU General Public License,
-version 3 or later (`COPYING`, beside this file).
+Farseed serves `/voice/espeak-ng/espeak-ng.js` and `/voice/espeak-ng/espeak-ng.data`: eSpeak NG compiled
+to WebAssembly with Emscripten, licensed under the GNU General Public License, version 3 or later
+(`COPYING`, beside this file).
+
+They are the package below with one change: the data holds only the English, Spanish and Portuguese
+dictionaries, and the package list inside `espeak-ng.js` names only the files kept. The change is made
+by the `espeak-trim` recipe in Farseed's `scripts/voice_assets.py`, from the unmodified package files,
+and both results are pinned by SHA-256 in `voice/assets.json`.
 
 The files run only inside Farseed's speech worker (`/speech/tts-worker.js`), which loads them as a
 separate program and talks to them by function calls on text. They are not linked into Farseed's
