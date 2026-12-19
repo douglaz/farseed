@@ -78,15 +78,15 @@ class PinWatch(unittest.TestCase):
                     (repository / 'src/lib.rs').write_text('')
                     for name in ('src/poc', 'templates/control-center'):
                         (repository / name).mkdir(parents=True)
-                    for name in ('build.rs', 'session_gate.rs', 'Cargo.lock',
+                    for name in ('build.rs', 'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'Cargo.lock',
                                  'src/poc/template_blocks.rs',
                                  'templates/control-center/playbook.md'):
                         shutil.copyfile(ROOT / name, repository / name)
                     clone_spec(repository)
                     different_pin = git(repository / 'spec', 'commit-tree', 'HEAD^{tree}',
                                         '-p', pin, '-m', 'Different specification pin')
-                    git(repository, 'add', 'Cargo.toml', 'Cargo.lock', 'src',
-                        'build.rs', 'session_gate.rs', 'templates', 'spec')
+                    git(repository, 'add', 'Cargo.toml', 'Cargo.lock', 'src', 'build.rs',
+                        'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'templates', 'spec')
                     git(repository, 'commit', '-m', 'Pin watch fixture')
                     original = git(repository, 'rev-parse', 'HEAD')
                     git(repository, 'update-index', '--cacheinfo', f'160000,{different_pin},spec')

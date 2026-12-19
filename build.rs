@@ -3,9 +3,11 @@
 //! The build refuses to run unless `spec/` is exactly the pinned tree, and it compiles the
 //! publisher-chosen inputs in from that tree: `spec/bundle/`, `spec/docs/tenants/`, and the
 //! briefs promoted out of draft — today none, brief 1 is a draft. Every failure here is a
-//! build failure on purpose; none of them has an override.
+//! build failure on purpose; none of them has an override. A release source archive has no git:
+//! there `spec/` must match `spec-tree.sha256` file for file instead (`spec_archive.rs`).
 
 mod session_gate;
+mod spec_archive;
 // The build validates the template; runtime code consumes its parsed fields.
 #[allow(dead_code)]
 #[path = "src/poc/template_blocks.rs"]
@@ -62,43 +64,54 @@ fn pinned_spec_commit() -> String {
 /// same build. The tree and never the directory: a file the specification's own `.gitignore`
 /// covers is absent from `git status --porcelain` above, so a filesystem scan would compile in
 /// something the pinned commit does not contain and the cleanliness check would not notice.
-fn pinned(path: &str) -> Vec<String> {
-    let mut names: Vec<String> = git(&["-C", "spec", "ls-tree", "-r", "--name-only", "HEAD", path])
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect();
+fn pinned(tree: &Tree, path: &str) -> Vec<String> {
+    let mut names: Vec<String> = match tree {
+        Tree::Git => git(&["-C", "spec", "ls-tree", "-r", "--name-only", "HEAD", path])
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Tree::Archive(files) => files
+            .iter()
+            .filter(|file| file.starts_with(path))
+            .cloned()
+            .collect(),
+    };
     names.sort();
     names
 }
 
-/// A file of the pinned tree, by its path inside `spec/`.
-fn read(path: &str) -> String {
-    std::fs::read_to_string(format!("spec/{path}")).unwrap_or_else(|e| panic!("spec/{path}: {e}"))
+/// Where the pinned tree's file list comes from: the submodule in a checkout, or the verified
+/// manifest in a release source archive, which has no `.git` (`spec_archive.rs`).
+enum Tree {
+    Git,
+    Archive(Vec<String>),
 }
 
-/// One `&[(&str, &str)]` of pinned files, as source for the crate to `include!`.
-fn emit(out: &mut String, root: &str, doc: &str, name: &str, items: &[(String, String)]) {
-    out.push_str(&format!(
-        "/// {doc}\npub const {name}: &[(&str, &str)] = &[\n"
-    ));
-    for (key, path) in items {
-        let file = format!("{root}/spec/{path}");
-        // `{:?}` on a str is a Rust string literal, which is what this is generating.
-        out.push_str(&format!("    ({key:?}, include_str!({file:?})),\n"));
+/// The pin and its file list. A checkout keeps the submodule check, and its manifest must name
+/// the same commit; an archive's `spec/` must match the manifest file for file.
+fn pinned_tree() -> (String, Tree) {
+    use spec_archive::MANIFEST;
+    println!("cargo::rerun-if-changed={MANIFEST}");
+    let text = std::fs::read_to_string(MANIFEST)
+        .unwrap_or_else(|e| panic!("{MANIFEST}: {e}: run `python3 scripts/spec-tree.py`"));
+    let manifest = spec_archive::parse(&text).unwrap_or_else(|e| panic!("{e}"));
+    if !std::path::Path::new(".git").exists() {
+        spec_archive::verify(std::path::Path::new("spec"), &manifest)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let files = manifest.files.into_iter().map(|(path, _)| path).collect();
+        return (manifest.commit, Tree::Archive(files));
     }
-    out.push_str("];\n");
-}
-
-fn main() {
-    control_center_template();
     let pin = pinned_spec_commit();
-
+    assert_eq!(
+        manifest.commit, pin,
+        "{MANIFEST} records spec/ at {}, the pin is {pin}: run `python3 scripts/spec-tree.py`",
+        manifest.commit
+    );
     // Cargo watches this package's own files by default, and the gate reads neither its own
     // sources nor anything in them: it reads the pinned tree and the git state that says which
     // commit the pin is. Without these, a pin bump with no `git submodule update` leaves a
     // cached build green on the old tree, which is the drift ADR-0031 exists to prevent.
-    println!("cargo::rerun-if-changed=spec");
     // In a linked worktree .git is a file, so literal .git/HEAD and .git/index
     // never exist and would invalidate both variant builds on every invocation.
     for name in ["HEAD", "index"] {
@@ -122,6 +135,31 @@ fn main() {
     if std::path::Path::new(&packed).exists() {
         println!("cargo::rerun-if-changed={packed}");
     }
+    (pin, Tree::Git)
+}
+
+/// A file of the pinned tree, by its path inside `spec/`.
+fn read(path: &str) -> String {
+    std::fs::read_to_string(format!("spec/{path}")).unwrap_or_else(|e| panic!("spec/{path}: {e}"))
+}
+
+/// One `&[(&str, &str)]` of pinned files, as source for the crate to `include!`.
+fn emit(out: &mut String, root: &str, doc: &str, name: &str, items: &[(String, String)]) {
+    out.push_str(&format!(
+        "/// {doc}\npub const {name}: &[(&str, &str)] = &[\n"
+    ));
+    for (key, path) in items {
+        let file = format!("{root}/spec/{path}");
+        // `{:?}` on a str is a Rust string literal, which is what this is generating.
+        out.push_str(&format!("    ({key:?}, include_str!({file:?})),\n"));
+    }
+    out.push_str("];\n");
+}
+
+fn main() {
+    control_center_template();
+    let (pin, tree) = pinned_tree();
+    println!("cargo::rerun-if-changed=spec");
 
     // Every input under bundle/ is compiled in, so every one of them must parse and every one
     // of them is embedded — a fourth input added there is gated and shipped the day it lands,
@@ -130,7 +168,7 @@ fn main() {
     // floor, the depth and the retention request. One the reference validator would refuse
     // fails the build rather than letting it guess (ARC-31a, ARC-31b, TRU-A1a).
     let mut bundle: Vec<(String, String)> = Vec::new();
-    for path in pinned("bundle/") {
+    for path in pinned(&tree, "bundle/") {
         if !path.ends_with(".toml") {
             continue; // cors-probe.sh and README.md are checks and prose, not inputs
         }
@@ -158,7 +196,7 @@ fn main() {
     );
 
     // One profile.md per tenant directory (ADR-0030); anything else there is not a tenant.
-    let tenant_files = pinned("docs/tenants/");
+    let tenant_files = pinned(&tree, "docs/tenants/");
     let profiles: Vec<(String, String)> = tenant_files
         .iter()
         .filter_map(|path| {
@@ -174,7 +212,7 @@ fn main() {
     // decides here, instead of a promoted brief silently not shipping.
     // ponytail: prose marker; a `status:` field in the brief would be sturdier.
     const DRAFT: &str = "not yet in the signed bundle";
-    let briefs = pinned("docs/briefs/").into_iter().chain(
+    let briefs = pinned(&tree, "docs/briefs/").into_iter().chain(
         tenant_files
             .iter()
             .filter(|p| p.contains("/briefs/"))
