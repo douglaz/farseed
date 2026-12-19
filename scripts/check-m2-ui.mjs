@@ -155,7 +155,8 @@ try {
   assert.deepEqual(await evaluate('goalStarts[0]'), {machine: 'machine-a', goal});
   await tap('[data-requirements-decision=approve]');
   await screen('ready');
-  assert.match(await evaluate("document.querySelector('#m4-verdict').textContent"), /^Delivered \(/);
+  assert.equal(await evaluate("document.querySelector('#m4-verdict').textContent"), 'Installed and responding');
+  assert.match(await evaluate("document.querySelector('#m13-verdict-details').textContent"), /^Delivered \(/);
   await tap('#m4-open-server');
   await screen('machine-detail');
   assert.match(await evaluate("document.querySelector('#m2-machine-latest').textContent"), /Latest check · Delivered/);

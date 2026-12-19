@@ -1373,7 +1373,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       else if (code.pin === saved.pin && code.host === saved.host && code.port === saved.port) accessNotes.set(machine, ['warn', 'This pairing code matches the saved server, so there is nothing to re-pair.']);
     } catch {
       repairing = {machine};
-      accessNotes.set(machine, ['warn', 'This is not a pairing code. Paste the whole code that starts with farseed-pair-v1:']);
+      accessNotes.set(machine, ['warn', 'This is not a pairing code. Paste the whole line the pairing command printed.']);
     }
     render();
   });
@@ -2122,7 +2122,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('ready-title').textContent = finding ? `Review ${machine}’s settings checks` : ({
       health: `${machine} passed its health check`, backup: `${machine} settings are backed up`, restore: `${machine} settings are restored`,
     })[action] ?? `${machine} is ready!`;
-    pill(id('m4-verdict'), finding ?? latest?.verdict ?? '', finding ? 'warn' : 'ok');
+    // A passed verification in plain words; the verifier's own verdict stays in the fold.
+    const plain = passed ? (['health', 'backup', 'restore', 'repair'].includes(action) ? 'Checked and responding' : 'Installed and responding') : undefined;
+    pill(id('m4-verdict'), finding ?? plain ?? latest?.verdict ?? '', finding ? 'warn' : 'ok');
+    id('m13-verdict-fold').hidden = !plain;
+    id('m13-verdict-details').textContent = plain ? latest.verdict : '';
     const verified = id('m4-verified-tools');
     if (view === 'ready') {
       verified.replaceChildren();

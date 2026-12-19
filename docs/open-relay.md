@@ -119,14 +119,20 @@ too). `farseed-relay pubkey --key-file <path>` prints a key file's public key ag
 Pair the machine with the relay in its pairing code:
 
 ```sh
-scripts/pair-machine.sh --relay wss://relay.example.org/ --target home-lab:22
+sh pair-machine.sh --authorize '<this phone’s line>' --relay wss://relay.example.org/ --target home-lab:22
 ```
 
 The code fills the page's host, port, user, host-key fingerprint and relay. Run the command on the
-machine itself, so the fingerprint comes from its own host key file. It also prints the matching
-`farseed-relay agent` command. In the page, **Behind home Wi-Fi / NAT** builds this command for you.
+machine itself, as the login Farseed will use, so the fingerprint comes from its own host key file.
+It also prints the matching `farseed-relay agent` command. In the page, **Behind home Wi-Fi / NAT**
+builds the whole command for you, with the download of the pinned script and its SHA-256 check.
+The phone's `[[client]]` entry is under **Relay access for this phone** on the same screen.
+`sh pair-machine.sh --check --relay wss://relay.example.org/ --target home-lab:22` changes nothing
+and checks the server's side, including the TLS connection to the relay and its clock.
 
 ## When the page can't connect
+
+[Troubleshooting](troubleshooting.md) lists every failure the page names, with its cause and next step.
 
 | The page says | Check |
 | --- | --- |
