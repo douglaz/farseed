@@ -994,11 +994,12 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   const errors=[];
   for(const key of attempted){const before=await evaluate('fixtureReports.length');await configure(key);if(name!=='publication') {await release(appendPoint);} await wait(`fixtureReports.length>${before}`);errors.push(await evaluate('fixtureReports.at(-1).store_error'));}
   await message({fixture:{counts:true}});const counts=await wait('fixtureEvents.find(e=>e.fixture_counts)?.fixture_counts');
-  console.log(JSON.stringify({counts,errors,fixture:await control({inspect:true}),lastReport:await evaluate('fixtureReports.at(-1)')}));
+  console.log(JSON.stringify({counts,errors,keyStatus:await evaluate("document.querySelector('#tau-poc-key-status').textContent"),fixture:await control({inspect:true}),lastReport:await evaluate('fixtureReports.at(-1)')}));
   if(name!=='publication')await point('poc_execution_return');
   check(errors.every(e=>e==='inference configuration refused: command response pending; retry after it completes'),'configuration refuses throughout runner response');
   check(await evaluate(`document.querySelector('#tau-poc-key').value===''`),'page clears attempted key');
-  check(await evaluate(`document.querySelector('#tau-poc-key-status').textContent===${JSON.stringify(keyless?'Key unset.':'Key set.')}`),'busy response retains truthful key custody');
+  // The refused key waits in worker memory for the response, and the vault keeps the custody it had before.
+  check(await evaluate(`document.querySelector('#tau-poc-key-status').textContent==='Key retained in worker memory. Waiting for task recovery before applying it automatically.'&&fixtureReports.at(-1).poc_configuration?.key_set===${!keyless}`),'busy response retains truthful key custody');
   if(name==='progress') {
     await hold('poc_progress_publication');
     await release('poc_execution_return');
