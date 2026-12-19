@@ -360,7 +360,7 @@ const readTaskDetails = (id, revision, rank) => {
   taskDetails.set(id, {request, pending: true, revision, rank});
   snapshotWorker().postMessage({task_details: {id, request}});
 };
-const refreshTaskHistory = store => {
+const refreshTaskHistory = (store, newReport) => {
   if (store.lifecycle_state === 'ended') taskDetails.clear();
   const supplied = new Map((store.tasks ?? []).map(task => [task.id, task]));
   for (const [id, opened] of taskDetails) {
@@ -368,13 +368,13 @@ const refreshTaskHistory = store => {
     if (task && !task.summary) taskDetails.delete(id);
     // Outside the report there is no current revision to compare. Re-read any open card, and any
     // card kept from older holdings (twr-uyd).
-    else if (!task || (opened.task?.revision ?? opened.revision) !== task.revision &&
-                       opened.revision !== task.revision ||
-             opened.task && !opened.pending && !(opened.holdings >= store.holdings_stamp)) {
+    else if (newReport && (!task || (opened.task?.revision ?? opened.revision) !== task.revision &&
+                           opened.revision !== task.revision) ||
+             opened.task && !opened.pending && !heldCurrent(opened)) {
       readTaskDetails(id, task?.revision, task?.creation_rank ?? opened.rank);
     }
   }
-  if (taskHistory) {
+  if (newReport && taskHistory) {
     const pages = Math.ceil(taskHistoryCount(store) / taskHistoryPageSize);
     if (pages) readTaskHistory(Math.min(taskHistory.page, pages - 1));
     else taskHistory = undefined;
@@ -439,11 +439,13 @@ const clearDetails = () => {
   commandHistoryCustody = undefined;
   endedSessions.clear();
 };
-let taskDetailsStore;
+let taskDetailsStore, latestHoldings, reportHasHoldings;
+const observeHoldings = stamp => {
+  if (Number.isSafeInteger(stamp) && stamp > (latestHoldings ?? 0)) latestHoldings = stamp;
+};
 // twr-uyd: a kept details body is drawn only while no newer holdings were reported than the ones it
 // was protected under; an older one is read again under the current holdings before it shows.
-const heldCurrent = state => Number.isSafeInteger(state?.holdings) &&
-  Number.isSafeInteger(taskDetailsStore?.holdings_stamp) && state.holdings >= taskDetailsStore.holdings_stamp;
+const heldCurrent = state => reportHasHoldings && state?.holdings === latestHoldings;
 const keptTask = opened => opened?.task && heldCurrent(opened) ? opened.task : undefined;
 const keptDelivery = machine => {
   const state = deliveryDetails.entry.get(machine);
@@ -511,6 +513,8 @@ const render = (store, forceRender = false) => {
   }
   renderedReport = store;
   renderedReportJson = report;
+  reportHasHoldings = Number.isSafeInteger(store.holdings_stamp) && store.holdings_stamp > 0;
+  observeHoldings(store.holdings_stamp);
   if (store.state !== 'unlocked' || ['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state) ||
       store.lifecycle_generation !== taskDetailsStore?.lifecycle_generation) {
     machineFileLists.clear();
@@ -520,11 +524,11 @@ const render = (store, forceRender = false) => {
       store.lifecycle_generation !== taskDetailsStore?.lifecycle_generation) clearDetails();
   else {
     const newReport = store !== taskDetailsStore;
+    refreshTaskHistory(store, newReport);
     const custodyUnconfirmed = newReport && commandHistoryCustody !== undefined &&
       store.command_history_custody === undefined;
     if (newReport) {
       taskKeyDetails.clear();
-      refreshTaskHistory(store);
       refreshEndedSessions(store);
       refreshPurchaseHistory(store);
       advanceCommandHistoryCustody(store.command_history_custody);
@@ -533,9 +537,11 @@ const render = (store, forceRender = false) => {
     const deliverySummaries = new Set((store.delivery ?? []).filter(entry => entry.summary).map(entry => entry.machine));
     for (const machine of deliveryDetails.entry.keys()) if (!deliverySummaries.has(machine)) deliveryDetails.entry.delete(machine);
     for (const [machine, state] of deliveryDetails.entry) {
-      if (!newReport || state.pending || !state.value || state.holdings >= store.holdings_stamp) continue;
+      if (state.pending || !state.value || heldCurrent(state)) continue;
       state.request = crypto.randomUUID();
       state.pending = true;
+      state.value = undefined;
+      state.error = false;
       snapshotWorker().postMessage({delivery_details: {machine, request: state.request, kind: 'entry'}});
     }
     for (const machine of deliveryDetails.commands.keys()) if (!machines.has(machine)) deliveryDetails.commands.delete(machine);
@@ -679,14 +685,19 @@ const render = (store, forceRender = false) => {
   conversation.render();
   checkPageAggregate(store);
 };
-// twr-xkh51: each publication is checked in the worker before release, and the page then joins
-// parts (headings, attributes, adjacent text). The assembled page is checked again as a whole: its
-// rendered text and attribute values, in document order and with no separator, go back to the worker,
-// which answers only whether a held value appears. A hit hides the app's content and drops kept
-// details until a later assembled page passes. Typed fields and the vault screens are left out.
-// A page already checked is sent again when the holdings change; a new worker or generation starts afresh.
-let aggregateSent, aggregateRequest, aggregateQueued = false;
-const resetPageAggregate = () => { aggregateSent = aggregateRequest = undefined; aggregateQueued = false; };
+// The worker checks each publication before release. Check the assembled page as well,
+// since a held value can span adjacent text or attributes.
+let aggregateChecked, aggregateRequest;
+const showAggregateState = state => {
+  if (state) document.body.dataset.withheld = state;
+  else delete document.body.dataset.withheld;
+  const notice = document.getElementById('m14-withheld');
+  if (notice) notice.hidden = state !== 'aggregate';
+};
+const resetPageAggregate = () => {
+  aggregateChecked = aggregateRequest = undefined;
+  showAggregateState(undefined);
+};
 const pageAggregate = () => {
   const parts = [];
   const walk = node => {
@@ -696,38 +707,42 @@ const pageAggregate = () => {
     for (const attribute of node.attributes) parts.push(attribute.value);
     for (const child of node.childNodes) walk(child);
   };
-  const root = document.getElementById('tau-poc');
-  if (root) walk(root);
+  walk(document.getElementById('m12-held'));
+  walk($('poc'));
   return parts.join('');
 };
 const checkPageAggregate = store => {
-  if (!taskDetailsAvailable(store) || !worker || !document.getElementById('tau-poc')) return;
-  if (aggregateRequest) { aggregateQueued = true; return; }
+  if (!taskDetailsAvailable(store) || !worker) {
+    resetPageAggregate();
+    return;
+  }
+  const holdings = reportHasHoldings ? latestHoldings : undefined;
   const text = pageAggregate();
-  const sent = `${store.holdings_stamp ?? ''}\n${text}`;
-  if (sent === aggregateSent) return;
-  aggregateSent = sent;
-  aggregateRequest = crypto.randomUUID();
-  worker.postMessage({page_aggregate: {request: aggregateRequest, text}});
+  const snapshot = JSON.stringify([holdings, text]);
+  if (snapshot === aggregateChecked?.snapshot) {
+    showAggregateState(aggregateChecked.clean ? undefined : 'aggregate');
+    return;
+  }
+  // A mutation observer also covers smaller updates outside render(). Both paths run
+  // before painting, and a reply for an earlier snapshot cannot reveal this one.
+  showAggregateState('pending');
+  if (!holdings || aggregateRequest) return;
+  const request = crypto.randomUUID();
+  aggregateRequest = {request, snapshot};
+  worker.postMessage({page_aggregate: {request, text, holdings}});
 };
 const receivePageAggregate = data => {
-  if (!data || data.request !== aggregateRequest) return;
+  if (!aggregateRequest || data.request !== aggregateRequest.request) return;
+  aggregateChecked = {...aggregateRequest, clean: data.clean === true};
   aggregateRequest = undefined;
-  if (data.clean === true) {
-    delete document.body.dataset.withheld;
-    const notice = document.getElementById('m14-withheld');
-    if (notice) notice.hidden = true;
-  } else {
-    document.body.dataset.withheld = 'aggregate';
-    const notice = document.getElementById('m14-withheld');
-    if (notice) notice.hidden = false;
-    clearDetails();
-  }
-  if (aggregateQueued) {
-    aggregateQueued = false;
-    if (taskDetailsStore) checkPageAggregate(taskDetailsStore);
-  }
+  checkPageAggregate(taskDetailsStore);
+  if (document.body.dataset.withheld === 'aggregate') clearDetails();
 };
+
+const aggregateObserver = new MutationObserver(() => checkPageAggregate(taskDetailsStore));
+for (const root of [document.getElementById('m12-held'), $('poc')]) {
+  aggregateObserver.observe(root, {subtree: true, attributes: true, childList: true, characterData: true});
+}
 
 const progressView = {result: null, rows: new Map(), more: null};
 const renderProgress = (store) => {
@@ -1926,6 +1941,7 @@ const receiveTaskDetails = (data, current) => {
       !(data.task.revision < state.revision) && Number.isSafeInteger(data.holdings_stamp)) {
     state.task = data.task;
     state.holdings = data.holdings_stamp;
+    observeHoldings(state.holdings);
   } else state.error = true;
   render(taskDetailsStore, true);
 };
@@ -1991,6 +2007,7 @@ const receiveDeliveryDetails = (data, current) => {
         data.value?.machine === machine && !data.value.summary && Number.isSafeInteger(data.holdings_stamp)) {
       state.value = data.value;
       state.holdings = data.holdings_stamp;
+      observeHoldings(state.holdings);
     } else state.error = true;
     render(taskDetailsStore, true);
     return;
@@ -4250,6 +4267,8 @@ const start = ({quiet = false} = {}) => {
   if (!firstStart) {
     workspace.workerChanged();
     heldReleasing.clear();
+    clearDetails();
+    latestHoldings = undefined;
     resetPageAggregate();
   }
   worker = firstStart ? firstWorker : new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });

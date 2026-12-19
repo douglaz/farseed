@@ -753,7 +753,13 @@ impl<S: Storage + Clone> Store<S> {
             "collectable": self.dispatch.collectable("machine-a").len(),
             "launches": self.dispatch.calls.len()})
     }
+}
 
+#[cfg(any(
+    all(test, not(target_arch = "wasm32")),
+    all(feature = "tracer", target_arch = "wasm32")
+))]
+impl<S: Storage + Clone> Store<S> {
     pub(crate) async fn test_poc_journal(&self, needle: &str) -> Result<Value, String> {
         let mut reader = Store::new(self.storage.clone(), DataKey(self.key.0), self.id.clone());
         let mut contains = false;
@@ -812,7 +818,16 @@ impl<S: Storage + Clone> Store<S> {
             } else if let Event::OperatorKey { credential } = &event {
                 // The record is the key's own typed custody field (`twr-tbj`) and has no other.
                 operator_key_records += 1;
-                operator_key_contains |= !needle.is_empty() && credential.as_str() == needle;
+                if !needle.is_empty() && credential.as_str() == needle {
+                    operator_key_contains = true;
+                }
+                let (public, _) = journal::public_bytes(&event, &plaintext)?;
+                contains |= std::str::from_utf8(&public)
+                    .map_err(|_| "fixture record text")?
+                    .contains(needle);
+                if credential.as_str() != needle {
+                    contains |= credential.contains(needle);
+                }
             } else if let Event::PocProviderAccount(account) = &event {
                 provider_account_records += 1;
                 provider_account_contains |= !needle.is_empty() && account.key.0.as_str() == needle;

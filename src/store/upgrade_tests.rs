@@ -12,8 +12,8 @@ fn passphrase() -> LocalPassphrase {
     LocalPassphrase::new(GOLDEN_PASSPHRASE.to_vec())
 }
 
-fn golden_files() -> std::collections::BTreeMap<String, Vec<u8>> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
+fn golden_files(fixture: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
     let mut files = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
         let path = entry.unwrap().path();
@@ -35,6 +35,21 @@ fn open(
     ))
 }
 
+fn first_record_format(store: &Store<MemoryStorage>, bytes: &[u8]) -> u64 {
+    let reader = Store::new(
+        store.storage.clone(),
+        DataKey(store.key.0),
+        store.id.clone(),
+    );
+    let (_, plaintext) = reader.open_record(FIRST, bytes).unwrap();
+    #[derive(Deserialize)]
+    struct Version {
+        journal_version: u64,
+    }
+    let version: Version = serde_json::from_slice(&plaintext).unwrap();
+    version.journal_version
+}
+
 fn masked(store: &Store<MemoryStorage>, value: &[u8]) -> bool {
     let output = json!({ "stdout": String::from_utf8(value.to_vec()).unwrap() });
     let protected = store.protect_output(&output).unwrap();
@@ -46,7 +61,7 @@ fn masked(store: &Store<MemoryStorage>, value: &[u8]) -> bool {
 
 #[test]
 fn golden_vault_1_0_opens_with_its_records_and_keeps_appending() {
-    let files = golden_files();
+    let files = golden_files(GOLDEN);
     let records = files.keys().filter(|name| is_record_name(name)).count() as u64;
     assert!(
         records >= 8,
@@ -54,6 +69,7 @@ fn golden_vault_1_0_opens_with_its_records_and_keeps_appending() {
     );
     let mut store = open(files.clone()).expect("the 1.0 golden vault opens");
     assert_eq!(store.next, records, "every record replays");
+    assert_eq!(first_record_format(&store, &files["0"]), 5);
     // Held values from the vault protect output from unlock on, before anything is entered.
     assert!(masked(&store, ACCOUNT), "the account credential is held");
     assert!(masked(&store, OPERATOR), "the operator key record is held");
@@ -82,8 +98,24 @@ fn golden_vault_1_0_opens_with_its_records_and_keeps_appending() {
 }
 
 #[test]
+fn golden_vault_m13_opens_unchanged_and_keeps_appending() {
+    let files = golden_files("tests/fixtures/golden-vault-m13");
+    let mut store = open(files.clone()).expect("the format-4 vault made by M13 opens");
+    assert_eq!(first_record_format(&store, &files["0"]), 4);
+    assert_eq!(store.storage.files(), files);
+
+    let key = hex::encode(random::<16>().unwrap());
+    block_on(store.hold_operator_key(key.as_bytes())).unwrap();
+    let after = store.storage.files();
+    for (name, bytes) in &files {
+        assert_eq!(&after[name], bytes, "{name} unchanged");
+    }
+    assert!(masked(&open(after).unwrap(), key.as_bytes()));
+}
+
+#[test]
 fn golden_vault_newer_format_is_refused_unchanged_with_a_plain_message() {
-    let files = golden_files();
+    let files = golden_files(GOLDEN);
     // A later envelope version: refused before the passphrase is even tried.
     let mut newer = files.clone();
     let mut envelope: Value = serde_json::from_slice(&newer[ENVELOPE]).unwrap();

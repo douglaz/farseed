@@ -1,4 +1,4 @@
-//! Independent closed format-2 and format-4 decoding, including duplicate object members.
+//! Independent closed format-2, format-4 and format-5 decoding, including duplicate object members.
 use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Number, Value};

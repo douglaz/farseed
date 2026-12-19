@@ -35,16 +35,18 @@ only the key entered in the running worker, so a reload still asks for it again.
 
 Kept page bodies follow the holdings (`twr-uyd`). Every report and every task or delivery details
 reply carries a holdings stamp: a local ordinal that advances whenever the complete held inventory
-changes, computed on each publication with no cache. The page draws a kept details body only while
-its stamp is not older than the newest report's, and reads it again under the current holdings
-otherwise. Only the ordinal crosses to the page.
+changes, computed on each publication with no cache. The page draws a kept task or delivery
+entry only under the newest stamp it has seen from the current worker, and reads older entries
+again. Only the ordinal crosses to the page.
 
 The assembled page is checked as a whole (`twr-xkh51`). After each render the page sends its
 rendered text and attribute values, in document order with no separator, to the worker, which
 answers only whether a held value appears. A held value that only forms where the page joins
 separate parts (a heading and an attribute, adjacent text nodes) hides the app's content and drops
-kept details until a later assembled page passes. The check runs after drawing, so such a value can
-be on screen for the moment before the answer arrives (release notes, known limits).
+kept details until a later assembled page passes. The page keeps unchecked content hidden and
+shows it only after the worker accepted the same text and holdings stamp. A newer render stays
+hidden while its check runs. The worker's yes/no reply can confirm a guessed held value to
+compromised page script (`twr-6gdbr`).
 
 Matches produce visible markers. A marker collision or final serialization hit withholds output. There is no protection-work guard, decoding-depth pause, clean-record
 memo or protection warm-up.

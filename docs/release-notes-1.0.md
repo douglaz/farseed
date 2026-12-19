@@ -29,10 +29,10 @@ reason.
 | twr-uyd | P0 | Fixed | Kept task and delivery details now carry a holdings stamp; the page draws one only while no newer holdings were reported and reads it again otherwise (`docs/output-protection.md`). |
 | twr-t1rrv | P0 | Accepted, not reachable | A saved-card path in the machine provider's own code. Farseed pays by Lightning only, so it never runs this path. Reported to the provider privately; not blocking. |
 | twr-tbj | P1 | Fixed | The vault keeps an encrypted copy of each own-endpoint key as a held value, so output read after a reload is protected before the key is entered again. |
-| twr-xkh51 | P1 | Fixed, with a stated limit | The assembled page is checked as a whole after each render; a held value formed across separate parts hides the app's content. Limit: it can be on screen for the moment before the check answers (filed as a P2 follow-up). |
-| twr-g5tf6 | P1 | Accepted, with the limit stated | The browser itself can send an inference request a second time when a reused HTTP/1.1 connection drops before any reply. A page cannot turn this off (every request option was tried, `twr-82fhk`), and no endpoint in scope accepts a request id that drops repeats. Limit: one drop can bill one extra turn, capped by the turn's token limit; HTTP/2 endpoints do not repeat. |
+| twr-xkh51 | P1 | Fixed, with a stated limit | The worker checks the assembled app content before it becomes visible, including held values formed across separate parts. The yes/no reply can confirm a guessed held value to compromised page script (`twr-6gdbr`). |
+| twr-g5tf6 | P1 | Accepted, with the limit stated | The browser itself can send an inference request a second time when a reused HTTP/1.1 connection drops before any reply. Page and worker fetch options offer no control over this resend. The integration has no provider-backed request deduplication. Limit: one such drop can bill one extra turn within the turn’s token cap. |
 | twr-82fhk | P1 | Accepted, preview | The same browser behaviour for a provider purchase or invoice request while renting. The app's messages say the browser may have sent it twice. Renting is labelled preview. |
-| twr-ijx | P1 | Accepted, preview | Only vaults that entered an existing provider account before 1.0 can have provider-side automatic renewal; new vaults cannot enter one. The app cannot show or turn that renewal off. |
+| twr-ijx | P1 | Accepted, preview | Only vaults that entered an existing provider account before 1.0 can have provider-side automatic renewal; new vaults cannot enter one. The purchase card shows the provider's renewal flag when available. The app cannot tell what will fund the renewal or turn it off. |
 | twr-u4m | P1 | Accepted, preview | Credit the provider returns to an account the app made (for example a refund) cannot be spent or withdrawn from the app. |
 | twr-iakoh | P1 | Accepted, preview | Provider-side: a repeated invoice request can create a second unpaid invoice. A provider fix exists and is offered upstream; it is not in every provider deployment. |
 | twr-1nb50 | P1 | Accepted, preview | Provider-side: a repeated invoice request after an exchange-rate refresh gets a second unpaid invoice. |
@@ -58,8 +58,8 @@ None is undecided. The one P0 still open, `twr-t1rrv`, is a fault on the provide
 ## Known limits
 
 - **Protection checks exact copies.** Output protection catches exact copies of held values, not
-  encoded, partial or transformed copies (`docs/output-protection.md`). The whole-page check runs
-  after drawing.
+  encoded, partial or transformed copies (`docs/output-protection.md`). App content waits for
+  the check before it is shown.
 - **Browser repeats.** A dropped HTTP/1.1 connection can make the browser repeat an inference turn
   (own endpoint or credit) or a provider request (renting). One extra turn at most per drop.
 - **Built-in credit.** The first screen offers prepaid credit alongside your own endpoint. Its

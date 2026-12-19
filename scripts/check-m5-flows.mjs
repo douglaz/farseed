@@ -82,7 +82,7 @@ function flowKit() {
   const settled = () => new Promise(resolve => setTimeout(resolve, 20));
   const pin = letter => 'SHA256:' + letter.repeat(43);
   const posted = () => window.postedToWorker;
-  const base = () => ({state: 'unlocked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1',
+  const base = () => ({holdings_stamp: 1, state: 'unlocked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1',
     credit: {can_start: false}, poc_targets: [], tasks: [], sessions: []});
   const exec = (command, exit_status, stdout = '') => [`call-${command}`, {name: 'exec', arguments: {machine: 'machine-a', command}},
     {content: {exit_status, stdout, stderr: '', job: `job-${command}`}}];
@@ -856,7 +856,8 @@ const scenarios = {
     const before = posted().length;
     tap('#m8-remove-confirm');
     expect('home', 'removed');
-    check(posted().length === before, 'removing a server sends nothing to the vault, the server or a provider');
+    check(posted().slice(before).every(({request}) => request?.page_aggregate),
+      'removing a server sends only the local display check');
     check(!q('[data-machine-name="machine-a"]') && visible(q('[data-machine-name="machine-b"]')) && q('#m8-home-notice').textContent.includes('machine-a was removed'),
       'machine-a left the list');
     tap('#m4-vault-options summary');
@@ -1340,7 +1341,7 @@ const scenarios = {
     check(q('#m10-load-retry').checkVisibility(), 'the Retry it names is there');
   },
 
-  // twr-xkh51: the assembled page goes back to the worker as a whole, and a hit hides it.
+  // The current assembled page must pass before it is visible.
   pageAggregate({typedEntry, q, send, base, message, posted, expect, check, tap, relock}) {
     const asked = () => posted().map(sent => sent.request?.page_aggregate).filter(Boolean);
     send(base());
@@ -1354,15 +1355,16 @@ const scenarios = {
     send(base());
     check(asked().length === 1, 'one check is in flight at a time');
     message({page_aggregate: {request: 'not-the-request', clean: false}});
-    check(!document.body.dataset.withheld, 'an answer to another request changes nothing');
-    message({page_aggregate: {request: first.request, clean: false}});
-    check(document.body.dataset.withheld === 'aggregate' && q('#m14-withheld').checkVisibility() &&
-      !document.getElementById('tau-poc').checkVisibility(), 'a hit hides the page and says why');
+    const visible = () => document.getElementById('tau-poc').checkVisibility({visibilityProperty: true});
+    check(!visible(), 'unchecked content is hidden before a worker reply');
+    message({page_aggregate: {request: first.request, clean: true}});
+    check(!visible(), 'a clean answer for the earlier snapshot cannot reveal newer content');
     const second = asked().at(-1);
     check(asked().length === 2 && second.text.includes('held-valuesplit'),
       'the change made meanwhile is checked next, joined across parts and attributes');
+    message({page_aggregate: {request: second.request, clean: false}});
+    check(!visible() && q('#m14-withheld').checkVisibility(), 'a hit keeps the page hidden and says why');
     split.remove();
-    message({page_aggregate: {request: second.request, clean: true}});
     send(base());
     const third = asked().at(-1);
     check(asked().length === 3 && !third.text.includes('held-split'), 'a changed page is checked again');
@@ -1381,7 +1383,7 @@ const scenarios = {
     const fifth = asked().at(-1);
     check(asked().length === 5 && fifth.request !== fourth.request, 'the next worker gets its own check');
     message({page_aggregate: {request: fourth.request, clean: false}});
-    check(!document.body.dataset.withheld, 'the retired worker\'s answer changes nothing');
+    check(document.body.dataset.withheld === 'pending' && !visible(), 'the retired worker\'s answer changes nothing');
     message({page_aggregate: {request: fifth.request, clean: false}});
     check(document.body.dataset.withheld === 'aggregate', 'the next worker\'s hit hides the page');
     document.getElementById('tau-poc').append(document.createElement('hr'));
@@ -1429,7 +1431,12 @@ addEventListener('error', event => pageIssues.push('page error: ' + event.messag
 addEventListener('unhandledrejection', event => pageIssues.push('unhandled rejection: ' + event.reason));
 try { ${theme === 'light' ? "localStorage.setItem('farseed-theme', 'light')" : "localStorage.removeItem('farseed-theme')"}; localStorage.removeItem('farseed-servers'); } catch {}
 window.workers = [];
-globalThis.Worker = class { constructor() { workers.push(this); this.heard = []; } postMessage(message) { postedToWorker.push(message); } terminate() {} addEventListener(type, heard) { this.heard.push(heard); } };
+globalThis.Worker = class { constructor() { workers.push(this); this.heard = []; } postMessage(message) {
+  postedToWorker.push(message);
+  if (${name !== 'pageAggregate'} && message.request?.page_aggregate) {
+    this.onmessage({data: {page_aggregate: {request: message.request.page_aggregate.request, clean: true}}});
+  }
+} terminate() {} addEventListener(type, heard) { this.heard.push(heard); } };
 // Chrome's answer to the page's storage request, which a scenario can change.
 window.storageGranted = false;
 Object.defineProperty(navigator, 'storage', {configurable: true, value: {persisted: async () => storageGranted, persist: async () => storageGranted}});

@@ -12,12 +12,12 @@ typing and you approving each step. What it claims (from `spec/04-security-model
 - **The model's reach is stated, not hidden.** It is the servers it has worked on, plus any
   account access you approved for its session, plus any application secret placed on those
   servers. All three appear on screen until revoked or rotated.
-- **Your keys stay in the worker.** The seed, server keys, inference keys and credit tokens live in
-  an encrypted vault inside the browser's worker. They never reach the page's script, the relay or
-  the model. Shown output is checked for exact copies of held values before it leaves the worker,
-  and the assembled page is checked again as a whole.
-- **Nothing runs without a tap.** Every spend, pairing and change needs your approval; a lost
-  reply never turns into a second server or a second run of a command by the app itself.
+- **The worker holds your vault keys.** The seed, server keys, inference keys and credit tokens
+  stay in the browser vault and worker. Credentials you enter go to the worker for use. It
+  sends authorization only to the intended endpoints and withholds held values from page output.
+  The assembled app content is checked again before it is shown.
+- **You approve pairings and changes.** A previously approved task can resume after unlock.
+  When a reply is lost, Farseed checks the recorded outcome before it permits another action.
 
 What it does not claim: that the model is honest. A malicious model owns the server it just
 configured, and nothing here notices. Use a model you trust with root on that server.
@@ -41,11 +41,12 @@ run (`farseed-relay`, `docs/install.md`).
 The release notes list every accepted limit with its tracker item (`docs/release-notes-1.0.md`).
 In short:
 
-- Output protection matches exact copies of held values, not encoded or transformed ones. The
-  whole-page check runs after drawing, so such a value can be visible for a moment before it is
-  hidden.
+- Output protection matches exact copies of held values. Encoded or transformed copies are
+  outside its coverage. The assembled-content check returns a yes/no result to page script,
+  which can confirm a guessed value if that script is compromised.
 - A browser can repeat a request by itself when a reused HTTP/1.1 connection drops before any
-  reply: at most one extra inference turn, or a repeated provider request while renting (preview).
+  reply. This can bill one extra inference turn or repeat a provider request while renting
+  (preview).
 - The app's page is served by whoever hosts it. Host it yourself from a checked build
   (`SHA256SUMS`), with the content policy sent as a response header (`packaging/`).
 - Browser support is Android Chrome and desktop Chromium; iOS Safari and Firefox are not yet

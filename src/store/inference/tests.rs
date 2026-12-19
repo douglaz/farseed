@@ -2062,3 +2062,25 @@ fn operator_key_is_held_after_reopen_before_it_is_entered_again() {
             .any(|b| b.windows(key.len()).any(|w| w == key))
     );
 }
+
+#[test]
+fn fixture_journal_scan_exempts_only_the_operator_custody_field() {
+    let mut store = ready();
+    let custody_only = hex::encode(random::<16>().unwrap());
+    let also_in_command = hex::encode(random::<16>().unwrap());
+    // The command predates entry of this key, so it was not yet part of the held inventory.
+    block_on(store.commit(&Event::Command {
+        machine: "fixture".into(),
+        command: also_in_command.clone(),
+    }))
+    .unwrap();
+    for key in [&custody_only, &also_in_command] {
+        block_on(store.hold_operator_key(key.as_bytes())).unwrap();
+    }
+    let clean = block_on(store.test_poc_journal(&custody_only)).unwrap();
+    assert_eq!(clean["operator_key_contains"], true);
+    assert_eq!(clean["contains"], false);
+    let leaked = block_on(store.test_poc_journal(&also_in_command)).unwrap();
+    assert_eq!(leaked["operator_key_contains"], true);
+    assert_eq!(leaked["contains"], true);
+}

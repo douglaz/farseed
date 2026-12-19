@@ -28,7 +28,8 @@ it knows refuses it with a plain message and changes nothing.
 
 The repository keeps a vault made by the 1.0 release candidate
 (`tests/fixtures/golden-vault-1.0/`). Every later build opens it in `cargo test`
-(`golden_vault_1_0_opens_with_its_records_and_keeps_appending`), and a copy with a later envelope
+(`golden_vault_1_0_opens_with_its_records_and_keeps_appending`). The M13 fixture
+(`tests/fixtures/golden-vault-m13/`) also opens and accepts new records. A copy with a later envelope
 or journal format is refused unchanged (`golden_vault_newer_format_is_refused_unchanged_with_a_plain_message`).
 
 ## Upgrading the app
@@ -37,6 +38,10 @@ Serve the new `dist/served` in place of the old one and check it against its `SH
 pick it up on their next load; the vault opens as before. Going back to an older 1.x app is safe
 only if the newer one has not written a record in a newer journal format; if it has, the older app
 refuses the vault unchanged, and the newer app opens it again.
+
+M14 reads format 4 from M13 and appends format 5 records when it next saves to the journal. M13
+refuses a format 5 record with “unknown journal version” and “Data was left unchanged”. Reopen
+the vault with M14 to continue.
 
 ## Upgrading a relay
 

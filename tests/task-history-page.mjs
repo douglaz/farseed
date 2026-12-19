@@ -91,7 +91,7 @@ const report = {
 };
 const render = value => vm.runInContext('render(' + JSON.stringify(value) + ')', dom);
 const receive = (request, fields, generation = worker.generation) => {
-  dom.reply = {holdings_stamp: 1, ...request, ...fields, generation};
+  dom.reply = {holdings_stamp: report.holdings_stamp, ...request, ...fields, generation};
   vm.runInContext('receiveTaskDetails(reply, worker)', dom);
 };
 const pageRows = (first, count) => Array.from({length: count}, (_, index) => task(first - index));
@@ -128,12 +128,17 @@ assert.equal(detail.id, older.id);
 receive(detail, {task: {...older, summary: false, verdict: 'Original result'}});
 assert.match(root.textContent, /Original result/);
 // twr-uyd: a body kept under older holdings is not drawn, and is read again under the current ones.
-render({...report, holdings_stamp: 2});
+report.holdings_stamp = 2;
+render(report);
 assert.doesNotMatch(root.textContent, /Original result/);
 assert.match(root.textContent, /Opening task/);
 const reread = sent.findLast(request => request.id === older.id);
 assert.notEqual(reread.request, detail.request);
-receive(reread, {task: {...older, summary: false, verdict: 'Original result'}, holdings_stamp: 2});
+receive(reread, {task: {...older, summary: false, verdict: 'Stale result'}, holdings_stamp: 1});
+assert.doesNotMatch(root.textContent, /Stale result/);
+const currentDetail = sent.findLast(request => request.id === older.id);
+assert.notEqual(currentDetail.request, reread.request, 'a delayed old reply is requested again');
+receive(currentDetail, {task: {...older, summary: false, verdict: 'Original result'}, holdings_stamp: 2});
 assert.match(root.textContent, /Original result/);
 render(report);
 const middle = choose('older');

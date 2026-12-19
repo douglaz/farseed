@@ -807,6 +807,9 @@ pub async fn inference_request(request: String) -> String {
         if status_fallback {
             status = json!({"state":"unlocked","lifecycle_state":"reconciling","seed_backup_stage":"inactive","error":"Protected report authority unavailable."});
         }
+        if let Some(stamp) = guard.store().and_then(|store| store.holdings_stamp()) {
+            status["holdings_stamp"] = stamp.into();
+        }
         let status_for_check = status.clone();
         if let Some(fields) = status.as_object_mut()
             && let Some(state) = fields.remove("state")

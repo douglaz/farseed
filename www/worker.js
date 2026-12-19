@@ -552,10 +552,11 @@ onmessage = async ({ data: envelope }) => {
   if (data.page_aggregate) {
     // twr-xkh51: the page's assembled text; only whether it holds a held value goes back.
     const request = data.page_aggregate;
-    if (!exactMembers(request, ['request', 'text']) || typeof request.text !== 'string' ||
+    if (!exactMembers(request, ['request', 'text', 'holdings']) || typeof request.text !== 'string' ||
+        !Number.isSafeInteger(request.holdings) || request.holdings < 1 ||
         typeof request.request !== 'string' || request.request.length !== 36) return;
     let clean = false;
-    try { clean = await check_page_aggregate(request.text); } catch { clean = false; }
+    try { clean = await check_page_aggregate(request.text, BigInt(request.holdings)); } catch { clean = false; }
     if (!retirementRequested) postMessage({page_aggregate: {request: request.request, clean: clean === true}});
     return;
   }
