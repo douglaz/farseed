@@ -1,8 +1,10 @@
 // The v1.0 release gate (M14): the artifacts a self-hoster installs and how they install, all on
 // loopback and in disposable containers, publishing nothing.
 //   node scripts/check-m14-release.mjs           every section (the full gate)
-//   node scripts/check-m14-release.mjs --quick   the blocking part, under two minutes once the served
-//                                                bundle, the static relay and the images are prepared
+//   node scripts/check-m14-release.mjs --quick   the blocking part, under two minutes once a full run
+//                                                prepared the page build, the static relay and the images:
+//                                                every install and pairing, without the rebuilds, the
+//                                                source archive and the PKGBUILD
 //   node scripts/check-m14-release.mjs --clean   remove the images this check builds
 // Sections run in the order of `sections` below; each prints PASS lines. Run it in the web shell.
 // M14_SECTIONS="name,name" runs only those sections (for working on one of them).
@@ -229,7 +231,6 @@ wait $child
     assert.equal(health.body, 'ok\n');
     assert.ok(health.headers.date, 'the health answer carries the relay clock');
     pass(`${distro}: install.sh refuses a wrong checksum, installs units and a 0700 folder, keeps relay.toml, starts nothing until check-config passes; /healthz answers`);
-    if (quick && distro !== 'debian') return;
     await pairingSmoke(lab, machine, relay.url, async key => {
       await relay.stopRelay();
       relay.setClient(key);
@@ -294,7 +295,6 @@ async function compose() {
         '--file', override, 'run', '--rm', 'relay-check'], {cwd: root, env, encoding: 'utf8', timeout: 120000});
       assert.notEqual(refused.status, 0, 'check-config refuses the compose template');
       pass('the compose relay template is refused by check-config until its keys are real');
-      if (quick) return;
       await writeConfig(stranger.pubkey);
       await pairingSmoke(lab, machine, relayUrl, async client => {
         await writeConfig(client);
@@ -372,8 +372,8 @@ const sections = [
   ['static relay', staticRelaySection, true],
   ['host templates', templates, true],
   ['install on Debian', () => installOn('debian'), true],
-  ['install on Ubuntu', () => installOn('ubuntu'), false],
-  ['install on Arch', () => installOn('arch'), false],
+  ['install on Ubuntu', () => installOn('ubuntu'), true],
+  ['install on Arch', () => installOn('arch'), true],
   ['docker compose', compose, true],
   ['source archive', sourceArchive, false],
   ['Arch PKGBUILD', pkgbuild, false],
