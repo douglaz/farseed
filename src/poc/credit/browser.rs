@@ -43,6 +43,8 @@ thread_local! {
     static LEFTOVER_LINE: Cell<u32> = const { Cell::new(0) };
     #[cfg(feature = "tracer")]
     static ORIGIN: RefCell<Option<String>> = const { RefCell::new(None) };
+    #[cfg(feature = "tracer")]
+    static CONVERSATION_ORIGIN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 struct Active;
 impl Active {
@@ -166,8 +168,15 @@ pub(crate) fn stop_session(session: &str) {
 
 #[cfg(feature = "tracer")]
 #[wasm_bindgen]
-pub fn test_credit_origin(origin: String) -> Result<(), JsValue> {
+pub fn test_credit_origin(
+    origin: String,
+    conversation_origin: Option<String>,
+) -> Result<(), JsValue> {
     crate::local_network::check_https_origin(&origin).map_err(JsValue::from_str)?;
+    if let Some(origin) = &conversation_origin {
+        crate::local_network::check_https_origin(origin).map_err(JsValue::from_str)?;
+    }
+    CONVERSATION_ORIGIN.with_borrow_mut(|current| *current = conversation_origin);
     ORIGIN.with_borrow_mut(|current| *current = Some(origin));
     Ok(())
 }
@@ -182,6 +191,21 @@ fn origin() -> Result<String, String> {
     {
         Ok(env!("TAU_INFERENCE_ORIGIN").trim_end_matches('/').into())
     }
+}
+
+/// The account credential is only for the credit issuer's service.
+pub(crate) fn account_chat_allowed(endpoint: &str) -> bool {
+    #[cfg(feature = "tracer")]
+    let trusted = CONVERSATION_ORIGIN
+        .with_borrow(Clone::clone)
+        .map_or_else(origin, Ok);
+    #[cfg(not(feature = "tracer"))]
+    let trusted = origin();
+    trusted
+        .ok()
+        .and_then(|trusted| web_sys::Url::new(&trusted).ok())
+        .zip(web_sys::Url::new(endpoint).ok())
+        .is_some_and(|(trusted, chat)| trusted.origin() == chat.origin())
 }
 
 #[derive(Clone)]

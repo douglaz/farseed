@@ -517,7 +517,9 @@ onmessage = async ({ data: envelope }) => {
     if (retirementRequested || generation !== publication_generation()) return;
     // A lost AI may have read a spent balance: the page sees it before the turn's result.
     if (result.lost) await reportStore(await open(), generation);
-    postMessage({conversation: {...result, request: request.request}});
+    if (!retirementRequested && generation === publication_generation()) {
+      postMessage({conversation: {...result, request: request.request}});
+    }
     return;
   }
   if (data.server_list === true) {

@@ -829,7 +829,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       } else if (reopening && view === 'home' && !restoring) {
         // A vault holding credit goes to the AI, which waits for the balance; a vault with saved
         // servers and no AI stays Home for their free health; anything else sees the AI gate.
-        if (store.credit?.account) view = 'ai-chat';
+        if (store.poc_configuration?.key_set || store.credit?.account) view = 'ai-chat';
         else if (!targets().length) view = 'ai-gate';
       }
       activeSessionIdentity = active?.identity;

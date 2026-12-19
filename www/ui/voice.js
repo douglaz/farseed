@@ -156,10 +156,10 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   let ownAsked = false;
   let lostReason = '';
   let proposal = null;
-  let serial = 0;
   let unlockedBefore = false;
   let voice = null;
   let voiceLoading = null;
+  let voiceGeneration = 0;
 
   const t = () => words(lang);
   // Store reports arrive while the page renders: screen changes wait for that render to finish.
@@ -224,11 +224,9 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
       byId('v1-proposal-open').textContent = w.review;
       byId('v1-proposal-dismiss').textContent = w.notNow;
     }
-    const masked = byId('v1-masked');
     byId('v1-masked-title').textContent = w.secretTitle;
     byId('v1-masked-text').textContent = w.secretText;
     byId('v1-masked-open').textContent = w.secretOpen;
-    void masked;
   }
 
   function render() {
@@ -245,7 +243,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
 
   function send(textValue) {
     const request = crypto.randomUUID();
-    pendingTurn = {request, text: textValue, serial: ++serial};
+    pendingTurn = {request, text: textValue};
     post({conversation: {request, turn: turnRequest(textValue)}});
     status(t().thinking);
   }
@@ -263,7 +261,8 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     activating = null;
     creditAsked = ownAsked = false;
     lostReason = reason === 'exhausted' ? t().creditGone : t().aiDown;
-    voice?.stopSpeech?.();
+    voice?.stopSpeech();
+    void voice?.finishMic(false);
     workspace.setGateFlow(null);
     navigate('ai-gate');
   }
@@ -275,7 +274,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     const w = t();
     if (message.ok) {
       const wasActivating = activating;
-      active = message.ok.source;
+      active = message.source;
       activating = null;
       lostReason = '';
       if (turn.text !== undefined) transcript.push({role: 'user', text: turn.text});
@@ -287,7 +286,6 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
         navigate('ai-chat');
       }
       render();
-      if (voice?.ttsReady) voice.speak([message.ok.speak], lang).catch(() => status(w.voiceFailed));
       return;
     }
     // A turn that did not answer stays the last user line, to be sent again once an AI is back.
@@ -304,7 +302,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     if (message.lost) { lose(message.error); return; }
     if (message.error === 'no_ai') { lose('down'); return; }
     activating = null;
-    status(message.error === 'withheld' ? w.withheld : message.error === 'secret' ? w.secretText : w.malformed);
+    status(message.error === 'withheld' ? w.withheld : w.malformed);
     render();
   }
 
@@ -351,7 +349,9 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   }
 
   async function loadVoice() {
+    const generation = voiceGeneration;
     voiceLoading ??= import('../speech/engine.js').then(({createVoice}) => {
+      if (generation !== voiceGeneration) return null;
       voice = createVoice({lang, onText: value => submit(value), onStatus: status, onChange: renderChat});
       return voice;
     });
@@ -363,14 +363,18 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
 
   async function listen(sentences) {
     const w = t();
+    const generation = voiceGeneration;
     try {
       const engine = await loadVoice();
+      if (!engine || generation !== voiceGeneration) return;
       if (!engine.ttsReady) { status(w.loadingVoice); mark('speech', 'loading'); }
       await engine.loadTts(lang);
+      if (generation !== voiceGeneration) return;
       mark('speech', 'ready');
       status('');
       await engine.speak(sentences, lang);
     } catch {
+      if (generation !== voiceGeneration) return;
       mark('speech', 'failed');
       status(w.voiceFailed);
       byId('v1-gate-status').textContent = w.voiceFailed;
@@ -380,15 +384,19 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   async function mic() {
     if (!active) return;
     const w = t();
+    const generation = voiceGeneration;
     try {
       const engine = await loadVoice();
+      if (!engine || generation !== voiceGeneration) return;
       if (engine.recording) { await engine.finishMic(true); return; }
       if (document.body.dataset.recognition !== 'ready') { mark('recognition', 'loading'); status(w.loadingVoice); }
       await engine.loadAsr();
+      if (!active || generation !== voiceGeneration) return;
       mark('recognition', 'ready');
       status(w.listening);
       await engine.listen(lang);
     } catch {
+      if (!active || generation !== voiceGeneration) return;
       if (document.body.dataset.recognition !== 'ready') mark('recognition', 'failed');
       status(w.micFailed);
     }
@@ -469,6 +477,10 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
       }
       if (creditAsked && store.credit_error) status(store.credit_error);
     }
+    if (view === 'ai-chat' && !active && store.poc_configuration?.key_set && !credit.selected) {
+      activate('own');
+      return;
+    }
     if (view === 'ai-chat' && !active && !credit.can_start) {
       if (credit.account && credit.balance === null && !store.credit_error) { status(t().checkingCredit); return; }
       // A returning vault whose credit is spent keeps its servers' free health on Home.
@@ -499,7 +511,8 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     byId('v1-transcript').replaceChildren();
     byId('v1-masked').hidden = true;
     status('');
-    voice?.dispose?.();
+    voiceGeneration++;
+    voice?.dispose();
     voice = null;
     voiceLoading = null;
     delete document.body.dataset.speech;

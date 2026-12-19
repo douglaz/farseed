@@ -133,7 +133,10 @@ async fn turn(request: &str) -> Value {
         let config = crate::poc::inference::configuration().ok_or(NO_AI)?;
         let source = if crate::poc::inference::operator_key_is_set() {
             Source::Own
-        } else if crate::poc::credit::browser::selected() && store.credit_can_start() {
+        } else if crate::poc::credit::browser::selected()
+            && store.credit_can_start()
+            && crate::poc::credit::browser::account_chat_allowed(&config.endpoint)
+        {
             Source::Credit
         } else {
             return Err(NO_AI.into());
@@ -174,10 +177,10 @@ async fn turn(request: &str) -> Value {
             let _ = headers.delete("Authorization");
             request
         })?;
-        Ok::<_, String>((source, request))
+        Ok::<_, String>((source, request, config, crate::poc::inference::revision()))
     }
     .await;
-    let (source, request) = match prepared {
+    let (source, request, config, revision) = match prepared {
         Ok(prepared) => prepared,
         Err(code) if code == SECRET || code == NO_AI || code == INVALID => {
             return failure(&code, None);
@@ -207,8 +210,8 @@ async fn turn(request: &str) -> Value {
         // Locked meanwhile: the reply belongs to nobody now.
         return failure(NO_AI, None);
     }
-    let (status, bytes) = match exchange {
-        Ok((status, bytes)) if (200..300).contains(&status) && !timed_out => (status, bytes),
+    let bytes = match exchange {
+        Ok((status, bytes)) if (200..300).contains(&status) && !timed_out => bytes,
         Ok((status, _)) | Err(Some(status)) => {
             let balance = if credit && matches!(status, 401..=403 | 429) {
                 crate::poc::credit::browser::balance_now().await.ok()
@@ -220,7 +223,6 @@ async fn turn(request: &str) -> Value {
         }
         Err(None) => return failure(DOWN, Some(DOWN)),
     };
-    let _ = status;
     let reply = match parse_reply(&bytes) {
         Ok(reply) => reply,
         Err(code) => return failure(code, None),
@@ -230,9 +232,14 @@ async fn turn(request: &str) -> Value {
         "ui_card": reply.ui_card,
         "card_payload": reply.card_payload,
         "proposed_action": reply.proposed_action,
-        "source": if credit { "credit" } else { "own" },
     });
     let mut local = local.lock().await;
+    if continuation.check().is_err()
+        || revision != crate::poc::inference::revision()
+        || crate::poc::inference::configuration().as_ref() != Some(&config)
+    {
+        return failure(NO_AI, None);
+    }
     let Some(store) = local.store() else {
         return failure(NO_AI, None);
     };
@@ -240,13 +247,15 @@ async fn turn(request: &str) -> Value {
         store.protect_publication(&shown, &[key])
     });
     match protected {
-        Ok(safe) if safe == shown => json!({"ok": safe}),
+        Ok(safe) if safe == shown => {
+            json!({"ok": safe, "source": if credit { "credit" } else { "own" }})
+        }
         _ => failure(WITHHELD, None),
     }
 }
 
 /// One conversation turn: `{lang, history, text?, servers}` in, `{ok: {speak, ui_card,
-/// card_payload, proposed_action, source}}` or `{error, lost}` out.
+/// card_payload, proposed_action}, source}` or `{error, lost}` out.
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn conversation_turn(request: String) -> String {
     turn(&request).await.to_string()

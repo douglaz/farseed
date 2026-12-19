@@ -96,6 +96,10 @@ pub(crate) fn stop_task(task: &str) {
         }
     });
 }
+pub(crate) fn revision() -> u64 {
+    REVISION.get()
+}
+
 pub(crate) fn configuration() -> Option<Configuration> {
     CONFIG.with_borrow(Clone::clone)
 }

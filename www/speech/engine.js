@@ -64,25 +64,16 @@ export function createVoice({lang, onText, onStatus, onChange}) {
   let asr = null;
   let asrLoading = null;
   let context = null;
-  let worklet = false;
+  let worklet = null;
+  let disposed = false;
   let mic = null;
   let speechEpoch = 0;
   let micEpoch = 0;
   let playing = null;
-  const state = {ttsReady: false, asrReady: false, recording: false, transcribing: false};
+  const state = {ttsReady: false, recording: false, transcribing: false};
   const changed = () => onChange?.();
   const audio = () => (context ??= new AudioContext());
 
-  async function start(file) {
-    const client = new WorkerClient(file, () => {});
-    try {
-      await client.call('load', {lang: language});
-      return client;
-    } catch (error) {
-      client.terminate();
-      throw error;
-    }
-  }
 
   function stopSpeech() {
     speechEpoch++;
@@ -92,9 +83,10 @@ export function createVoice({lang, onText, onStatus, onChange}) {
     }
   }
 
-  async function play(samples, rate) {
+  async function play(samples, rate, epoch) {
     const output = audio();
     await output.resume();
+    if (epoch !== speechEpoch) return;
     const buffer = output.createBuffer(1, samples.length, rate);
     buffer.copyToChannel(samples, 0);
     const source = output.createBufferSource();
@@ -112,7 +104,7 @@ export function createVoice({lang, onText, onStatus, onChange}) {
     const current = mic;
     const epoch = ++micEpoch;
     mic = null;
-    state.recording = false;
+    state.recording = state.transcribing = false;
     changed();
     if (!current) return;
     current.stream.getTracks().forEach(track => track.stop());
@@ -141,9 +133,19 @@ export function createVoice({lang, onText, onStatus, onChange}) {
     // Speech output: the runtime, eSpeak NG and the chosen language's voice.
     async loadTts(next = language) {
       language = next;
-      ttsLoading ??= start('./tts-worker.js').then(client => { tts = client; }, error => { ttsLoading = null; throw error; });
+      if (disposed) return;
+      if (!ttsLoading) {
+        const client = tts = new WorkerClient('./tts-worker.js', () => {});
+        ttsLoading = client.call('load').catch(error => {
+          client.terminate();
+          tts = ttsLoading = null;
+          throw error;
+        });
+      }
       await ttsLoading;
-      await tts.call('voice', {lang: language});
+      if (disposed) return;
+      await tts.call('voice', {lang: next});
+      if (disposed) return;
       state.ttsReady = true;
       changed();
     },
@@ -156,7 +158,7 @@ export function createVoice({lang, onText, onStatus, onChange}) {
           if (!sentence.trim()) continue;
           const result = await tts.call('speak', {text: sentence.trim(), lang: next});
           if (epoch !== speechEpoch) return;
-          await play(result.audio, result.rate);
+          await play(result.audio, result.rate, epoch);
           if (epoch !== speechEpoch) return;
         }
       } catch (error) {
@@ -167,32 +169,47 @@ export function createVoice({lang, onText, onStatus, onChange}) {
     stopSpeech,
     // Speech recognition: Whisper base, which covers English, Portuguese and Spanish.
     async loadAsr() {
-      asrLoading ??= start('./asr-worker.js').then(client => { asr = client; state.asrReady = true; },
-        error => { asrLoading = null; throw error; });
+      if (disposed) return;
+      if (!asrLoading) {
+        const client = asr = new WorkerClient('./asr-worker.js', () => {});
+        asrLoading = client.call('load').catch(error => {
+          client.terminate();
+          asr = asrLoading = null;
+          throw error;
+        });
+      }
       await asrLoading;
     },
     async listen(next = language) {
       stopSpeech();
-      if (mic || !asr) return;
+      if (disposed || mic || !asr) return;
       const epoch = ++micEpoch;
       const output = audio();
       await output.resume();
+      if (epoch !== micEpoch) return;
       const stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
-      if (epoch !== micEpoch) { stream.getTracks().forEach(track => track.stop()); return; }
-      if (!worklet) {
-        await output.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url));
-        worklet = true;
+      let current;
+      try {
+        if (epoch !== micEpoch) return;
+        worklet ??= output.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url)).catch(error => {
+          worklet = null;
+          throw error;
+        });
+        await worklet;
+        if (epoch !== micEpoch) return;
+        const node = new AudioWorkletNode(output, 'farseed-mic');
+        const source = output.createMediaStreamSource(stream);
+        const sink = output.createGain();
+        sink.gain.value = 0;
+        source.connect(node).connect(sink).connect(output.destination);
+        current = {node, stream, source, sink, chunks: [], frames: 0, lastVoice: 0, heard: false, lang: next};
+      } finally {
+        if (!current) stream.getTracks().forEach(track => track.stop());
       }
-      const node = new AudioWorkletNode(output, 'farseed-mic');
-      const source = output.createMediaStreamSource(stream);
-      const sink = output.createGain();
-      sink.gain.value = 0;
-      source.connect(node).connect(sink).connect(output.destination);
-      const current = {node, stream, source, sink, chunks: [], frames: 0, lastVoice: 0, heard: false, lang: next};
       mic = current;
       state.recording = true;
       changed();
-      node.port.onmessage = ({data}) => {
+      current.node.port.onmessage = ({data}) => {
         if (mic !== current) return;
         current.chunks.push(data);
         current.frames += data.length;
@@ -206,15 +223,16 @@ export function createVoice({lang, onText, onStatus, onChange}) {
     },
     finishMic,
     dispose() {
+      disposed = true;
       stopSpeech();
       void finishMic(false);
       tts?.terminate();
       asr?.terminate();
       tts = asr = ttsLoading = asrLoading = null;
-      state.ttsReady = state.asrReady = false;
+      state.ttsReady = false;
       void context?.close().catch(() => {});
       context = null;
-      worklet = false;
+      worklet = null;
     },
   };
 }
