@@ -1,0 +1,26 @@
+# A static host for the served bundle (docs/release-runbook.md, "What the web host must send"),
+# for the http block. Copy dist/served to /srv/farseed/current.
+server {
+    listen 443 ssl;
+    server_name app.example.org;
+    root /srv/farseed/current;
+    ssl_certificate     /etc/letsencrypt/live/app.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/app.example.org/privkey.pem;
+    types {
+        text/html                 html;
+        text/javascript           js;
+        text/css                  css;
+        application/wasm          wasm;
+        application/manifest+json webmanifest;
+        image/svg+xml             svg;
+        image/png                 png;
+        application/json          json;
+    }
+    add_header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:" always;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    etag on;
+    gzip_static on;      # requires the http_gzip_static module
+    gzip_vary on;
+    # brotli_static on;  # requires ngx_brotli; verify Vary: Accept-Encoding on the served response
+}

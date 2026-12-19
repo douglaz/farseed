@@ -1,0 +1,54 @@
+# The app and the relay from one domain name (docs/install.md, "Docker"):
+#   cp relay.toml.example relay.toml   # then fill in its keys
+#   FARSEED_DOMAIN=app.example.org FARSEED_TLS=you@example.org docker compose up -d
+# The relay starts only after `farseed-relay check-config` passes on relay.toml.
+name: farseed
+
+x-relay: &relay
+  image: ${FARSEED_RELAY_IMAGE:-farseed-relay:local}
+  build:
+    context: ../..
+    dockerfile: packaging/docker/relay.Dockerfile
+  volumes:
+    - ./relay.toml:/etc/farseed-relay/relay.toml:ro
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  relay-check:
+    <<: *relay
+    command: ["check-config", "--config", "/etc/farseed-relay/relay.toml"]
+    restart: "no"
+
+  # The relay shares the app's network namespace: it listens on that loopback only, and Caddy in
+  # front of it is the TLS end (relay.toml: listen = "127.0.0.1:8443", no tls_ lines).
+  relay:
+    <<: *relay
+    network_mode: "service:app"
+    depends_on:
+      relay-check:
+        condition: service_completed_successfully
+      app:
+        condition: service_started
+    restart: unless-stopped
+
+  app:
+    image: ${FARSEED_APP_IMAGE:-farseed-app:local}
+    build:
+      context: ../..
+      dockerfile: packaging/docker/app.Dockerfile
+    environment:
+      FARSEED_DOMAIN: ${FARSEED_DOMAIN:?set FARSEED_DOMAIN to the name the app is served at}
+      FARSEED_TLS: ${FARSEED_TLS:?set FARSEED_TLS to an email address for automatic certificates}
+    ports:
+      - "${FARSEED_BIND:-0.0.0.0}:${FARSEED_HTTP_PORT:-80}:80"
+      - "${FARSEED_BIND:-0.0.0.0}:${FARSEED_HTTPS_PORT:-443}:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  caddy-config:
