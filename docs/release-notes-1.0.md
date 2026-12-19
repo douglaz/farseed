@@ -53,7 +53,7 @@ reason.
 | twr-qgsn7 | P1 | Closed: test driver | A repeat-order proof's browser timestamp. |
 | twr-vhesp | P1 | Closed: test driver | Deferred tests of an old purchase packet. |
 
-None is undecided. Open P0: 0 fixable (`twr-t1rrv` is the provider's and unreachable from Farseed).
+None is undecided. The one P0 still open, `twr-t1rrv`, is a fault on the provider's side that Farseed cannot reach, so it is accepted above rather than fixed.
 
 ## Known limits
 
