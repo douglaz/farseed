@@ -37,13 +37,15 @@ From a checkout, with the release relay binary and the served bundle in place
 
 ```sh
 cd packaging/docker
-cp relay.toml.example relay.toml      # add your browser and connector keys
-FARSEED_DOMAIN=farseed.example.org FARSEED_TLS=you@example.org docker compose up -d --build
+printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
+cp relay.toml.example relay.toml      # add your phone's key and a route to each server
+docker compose up -d --build
 ```
 
 The app is served at `https://farseed.example.org/` with automatic HTTPS and the content policy as
 a header; the relay answers at `wss://farseed.example.org/relay/`. The relay starts only after
-`farseed-relay check-config` accepts `relay.toml`. Details: `packaging/docker/README.md`.
+`farseed-relay check-config` accepts `relay.toml`; `QUICKSTART.md` walks through the first pairing.
+Details: `packaging/docker/README.md`.
 
 ### 2. Linux relay from a checksummed binary
 

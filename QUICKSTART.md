@@ -26,16 +26,18 @@ It builds the app (`dist/served/` with `SHA256SUMS`), the static relay binary an
 the install checks in throwaway containers, prints every artifact with its checksum, and publishes
 nothing. Copy the checkout with `dist/` to the Docker host if it is another machine.
 
-## 2. Start the app and the relay (5 minutes)
+## 2. Start the app (5 minutes)
 
 ```sh
 cd packaging/docker
+printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 cp relay.toml.example relay.toml
-FARSEED_DOMAIN=farseed.example.org FARSEED_TLS=you@example.org docker compose up -d --build
+docker compose up -d --build app
 ```
 
-Open `https://farseed.example.org/` once the certificate is issued. `relay.toml` has no browser
-keys yet, so the relay refuses every session; step 4 adds yours.
+Open `https://farseed.example.org/` once the certificate is issued. The relay starts in step 4,
+once `relay.toml` holds your phone's key and a route to your server: until then its configuration
+check refuses the example keys on purpose.
 
 ## 3. Open the app on your phone (2 minutes)
 
@@ -45,21 +47,37 @@ keys yet, so the relay refuses every session; step 4 adds yours.
 
 ## 4. Pair your server (3 minutes)
 
-1. Under **Where is your server?** choose **Direct SSH** (or **Behind home Wi-Fi / NAT** for a
-   server with no public address), and enter the relay address `wss://farseed.example.org/relay/`.
-2. Under **Relay access for this phone**, tap **Copy relay entry** and add that `[[client]]` entry
-   to `relay.toml` on the Docker host, then apply it:
+This is for a server the relay can reach itself (a public, Tailnet or LAN address). For a server
+behind home Wi-Fi or NAT, choose **Behind home Wi-Fi / NAT** instead and follow
+`docs/open-relay.md` for its connector.
 
-   ```sh
-   docker compose run --rm relay-check && docker compose restart relay
-   ```
-
-3. Tap **Copy pairing command** and run it on your server, from a trusted console, as the login
+1. Under **Where is your server?** choose **Direct SSH**, and enter
+   `wss://farseed.example.org/relay/` under **Your relay**.
+2. Tap **Copy pairing command** and run it on your server, from a trusted console, as the login
    Farseed should use. It is a POSIX `sh` script fetched at a pinned commit and checked by SHA-256
    before it runs; it adds one tagged line to `authorized_keys` and changes nothing else.
-4. Paste the pairing code it prints into **Paste pairing code**, check that the server identity
-   (Ed25519 fingerprint) matches what the script printed, and tap **Continue**. Confirm the server,
-   and its live health card appears.
+3. Paste the code it prints into **Paste pairing code**.
+4. Open **Relay access for this phone** and tap **Copy relay entry**: a `[[client]]` entry with
+   this phone's key and your server as its destination. In `relay.toml` on the Docker host, set
+   `url` to `wss://farseed.example.org/relay/`, replace the example `[[client]]` entry with the one
+   you copied, and replace the `[[agent]]` entry with a route to the same server:
+
+   ```toml
+   [[direct]]
+   target = "203.0.113.7:22"   # the destination in the entry you copied
+   ```
+
+   Then start the relay:
+
+   ```sh
+   docker compose up -d
+   ```
+
+   It runs the configuration check first and starts the relay only if `relay.toml` passes;
+   `docker compose run --rm relay-check` names the first problem. After a later change to
+   `relay.toml`, run `docker compose run --rm relay-check && docker compose restart relay`.
+5. Check that the server identity (Ed25519 fingerprint) matches what the script printed, and tap
+   **Continue**. Confirm the server, and its live health card appears.
 
 If anything fails, the page names the problem in plain words; every case is in
 `docs/troubleshooting.md`. `sh pair-machine.sh --check` on the server checks its side without

@@ -36,10 +36,13 @@ Check a file before you use it: `sha256sum -c SHA256SUMS --ignore-missing`.
 
 ```sh
 cd packaging/docker
+printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 cp relay.toml.example relay.toml   # browser and connector keys; chmod 644
-FARSEED_DOMAIN=farseed.example.org FARSEED_TLS=you@example.org docker compose up -d --build
+docker compose up -d --build
 docker compose run --rm relay-check   # the configuration check alone
 ```
+
+Every `docker compose` command reads the domain and the certificate setting from `.env`.
 
 The app is served with the content policy and the other host headers of
 `docs/release-runbook.md`; the relay is at `wss://<domain>/relay/` and starts only after

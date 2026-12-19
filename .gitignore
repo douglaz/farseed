@@ -4,3 +4,7 @@
 
 # Deployment configuration is supplied beside the deployed page.
 poc-defaults.json
+
+# A self-hoster's own settings beside the compose file.
+/packaging/docker/.env
+/packaging/docker/relay.toml

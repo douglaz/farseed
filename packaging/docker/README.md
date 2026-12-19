@@ -11,10 +11,16 @@ From the repository root, with the release relay binary and the served bundle in
 ```sh
 mkdir -p dist/release && install -m 0755 "$(nix build .#farseed-relay-static --no-link --print-out-paths)/bin/farseed-relay" dist/release/farseed-relay-x86_64-linux
 cd packaging/docker
+printf 'FARSEED_DOMAIN=app.example.org\nFARSEED_TLS=you@example.org\n' > .env
 cp relay.toml.example relay.toml   # fill in the browser and connector keys; chmod 644
-FARSEED_DOMAIN=app.example.org FARSEED_TLS=you@example.org docker compose up -d --build
+docker compose up -d --build
 docker compose run --rm relay-check   # the configuration check alone
 ```
+
+Every `docker compose` command needs `FARSEED_DOMAIN` and `FARSEED_TLS`; `.env` beside
+`compose.yaml` keeps them for the later ones. `docker compose up -d --build app` starts the app
+alone, before `relay.toml` has a browser key. After a change to `relay.toml`, run
+`docker compose run --rm relay-check && docker compose up -d && docker compose restart relay`.
 
 `FARSEED_TLS` is an email address for automatic certificates, or a certificate and key path inside
 the app container (`/certs/cert.pem /certs/key.pem`) for one you already have. Ports 80 and 443
