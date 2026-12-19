@@ -2,7 +2,7 @@
 
 Every file in voice/assets.json is taken from a local directory (--from, or FARSEED_VOICE_DIR,
 for the lab and the CI cache) when one holds a file of that size and SHA-256, and otherwise
-downloaded from its pinned HTTPS URL. Nothing is written unless the size and hash match.
+downloaded from its pinned HTTPS URL. Locally built eSpeak NG files use the same hash check. Nothing is written unless the size and hash match.
 
 Files marked "source" are upstream inputs, kept beside the output in DIR-source/ and never
 served; each "derived" file is made from them by a named recipe and must match its own pinned
@@ -11,13 +11,12 @@ size and SHA-256 too.
 Usage: python3 scripts/voice_assets.py [--from DIR]... [--out DIR] [--offline]
 """
 import argparse
-import base64
 import hashlib
 import io
 import json
 import os
-import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -44,6 +43,8 @@ def load_manifest(path):
         if not isinstance(item["size"], int) or item["size"] <= 0:
             raise ValueError(f"voice/assets.json: bad size for {path}")
         component = manifest["components"][item["component"]]
+        if item.get("built"):
+            continue
         if "member" in item:
             if "archive" not in component:
                 raise ValueError(f"voice/assets.json: {path} names a member but {item['component']} has no archive")
@@ -114,10 +115,6 @@ def archive_bytes(component, archives):
         data = download(url, 512 << 20)
         if "sha256" in archive and hashlib.sha256(data).hexdigest() != archive["sha256"]:
             raise ValueError(f"{url}: SHA-256 mismatch")
-        if "integrity" in archive:
-            algorithm, expected = archive["integrity"].split("-", 1)
-            if base64.b64encode(hashlib.new(algorithm, data).digest()).decode() != expected:
-                raise ValueError(f"{url}: integrity mismatch")
         archives[url] = data
     return archives[url]
 
@@ -128,6 +125,8 @@ def fetch(item, manifest, index, archives, offline):
             return candidate.read_bytes(), f"local {candidate}"
     if offline:
         raise ValueError(f"{item['path']}: not in the local directories and --offline was given")
+    if item.get("built"):
+        raise ValueError(f"{item['path']}: supply the pinned .#espeak-ng-voice build with --from")
     component = manifest["components"][item["component"]]
     if "member" in item:
         data = archive_bytes(component, archives)
@@ -145,55 +144,27 @@ def fetch(item, manifest, index, archives, offline):
     return body, source
 
 
-def espeak_trim(inputs, keep):
-    """eSpeak NG's Emscripten package with only the dictionaries of the shipped languages: the
-    package list in espeak-ng.js is rewritten to the kept files, which are packed in order."""
-    script, data = inputs["espeak-ng.js"].decode("utf-8"), inputs["espeak-ng.data"]
-    match = re.search(r'loadPackage\(\{files:\[(.*?)\],remote_package_size:(\d+)\}\)', script)
-    if not match or int(match.group(2)) != len(data):
-        raise ValueError("espeak-ng.js: package list not found")
-    entries = re.findall(r'\{filename:"([^"]+)",start:(\d+),end:(\d+)\}', match.group(1))
-    if not entries:
-        raise ValueError("espeak-ng.js: empty package list")
-    wanted = {f"{lang}_dict" for lang in keep}
-    packed, listed, offset = bytearray(), [], 0
-    for name, start, end in entries:
-        base = name.rsplit("/", 1)[-1]
-        if base.endswith("_dict") and base not in wanted:
-            continue
-        body = data[int(start):int(end)]
-        packed += body
-        listed.append(f'{{filename:"{name}",start:{offset},end:{offset + len(body)}}}')
-        offset += len(body)
-    missing = wanted - {name.rsplit("/", 1)[-1] for name, _, _ in entries}
-    if missing:
-        raise ValueError(f"espeak-ng.data has no {sorted(missing)}")
-    rewritten = f'loadPackage({{files:[{",".join(listed)}],remote_package_size:{len(packed)}}})'
-    script = script[:match.start()] + rewritten + script[match.end():]
-    return {"espeak-ng.js": script.encode("utf-8"), "espeak-ng.data": bytes(packed)}
+def piper_fp16(source, target):
+    subprocess.run([sys.executable, ROOT / "scripts" / "piper-fp16.py", source, target], check=True)
 
 
-RECIPES = {"espeak-trim": espeak_trim}
+RECIPES = {"piper-fp16": piper_fp16}
 
 
 def derive(manifest, sources, out):
-    """Each derived file, made by its recipe from the placed sources and checked against its pin."""
-    made = {}
+    """Build each missing derived file and publish it only after checking the pin."""
     for item in manifest.get("derived", []):
         target = out / item["path"]
         if matches(target, item):
             continue
-        key = (item["recipe"], tuple(item["inputs"]), tuple(item.get("keep", ())))
-        if key not in made:
-            inputs = {Path(path).name: (sources / path).read_bytes() for path in item["inputs"]}
-            made[key] = RECIPES[item["recipe"]](inputs, item.get("keep", ()))
-        body = made[key][Path(item["path"]).name]
-        if len(body) != item["size"] or hashlib.sha256(body).hexdigest() != item["sha256"]:
-            raise ValueError(f"{item['path']}: the {item['recipe']} recipe made a file that does not match its pin "
-                             f"({len(body)} bytes, {hashlib.sha256(body).hexdigest()})")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(body)
-        target.chmod(0o644)
+        with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
+            output = Path(scratch) / target.name
+            RECIPES[item["recipe"]](*(sources / path for path in item["inputs"]), output)
+            if not matches(output, item):
+                raise ValueError(f"{item['path']}: {item['recipe']} output does not match its pin")
+            output.chmod(0o644)
+            os.replace(output, target)
         print(f"made /voice/{item['path']} ({item['size']} bytes) with {item['recipe']}")
 
 
@@ -219,7 +190,11 @@ def place(manifest_path, out, directories, offline=False, notices=ROOT / "voice"
     sources = out.parent / (out.name + "-source")
     index = local_index(directories)
     archives = {}
+    needed = {source for item in manifest.get("derived", []) if not matches(out / item["path"], item)
+              for source in item["inputs"]}
     for item in manifest["files"]:
+        if item.get("source") and item["path"] not in needed:
+            continue
         target = (sources if item.get("source") else out) / item["path"]
         if matches(target, item):
             continue
@@ -253,7 +228,7 @@ def main():
     directories = arguments.directories + [d for d in os.environ.get("FARSEED_VOICE_DIR", "").split(os.pathsep) if d]
     try:
         place(ROOT / "voice" / "assets.json", arguments.out, directories, arguments.offline)
-    except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"voice assets: {error}", file=sys.stderr)
         return 1
     print(f"voice assets ready in {arguments.out}")

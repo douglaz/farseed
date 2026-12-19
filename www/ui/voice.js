@@ -20,7 +20,7 @@ const copy = {
     loadingVoice: 'Preparing the voice…', voiceFailed: 'Voice is unavailable. The text on screen has everything you need.',
     chatTitle: 'Your AI', send: 'Send', message: 'Your message', speak: 'Speak', stop: 'Stop', review: 'Review', notNow: 'Not now',
     viaCredit: 'Using your prepaid AI credit.', viaOwn: 'Using your own AI.',
-    thinking: 'The AI is answering…', busy: 'The previous answer is still on its way.',
+    thinking: 'The AI is answering…', busy: 'The previous answer is still on its way.', tooLong: 'That message is too long. Shorten it and try again.',
     creditGone: 'Your AI credit ran out. Add credit or use your own AI to continue; the conversation is kept.',
     aiDown: 'Your AI isn’t answering. Check it, or choose another way in; the conversation is kept.',
     connecting: 'Turning on the AI…', checkingCredit: 'Checking your AI credit…',
@@ -50,7 +50,7 @@ const copy = {
     loadingVoice: 'Preparando a voz…', voiceFailed: 'A voz ficou indisponível. O texto na tela tem tudo o que você precisa.',
     chatTitle: 'Sua IA', send: 'Enviar', message: 'Sua mensagem', speak: 'Falar', stop: 'Parar', review: 'Revisar', notNow: 'Agora não',
     viaCredit: 'Usando seu crédito de IA pré-pago.', viaOwn: 'Usando sua própria IA.',
-    thinking: 'A IA está respondendo…', busy: 'A resposta anterior ainda está chegando.',
+    thinking: 'A IA está respondendo…', busy: 'A resposta anterior ainda está chegando.', tooLong: 'A mensagem ficou longa demais. Encurte e tente de novo.',
     creditGone: 'Seu crédito de IA acabou. Adicione crédito ou use sua própria IA para continuar; a conversa fica guardada.',
     aiDown: 'Sua IA não está respondendo. Confira, ou escolha outro caminho; a conversa fica guardada.',
     connecting: 'Ativando a IA…', checkingCredit: 'Conferindo seu crédito de IA…',
@@ -80,7 +80,7 @@ const copy = {
     loadingVoice: 'Preparando la voz…', voiceFailed: 'La voz no está disponible. El texto en pantalla tiene todo lo que necesitas.',
     chatTitle: 'Tu IA', send: 'Enviar', message: 'Tu mensaje', speak: 'Hablar', stop: 'Parar', review: 'Revisar', notNow: 'Ahora no',
     viaCredit: 'Usando tu crédito de IA prepago.', viaOwn: 'Usando tu propia IA.',
-    thinking: 'La IA está respondiendo…', busy: 'La respuesta anterior todavía está llegando.',
+    thinking: 'La IA está respondiendo…', busy: 'La respuesta anterior todavía está llegando.', tooLong: 'El mensaje es demasiado largo. Acórtalo y vuelve a intentarlo.',
     creditGone: 'Tu crédito de IA se acabó. Agrega crédito o usa tu propia IA para continuar; la conversación se guarda.',
     aiDown: 'Tu IA no responde. Revísala o elige otro camino; la conversación se guarda.',
     connecting: 'Activando la IA…', checkingCredit: 'Revisando tu crédito de IA…',
@@ -138,7 +138,11 @@ export function gatePrice(sats, usdPerSat, lang) {
   return `${amount} sats (about ${dollars})`.replace('about', {en: 'about', pt: 'cerca de', es: 'unos'}[lang] ?? 'about');
 }
 
+// The same bounds are enforced by the worker in conversation.rs.
 const HISTORY = 24;
+const HISTORY_BYTES = 24 * 1024;
+const TURN_BYTES = 1400;
+const encoder = new TextEncoder();
 
 export function createConversation({post, workspace, defaults, creditUsdPerSat}) {
   let lang = 'en';
@@ -237,7 +241,14 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   const status = message => { byId('v1-chat-status').textContent = message; };
 
   function turnRequest(textValue) {
-    const history = transcript.slice(-HISTORY).map(({role, text}) => ({role, text}));
+    const history = [];
+    let bytes = 0;
+    for (const message of transcript.slice(-HISTORY).reverse()) {
+      bytes += encoder.encode(message.text).length;
+      if (bytes > HISTORY_BYTES) break;
+      history.push(message);
+    }
+    history.reverse();
     return {lang, history, servers: (report.poc_targets ?? []).length, ...(textValue === undefined ? {} : {text: textValue})};
   }
 
@@ -324,6 +335,11 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     if (!typed || !active) return;
     if (secretShaped(typed)) { tripSecret(); return; }
     if (pendingTurn) { status(t().busy); return; }
+    if (encoder.encode(typed).length > TURN_BYTES) {
+      text.value = typed;
+      status(t().tooLong);
+      return;
+    }
     byId('v1-masked').hidden = true;
     text.value = '';
     proposal = null;

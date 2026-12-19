@@ -1592,7 +1592,7 @@ pub(crate) use browser::next;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use browser::{
     approval, configuration, configure, end, freeze, held_key, key_is_set, operator_key_is_set,
-    restore, restore_credit, retry_progress, stop_session, stop_task, uses_credit,
+    restore, restore_credit, retry_progress, revision, stop_session, stop_task, uses_credit,
     with_operator_key,
 };
 

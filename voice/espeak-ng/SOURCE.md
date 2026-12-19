@@ -1,39 +1,29 @@
-# eSpeak NG: Corresponding Source
+# eSpeak NG Corresponding Source
 
-Farseed serves `/voice/espeak-ng/espeak-ng.js` and `/voice/espeak-ng/espeak-ng.data`: eSpeak NG compiled
-to WebAssembly with Emscripten, licensed under the GNU General Public License, version 3 or later
-(`COPYING`, beside this file).
+Farseed distributes eSpeak NG under the GNU General Public License, version 3 or later.
+The license text is in [COPYING](COPYING). The WebAssembly program is embedded in `espeak-ng.js`
+and loads `espeak-ng.data` from the same directory. Farseed uses this program from its speech worker.
 
-They are the package below with one change: the data holds only the English, Spanish and Portuguese
-dictionaries, and the package list inside `espeak-ng.js` names only the files kept. The change is made
-by the `espeak-trim` recipe in Farseed's `scripts/voice_assets.py`, from the unmodified package files,
-and both results are pinned by SHA-256 in `voice/assets.json`.
+[Download the Corresponding Source](corresponding-source.tar.gz)
 
-The files run only inside Farseed's speech worker (`/speech/tts-worker.js`), which loads them as a
-separate program and talks to them by function calls on text. They are not linked into Farseed's
-own MIT/Apache-2.0 code, and the harness worker never loads them.
+The archive contains the Echogarden eSpeak NG fork at commit
+`9a550bef455f03b459f51796e3482833aab7fbc0`, the Farseed build and dictionary trim script,
+the package definition and the toolchain lock. The script keeps the complete English, Spanish and
+Portuguese dictionaries and the shared phoneme tables. It disables Emscripten's dynamic JavaScript
+execution so the program can run under the site's existing content security policy.
 
-## Where the source is
+To rebuild from the archive on x86-64 Linux, unpack it and run this command from `corresponding-source/`.
+It uses the Nixpkgs revision and content hash in the included lock, which pin Emscripten 6.0.9.
 
-- Binary package: npm `@echogarden/espeak-ng-emscripten` 0.3.5
-  (`sha512-Izbkm7NWccwb//RKgOp1/0k21StKN1DFIn+K7GU1XN7n6pmSi4bsk/0tYUsgQbysC4GVyrVompNmLInU/BFE+A==`).
-  `espeak-ng.js` SHA-256 `3502d997af2640e54518a06845776c8507bfeebd8ff75f80176370e35de9896b`,
-  `espeak-ng.data` SHA-256 `f7f8eff5685c709db9dae81e88a0e0556867d60514f7308ae99e0579369397b5`.
-- Source: the Echogarden fork of eSpeak NG, <https://github.com/echogarden-project/espeak-ng>, branch
-  `fork`, which carries the build script `build-emscripten.sh`. Upstream eSpeak NG is
-  <https://github.com/espeak-ng/espeak-ng>.
-- Packaging repository: <https://github.com/echogarden-project/espeak-ng-emscripten>.
-
-The fork's exact commit for the 0.3.5 package isn't recorded yet, and neither is a copy of that
-source on Farseed's own origin. Both are open items: see the tracker entry for the eSpeak NG source
-pin. Until it closes, this deployment points to the fork's `fork` branch.
-
-## How to rebuild
-
-On Linux with Emscripten's SDK active (`emsdk install latest && emsdk activate latest`):
-
-    git clone --branch fork https://github.com/echogarden-project/espeak-ng
-    cd espeak-ng
-    ./build-emscripten.sh
-
-The build writes `emscripten/espeak-ng.js` and `emscripten/espeak-ng.data`.
+```sh
+nix --extra-experimental-features 'nix-command flakes' build --impure --no-link --print-out-paths --expr '
+  let
+    pin = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked;
+    source = builtins.fetchTree (builtins.removeAttrs pin ["lastModified"]);
+  in import ./default.nix {
+    pkgs = import source.outPath { system = "x86_64-linux"; };
+    lock = ./flake.lock;
+    upstream = ./upstream.tar.gz;
+  }
+'
+```

@@ -148,14 +148,25 @@ jobs:
       - name: two devices on two servers, a re-pair, a key rotation, revocation and a network cut mid-command
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m12-devices-offline.mjs
       - name: the pinned voice files, kept between runs
+        id: voice-cache
         uses: actions/cache@v4
         with:
-          path: |
-            dist/voice
-            dist/voice-source
-          key: voice-${{ hashFiles('voice/assets.json') }}
-      - name: the pinned voice files, each checked by size and SHA-256
-        run: python3 scripts/voice_assets.py
+          path: dist/voice
+          key: voice-${{ hashFiles('voice/assets.json', 'voice/espeak-ng/*', 'voice/piper-requirements.txt', 'scripts/piper-fp16.py', 'flake.lock') }}
+      - name: Nix for the pinned eSpeak NG build
+        if: steps.voice-cache.outputs.cache-hit != 'true'
+        uses: cachix/install-nix-action@v31
+      - name: build or restore the pinned voice files
+        run: |
+          if [ "${{ steps.voice-cache.outputs.cache-hit }}" = true ]; then
+            python3 scripts/voice_assets.py --offline
+          else
+            espeak=$(nix --extra-experimental-features 'nix-command flakes' build .#espeak-ng-voice --no-link --print-out-paths)
+            python3 -m venv "$RUNNER_TEMP/farseed-voice"
+            voice_python="$RUNNER_TEMP/farseed-voice/bin/python"
+            "$voice_python" -m pip install --require-hashes --only-binary=:all: -r voice/piper-requirements.txt
+            "$voice_python" scripts/voice_assets.py --from "$espeak"
+          fi
       - name: the AI gate as the first screen, AI turns through the worker, and the lazy local voice
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-v1-voice.mjs
       - name: admit this invocation's bounded diagnostics

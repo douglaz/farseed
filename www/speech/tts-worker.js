@@ -4,6 +4,7 @@
 import ESpeak from '../voice/espeak-ng/espeak-ng.js';
 import {voiceBytes, voiceManifest, voiceUrl} from './assets.js';
 import {runtime, serve, session} from './runtime.js';
+import {spokenForm} from './spoken.js';
 
 let espeak;
 const voices = new Map();
@@ -61,7 +62,8 @@ serve({
   async speak({text, lang}) {
     const {config, model} = await loadVoice(lang);
     const ort = await runtime();
-    const sequence = ids(phonemes(String(text).slice(0, 700), config.espeak.voice), config.phoneme_id_map);
+    const spoken = spokenForm(String(text).slice(0, 700), lang);
+    const sequence = ids(phonemes(spoken, config.espeak.voice), config.phoneme_id_map);
     const {noise_scale: noise, length_scale: length, noise_w: width} = config.inference;
     const out = await model.run({
       input: new ort.Tensor('int64', BigInt64Array.from(sequence, BigInt), [1, sequence.length]),

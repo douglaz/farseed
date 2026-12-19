@@ -2,8 +2,6 @@
 // phonemes) on the first Listen, speech recognition (Whisper base) on the first microphone tap.
 // Both run in their own module workers from this origin; the harness worker never sees them, and
 // audio never leaves the device.
-import {spokenForm} from './spoken.js';
-
 class WorkerClient {
   constructor(file, onEvent) {
     this.worker = new Worker(new URL(file, import.meta.url), {type: 'module'});
@@ -67,6 +65,7 @@ export function createVoice({lang, onText, onStatus, onChange}) {
   let worklet = null;
   let disposed = false;
   let mic = null;
+  let openingStream = null;
   let speechEpoch = 0;
   let micEpoch = 0;
   let playing = null;
@@ -104,6 +103,8 @@ export function createVoice({lang, onText, onStatus, onChange}) {
     const current = mic;
     const epoch = ++micEpoch;
     mic = null;
+    openingStream?.getTracks().forEach(track => track.stop());
+    openingStream = null;
     state.recording = state.transcribing = false;
     changed();
     if (!current) return;
@@ -154,7 +155,7 @@ export function createVoice({lang, onText, onStatus, onChange}) {
       if (!tts) return;
       const epoch = speechEpoch;
       try {
-        for (const sentence of sentences.flatMap(text => spokenForm(text, next).split(/(?<=[.!?])\s+/u))) {
+        for (const sentence of sentences.flatMap(text => text.split(/(?<=[.!?])\s+/u))) {
           if (!sentence.trim()) continue;
           const result = await tts.call('speak', {text: sentence.trim(), lang: next});
           if (epoch !== speechEpoch) return;
@@ -182,7 +183,7 @@ export function createVoice({lang, onText, onStatus, onChange}) {
     },
     async listen(next = language) {
       stopSpeech();
-      if (disposed || mic || !asr) return;
+      if (disposed || mic || openingStream || !asr) return;
       const epoch = ++micEpoch;
       const output = audio();
       await output.resume();
@@ -191,6 +192,7 @@ export function createVoice({lang, onText, onStatus, onChange}) {
       let current;
       try {
         if (epoch !== micEpoch) return;
+        openingStream = stream;
         worklet ??= output.audioWorklet.addModule(new URL('./mic-worklet.js', import.meta.url)).catch(error => {
           worklet = null;
           throw error;
@@ -204,6 +206,7 @@ export function createVoice({lang, onText, onStatus, onChange}) {
         source.connect(node).connect(sink).connect(output.destination);
         current = {node, stream, source, sink, chunks: [], frames: 0, lastVoice: 0, heard: false, lang: next};
       } finally {
+        if (openingStream === stream) openingStream = null;
         if (!current) stream.getTracks().forEach(track => track.stop());
       }
       mic = current;

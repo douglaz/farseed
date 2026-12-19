@@ -616,8 +616,8 @@ if (${readinessCase}) {
 }
 `;
   // The test build's runtime credit-origin hook (tracer builds only) points the page at the stand-in.
-  const creditHook = advertisedCredit ? `\nfixtureApi.test_credit_origin(${JSON.stringify(advertisedCredit)}, ${JSON.stringify(advertisedProvider)});\n` : '';
   const advertisedProvider = publicProviderOrigin ?? providerOrigin;
+  const creditHook = advertisedCredit ? `\nfixtureApi.test_credit_origin(${JSON.stringify(advertisedCredit)}, ${JSON.stringify(advertisedProvider)});\n` : '';
   const fixtureSettings = {provider_origin:advertisedProvider+'/',relay_url:publicRelayUrl ?? fixtureInfo.relay,
     chat_endpoint:advertisedProvider+'/inference',model:'fixture-a',topup_sat:1200};
   const paymentControl = `<button id="fixture-pay" type="button">Mark synthetic invoice paid</button>

@@ -91,19 +91,12 @@ class VoiceAssets(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 voice_assets.place(self.manifest(files, archive), self.root / "again", [], notices=self.notices)
 
-    def test_espeak_trim_keeps_the_shipped_dictionaries_only(self):
-        listed = [("/d/phontab", b"P" * 3), ("/d/en_dict", b"E" * 4), ("/d/ru_dict", b"R" * 9), ("/d/lang/roa/pt", b"L")]
-        data, entries, offset = b"", [], 0
-        for name, body in listed:
-            entries.append(f'{{filename:"{name}",start:{offset},end:{offset + len(body)}}}')
-            data, offset = data + body, offset + len(body)
-        script = f'a;loadPackage({{files:[{",".join(entries)}],remote_package_size:{len(data)}}});b'.encode()
-        out = voice_assets.espeak_trim({"espeak-ng.js": script, "espeak-ng.data": data}, ["en"])
-        self.assertEqual(out["espeak-ng.data"], b"PPPEEEEL")
-        self.assertEqual(out["espeak-ng.js"].decode(), 'a;loadPackage({files:[{filename:"/d/phontab",start:0,end:3},'
-                         '{filename:"/d/en_dict",start:3,end:7},{filename:"/d/lang/roa/pt",start:7,end:8}],remote_package_size:8});b')
-        with self.assertRaisesRegex(ValueError, "has no"):
-            voice_assets.espeak_trim({"espeak-ng.js": script, "espeak-ng.data": data}, ["en", "es"])
+    def test_built_files_require_a_pinned_local_copy(self):
+        files = self.voice_files()
+        files[0] = entry("m.onnx", self.model, built=True)
+        with mock.patch.object(voice_assets, "download", side_effect=AssertionError("no download")):
+            with self.assertRaisesRegex(ValueError, "supply the pinned"):
+                voice_assets.place(self.manifest(files), self.root / "out", [], notices=self.notices)
 
     def test_bad_manifests_are_refused(self):
         bad = [entry("../escape", self.model)] + self.voice_files()[1:]

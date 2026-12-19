@@ -85,7 +85,7 @@ class Workflow(unittest.TestCase):
             'node scripts/check-m7-relay-ops.mjs', 'node scripts/check-m8-day2-fleet.mjs',
             'node scripts/check-m9-release.mjs', 'node scripts/check-m10-restore.mjs',
             'node scripts/check-m11-health-rollback.mjs', 'node scripts/check-m12-devices-offline.mjs',
-            'python3 scripts/voice_assets.py', 'node scripts/check-v1-voice.mjs')]
+            'python3 scripts/voice_assets.py --offline', 'node scripts/check-v1-voice.mjs')]
         self.assertEqual(order, sorted(order))
         prepare = 'for distro in debian ubuntu arch; do scripts/dev-lab.sh prepare --distro "$distro"; done'
         self.assertLess(self.find('web', prepare), self.find('web', 'scripts/dev-lab.sh smoke'))

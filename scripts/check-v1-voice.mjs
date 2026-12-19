@@ -18,7 +18,7 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {existsSync} from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {serveBrowserHarness} from './serve-browser.mjs';
@@ -120,7 +120,13 @@ try {
   await b.page.screen('ai-gate');
   assert.match(await b.text('#v1-gate-status'), /^Your AI isn’t answering\./);
   assert.equal((await b.page.report()).credit?.invoices?.length ?? 0, 0, 'no invoice');
-  await b.page.tap('#tau-lock');
+  await b.page.invoke(() => {
+    document.querySelector('#v1-listen').click();
+    document.querySelector('#tau-lock').click();
+  });
+  await b.page.screen('vault-unlock');
+  assert.equal(await b.page.evaluate('document.body.dataset.speech'), undefined);
+  assert.deepEqual(voiceRequests(), [], 'a lock during startup prevented voice fetches');
   await b.unlock();
   await b.page.screen('ai-gate');
   console.log('PASS own AI lost: gate with the plain message; lock from the AI returns to the gate');
@@ -207,7 +213,40 @@ try {
   assert(times('ort/ort-wasm-simd-threaded.wasm') === 1 && times('espeak-ng/espeak-ng.data') === 1, 'speech runtime fetched once');
   assert(times('piper/en_US-ljspeech-medium.onnx') === 1, 'the English voice fetched once');
   assert.deepEqual([fetched('piper/pt_BR'), fetched('piper/es_ES'), fetched('whisper-base')], [[], [], []], 'nothing else fetched');
-  console.log('PASS listen: speech output only, the chosen voice only');
+  for (const [lang, model] of [['pt', 'pt_BR-faber-medium'], ['es', 'es_ES-davefx-medium']]) {
+    await page.invoke(lang => {
+      const select = document.querySelector('#v1-language');
+      select.value = lang;
+      select.dispatchEvent(new Event('change', {bubbles: true}));
+    }, lang);
+    const count = fetched('piper/').length;
+    await page.tap('#v1-listen');
+    const file = `piper/${model}.onnx`;
+    // The server sees worker fetches that the page's resource timeline omits.
+    for (let attempt = 0; attempt < 300 && !times(file); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(times(file), 1, `Listen fetched the ${lang} model`);
+    assert(fetched('piper/').slice(count).every(path => path.startsWith(`/voice/piper/${model}.`)));
+    assert.deepEqual(fetched('whisper-base'), [], 'Listen never requests recognition');
+  }
+  await page.invoke(() => {
+    const select = document.querySelector('#v1-language');
+    select.value = 'en';
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+  });
+  console.log('PASS listen: each language fetched just its own voice and no recognition');
+  const manifest = JSON.parse(await readFile(join(root, 'dist/voice/manifest.json')));
+  const source = manifest.files.find(file => file.path === 'espeak-ng/corresponding-source.tar.gz');
+  assert(source, 'Corresponding Source is pinned in the served manifest');
+  const sourceHash = await page.invoke(async path => {
+    const response = await fetch('/voice/' + path);
+    if (!response.ok) return response.status;
+    const digest = await crypto.subtle.digest('SHA-256', await response.arrayBuffer());
+    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  }, source.path);
+  assert.equal(sourceHash, source.sha256, 'the pinned source archive is downloadable from the app origin');
+
 
   // Prepaid credit: invoice, payment, and the AI's opening question.
   assert.equal(await script(page, [{speak: 'AI active. What do you want to set up?'},
@@ -237,6 +276,12 @@ try {
   assert.equal(times('whisper-base/encoder_model_quantized.onnx'), 1, 'recognition fetched on the mic tap');
   await page.invoke(() => document.querySelector('#v1-stop').click());
   console.log('PASS mic: recognition loads on the first tap after activation');
+
+  const longTurn = 'é'.repeat(800);
+  await a.say(longTurn);
+  assert.equal(await a.text('#v1-chat-status'), 'That message is too long. Shorten it and try again.');
+  assert.equal(await page.evaluate("document.querySelector('#v1-text').value"), longTurn);
+  assert.equal(conversations().length, earlier + 1, 'the over-limit draft was kept locally');
 
   // A typed turn, and a proposed action that waits for a tap.
   await a.say('I want to rent a server');
