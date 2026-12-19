@@ -97,7 +97,43 @@
 </section>
 </section>
 
-<div id="tau-poc" inert data-on="home add-server rent-server rent-confirm rent-pay ai-credit pair-connect pair-confirm pair-goal installing ready machine-detail remove-server">
+<div id="tau-poc" inert data-on="ai-gate ai-chat ai-own home add-server rent-server rent-confirm rent-pay ai-credit pair-connect pair-confirm pair-goal installing ready machine-detail remove-server">
+<section id="v1-gate" class="gate-card" data-on="ai-gate" aria-labelledby="ai-gate-title">
+<h1 id="ai-gate-title" tabindex="-1">Turn on an AI to continue</h1>
+<p id="v1-gate-intro"></p>
+<div class="gate-choices">
+<button class="choice featured" id="v1-choose-credit" type="button">Prepaid AI credit (recommended)</button>
+<p id="v1-credit-note" class="hint"></p><output id="v1-gate-price" hidden></output>
+<button class="choice" id="v1-choose-own" type="button">Use my own AI</button>
+<p id="v1-own-note" class="hint"></p>
+</div>
+<p id="v1-who-pays" class="hint"></p>
+<p id="v1-gate-status" class="step-error" role="status"></p>
+<p class="gate-tools"><button id="v1-listen" class="text-pill" type="button">Listen</button>
+<label id="v1-language-label">Language <select id="v1-language"><option value="en">English</option><option value="pt">Português</option><option value="es">Español</option></select></label></p>
+<p class="gate-links"><a id="v1-have-server" href="#pair">I already have a server</a> · <a id="v1-typed" href="#home">Step-by-step screens</a></p>
+</section>
+<section id="v1-chat" data-on="ai-chat" aria-labelledby="ai-chat-title">
+<h1 id="ai-chat-title" tabindex="-1">Your AI</h1>
+<p id="v1-chat-source" class="hint"></p>
+<ol id="v1-transcript" class="transcript" aria-live="polite"></ol>
+<section id="v1-proposal" class="step proposal" aria-labelledby="v1-proposal-title" hidden>
+<h2 id="v1-proposal-title"></h2><p id="v1-proposal-detail"></p>
+<button class="featured" id="v1-proposal-open" type="button">Review</button> <button id="v1-proposal-dismiss" type="button">Not now</button>
+</section>
+<section id="v1-masked" class="step" role="alert" hidden>
+<h2 id="v1-masked-title">That looked like a secret</h2><p id="v1-masked-text"></p>
+<button id="v1-masked-open" type="button">Open the protected field</button>
+</section>
+<p id="v1-chat-status" class="step-status" role="status"></p>
+<form id="v1-text-form" class="chat-form" autocomplete="off">
+<label for="v1-text" id="v1-text-label">Your message</label>
+<textarea id="v1-text" rows="2" maxlength="1400" autocomplete="off" spellcheck="true"></textarea>
+<div class="chat-actions"><button id="v1-send" class="featured" type="submit">Send</button>
+<button id="v1-mic" type="button">Speak</button> <button id="v1-speak" type="button">Listen</button> <button id="v1-stop" type="button">Stop</button></div>
+</form>
+<p class="gate-links"><a id="v1-chat-typed" href="#home">Step-by-step screens</a></p>
+</section>
 <section id="m2-home" data-on="home add-server">
 <div id="m4-empty-hero" class="intro" data-on="home">
 <h1 id="home-title" tabindex="-1">Your AI server, under your control.</h1>
@@ -117,6 +153,7 @@
 <button id="m11-check-all" type="button" hidden>Check now</button>
 <div class="sticky-cta"><button class="primary" id="m4-add" type="button">+ Add a server</button></div>
 </section>
+<p data-on="home" class="home-ai"><button id="v1-open-ai" type="button">Talk to the AI</button></p>
 <p id="m8-home-notice" class="hint" data-on="home" role="status"></p>
 <p id="m10-export-prompt" class="step" data-on="home" hidden><span></span> <button id="m10-export-open" type="button">Export server list</button></p>
 <p id="m10-restored-note" class="hint" data-on="home add-server" hidden>This vault was restored from a recovery phrase. It reaches the servers you restored, and cannot add new ones yet.</p>
@@ -357,14 +394,15 @@
 </fieldset>
 <div class="sticky-cta"><button class="primary" id="m4-pair-goal-next" type="button">Continue</button></div>
 </section>
-<section id="ai-credit" data-step="credit" data-on="ai-credit">
-<h1 id="ai-credit-title" tabindex="-1">Add AI credit</h1>
-<p id="m10-credit-preview" class="hint">Preview: built-in AI credit is new and still being proven. Start with a small amount; it stays in this browser only.</p>
-<p id="tau-credit-status" class="step-status" role="status">No inference credit yet.</p>
+<section id="ai-credit" data-step="credit" data-on="ai-credit ai-own">
+<h1 id="ai-credit-title" tabindex="-1" data-on="ai-credit">Add AI credit</h1>
+<h1 id="ai-own-title" tabindex="-1" data-on="ai-own">Use your own AI</h1>
+<p id="m10-credit-preview" class="hint" data-on="ai-credit">Preview: built-in AI credit is new and still being proven. Start with a small amount; it stays in this browser only.</p>
+<p id="tau-credit-status" class="step-status" role="status" data-on="ai-credit">No inference credit yet.</p>
 <p id="tau-step-credit-error" class="step-error" role="status"></p>
 <div id="tau-step-credit-action"></div>
 <p id="m4-credit-note" class="hint" hidden></p>
-<div class="requires-store" hidden><section id="tau-credit" aria-label="Inference credit">
+<div class="requires-store" data-on="ai-credit" hidden><section id="tau-credit" aria-label="Inference credit">
 
 <div id="m4-credit-presets">
 <div class="segments presets" role="group" aria-label="Credit amount">
@@ -396,6 +434,9 @@
 <button id="tau-credit-configure" type="button">Use inference credit with this configuration</button>
 
 <p>The key stays in this worker's memory. App Lock, reload or worker loss clears it; re-enter it after unlocking. Switching apps retains it if the worker survives. Freezing aborts a request. Provider billing limits remain the provider's responsibility.</p>
+<p data-on="ai-own" class="hint">Your AI needs an https:// address the browser can reach. Farseed sends the first message as a connection test before the AI is turned on.</p>
+<p id="v1-own-hint" class="hint" data-on="ai-own" hidden>For a local model, put an HTTPS proxy in front of it, for example <code>tailscale serve https / http://127.0.0.1:11434</code>, or Caddy with TLS.</p>
+<p data-on="ai-own"><button id="v1-own-local" type="button">My local server needs no key</button></p>
 <p id="tau-poc-key-status" role="status">Key unset.</p>
 <form id="tau-poc-inference-form" novalidate>
 <p><label>Key <input id="tau-poc-key" type="password" required autocomplete="off"></label></p>

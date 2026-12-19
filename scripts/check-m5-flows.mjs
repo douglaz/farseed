@@ -57,6 +57,13 @@ function flowKit() {
     check(visible(node) && !node.matches(':disabled') && !node.closest('[inert]'), `${label}: control unavailable on ${screen()}`);
     node.click();
   };
+  // A vault opens on the AI gate, or on the conversation when it holds AI credit: these flows
+  // start from the step-by-step screens, one tap away.
+  const typedEntry = (from, label) => {
+    expect(from, label);
+    tap(from === 'ai-gate' ? '#v1-typed' : '#v1-chat-typed', `${label}: open the step-by-step screens`);
+    expect('home', `${label}: step-by-step screens`);
+  };
   const tapText = (text, label) => tap([...document.querySelectorAll('button')].find(button => visible(button) && button.textContent === text), label ?? `tap "${text}"`);
 
   // Reports go through the page's real worker message path, to the worker it started last.
@@ -115,14 +122,14 @@ function flowKit() {
 
   // The stand-in worker reports a loaded harness, as the real one does before any store.
   message({harness_ready: 'flows'});
-  return {q, visible, screen, check, fail, guard, expect, tap, tapText, send, message, posted, base, bundleTask, session, exec,
+  return {q, visible, screen, check, fail, guard, expect, typedEntry, tap, tapText, send, message, posted, base, bundleTask, session, exec,
     backToHome, payControls, delivered, expiry, log, relock, settled, pin};
 }
 
 // Each scenario receives the kit; it runs in the page after the boot code.
 const scenarios = {
   // Vault creation, the seed backup ceremony and the empty home screen; CNF-82's help and warnings.
-  vault({q, send, base, expect, check, tap, visible}) {
+  vault({typedEntry, q, send, base, expect, check, tap, visible}) {
     send({state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
     expect('vault-create', 'no vault');
     const help = q('#tau-create-help').textContent;
@@ -139,12 +146,12 @@ const scenarios = {
     send({...base(), seed_backup_stage: 'answering', seed_backup_owed: true});
     expect('vault-seed', 'seed check');
     send(base());
-    expect('home', 'vault open');
+    typedEntry('ai-gate', 'vault open');
     check(visible(q('#m4-empty-hero')) && visible(q('#m2-new')) && visible(q('#m2-existing')), 'an empty home offers both paths');
     send({...base(), state: 'locked'});
     expect('vault-unlock', 'locked');
     send(base());
-    expect('home', 'unlocked again');
+    typedEntry('ai-gate', 'unlocked again');
     tap('#m2-theme');
     const theme = document.documentElement.dataset.theme ?? 'dark';
     expect('home', `theme switched to ${theme}`);
@@ -153,10 +160,10 @@ const scenarios = {
   },
 
   // Renting: the purchase invoice, its countdown and expiry, the handoff into AI credit.
-  rent({q, send, base, expect, check, tap, payControls, backToHome}) {
+  rent({typedEntry, q, send, base, expect, check, tap, payControls, backToHome}) {
     const report = base();
     send(report);
-    expect('home', 'home');
+    typedEntry('ai-gate', 'home');
     tap('#m2-new');
     expect('rent-server', 'rent chosen');
     backToHome('rent server');
@@ -225,10 +232,11 @@ const scenarios = {
   },
 
   // A paid invoice whose balance is unread asks for Check now; a top-up ends with Done.
-  creditTopUp({q, send, base, expect, check, tap, expiry, bundleTask, visible}) {
+  creditTopUp({typedEntry, q, send, base, expect, check, tap, expiry, bundleTask, visible}) {
     const paid = {id: 'paid-unread', outcome: 'paid', amount_sat: 800, bolt11: 'lnbc8u1fixture', expires_at: expiry()};
     const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}]};
     send({...report, credit: {account: true, can_start: false, balance: null, invoices: [paid]}});
+    typedEntry('ai-chat', 'a server and AI credit');
     tap('[data-machine-name="rented-a"]');
     tap('#m2-continue');
     expect('ai-credit', 'paid, balance unread');
@@ -283,9 +291,10 @@ const scenarios = {
   },
 
   // Pairing an existing machine: the pairing code fills the form, including a self-hosted relay.
-  pair({q, send, base, expect, check, tap, posted, backToHome, visible}) {
+  pair({typedEntry, q, send, base, expect, check, tap, posted, backToHome, visible}) {
     const report = base();
     send(report);
+    typedEntry('ai-gate', 'a new vault');
     tap('#m2-existing');
     expect('pair-connect', 'pair');
     const type = (selector, value) => {
@@ -426,10 +435,11 @@ const scenarios = {
   },
 
   // Day-2 on a machine with the bundle: proven tools, repair and health plans, and back again.
-  day2({q, send, base, expect, check, tap, bundleTask, backToHome}) {
+  day2({typedEntry, q, send, base, expect, check, tap, bundleTask, backToHome}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
       poc_targets: [{machine: 'machine-a', host: 'home-lab', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)}]};
     send(report);
+    typedEntry('ai-chat', 'a server and AI credit');
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'machine with the bundle');
     const tools = Object.fromEntries([...document.querySelectorAll('#m2-machine-tools li')].map(li => [li.dataset.tool, li.dataset.verified]));
@@ -472,12 +482,12 @@ const scenarios = {
   },
 
   // Two machines: each detail page shows its own work and tools, and Start names the selected one.
-  multiMachine({q, send, base, expect, check, tap, bundleTask, posted}) {
+  multiMachine({typedEntry, q, send, base, expect, check, tap, bundleTask, posted}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
       poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)},
         {machine: 'machine-b', host: 'b.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'B'.repeat(43)}]};
     send(report);
-    expect('home', 'two machines');
+    typedEntry('ai-chat', 'two machines');
     const rows = [...document.querySelectorAll('[data-machine-name]')].map(button => button.textContent);
     check(rows.some(text => text.includes('a.lan · Direct SSH4 AI tools verified')) && rows.some(text => text.includes('b.lan · Direct SSHNo AI tools verified yet')),
       `server list counts proven tools: ${rows.join(' | ')}`);
@@ -506,7 +516,7 @@ const scenarios = {
 
   // Several servers on the home screen: each card's health, route, tools and open work, and each
   // server's own choices and folds while the page moves between them.
-  async fleet({q, send, base, expect, check, tap, bundleTask, session, backToHome, relock, settled, delivered, pin}) {
+  async fleet({typedEntry, q, send, base, expect, check, tap, bundleTask, session, backToHome, relock, settled, delivered, pin}) {
     const health = 'Check this machine’s health using only read-only commands.';
     const live = session('live-c', 'machine-c', {goal: {text: health}});
     const paused = {id: 'check-c', machine: 'machine-c', start_session: 'live-c', status: 'paused', pause_reason: 'interrupted', goal: health,
@@ -584,13 +594,13 @@ const scenarios = {
     relock();
     expect('vault-unlock', 'locked');
     send({...later, sessions: [], tasks: [heading]});
-    expect('home', 'unlocked with only a heading left');
+    typedEntry('ai-chat', 'unlocked with only a heading left');
     check(cards()['machine-a'][2] === proven && cards()['machine-b'][2] === proven, `verified tools outlive the lock: ${JSON.stringify(cards())}`);
     tap('[data-machine-name="machine-a"]');
     check(!q('#m8-backups').open && pills() === JSON.stringify(['service', 'service', 'cli', 'cli', '']), 'machine-a after the lock');
     relock();
     send({...later, vault: 'B'.repeat(22), sessions: [], tasks: [heading]});
-    expect('home', 'different vault with the same machine names');
+    typedEntry('ai-chat', 'different vault with the same machine names');
     check(cards()['machine-a'][1] === 'home-lab · SSH route unrecorded' &&
       cards()['machine-b'][2] === 'No AI tools verified yet', 'route and evidence are scoped to the original vault');
     for (const method of ['getItem', 'setItem', 'removeItem']) {
@@ -598,15 +608,16 @@ const scenarios = {
     }
     relock();
     send({...later, sessions: [], tasks: [bundleTask('machine-a')]});
-    expect('home', 'storage refused');
+    typedEntry('ai-chat', 'storage refused');
     check(cards()['machine-a'][2] === proven, 'live task evidence works with storage refused');
   },
 
   // Settings backups on the machine page: out of the quick actions, with their own plans.
-  backups({q, send, base, expect, check, tap, bundleTask, session, exec, visible, delivered, pin}) {
+  backups({typedEntry, q, send, base, expect, check, tap, bundleTask, session, exec, visible, delivered, pin}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
       poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]};
     send(report);
+    typedEntry('ai-chat', 'a server and AI credit');
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'machine with the bundle');
     const quick = [...q('#m2-dashboard .step .quick-actions').querySelectorAll('button')].filter(visible).map(button => button.textContent);
@@ -657,7 +668,7 @@ const scenarios = {
   },
 
   // Removing a server from the list: reminders first, nothing sent anywhere, and a way back.
-  offboard({q, send, base, expect, check, tap, bundleTask, session, message, posted, visible, relock, pin}) {
+  offboard({typedEntry, q, send, base, expect, check, tap, bundleTask, session, message, posted, visible, relock, pin}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
       procurement: {phase: 'handed_off', machine: 'machine-b'},
       poc_targets: [{machine: 'machine-a', host: 'home-lab', port: 22, user: 'farseed', pin: pin('A'), relay: 'wss://relay.example.org/farseed/',
@@ -666,6 +677,7 @@ const scenarios = {
     localStorage.setItem('farseed-servers', JSON.stringify({vault: 'A'.repeat(22),
       known: {'machine-a': {route: 'relay'}}}));
     send(report);
+    typedEntry('ai-chat', 'servers and AI credit');
     tap('[data-machine-name="machine-a"]');
     tap('#m2-task-logs summary');
     tap('#m8-remove');
@@ -726,7 +738,7 @@ const scenarios = {
     tap('#tau-lock');
     relock();
     send(report);
-    expect('home', 'unlocked');
+    typedEntry('ai-chat', 'unlocked');
     check(!q('[data-machine-name]') && document.querySelectorAll('[data-restore-server]').length === 2, 'removed servers stay removed after a lock');
     tap('[data-restore-server="machine-a"]');
     expect('home', 'restored');
@@ -739,12 +751,12 @@ const scenarios = {
   },
 
   // The storage warning, the recovery phrase shown again, App Lock and unlock, with no dead end.
-  async recovery({q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, settled, pin}) {
+  async recovery({typedEntry, q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, settled, pin}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')], seed_backup_completion: 'skipped',
       poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]};
     send(report);
     await settled();
-    expect('home', 'home');
+    typedEntry('ai-chat', 'home');
     const note = q('#tau-persist');
     check(visible(note) && note.dataset.state === 'refused' && !note.closest('details') && note.textContent.includes('Bookmark this page') && !note.textContent.includes('Chrome'),
       'a refused storage request is in view on the home screen');
@@ -780,7 +792,7 @@ const scenarios = {
     tap('#tau-seed-backup-check');
     check(posted().at(-1).request.seed_backup_reentry instanceof Uint8Array && q('#tau-seed-backup-input').value === '', 'the check sends the words and clears them');
     send({...report, seed_backup_completion: 'full_reentry'});
-    expect('home', 'home after the phrase');
+    typedEntry('ai-chat', 'home after the phrase');
     check(q('[data-machine-name="machine-a"] .pill').textContent === 'Healthy', 'the servers are as they were');
 
     tap('#tau-lock');
@@ -789,13 +801,13 @@ const scenarios = {
     expect('vault-unlock', 'locked');
     check(visible(q('#tau-unlock')) && !visible(q('#tau-poc')), 'a locked vault shows only its unlock');
     send(report);
-    expect('home', 'unlocked');
+    typedEntry('ai-chat', 'unlocked');
     check(q('[data-machine-name="machine-a"] [data-server-tools]').textContent.startsWith('4 AI tools verified'), 'unlock returns to the same servers');
   },
 
   // A wrong passphrase: Show and Hide, the inline message, a fresh worker and no reload; a press
   // made before that worker is ready is kept for it. A real refusal keeps its Reload page.
-  wrongPassphrase({q, send, base, expect, check, tap, message, posted, visible}) {
+  wrongPassphrase({typedEntry, q, send, base, expect, check, tap, message, posted, visible}) {
     const locked = {state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'};
     const unlocks = () => posted().filter(sent => sent.request?.unlock instanceof Uint8Array);
     send(locked);
@@ -830,7 +842,7 @@ const scenarios = {
     check(unlocks().length === 2 && new TextDecoder().decode(unlocks().at(-1).request.unlock) === 'the right passphrase',
       'the held press reaches the fresh worker');
     send(base());
-    expect('home', 'the right passphrase opens the vault without a reload');
+    typedEntry('ai-gate', 'the right passphrase opens the vault without a reload');
     send(locked);
     expect('vault-unlock', 'locked again');
     check(q('#tau-step-store-error').textContent === '', 'the earlier message is gone');
@@ -924,7 +936,7 @@ const scenarios = {
   },
 
   // The backup re-entry: folded case and spacing, and a mistyped word that keeps what was typed.
-  reentry({q, send, base, expect, check, tap, posted}) {
+  reentry({typedEntry, q, send, base, expect, check, tap, posted}) {
     const answering = {...base(), seed_backup_stage: 'answering', seed_backup_owed: true};
     send({...base(), seed_backup_stage: 'showing_words', seed_backup_owed: true});
     expect('vault-seed', 'the words');
@@ -950,14 +962,14 @@ const scenarios = {
     send(answering);
     check(field.value === `${typed} edited`, 'a later report leaves an edit alone');
     send({...base(), seed_backup_completion: 'full_reentry'});
-    expect('home', 'backup recorded');
+    typedEntry('ai-gate', 'backup recorded');
     check(field.value === '', 'the words leave the field once recorded');
   },
 
   // A load that fails or stalls offers Retry, which starts another worker without a reload.
-  loadRetry({q, send, base, expect, check, tap, message, visible}) {
+  loadRetry({typedEntry, q, send, base, expect, check, tap, message, visible}) {
     send(base());
-    expect('home', 'home');
+    typedEntry('ai-gate', 'home');
     const text = () => q('#tau-loading-text').textContent, retry = q('#m10-load-retry');
     const watches = [], timeout = window.setTimeout;
     window.setTimeout = (run, delay, ...rest) => delay === 30000 ? watches.push(run) : timeout(run, delay, ...rest);
@@ -998,8 +1010,9 @@ const scenarios = {
   },
 
   // A host with no settings file is not configured: nothing offers a retry that cannot work.
-  async defaultsAbsent({q, send, base, expect, check, tap, tapText, visible, settled}) {
+  async defaultsAbsent({typedEntry, q, send, base, expect, check, tap, tapText, visible, settled}) {
     send(base());
+    typedEntry('ai-gate', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'offers unavailable');
     globalThis.fetch = async () => ({ok: false, status: 404});
@@ -1012,8 +1025,9 @@ const scenarios = {
 
   // Server offers that cannot load say so on the rent screen, and Try again works once the
   // connection returns: the settings reach a new worker, which starts locked.
-  async defaultsRetry({q, send, base, expect, check, tap, tapText, message, posted, visible, relock, settled}) {
+  async defaultsRetry({typedEntry, q, send, base, expect, check, tap, tapText, message, posted, visible, relock, settled}) {
     send(base());
+    typedEntry('ai-gate', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'offers unavailable');
     const slot = q('#m10-offers-retry');
@@ -1042,19 +1056,21 @@ const scenarios = {
       q('#tau-defaults-status').textContent.startsWith('Deployment defaults loaded.'), 'the lock is explained');
     check(posted().some(sent => sent.initialize && sent.deployment?.origin === 'https://provider.example'), 'the new worker is given the settings');
     send({...base(), lifecycle_generation: '2'});
+    typedEntry('ai-gate', 'unlocked with the settings loaded');
     tap('#m2-new');
     expect('rent-server', 'offers requested');
     check(!visible(slot) && posted().some(sent => sent.request?.provider_request?.action === 'catalogue'), 'the offers are asked for again');
   },
 
   // Only the systems the bundle recipes cover can be chosen for a rented server.
-  imageFilter({q, send, base, expect, check, tap, visible}) {
+  imageFilter({typedEntry, q, send, base, expect, check, tap, visible}) {
     const image = (id, distribution, extra = {}) => ({id, distribution, flavour: 'server', version: '1', release_date: '2026-10-01T00:00:00Z',
       cpu_arch: 'x86_64', default_username: 'admin', encrypted: false, popularity: 0.5, ...extra});
     const offer = {id: 1, name: 'Small', region: {id: 1, name: 'Dublin'}, cpu: 1, memory: 1073741824, disk_size: 10737418240, cpu_arch: 'x86_64',
       cost_plan: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}};
     send({...base(), provider_catalogue: {offers: {templates: [offer]}, images: [image(1, 'debian'), image(2, 'ubuntu'), image(3, 'archlinux'),
       image(4, 'nixos'), image(5, 'fedora'), image(6, 'debian', {encrypted: true}), image(7, 'ubuntu', {default_username: 'Not A Login'})]}});
+    typedEntry('ai-gate', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'offers and images');
     const options = Object.fromEntries([...q('#tau-provider-image').options].filter(option => option.value).map(option => [option.value, option]));
@@ -1137,11 +1153,11 @@ const scenarios = {
 
   // The server list: asked for until exported, shown with its servers, and asked for again when a
   // server was added since.
-  exportList({q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, pin}) {
+  exportList({typedEntry, q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, pin}) {
     const server = name => ({machine: name, host: `${name}.lan`, port: 22, user: 'farseed', pin: pin('A')});
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('alpha')], poc_targets: [server('alpha')]};
     send(report);
-    expect('home', 'a server and no export yet');
+    typedEntry('ai-chat', 'a server and no export yet');
     const prompt = q('#m10-export-prompt');
     check(visible(prompt) && prompt.textContent.includes('Export your server list') && !prompt.closest('details'), 'Home asks for a first export');
     tap('#m10-export-open');
@@ -1169,8 +1185,9 @@ const scenarios = {
   },
 
   // Worker messages that are not errors leave no failure text; a harness error still shows.
-  workerEvents({q, send, base, message, expect, check}) {
+  workerEvents({typedEntry, q, send, base, message, expect, check}) {
     send(base());
+    typedEntry('ai-gate', 'a new vault');
     for (const data of [{app_loading: {loaded: 1, total: 2}}, {unlock_timings: {}}, {poc_configure_status: 'waiting'},
       {credit_leftover: null}, {fixture_progress: 3}, {surprise: true}, {}]) {
       message(data);

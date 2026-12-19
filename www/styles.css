@@ -282,3 +282,21 @@ button[data-armed] { border-color: var(--warn); color: var(--warn); }
 .compare dd { margin: 0; overflow-wrap: anywhere; }
 .device-server { border-top: 1px solid var(--border); padding: 8px 0; }
 .device-server li { overflow-wrap: anywhere; }
+
+/* The AI gate: one card, two choices, then the conversation. */
+.gate-card { margin-top: clamp(16px, 6dvh, 60px); padding: 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+.gate-choices { display: grid; gap: 4px; margin-block: 14px; }
+button.choice { width: 100%; min-height: 48px; margin: 6px 0 0; text-align: start; font-weight: 650; }
+.gate-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.gate-tools button, .gate-tools select { min-height: 44px; margin: 0; }
+.gate-links { font-size: .9rem; color: var(--muted); }
+.gate-links a, .home-ai button { min-height: 44px; display: inline-flex; align-items: center; }
+.transcript { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 8px; }
+.transcript li { padding: 10px 12px; border-radius: 12px; background: var(--surface); }
+.transcript li.user { justify-self: end; background: var(--accent-soft); }
+.chat-form { display: grid; gap: 6px; }
+.chat-form textarea { width: 100%; }
+.chat-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.chat-actions button { min-height: 44px; margin: 0; }
+.proposal { border-color: var(--accent); }
+button.featured { border-color: var(--accent); background: var(--accent-soft); }

@@ -310,6 +310,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let reopening = true;
   let topUp = false;
   let topUpBaseline = 0;
+  // 'credit' or 'own' while an AI is being turned on from the gate or the conversation.
+  let gateFlow = null;
   let restoringInference = false;
   let catalogueRequested = false;
   let startFrom = 'home';
@@ -477,6 +479,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function backScreen() {
     if (view === 'rent-server' || view === 'pair-connect') return startFrom;
     if (view === 'rent-confirm' && purchaseOpen()) return 'home';
+    if (view === 'ai-own' || (view === 'ai-credit' && gateFlow)) return 'ai-gate';
     if (view === 'ai-credit' && reviewingKeys) return 'remove-server';
     if (view === 'ai-credit' && restoringInference) return 'installing';
     if (view === 'ai-credit' && path === 'pair') return 'pair-goal';
@@ -487,6 +490,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function start(next) {
     if (!ready) return;
     startFrom = view;
+    gateFlow = null;
     machine = undefined;
     draft = undefined;
     startAttempt = undefined;
@@ -517,6 +521,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const next = backScreen();
     if (view === 'rent-confirm' && !purchaseOpen()) catalogueRequested = true;
     if (view === 'ai-credit') { topUp = false; topUpBaseline = 0; restoringInference = false; reviewingKeys = false; }
+    if (next === 'ai-gate') gateFlow = null;
     go(next);
   });
   id('m4-add').addEventListener('click', () => go('add-server'));
@@ -548,11 +553,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     openFold?.('credit', true);
   });
   id('m4-credit-continue').addEventListener('click', () => {
-    const next = reviewingKeys ? 'remove-server' : topUp ? (target(machine) ? 'machine-detail' : 'home') : 'installing';
+    const next = gateFlow ? 'ai-chat' : reviewingKeys ? 'remove-server' : topUp ? (target(machine) ? 'machine-detail' : 'home') : 'installing';
     topUp = false;
     topUpBaseline = 0;
     restoringInference = false;
     reviewingKeys = false;
+    gateFlow = null;
     go(next);
   });
   id('m8-remove').addEventListener('click', () => {
@@ -737,6 +743,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (store.state !== 'unlocked') {
         reopening = true;
         view = 'home';
+        gateFlow = null;
         path = undefined;
         machine = undefined;
         draft = undefined;
@@ -819,6 +826,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       } else if (active && view === 'home' && active.identity !== activeSessionIdentity) {
         machine = active.bound_set[0];
         view = 'installing';
+      } else if (reopening && view === 'home' && !restoring) {
+        // A vault holding credit goes to the AI, which waits for the balance; a vault with saved
+        // servers and no AI stays Home for their free health; anything else sees the AI gate.
+        if (store.credit?.account) view = 'ai-chat';
+        else if (!targets().length) view = 'ai-gate';
       }
       activeSessionIdentity = active?.identity;
       reopening = false;
@@ -846,7 +858,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     if (restoringInference && !session) restoringInference = false;
     const inferenceRestored = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
-    if (view === 'ai-credit' && !topUp && (restoringInference ? inferenceRestored : funded())) {
+    if (view === 'ai-credit' && !topUp && !gateFlow && (restoringInference ? inferenceRestored : funded())) {
       restoringInference = false;
       view = 'installing';
     }
@@ -1934,6 +1946,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const note = id('m4-credit-note');
     const invoiceBar = id('m4-credit-invoice-bar');
     const invoiceButton = tau('credit-invoice');
+    if (screen === 'ai-own') {
+      configure.hidden = true;
+      continueButton.hidden = true;
+      note.hidden = true;
+      id('tau-step-credit-fold').open = true;
+      return;
+    }
     if (screen !== 'ai-credit') {
       section.hidden = false;
       configure.hidden = false;
@@ -1969,7 +1988,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (canContinue) {
       continueButton.hidden = false;
       continueButton.classList.add('primary');
-      continueButton.textContent = !topUp ? 'Continue to setup' : target(machine) ? 'Done — back to server' : 'Done — back to servers';
+      continueButton.textContent = gateFlow ? 'Continue to your AI' : !topUp ? 'Continue to setup' : target(machine) ? 'Done — back to server' : 'Done — back to servers';
       invoiceBar.classList.remove('sticky-cta');
       invoiceButton.classList.remove('primary');
       invoiceButton.textContent = 'Add more credit';
@@ -2086,6 +2105,20 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (ready && target(name)) askPoints(name, {kind: 'view'});
     },
     selectedMachine() { return machine; },
+    // The AI gate and conversation move between screens only through these.
+    view: () => (ready ? view : undefined),
+    go(next) { if (ready) go(next); },
+    gateFlow: () => gateFlow,
+    setGateFlow(flow) { gateFlow = flow; },
+    startPath: next => start(next),
+    hasServer: name => Boolean(target(name)) && !removed(name),
+    showServer(name) { if (ready && target(name)) showServer(name); },
+    openTopUp() {
+      if (!ready) return;
+      topUp = !gateFlow;
+      topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
+      go('ai-credit');
+    },
     reviewPurchase() { path = 'rent'; reviewRequested = true; },
     approvePurchase(name) {
       if (purchase().phase === 'terms_changed') return;

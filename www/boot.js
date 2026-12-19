@@ -1,5 +1,6 @@
 import {connectionProblem} from './ui/pairing.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat} from './ui/workspace.js';
+import {createConversation} from './ui/voice.js';
 
 // The page sends passphrase and re-entry bytes once and clears fields immediately. The only
 // mnemonic display is the dedicated seed-backup ceremony; lock removes its words and inputs.
@@ -549,6 +550,7 @@ const render = (store, forceRender = false) => {
   $('persist').hidden = state !== 'unlocked' || ceremony;
   if (state !== 'none' && state !== 'working') vaultMode = 'create';
   workspace.sync(store, ceremony, state === 'none' && vaultMode === 'restore');
+  conversation.sync(ceremony ? {state: 'ceremony'} : store);
   renderHeld(state === 'unlocked' && !ceremony ? store.held ?? [] : []);
   $('session-controls').replaceChildren();
   renderSetup(store);
@@ -656,6 +658,7 @@ const render = (store, forceRender = false) => {
   }
   renderProgress(store);
   workspace.render();
+  conversation.render();
 };
 
 const progressView = {result: null, rows: new Map(), more: null};
@@ -4142,6 +4145,14 @@ const workspace = createWorkspace({
   endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
   post: message => worker?.postMessage(message),
 });
+// The deployment's public chat endpoint and model: what prepaid credit is configured with.
+let deploymentFields;
+const conversation = createConversation({
+  post: message => worker?.postMessage(message),
+  workspace,
+  defaults: () => deploymentFields,
+  creditUsdPerSat,
+});
 let worker;
 let firstStart = true;
 const setLoadingText = text => {
@@ -4206,6 +4217,7 @@ const start = ({quiet = false} = {}) => {
   void defaultsReady.then(material => {
     if (worker !== current) return;
     deploymentMaterial = material;
+    deploymentFields = material.fields;
     const key = new TextEncoder().encode(material.relay_key ?? '');
     try { nativePost({initialize: incarnation, presence: {visible: document.visibilityState === 'visible', online: navigator.onLine}, deployment: {origin: material.provider_origin, key, public_fields: JSON.stringify(material.fields ?? {})}}, [key.buffer]); }
     finally { if (key.byteLength) key.fill(0); }
@@ -4218,6 +4230,10 @@ const start = ({quiet = false} = {}) => {
     }
     if (data.devices) {
       if (worker === current && data.devices.generation === current.generation) workspace.receiveDevices(data.devices);
+    }
+    if (data.conversation) {
+      if (worker === current) conversation.receive(data.conversation);
+      return;
     }
     if (data.restore_points) {
       if (worker === current && data.restore_points.generation === current.generation) workspace.receivePoints(data.restore_points);
