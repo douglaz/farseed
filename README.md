@@ -28,7 +28,7 @@ Status: release candidate `1.0.0-rc.1`. Nothing is published yet; see `CHANGELOG
 
 ## Install: three paths
 
-Pick one. Each takes about fifteen minutes; `QUICKSTART.md` walks through the first.
+Pick one. `QUICKSTART.md` walks through the Docker setup and first pairing.
 
 ### 1. Docker Compose (app and relay together)
 
@@ -38,8 +38,9 @@ From a checkout, with the release relay binary and the served bundle in place
 ```sh
 cd packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
-cp relay.toml.example relay.toml      # add your phone's key and a route to each server
-docker compose up -d --build
+cp relay.toml.example relay.toml
+docker compose up -d --build app
+# Follow QUICKSTART.md to add the phone's key and server route, then start the relay.
 ```
 
 The app is served at `https://farseed.example.org/` with automatic HTTPS and the content policy as
@@ -59,7 +60,7 @@ sh packaging/install.sh --binary farseed-relay-x86_64-linux --sha256 <64 hex dig
 
 The script checks the checksum before it installs anything, creates `/etc/farseed-relay` at mode
 0700, never overwrites an existing `relay.toml`, and starts nothing until `check-config` passes. On
-Arch, build the package from `packaging/arch/PKGBUILD`. Serve the app from any static host with the
+Arch, build the package from the checksummed release recipe in `dist/release/PKGBUILD`. Serve the app from any static host with the
 headers in `docs/release-runbook.md` (templates in `packaging/relay/` and `packaging/web/`).
 
 ### 3. From source
@@ -91,8 +92,9 @@ In plain words (`SECURITY.md`, from the specification's `SEC-CLAIM`):
 
 - A session reaches only the servers you bound to it. Every server's SSH host key is pinned and
   checked on each connection; nothing is trusted on first use.
-- Keys never leave the browser's worker: not to the page's script, not to the relay, not to the
-  model. Output is checked for exact copies of held values before it is shown or sent.
+- The worker keeps the vault's keys and credit tokens. It sends authentication credentials to
+  their intended endpoints and checks worker output and assembled app content for exact copies
+  of held values before the app shows it.
 - The relay sees which key reaches which server, when and how many bytes; it never sees inside
   the SSH session.
 - Nothing runs, is paid for or is paired without your tap.

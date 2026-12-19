@@ -93,7 +93,12 @@ async fn run(arguments: Vec<String>) -> Result<(), Failure> {
     match command.as_str() {
         "serve" => {
             let map = options(rest, &["--config"])?;
-            let config = config::Config::load(Path::new(required(&map, "--config")?))?;
+            let path = required(&map, "--config")?;
+            let config = config::Config::load(Path::new(path))?;
+            // Also check automatic restarts and direct container starts.
+            config
+                .check()
+                .map_err(|error| Failure::Refused(format!("{path}: {error}")))?;
             Ok(server::serve(config).await?)
         }
         "check-config" => {

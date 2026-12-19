@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
 import {request} from 'node:https';
 import {join} from 'node:path';
-import {checkTeardowns, delivered, pass, relayBinary, root, teardownCase, withBundleLab} from './bundle-lab.mjs';
+import {checkTeardowns, delivered, pass, relayBinary, relaySession, root, teardownCase, withBundleLab} from './bundle-lab.mjs';
 
 const target = 'home-lab:22';
 const install = 'Install and configure these selected tools';
@@ -97,7 +97,7 @@ await withBundleLab('m7-relay-ops', async lab => {
   const result = await page.evaluate(checked);
   assert.equal(result.verdict, delivered, result.pause_reason);
   await page.screen('ready');
-  assert.ok(relay.relay.lines.some(line => line.includes(`target=${target} route=reverse`)), 'the restarted relay carried the session');
+  await relay.relay.next(line => relaySession(line, 'end', keys.relay_pubkey, target, 'reverse'));
   pass('the connector came back by itself after the relay restarted and the page finished its verified check');
 
   await lab.finish();

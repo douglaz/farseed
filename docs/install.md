@@ -26,7 +26,8 @@ install checks run Debian, Ubuntu and Arch in throwaway containers and Docker Co
   `Cargo.lock` in the pinned toolchain;
 - the source archive (`scripts/source-archive.sh`), which builds with no `git`: `build.rs` checks a
   recorded hash of the specification tree (`spec-tree.sha256`) instead of the submodule;
-- `PKGBUILD` with the archive's checksum filled in;
+- `PKGBUILD` with the archive's checksum filled in, and a relay installer archive with the
+  installer script and service templates;
 - the app bundle `dist/served/` with its own `SHA256SUMS`; two builds in the pinned shell are
   byte-identical.
 
@@ -37,16 +38,23 @@ Check a file before you use it: `sha256sum -c SHA256SUMS --ignore-missing`.
 ```sh
 cd packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
-cp relay.toml.example relay.toml   # browser and connector keys; chmod 644
-docker compose up -d --build
-docker compose run --rm relay-check   # the configuration check alone
+cp relay.toml.example relay.toml
+docker compose up -d --build app
+# Follow QUICKSTART.md to enroll the phone and add a server route to relay.toml.
+docker compose build relay-check
+docker compose run --rm relay-check
+docker compose up -d
 ```
 
 Every `docker compose` command reads the domain and the certificate setting from `.env`.
 
 The app is served with the content policy and the other host headers of
 `docs/release-runbook.md`; the relay is at `wss://<domain>/relay/` and starts only after
-`check-config` accepts `relay.toml`. Images are built on the host that runs them. More:
+`check-config` accepts `relay.toml`. Compose publishes the app's HTTP and HTTPS ports on all
+IPv4 interfaces by default. Set `FARSEED_BIND=127.0.0.1` for loopback only. The relay itself
+listens inside the app's network namespace. Set
+`FARSEED_RELAY_BINARY=dist/release/farseed-relay-aarch64-linux` in `.env` for an ARM64 host.
+More:
 `packaging/docker/README.md`.
 
 ## Debian and Ubuntu
@@ -82,6 +90,8 @@ Build the relay on the Mac (`cargo build --locked --release -p farseed-relay`) o
 The launchd templates `packaging/relay/com.farseed.relay.plist` (the relay) and
 `com.farseed.relay-agent.plist` (a connector for a server behind NAT) say where the key, the
 configuration and the binary go, and how to load them with `launchctl bootstrap system`. The
+relay and connector use the dedicated `_farseedrelay` account. Create it before loading the
+templates and give it access to the owner-only configuration directory (mode 0700). The
 connector trusts macOS's certificate bundle (`/etc/ssl/cert.pem`); for a private certificate
 authority, give `--ca-file <pem>`. Without either, it stops with that hint instead of guessing.
 

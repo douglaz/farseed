@@ -14,9 +14,10 @@ domain name, then your phone paired with one of your Linux servers. Other ways t
 - Your own HTTPS inference endpoint and key, or a Lightning wallet for prepaid credit. Pairing and
   live health need neither.
 
-## 1. Build the release files (5 minutes)
+## 1. Build the release files
 
-On any x86_64 Linux machine with Nix, from a checkout with its `spec/` submodule:
+On an x86_64 Linux machine with Nix, Docker and Docker Compose, from a checkout with its
+`spec/` submodule:
 
 ```sh
 nix --extra-experimental-features 'nix-command flakes' develop .#web --command scripts/preflight-release.sh --dry-run
@@ -24,7 +25,8 @@ nix --extra-experimental-features 'nix-command flakes' develop .#web --command s
 
 It builds the app (`dist/served/` with `SHA256SUMS`), the static relay binary and the images, runs
 the install checks in throwaway containers, prints every artifact with its checksum, and publishes
-nothing. Copy the checkout with `dist/` to the Docker host if it is another machine.
+nothing. Build time depends on the host and its cache. Copy the checkout with `dist/` to the
+Docker host if it is another machine.
 
 ## 2. Start the app (5 minutes)
 
@@ -70,7 +72,7 @@ behind home Wi-Fi or NAT, choose **Behind home Wi-Fi / NAT** instead and follow
    Then start the relay:
 
    ```sh
-   docker compose up -d
+   docker compose up -d --build
    ```
 
    It runs the configuration check first and starts the relay only if `relay.toml` passes;

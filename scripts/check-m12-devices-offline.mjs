@@ -8,7 +8,7 @@
 // without a Farseed tag stay byte-identical. Scripted model, 0 sat, no internet, loopback only.
 // Usage: node scripts/check-m12-devices-offline.mjs (web shell).
 import assert from 'node:assert/strict';
-import {checkTeardowns, delivered, docker, pass, relayBinary, run, teardownCase, withBundleLab} from './bundle-lab.mjs';
+import {checkTeardowns, delivered, docker, pass, relayBinary, relaySession, run, teardownCase, withBundleLab} from './bundle-lab.mjs';
 
 const servers = {alpha: {target: 'alpha-lab:22'}, beta: {target: 'beta-lab:22'}};
 const install = 'Install and configure these selected tools';
@@ -59,7 +59,7 @@ await withBundleLab('m12-devices-offline', async lab => {
   const task = name => page.evaluate(lab.taskFor(name, install));
   const offline = (browser, value) => browser.call('Network.emulateNetworkConditions',
     {offline: value, latency: 0, downloadThroughput: -1, uploadThroughput: -1}, browser.sessionId);
-  const sessionsTo = server => relay.relay.lines.filter(line => line.includes('session start ') && line.includes(` target=${server.target} `)).length;
+  const sessionsTo = server => relay.relay.lines.filter(line => relaySession(line, 'start', keys.relay_pubkey, server.target, 'reverse')).length;
   const write = (browser, selector, value) => browser.invoke((selector, value) => {
     const field = document.querySelector(selector);
     field.value = value;

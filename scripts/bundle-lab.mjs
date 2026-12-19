@@ -18,6 +18,16 @@ export const delivered = 'Delivered (service and TCP checks only)';
 const label = 'org.farseed.dev-lab';
 const passphrase = 'bundle relay lab vault';
 
+// Match the complete audit record, including the full client identity and timestamps.
+export function relaySession(line, kind, client, target, route) {
+  const record = /^farseed-relay: session (start|end) client=([a-f0-9]{64}) target=(\S+) route=(direct|reverse) start=(\d+)(?: end=(\d+) up=(\d+) down=(\d+))?$/.exec(line);
+  if (!record) return false;
+  const [, phase, key, destination, via, start, end, up, down] = record;
+  return phase === kind && key === client && destination === target && via === route &&
+    Number(start) > 0 && (kind === 'start' ? end === undefined :
+      Number(end) >= Number(start) && Number(up) > 0 && Number(down) > 0);
+}
+
 export const pass = message => console.log(`PASS ${message} [${Math.round(performance.now() / 1000)}s]`);
 
 export function run(program, args, {input, timeout = 60000} = {}) {

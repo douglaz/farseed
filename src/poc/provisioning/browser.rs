@@ -107,6 +107,16 @@ impl Drop for Active {
 
 #[wasm_bindgen]
 pub async fn provider_configure(bytes: js_sys::Uint8Array, origin: String) -> String {
+    if !cfg!(feature = "tracer") {
+        bytes.fill(0, 0, bytes.length());
+        return crate::worker::local()
+            .lock()
+            .await
+            .report(Some(
+                "Entering an existing provider account is unavailable.",
+            ))
+            .to_string();
+    }
     let mut secret = Zeroizing::new(bytes.to_vec());
     bytes.fill(0, 0, bytes.length());
     let result = async {

@@ -12,7 +12,9 @@ From the repository root, with the release relay binary and the served bundle in
 mkdir -p dist/release && install -m 0755 "$(nix build .#farseed-relay-static --no-link --print-out-paths)/bin/farseed-relay" dist/release/farseed-relay-x86_64-linux
 cd packaging/docker
 printf 'FARSEED_DOMAIN=app.example.org\nFARSEED_TLS=you@example.org\n' > .env
-cp relay.toml.example relay.toml   # fill in the browser and connector keys; chmod 644
+cp relay.toml.example relay.toml
+docker compose up -d --build app
+# Follow QUICKSTART.md to enroll the phone and add a server route to relay.toml.
 docker compose up -d --build
 docker compose run --rm relay-check   # the configuration check alone
 ```
@@ -24,7 +26,10 @@ alone, before `relay.toml` has a browser key. After a change to `relay.toml`, ru
 
 `FARSEED_TLS` is an email address for automatic certificates, or a certificate and key path inside
 the app container (`/certs/cert.pem /certs/key.pem`) for one you already have. Ports 80 and 443
-must reach the host; `FARSEED_HTTP_PORT`, `FARSEED_HTTPS_PORT` and `FARSEED_BIND` move them.
+are published on all IPv4 interfaces by default. `FARSEED_HTTP_PORT`, `FARSEED_HTTPS_PORT`
+and `FARSEED_BIND` control those bindings. For ARM64, set
+`FARSEED_RELAY_BINARY=dist/release/farseed-relay-aarch64-linux` in `.env`. The `relay-check`
+service builds the image used by both relay services.
 
 | File | What it is |
 | --- | --- |

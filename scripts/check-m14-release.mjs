@@ -1,10 +1,8 @@
 // The v1.0 release gate (M14): the artifacts a self-hoster installs and how they install, all on
 // loopback and in disposable containers, publishing nothing.
 //   node scripts/check-m14-release.mjs           every section (the full gate)
-//   node scripts/check-m14-release.mjs --quick   the blocking part, under two minutes once a full run
-//                                                prepared the page build, the static relay and the images:
-//                                                every install and pairing, without the rebuilds, the
-//                                                source archive and the PKGBUILD
+//   node scripts/check-m14-release.mjs --quick   fast matrix using a served bundle and a
+//                                                fixture build recorded by the serve wrapper
 //   node scripts/check-m14-release.mjs --clean   remove the images this check builds
 // Sections run in the order of `sections` below; each prints PASS lines. Run it in the web shell.
 // M14_SECTIONS="name,name" runs only those sections (for working on one of them).
@@ -138,7 +136,12 @@ let pagePrepared = quick;
 async function pairingSmoke(lab, machine, relayUrl, letIn, label) {
   const serve = ['--public-relay-url', relayUrl, ...(pagePrepared ? ['--no-build'] : [])];
   pagePrepared = true;
-  const {page, keys} = await lab.openPage(machine, '1', {gate: true, serve});
+  const {page, keys} = await lab.openPage(machine, '1', {gate: true, serve}).catch(error => {
+    if (!quick) throw error;
+    throw Error('--quick requires dist/served and a current recorded fixture build. Run ' +
+      'scripts/build-web.sh served and node scripts/check-serve-options.mjs in the web shell, ' +
+      'or run check-m14-release.mjs without --quick.', {cause: error});
+  });
   await page.evaluate('navigator.clipboard.writeText = async text => { window.copiedText = text; }');
   assert.equal(await page.evaluate("document.querySelector('#tau-poc-relay').value"), relayUrl);
   await letIn(keys.relay_pubkey);
@@ -277,6 +280,12 @@ async function compose() {
       return result.stdout;
     };
     try {
+      const services = JSON.parse(composeRun(['config', '--format', 'json'])).services;
+      assert.equal(services['relay-check'].image, services.relay.image);
+      assert.ok(services['relay-check'].build && !services.relay.build, 'the relay image is built once');
+      assert.equal(services.relay.depends_on['relay-check'].condition, 'service_completed_successfully');
+      assert.equal(services.relay.network_mode, 'service:app');
+      assert.ok(!services.relay.ports, 'only the app publishes ports');
       // Built here under the fixed tags, not by compose: a compose build labels the image with its
       // project name, so every run would leave the previous images behind untagged.
       for (const [image, dockerfile] of [[images.relay, 'relay.Dockerfile'], [images.app, 'app.Dockerfile']]) {

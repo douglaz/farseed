@@ -777,6 +777,23 @@ fn check_config_accepts_a_sound_setup_and_names_each_fault() {
         );
     }
 
+    // Direct starts and automatic restarts run the same validation before binding a socket.
+    write("");
+    let mut child = Serve(
+        Command::new(env!("CARGO_BIN_EXE_farseed-relay"))
+            .args(["serve", "--config"])
+            .arg(&path)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(child.0.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.contains("no [[client]] is listed"), "{line}");
+    assert_eq!(child.0.wait().unwrap().code(), Some(2));
+
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
     let (status, error) = write(&routes);
     assert_eq!(status, Some(2));

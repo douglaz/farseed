@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {chmod} from 'node:fs/promises';
 import {parsePairingCode} from '../www/ui/pairing.js';
-import {delivered, docker, pass, relayBinary, withBundleLab} from './bundle-lab.mjs';
+import {delivered, docker, pass, relayBinary, relaySession, withBundleLab} from './bundle-lab.mjs';
 import {machineHostKey} from './serve-options.mjs';
 
 const target = 'home-lab:22';
@@ -57,7 +57,8 @@ await withBundleLab('m5-bundle', async lab => {
   await page.tap('#m4-open-server');
   await page.screen('machine-detail');
   assert.deepEqual(await lab.toolPills(), {hermes: 'service', openclaw: 'service', 'claude-code': 'cli', codex: 'cli', antigravity: 'cli'});
-  assert.ok(relay.lines.some(line => line.includes(`target=${target} route=reverse`)) && !relay.lines.some(line => line.includes(' route=direct')));
+  await relay.next(line => relaySession(line, 'end', relayKeys.relay_pubkey, target, 'reverse'));
+  assert.ok(!relay.lines.some(line => line.includes(' route=direct')));
   pass('the bundle installed over the reverse relay and machine-detail shows each tool verified by service or version check');
 
   for (const [fault, question] of [['break-config', /names an invalid model/], ['break-service', /hermes\.service is stopped/]]) {
