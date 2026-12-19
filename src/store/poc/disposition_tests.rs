@@ -27,6 +27,11 @@ fn report_rerun_admission_preserves_exact_matching() {
     const COMMAND: &str = "install-example-service";
     const CLIPPED: &str = "example-service before continuing";
     let prefix = "x".repeat(PAGE_STREAM_CHARS - "example-service".len());
+    // Every journal record carries this wrapper text, so holding it collides with the journal.
+    let wrapper = format!(
+        "\"journal_version\":{}",
+        crate::store::journal::JOURNAL_VERSION
+    );
     for (holding, refusal, command, excerpt) in [
         (
             "unrelated-fixture-holding",
@@ -53,7 +58,7 @@ fn report_rerun_admission_preserves_exact_matching() {
             format!("{prefix}example-service"),
         ),
         (
-            "\"journal_version\":4",
+            wrapper.as_str(),
             Some(crate::poc::wait::TASK_BOUNDARY),
             COMMAND,
             format!("{prefix}example-service"),

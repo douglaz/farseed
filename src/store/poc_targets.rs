@@ -765,6 +765,8 @@ impl<S: Storage + Clone> Store<S> {
         let mut provider_account_records = 0;
         let mut provider_account_contains = false;
         let mut account_contains = false;
+        let mut operator_key_records = 0;
+        let mut operator_key_contains = false;
         let mut mint_names = Vec::new();
         for number in 0..self.next {
             let bytes = self.storage.read(&number.to_string()).await?;
@@ -807,6 +809,10 @@ impl<S: Storage + Clone> Store<S> {
                 } else {
                     contains |= encoded.contains(needle);
                 }
+            } else if let Event::OperatorKey { credential } = &event {
+                // The record is the key's own typed custody field (`twr-tbj`) and has no other.
+                operator_key_records += 1;
+                operator_key_contains |= !needle.is_empty() && credential.as_str() == needle;
             } else if let Event::PocProviderAccount(account) = &event {
                 provider_account_records += 1;
                 provider_account_contains |= !needle.is_empty() && account.key.0.as_str() == needle;
@@ -827,8 +833,9 @@ impl<S: Storage + Clone> Store<S> {
         }
         // A provider key carried by another account's field is still a leak.
         contains |= provider_account_contains && account_contains;
+        contains |= operator_key_contains && (provider_account_contains || account_contains);
         Ok(
-            json!({"contains":contains,"provider_account_records":provider_account_records,"provider_account_contains":provider_account_contains,"account_records":account_records,"account_contains":account_contains,"mint_names":mint_names,"records":self.next,"provider_protection":provider_protection,"procurement_counts":procurement_counts,"poc_pauses":poc_pauses,"poc_requests":poc_requests,"dispositions":self.dispatch.dispositions.len(),"machines":self.allocation().next_unused().machines,"passes":self.allocation().next_unused().passes,"targets":self.poc_targets.len()}),
+            json!({"contains":contains,"provider_account_records":provider_account_records,"provider_account_contains":provider_account_contains,"account_records":account_records,"account_contains":account_contains,"operator_key_records":operator_key_records,"operator_key_contains":operator_key_contains,"mint_names":mint_names,"records":self.next,"provider_protection":provider_protection,"procurement_counts":procurement_counts,"poc_pauses":poc_pauses,"poc_requests":poc_requests,"dispositions":self.dispatch.dispositions.len(),"machines":self.allocation().next_unused().machines,"passes":self.allocation().next_unused().passes,"targets":self.poc_targets.len()}),
         )
     }
 }
