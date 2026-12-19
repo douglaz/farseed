@@ -211,6 +211,13 @@ pub(crate) async fn configure(
     Ok(())
 }
 
+/// Lends the operator's key to one conversation turn; it never leaves this worker.
+pub(crate) fn with_operator_key<T>(
+    use_key: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
+    KEY.with_borrow(|key| use_key(&key.as_ref().ok_or("inference key missing")?.0))
+}
+
 pub(crate) fn held_key() -> Option<InferenceAccountCredential> {
     KEY.with_borrow(|key| {
         key.as_ref()

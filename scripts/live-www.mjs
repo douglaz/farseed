@@ -11,7 +11,7 @@ const types = new Map(Object.entries({
 }));
 
 export function fixtureAssetType(file) {
-  if (!/^(index\.html|boot\.js|worker\.js|styles\.css|app\.webmanifest|icon\.svg|apple-touch-icon\.png|ui\/(?:workspace|goals|pairing|recipes)\.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)) return null;
+  if (!/^(index\.html|boot\.js|worker\.js|styles\.css|app\.webmanifest|icon\.svg|apple-touch-icon\.png|ui\/(?:workspace|goals|pairing|recipes|voice)\.js|speech\/[a-z-]+\.js|pkg\/[a-zA-Z0-9_.-]+)$/.test(file)) return null;
   return types.get(extname(file)) ?? 'application/octet-stream';
 }
 

@@ -35,6 +35,11 @@ pub const MAX_INDEX: u32 = 0x7fff_ffff;
 /// (`tests/vectors/README.md`).
 const ENGLISH: &str = include_str!("bip39-english.txt");
 
+/// The word list in its file order, which is sorted, so callers can binary-search it.
+pub(crate) fn english_words() -> Vec<&'static str> {
+    ENGLISH.lines().collect()
+}
+
 /// A role of credential format v1's role table. Role 5, the derived vendor identity, does not
 /// exist: `SEC-5` row 22 is "not derivable today".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,6 +13,7 @@ import {digest, publicIdentity, verifyRequest, acceptRequest, IdenticalReplay, f
 import {banner, closeBrowser, fixtureAddresses, localBrowserDirectory, localBrowserFlags, requireFixtureExit, serveLocalLink, stopFixture} from './local-fixture.mjs';
 import {OptionError, ed25519Line, machineHostKey, parseServeOptions} from './serve-options.mjs';
 import {MODEL_SCRIPT_BYTES, ModelScriptError, parseModelScript} from './model-script.mjs';
+import {CONVERSATION_SCRIPT_BYTES, ConversationScriptError, conversationResponse, fixedConversationReply, isConversation, lastUserText, parseConversationScript} from './conversation-replies.mjs';
 import {creditId, defaultKey, fixtureCredit} from './credit-page.mjs';
 import {fixtureAssetType, readLiveAsset} from './live-www.mjs';
 import {distroReply} from './distro-replies.mjs';
@@ -50,6 +51,17 @@ const credit = serveCredit ? fixtureCredit({standIn: true}) : null;
 const CREDIT_INVOICE_SECONDS = 900, CREDIT_USD_PER_SAT = 0.001;
 if (credit) credit.state.invoiceLifetime = CREDIT_INVOICE_SECONDS;
 const creditModelRequests = {};
+// The placed voice tree (`scripts/build-web.sh voice`): only the files its manifest lists are served.
+let voiceManifest;
+const voiceTypes = {'.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json',
+  '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8'};
+async function voiceAsset(name) {
+  voiceManifest ??= readFile('dist/voice/manifest.json', 'utf8')
+    .then(text => new Set(JSON.parse(text).files.map(file => file.path)), () => new Set());
+  if (!(await voiceManifest).has(name)) return null;
+  const data = await readFile(join('dist/voice', name));
+  return {data, type: voiceTypes[name.slice(name.lastIndexOf('.'))] ?? (name.endsWith('COPYING') ? 'text/plain; charset=utf-8' : 'application/octet-stream')};
+}
 let creditServer = null;
 if (machineSsh) {
   // The page's own host-key rule, before anything starts: a key it would refuse never gets published.
@@ -356,6 +368,8 @@ qualification: try {
     console.log(`Fixture wrote the registered SSH public key to ${path}`);
   };
   let modelScript = null;
+  let conversationScript = null;
+  let conversationRequests = 0;
   let creditHandler;
   const pageCaller = origin => typeof origin === 'string' && (origin === pageOrigin || origin === publicPageOrigin);
   const providerHandler=async(req,res)=>{
@@ -382,10 +396,35 @@ qualification: try {
           console.log(`Fixture model request refused: credit key ${creditKey._id} was deleted`);
           res.writeHead(401,{'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'API key expired'}}));return;
         }
-        check(creditKey||req.headers.authorization==='Bearer '+inference,'inference fixture authorization');
         const request=JSON.parse(body);const encoded=JSON.stringify(request);
+        // A conversation turn has no session to mint a key for: it may use the credit account's own key.
+        const accountKey=serveCredit&&isConversation(request)&&req.headers.authorization==='Bearer '+defaultKey;
+        check(creditKey||accountKey||req.headers.authorization==='Bearer '+inference,'inference fixture authorization');
         const creditSecrets=serveCredit?[creditId,defaultKey,...credit.state.keys.map(key=>key.api_key)]:[];
         for(const value of [secret,other,...authForms,...creditSecrets,...(scenario==='relay-deployment'?relayForms:[])])check(!encoded.includes(value),'no provider or deployment relay credential in model context');
+        if (isConversation(request)) {
+          conversationRequests++;
+          const holder = accountKey ? 'the credit account key' : creditKey ? `credit key ${creditKey._id}` : 'the synthetic inference key';
+          console.log(`Fixture conversation request ${conversationRequests} with ${holder}: ${JSON.stringify(lastUserText(request).slice(0, 160))}`);
+          let reply = fixedConversationReply(request);
+          if (conversationScript) {
+            reply = conversationScript.replies[conversationScript.next];
+            if (!reply) {
+              console.log('Fixture conversation script exhausted; conversation request refused');
+              res.writeHead(409, {'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'the fixture conversation script is exhausted'}}));
+              return;
+            }
+            conversationScript.next++;
+            console.log(`Fixture conversation script reply ${conversationScript.next} of ${conversationScript.replies.length}: ${reply.refuse ? 'refuse ' + reply.refuse : reply.proposed_action ?? 'speak'}`);
+          }
+          if (reply.refuse === 'credit') {
+            // The credit ran out: the balance reads zero and the model refuses payment.
+            if (serveCredit) credit.state.balance = 0;
+            res.writeHead(402, {'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'insufficient balance'}}));return;
+          }
+          if (reply.refuse === 'down') {res.writeHead(503, {'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'unavailable'}}));return;}
+          res.setHeader('Content-Type','application/json');res.end(JSON.stringify(conversationResponse(reply)));return;
+        }
         if(creditKey){creditModelRequests[creditKey._id]=(creditModelRequests[creditKey._id]??0)+1;console.log(`Fixture model request ${creditModelRequests[creditKey._id]} with credit key ${creditKey._id}`);}
         const proposing=request.tools.length===1&&request.tools[0].function.name==='propose_declaration';
         let tool,argumentsValue;
@@ -656,6 +695,31 @@ if (${readinessCase}) {
         console.log(`Fixture model script set: ${replies.length} replies (${replies.map(reply => reply.tool).join(', ')})`);
         answer(200, {accepted:replies.length});return;
       }
+      // The conversation's script: the same access rule as the model script control.
+      if (serving && req.method === 'POST' && req.url === '/fixture-conversation-script') {
+        const answer = (status, value) => res.writeHead(status, {'Content-Type':'application/json'}).end(JSON.stringify(value));
+        if (req.headers.origin !== pageOrigin) {answer(403, {error:'the page origin is required'});return;}
+        if (!/^application\/json(;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) {
+          answer(415, {error:'the script is application/json'});return;
+        }
+        const chunks = [];let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 16 * CONVERSATION_SCRIPT_BYTES) {req.destroy();return;}
+          if (size <= CONVERSATION_SCRIPT_BYTES) chunks.push(chunk);
+        }
+        try {
+          const replies = parseConversationScript(size > CONVERSATION_SCRIPT_BYTES ? Buffer.alloc(CONVERSATION_SCRIPT_BYTES + 1) : Buffer.concat(chunks));
+          conversationScript = {replies, next: 0};
+          console.log(`Fixture conversation script set: ${replies.length} replies`);
+          answer(200, {accepted: replies.length});
+        } catch (error) {
+          if (!(error instanceof ConversationScriptError)) throw error;
+          console.log(`Fixture conversation script refused: ${error.message}`);
+          answer(400, {error: error.message});
+        }
+        return;
+      }
       if (localJourney && req.method === 'GET' && req.url === '/fixture-payment.js') {
         res.setHeader('Content-Type','text/javascript');
         res.end(`document.querySelector('#fixture-pay').addEventListener('click', async event => {
@@ -673,6 +737,16 @@ if (${readinessCase}) {
         res.setHeader('Content-Type','application/json');res.end(JSON.stringify({...fixtureSettings,...(useDeploymentRelay?{relay_key:deploymentRelay}:{})}));return;
       }
       if(req.url==='/credential-trap'){errors.push('redirect reached credential trap');res.writeHead(400).end();return;}
+      const requested = new URL(req.url, 'https://fixture.invalid').pathname;
+      if (requested.startsWith('/voice/')) {
+        // Voice assets come only from the placed `dist/voice` tree, and only the files its
+        // manifest lists. Every request is logged, so a check can count what was fetched.
+        const asset = await voiceAsset(requested.slice('/voice/'.length));
+        console.log(`Fixture voice request GET ${requested} ${asset ? 200 : 404}`);
+        if (!asset) {res.writeHead(404).end();return;}
+        res.setHeader('Content-Type', asset.type);res.setHeader('Cache-Control', 'no-store');res.end(asset.data);return;
+      }
+      if (requested.startsWith('/speech/')) console.log(`Fixture voice request GET ${requested}`);
       let file, data, contentType;
       if (liveWww) {
         const asset = await readLiveAsset(req.url);

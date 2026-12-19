@@ -75,6 +75,20 @@ pub(crate) fn held_key() -> Option<SessionInferenceKey> {
 pub(crate) fn key_present() -> bool {
     SESSION_KEY.with_borrow(Option::is_some)
 }
+/// Lends the credit account's own key to one conversation turn, which has no session to mint a
+/// capped key for. It goes only to the selected credit configuration and never leaves this
+/// worker; the prepaid balance is its limit.
+pub(crate) fn with_account_key<T>(
+    store: &crate::store::Store<crate::store::opfs::Opfs>,
+    use_key: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
+    let account = store.credit_account().ok_or(ACCOUNT_FAILED)?;
+    use_key(&account.default_key.0)
+}
+/// A fresh balance read, recorded in the store as every read is.
+pub(crate) async fn balance_now() -> Result<f64, String> {
+    read_balance(&Fence::new(None)?).await
+}
 pub(crate) fn retry_mint(session: &str) {
     MINT_FAILURE.with_borrow_mut(|failures| failures.remove(session));
 }

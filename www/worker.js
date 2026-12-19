@@ -7,6 +7,7 @@ import { deployment_configure, provider_configure, provider_key_is_set, provider
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
 import { poc_held, poc_devices } from './pkg/tau_web.js';
+import { conversation_turn } from './pkg/tau_web.js';
 
 const unlockNow = performance.now.bind(performance);
 // Marks belong to one unlock request and are passed explicitly, so a request that interleaves
@@ -501,6 +502,20 @@ onmessage = async ({ data: envelope }) => {
     const erased = !retirementRequested && await erase_closed_vault();
     // After erasing, a new worker opens the empty directory.
     postMessage({vault_erased: erased});
+    return;
+  }
+  if (data.conversation) {
+    // A conversation turn carries text and its in-memory transcript: never a key or a command.
+    const request = data.conversation;
+    if (!exactMembers(request, ['turn', 'request']) || typeof request.request !== 'string' ||
+        !request.turn || typeof request.turn !== 'object') return;
+    const generation = publication_generation();
+    if (retirementRequested) return;
+    let result;
+    try { result = JSON.parse(await conversation_turn(JSON.stringify(request.turn))); }
+    catch { result = {error: 'down', lost: 'down'}; }
+    if (retirementRequested || generation !== publication_generation()) return;
+    postMessage({conversation: {...result, request: request.request}});
     return;
   }
   if (data.server_list === true) {

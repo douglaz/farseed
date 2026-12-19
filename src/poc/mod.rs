@@ -1,5 +1,13 @@
 pub(crate) mod check_batch;
 pub mod completion;
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        dead_code,
+        reason = "conversation turns are sent by the browser worker"
+    )
+)]
+pub mod conversation;
 pub mod devices;
 pub mod files;
 #[cfg(target_arch = "wasm32")]
