@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(super) struct State {
     pub account: Option<InferenceAccountCredential>,
+    /// Operator keys kept as held values only (`twr-tbj`), in entry order, without repeats.
+    pub(super) operator_keys: Vec<InferenceAccountCredential>,
     calls: BTreeMap<u64, Call>,
     mints_by_session: BTreeMap<String, u64>,
     unresolved_completions: BTreeMap<String, usize>,
@@ -51,8 +53,41 @@ impl<S: Storage> Store<S> {
         self.apply_inference(number, &event)
     }
 
+    /// Keep an operator inference key in the vault as a held value (`twr-tbj`). After a reload
+    /// the worker no longer has the key until it is entered again, while recovery already reads
+    /// command output; the kept copy protects that output. Requests use only the entered key.
+    pub async fn hold_operator_key(&mut self, key: &[u8]) -> Result<(), String> {
+        if self
+            .inference
+            .operator_keys
+            .iter()
+            .any(|held| held.0.as_slice() == key)
+        {
+            return Ok(());
+        }
+        let event = Event::OperatorKey {
+            credential: text_credential(key)?.into(),
+        };
+        let number = self.commit(&event).await?;
+        self.apply_inference(number, &event)
+    }
+
     pub(super) fn apply_inference(&mut self, number: u64, event: &Event) -> Result<(), String> {
         match event {
+            Event::OperatorKey { credential } => {
+                text_credential(credential.as_bytes())?;
+                if self
+                    .inference
+                    .operator_keys
+                    .iter()
+                    .any(|held| held.0.as_slice() == credential.as_bytes())
+                {
+                    return Err("repeated operator key record".into());
+                }
+                self.inference
+                    .operator_keys
+                    .push(InferenceAccountCredential(credential.as_bytes().to_vec()));
+            }
             Event::InferenceAccount { credential } => {
                 if self.inference.account.is_some() {
                     return Err("second inference account credential".into());

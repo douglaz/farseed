@@ -8,9 +8,17 @@ pub(super) struct Journal<E> {
     pub event: E,
 }
 
+/// The journal version this build writes. 5 is the 1.0 format (`docs/upgrade.md`): version 4 plus
+/// the operator key record. A change an earlier 1.x build cannot read raises it.
+pub(super) const JOURNAL_VERSION: u64 = 5;
+
+/// A vault from a later format is refused before anything is written (`docs/upgrade.md`).
+pub(crate) const NEWER: &str = "This vault was saved by a newer version of Farseed, so this \
+version did not open it. Open it with that version or a later one.";
+
 pub(super) fn journal<E>(event: E) -> Journal<E> {
     Journal {
-        journal_version: 4,
+        journal_version: JOURNAL_VERSION,
         event,
     }
 }
@@ -22,7 +30,9 @@ type PublicBytes<'a> = (Zeroizing<Vec<u8>>, Vec<&'a [u8]>);
 pub(super) fn public_bytes<'a>(event: &'a Event, bytes: &[u8]) -> Result<PublicBytes<'a>, String> {
     let fields: Vec<(&str, &str)> = match event {
         Event::Seed { mnemonic } => vec![("mnemonic", mnemonic)],
-        Event::InferenceAccount { credential } => vec![("credential", credential)],
+        Event::InferenceAccount { credential } | Event::OperatorKey { credential } => {
+            vec![("credential", credential)]
+        }
         Event::PocCreditAccount(account) => vec![
             ("credit_id", &account.credit_id.0),
             ("default_key", &account.default_key.0),
@@ -188,7 +198,10 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {
         None | Some(1 | 3) => {
             return Err(format!("unsupported earlier journal format. {UNCHANGED}"));
         }
-        Some(2 | 4) => (),
+        Some(2 | 4 | JOURNAL_VERSION) => (),
+        Some(version) if version > JOURNAL_VERSION => {
+            return Err(format!("{NEWER} {UNCHANGED}"));
+        }
         Some(_) => return Err(format!("unknown journal version. {UNCHANGED}")),
     }
     let _: Unique = serde_json::from_slice(bytes)

@@ -291,7 +291,12 @@ mod tests {
             (
                 0,
                 br#"{"journal_version":73,"event":{}}"#,
-                "unknown journal version",
+                "saved by a newer version of Farseed",
+            ),
+            (
+                0,
+                br#"{"journal_version":3,"event":{}}"#,
+                "unsupported earlier",
             ),
             (
                 0,

@@ -2028,3 +2028,37 @@ fn protected_late_revoke_failures_preserve_original_identifier_and_unknown_repla
         );
     }
 }
+
+#[test]
+fn operator_key_is_held_after_reopen_before_it_is_entered_again() {
+    let mut s = ready();
+    let key = b"operator-endpoint-key-7781c2";
+    let output = json!({"stdout": "API_KEY=operator-endpoint-key-7781c2"});
+    assert_eq!(s.protect_output(&output).unwrap(), output, "not held yet");
+    block_on(s.hold_operator_key(key)).unwrap();
+    let records = s.records().count();
+    block_on(s.hold_operator_key(key)).unwrap();
+    assert_eq!(s.records().count(), records, "the same key is kept once");
+    // A reload: the worker has no entered key, and recovery reads output first.
+    let reopened = reopen(&s);
+    let protected = reopened.protect_output(&output).unwrap();
+    assert_ne!(protected, output);
+    assert!(
+        !protected
+            .to_string()
+            .contains("operator-endpoint-key-7781c2")
+    );
+    // Only the custody field holds it, and only encrypted at rest.
+    let records = plaintext(&reopened);
+    let kept = records
+        .iter()
+        .filter(|r| r.get("operator_key").is_some())
+        .count();
+    assert_eq!(kept, 1);
+    let files = reopened.storage.files();
+    assert!(
+        !files
+            .values()
+            .any(|b| b.windows(key.len()).any(|w| w == key))
+    );
+}

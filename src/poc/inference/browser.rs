@@ -207,6 +207,8 @@ pub(crate) async fn configure(
         return Err("inference configuration contains protected material".into());
     }
 
+    // Kept before the key is installed, so a refused record leaves nothing half-configured.
+    store.hold_operator_key(&key).await?;
     crate::poc::credit::browser::select_byo();
     freeze();
     REVISION.set(REVISION.get().wrapping_add(1));

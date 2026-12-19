@@ -1,0 +1,59 @@
+# Upgrading through 1.x
+
+Farseed 1.x keeps your vault, your pairings and your restore points across upgrades. This page is
+the contract: the formats a later 1.x build reads, what it does with a format it does not know,
+and the order to upgrade a relay in.
+
+## The formats 1.x keeps
+
+Every 1.x build reads everything an earlier 1.x build wrote. A build that meets a format newer than
+it knows refuses it with a plain message and changes nothing.
+
+| Format | Where it lives | 1.0 | Rule |
+| --- | --- | --- | --- |
+| Vault envelope | `envelope.json` in the browser's private storage | version 1: purpose `local`, PBKDF2-SHA256 with 600,000 iterations, AES-256-GCM wrapped data key | A later envelope version is refused before the passphrase is tried. |
+| Vault journal | numbered records beside the envelope, each AES-256-GCM sealed and chained to the one before | journal format 5 written; formats 2, 4 and 5 read | A record in a later format stops the unlock with "This vault was saved by a newer version of Farseed" and "Data was left unchanged". A change an earlier 1.x build cannot read raises the format. |
+| Pairing code | pasted or scanned when you pair a server | `farseed-pair-v1:` and `farseed-pair-v2:` | Both stay accepted for all of 1.x. |
+| Server list export | `farseed-servers-v1:` text | v1 | Restore checks it against the vault's seed and refuses another vault's list. |
+| Device access request | `farseed-access-v1:` text | v1 | Read by the device that authorizes the new one. |
+| Restore point | `farseed-restore-point-v1` manifests on each server | v1 | Every 1.x build lists, restores and prunes v1 points. |
+| Diagnostic code | `farseed-diag-v1:` text from `pair-machine.sh --check` | v1, 14 fixed fields | Carries no secret; older codes stay readable. |
+| Relay wire | `v1/tcp/<host>/<port>`, `v1/agent`, `v1/agent/session/<id>` and their AUTH | v1 | A 1.x page talks to any 1.x relay. A new wire version would live beside v1, not replace it. |
+| Relay configuration | `relay.toml` | the keys below | Unknown keys are refused, so a key is never silently ignored. New keys are optional with a default. |
+
+`relay.toml` keys in 1.0: `url`, `listen`, `tls_cert`, `tls_key`, `auth_skew_secs` (default 120),
+`max_sessions_per_client` (default 16), `idle_timeout_secs` (default 600), and the tables
+`[[client]]` (`pubkey`, `destinations`), `[[direct]]` (`target`, `address`) and `[[agent]]`
+(`pubkey`, `targets`).
+
+The repository keeps a vault made by the 1.0 release candidate
+(`tests/fixtures/golden-vault-1.0/`). Every later build opens it in `cargo test`
+(`golden_vault_1_0_opens_with_its_records_and_keeps_appending`), and a copy with a later envelope
+or journal format is refused unchanged (`golden_vault_newer_format_is_refused_unchanged_with_a_plain_message`).
+
+## Upgrading the app
+
+Serve the new `dist/served` in place of the old one and check it against its `SHA256SUMS`. Phones
+pick it up on their next load; the vault opens as before. Going back to an older 1.x app is safe
+only if the newer one has not written a record in a newer journal format; if it has, the older app
+refuses the vault unchanged, and the newer app opens it again.
+
+## Upgrading a relay
+
+Because `relay.toml` refuses unknown keys, the order matters:
+
+1. Install the new binary beside the old one (`packaging/install.sh` verifies its checksum first).
+2. Run `farseed-relay check-config --config /etc/farseed-relay/relay.toml` with the new binary.
+   Fix anything it reports before going on; the running relay is untouched.
+3. Restart the service (`systemctl restart farseed-relay`, or `docker compose up -d` for the
+   image). Open sessions end; phones reconnect when you next use them.
+4. A reverse connector reconnects by itself after the relay restarts. Upgrade the connector the
+   same way, in any order relative to the relay.
+
+To roll back, put the previous binary back and restart. The relay keeps no state of its own
+besides `relay.toml`.
+
+## Upgrading a managed server
+
+Nothing to do: Farseed talks to your servers over SSH with recipes it ships, and restore points
+written by an earlier 1.x build stay listed and restorable.

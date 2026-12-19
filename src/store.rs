@@ -345,6 +345,11 @@ pub(crate) enum Event {
     InferenceAccount {
         credential: String,
     },
+    /// An operator inference key, kept only as a held value (`twr-tbj`): output read after a
+    /// reload is checked against it before the key is entered again. Never used for a request.
+    OperatorKey {
+        credential: String,
+    },
     InferenceIntent(crate::inference::Intent),
     InferenceTerminal(crate::inference::Terminal),
     DedicatedReinstall(reinstall::Record),
@@ -370,7 +375,9 @@ impl Drop for Event {
     fn drop(&mut self) {
         match self {
             Event::Seed { mnemonic } => mnemonic.zeroize(),
-            Event::InferenceAccount { credential } => credential.zeroize(),
+            Event::InferenceAccount { credential } | Event::OperatorKey { credential } => {
+                credential.zeroize()
+            }
             _ => {}
         }
     }
@@ -434,6 +441,9 @@ impl Envelope {
     fn parse(bytes: &[u8]) -> Result<Envelope, String> {
         let json: EnvelopeJson =
             serde_json::from_slice(bytes).map_err(|_| "invalid store envelope")?;
+        if json.version > 1 {
+            return Err(journal::NEWER.into());
+        }
         if json.version != 1 {
             return Err(format!("version {}, not 1", json.version));
         }
@@ -1922,6 +1932,9 @@ impl<S: Storage> Store<S> {
         if let Some(account) = &self.inference.account {
             borrowed.push(&account.0);
         }
+        for key in &self.inference.operator_keys {
+            borrowed.push(&key.0);
+        }
         if let Some(account) = &self.credit.account {
             borrowed.push(&account.credit_id.0);
             borrowed.push(&account.default_key.0);
@@ -2171,6 +2184,7 @@ impl<S: Storage> Store<S> {
                 (
                     _,
                     Event::InferenceAccount { .. }
+                    | Event::OperatorKey { .. }
                     | Event::InferenceIntent(_)
                     | Event::InferenceTerminal(_),
                 ) => {
@@ -2593,6 +2607,7 @@ impl<S: Storage> Store<S> {
                 | Event::PocAiKey(_)
                 | Event::PocCreditExposure(_)
                 | Event::InferenceAccount { .. }
+                | Event::OperatorKey { .. }
                 | Event::InferenceIntent(_)
                 | Event::InferenceTerminal(_)
         ) {
@@ -2720,6 +2735,7 @@ impl<S: Storage> Store<S> {
             let metadata = match event {
                 Event::Seed { .. }
                 | Event::InferenceAccount { .. }
+                | Event::OperatorKey { .. }
                 | Event::PocCreditAccount(_) => Value::Null,
                 Event::Procurement(provisioning::Record::EmailEntered { .. }) => Value::Null,
                 Event::PocProviderAccount(account) => {
@@ -7515,3 +7531,6 @@ mod receipt_tests;
 mod lifecycle_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod protected_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod upgrade_tests;
