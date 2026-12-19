@@ -1339,6 +1339,38 @@ const scenarios = {
       'a harness error is shown in plain words, without its raw reason');
     check(q('#m10-load-retry').checkVisibility(), 'the Retry it names is there');
   },
+
+  // twr-xkh51: the assembled page goes back to the worker as a whole, and a hit hides it.
+  pageAggregate({typedEntry, q, send, base, message, posted, expect, check}) {
+    const asked = () => posted().map(sent => sent.request?.page_aggregate).filter(Boolean);
+    send(base());
+    typedEntry('ai-gate', 'a new vault');
+    const first = asked().at(-1);
+    check(first && /^[0-9a-f-]{36}$/.test(first.request) && first.text.length > 0,
+      'an unlocked page sends its assembled text for a whole-page check');
+    const split = document.createElement('p');
+    split.innerHTML = '<span>held-</span><span title="value">split</span>';
+    document.getElementById('tau-poc').append(split);
+    send(base());
+    check(asked().length === 1, 'one check is in flight at a time');
+    message({page_aggregate: {request: 'not-the-request', clean: false}});
+    check(!document.body.dataset.withheld, 'an answer to another request changes nothing');
+    message({page_aggregate: {request: first.request, clean: false}});
+    check(document.body.dataset.withheld === 'aggregate' && q('#m14-withheld').checkVisibility() &&
+      !document.getElementById('tau-poc').checkVisibility(), 'a hit hides the page and says why');
+    const second = asked().at(-1);
+    check(asked().length === 2 && second.text.includes('held-valuesplit'),
+      'the change made meanwhile is checked next, joined across parts and attributes');
+    split.remove();
+    message({page_aggregate: {request: second.request, clean: true}});
+    send(base());
+    const third = asked().at(-1);
+    check(asked().length === 3 && !third.text.includes('held-split'), 'a changed page is checked again');
+    message({page_aggregate: {request: third.request, clean: true}});
+    check(!document.body.dataset.withheld && !q('#m14-withheld').checkVisibility() &&
+      document.getElementById('tau-poc').checkVisibility(), 'a clean page shows again');
+    expect('home', 'the page is back where it was');
+  },
 };
 
 // ---------------------------------------------------------------------------------------------

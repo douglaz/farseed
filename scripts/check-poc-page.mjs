@@ -1017,6 +1017,15 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   check(counts.terminals===(name==='publication'?3:2)&&counts.launches===(name==='publication'?3:2)&&counts.collectable===0,'response boundary retains exactly the original job and any completed harness read');
   const before=await evaluate('fixtureReports.length');await configure(attempted.at(-1));await wait(`fixtureReports.length>${before}`);
   check(await evaluate(`!fixtureReports.at(-1).store_error && document.querySelector('#tau-poc-key-status').textContent==='Key set.'`),'same configuration succeeds after final release');
+  if(name==='first-key'){
+    const reconfigure=async()=>{const before=await evaluate('fixtureReports.length');await configure(attempted.at(-1));await wait(`fixtureReports.length>${before}`);};
+    await invoke(key=>{const probe=document.createElement('p');probe.id='m14-aggregate-probe';probe.append(document.createElement('span'),document.createElement('span'));probe.firstChild.textContent=key.slice(0,9);probe.lastChild.title=key.slice(9);document.getElementById('tau-poc').append(probe);},attempted.at(-1));
+    await reconfigure();
+    check(await wait(`document.body.dataset.withheld==='aggregate' && !document.querySelector('#tau-poc').checkVisibility() && document.querySelector('#m14-withheld').checkVisibility()`),'the real worker finds a held key split across page parts and the page hides');
+    await invoke(()=>document.getElementById('m14-aggregate-probe').remove());
+    await reconfigure();
+    check(await wait(`!document.body.dataset.withheld && document.querySelector('#tau-poc').checkVisibility() && !document.querySelector('#m14-withheld').checkVisibility()`),'the page shows again once the assembled page passes');
+  }
   if(['first-key','first-key-checks'].includes(name)){
     const saved=await evaluate('fixtureReports.at(-1).tasks[0]');
     await resume();await actionComplete();
