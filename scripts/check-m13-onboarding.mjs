@@ -7,17 +7,19 @@
 // server check, pasted back, names the same cause. Scripted responses, 0 sat, loopback only.
 // Usage: node scripts/check-m13-onboarding.mjs [--quick] (web shell).
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {execFile, spawnSync} from 'node:child_process';
 import {chmod, mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
 import {createServer as createHttpsServer} from 'node:https';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
+import {promisify} from 'node:util';
 import {checkTeardowns, pass, relayBinary, root, runCheck, teardownCase, withBundleLab} from './bundle-lab.mjs';
 import {parseDiagCode, table} from '../www/ui/diagnostics.js';
 
 const docker = ['--host', 'unix:///var/run/docker.sock'];
 const alphaTarget = 'alpha-lab:22', betaTarget = 'beta-lab:22';
 const quick = process.argv.length === 3 && process.argv[2] === '--quick';
+const exec = promisify(execFile);
 // What a person must never see on a failure: the harness's own words or a raw relay reason.
 const raw = /Harness failed|harness|refused the connection|websocket|transport or authentication|pending call|\b(?:pace|dial|AUTH)\b|Refusal|close code/;
 
@@ -384,31 +386,35 @@ await withBundleLab('m13-onboarding', async lab => {
   await writeFile(join(bin, 'date'), `#!/bin/sh\ncase "$*" in *-d*) exec ${realDate} "$@" ;; *+%s*) exec ${realDate} -u -d "@$(( $(${realDate} -u +%s) + 3600 ))" +%s ;; esac\nexec ${realDate} "$@"\n`);
   await chmod(join(bin, 'sudo'), 0o755);
   await chmod(join(bin, 'date'), 0o755);
-  const hostCheck = (...args) => {
-    const result = spawnSync('sh', [join(root, 'scripts/pair-machine.sh'), '--check', '--relay', relay.url, ...args],
-      {encoding: 'utf8', timeout: 60000, env: {...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: scratch}});
-    assert.ok([0, 1].includes(result.status), result.stderr);
-    return parseDiagCode(/^farseed-diag-v1:\S+$/m.exec(result.stdout)[0]);
+  const hostCheck = async (...args) => {
+    const {stdout} = await exec('sh', [join(root, 'scripts/pair-machine.sh'), '--check', '--relay', relay.url, ...args],
+      {encoding: 'utf8', timeout: 60000, env: {...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: scratch}})
+      .catch(error => { if (error.code === 1) return error; throw error; });
+    return {stdout, diag: parseDiagCode(/^farseed-diag-v1:\S+$/m.exec(stdout)[0])};
   };
   const good = parseDiagCode(codes.healthy);
   const pasteRelayFact = (facts, cause, description) =>
     pasted('farseed-diag-v1:' + Buffer.from(JSON.stringify({...good, ...facts})).toString('base64url'), cause, description);
-  const cert = hostCheck();
+  const {diag: cert} = await hostCheck();
   assert.equal(cert.tls, 'cert');
   await pasteRelayFact({tls: cert.tls}, 'relay-certificate', 'untrusted relay certificate');
-  const skewed = hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
+  const {diag: skewed} = await hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
   assert.equal(skewed.tls, 'ok');
   assert.ok(Math.abs(skewed.clock - 3600) <= 5, `clock ${skewed.clock}`);
   await relay.stopRelay();
-  const down = hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
+  const {diag: down} = await hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
   assert.equal(down.tls, 'unreachable');
   // A proxy still answering for the stopped relay, with its certificate and a 502.
   const proxy = createHttpsServer({key: await readFile(join(lab.scratch, 'relay-key.pem')), cert: await readFile(join(lab.scratch, 'relay-cert.pem'))},
     (request, response) => { response.writeHead(502); response.end(); });
   await new Promise(done => proxy.listen(new URL(relay.url).port, '127.0.0.1', done));
-  const proxied = hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
-  await new Promise(done => proxy.close(done));
-  assert.equal(proxied.tls, 'unreachable', 'a proxy’s 502 is not the relay');
+  try {
+    const proxied = await hostCheck('--ca-file', join(lab.scratch, 'relay-cert.pem'));
+    assert.match(proxied.stdout, /answered HTTP 502/);
+    assert.equal(proxied.diag.tls, 'unreachable', 'a proxy’s 502 is not the relay');
+  } finally {
+    await new Promise(done => proxy.close(done));
+  }
   await relay.restartRelay();
   await pasteRelayFact({clock: skewed.clock}, 'clock', 'clock skew');
   await pasteRelayFact({tls: down.tls}, 'relay-unreachable', 'stopped relay');
