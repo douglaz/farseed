@@ -28,10 +28,29 @@ explicitly typed byte fields. Output text is never interpreted as another JSON d
 literal, hex, percent escapes or base64. Encoded, partial and transformed copies pass. The final
 inference request body retains its exact held-credential check.
 
+Operator inference keys entered for an own endpoint are also kept in the vault, encrypted, as held
+values only (`twr-tbj`). After a reload the worker no longer has the entered key, while recovery
+already reads command output; the kept copy protects that output from unlock on. Requests still use
+only the key entered in the running worker, so a reload still asks for it again.
+
+Kept page bodies follow the holdings (`twr-uyd`). Every report and every task or delivery details
+reply carries a holdings stamp: a local ordinal that advances whenever the complete held inventory
+changes, computed on each publication with no cache. The page draws a kept details body only while
+its stamp is not older than the newest report's, and reads it again under the current holdings
+otherwise. Only the ordinal crosses to the page.
+
+The assembled page is checked as a whole (`twr-xkh51`). After each render the page sends its
+rendered text and attribute values, in document order with no separator, to the worker, which
+answers only whether a held value appears. A held value that only forms where the page joins
+separate parts (a heading and an attribute, adjacent text nodes) hides the app's content and drops
+kept details until a later assembled page passes. The check runs after drawing, so such a value can
+be on screen for the moment before the answer arrives (release notes, known limits).
+
 Matches produce visible markers. A marker collision or final serialization hit withholds output. There is no protection-work guard, decoding-depth pause, clean-record
 memo or protection warm-up.
 
-Journal writes remain version 4 and reads accept versions 2 and 4. Earlier provider-protection
+Journal writes are version 5 (version 4 plus the operator key record) and reads accept versions 2,
+4 and 5; a later version is refused unchanged as a vault from a newer Farseed (`docs/upgrade.md`). Earlier provider-protection
 fingerprint records still decode and are ignored. Existing records are neither rewritten nor
 resealed. Plain file transfers and application-key placement retain their existing flows.
 

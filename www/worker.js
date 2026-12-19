@@ -1,7 +1,7 @@
 // The harness worker alone holds the seed and keys. Only the dedicated seed-backup display
 // carries words to the page; re-entry and passphrase buffers are zero-filled by the module.
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
-import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details } from './pkg/tau_web.js';
+import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details, check_page_aggregate } from './pkg/tau_web.js';
 import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
@@ -547,6 +547,16 @@ onmessage = async ({ data: envelope }) => {
       if (!retirementRequested && pageVisible && (task || taskKeys || page || sessions || purchases))
         await publish_task_details(publication_generation(), request.id, request.page, request.machine, request.history, request.request);
     } catch { /* Only the protected publisher may release a reply. */ }
+    return;
+  }
+  if (data.page_aggregate) {
+    // twr-xkh51: the page's assembled text; only whether it holds a held value goes back.
+    const request = data.page_aggregate;
+    if (!exactMembers(request, ['request', 'text']) || typeof request.text !== 'string' ||
+        typeof request.request !== 'string' || request.request.length !== 36) return;
+    let clean = false;
+    try { clean = await check_page_aggregate(request.text); } catch { clean = false; }
+    if (!retirementRequested) postMessage({page_aggregate: {request: request.request, clean: clean === true}});
     return;
   }
   if (data.delivery_details) {

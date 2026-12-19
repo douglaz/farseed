@@ -677,6 +677,53 @@ const render = (store, forceRender = false) => {
   renderProgress(store);
   workspace.render();
   conversation.render();
+  checkPageAggregate(store);
+};
+// twr-xkh51: each publication is checked in the worker before release, and the page then joins
+// parts (headings, attributes, adjacent text). The assembled page is checked again as a whole: its
+// rendered text and attribute values, in document order and with no separator, go back to the worker,
+// which answers only whether a held value appears. A hit hides the app's content and drops kept
+// details until a later assembled page passes. Typed fields and the vault screens are left out.
+let aggregateSent, aggregateRequest, aggregateQueued = false;
+const pageAggregate = () => {
+  const parts = [];
+  const walk = node => {
+    if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
+    if (node.nodeType !== Node.ELEMENT_NODE ||
+        node.matches('input, textarea, select, script, style, template, #tau-store, #tau-seed-backup')) return;
+    for (const attribute of node.attributes) parts.push(attribute.value);
+    for (const child of node.childNodes) walk(child);
+  };
+  const root = document.getElementById('tau-poc');
+  if (root) walk(root);
+  return parts.join('');
+};
+const checkPageAggregate = store => {
+  if (!taskDetailsAvailable(store) || !worker || !document.getElementById('tau-poc')) return;
+  if (aggregateRequest) { aggregateQueued = true; return; }
+  const text = pageAggregate();
+  if (text === aggregateSent) return;
+  aggregateSent = text;
+  aggregateRequest = crypto.randomUUID();
+  worker.postMessage({page_aggregate: {request: aggregateRequest, text}});
+};
+const receivePageAggregate = data => {
+  if (!data || data.request !== aggregateRequest) return;
+  aggregateRequest = undefined;
+  if (data.clean === true) {
+    delete document.body.dataset.withheld;
+    const notice = document.getElementById('m14-withheld');
+    if (notice) notice.hidden = true;
+  } else {
+    document.body.dataset.withheld = 'aggregate';
+    const notice = document.getElementById('m14-withheld');
+    if (notice) notice.hidden = false;
+    clearDetails();
+  }
+  if (aggregateQueued) {
+    aggregateQueued = false;
+    if (taskDetailsStore) checkPageAggregate(taskDetailsStore);
+  }
 };
 
 const progressView = {result: null, rows: new Map(), more: null};
@@ -4269,6 +4316,7 @@ const start = ({quiet = false} = {}) => {
       return;
     }
     if (data.file_download) { receiveFileDownload(data.file_download, current); return; }
+    if (data.page_aggregate) { if (worker === current) receivePageAggregate(data.page_aggregate); return; }
     if (data.task_details) { receiveTaskDetails(data.task_details, current); return; }
     if (typeof data.task_details_unavailable === 'string') { receiveTaskDetails({request: data.task_details_unavailable, error: true}, current); return; }
     if (data.delivery_details) { receiveDeliveryDetails(data.delivery_details, current); return; }

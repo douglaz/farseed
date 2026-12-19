@@ -134,6 +134,7 @@ dialog form button { width: 100%; }
 .focused-approval::before { content: 'Approval needed'; display: block; color: var(--warn); font-weight: 750; }
 body:not([data-screen="home"], [data-screen="ai-gate"], [data-screen="ai-chat"]) #tau-lock { display: none; }
 body[data-screen="vault-create"] #tau-step-store-status { display: none; }
+body[data-withheld] #tau-poc { display: none; }
 body[data-screen="rent-server"]:has(#m4-offer-cards > button) #tau-provider-catalogue { display: none; }
 #tau-provider-progress:empty { display: none; }
 .pay-amount { font-size: 2rem; font-weight: 800; letter-spacing: -.03em; text-align: center; margin: 4px 0 2px; }

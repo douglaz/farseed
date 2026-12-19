@@ -1892,6 +1892,19 @@ pub async fn publish_task_details(
     worker.post_message(&message).is_ok()
 }
 
+/// The page's assembled output, checked as a whole (`twr-xkh51`). Every publication is checked
+/// before release; a held value that only forms where the page joins separate parts (a heading and
+/// an attribute, adjacent text nodes) is caught here, over the page's own rendered text. Only a yes
+/// or no goes back.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn check_page_aggregate(text: String) -> bool {
+    let local = local();
+    let mut writer = local.lock().await;
+    writer
+        .store()
+        .is_none_or(|store| store.check_output_bytes(text.as_bytes()).is_ok())
+}
+
 /// Read one delivery entry or one page of its commands without restoring authority.
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn publish_delivery_details(
