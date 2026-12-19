@@ -178,6 +178,23 @@ impl<S: Storage> Store<S> {
         Ok(safe)
     }
 
+    /// The holdings stamp (`twr-uyd`): a local ordinal that advances whenever the complete
+    /// held inventory changes, seed-derived and binding entries included. Each report and each
+    /// task or delivery details reply the page keeps carries the stamp current at its own
+    /// protection, so the page draws a kept body only while no newer holdings were reported.
+    /// It is computed on every call with no cache, and only the ordinal crosses.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn holdings_stamp(&self) -> Option<u64> {
+        let digest = self.held_credentials().ok()?.custody_digest();
+        let stamp = match self.holdings_protection.get() {
+            Some((stamp, prior)) if prior == digest => return Some(stamp),
+            Some((stamp, _)) => stamp + 1,
+            None => 1,
+        };
+        self.holdings_protection.set(Some((stamp, digest)));
+        Some(stamp)
+    }
+
     /// Refuse exact copies introduced by framing or escaping after field protection.
     pub(crate) fn check_output_bytes(&self, bytes: &[u8]) -> Result<(), String> {
         self.check_output_bytes_with_credentials(bytes, &[])

@@ -271,6 +271,12 @@ async fn publication(
         } else {
             None
         };
+        // The page draws a kept details body only while its stamp is not older (`twr-uyd`).
+        let holdings_stamp = if post {
+            local.store().and_then(|store| store.holdings_stamp())
+        } else {
+            None
+        };
         let message = if post {
             let mut message = value.clone();
             if let Some(object) = message.as_object_mut() {
@@ -285,6 +291,9 @@ async fn publication(
                 }
                 if let Some(revision) = command_custody {
                     object.insert("command_history_custody".into(), revision.into());
+                }
+                if let Some(stamp) = holdings_stamp {
+                    object.insert("holdings_stamp".into(), stamp.into());
                 }
             }
             if cycle.is_some() {

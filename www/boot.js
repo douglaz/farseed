@@ -366,9 +366,11 @@ const refreshTaskHistory = store => {
   for (const [id, opened] of taskDetails) {
     const task = supplied.get(id);
     if (task && !task.summary) taskDetails.delete(id);
-    // Outside the report there is no current revision to compare. Re-read any open card.
+    // Outside the report there is no current revision to compare. Re-read any open card, and any
+    // card kept from older holdings (twr-uyd).
     else if (!task || (opened.task?.revision ?? opened.revision) !== task.revision &&
-                       opened.revision !== task.revision) {
+                       opened.revision !== task.revision ||
+             opened.task && !opened.pending && !(opened.holdings >= store.holdings_stamp)) {
       readTaskDetails(id, task?.revision, task?.creation_rank ?? opened.rank);
     }
   }
@@ -438,6 +440,15 @@ const clearDetails = () => {
   endedSessions.clear();
 };
 let taskDetailsStore;
+// twr-uyd: a kept details body is drawn only while no newer holdings were reported than the ones it
+// was protected under; an older one is read again under the current holdings before it shows.
+const heldCurrent = state => Number.isSafeInteger(state?.holdings) &&
+  Number.isSafeInteger(taskDetailsStore?.holdings_stamp) && state.holdings >= taskDetailsStore.holdings_stamp;
+const keptTask = opened => opened?.task && heldCurrent(opened) ? opened.task : undefined;
+const keptDelivery = machine => {
+  const state = deliveryDetails.entry.get(machine);
+  return state?.value && heldCurrent(state) ? state.value : undefined;
+};
 const updateCreatePassphrase = (state, error) => {
   const value = $('passphrase').value;
   $('confirm-field').hidden = state !== 'none' || value === '';
@@ -521,6 +532,12 @@ const render = (store, forceRender = false) => {
     const machines = new Set((store.delivery ?? []).map(entry => entry.machine));
     const deliverySummaries = new Set((store.delivery ?? []).filter(entry => entry.summary).map(entry => entry.machine));
     for (const machine of deliveryDetails.entry.keys()) if (!deliverySummaries.has(machine)) deliveryDetails.entry.delete(machine);
+    for (const [machine, state] of deliveryDetails.entry) {
+      if (!newReport || state.pending || !state.value || state.holdings >= store.holdings_stamp) continue;
+      state.request = crypto.randomUUID();
+      state.pending = true;
+      snapshotWorker().postMessage({delivery_details: {machine, request: state.request, kind: 'entry'}});
+    }
     for (const machine of deliveryDetails.commands.keys()) if (!machines.has(machine)) deliveryDetails.commands.delete(machine);
     for (const entry of store.delivery ?? []) {
       const opened = deliveryDetails.commands.get(entry.machine);
@@ -1377,7 +1394,7 @@ const renderSetup = (store) => {
     return;
   }
   // In a long list an idle machine's row is short: its full row arrives with its delivery details.
-  const approved = (store.setup ?? []).map(row => row.summary ? deliveryDetails.entry.get(row.entry.machine)?.value?.setup ?? row : row);
+  const approved = (store.setup ?? []).map(row => row.summary ? keptDelivery(row.entry.machine)?.setup ?? row : row);
   const short = approved.filter(row => row.summary);
   const entries = approved.length ? approved.filter(row => !row.summary).map(m => m.entry) : store.setup_offer ?? [];
   if (!approved.length && !entries.length) return;
@@ -1856,8 +1873,10 @@ const receiveTaskDetails = (data, current) => {
   const [id, state] = entry;
   state.pending = false;
   if (!data.error && data.id === id && data.task?.id === id && !data.task.summary &&
-      !(data.task.revision < state.revision)) state.task = data.task;
-  else state.error = true;
+      !(data.task.revision < state.revision) && Number.isSafeInteger(data.holdings_stamp)) {
+    state.task = data.task;
+    state.holdings = data.holdings_stamp;
+  } else state.error = true;
   render(taskDetailsStore, true);
 };
 
@@ -1919,8 +1938,10 @@ const receiveDeliveryDetails = (data, current) => {
     if (!state.pending || state.request !== data.request) continue;
     state.pending = false;
     if (!data.error && data.machine === machine && data.kind === 'entry' &&
-        data.value?.machine === machine && !data.value.summary) state.value = data.value;
-    else state.error = true;
+        data.value?.machine === machine && !data.value.summary && Number.isSafeInteger(data.holdings_stamp)) {
+      state.value = data.value;
+      state.holdings = data.holdings_stamp;
+    } else state.error = true;
     render(taskDetailsStore, true);
     return;
   }
@@ -1944,7 +1965,7 @@ const deliveryDetailsButton = (card, machine, label, store) => {
     render(store, true);
   });
   card.append(button);
-  if (state?.pending) paragraph(card, `Opening ${label}…`);
+  if (state?.pending || state?.value && !keptDelivery(machine)) paragraph(card, `Opening ${label}…`);
   if (state?.error) paragraph(card, `These ${label} could not be shown.`);
 };
 
@@ -2370,7 +2391,7 @@ const renderTasks = (store) => {
   }
   for (const entry of visibleTasks(store, slot)) {
     const opened = entry.summary ? taskDetails.get(entry.id) : undefined;
-    const task = opened?.task ?? entry;
+    const task = keptTask(opened) ?? entry;
     const missingRecord = task.status === 'paused' && task.disposition_offer?.read === 'missing' &&
       task.proposal?.tool.name === 'exec' && task.proposal.check == null && task.proposal.report == null &&
       !task.proposal.call_id.startsWith('$');
@@ -2394,7 +2415,7 @@ const renderTasks = (store) => {
       });
     }
     const showDetailsState = () => {
-      if (opened?.pending) paragraph(card, 'Opening task…');
+      if (opened?.pending || opened?.task && !keptTask(opened)) paragraph(card, 'Opening task…');
       if (opened?.error) paragraph(card, 'This task could not be shown.');
     };
     if (task.summary) card.dataset.taskSummary = 'true';
@@ -2776,7 +2797,7 @@ const renderDelivery = (section, machine, store) => {
   const worker = snapshotWorker();
   const entry = (store.delivery ?? []).find(d => d.machine === machine);
   if (!entry) return;
-  const delivery = deliveryDetails.entry.get(machine)?.value ?? entry;
+  const delivery = keptDelivery(machine) ?? entry;
   // A machine whose purchase is still open has nothing to report about delivery yet: its target is saved only once it
   // is paid for and running.
   if (store.procurement?.machine === machine && !(store.poc_targets ?? []).some(target => target.machine === machine) &&

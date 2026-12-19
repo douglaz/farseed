@@ -1838,12 +1838,15 @@ pub async fn publish_task_details(
     let protected = match (id, page, machine.as_deref(), history.as_deref()) {
         (Some(id), None, None, None) => store.poc_task_details_view(&id).ok().and_then(|task| {
             let value = serde_json::json!({"task_details":{"id":id,"request":request,
-                "generation":generation.to_string(),"task":task}});
+                "generation":generation.to_string(),"task":task,
+                "holdings_stamp":store.holdings_stamp()?}});
             let protected = store.protect_page_publication(&value).ok()?;
             // A protected correlation field must still identify this exact request and task.
             (protected["task_details"]["id"] == id
                 && protected["task_details"]["request"] == request
                 && protected["task_details"]["generation"] == value["task_details"]["generation"]
+                && protected["task_details"]["holdings_stamp"]
+                    == value["task_details"]["holdings_stamp"]
                 && protected["task_details"]["task"]["id"] == id)
                 .then_some(protected)
         }),
@@ -1926,11 +1929,13 @@ pub async fn publish_delivery_details(
         store.delivery_details_view(&machine).and_then(|(details, revision)| {
             let value = serde_json::json!({"delivery_details":{"machine":machine,"request":request,
                 "generation":generation.to_string(),"kind":"entry","value":details,
-                "reports_revision":revision}});
+                "reports_revision":revision,"holdings_stamp":store.holdings_stamp()?}});
             let protected = store.protect_page_publication(&value).ok()?;
             (protected["delivery_details"]["machine"] == machine
                 && protected["delivery_details"]["request"] == request
                 && protected["delivery_details"]["generation"] == value["delivery_details"]["generation"]
+                && protected["delivery_details"]["holdings_stamp"]
+                    == value["delivery_details"]["holdings_stamp"]
                 && protected["delivery_details"]["kind"] == "entry"
                 && protected["delivery_details"]["value"]["machine"] == machine)
                 .then_some(protected)

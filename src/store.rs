@@ -511,6 +511,9 @@ pub struct Store<S> {
     seed_keys: std::cell::RefCell<Option<crate::redaction::SeedKeyCache>>,
     #[cfg(any(test, target_arch = "wasm32"))]
     command_history_protection: std::cell::Cell<Option<(u64, crate::redaction::CustodyDigest)>>,
+    /// The holdings stamp (`twr-uyd`): an ordinal and the inventory digest it was issued for.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    holdings_protection: std::cell::Cell<Option<(u64, crate::redaction::CustodyDigest)>>,
     report_matchers: std::cell::RefCell<Vec<Weak<crate::redaction::ReportMatcher>>>,
     commands: Vec<(u64, Entry)>,
     dispatch: Dispatch,
@@ -733,6 +736,8 @@ impl<S: Storage> Store<S> {
             seed_keys: std::cell::RefCell::new(None),
             #[cfg(any(test, target_arch = "wasm32"))]
             command_history_protection: std::cell::Cell::new(None),
+            #[cfg(any(test, target_arch = "wasm32"))]
+            holdings_protection: std::cell::Cell::new(None),
             report_matchers: std::cell::RefCell::new(Vec::new()),
             commands: Vec::new(),
             dispatch: Dispatch::default(),

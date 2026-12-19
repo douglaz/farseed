@@ -1502,3 +1502,28 @@ fn command_history_replay_protects_older_commands_and_late_evidence() {
     replayed["delivery_details"]["custody_revision"] = custody.into();
     assert_eq!(replayed, current);
 }
+
+#[test]
+fn holdings_stamp_advances_only_when_the_held_inventory_changes() {
+    let (mut store, _) = ready();
+    let first = store.holdings_stamp().unwrap();
+    assert_eq!(
+        store.holdings_stamp(),
+        Some(first),
+        "unchanged holdings keep the stamp"
+    );
+    let held = "held-after-a-kept-reply-5512";
+    block_on(
+        store.set_inference_account(crate::credential::InferenceAccountCredential::new(
+            held.as_bytes().to_vec(),
+        )),
+    )
+    .unwrap();
+    let second = store.holdings_stamp().unwrap();
+    assert_eq!(
+        second,
+        first + 1,
+        "a new held value makes every kept body older"
+    );
+    assert_eq!(store.holdings_stamp(), Some(second));
+}
