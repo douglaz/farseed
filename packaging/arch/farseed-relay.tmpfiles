@@ -1,0 +1,3 @@
+# The relay's configuration folder: owner-only (packaging/arch/PKGBUILD).
+d /etc/farseed-relay 0700 farseed-relay farseed-relay -
+z /etc/farseed-relay/relay.toml 0600 farseed-relay farseed-relay -

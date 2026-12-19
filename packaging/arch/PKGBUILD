@@ -1,0 +1,48 @@
+# The Farseed relay for Arch Linux, built from the release source archive
+# (scripts/source-archive.sh). scripts/preflight-release.sh --dry-run writes a copy beside the
+# archive with its SHA-256 filled in; makepkg -si then builds and installs it.
+pkgname=farseed-relay
+pkgver=1.0.0rc1
+_version=1.0.0-rc.1
+pkgrel=1
+pkgdesc='Authenticated WebSocket-to-TCP relay and reverse connector for the Farseed phone app'
+arch=('x86_64' 'aarch64')
+url='https://github.com/douglaz/farseed'
+license=('MIT OR Apache-2.0')
+depends=('gcc-libs' 'glibc')
+makedepends=('cargo')
+backup=('etc/farseed-relay/relay.toml')
+source=("farseed-${_version}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "farseed-${_version}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "farseed-${_version}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo build --frozen --release -p farseed-relay
+}
+
+check() {
+  cd "farseed-${_version}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen -p farseed-relay
+}
+
+package() {
+  cd "farseed-${_version}"
+  install -Dm0755 "${CARGO_TARGET_DIR:-target}/release/farseed-relay" "$pkgdir/usr/bin/farseed-relay"
+  for unit in farseed-relay.service farseed-relay-agent.service; do
+    sed 's|/usr/local/bin/farseed-relay|/usr/bin/farseed-relay|g' "packaging/relay/$unit" |
+      install -Dm0644 /dev/stdin "$pkgdir/usr/lib/systemd/system/$unit"
+  done
+  install -Dm0644 packaging/arch/farseed-relay.sysusers "$pkgdir/usr/lib/sysusers.d/farseed-relay.conf"
+  install -Dm0644 packaging/arch/farseed-relay.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/farseed-relay.conf"
+  install -Dm0600 packaging/relay/relay.toml.example "$pkgdir/etc/farseed-relay/relay.toml"
+  install -Dm0644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm0644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+}

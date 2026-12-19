@@ -49,6 +49,22 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' }}
         run: cargo test --locked -p farseed-relay
 
+  # macOS as a relay and connector host (D10 A): the relay builds there, its tests pass (the
+  # connector holding a target and bridging a session included), and the binary runs.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: clippy on the self-hostable relay
+        run: cargo clippy --locked -p farseed-relay --all-targets -- -D warnings
+      - name: the self-hostable relay's tests on macOS
+        run: cargo test --locked -p farseed-relay
+      - name: the relay binary runs and finds the system certificate bundle
+        run: |
+          cargo build --locked -p farseed-relay
+          target/debug/farseed-relay --version
+          test -f /etc/ssl/cert.pem
+
   # The browser harness (twr-ggw.2), from a clean checkout with nothing manual (CNF-1): the wasm32
   # build on ADR-0024's configuration and its checks, the served build (ARC-32) and its checks,
   # the tracer and the page's flows in headless Chrome, and the bundle on disposable Docker machines.

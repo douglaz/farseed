@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The connector on a Mac behind NAT. As the account named in UserName, write its key with
+  farseed-relay keygen to /usr/local/etc/farseed-relay/agent.key, set the relay address and target
+  below to the values the pairing command printed, copy this file to /Library/LaunchDaemons and
+  load it with launchctl bootstrap system. It trusts macOS's certificate bundle at
+  /etc/ssl/cert.pem; add the ca-file option for a private certificate authority.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.farseed.relay-agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/farseed-relay</string>
+    <string>agent</string>
+    <string>--relay</string>
+    <string>wss://relay.example.org/</string>
+    <string>--target</string>
+    <string>home-lab:22</string>
+    <string>--local</string>
+    <string>127.0.0.1:22</string>
+    <string>--key-file</string>
+    <string>/usr/local/etc/farseed-relay/agent.key</string>
+  </array>
+  <key>UserName</key>
+  <string>_farseedrelay</string>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardErrorPath</key>
+  <string>/usr/local/var/log/farseed-relay-agent.log</string>
+</dict>
+</plist>
