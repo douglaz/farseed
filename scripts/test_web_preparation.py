@@ -2,6 +2,7 @@
 """Build/publication regression controls; compiled controls are recorded separately."""
 import errno
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -269,6 +270,22 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 os.utime(path, (1, 1))
         self.finish(self.start())
         self.assertEqual(sidecars(), first)
+
+    def test_checksums_list_every_published_file(self):
+        self.finish(self.start())
+        root = self.root / 'dist/served'
+        listed = {}
+        for line in (root / 'SHA256SUMS').read_text().splitlines():
+            digest, name = line.split('  ', 1)
+            listed[name] = digest
+        published = sorted(path.relative_to(root).as_posix() for path in root.rglob('*')
+                           if path.is_file() and path.name != 'SHA256SUMS')
+        self.assertEqual(list(listed), published)
+        for name, digest in listed.items():
+            self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), digest, name)
+        first = (root / 'SHA256SUMS').read_bytes()
+        self.finish(self.start())
+        self.assertEqual((root / 'SHA256SUMS').read_bytes(), first)
 
     def test_failure_status_and_previous_complete_output(self):
         self.finish(self.start())

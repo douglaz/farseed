@@ -3,6 +3,7 @@
 import contextlib
 import ctypes
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -92,6 +93,21 @@ def copy_assets(source, stage):
             raise ValueError(f"missing required web asset: {name}")
 
 
+CHECKSUMS = "SHA256SUMS"
+
+
+def write_checksums(stage):
+    """`sha256sum -c` input for every published file, sorted by path; deployment settings are
+    added later and are not listed."""
+    lines = []
+    for path in sorted(stage.rglob("*"), key=lambda path: path.relative_to(stage).as_posix()):
+        relative = path.relative_to(stage).as_posix()
+        if not path.is_file() or relative == CHECKSUMS:
+            continue
+        lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {relative}\n")
+    (stage / CHECKSUMS).write_text("".join(lines))
+
+
 def build(root, variant, lock):
     optimizer = shutil.which(os.environ.get("WASM_OPT", "wasm-opt"))
     brotli = shutil.which(os.environ.get("BROTLI", "brotli"))
@@ -150,6 +166,7 @@ def build(root, variant, lock):
                 with Path(str(path) + ".gz").open("wb") as compressed:
                     subprocess.run([gzip, "-9", "-n", "-c", str(path)], stdout=compressed,
                                    check=True, pass_fds=(lock, consumption.fileno()))
+            write_checksums(stage)
             publish(stage, root / "dist" / variant)
     print(f"built dist/{variant}")
 

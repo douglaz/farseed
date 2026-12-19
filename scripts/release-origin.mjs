@@ -20,6 +20,8 @@ const types = {'.html': ['text/html'], '.js': ['text/javascript', 'application/j
 const codings = [['br', '.br', brotliDecompressSync], ['gzip', '.gz', gunzipSync]];
 const core = ['index.html', 'boot.js', 'worker.js', 'app.webmanifest', 'icon.svg', 'apple-touch-icon.png', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm'];
 const settings = 'poc-defaults.json';
+// The build's own list of file hashes (scripts/web_preparation.py): published, never fetched by the page.
+const checksums = 'SHA256SUMS';
 const dark = '#0b1310';
 const maxBody = 64 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -92,7 +94,8 @@ async function allFiles(directory) {
 
 // The files a browser asks for by name: not the compressed sidecars, nor settings added at deployment.
 export async function bundleFiles(directory) {
-  return (await allFiles(directory)).filter(name => !codings.some(([, suffix]) => name.endsWith(suffix)) && name !== settings);
+  return (await allFiles(directory)).filter(name => !codings.some(([, suffix]) => name.endsWith(suffix)) &&
+    name !== settings && name !== checksums);
 }
 
 // A built directory: every file the page needs, each with sidecars that decode to it, and sound contents.
