@@ -539,14 +539,6 @@ impl<S: Storage> Store<S> {
         }
     }
 
-    /// The key step a live session runs.
-    pub fn access_of(&self, session: &str) -> Option<crate::poc::devices::Access> {
-        match &self.live_utility(session)?.plan {
-            Plan::Access { step, .. } => Some(step.clone()),
-            _ => None,
-        }
-    }
-
     /// Records what a step did and ends its session. A listing that changes nothing the vault
     /// knows is not written again.
     pub async fn step_close(&mut self, session: &str, result: Settled) -> Result<(), String> {

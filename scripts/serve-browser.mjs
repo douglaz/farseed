@@ -82,6 +82,7 @@ export function serveBrowserHarness(root, temp, children) {
     await once(socket, 'open');
     let sequence = 0;
     const issues = [];
+    let stoppedRelay;
     const calls = new Map();
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data), call = calls.get(message.id);
@@ -91,7 +92,12 @@ export function serveBrowserHarness(root, temp, children) {
       }
       if (captureIssues && message.method === 'Runtime.exceptionThrown') issues.push('uncaught page error');
       if (captureIssues && message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') issues.push('console error');
-      if (captureIssues && message.method === 'Log.entryAdded' && message.params.entry.level === 'error') issues.push('browser error');
+      if (captureIssues && message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
+        const entry = message.params.entry;
+        const expected = stoppedRelay && entry.source === 'network' &&
+          entry.text === `WebSocket connection to '${stoppedRelay}' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED`;
+        if (!expected) issues.push('browser error');
+      }
     });
     const call = (method, params = {}, sessionId) => new Promise((done, fail) => {
       const id = ++sequence;calls.set(id, {done, fail});socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}));
@@ -136,7 +142,7 @@ export function serveBrowserHarness(root, temp, children) {
       children.delete(browser);
       socket.close();
     };
-    return {call, sessionId, evaluate, invoke, wait, report, screen, close, issues, tap, click: selector => invoke(s => document.querySelector(s).click(), selector)};
+    return {call, sessionId, evaluate, invoke, wait, report, screen, close, issues, expectRelayRefusals: url => { stoppedRelay = url; }, tap, click: selector => invoke(s => document.querySelector(s).click(), selector)};
   }
 
   return {startServe, stopServe, browserFor};

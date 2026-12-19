@@ -147,12 +147,13 @@ await withBundleLab('m12-devices-offline', async lab => {
   // The network is cut too: the task pauses with its reason and nothing is sent again.
   assert.deepEqual(page.issues, [], 'no page errors before the cut');
   await relay.stopRelay();
+  page.expectRelayRefusals(relay.url);
   await wait(`${lab.taskFor('alpha', install)}?.pause_reason?.startsWith(${JSON.stringify(unreachable)})`, 'The task did not pause as unreachable', 300000);
   run('docker', [...docker, 'unpause', alpha.machine.container]);
   alpha.machine.inside(['rm', '-f', '/run/dev-lab/slow-start']);
+  page.expectRelayRefusals();
   await relay.restartRelay();
-  // The browser logs each connection the stopped relay refused.
-  assert.ok(page.issues.splice(0).every(issue => issue === 'browser error'), 'only the refused connections were logged');
+  assert.deepEqual(page.issues, [], 'no unexpected browser errors during the stopped relay');
   assert.ok((await task('alpha')).pause_reason.startsWith(unreachable), 'the task waits for its next read');
   // The network returns: the task is read again at once, not at its next timer.
   const waiting = sessionsTo(alpha);
@@ -294,15 +295,9 @@ await withBundleLab('m12-devices-offline', async lab => {
   await guard('home');
   await relay.startAgent(beta.route);
   await page.tap('#m4-vault-options summary');
-  // Both lab pages share the relay's client key, so a read can be paced: Check now is tapped again.
-  const applied = () => !tags(beta.machine).some(([label]) => label === deviceB);
-  for (let tries = 0; !applied(); tries++) {
-    if (tries === 3) {
-      throw Error(`The waiting revocation was not applied: ${await page.evaluate("JSON.stringify([(JSON.parse(localStorage.getItem('farseed-servers'))?.known ?? {}).beta?.health, reports.at(-1)?.revocations])")}`);
-    }
-    await checkAll(page, ['alpha', 'beta']);
-    await until(applied, 'not yet', 60000).catch(() => {});
-  }
+  // Stay on Home. A waiting revocation must collect a fresh read without another tap.
+  await until(() => !tags(beta.machine).some(([label]) => label === deviceB),
+    'The waiting revocation was not applied automatically', 120000);
   await wait('!reports.at(-1)?.revocations?.beta', 'The revocation stayed waiting');
   for (const server of [alpha, beta]) {
     assert.deepEqual(tags(server.machine).map(([label]) => label), [labelA]);

@@ -314,7 +314,24 @@ impl<S: Storage> Store<S> {
         step: Access,
         rotating: bool,
     ) -> Result<String, String> {
-        step.command()?;
+        let step = match step {
+            Access::Revoke { label, .. } => {
+                if label == self.device_label()? {
+                    return Err(
+                        "This is this device's own key. Revoke it from another device.".into(),
+                    );
+                }
+                let active = self
+                    .active_identity(machine)
+                    .ok_or("machine has no stored target or pin")?;
+                Access::Revoke {
+                    label,
+                    keep: self.client_public_key(&active)?,
+                }
+            }
+            step => step,
+        };
+        step.validate()?;
         if rotating && !self.devices.rotations.contains_key(machine) {
             return Err("no key rotation is under way on this server".into());
         }

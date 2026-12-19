@@ -92,7 +92,9 @@ pub enum Access {
     Read,
     /// Adds `key` tagged with `label`, unless that exact line is already there.
     Add { label: String, key: PublicKey },
-    /// Removes the lines tagged with `label`: only the one for `fingerprint` when it is given.
+    /// Revokes a label while protecting the active SSH key in the same file edit.
+    Revoke { label: String, keep: PublicKey },
+    /// Removes a rotation's old or abandoned line.
     Remove {
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,10 +133,6 @@ impl Listing {
     }
 }
 
-/// The tag a line ends with, as a basic regular expression: label and fingerprint characters are
-/// literal there, so it is safe to embed.
-const TAG_BRE: &str = " # farseed:[a-z0-9][a-z0-9-]*:SHA256:[A-Za-z0-9+/]\\{43\\}$";
-
 impl Access {
     pub fn validate(&self) -> Result<(), String> {
         match self {
@@ -143,7 +141,11 @@ impl Access {
                 fingerprint: Some(fingerprint),
                 ..
             } if !valid_fingerprint(fingerprint) => Err("not a key fingerprint".into()),
-            Access::Add { label, .. } | Access::Remove { label, .. } if valid_label(label) => {
+            Access::Add { label, .. }
+            | Access::Remove { label, .. }
+            | Access::Revoke { label, .. }
+                if valid_label(label) =>
+            {
                 Ok(())
             }
             _ => Err("a device label is 1 to 32 lowercase letters, digits or dashes".into()),
@@ -158,45 +160,30 @@ impl Access {
     /// and a rename, then lists the file.
     pub fn command(&self) -> Result<String, String> {
         self.validate()?;
-        let prologue =
-            "umask 077\nd=\"$HOME/.ssh\"\nf=\"$d/authorized_keys\"\nt=\"$f.farseed-$$\"\n";
-        let edit = match self {
-            Access::Read => String::new(),
-            Access::Add { label, key } => {
-                let line = format!("{} # farseed:{label}:{}", key.as_str(), key.fingerprint());
-                format!(
-                    "mkdir -p \"$d\" && touch \"$f\" || exit 3\n\
-                     if ! grep -q -x -F -e '{line}' \"$f\"; then\n\
-                     cat \"$f\" > \"$t\" || {{ rm -f \"$t\"; exit 3; }}\n\
-                     if [ -s \"$t\" ] && [ -n \"$(tail -c 1 \"$t\")\" ]; then printf '\\n' >> \"$t\"; fi\n\
-                     printf '%s\\n' '{line}' >> \"$t\" && mv -f \"$t\" \"$f\" || {{ rm -f \"$t\"; exit 3; }}\n\
-                     fi\n"
-                )
-            }
-            Access::Remove { label, fingerprint } => {
-                // Literal in a basic regular expression: lowercase, digits, `-`, `+` and `/`.
-                let tag = format!(
-                    " # farseed:{label}:{}$",
-                    fingerprint
-                        .as_deref()
-                        .unwrap_or("SHA256:[A-Za-z0-9+/]\\{43\\}")
-                );
-                format!(
-                    "if [ -f \"$f\" ] && grep -q -e '{tag}' \"$f\"; then\n\
-                     grep -v -e '{tag}' \"$f\" > \"$t\"\n\
-                     [ $? -le 1 ] && mv -f \"$t\" \"$f\" || {{ rm -f \"$t\"; exit 3; }}\n\
-                     fi\n"
-                )
+        let (operation, label, value, keep) = match self {
+            Access::Read => ("read", "", String::new(), ""),
+            Access::Add { label, key } => (
+                "add",
+                label.as_str(),
+                format!("{} # farseed:{label}:{}", key.as_str(), key.fingerprint()),
+                "",
+            ),
+            Access::Remove { label, fingerprint } => (
+                "remove",
+                label.as_str(),
+                fingerprint.clone().unwrap_or_default(),
+                "",
+            ),
+            Access::Revoke { label, keep } => {
+                ("remove", label.as_str(), String::new(), keep.as_str())
             }
         };
-        let list = format!(
-            "if [ ! -f \"$f\" ]; then echo '{MARK} untagged 0 {empty}'; exit 0; fi\n\
-             printf '{MARK} untagged %s %s\\n' \"$(grep -c -v -e '{TAG_BRE}' \"$f\")\" \"$(grep -v -e '{TAG_BRE}' \"$f\" | sha256sum | cut -c 1-64)\"\n\
-             grep -e '{TAG_BRE}' \"$f\" | head -n {MAX_TAGGED} | while IFS= read -r line; do printf '{MARK} tagged %s\\n' \"$line\"; done\n\
+        // All interpolated arguments were validated above or constructed from a typed public key.
+        Ok(format!(
+            "python3 - '{operation}' '{label}' '{value}' '{keep}' '{MARK}' '{MAX_TAGGED}' <<'FARSEED_KEYS'\n{}FARSEED_KEYS\nstatus=$?\n[ \"$status\" -eq 0 ] || exit \"$status\"\n\
              journalctl -q --no-pager -o short-iso -u ssh -u sshd -n 2000 2>/dev/null | sed -n 's|^\\([0-9][-0-9T:+]*\\) .* Accepted publickey for .* ED25519 \\(SHA256:[A-Za-z0-9+/]\\{{43\\}}\\)$|{MARK} signin \\1 \\2|p' | tail -n {MAX_SIGNINS}\n",
-            empty = hex::encode(Sha256::digest(b"")),
-        );
-        Ok(format!("{prologue}{edit}{list}"))
+            include_str!("devices/authorized_keys.py"),
+        ))
     }
 }
 

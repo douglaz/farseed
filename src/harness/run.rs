@@ -1684,6 +1684,13 @@ impl Watch {
     fn stalled(&self) -> bool {
         self.state.liveness.borrow().stalled()
     }
+    fn handshake_error(&self, context: &str, why: String) -> Refusal {
+        if self.stalled() {
+            Refusal::Transport(crate::poc::wait::STALLED.into())
+        } else {
+            failed(context)(why)
+        }
+    }
     /// A handshake frame arrived, outside the SSH byte stream.
     fn heard(&self) {
         self.state
@@ -1775,7 +1782,9 @@ async fn connect(
             .map_err(|e| Refusal::Transport(format!("relay events: {e}")))?;
 
         // WIR-4 (paid-tcp-relay 844e834): the challenge.
-        let challenge = text_frame(&mut ws).await.map_err(failed("challenge"))?;
+        let challenge = text_frame(&mut ws)
+            .await
+            .map_err(|why| watch.handshake_error("challenge", why))?;
         watch.heard();
         let challenge = challenge["challenge"]
             .as_str()
@@ -1821,7 +1830,9 @@ async fn connect(
 
         // WIR-7 (paid-tcp-relay 844e834): `{"ok": true}` once the relay has dialed; anything else
         // ends the attempt.
-        let verdict = text_frame(&mut ws).await.map_err(failed("relay verdict"))?;
+        let verdict = text_frame(&mut ws)
+            .await
+            .map_err(|why| watch.handshake_error("relay verdict", why))?;
         watch.heard();
         drop(relay_timing);
         if verdict["ok"] != json!(true) {

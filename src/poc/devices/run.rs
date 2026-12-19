@@ -83,6 +83,12 @@ async fn access(machine: &str, step: Access, rotating: bool) -> Result<Listing, 
     }
     match outcome {
         Ok((bytes, Some(0), false)) => parse(&bytes).map_err(Problem::Refused),
+        Ok((_, Some(4), false)) => Err(Problem::Refused(
+            "This device signs in with that key. It is not removed.".into(),
+        )),
+        Ok((_, Some(5), false)) => Err(Problem::Refused(
+            "This server has too many tagged keys to verify safely.".into(),
+        )),
         Ok(_) => Err(Problem::Refused(
             "The server could not change its key list. Nothing else was changed.".into(),
         )),
@@ -159,7 +165,29 @@ async fn rotate(machine: &str) -> Result<Value, String> {
             }
         }
     };
-    let (label, (old, new, switched)) = begun;
+    let (own_label, (old, new, switched)) = begun;
+    let old_fingerprint = old.fingerprint();
+    let new_fingerprint = new.fingerprint();
+    // Another device can install this key under the name used in its access request.
+    // Keep that name so the other device's approval to revoke it still applies.
+    let before = access(machine, Access::Read, false)
+        .await
+        .map_err(|problem| problem.text())?;
+    let old_labels = before
+        .tagged
+        .iter()
+        .filter(|line| line.matches && line.fingerprint == old_fingerprint)
+        .map(|line| line.label.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let label = before
+        .tagged
+        .iter()
+        .find(|line| line.matches && line.fingerprint == new_fingerprint)
+        .map(|line| &line.label)
+        .or_else(|| old_labels.first())
+        .unwrap_or(&own_label)
+        .clone();
+    let mut removed = before;
     if !switched {
         // The new line is sent with the key that works today, and read back.
         let added = access(
@@ -179,10 +207,10 @@ async fn rotate(machine: &str) -> Result<Value, String> {
         }
         // The proof: the new key signs in on its own.
         match access(machine, Access::Read, true).await {
-            Ok(listing) if listing.has(&new.fingerprint()) => {}
+            Ok(listing) if listing.has(&new_fingerprint) => removed = listing,
             Ok(_) | Err(Problem::Refused(_)) => {
                 // Signing in with the new key failed: only its own line goes, with the old key.
-                let _ = access(
+                let cleanup = access(
                     machine,
                     Access::Remove {
                         label: label.clone(),
@@ -190,7 +218,13 @@ async fn rotate(machine: &str) -> Result<Value, String> {
                     },
                     false,
                 )
-                .await;
+                .await
+                .map_err(|problem| problem.text())?;
+                if cleanup.has(&new_fingerprint) {
+                    return Err(
+                        "The new key is still on the server. Rotate again to finish.".into(),
+                    );
+                }
                 settle(Record::RotateAbandon {
                     machine: machine.into(),
                 })
@@ -206,19 +240,21 @@ async fn rotate(machine: &str) -> Result<Value, String> {
         })
         .await?;
     }
-    // Switched: the old key's own tagged line is removed, signed in with the new key.
-    let removed = access(
-        machine,
-        Access::Remove {
-            label: label.clone(),
-            fingerprint: Some(old.fingerprint()),
-        },
-        false,
-    )
-    .await
-    .map_err(|problem| problem.text())?;
-    if removed.has(&old.fingerprint()) || !removed.has(&new.fingerprint()) {
-        return Err("The old key's line is still on the server. Rotate again to finish.".into());
+    // Switched: the old tagged lines are removed, signed in with the new key.
+    for old_label in old_labels {
+        removed = access(
+            machine,
+            Access::Remove {
+                label: old_label,
+                fingerprint: Some(old_fingerprint.clone()),
+            },
+            false,
+        )
+        .await
+        .map_err(|problem| problem.text())?;
+    }
+    if removed.has(&old_fingerprint) || !removed.has(&new_fingerprint) {
+        return Err("The key list could not be verified. Rotate again to finish.".into());
     }
     settle(Record::RotateEnd {
         machine: machine.into(),
@@ -228,7 +264,7 @@ async fn rotate(machine: &str) -> Result<Value, String> {
     let untagged = removed.untagged > 0;
     Ok(
         json!({"rotated": machine, "old_fingerprint": old.fingerprint(), "fingerprint": new.fingerprint(),
-        "untagged_left": untagged, "keys": keys_view(machine, &removed, &new, &label)}),
+        "untagged_left": untagged, "keys": keys_view(machine, &removed, &new, &own_label)}),
     )
 }
 
@@ -250,14 +286,11 @@ async fn revoke(label: &str) -> Result<Value, String> {
     let mut results = Vec::new();
     for machine in machines {
         let (own, this) = ours(&machine).await?;
-        let result = match access(&machine, Access::Read, false).await {
-            Ok(listing)
-                if listing
-                    .labelled(label)
-                    .any(|line| line.fingerprint == this.fingerprint()) =>
-            {
-                json!({"machine": machine, "refused": "This device signs in with that key. It is not removed."})
-            }
+        let step = Access::Revoke {
+            label: label.into(),
+            keep: this.clone(),
+        };
+        let result = match access(&machine, step, false).await {
             Ok(listing) if listing.labelled(label).next().is_none() => {
                 settle(Record::RevokeDone {
                     machine: machine.clone(),
@@ -266,30 +299,9 @@ async fn revoke(label: &str) -> Result<Value, String> {
                 .await?;
                 json!({"machine": machine, "removed": true, "keys": keys_view(&machine, &listing, &this, &own)})
             }
-            Ok(_) => match access(
-                &machine,
-                Access::Remove {
-                    label: label.into(),
-                    fingerprint: None,
-                },
-                false,
-            )
-            .await
-            {
-                Ok(listing) if listing.labelled(label).next().is_none() => {
-                    settle(Record::RevokeDone {
-                        machine: machine.clone(),
-                        label: label.into(),
-                    })
-                    .await?;
-                    json!({"machine": machine, "removed": true, "keys": keys_view(&machine, &listing, &this, &own)})
-                }
-                Ok(_) => {
-                    json!({"machine": machine, "refused": "The lines did not read back as removed."})
-                }
-                Err(Problem::Unreachable) => pending(&machine, label).await?,
-                Err(problem) => json!({"machine": machine, "refused": problem.text()}),
-            },
+            Ok(_) => {
+                json!({"machine": machine, "refused": "The lines did not read back as removed."})
+            }
             Err(Problem::Unreachable) => pending(&machine, label).await?,
             Err(problem) => json!({"machine": machine, "refused": problem.text()}),
         };
@@ -328,18 +340,9 @@ async fn apply_pending(machine: &str) -> Result<Value, String> {
     let (_, this) = ours(machine).await?;
     let mut applied = Vec::new();
     for label in labels {
-        let listing = access(machine, Access::Read, false)
-            .await
-            .map_err(|problem| problem.text())?;
-        if listing
-            .labelled(&label)
-            .any(|line| line.fingerprint == this.fingerprint())
-        {
-            continue;
-        }
-        let remove = Access::Remove {
+        let remove = Access::Revoke {
             label: label.clone(),
-            fingerprint: None,
+            keep: this.clone(),
         };
         let listing = access(machine, remove, false)
             .await
@@ -370,7 +373,11 @@ async fn authorize(label: &str, keys: Vec<(String, PublicKey)>) -> Result<Value,
         )
         .await
         {
-            Ok(listing) if listing.has(&key.fingerprint()) => {
+            Ok(listing)
+                if listing
+                    .labelled(label)
+                    .any(|line| line.matches && line.fingerprint == key.fingerprint()) =>
+            {
                 json!({"machine": machine, "added": true, "untagged": listing.untagged, "untagged_sha256": listing.untagged_sha256})
             }
             Ok(_) => json!({"machine": machine, "refused": "The new line did not read back."}),
@@ -449,6 +456,9 @@ pub async fn poc_devices(ask: String) -> String {
                     let local = local();
                     let mut writer = local.lock().await;
                     let store = writer.store().ok_or(LOCKED)?;
+                    if request.label == store.device_label()? {
+                        return Err("This request uses this device's own name. Ask for another name.".into());
+                    }
                     let relay = store.relay_key().ok_or("relay public key unavailable")?;
                     let shared = hex::encode(relay.public_key()) == request.relay_pubkey;
                     (request.matching(store)?, shared)

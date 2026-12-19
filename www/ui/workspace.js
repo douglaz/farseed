@@ -336,7 +336,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const deviceRequests = new Map();
   const deviceViews = new Map();
   const accessNotes = new Map();
-  const appliedAt = new Map();
+  const revocationReads = new Set();
   let repairing;
   let addReview;
   let requestList;
@@ -768,6 +768,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         pointResults.clear();
         closeApproval();
         deviceRequests.clear();
+        revocationReads.clear();
         deviceViews.clear();
         accessNotes.clear();
         repairing = addReview = requestList = undefined;
@@ -910,7 +911,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const healthView = name => assess(known(name).health, Date.now(),
     Object.entries(known(name).tools).filter(([, how]) => how === 'service').map(([tool]) => tool));
   const checking = name => healthQueue.includes(name) || [...healthRequests.values()].some(item => item.machine === name && !item.unit);
-  const readable = name => ready && !waiting() && target(name) && !removed(name) && !work(name).session;
+  const readable = name => ready && !waiting() && target(name) && !work(name).session &&
+    (!removed(name) || Boolean(report.revocations?.[name]?.length));
   const due = name => {
     const age = Date.now() - (known(name).health?.checked_utc ?? 0) * 1000;
     return age >= refreshEvery || age < -60000;
@@ -965,6 +967,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (reading && target(asked.machine)) {
         fleet.known.set(asked.machine, {...known(asked.machine), health: reading});
         writeFleet();
+        if (reading.state === 'read' && report.revocations?.[asked.machine]?.length) revocationReads.add(asked.machine);
+        else revocationReads.delete(asked.machine);
       }
     }
     pumpHealth();
@@ -982,8 +986,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function tickHealth() {
     if (!ready || document.visibilityState !== 'visible' || Math.abs(Date.now() - lastTick) < 5000) return;
     lastTick = Date.now();
-    if (view === 'machine-detail' && navigator.onLine && readable(machine) && due(machine)) autoCheck([machine]);
+    const names = Object.keys(report.revocations ?? {}).filter(name => !revocationReads.has(name));
+    if (view === 'machine-detail' && due(machine)) names.push(machine);
+    if (navigator.onLine) autoCheck([...new Set(names)]);
     else pumpHealth();
+    applyRevocations();
     tickPoints();
     if (view === 'home' || view === 'machine-detail') render();
   }
@@ -1016,12 +1023,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   function askDevices(ask, machineName) {
     const request = crypto.randomUUID();
-    deviceRequests.set(request, {kind: ask.kind, machine: machineName, ...(signsIn(ask.kind) && {held: ask})});
+    deviceRequests.set(request, {kind: ask.kind, machine: machineName,
+      ...(signsIn(ask.kind) && {held: ask}), ...(ask.kind === 'inspect' && {code: ask.code})});
     if (signsIn(ask.kind)) pumpDevices();
     else post?.({devices: {ask, request}});
     return request;
   }
-  const devicesBusy = name => [...deviceRequests.values()].some(item => !name || item.machine === name);
+  const devicesBusy = name => [...deviceRequests.values()].some(item => !name || item.machine === name || signsIn(item.kind) && !item.machine);
   const said = (data, fallback) => typeof data.error === 'string' && data.error.length < 300 ? data.error : fallback;
   function receiveDevices(data) {
     const asked = deviceRequests.get(data.request);
@@ -1047,7 +1055,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         checkHealth([name]);
       }
     } else if (asked.kind === 'inspect') {
-      addReview = data.inspect ? {...data.inspect, code: id('m12-add-code').value} : {error: said(data, 'This access request could not be read.')};
+      addReview = data.inspect ? {...data.inspect, code: asked.code} : {error: said(data, 'This access request could not be read.')};
       if (addReview.error) id('m12-devices-status').textContent = addReview.error;
     } else if (asked.kind === 'authorize') {
       addReview = {...addReview, done: data};
@@ -1059,7 +1067,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? 'removed' : server.pending ? 'waiting until it is reachable' : server.refused}`).join(' · ');
       for (const server of data.servers ?? []) {
         if (server.keys) deviceViews.set(server.machine, server.keys);
-        if (server.pending) appliedAt.set(server.machine, Date.now());
+        if (server.pending) {
+          revocationReads.delete(server.machine);
+          attempted.set(server.machine, Date.now());
+        }
       }
     } else if (asked.kind === 'preview') {
       requestList = data.preview ? {servers: data.preview} : {error: said(data, 'This server list could not be read.')};
@@ -1129,16 +1140,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     askDevices({kind: 'repair', target: repairing.target}, machine);
     render();
   });
-  // Revocations that waited for a server are sent once it answers a health read made after the
-  // last attempt.
+  // Only a completed health request can release a pending removal. Keep checking pending
+  // servers from the visible workspace, even while the operator stays on Home.
   function applyRevocations() {
     if (!ready || !navigator.onLine) return;
-    for (const [name, labels] of Object.entries(report.revocations ?? {})) {
-      const health = known(name).health;
-      if (!labels.length || health?.state !== 'read' || devicesBusy(name) || !readable(name)) continue;
-      if ((health.checked_utc ?? 0) * 1000 <= (appliedAt.get(name) ?? 0)) continue;
-      appliedAt.set(name, Date.now());
-      askDevices({kind: 'apply_pending', machine: name}, name);
+    for (const name of revocationReads) {
+      if (!report.revocations?.[name]?.length) revocationReads.delete(name);
+      else if (!devicesBusy(name) && readable(name) && !stepOpen(name)) {
+        revocationReads.delete(name);
+        attempted.set(name, Date.now());
+        askDevices({kind: 'apply_pending', machine: name}, name);
+      }
     }
   }
   function renderDevices() {
@@ -1290,6 +1302,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const affected = new Set([...pointRequests.values()].map(item => item.machine));
     pointRequests.clear();
     deviceRequests.clear();
+    revocationReads.clear();
     healthRequests.clear();
     if (log?.pending) log = {...log, pending: false, waiting: false, error: 'The log could not be read. Try again.'};
     if (approval) failApproval('The app reopened. It checks the server for the last step before you can try again.');

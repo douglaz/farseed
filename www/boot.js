@@ -465,7 +465,9 @@ const renderHeld = items => {
   const before = heldItems;
   heldItems = Array.isArray(items) ? items.filter(item => typeof item?.id === 'string') : [];
   for (const item of before) {
-    if (item.kind === 'step' && !heldItems.some(held => held.id === item.id)) workspace.heldSettled(item.machine);
+    if (heldItems.some(held => held.id === item.id)) continue;
+    heldReleasing.delete(item.id);
+    if (item.kind === 'step') workspace.heldSettled(item.machine);
   }
   const list = document.getElementById('m12-held');
   list.hidden = !heldItems.length;
@@ -4167,7 +4169,10 @@ const dropRecovery = () => {
 // `quiet` replaces the worker behind a screen that stays usable.
 const start = ({quiet = false} = {}) => {
   unlockPageMarks = null;
-  if (!firstStart) workspace.workerChanged();
+  if (!firstStart) {
+    workspace.workerChanged();
+    heldReleasing.clear();
+  }
   worker = firstStart ? firstWorker : new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   firstStart = false;
   clearTimeout(stallTimer);
@@ -4300,7 +4305,10 @@ const start = ({quiet = false} = {}) => {
       return;
     }
     if (typeof data.store?.lifecycle_generation === 'string' && current.generation !== data.store.lifecycle_generation) {
-      if (current.generation !== '0') workspace.workerChanged();
+      if (current.generation !== '0') {
+        workspace.workerChanged();
+        heldReleasing.clear();
+      }
       current.generation = data.store.lifecycle_generation;
     }
     if (data.harness_ready) {

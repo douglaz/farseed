@@ -119,9 +119,8 @@ fn adding_and_removing_keeps_every_untagged_byte() {
     assert_eq!(laptop.tagged.len(), 2);
     assert_eq!(laptop.untagged, before.untagged);
     assert_eq!(laptop.untagged_sha256, before.untagged_sha256);
-    // The hand-written lines are still the file's first bytes; only a final newline was added.
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.starts_with(&format!("{OTHER}\n")), "{text}");
+    assert!(text.ends_with(OTHER), "{text}");
 
     // A fingerprint removes only its own line under the label.
     let extra = Access::Add {
@@ -147,7 +146,7 @@ fn adding_and_removing_keeps_every_untagged_byte() {
     assert_eq!(
         text,
         format!(
-            "{OTHER}\n{} # farseed:phone:{}\n",
+            "{} # farseed:phone:{}\n{OTHER}",
             key(1).as_str(),
             key(1).fingerprint()
         )
@@ -238,4 +237,33 @@ fn a_key_shows_its_last_sign_in_when_the_ssh_journal_can_be_read() {
     let forged = parse(b"farseed-access untagged 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nfarseed-access signin now; SHA256:x\n").unwrap();
     assert!(forged.signins.is_empty());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn revocation_checks_every_line_before_removing_the_active_key() {
+    let dir = home("keep");
+    let file = dir.join(".ssh/authorized_keys");
+    let own = key(4);
+    let other = format!(
+        "{} # farseed:phone:{}\n",
+        key(9).as_str(),
+        key(9).fingerprint()
+    );
+    let current = format!("{} # farseed:phone:{}\n", own.as_str(), own.fingerprint());
+    let step = Access::Revoke {
+        label: "phone".into(),
+        keep: own,
+    };
+    for count in [1, MAX_TAGGED] {
+        let original = format!("{}{current}{OTHER}", other.repeat(count));
+        std::fs::write(&file, &original).unwrap();
+        let exit = Command::new("sh")
+            .args(["-c", &step.command().unwrap()])
+            .env("HOME", &dir)
+            .status()
+            .unwrap();
+        assert_eq!(exit.code(), Some(4));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -193,7 +193,7 @@ fn turn(task: &Task) -> bool {
 pub fn task_presence(visible: bool, online: bool) {
     // The operator returning to the page, or the network returning, reads an unreachable
     // machine again now, and restarts its spacing at one minute.
-    let returned = (visible && !VISIBLE.replace(visible)) | (online && !ONLINE.get());
+    let returned = (visible && !VISIBLE.get()) || (online && !ONLINE.get());
     if returned {
         REREAD_AT.with_borrow_mut(|at| {
             for read in at.values_mut() {
