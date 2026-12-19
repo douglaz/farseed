@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-export const uiModules = ['recipes', 'goals', 'pairing', 'workspace', 'voice'];
+export const uiModules = ['recipes', 'goals', 'diagnostics', 'pairing', 'workspace', 'voice'];
 
 // Sources as one classic script: module imports and exports removed, in dependency order.
 export async function pageSources() {

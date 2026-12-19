@@ -72,6 +72,8 @@ const uiModules = new Map([
   ['./ui/pairing.js', 'www/ui/pairing.js'],
   ['./ui/workspace.js', 'www/ui/workspace.js'],
   ['./ui/voice.js', 'www/ui/voice.js'],
+  ['./ui/diagnostics.js', 'www/ui/diagnostics.js'],
+  ['./diagnostics.js', 'www/ui/diagnostics.js'],
   ['./goals.js', 'www/ui/goals.js'],
   ['./pairing.js', 'www/ui/pairing.js'],
   ['./recipes.js', 'www/ui/recipes.js'],

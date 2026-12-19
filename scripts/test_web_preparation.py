@@ -138,6 +138,7 @@ class Preparation(unittest.TestCase):
         (self.root / 'www/ui/goals.js').write_text('export {};')
         (self.root / 'www/ui/voice.js').write_text('export {};')
         (self.root / 'www/ui/pairing.js').write_text('export {};')
+        (self.root / 'www/ui/diagnostics.js').write_text('export {};')
         (self.root / 'www/ui/recipes.js').write_text('export const recipes = [];')
         (self.root / 'www/styles.css').write_text('body {}')
         (self.root / 'www/app.webmanifest').write_text(MANIFEST)
@@ -256,7 +257,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         self.finish(self.start())
         first = sidecars()
         sources = {'index.html', 'boot.js', 'worker.js', 'styles.css', 'app.webmanifest', 'icon.svg', 'ui/workspace.js',
-                   'ui/goals.js', 'ui/pairing.js', 'ui/recipes.js', 'ui/voice.js', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm'}
+                   'ui/goals.js', 'ui/pairing.js', 'ui/recipes.js', 'ui/voice.js', 'ui/diagnostics.js', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm'}
         self.assertEqual(set(first), {name + suffix for name in sources for suffix in ('.br', '.gz')})
         for name, data in first.items():
             if name.endswith('.gz'):
@@ -368,7 +369,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                     with self.assertRaises(OSError): preparation.build(self.root, 'served', lock)
             self.bundle('served')
         for name in ('index.html', 'styles.css', 'app.webmanifest', 'icon.svg', 'apple-touch-icon.png', 'ui/workspace.js', 'ui/goals.js',
-                     'ui/pairing.js', 'ui/recipes.js', 'ui/voice.js'):
+                     'ui/pairing.js', 'ui/recipes.js', 'ui/voice.js', 'ui/diagnostics.js'):
             with self.subTest(missing=name):
                 source = self.root / 'www' / name
                 content = source.read_bytes()
