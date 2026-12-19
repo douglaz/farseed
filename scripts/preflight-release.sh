@@ -9,13 +9,18 @@
 #   scripts/preflight-release.sh --check-url https://HOST/PATH/ [--bundle DIR] [--ca-file PEM] [--allow-wildcard-cors]
 #       Reads a staging or public address with GET requests only: the policy header, caching,
 #       compression, the manifest and the icon. With --bundle, every file must equal that build.
+#   scripts/preflight-release.sh --dry-run
+#       The release candidate, without releasing it: every local check above, then every artifact
+#       in dist/release with its SHA256SUMS, the install matrix (scripts/check-m14-release.mjs)
+#       and the owner's switch-on checklist. It creates no tag and pushes or publishes nothing.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-  sed -n '5,11p' "$0" | sed 's/^#   //' >&2
+  sed -n '5,15p' "$0" | sed 's/^#   //' >&2
   exit 2
 }
+dry_run=no
 
 case "${1:-}" in
   --check-url)
@@ -26,6 +31,10 @@ case "${1:-}" in
   --check-served-headers)
     [ $# -eq 1 ] || usage
     exec node scripts/release-origin.mjs fixture dist/served
+    ;;
+  --dry-run)
+    [ $# -eq 1 ] || usage
+    dry_run=yes
     ;;
   '') ;;
   *) usage ;;
@@ -59,9 +68,97 @@ step 'the bundle: manifest, icon, sidecars and no Service Worker' node scripts/r
 step 'a host with the required headers serves it back unchanged' node scripts/release-origin.mjs fixture dist/served
 step 'no attribution, private address or credential in tracked files' python3 -B scripts/release_scan.py
 
+if [ "$dry_run" = yes ]; then
+  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+  out=dist/release
+  refs_before=$(git for-each-ref --format='%(refname) %(objectname)' refs/tags refs/remotes)
+  stamp=$(git log -1 --format=%ct HEAD)
+  deterministic_tar() { tar --sort=name --mtime="@$stamp" --owner=0 --group=0 --numeric-owner --format=gnu "$@" | gzip -9 -n; }
+
+  release_relays() {
+    local system package path
+    for system in x86_64 aarch64; do
+      package=farseed-relay-static
+      [ "$system" = x86_64 ] || package=farseed-relay-static-$system
+      path=$(nix --extra-experimental-features 'nix-command flakes' build ".#$package" --no-link --print-out-paths) || return 1
+      install -m 0755 "$path/bin/farseed-relay" "$out/farseed-relay-$system-linux" || return 1
+      touch -d @1 "$out/farseed-relay-$system-linux" || return 1
+    done
+    "$out/farseed-relay-x86_64-linux" --version
+  }
+  release_web() {
+    deterministic_tar -C dist -cf - served >"$out/farseed-web-$version.tar.gz"
+  }
+  release_installer() {
+    local work name=farseed-relay-install-$version status
+    work=$(mktemp -d)
+    mkdir -p "$work/$name/relay"
+    cp packaging/install.sh "$work/$name/" &&
+      cp packaging/relay/farseed-relay.service packaging/relay/farseed-relay-agent.service packaging/relay/relay.toml.example \
+        packaging/relay/com.farseed.relay.plist packaging/relay/com.farseed.relay-agent.plist "$work/$name/relay/" &&
+      deterministic_tar -C "$work" -cf - "$name" >"$out/$name.tar.gz"
+    status=$?
+    rm -rf "$work"
+    return $status
+  }
+  release_source() {
+    local sum
+    scripts/source-archive.sh "$out/farseed-$version.tar.gz" || return 1
+    sum=$(sha256sum "$out/farseed-$version.tar.gz" | cut -d ' ' -f 1)
+    sed "s/^sha256sums=('SKIP')$/sha256sums=('$sum')/" packaging/arch/PKGBUILD >"$out/PKGBUILD"
+    grep -q "^sha256sums=('$sum')$" "$out/PKGBUILD"
+  }
+  release_images() {
+    local status
+    docker build --quiet --tag "farseed-relay:$version" --file packaging/docker/relay.Dockerfile . >/dev/null &&
+      docker build --quiet --tag "farseed-app:$version" --file packaging/docker/app.Dockerfile . >/dev/null &&
+      docker image inspect --format '{{index .RepoTags 0}} {{.Id}}' "farseed-relay:$version" "farseed-app:$version"
+    status=$?
+    # Local only: built and named to prove they build, never pushed, then removed again.
+    docker image rm "farseed-relay:$version" "farseed-app:$version" >/dev/null 2>&1
+    return $status
+  }
+  release_sums() {
+    (cd "$out" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs sha256sum >SHA256SUMS) &&
+      cat "$out/SHA256SUMS"
+  }
+  refs_unchanged() {
+    [ "$refs_before" = "$(git for-each-ref --format='%(refname) %(objectname)' refs/tags refs/remotes)" ]
+  }
+
+  if [ ${#failed[@]} -eq 0 ]; then
+    rm -rf "$out"
+    mkdir -p "$out"
+    step 'the static relay binaries for x86_64 and aarch64 Linux' release_relays
+    step 'the served bundle as one archive' release_web
+    step 'the installer with its units and templates' release_installer
+    step 'the source archive, which builds without git, and the Arch PKGBUILD for it' release_source
+    step 'the relay and app images, built locally and not pushed' release_images
+    step 'SHA256SUMS over every artifact' release_sums
+    step 'the install matrix and release gate' node scripts/check-m14-release.mjs
+    step 'no tag was created and no remote ref moved' refs_unchanged
+  fi
+fi
+
 if [ ${#failed[@]} -gt 0 ]; then
   printf 'FAIL preflight: %s\n' "${failed[@]}"
   exit 1
+fi
+if [ "$dry_run" = yes ]; then
+  cat <<'EOF'
+== The switch-on checklist: owner decisions, none of them taken by this dry run
+  1. D9: tag the release candidate on the public repository, marked pre-release, and attach
+     dist/release/* with its SHA256SUMS. The final 1.0 tag is a separate go.
+  2. D9: push the relay and app images to a registry, if images are offered.
+  3. D9: deploy the hosted app at its official origin and DNS name, then check it with
+     scripts/preflight-release.sh --check-url https://<origin>/ --bundle dist/served
+  4. D9: re-pin the pairing command to the release tag's commit, then any announcement.
+  5. D7: renew or replace the deployed relay's pass before 2027-01-16; change a live relay only
+     with the owner's word.
+  6. D8: the real-installer, real-phone and real-router validation, within its budget.
+  Roll back with one step: delete the pre-release, or point the hosted origin back at the previous
+  dist/served. A relay host reinstalls the previous binary, runs check-config, then restarts.
+EOF
 fi
 changes=$(git status --porcelain)
 echo "PASS preflight: every local release check, at $(git rev-parse HEAD)${changes:+ with uncommitted changes}. Nothing was deployed."

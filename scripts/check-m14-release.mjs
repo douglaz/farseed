@@ -1,0 +1,391 @@
+// The v1.0 release gate (M14): the artifacts a self-hoster installs and how they install, all on
+// loopback and in disposable containers, publishing nothing.
+//   node scripts/check-m14-release.mjs           every section (the full gate)
+//   node scripts/check-m14-release.mjs --quick   the blocking part, under two minutes once a full run
+//                                                prepared the page build, the static relay and the images:
+//                                                every install and pairing, without the rebuilds, the
+//                                                source archive and the PKGBUILD
+//   node scripts/check-m14-release.mjs --clean   remove the images this check builds
+// Sections run in the order of `sections` below; each prints PASS lines. Run it in the web shell.
+// M14_SECTIONS="name,name" runs only those sections (for working on one of them).
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile} from 'node:fs/promises';
+import {get} from 'node:https';
+import {createServer} from 'node:net';
+import {join} from 'node:path';
+import {pass, relayBinary, root, run, withBundleLab} from './bundle-lab.mjs';
+import {checkBundle, inspectOrigin, policy} from './release-origin.mjs';
+
+const mode = process.argv[2] ?? 'full';
+assert.ok(process.argv.length <= 3 && ['full', '--quick', '--clean'].includes(mode),
+  'Usage: node scripts/check-m14-release.mjs [--quick|--clean]');
+const quick = mode === '--quick';
+const docker = ['--host', 'unix:///var/run/docker.sock'];
+const nix = ['--extra-experimental-features', 'nix-command flakes'];
+// Base images, pinned by digest: the clean distributions the installer is tried on.
+const distros = {
+  debian: 'debian:13-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747',
+  ubuntu: 'ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18',
+  arch: 'archlinux:base@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c',
+};
+const images = {relay: 'farseed-m14-relay:check', app: 'farseed-m14-app:check'};
+const release = join(root, 'dist/release');
+const relayFile = join(release, 'farseed-relay-x86_64-linux');
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+if (mode === '--clean') {
+  spawnSync('docker', [...docker, 'image', 'rm', '--force', ...Object.values(images)], {stdio: 'inherit'});
+  process.exit(0);
+}
+
+// A free loopback port, for a published container port.
+async function freePort() {
+  const server = createServer();
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const {port} = server.address();
+  await new Promise(done => server.close(done));
+  return port;
+}
+
+// GET over TLS that trusts exactly `ca` (a self-signed certificate): {status, headers, body}.
+const fetchTls = (url, ca) => new Promise((done, fail) => {
+  get(url, {ca, timeout: 10000}, response => {
+    const chunks = [];
+    response.on('data', chunk => chunks.push(chunk));
+    response.on('end', () => done({status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString()}));
+  }).on('error', fail).on('timeout', function () { this.destroy(Error(`${url} timed out`)); });
+});
+
+// The statically linked relay from the flake, copied where the installer and the image take it.
+function staticRelay() {
+  const out = run('nix', [...nix, 'build', '.#farseed-relay-static', '--no-link', '--print-out-paths'], {timeout: 1800000});
+  return join(out.trim(), 'bin/farseed-relay');
+}
+
+// ---- Sections ----------------------------------------------------------------------------------
+
+// The served bundle lists every file in SHA256SUMS; the full gate rebuilds it from a clean target
+// and requires the same bytes.
+async function artifacts() {
+  const served = join(root, 'dist/served');
+  if (!quick) {
+    run('scripts/build-web.sh', ['served'], {timeout: 1800000});
+  }
+  const sums = await readFile(join(served, 'SHA256SUMS'), 'utf8').catch(() => assert.fail('dist/served has no SHA256SUMS: run scripts/build-web.sh served'));
+  const listed = sums.trim().split('\n').map(line => line.split('  '));
+  for (const [digest, name] of listed) assert.equal(sha256(await readFile(join(served, name))), digest, `${name} differs from SHA256SUMS`);
+  const {files, problems} = await checkBundle(served);
+  assert.deepEqual(problems, []);
+  assert.ok(files.every(file => listed.some(([digest, name]) => name === file.name && digest === file.sha256)), 'SHA256SUMS lists every bundle file');
+  pass(`dist/served: SHA256SUMS lists all ${listed.length} files and each matches`);
+  if (!quick) {
+    const target = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'm14-rebuild-'));
+    try {
+      const rebuilt = spawnSync('scripts/build-web.sh', ['served'], {cwd: root, encoding: 'utf8', timeout: 2400000,
+        env: {...process.env, CARGO_TARGET_DIR: target}});
+      assert.equal(rebuilt.status, 0, rebuilt.stdout + rebuilt.stderr);
+    } finally {
+      await rm(target, {recursive: true, force: true});
+    }
+    assert.equal(await readFile(join(served, 'SHA256SUMS'), 'utf8'), sums, 'a rebuild from a clean target is byte-identical');
+    pass('a second served build from an empty target directory is byte-identical (same SHA256SUMS)');
+  }
+}
+
+// The relay binary the installer and the image ship: static, the crate's version, reproducible.
+async function staticRelaySection() {
+  const binary = staticRelay();
+  const kind = run('file', ['--brief', binary]);
+  assert.match(kind, /static(-pie)? linked/, kind);
+  const version = JSON.parse((await readFile(join(root, 'Cargo.lock'), 'utf8')).match(/name = "farseed-relay"\nversion = ("[^"]+")/)[1]);
+  assert.equal(run(binary, ['--version']), `farseed-relay ${version}`);
+  await mkdir(release, {recursive: true});
+  await copyFile(binary, relayFile);
+  await chmod(relayFile, 0o755);
+  // A fixed time, so the relay image's layer, and so the image, is the same on every run.
+  await utimes(relayFile, 1, 1);
+  if (!quick) {
+    run('nix', [...nix, 'build', '.#farseed-relay-static', '--rebuild', '--no-link'], {timeout: 1800000});
+    pass('the static relay rebuilds to the same bytes (nix build --rebuild)');
+  }
+  pass(`the release relay is one statically linked file that prints "farseed-relay ${version}"`);
+}
+
+// Every shipped host template sends ARC-33's policy as a response header.
+async function templates() {
+  for (const file of ['packaging/web/Caddyfile.example', 'packaging/web/nginx.conf.example', 'packaging/docker/Caddyfile']) {
+    const text = await readFile(join(root, file), 'utf8');
+    const sent = [...text.matchAll(/(?:header|add_header) Content-Security-Policy "([^"]+)"/g)].map(match => match[1]);
+    assert.deepEqual(sent, [policy], `${file} sends the page's policy once`);
+  }
+  pass('the static host templates and the app image send the content policy as a header');
+}
+
+// Hold a lab machine as a server: its public host key where sshd keeps it and systemd's marker.
+function asServer(machine) {
+  machine.inside(['sh', '-c', 'mkdir -p /run/systemd/system && ln -sf /run/dev-lab/host_key.pub /etc/ssh/ssh_host_ed25519_key.pub']);
+  return machine;
+}
+
+// The M13 pairing smoke through `relayUrl`: a fresh phone profile, the gate's "I already have a
+// server" link, the pairing command as printed (the download replaced by the local pinned script),
+// one paste and Connect, ending on the server's live health card. `letIn(key)` adds this phone's
+// relay key to the relay's configuration.
+// The fixture's page is built once per run (the quick gate reuses a recorded build).
+let pagePrepared = quick;
+async function pairingSmoke(lab, machine, relayUrl, letIn, label) {
+  const serve = ['--public-relay-url', relayUrl, ...(pagePrepared ? ['--no-build'] : [])];
+  pagePrepared = true;
+  const {page, keys} = await lab.openPage(machine, '1', {gate: true, serve});
+  await page.evaluate('navigator.clipboard.writeText = async text => { window.copiedText = text; }');
+  assert.equal(await page.evaluate("document.querySelector('#tau-poc-relay').value"), relayUrl);
+  await letIn(keys.relay_pubkey);
+  await page.tap('#m2-copy-pair-command');
+  await lab.wait("document.querySelector('#m2-pair-copy-status').textContent === 'Copied.'", 'The pairing command was not copied');
+  const command = await page.evaluate('window.copiedText');
+  const download = /curl -q -fsSL https:\/\/raw\.githubusercontent\.com\/douglaz\/farseed\/[0-9a-f]{40}\/scripts\/pair-machine\.sh -o farseed-pair\.sh && /;
+  assert.match(command, download);
+  machine.inside(['sh', '-c', 'cat > /tmp/farseed-pair.sh && chmod 644 /tmp/farseed-pair.sh'], await readFile(join(root, 'scripts/pair-machine.sh'), 'utf8'));
+  const printed = spawnSync('docker', [...docker, 'exec', '-i', '--user', 'farseed', '--env', 'HOME=/home/farseed', '--workdir', '/home/farseed',
+    machine.container, 'sh', '-c', command.replace(download, 'cp /tmp/farseed-pair.sh farseed-pair.sh && ')], {encoding: 'utf8', timeout: 60000});
+  assert.equal(printed.status, 0, printed.stdout + printed.stderr);
+  const code = /^farseed-pair-v2:\S+$/m.exec(printed.stdout)?.[0];
+  assert.ok(code, printed.stdout);
+  await page.invoke(value => {
+    const field = document.querySelector('#tau-poc-pairing-code');
+    field.value = value;
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+  }, code);
+  await lab.guard('pair-confirm');
+  await page.tap('[name=poc-audience][value=no]');
+  await page.tap('#tau-poc-approve-existing');
+  await page.tap('#tau-poc-approve-access');
+  await page.tap('#m13-connect');
+  await page.wait("document.body.dataset.screen === 'machine-detail' && document.querySelector('#m11-health-meters .health')?.dataset.health === 'ok'", 90000)
+    .catch(() => { throw Error(`${label}: the paired server did not show its live health card`); });
+  const report = await page.report();
+  assert.equal(report.procurement ?? null, null, 'no invoice was made');
+  pass(`${label}: a browser paired a lab server through the relay and shows its live health card`);
+}
+
+// The installer on a clean distribution: the checksum first, the hardened units, a 0700 folder, a
+// template that is never replaced and nothing started until check-config passes. Then the installed
+// relay, as its own user with the installed configuration, answers /healthz and carries the pairing
+// smoke. The container shares the host's loopback, so the lab reaches the relay as it would any other.
+async function installOn(distro) {
+  const binary = relayFile;
+  const sum = sha256(await readFile(binary));
+  await withBundleLab(`m14-install-${distro}`, async lab => {
+    const start = () => run('docker', [...docker, 'run', '--detach', '--rm', '--init', '--network', 'host', ...lab.labels,
+      '--volume', `${lab.scratch}:${lab.scratch}`, '--volume', `${join(root, 'packaging')}:/pkg:ro`, '--volume', `${release}:/rel:ro`,
+      distros[distro], 'sleep', 'infinity']);
+    const exec = (container, args) => spawnSync('docker', [...docker, 'exec', container, ...args], {encoding: 'utf8', timeout: 120000});
+    const container = start();
+    const install = extra => exec(container, ['sh', '/pkg/install.sh', '--binary', '/rel/farseed-relay-x86_64-linux', ...extra]);
+
+    const wrong = install(['--sha256', sum.replace(/^./, sum[0] === '0' ? '1' : '0')]);
+    assert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+    assert.match(wrong.stderr, /nothing was installed/);
+    for (const path of ['/usr/local/bin/farseed-relay', '/etc/farseed-relay', '/etc/systemd/system/farseed-relay.service']) {
+      assert.notEqual(exec(container, ['test', '-e', path]).status, 0, `${distro}: ${path} exists after a wrong checksum`);
+    }
+    const first = install(['--sha256', sum]);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.match(first.stdout, /not started/);
+    assert.equal(exec(container, ['stat', '-c', '%a %U', '/etc/farseed-relay', '/etc/farseed-relay/relay.toml']).stdout,
+      '700 farseed-relay\n600 farseed-relay\n');
+    assert.match(exec(container, ['cat', '/etc/systemd/system/farseed-relay.service']).stdout, /ExecStartPre=\/usr\/local\/bin\/farseed-relay check-config/);
+    const started = install(['--sha256', sum, '--start']);
+    assert.equal(started.status, 3, `${distro}: --start with the template still in place must refuse`);
+
+    // The relay, as the lab configures it, but installed: its configuration and TLS files copied into
+    // /etc/farseed-relay for the relay's user, and run as that user.
+    await lab.certificate();
+    const cert = join(lab.scratch, 'relay-cert.pem');
+    const wrapper = join(lab.scratch, `relay-${distro}.sh`);
+    await writeFile(wrapper, `#!/bin/sh
+c=${container}
+cmd=$1
+[ "$2" = --config ] || exec docker ${docker.join(' ')} exec -i "$c" /usr/local/bin/farseed-relay "$@"
+prepare='set -e; d=/etc/farseed-relay
+cp "$1" "$d/relay.toml.new"; cp ${cert} "$d/fullchain.pem"; cp ${join(lab.scratch, 'relay-key.pem')} "$d/privkey.pem"
+sed -i -e "s|^tls_cert = .*|tls_cert = \\"$d/fullchain.pem\\"|" -e "s|^tls_key = .*|tls_key = \\"$d/privkey.pem\\"|" "$d/relay.toml.new"
+chown farseed-relay:farseed-relay "$d"/*; chmod 600 "$d"/*; mv "$d/relay.toml.new" "$d/relay.toml"'
+if [ "$cmd" = check-config ]; then
+  exec docker ${docker.join(' ')} exec "$c" sh -c "$prepare; exec runuser -u farseed-relay -- /usr/local/bin/farseed-relay check-config --config /etc/farseed-relay/relay.toml" sh "$3"
+fi
+docker ${docker.join(' ')} exec "$c" sh -c "$prepare; echo \\$\\$ > /run/relay.pid; exec runuser -u farseed-relay -- /usr/local/bin/farseed-relay serve --config /etc/farseed-relay/relay.toml" sh "$3" &
+child=$!
+trap 'docker ${docker.join(' ')} exec "$c" sh -c "kill \\$(cat /run/relay.pid)"; wait $child; exit 143' TERM INT
+wait $child
+`);
+    await chmod(wrapper, 0o755);
+    const machine = asServer(await lab.machine('debian', {hostname: 'alpha-lab'}));
+    const stranger = await lab.connectorKey(relayBinary(), 'stranger');
+    const relay = await lab.startRelay(wrapper, stranger.pubkey, [{target: 'alpha-lab:22', sshPort: machine.sshPort, direct: true}]);
+    const again = install(['--sha256', sum]);
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.match(again.stdout, /kept the existing \/etc\/farseed-relay\/relay\.toml[\s\S]*the configuration passes/);
+    const health = await fetchTls(new URL('healthz', relay.url.replace('wss:', 'https:')), await readFile(cert));
+    assert.equal(health.status, 200);
+    assert.equal(health.body, 'ok\n');
+    assert.ok(health.headers.date, 'the health answer carries the relay clock');
+    pass(`${distro}: install.sh refuses a wrong checksum, installs units and a 0700 folder, keeps relay.toml, starts nothing until check-config passes; /healthz answers`);
+    await pairingSmoke(lab, machine, relay.url, async key => {
+      await relay.stopRelay();
+      relay.setClient(key);
+      await relay.restartRelay();
+    }, `${distro} installed relay`);
+  });
+}
+
+// The shipped compose file: the app with the policy header serving the exact bundle, and the relay
+// behind it at /relay/, started only after check-config. The lab server joins the compose network.
+async function compose() {
+  await withBundleLab('m14-compose', async lab => {
+    await lab.certificate();
+    const cert = join(lab.scratch, 'relay-cert.pem'), key = join(lab.scratch, 'relay-key.pem');
+    const port = await freePort(), httpPort = await freePort();
+    const relayUrl = `wss://127.0.0.1:${port}/relay/`;
+    const project = `farseed-m14-${process.pid}`;
+    const config = join(lab.scratch, 'compose-relay.toml');
+    const machine = asServer(await lab.machine('debian', {hostname: 'alpha-lab'}));
+    const writeConfig = async client => {
+      await writeFile(config, `url = "${relayUrl}"\nlisten = "127.0.0.1:8443"\n[[client]]\npubkey = "${client}"\ndestinations = ["alpha-lab:22"]\n` +
+        '[[direct]]\ntarget = "alpha-lab:22"\n');
+      await chmod(config, 0o644);
+    };
+    const stranger = await lab.connectorKey(relayBinary(), 'stranger');
+    await writeConfig(stranger.pubkey);
+    // The test's own additions: its certificate (the page's pin) for the app, its relay.toml, and
+    // the lab's labels so a failed run still removes everything.
+    const override = join(lab.scratch, 'compose.test.yaml');
+    const labels = Object.fromEntries(lab.labels.filter((_, index) => index % 2).map(value => value.split('=')));
+    await writeFile(override, JSON.stringify({services: {
+      'relay-check': {volumes: [`${config}:/etc/farseed-relay/relay.toml:ro`], labels},
+      relay: {volumes: [`${config}:/etc/farseed-relay/relay.toml:ro`], labels},
+      app: {volumes: [`${cert}:/certs/cert.pem:ro`, `${key}:/certs/key.pem:ro`], labels},
+    }}));
+    const env = {...process.env, FARSEED_DOMAIN: '127.0.0.1', FARSEED_TLS: '/certs/cert.pem /certs/key.pem', FARSEED_BIND: '127.0.0.1',
+      FARSEED_HTTPS_PORT: String(port), FARSEED_HTTP_PORT: String(httpPort), FARSEED_RELAY_IMAGE: images.relay, FARSEED_APP_IMAGE: images.app};
+    const composeRun = (args, timeout = 600000) => {
+      const result = spawnSync('docker', [...docker, 'compose', '--project-name', project, '--file', join(root, 'packaging/docker/compose.yaml'),
+        '--file', override, ...args], {cwd: root, env, encoding: 'utf8', timeout});
+      assert.equal(result.status, 0, `docker compose ${args.join(' ')}: ${result.stdout}${result.stderr}`);
+      return result.stdout;
+    };
+    try {
+      composeRun(['up', '--detach', '--build', '--wait'], 900000);
+      run('docker', [...docker, 'network', 'connect', '--alias', 'alpha-lab', `${project}_default`, machine.container]);
+      const ca = await readFile(cert);
+      for (let tries = 0; (await fetchTls(`https://127.0.0.1:${port}/relay/healthz`, ca).catch(() => ({}))).status !== 200; tries++) {
+        assert.ok(tries < 300, 'the app and its relay did not answer');
+        await new Promise(done => setTimeout(done, 100));
+      }
+      const origin = await inspectOrigin(`https://127.0.0.1:${port}/`, {ca, bundle: join(root, 'dist/served')});
+      assert.deepEqual(origin.problems, []);
+      const page = await fetchTls(`https://127.0.0.1:${port}/`, ca);
+      assert.equal(page.headers['content-security-policy'], policy);
+      const health = await fetchTls(`https://127.0.0.1:${port}/relay/healthz`, ca);
+      assert.equal(health.status, 200);
+      pass('docker compose up: the app serves the exact bundle with the policy header, and the relay answers behind /relay/');
+      // A relay.toml that check-config refuses keeps the relay stopped.
+      await writeFile(config, await readFile(join(root, 'packaging/docker/relay.toml.example'), 'utf8'));
+      const refused = spawnSync('docker', [...docker, 'compose', '--project-name', project, '--file', join(root, 'packaging/docker/compose.yaml'),
+        '--file', override, 'run', '--rm', 'relay-check'], {cwd: root, env, encoding: 'utf8', timeout: 120000});
+      assert.notEqual(refused.status, 0, 'check-config refuses the compose template');
+      pass('the compose relay template is refused by check-config until its keys are real');
+      await writeConfig(stranger.pubkey);
+      await pairingSmoke(lab, machine, relayUrl, async client => {
+        await writeConfig(client);
+        composeRun(['restart', 'relay']);
+        for (let tries = 0; (await fetchTls(`https://127.0.0.1:${port}/relay/healthz`, ca).catch(() => ({}))).status !== 200; tries++) {
+          assert.ok(tries < 100, 'the restarted relay did not answer');
+          await new Promise(done => setTimeout(done, 100));
+        }
+      }, 'compose relay');
+    } finally {
+      spawnSync('docker', [...docker, 'network', 'disconnect', '--force', `${project}_default`, machine.container], {timeout: 60000});
+      composeRun(['down', '--volumes', '--remove-orphans', '--timeout', '2']);
+    }
+  });
+}
+
+// A source archive written twice is the same file, and it builds with no git on PATH; a changed
+// specification file in it fails the build.
+async function sourceArchive() {
+  const scratch = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'm14-archive-'));
+  try {
+    const clean = run('git', ['status', '--porcelain']);
+    if (clean) { console.log('SKIP source archive: the checkout has uncommitted changes'); return; }
+    for (const name of ['a.tar.gz', 'b.tar.gz']) run('scripts/source-archive.sh', [join(scratch, name)], {timeout: 300000});
+    assert.ok((await readFile(join(scratch, 'a.tar.gz'))).equals(await readFile(join(scratch, 'b.tar.gz'))), 'the archive is deterministic');
+    run('tar', ['-xzf', join(scratch, 'a.tar.gz'), '-C', scratch]);
+    const version = JSON.parse((await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = ("[^"]+")/m)[1]);
+    const tree = join(scratch, `farseed-${version}`);
+    const path = process.env.PATH.split(':').filter(dir => spawnSync('test', ['-x', join(dir, 'git')]).status !== 0).join(':');
+    const env = {...process.env, PATH: path, CARGO_TARGET_DIR: join(scratch, 'target')};
+    assert.notEqual(spawnSync('sh', ['-c', 'command -v git'], {env}).status, 0, 'git is off PATH');
+    for (const args of [['build', '--offline', '--locked', '-p', 'tau-web', '--lib'], ['build', '--offline', '--locked', '-p', 'farseed-relay', '--bins']]) {
+      const built = spawnSync('cargo', args, {cwd: tree, env, encoding: 'utf8', timeout: 1800000});
+      assert.equal(built.status, 0, built.stderr.slice(-4000));
+    }
+    assert.equal(run(join(scratch, 'target/debug/farseed-relay'), ['--version']), `farseed-relay ${version}`);
+    await writeFile(join(tree, 'spec/bundle/inference.toml'), '\n', {flag: 'a'});
+    const tampered = spawnSync('cargo', ['build', '--offline', '--locked', '-p', 'tau-web', '--lib'], {cwd: tree, env, encoding: 'utf8', timeout: 1800000});
+    assert.notEqual(tampered.status, 0, 'a changed spec file must fail the archive build');
+    assert.match(tampered.stderr, /spec\/bundle\/inference\.toml differs from the pinned tree/);
+    pass('the source archive is deterministic, builds the app crate and the relay with no git, and refuses a changed spec file');
+  } finally {
+    await rm(scratch, {recursive: true, force: true});
+  }
+}
+
+// The Arch package recipe reads, and its source sum check accepts the archive it names.
+async function pkgbuild() {
+  const scratch = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'm14-pkgbuild-'));
+  try {
+    const version = JSON.parse((await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = ("[^"]+")/m)[1]);
+    const archive = `farseed-${version}.tar.gz`;
+    if (run('git', ['status', '--porcelain'])) { console.log('SKIP PKGBUILD: the checkout has uncommitted changes'); return; }
+    run('scripts/source-archive.sh', [join(scratch, archive)], {timeout: 300000});
+    const sum = sha256(await readFile(join(scratch, archive)));
+    const recipe = (await readFile(join(root, 'packaging/arch/PKGBUILD'), 'utf8')).replace("sha256sums=('SKIP')", `sha256sums=('${sum}')`);
+    assert.notEqual(recipe, await readFile(join(root, 'packaging/arch/PKGBUILD'), 'utf8'), 'the recipe has a sum to fill in');
+    await writeFile(join(scratch, 'PKGBUILD'), recipe);
+    await chmod(scratch, 0o755);
+    const result = spawnSync('docker', [...docker, 'run', '--rm', '--label', 'org.farseed.m14=1', '--volume', `${scratch}:/build`, distros.arch,
+      'sh', '-c', 'cp -r /build /tmp/b && chown -R nobody /tmp/b && cd /tmp/b && runuser -u nobody -- makepkg --printsrcinfo | grep -q "pkgver = " && runuser -u nobody -- makepkg --verifysource --nodeps && echo verified'],
+      {encoding: 'utf8', timeout: 300000});
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /verified/);
+    pass('the Arch PKGBUILD reads and accepts the release source archive by its SHA-256');
+  } finally {
+    await rm(scratch, {recursive: true, force: true});
+  }
+}
+
+// The sections, in order. Later milestones add theirs here (rulings, documentation, upgrade
+// contract): each is [name, function, runs in --quick].
+const sections = [
+  ['artifacts', artifacts, true],
+  ['static relay', staticRelaySection, true],
+  ['host templates', templates, true],
+  ['install on Debian', () => installOn('debian'), true],
+  ['install on Ubuntu', () => installOn('ubuntu'), true],
+  ['install on Arch', () => installOn('arch'), true],
+  ['docker compose', compose, true],
+  ['source archive', sourceArchive, false],
+  ['Arch PKGBUILD', pkgbuild, false],
+];
+
+const started = performance.now();
+const only = process.env.M14_SECTIONS?.split(',');
+for (const [name, section, inQuick] of sections) {
+  if ((quick && !inQuick) || (only && !only.includes(name))) continue;
+  console.log(`== ${name}`);
+  await section();
+}
+console.log(`check-m14-release ${quick ? '--quick ' : ''}passed in ${Math.round((performance.now() - started) / 1000)} s`);

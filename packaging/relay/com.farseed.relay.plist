@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The relay on macOS (a relay and connector host only; Farseed does not manage macOS servers).
+  Put farseed-relay in /usr/local/bin and relay.toml with its TLS files (the key mode 0600) in
+  /usr/local/etc/farseed-relay, owned by the account named in UserName. Check the configuration
+  with farseed-relay check-config, then copy this file to /Library/LaunchDaemons and load it with
+  launchctl bootstrap system. Like the systemd unit, it starts the relay only after
+  check-config passes.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.farseed.relay</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>/usr/local/bin/farseed-relay check-config --config /usr/local/etc/farseed-relay/relay.toml &amp;&amp; exec /usr/local/bin/farseed-relay serve --config /usr/local/etc/farseed-relay/relay.toml</string>
+  </array>
+  <key>UserName</key>
+  <string>_farseedrelay</string>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>2</integer>
+  <key>StandardErrorPath</key>
+  <string>/usr/local/var/log/farseed-relay.log</string>
+</dict>
+</plist>

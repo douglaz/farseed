@@ -62,13 +62,43 @@ pub fn acceptor(cert: &Path, key: &Path) -> Result<tokio_rustls::TlsAcceptor, St
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
 }
 
-/// Trust anchors from a PEM bundle: `--ca-file`, else `SSL_CERT_FILE`, else the system bundle.
+/// Where the platform keeps its PEM bundle of trusted roots, in the order they are tried.
+/// macOS keeps the system roots in its keychain and a PEM copy at `/etc/ssl/cert.pem`.
+#[cfg(target_os = "macos")]
+pub const SYSTEM_BUNDLES: &[&str] = &["/etc/ssl/cert.pem", "/private/etc/ssl/cert.pem"];
+#[cfg(not(target_os = "macos"))]
+pub const SYSTEM_BUNDLES: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt", // Debian, Ubuntu, Arch, Alpine
+    "/etc/pki/tls/certs/ca-bundle.crt",   // Fedora and its family
+    "/etc/ssl/cert.pem",
+];
+
+/// The first of `candidates` that exists, or the plain hint to give one.
+pub fn system_bundle(candidates: &[&str]) -> Result<std::path::PathBuf, String> {
+    candidates
+        .iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            format!(
+                "no system certificate bundle found (looked for {}): give --ca-file <pem> or set \
+                 SSL_CERT_FILE",
+                candidates.join(", ")
+            )
+        })
+}
+
+/// Trust anchors from a PEM bundle: `--ca-file`, else `SSL_CERT_FILE`, else the platform's
+/// bundle.
 pub fn roots(ca_file: Option<&Path>) -> Result<RootCertStore, String> {
     let env = std::env::var_os("SSL_CERT_FILE");
-    let path = ca_file
+    let path = match ca_file
         .map(Path::to_path_buf)
         .or_else(|| env.map(Into::into))
-        .unwrap_or_else(|| "/etc/ssl/certs/ca-certificates.crt".into());
+    {
+        Some(path) => path,
+        None => system_bundle(SYSTEM_BUNDLES)?,
+    };
     let pem = std::fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
     let mut store = RootCertStore::empty();
     let certs = CertificateDer::pem_slice_iter(&pem).filter_map(Result::ok);
@@ -162,15 +192,32 @@ enum Step {
 /// After OK: binary frames carry the stream both ways (`WIR-8`). A text frame closes with 1002
 /// and is never forwarded; either end closing ends both. So does `idle` without any data crossing,
 /// whether both ends went quiet or one stopped reading.
-pub async fn bridge(mut ws: Ws, mut upstream: impl AsyncRead + AsyncWrite + Unpin, idle: Duration) {
+/// What crossed a bridge, for the relay's audit line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bridged {
+    /// Bytes the WebSocket side sent, written to the TCP side.
+    pub from_socket: u64,
+    /// Bytes read from the TCP side, sent to the WebSocket side.
+    pub to_socket: u64,
+}
+
+pub async fn bridge(
+    mut ws: Ws,
+    mut upstream: impl AsyncRead + AsyncWrite + Unpin,
+    idle: Duration,
+) -> Bridged {
     let mut buffer = vec![0u8; 16 * 1024];
     let mut active = Instant::now();
+    let mut bridged = Bridged::default();
     let code = loop {
         let step = async {
             tokio::select! {
                 frame = ws.next() => match frame {
                     Some(Ok(Message::Binary(bytes))) => match upstream.write_all(&bytes).await {
-                        Ok(()) => Step::Data,
+                        Ok(()) => {
+                            bridged.from_socket += bytes.len() as u64;
+                            Step::Data
+                        }
                         Err(_) => Step::End(Some(1000)),
                     },
                     Some(Ok(Message::Text(_))) => Step::End(Some(1002)),
@@ -180,7 +227,10 @@ pub async fn bridge(mut ws: Ws, mut upstream: impl AsyncRead + AsyncWrite + Unpi
                 },
                 read = upstream.read(&mut buffer) => match read {
                     Ok(n) if n > 0 => match ws.send(Message::binary(buffer[..n].to_vec())).await {
-                        Ok(()) => Step::Data,
+                        Ok(()) => {
+                            bridged.to_socket += n as u64;
+                            Step::Data
+                        }
                         Err(_) => Step::End(None),
                     },
                     _ => Step::End(Some(1000)),
@@ -197,5 +247,37 @@ pub async fn bridge(mut ws: Ws, mut upstream: impl AsyncRead + AsyncWrite + Unpi
     drop(upstream);
     if let Some(code) = code {
         close(&mut ws, code).await;
+    }
+    bridged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_system_bundle_names_the_ca_file_option() {
+        let error = system_bundle(&["/nonexistent/a.pem", "/nonexistent/b.pem"]).unwrap_err();
+        assert!(error.contains("--ca-file"), "{error}");
+        assert!(
+            error.contains("/nonexistent/a.pem, /nonexistent/b.pem"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_first_existing_bundle_is_taken() {
+        let dir = std::env::temp_dir().join(format!("farseed-bundle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let second = dir.join("second.pem");
+        std::fs::write(&second, "").unwrap();
+        let found = system_bundle(&["/nonexistent/a.pem", second.to_str().unwrap()]).unwrap();
+        assert_eq!(found, second);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn every_platform_names_a_bundle() {
+        assert!(!SYSTEM_BUNDLES.is_empty());
     }
 }

@@ -2,6 +2,7 @@
 """Build/publication regression controls; compiled controls are recorded separately."""
 import errno
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -77,15 +78,15 @@ class PinWatch(unittest.TestCase):
                     (repository / 'src/lib.rs').write_text('')
                     for name in ('src/poc', 'templates/control-center'):
                         (repository / name).mkdir(parents=True)
-                    for name in ('build.rs', 'session_gate.rs', 'Cargo.lock',
+                    for name in ('build.rs', 'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'Cargo.lock',
                                  'src/poc/template_blocks.rs',
                                  'templates/control-center/playbook.md'):
                         shutil.copyfile(ROOT / name, repository / name)
                     clone_spec(repository)
                     different_pin = git(repository / 'spec', 'commit-tree', 'HEAD^{tree}',
                                         '-p', pin, '-m', 'Different specification pin')
-                    git(repository, 'add', 'Cargo.toml', 'Cargo.lock', 'src',
-                        'build.rs', 'session_gate.rs', 'templates', 'spec')
+                    git(repository, 'add', 'Cargo.toml', 'Cargo.lock', 'src', 'build.rs',
+                        'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'templates', 'spec')
                     git(repository, 'commit', '-m', 'Pin watch fixture')
                     original = git(repository, 'rev-parse', 'HEAD')
                     git(repository, 'update-index', '--cacheinfo', f'160000,{different_pin},spec')
@@ -269,6 +270,22 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 os.utime(path, (1, 1))
         self.finish(self.start())
         self.assertEqual(sidecars(), first)
+
+    def test_checksums_list_every_published_file(self):
+        self.finish(self.start())
+        root = self.root / 'dist/served'
+        listed = {}
+        for line in (root / 'SHA256SUMS').read_text().splitlines():
+            digest, name = line.split('  ', 1)
+            listed[name] = digest
+        published = sorted(path.relative_to(root).as_posix() for path in root.rglob('*')
+                           if path.is_file() and path.name != 'SHA256SUMS')
+        self.assertEqual(list(listed), published)
+        for name, digest in listed.items():
+            self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), digest, name)
+        first = (root / 'SHA256SUMS').read_bytes()
+        self.finish(self.start())
+        self.assertEqual((root / 'SHA256SUMS').read_bytes(), first)
 
     def test_failure_status_and_previous_complete_output(self):
         self.finish(self.start())

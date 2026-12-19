@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 const USAGE: &str = "usage:
+  farseed-relay --version
   farseed-relay serve --config <relay.toml>
   farseed-relay check-config --config <relay.toml>
   farseed-relay agent --relay <wss://…/> --key-file <path> --target <host:port> --local <address:port> [--ca-file <pem>]
@@ -62,6 +63,11 @@ fn keygen(out: &Path) -> Result<String, String> {
     file.write_all(format!("{}\n", secret.to_hex()).as_bytes())
         .map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(secret.public_hex())
+}
+
+/// The release this binary was built as, from the crate's own version.
+fn version() -> String {
+    format!("farseed-relay {}", env!("CARGO_PKG_VERSION"))
 }
 
 /// A refused configuration needs its reason only; any other failure also shows the usage.
@@ -151,6 +157,10 @@ async fn run(arguments: Vec<String>) -> Result<(), Failure> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(arguments.as_slice(), [flag] if flag == "--version" || flag == "-V") {
+        println!("{}", version());
+        return ExitCode::SUCCESS;
+    }
     if arguments.is_empty() || arguments[0] == "--help" {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -165,5 +175,13 @@ async fn main() -> ExitCode {
             eprintln!("farseed-relay: {error}\n{USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_names_the_crate_release() {
+        assert_eq!(super::version(), "farseed-relay 1.0.0-rc.1");
     }
 }

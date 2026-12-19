@@ -1,0 +1,2 @@
+# The relay's system user (packaging/arch/PKGBUILD).
+u farseed-relay - "Farseed relay" /nonexistent /usr/bin/nologin

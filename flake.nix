@@ -28,6 +28,59 @@
         ];
       };
 
+      # The release relay binaries: the build job's Rust with the musl standard libraries, linked
+      # statically with the musl C toolchains (ring compiles C).
+      staticRust = pkgs.rust-bin.stable."1.100.0".minimal.override {
+        targets = [
+          "x86_64-unknown-linux-musl"
+          "aarch64-unknown-linux-musl"
+        ];
+      };
+      relaySource = pkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = pkgs.lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./build.rs
+          ./src
+          ./relay
+          ./tracer
+        ];
+      };
+      relayVersion = "1.0.0-rc.1";
+      staticRelay =
+        { target, cc }:
+        let
+          upper = pkgs.lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] target);
+          under = builtins.replaceStrings [ "-" ] [ "_" ] target;
+          compiler = "${cc}/bin/${cc.targetPrefix}cc";
+        in
+        pkgs.stdenv.mkDerivation {
+          pname = "farseed-relay-${target}";
+          version = relayVersion;
+          src = relaySource;
+          cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+          nativeBuildInputs = [
+            staticRust
+            pkgs.rustPlatform.cargoSetupHook
+          ];
+          buildPhase = ''
+            runHook preBuild
+            export CARGO_TARGET_${upper}_LINKER=${compiler}
+            export CC_${under}=${compiler}
+            export RUSTFLAGS="-C target-feature=+crt-static"
+            cargo build --offline --locked --release -p farseed-relay --target ${target}
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -Dm0755 target/${target}/release/farseed-relay $out/bin/farseed-relay
+            runHook postInstall
+          '';
+          dontStrip = false;
+          meta.mainProgram = "farseed-relay";
+        };
+
       # The web job's RUSTUP_TOOLCHAIN, with the wasm32 target and clippy.
       webRust = pkgs.rust-bin.stable."1.97.1".minimal.override {
         extensions = [ "clippy" ];
@@ -73,22 +126,23 @@
       packages.${system} = {
         farseed-relay = pkgs.rustPlatform.buildRustPackage {
           pname = "farseed-relay";
-          version = "0.0.0";
-          src = pkgs.lib.fileset.toSource {
-            root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./Cargo.toml
-              ./Cargo.lock
-              ./build.rs
-              ./src
-              ./relay
-              ./tracer
-            ];
-          };
+          version = relayVersion;
+          src = relaySource;
           cargoLock.lockFile = ./Cargo.lock;
           cargoBuildFlags = [ "-p" "farseed-relay" ];
           doCheck = false;
           meta.mainProgram = "farseed-relay";
+        };
+
+        # `nix build .#farseed-relay-static`: one statically linked file for any x86_64 Linux,
+        # the binary packaging/install.sh and the relay image install.
+        farseed-relay-static = staticRelay {
+          target = "x86_64-unknown-linux-musl";
+          cc = pkgs.pkgsStatic.stdenv.cc;
+        };
+        farseed-relay-static-aarch64 = staticRelay {
+          target = "aarch64-unknown-linux-musl";
+          cc = pkgs.pkgsCross.aarch64-multiplatform-musl.pkgsStatic.stdenv.cc;
         };
 
         espeak-ng-voice = import ./voice/espeak-ng/default.nix {

@@ -54,13 +54,19 @@ class Workflow(unittest.TestCase):
         return found[0]
 
     def test_build_job_checks_the_workspace_and_the_relay(self):
-        self.assertEqual(list(self.jobs), ['spec-checks', 'build', 'web'])
+        self.assertEqual(list(self.jobs), ['spec-checks', 'build', 'macos', 'web'])
         for command in ('cargo fmt --check', 'cargo clippy --locked --all-targets -- -D warnings',
                         'cargo clippy --locked -p farseed-relay --all-targets -- -D warnings'):
             self.find('build', command)
         for command in ('cargo test --locked poc', 'cargo test --locked -p farseed-relay'):
             self.find('build', command, "${{ github.event_name != 'workflow_dispatch' }}")
         self.find('build', 'cargo test --locked', "${{ github.event_name == 'workflow_dispatch' }}")
+
+    def test_macos_job_builds_and_tests_the_relay(self):
+        self.assertIn('  macos:\n    runs-on: macos-latest\n', self.text)
+        for command in ('cargo clippy --locked -p farseed-relay --all-targets -- -D warnings',
+                        'cargo test --locked -p farseed-relay', 'target/debug/farseed-relay --version'):
+            self.find('macos', command)
 
     def test_web_job_runs_every_page_lab_and_distribution_check(self):
         for command in ('scripts/check-adr-0024.sh', 'cargo run --locked -p tracer -- check-absence dist/served',

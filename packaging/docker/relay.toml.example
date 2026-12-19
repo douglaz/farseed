@@ -1,0 +1,17 @@
+# The relay behind the app's Caddy (compose.yaml). Copy to relay.toml beside compose.yaml, replace
+# the example values, keep it readable by the relay's user (chmod 644: it holds public keys only)
+# and test it with
+#   docker compose run --rm relay-check
+# which refuses it until the public keys below are real ones.
+
+url = "wss://app.example.org/relay/"   # the domain in FARSEED_DOMAIN, with /relay/
+listen = "127.0.0.1:8443"              # the app container's loopback; Caddy is the TLS end
+idle_timeout_secs = 600
+
+[[client]]                             # one per browser: its Relay AUTH public key
+pubkey = "BROWSER_PUBLIC_KEY"
+destinations = ["home-lab:22"]
+
+[[agent]]                              # a machine behind NAT: the key `farseed-relay keygen` printed
+pubkey = "CONNECTOR_PUBLIC_KEY"
+targets = ["home-lab:22"]

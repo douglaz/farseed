@@ -1,0 +1,3 @@
+*
+!dist/served
+!packaging/docker/Caddyfile

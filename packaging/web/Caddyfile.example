@@ -1,0 +1,13 @@
+# A static host for the served bundle (docs/release-runbook.md, "What the web host must send").
+# Copy dist/served to /srv/farseed/current; Caddy obtains the certificate for the name itself.
+app.example.org {
+	root * /srv/farseed/current
+	header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:"
+	header Cache-Control "no-cache"
+	header X-Content-Type-Options "nosniff"
+	@manifest path *.webmanifest
+	header @manifest Content-Type "application/manifest+json"
+	file_server {
+		precompressed br gzip
+	}
+}
