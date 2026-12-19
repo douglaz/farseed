@@ -1,6 +1,7 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
 import {latestBackup, newSnapshot, provenTools, restoreTools, toolStates, validBackupStamp} from './recipes.js';
-import {connectionProblem, pairCommand, parsePairingCode, validRelayUrl} from './pairing.js';
+import {checkCommand, connectionProblem, pairCommand, pairingCodeFacts, pairScriptPin, parsePairingCode, validRelayUrl} from './pairing.js';
+import {detailsText, diagnose, parseDiagCode} from './diagnostics.js';
 
 const id = name => document.getElementById(name);
 const tau = name => id('tau-' + name);
@@ -264,7 +265,8 @@ function readFleet(vault) {
 }
 
 const rentSteps = ['rent-server', 'rent-confirm', 'rent-pay', 'ai-credit', 'installing'];
-const pairSteps = ['pair-connect', 'pair-confirm', 'pair-goal'];
+// The first-run path ends on the new server's own page, with its live health card.
+const pairSteps = ['pair-connect', 'pair-confirm', 'machine-detail'];
 const waitingStates = ['suspended', 'reconciling'];
 export const creditInvoicePending = invoice => Boolean(invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome));
 export const creditUsdPerSat = credit => {
@@ -284,9 +286,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const pairRelay = id('m7-pair-relay');
   const pairTarget = id('m7-pair-target');
   const bundleDialog = id('m2-customize');
-  const pairGoals = [...document.querySelectorAll('[name="pair-goal"]')];
   const serverFolds = ['m8-backups', 'm2-task-logs', 'm12-access'];
-  // Each server keeps its own bundle choice, custom text, first goal and open folds while the
+  // Each server keeps its own bundle choice, custom text and open folds while the
   // vault is open. '' is a server that has no name yet.
   const choices = new Map();
   let shownFor = '';
@@ -344,6 +345,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let requestList;
   let lastSettle = 0;
   let settleEvery = 15000;
+  // Pairing: the keys the pairing command authorizes (asked for when the connect screen opens),
+  // the connection test of the server before it is saved, and the server whose install waits for
+  // an AI to be turned on.
+  let pairKeys;
+  let keysRequest;
+  let trial;
+  let installAfterAi;
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
   const draftGoal = () => draft && draft.machine === machine ? goalText(draft.action, draft.tools, draft.extra) : undefined;
@@ -415,7 +423,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function showChoices(saved) {
     for (const box of checkboxes) box.checked = saved ? saved.tools.includes(box.value) : true;
     custom.value = saved?.extra ?? '';
-    for (const radio of pairGoals) radio.checked = radio.value === (saved?.goal ?? 'bundle');
     for (const name of serverFolds) id(name).open = Boolean(saved?.folds.includes(name));
     id('m2-bundle-notice').textContent = '';
   }
@@ -425,7 +432,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const next = machine ?? '';
     if (next === shownFor) return;
     choices.set(shownFor, {tools: selectTools().map(tool => tool.id), extra: custom.value,
-      goal: pairGoals.find(radio => radio.checked)?.value, folds: serverFolds.filter(name => id(name).open)});
+      folds: serverFolds.filter(name => id(name).open)});
     if (adopt && shownFor === '' && !choices.has(next)) choices.delete('');
     else showChoices(choices.get(next));
     shownFor = next;
@@ -442,11 +449,20 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     draft = {action, machine, tools: selectTools(), extra: custom.value.trim()};
   }
 
+  // Work that needs an AI: straight on when one is on; a rented server's path has its own credit
+  // step; otherwise the AI gate asks for credit or an own endpoint, then the work goes on.
   function prepareWork() {
-    go(funded() || work(machine).session ? 'installing' : 'ai-credit');
+    if (funded() || work(machine).session) go('installing');
+    else if (path === 'rent') go('ai-credit');
+    else {
+      installAfterAi = machine;
+      gateFlow = null;
+      go('ai-gate');
+    }
   }
 
   function showServer(name) {
+    installAfterAi = undefined;
     machine = name;
     followServer();
     draft = undefined;
@@ -474,7 +490,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
 
   const backTo = {
     'add-server': 'home', 'rent-confirm': 'rent-server', 'rent-pay': 'home',
-    'pair-confirm': 'pair-connect', 'pair-goal': 'home', 'machine-detail': 'home', 'remove-server': 'machine-detail',
+    'pair-confirm': 'pair-connect', 'machine-detail': 'home', 'remove-server': 'machine-detail',
   };
   function backScreen() {
     if (view === 'rent-server' || view === 'pair-connect') return startFrom;
@@ -482,7 +498,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (view === 'ai-own' || (view === 'ai-credit' && gateFlow)) return 'ai-gate';
     if (view === 'ai-credit' && reviewingKeys) return 'remove-server';
     if (view === 'ai-credit' && restoringInference) return 'installing';
-    if (view === 'ai-credit' && path === 'pair') return 'pair-goal';
+    if (view === 'ai-credit' && path === 'pair') return 'machine-detail';
+    if (view === 'ai-gate' && installAfterAi && target(installAfterAi)) return 'machine-detail';
     if (['ai-credit', 'installing', 'ready'].includes(view)) return path || !target(machine) ? 'home' : 'machine-detail';
     return backTo[view];
   }
@@ -497,9 +514,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     topUp = false;
     restoringInference = false;
     path = next;
+    installAfterAi = undefined;
+    trial = undefined;
     followServer();
     if (next === 'pair') {
-      document.querySelector('[name="pair-goal"][value="bundle"]').checked = true;
+      askPairingKeys();
       const relay = relayBeforeCode ?? tau('poc-relay').value;
       relayBeforeCode = undefined;
       pairingForm.reset();
@@ -519,6 +538,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
 
   id('m4-back').addEventListener('click', () => {
     const next = backScreen();
+    if (view === 'ai-gate' && next === 'machine-detail') {
+      machine = installAfterAi;
+      installAfterAi = undefined;
+    }
     if (view === 'rent-confirm' && !purchaseOpen()) catalogueRequested = true;
     if (view === 'ai-credit') { topUp = false; topUpBaseline = 0; restoringInference = false; reviewingKeys = false; }
     if (next === 'ai-gate') gateFlow = null;
@@ -534,11 +557,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     startAttempt = undefined;
     if (needsInitialGoal()) {
       path = rented(machine) ? 'rent' : 'pair';
-      if (path === 'pair') {
-        go('pair-goal');
-        return;
-      }
+      // A new server's first goal is the Standard AI Bundle, with every tool.
       setGoal('bundle');
+      if (path === 'pair') {
+        draft.tools = tools;
+        draft.extra = '';
+      }
     }
     prepareWork();
   });
@@ -579,14 +603,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       (saved ? '' : ' This change lasts until you lock or reload.');
     refresh();
   });
-  id('m4-pair-goal-next').addEventListener('click', () => {
-    setGoal(document.querySelector('[name="pair-goal"]:checked').value);
-    if (draft.action === 'bundle') {
-      draft.tools = tools;
-      draft.extra = '';
-    }
-    prepareWork();
-  });
   document.querySelectorAll('[data-maintenance]').forEach(button => button.addEventListener('click', () => {
     if (!ready || !target(machine) || work(machine).session) return;
     const action = button.dataset.maintenance;
@@ -617,12 +633,48 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
   }
   const chosenCommand = () => pairCommand(document.querySelector('[name="pair-reach"]:checked').value === 'nat' &&
-    {relay: pairRelay.value, target: pairTarget.value});
+    {relay: pairRelay.value, target: pairTarget.value}, pairKeys?.tagged);
+  // The [[client]] entry a self-hosted relay needs for this phone and this server.
+  const relayEntry = () => diagnose({trial: {cause: 'relay', reason: 'pass'}}, {relayKey: pairKeys?.relay_pubkey,
+    server: pairValue('host') ? `${pairValue('host')}:${pairValue('port')}` : undefined}).next.command;
   function showPairCommand() {
     const nat = document.querySelector('[name="pair-reach"]:checked').value === 'nat';
     for (const node of document.querySelectorAll('[data-behind-nat]')) node.hidden = !nat;
-    id('m2-pair-command').textContent = chosenCommand().text;
-    id('m2-pair-copy-status').textContent = '';
+    id('m13-relay-field').hidden = nat;
+    const {text, missing} = chosenCommand();
+    id('m2-pair-command').textContent = missing === 'Preparing this phone’s key…' ? missing : text;
+    id('m2-copy-pair-command').disabled = !pairKeys;
+    id('m2-pair-copy-status').textContent = pairKeys?.error ?? '';
+    id('m13-script-sum').textContent = pairScriptPin.sha256;
+    id('m13-relay-entry').textContent = pairKeys ? relayEntry() : '';
+    id('m13-check-command').textContent = checkCommand(tau('poc-relay').value);
+  }
+  function askPairingKeys() {
+    pairKeys = undefined;
+    keysRequest = crypto.randomUUID();
+    post?.({pairing_keys: {request: keysRequest}});
+  }
+  function nameFree(name) {
+    if (!target(name)) return true;
+    pairName.setCustomValidity(fleet.removed.has(name) ? 'A removed server has this name. Restore it from Vault settings, or choose a new name.'
+      : 'Server name already in use. Choose a new name.');
+    pairName.reportValidity();
+    return false;
+  }
+  function enrollGuard(name, relay) {
+    if (!nameFree(name) || enrollment) return false;
+    enrollment = name;
+    const customRelay = relayBeforeCode !== undefined || relayEdited || relay !== defaultRelay?.();
+    pendingRoute = {name, route: customRelay ? 'relay' : 'direct'};
+    return true;
+  }
+  function receivePairingKeys(data) {
+    if (!ready || data.request !== keysRequest) return;
+    keysRequest = undefined;
+    pairKeys = data.keys ?? {error: 'This phone’s key could not be prepared. Go back and open Connect your server again.'};
+    if (pairKeys.error) pairKeys = undefined;
+    showPairCommand();
+    if (data.error) id('m2-pair-copy-status').textContent = 'This phone’s key could not be prepared. Go back and open Connect your server again.';
   }
   for (const field of [...document.querySelectorAll('[name="pair-reach"]'), pairRelay, pairTarget]) field.addEventListener('input', showPairCommand);
   id('m2-copy-pair-command').addEventListener('click', () => {
@@ -632,6 +684,22 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   });
   const pairValue = field => tau('poc-' + field).value;
   const connectionSummary = () => `${pairValue('user')}@${pairValue('host')}:${pairValue('port')}\n${pairValue('pin')}`;
+  id('m13-copy-relay-entry').addEventListener('click', () => copy(relayEntry(), id('m13-relay-copy-status'), 'Select and copy the entry above.'));
+  id('m13-copy-check').addEventListener('click', () => copy(checkCommand(tau('poc-relay').value), id('m13-check-copy-status'), 'Select and copy the command above.'));
+  tau('poc-relay').addEventListener('input', showPairCommand);
+  // A pasted check result is explained by the same table as a failed connection.
+  id('m13-diag-code').addEventListener('input', () => {
+    const value = id('m13-diag-code').value.trim();
+    const diag = value ? parseDiagCode(value) : undefined;
+    const found = diag && diagnose({diag}, diagnosisContext());
+    const box = id('m13-diag-result');
+    box.hidden = !value;
+    box.dataset.cause = found?.id ?? (diag ? 'none' : 'invalid');
+    id('m13-diag-title').textContent = !diag ? 'That is not a check result. Copy the whole line that starts with farseed-diag-v1:.'
+      : found ? found.title : 'The check found nothing wrong on the server.';
+    id('m13-diag-cause').textContent = found?.cause ?? (diag ? 'If the connection still fails, the cause is between the relay and this phone: Connect server names it.' : '');
+    renderNext(id('m13-diag-next'), found);
+  });
   id('m2-copy-connection').addEventListener('click', () => {
     copy(connectionSummary(), id('m2-copy-status'), 'Select and copy the connection details above.');
   });
@@ -656,9 +724,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m2-pair-copy-status').textContent = '';
     id('m2-copy-status').textContent = '';
     id('m4-pair-error').textContent = '';
+    id('m13-pair-facts').textContent = '';
+    clearTrial();
+  }
+  function clearTrial() {
+    if (trial?.status === 'testing') return;
+    trial = undefined;
+    renderDiagnosis();
   }
   tau('poc-relay').addEventListener('input', () => { relayEdited = true; });
   pairingCode.addEventListener('input', () => {
+    let advance = false;
     clearPairing();
     try {
       const fields = pairingCode.value.trim() ? parsePairingCode(pairingCode.value) : {};
@@ -668,6 +744,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       for (const [field, value] of Object.entries(fields)) tau('poc-' + field).value = value;
       tau('poc-approve-existing').checked = tau('poc-approve-access').checked = false;
       showPairSummary(fields);
+      const facts = pairingCode.value.trim() ? pairingCodeFacts(pairingCode.value) : null;
+      advance = showPairFacts(fields, facts);
     } catch {
       const message = 'Check the pairing code or clear it to enter the details manually.';
       pairingCode.setCustomValidity(message);
@@ -675,8 +753,29 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     } finally {
       updatePairAccess();
     }
+    if (advance) id('m4-pair-next').click();
   });
-  pairName.addEventListener('input', () => pairName.setCustomValidity(''));
+  pairName.addEventListener('input', () => { pairName.setCustomValidity(''); clearTrial(); });
+  // What a v2 code says about the server: the access choice fills itself, the name is suggested
+  // from the address, and a code whose command added this phone's key moves on by itself.
+  function showPairFacts(fields, facts) {
+    const note = id('m13-pair-facts');
+    note.textContent = '';
+    if (!facts) return false;
+    tau('poc-elevation').value = facts.sudo ? 'sudo -n' : 'none';
+    if (!pairName.value) pairName.value = suggestedName(fields.host);
+    note.textContent = [
+      facts.authorized ? 'The command added this phone’s key on the server.' : 'The command did not add this phone’s key. Copy the command again and run it as the same login.',
+      facts.sudo ? 'Administrator access works without a password.' : diagnose({trial: {cause: 'sudo'}}).title + ' Farseed can read it, but needs passwordless sudo to install.',
+    ].join(' ');
+    return facts.authorized && Boolean(pairKeys) && (fields.relay !== undefined || validRelayUrl(tau('poc-relay').value));
+  }
+  function suggestedName(host) {
+    const base = (/^\d+(?:\.\d+){3}$/.test(host) ? 'server' : host.split('.')[0]).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 56) || 'server';
+    let name = base;
+    for (let index = 2; target(name); index++) name = `${base}-${index}`;
+    return name;
+  }
   id('m4-pair-next').addEventListener('click', () => {
     const invalid = [pairingCode, ...['host', 'port', 'user', 'pin', 'relay', 'elevation'].map(field => tau('poc-' + field))]
       .find(field => !field.checkValidity());
@@ -685,6 +784,91 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       return;
     }
     go('pair-confirm');
+  });
+  // Connect server: the server is signed in to once, with the pasted pin and the key its command
+  // authorized, and saved only when that reading comes back. A failure stays on this screen with
+  // its cause and next step, and every detail stays editable.
+  const trialTarget = () => ({machine: pairName.value, relay: tau('poc-relay').value, profile: tau('poc-profile').value,
+    host: pairValue('host'), port: Number(pairValue('port')), user: pairValue('user'), elevation: pairValue('elevation'), pin: pairValue('pin')});
+  function diagnosisContext() {
+    const relay = tau('poc-relay').value;
+    return {user: pairValue('user') || undefined, server: pairValue('host') ? `${pairValue('host')}:${pairValue('port')}` : undefined,
+      relayKey: pairKeys?.relay_pubkey, relayHost: validRelayUrl(relay) ? relay.slice('wss://'.length).split('/')[0] : undefined};
+  }
+  function connect() {
+    if (!ready || view !== 'pair-confirm' || trial?.status === 'testing' || enrollment) return;
+    if (!nameFree(pairName.value)) return;
+    trial = {request: crypto.randomUUID(), status: 'testing', target: trialTarget()};
+    post?.({pair_trial: {request: trial.request, target: trial.target}});
+    render();
+  }
+  function receiveTrial(data) {
+    if (!ready || trial?.request !== data.request) return;
+    if (data.health && savedReading(data.health)?.state === 'read') {
+      trial = {...trial, status: 'passed', health: savedReading(data.health)};
+      saveServer();
+    } else if (typeof data.error === 'string' && /name/i.test(data.error) && data.error.length < 120) {
+      trial = undefined;
+      pairName.setCustomValidity(data.error);
+      pairName.reportValidity();
+    } else {
+      const input = data.refused ? {trial: data.refused} : {trial: {cause: 'connection'}};
+      trial = {...trial, status: 'failed', found: diagnose(input, diagnosisContext()), saved: data.error ?? JSON.stringify(data.refused)};
+    }
+    render();
+  }
+  function saveServer() {
+    const server = trial.target;
+    if (!enrollGuard(server.machine, server.relay)) return;
+    post?.({poc_enroll: {target: server, approve_existing: tau('poc-approve-existing').checked, class_answer: tau('poc-class').value,
+      approve_maintained_access: tau('poc-approve-access').checked, ...(pairKeys && {key_index: pairKeys.key_index})}});
+  }
+  // A failure's one next step: a button that does it, or a command with its Copy button.
+  function renderNext(slot, found) {
+    slot.replaceChildren();
+    if (!found) return;
+    const next = found.next;
+    if (next.command) {
+      appendText(slot, 'pre', next.command).dataset.nextCommand = found.id;
+      const button = appendText(slot, 'button', next.label);
+      button.type = 'button';
+      const status = appendText(slot, 'p', '');
+      status.setAttribute('role', 'status');
+      button.addEventListener('click', () => copy(next.command, status, 'Select and copy the command above.'));
+      return;
+    }
+    const button = appendText(slot, 'button', next.label);
+    button.type = 'button';
+    button.dataset.nextAction = next.action;
+    button.addEventListener('click', () => {
+      if (next.action === 'retry') connect();
+      else if (next.action === 'copy-pair-command' || next.action === 'repair') go('pair-connect');
+      else if (next.action === 'relay-check') {
+        const relay = tau('poc-relay').value;
+        if (validRelayUrl(relay)) window.open(`https://${relay.slice('wss://'.length)}healthz`, '_blank', 'noopener');
+      } else if (next.action === 'copy-details') copy(detailsText(found, trial?.saved), id('m13-diagnosis-status'), 'Copy failed.');
+    });
+  }
+  function renderDiagnosis() {
+    const box = id('m13-diagnosis');
+    const found = trial?.status === 'failed' ? trial.found : undefined;
+    const button = id('m13-connect');
+    button.disabled = trial?.status === 'testing' || trial?.status === 'passed' || Boolean(enrollment);
+    button.textContent = button.disabled ? 'Connecting…' : found ? 'Try again' : 'Connect server';
+    const shown = JSON.stringify(found ?? null);
+    if (box.dataset.shown === shown) return;
+    box.dataset.shown = shown;
+    box.hidden = !found;
+    box.dataset.cause = found?.id ?? '';
+    id('m13-diagnosis-status').textContent = '';
+    if (!found) return;
+    id('m13-diagnosis-title').textContent = found.title;
+    id('m13-diagnosis-cause').textContent = found.cause;
+    id('m13-diagnosis-details').textContent = found.details;
+    renderNext(id('m13-diagnosis-next'), found);
+  }
+  id('m13-diagnosis-copy').addEventListener('click', () => {
+    if (trial?.found) copy(detailsText(trial.found, trial.saved), id('m13-diagnosis-status'), 'Copy failed. Select the text above.');
   });
   pairingForm.addEventListener('keydown', event => {
     if (view === 'pair-connect' && event.key === 'Enter' && event.target instanceof HTMLInputElement) {
@@ -782,6 +966,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         for (const field of ['m12-repair-code', 'm12-add-code', 'm12-request-list', 'm12-request-code']) id(field).value = '';
         relayBeforeCode = undefined;
         relayEdited = false;
+        pairKeys = keysRequest = trial = installAfterAi = undefined;
+        id('m13-diag-code').value = '';
         if (store.state === 'none') {
           try { localStorage.removeItem(fleetKey); } catch { /* Storage is unavailable. */ }
         }
@@ -796,15 +982,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (pendingRoute && target(pendingRoute.name)) pendingRoute = undefined;
 
     if (enrollment && target(enrollment)) {
+      // Saved after its connection test: the server's page opens with the reading that test took.
       machine = enrollment;
       enrollment = undefined;
+      if (trial?.health && trial.target.machine === machine) {
+        fleet.known.set(machine, {...known(machine), health: trial.health});
+        writeFleet();
+      }
+      trial = undefined;
       pairingCode.value = '';
       clearPairing();
       updatePairAccess();
-      view = 'pair-goal';
+      path = 'pair';
+      draft = undefined;
+      view = 'machine-detail';
     }
     if (store.page_error_step === 'machine' && (store.error || store.store_error)) {
       enrollment = pendingRoute = undefined;
+      if (trial?.status === 'passed') trial = undefined;
     }
     if (reviewRequested && store.provider_selection_reviewed) {
       reviewRequested = false;
@@ -1574,7 +1769,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const initial = needsInitialGoal();
     const resume = id('m2-continue');
     resume.hidden = !session && !outcome && !initial;
-    resume.textContent = initial ? 'Continue setup' : session ? 'Open work session' : 'See last result';
+    resume.textContent = initial ? 'Install the Standard AI Bundle' : session ? 'Open work session' : 'See last result';
     id('m4-dashboard-logs').closest('details').hidden = !server && !outcome;
     id('m2-active-work').textContent = session ? 'End the open session before starting a different goal.' : '';
     const endSlot = id('m10-end-session');
@@ -1595,9 +1790,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const health = document.querySelector('[data-maintenance="health"]');
     const needsRepair = tone === 'warn' && Boolean(outcome?.verdict);
     repair.textContent = needsRepair ? 'Diagnose & fix problem' : 'Fix a problem';
-    const maintenance = Boolean(server && !initial && !session);
+    // A new server's page offers Fix a problem beside the install; its health card is the check.
+    const maintenance = Boolean(server && !session);
     for (const button of document.querySelectorAll('[data-maintenance]')) {
-      button.hidden = !maintenance || (button === health && needsRepair);
+      button.hidden = !maintenance || (button === health && needsRepair) || (initial && button !== repair);
       button.disabled = !maintenance;
     }
     renderHealth(server, session);
@@ -1877,8 +2073,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     rows[1].firstChild.textContent = ({repair: 'Repair ', backup: 'Back up ', restore: 'Restore '})[action] ?? 'Install ';
     const problem = session && !latest?.verdict ? connectionProblem(latest?.pause_reason, target(machine)) : undefined;
     const statuses = [
+      // Green only once the server has answered this phone.
       problem ? [problem.pill, problem.tone]
-        : target(machine) ? ['Server saved', 'ok'] : ['Waiting', 'warn'],
+        : known(machine).health?.state === 'read' ? ['Connected', 'ok'] : target(machine) ? ['Saved', ''] : ['Waiting', 'warn'],
       latest?.verdict || latest?.status === 'verifying' ? ['Finished', 'ok']
         : latest?.status === 'paused' ? ['Paused', 'warn'] : latest && session ? ['In progress', 'rec'] : ['To do', ''],
       passed ? ['Passed', 'ok'] : latest?.verdict ? ['Review findings', 'warn']
@@ -2084,8 +2281,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     renderCreditState(screen);
     renderAction(screen === 'installing' ? installingAction() : dashboardAction);
     if (ready) updateOffers();
-    id('m2-connection-summary').textContent = ready ? connectionSummary() : '';
-    const error = tau('step-machine-error').textContent;
+    id('m2-connection-summary').textContent = ready && pairValue('host') ? `${pairValue('user')}@${pairValue('host')}:${pairValue('port')}` : '';
+    id('m13-connection-pin').textContent = ready ? pairValue('pin') : '';
+    if (screen === 'pair-confirm' || screen === 'pair-connect') {
+      renderDiagnosis();
+      id('m2-copy-pair-command').disabled = !pairKeys;
+    }
+    // A save the vault refused says why in its own plain words; anything else is not shown raw.
+    const raw = tau('step-machine-error').textContent;
+    const error = !raw || /^[A-Z][^;:{}]*\.$/.test(raw) ? raw : 'The server could not be saved. Check the details and try again.';
     id('m4-pair-confirm-error').textContent = ready ? error : '';
     id('m4-pair-error').textContent = ready ? error : '';
     if (changed) {
@@ -2142,19 +2346,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       vault = value;
       fleet = readFleet(vault);
     },
-    enroll(name, relay) {
-      if (target(name)) {
-        pairName.setCustomValidity(fleet.removed.has(name) ? 'A removed server has this name. Restore it from Vault settings, or choose a new name.'
-          : 'Server name already in use. Choose a new name.');
-        pairName.reportValidity();
-        return false;
-      }
-      if (view === 'pair-confirm') {
-        if (enrollment) return false;
-        enrollment = name;
-      }
-      const customRelay = relayBeforeCode !== undefined || relayEdited || relay !== defaultRelay?.();
-      pendingRoute = {name, route: customRelay ? 'relay' : 'direct'};
+    connect,
+    receivePairingKeys,
+    receiveTrial,
+    // The AI was turned on from the gate for an install: the install goes on.
+    continueAfterAi() {
+      if (!ready || !installAfterAi || !target(installAfterAi)) return false;
+      machine = installAfterAi;
+      installAfterAi = undefined;
+      gateFlow = null;
+      go('installing');
       return true;
     },
     startWork(name) {

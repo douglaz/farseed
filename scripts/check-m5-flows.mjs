@@ -290,19 +290,30 @@ const scenarios = {
       'credit opens normally once the restore is cleared');
   },
 
-  // Pairing an existing machine: the pairing code fills the form, including a self-hosted relay.
-  pair({typedEntry, q, send, base, expect, check, tap, posted, backToHome, visible}) {
+  // Pairing an existing machine: one command that carries this phone's key, a code that fills the
+  // form, a connection test before anything is saved, and the server's page as the third step.
+  pair({typedEntry, q, send, base, expect, check, tap, posted, backToHome, visible, message, tapText}) {
     const report = base();
     send(report);
     typedEntry('ai-gate', 'a new vault');
     tap('#m2-existing');
     expect('pair-connect', 'pair');
+    check(q('#m4-step').textContent === 'Step 1 of 3', `a truthful step counter: ${q('#m4-step').textContent}`);
     const type = (selector, value) => {
       q(selector).value = value;
       q(selector).dispatchEvent(new Event('input', {bubbles: true}));
     };
     const command = () => q('#m2-pair-command').textContent;
-    check(command().endsWith('sh farseed-pair-machine.sh') && !visible(q('#m7-pair-relay')), 'direct SSH needs no relay details');
+    check(command() === 'Preparing this phone’s key…' && q('#m2-copy-pair-command').disabled, `no command is offered before this phone’s key: ${command()} ${q('#m2-copy-pair-command').disabled}`);
+    const asked = posted().map(item => item?.request?.pairing_keys ?? item?.pairing_keys).filter(Boolean).at(-1);
+    check(Boolean(asked?.request), 'the connect screen asks for the pairing keys');
+    const blob = 'AAAAC3NzaC1lZDI1NTE5AAAAI' + 'B'.repeat(43);
+    const tagged = `ssh-ed25519 ${blob} # farseed:device-abcdef:SHA256:${'C'.repeat(43)}`;
+    message({pairing_keys: {request: asked.request, generation: '1', keys: {key_index: 3, authorized_keys: `ssh-ed25519 ${blob}`, tagged, relay_pubkey: 'ab'.repeat(32)}}});
+    check(/^curl -fsSL https:\/\/raw\.githubusercontent\.com\/douglaz\/farseed\/[0-9a-f]{40}\/scripts\/pair-machine\.sh -o farseed-pair\.sh && echo '[0-9a-f]{64}  farseed-pair\.sh' \| sha256sum -c - && sh farseed-pair\.sh --authorize '/.test(command())
+      && command().endsWith(`--authorize '${tagged}'`) && !visible(q('#m7-pair-relay')), `direct SSH: a pinned, checked script that authorizes this phone: ${command()}`);
+    check(q('#m13-script-sum').textContent === command().match(/echo '([0-9a-f]{64})/)[1], 'the page shows the checksum the command checks');
+    check(q('#m13-relay-entry').textContent.includes(`pubkey = "${'ab'.repeat(32)}"`), 'the relay entry names this phone’s relay key');
     tap('[name=pair-reach][value=nat]');
     expect('pair-connect', 'behind NAT');
     check(visible(q('[data-behind-nat] code')), 'the connector reminder shows behind NAT');
@@ -316,12 +327,15 @@ const scenarios = {
     }
     type('#m7-pair-relay', 'wss://relay.example.net:8443/farseed/');
     type('#m7-pair-target', 'Den-Lab');
-    check(command().endsWith(' --relay wss://relay.example.net:8443/farseed/ --target den-lab:22'), 'the command names the relay and the server');
+    check(command().endsWith(`--authorize '${tagged}' --relay wss://relay.example.net:8443/farseed/ --target den-lab:22`), 'the command names the relay and the server');
     expect('pair-connect', 'behind NAT, filled in');
+    tap('[name=pair-reach][value=direct]');
     const relay = q('#tau-poc-relay');
+    check(visible(relay), 'the connect screen keeps a relay field');
     relay.value = 'wss://default.example/';
     const enter = code => type('#tau-poc-pairing-code', code);
-    const code = fields => 'farseed-pair-v1:' + btoa(JSON.stringify(fields)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+    const encode = (version, fields) => `farseed-pair-v${version}:` + btoa(JSON.stringify(fields)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+    const code = fields => encode(1, fields);
     const machine = {host: 'home-lab', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)};
     enter(code({...machine, relay: 'wss://relay.example.org/'}));
     check(relay.value === 'wss://relay.example.org/' && q('#tau-poc-host').value === 'home-lab', 'a relay code fills the relay');
@@ -334,6 +348,15 @@ const scenarios = {
     enter('farseed-pair-v1:broken');
     check(q('#m2-pair-status').textContent.includes('Check the pairing code'), 'a malformed code is explained');
     expect('pair-connect', 'malformed code');
+    // A v2 code reports the key and sudo: access fills itself, a name is suggested, and the screen moves on.
+    enter(encode(2, {...machine, host: 'home-lab.example.org', authorized: true, sudo: false}));
+    check(q('#tau-poc-elevation').value === 'none' && q('#tau-poc-machine').value === 'home-lab', 'a v2 code fills access and the name');
+    expect('pair-confirm', 'a v2 code with the key authorized moves on');
+    check(q('#m4-step').textContent === 'Step 2 of 3', 'step 2 of 3');
+    tap('#m4-back');
+    expect('pair-connect', 'back to the code');
+    check(q('#m13-pair-facts').textContent.includes('needs a password'), `sudo needing a password is said plainly: ${q('#m13-pair-facts').textContent}`);
+    // A v1 code still pairs; its access is chosen by hand.
     enter(code({...machine, relay: 'wss://default.example/'}));
     q('#tau-poc-machine').value = 'paired-a';
     q('#tau-poc-elevation').value = 'sudo -n';
@@ -342,17 +365,67 @@ const scenarios = {
     tap('[name=poc-audience][value=no]');
     tap('#tau-poc-approve-existing');
     tap('#tau-poc-approve-access');
+    const saves = () => posted().filter(item => item?.poc_enroll || item?.request?.poc_enroll).length;
     tap('#tau-poc-target-form button[type=submit]');
-    check(posted().some(request => request?.request?.poc_enroll?.target?.machine === 'paired-a' || request?.poc_enroll?.target?.machine === 'paired-a'),
-      'saving posts the enrollment');
+    const tested = () => posted().map(item => item?.request?.pair_trial ?? item?.pair_trial).filter(Boolean).at(-1);
+    check(tested()?.target?.machine === 'paired-a' && tested().target.pin === machine.pin && saves() === 0, 'Connect server tests the connection and saves nothing yet');
+    check(q('#m13-connect').disabled && q('#m13-connect').textContent === 'Connecting…', 'a busy Connect server');
+    // A failed test stays here with its cause and one next step, and no raw reason.
+    message({pair_trial: {request: tested().request, generation: '1', refused: {cause: 'relay', reason: 'pass', close_code: 1008}}});
+    expect('pair-confirm', 'the relay does not know this phone');
+    const box = q('#m13-diagnosis');
+    check(visible(box) && box.dataset.cause === 'relay-key' && q('#m13-diagnosis-title').textContent === 'Your relay does not know this phone yet.'
+      && box.querySelector('[data-next-command]').textContent.includes(`pubkey = "${'ab'.repeat(32)}"`) && box.querySelector('[data-next-command]').textContent.includes('home-lab:22'),
+      `the failure names its cause and the relay entry: ${box.innerText}`);
+    check(!/pass\b|1008|refused/.test(q('#m13-diagnosis-title').textContent + q('#m13-diagnosis-cause').textContent), 'no raw reason on screen');
+    check(saves() === 0, 'nothing is saved after a failed test');
+    check(q('#m13-connect').textContent === 'Try again', 'the test can be run again');
+    tap('#m13-connect');
+    message({pair_trial: {request: tested().request, generation: '1', health: {checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 12, cores: 2,
+      mem_total: 2048, mem_available: 1024, disk_total: 100, disk_available: 60, uptime_secs: 3600, units: [], failed_units: []}}});
+    const enrollment = posted().map(item => item?.poc_enroll ?? item?.request?.poc_enroll).filter(Boolean).at(-1);
+    check(enrollment?.target?.machine === 'paired-a' && enrollment.key_index === 3, `a passed test saves the server with the command's key: ${JSON.stringify(enrollment)}`);
     send({...report, poc_targets: [{...machine, machine: 'paired-a', relay: 'wss://default.example/'}]});
-    expect('pair-goal', 'machine saved');
-    tap('#m4-pair-goal-next');
-    expect('ai-credit', 'goal chosen without credit');
+    expect('machine-detail', 'the server page after pairing');
+    check(q('#m4-step').textContent === 'Step 3 of 3', 'step 3 of 3 on the server page');
+    check(visible(q('#m11-health')) && q('#m11-health-meters [data-health="ok"]') && q('#m11-health-meters [data-health-age]').textContent.startsWith('Checked just now'),
+      'the live health card shows the test’s reading');
+    check(q('#m2-continue').textContent === 'Install the Standard AI Bundle' && q('#m2-continue').closest('.sticky-cta'), 'Install is the primary action');
+    check(visible(q('[data-maintenance="repair"]')) && !visible(q('[data-maintenance="bundle"]')), 'Fix a problem is the secondary action');
+    check(!posted().some(item => (item?.request ?? item)?.credit_request || (item?.request ?? item)?.conversation), 'no invoice and no model request on the way');
+    tap('#m2-continue');
+    expect('ai-gate', 'the AI gate appears only when an install needs it');
     tap('#m4-back');
-    expect('pair-goal', 'back to the goal');
+    expect('machine-detail', 'back to the server page');
     backToHome('pairing');
     check(q('[data-server-reach]').textContent === 'home-lab · Via relay default.example', 'the relay explicitly supplied at pairing is remembered');
+  },
+
+  // A pasted check result is explained by the same table, with its next step.
+  check({typedEntry, q, send, base, expect, check, tap, visible}) {
+    send(base());
+    typedEntry('ai-gate', 'a new vault');
+    tap('#m2-existing');
+    expect('pair-connect', 'pair');
+    tap('#m13-check summary');
+    const paste = diag => {
+      q('#m13-diag-code').value = 'farseed-diag-v1:' + btoa(JSON.stringify({v: 1, sshd: 'running', port: 22, host_key: true, keys: 'ok', sudo: true, tls: 'ok',
+        clock: 0, connector: null, disk_used: 20, disk_free_mib: 4000, init: 'systemd', os: 'debian', os_like: '', ...diag}))
+        .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+      q('#m13-diag-code').dispatchEvent(new Event('input', {bubbles: true}));
+      return q('#m13-diag-result').dataset.cause;
+    };
+    for (const [diag, cause] of [[{sshd: 'stopped'}, 'server-offline'], [{tls: 'cert'}, 'relay-certificate'], [{tls: 'unreachable'}, 'relay-unreachable'],
+      [{clock: 300}, 'clock'], [{keys: 'mode'}, 'key-refused'], [{sudo: false}, 'sudo-password'], [{disk_used: 95}, 'disk-full'],
+      [{os: 'alpine'}, 'unsupported-system'], [{init: 'other'}, 'unsupported-system'], [{os: 'pop', os_like: 'ubuntu debian'}, 'none']]) {
+      check(paste(diag) === cause, `${JSON.stringify(diag)} reads as ${cause}`);
+      expect('pair-connect', `check result ${cause}`);
+    }
+    paste({disk_used: 95});
+    check(visible(q('#m13-diag-next pre')) && q('#m13-diag-title').textContent === 'Your server’s disk is almost full.', 'the cause comes with its command');
+    q('#m13-diag-code').value = 'farseed-diag-v1:nope';
+    q('#m13-diag-code').dispatchEvent(new Event('input', {bubbles: true}));
+    check(q('#m13-diag-result').dataset.cause === 'invalid', 'a wrong line is explained');
   },
 
   // A connection that failed explains itself with next steps and Resume, never the raw reason.
@@ -365,18 +438,18 @@ const scenarios = {
     for (const [reason, pill, advice, link, relay = report.poc_targets[0].relay] of [
       [failed('relay websocket: The connection was closed. The command has not been sent; Resume will try connecting again.'),
         'Relay unreachable', 'certificate warning', true],
-      [failed('relay verdict: the relay closed the connection'), 'Relay unreachable', 'farseed-relay serve', true],
-      [failed('relay websocket: closed'), 'Relay unreachable', 'check this phone', false, 'javascript:alert(1)'],
-      [failed('relay websocket: closed'), 'Relay unreachable', 'check this phone', false, 'wss://relay.example.org\n/'],
-      [refused('destination'), 'Server offline', 'farseed-relay agent with --target home-lab:22'],
+      [failed('relay verdict: the relay closed the connection'), 'Relay unreachable', 'relay is not running', true],
+      [failed('relay websocket: closed'), 'Relay unreachable', 'this phone is offline', false, 'javascript:alert(1)'],
+      [failed('relay websocket: closed'), 'Relay unreachable', 'this phone is offline', false, 'wss://relay.example.org\n/'],
+      [refused('destination'), 'Relay route missing', 'destinations = ["home-lab:22"]'],
       [`collection record read failed: unreachable: ${refused('destination')} for pending call 3 job abc; pending identity retained`,
-        'Server offline', 'will not be run twice'],
-      [refused('dial'), 'SSH not answering', '127.0.0.1:22'],
-      [refused('pass'), 'Relay access needed', 'Relay AUTH public key'],
-      [refused('auth'), 'Relay access needed', 'date and time'],
+        'Relay route missing', 'will not be run twice'],
+      [refused('dial'), 'Server offline', 'sudo systemctl start ssh'],
+      [refused('pass'), 'Relay access needed', 'does not know this phone'],
+      [refused('auth'), 'Relay access needed', 'timedatectl set-ntp'],
       [refused('pace'), 'Relay busy', 'Wait ten seconds'],
-      [failed('authentication refused: Failure'), 'Sign-in refused', 'authorized_keys'],
-      [failed('ssh: Disconnected'), 'Connection lost', 'farseed-relay agent is running'],
+      [failed('authentication refused: Failure'), 'Sign-in refused', 'pairing command again'],
+      [failed('ssh: Disconnected'), 'Connection lost', 'Nothing is run twice'],
       ['host-key mismatch; verify the trusted host pin before Resume', 'Check fingerprint', 'another machine'],
     ]) {
       send({...report, poc_targets: [{...report.poc_targets[0], relay}],
@@ -498,9 +571,8 @@ const scenarios = {
     tap('[data-machine-name="machine-b"]');
     expect('machine-detail', 'machine-b');
     check(q('#m2-machine-name').textContent === 'machine-b' && q('#m2-machine-tools [data-tool="hermes"]').dataset.verified === '', 'machine-b tools');
+    check(q('#m2-continue').textContent === 'Install the Standard AI Bundle', 'machine-b resumes at its install');
     tap('#m2-continue');
-    expect('pair-goal', 'machine-b resumes at its goal');
-    tap('#m4-pair-goal-next');
     expect('installing', 'machine-b setup');
     check(q('#m2-plan-approvals').textContent === 'machine-b', 'setup names machine-b');
     tap('[data-work-machine="machine-b"] [data-m2-start]');
@@ -1194,7 +1266,10 @@ const scenarios = {
       expect('home', `non-error worker event ${JSON.stringify(data)}`);
     }
     message({harness_error: 'boom'});
-    check(document.body.innerText.includes('Harness failed: boom'), 'a harness error is still shown');
+    const shown = document.body.innerText;
+    check(shown.includes('Farseed could not start in this browser. Press Retry.') && !shown.includes('boom') && !shown.includes('Harness failed'),
+      'a harness error is shown in plain words, without its raw reason');
+    check(q('#m10-load-retry').checkVisibility(), 'the Retry it names is there');
   },
 };
 

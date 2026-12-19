@@ -394,7 +394,10 @@ function checkDemoPage() {
     document.getElementById('m4-back').click();
     document.querySelector('[data-machine-name="paired-new"]').click();
     document.getElementById('m2-continue').click();
-    check(assertMobileLayout() === 'pair-goal', 'a paired server resumes at goal selection');
+    // Without an AI, a paired server's first install asks for one on the gate, then goes on.
+    check(assertMobileLayout() === 'ai-gate', 'a paired server resumes its install at the AI gate');
+    document.getElementById('m4-back').click();
+    check(assertMobileLayout() === 'machine-detail', 'the gate goes back to the server it was opened for');
     document.getElementById('m4-back').click();
     store.procurement = {machine:'quote-pending',phase:'initial_invoice'};
     report();

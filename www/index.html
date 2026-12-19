@@ -97,7 +97,7 @@
 </section>
 </section>
 
-<div id="tau-poc" inert data-on="ai-gate ai-chat ai-own home add-server rent-server rent-confirm rent-pay ai-credit pair-connect pair-confirm pair-goal installing ready machine-detail remove-server">
+<div id="tau-poc" inert data-on="ai-gate ai-chat ai-own home add-server rent-server rent-confirm rent-pay ai-credit pair-connect pair-confirm installing ready machine-detail remove-server">
 <section id="v1-gate" class="gate-card" data-on="ai-gate" aria-labelledby="ai-gate-title">
 <h1 id="ai-gate-title" tabindex="-1">Turn on an AI to continue</h1>
 <p id="v1-gate-intro"></p>
@@ -340,12 +340,28 @@
 <pre id="m2-pair-command"></pre>
 <button id="m2-copy-pair-command" type="button">Copy pairing command</button>
 <p id="m2-pair-copy-status" role="status"></p>
+<p class="hint">It adds this phone’s key for your login, then prints a code. No Python is needed.</p>
+<details id="m13-script"><summary>What the command runs</summary>
+<p class="hint">The pairing script from Farseed’s source, at a fixed version. The command checks it before running it and stops if a single byte differs.</p>
+<p>SHA-256: <code id="m13-script-sum"></code></p>
+</details>
 <p data-behind-nat hidden>Then keep <code>farseed-relay agent</code> running on the home server. The pairing command prints the exact line.</p>
+<div id="m13-relay-field">
+<p><label>Your relay <input id="tau-poc-relay" type="url" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="wss://relay.example.org/" aria-describedby="m13-relay-hint"></label></p>
+<p id="m13-relay-hint" class="hint">A phone reaches servers through a relay you run. No relay yet? <a href="https://github.com/douglaz/farseed/blob/main/docs/open-relay.md" target="_blank" rel="noopener noreferrer">Set one up with the relay kit</a>.</p>
+<details id="m13-relay-access"><summary>Relay access for this phone</summary>
+<p class="hint">Your relay lets this phone in once its configuration holds this entry.</p>
+<pre id="m13-relay-entry"></pre>
+<button id="m13-copy-relay-entry" type="button">Copy relay entry</button>
+<p id="m13-relay-copy-status" role="status"></p>
+</details>
+</div>
 </div>
 <p><label>Paste pairing code <input id="tau-poc-pairing-code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="m2-pair-status" maxlength="1024"></label></p>
 <p id="m2-pair-status" class="step-error" role="status"></p>
+<p id="m13-pair-facts" class="hint" role="status"></p>
 <section id="m7-pair-summary" class="step" aria-live="polite" hidden><h2>Pairing code read</h2>
-<dl><dt>Server</dt><dd></dd><dt>Login</dt><dd></dd><dt>Trusted Ed25519 fingerprint</dt><dd></dd><dt>Relay</dt><dd></dd></dl></section>
+<dl><dt>Server</dt><dd></dd><dt>Login</dt><dd></dd><dt>Server identity (Ed25519)</dt><dd></dd><dt>Relay</dt><dd></dd></dl></section>
 <div id="m4-pair-access"></div>
 <details id="m4-pair-manual"><summary>Enter SSH details manually</summary>
 <p><label>Host <input id="tau-poc-host" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label></p>
@@ -354,7 +370,6 @@
 <p id="m4-ssh-access"><label>Administrator access <select id="tau-poc-elevation" required><option value="">Choose access</option><option value="none">Use the login’s normal access</option><option value="sudo -n">Allow passwordless sudo</option></select></label></p>
 <p><label>Trusted Ed25519 fingerprint <input id="tau-poc-pin" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="SHA256:…"></label></p>
 
-<p><label>Relay URL (wss://, ending in /) <input id="tau-poc-relay" type="url" required autocomplete="off"></label></p>
 <p><label>Relay profile <select id="tau-poc-profile"><option value="v1">v1</option></select></label></p>
 
 </details>
@@ -363,9 +378,18 @@
 </div>
 <div data-on="pair-confirm">
 <h1 id="pair-confirm-title" tabindex="-1">Confirm your server</h1>
-<div class="step"><h2>Trusted connection</h2><p id="m2-connection-summary"></p>
+<div class="step"><h2>Your server</h2><p id="m2-connection-summary"></p>
+<details><summary>Technical details</summary><p>Trusted Ed25519 fingerprint: <code id="m13-connection-pin"></code></p>
 <button id="m2-copy-connection" type="button">Copy connection details</button>
-<p id="m2-copy-status" role="status"></p></div>
+<p id="m2-copy-status" role="status"></p></details></div>
+<section id="m13-diagnosis" class="step" role="alert" hidden>
+<h2 id="m13-diagnosis-title"></h2>
+<p id="m13-diagnosis-cause"></p>
+<div id="m13-diagnosis-next"></div>
+<button id="m13-diagnosis-copy" type="button">Copy details</button>
+<p id="m13-diagnosis-status" role="status"></p>
+<details><summary>Technical details</summary><p id="m13-diagnosis-details"></p></details>
+</section>
 <p id="m4-pair-confirm-error" class="step-error" role="status"></p>
 <p><label>Machine name <input id="tau-poc-machine" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="m10-pair-name-hint"></label></p>
 <p id="m10-pair-name-hint" class="hint">Letters, digits, - and _, up to 64 characters. For example: home-lab.</p>
@@ -375,24 +399,23 @@
 <label><input type="radio" name="poc-audience" value="not_sure">Yes or not sure</label>
 </div>
 <label class="sr-only">Server audience <select id="tau-poc-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label>
-<small>Yes or not sure keeps spendable keys off the server and binds it on its own.</small>
+<small>If strangers may use it, Farseed keeps your paid keys off it.</small>
 <p class="step-error" role="status"></p>
 </fieldset>
-<p><label><input id="tau-poc-approve-existing" type="checkbox" required>I approve enrolling this machine.</label></p>
-<p><label><input id="tau-poc-approve-access" type="checkbox" required>I allow Farseed to sign in to this machine whenever this work needs it.</label></p>
-<div class="sticky-cta"><button class="primary" type="submit">Connect server</button></div>
+<p><label><input id="tau-poc-approve-existing" type="checkbox" required>I want Farseed to manage this server.</label></p>
+<p><label><input id="tau-poc-approve-access" type="checkbox" required>I allow Farseed to sign in to this server whenever its work needs it.</label></p>
+<p class="hint">Connect server signs in once to check the server before it is saved.</p>
+<div class="sticky-cta"><button class="primary" id="m13-connect" type="submit">Connect server</button></div>
 </div>
+<details id="m13-check" data-on="pair-connect pair-confirm"><summary>Check the server</summary>
+<p class="hint">Run this on the server. It changes nothing and ends with a line to paste here.</p>
+<pre id="m13-check-command"></pre>
+<button id="m13-copy-check" type="button">Copy check command</button>
+<p id="m13-check-copy-status" role="status"></p>
+<p><label>Paste the line that starts with farseed-diag-v1: <input id="m13-diag-code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="1500"></label></p>
+<section id="m13-diag-result" class="step" role="status" hidden><h3 id="m13-diag-title"></h3><p id="m13-diag-cause"></p><div id="m13-diag-next"></div></section>
+</details>
 </form>
-</section>
-<section id="pair-goal" data-on="pair-goal">
-<h1 id="pair-goal-title" tabindex="-1">Choose a goal</h1>
-<fieldset class="stack goal-choices">
-<legend class="sr-only">Choose a goal</legend>
-<label class="action-card"><input type="radio" name="pair-goal" value="bundle" checked><span><strong>Install Standard AI Bundle</strong> <span class="pill" data-tone="rec">Recommended</span></span></label>
-<label class="action-card"><input type="radio" name="pair-goal" value="repair"><span><strong>Fix a broken setup</strong>Review the cause and approve the proposed fix.</span></label>
-<label class="action-card"><input type="radio" name="pair-goal" value="health"><span><strong>Check health only</strong>Use read-only checks.</span></label>
-</fieldset>
-<div class="sticky-cta"><button class="primary" id="m4-pair-goal-next" type="button">Continue</button></div>
 </section>
 <section id="ai-credit" data-step="credit" data-on="ai-credit ai-own">
 <h1 id="ai-credit-title" tabindex="-1" data-on="ai-credit">Add AI credit</h1>

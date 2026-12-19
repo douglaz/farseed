@@ -1,4 +1,5 @@
 import {connectionProblem} from './ui/pairing.js';
+import {diagnose} from './ui/diagnostics.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat} from './ui/workspace.js';
 import {createConversation} from './ui/voice.js';
 
@@ -1076,11 +1077,16 @@ const plainPause = reason => {
   }
   const machineCheck = reason.match(/^Checked the machine at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z): it has no record of this command\. /);
   if (machineCheck) return `Checked the machine at ${new Date(machineCheck[1]).toLocaleString()}: it has no record of this command.`;
+  const found = diagnose({reason});
+  if (found && found.id !== 'unknown') return `${found.title} ${found.cause}`;
   if (/^collection returned no outcome for pending call \d+ job [0-9a-f]+; pending identity retained$/.test(reason)) return 'The earlier command’s result is not available yet. Resume checks it again without running it twice.';
   if (/^collection record identity mismatch for pending call \d+ job [0-9a-f]+; pending identity retained$/.test(reason)) return `The returned result does not match the earlier command. Saved reason: ${shortLine(reason, 160)}. Review this reason before Resume; the command will not be run twice.`;
   if (/^collection (?:recorded no record found|could not confirm whether the command reached the machine; Resume will check again without running it twice) for pending call \d+ job [0-9a-f]+; pending identity retained$/.test(reason)) return 'The page could not confirm whether the command reached the machine. Resume will check again without running it twice.';
   if (/^collection (?:failed for pending call|failed for pending call \d+ job|.* for pending call) /.test(reason)) return `The page could not establish the earlier command’s result. Saved reason: ${shortLine(reason, 160)}. Review this reason and check the connection before Resume; the command will not be run twice.`;
-  return reason;
+  // A plain sentence stays as written; a raw internal reason is not shown, and the task card's
+  // details keep it for help.
+  if (reason.length <= 300 && /^[A-Z][^;{}<>]*[.!?]$/.test(reason) && !/\b(?:harness|pending call|job [0-9a-f]{6,}|websocket)\b/i.test(reason)) return reason;
+  return 'Farseed stopped this step for a reason it cannot explain yet. Resume checks it again without running anything twice.';
 };
 const sessionWait = reason => {
   if (reason === 'Inference key required for another request; existing job collection remains available.') return 'Resupply the AI connection key to continue. The page can still collect the earlier command’s result.';
@@ -4118,20 +4124,10 @@ $('poc-inference-form').addEventListener('submit', event => {
     if (bytes.byteLength) bytes.fill(0);
   }
 });
+// Connect server tests the connection first; the workspace saves the server once it answers.
 $('poc-target-form').addEventListener('submit', event => {
   event.preventDefault();
-  if (!workspace.enroll($('poc-machine').value, $('poc-relay').value)) return;
-  worker.postMessage({ poc_enroll: {
-    target: {
-      machine: $('poc-machine').value, relay: $('poc-relay').value,
-      profile: $('poc-profile').value, host: $('poc-host').value,
-      port: Number($('poc-port').value), user: $('poc-user').value,
-      elevation: $('poc-elevation').value, pin: $('poc-pin').value,
-    },
-    approve_existing: $('poc-approve-existing').checked,
-    class_answer: $('poc-class').value,
-    approve_maintained_access: $('poc-approve-access').checked,
-  } });
+  workspace.connect();
 });
 const workspace = createWorkspace({
   refresh: () => render(taskDetailsStore ?? {state: 'starting'}, true),
@@ -4230,6 +4226,14 @@ const start = ({quiet = false} = {}) => {
     }
     if (data.devices) {
       if (worker === current && data.devices.generation === current.generation) workspace.receiveDevices(data.devices);
+    }
+    if (data.pairing_keys) {
+      if (worker === current && data.pairing_keys.generation === current.generation) workspace.receivePairingKeys(data.pairing_keys);
+      return;
+    }
+    if (data.pair_trial) {
+      if (worker === current && data.pair_trial.generation === current.generation) workspace.receiveTrial(data.pair_trial);
+      return;
     }
     if (data.conversation) {
       if (worker === current) conversation.receive(data.conversation);
@@ -4402,7 +4406,12 @@ const start = ({quiet = false} = {}) => {
       }
       $('seed-backup-words-slot').append(list);
     }
-    else if (typeof data.harness_error === 'string') show('failed', `Harness failed: ${data.harness_error}`);
+    else if (typeof data.harness_error === 'string') {
+      // The reason stays out of the message: the plain line names the button that helps.
+      $('loading').hidden = false;
+      loadRetry.hidden = false;
+      show('failed', 'Farseed could not start in this browser. Press Retry. If it fails again, this browser may not support Farseed.');
+    }
   };
   worker.onerror = (event) => {
     if (worker !== current) return;

@@ -299,7 +299,8 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
       status('');
       if (wasActivating) {
         workspace.setGateFlow(null);
-        navigate('ai-chat');
+        // Turned on for an install the person already chose: the install goes on.
+        if (!workspace.continueAfterAi()) navigate('ai-chat');
       }
       render();
       return;

@@ -6,7 +6,7 @@ import { credit_request, leftover_read } from './pkg/tau_web.js';
 import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
-import { poc_held, poc_devices } from './pkg/tau_web.js';
+import { poc_held, poc_devices, poc_pairing_keys, poc_trial } from './pkg/tau_web.js';
 import { conversation_turn } from './pkg/tau_web.js';
 
 const unlockNow = performance.now.bind(performance);
@@ -585,6 +585,34 @@ onmessage = async ({ data: envelope }) => {
     }
     return;
   }
+  if (data.pairing_keys) {
+    // The keys the next saved server will use: public keys only, and nothing is reserved.
+    const request = data.pairing_keys;
+    if (!exactMembers(request, ['request']) || typeof request.request !== 'string') return;
+    const generation = publication_generation();
+    if (retirementRequested) return;
+    let result;
+    try { result = {keys: JSON.parse(await poc_pairing_keys())}; } catch (error) { result = {error: String(error)}; }
+    if (!retirementRequested && generation === publication_generation())
+      postMessage({pairing_keys: {...request, generation: generation.toString(), ...result}});
+    return;
+  }
+  if (data.pair_trial) {
+    // A connection test of a server before it is saved: typed details and the pasted pin.
+    const request = data.pair_trial;
+    const target = request.target;
+    if (!exactMembers(request, ['request', 'target']) || typeof request.request !== 'string' || !target ||
+        !exactMembers(target, ['machine', 'relay', 'profile', 'host', 'port', 'user', 'elevation', 'pin']) ||
+        !Number.isInteger(target.port) || !['machine', 'relay', 'profile', 'host', 'user', 'elevation', 'pin']
+          .every(field => typeof target[field] === 'string')) return;
+    const generation = publication_generation();
+    if (retirementRequested || !pageVisible) return;
+    let result;
+    try { result = JSON.parse(await poc_trial(JSON.stringify(target))); } catch (error) { result = {error: String(error)}; }
+    if (!retirementRequested && generation === publication_generation())
+      postMessage({pair_trial: {request: request.request, generation: generation.toString(), ...result}});
+    return;
+  }
   if (data.server_health) {
     // A health read names a saved server and at most one bundle service: never a command.
     const request = data.server_health;
@@ -729,7 +757,9 @@ onmessage = async ({ data: envelope }) => {
     } finally { delete data.provider_request.email; }
   }
   else if (data.poc_enroll !== undefined) {
-    if (exactMembers(data.poc_enroll, ['target', 'approve_existing', 'class_answer', 'approve_maintained_access']) &&
+    if ((exactMembers(data.poc_enroll, ['target', 'approve_existing', 'class_answer', 'approve_maintained_access']) ||
+         (exactMembers(data.poc_enroll, ['target', 'approve_existing', 'class_answer', 'approve_maintained_access', 'key_index']) &&
+          Number.isInteger(data.poc_enroll.key_index))) &&
         exactMembers(data.poc_enroll.target, ['machine', 'relay', 'profile', 'host', 'port', 'user', 'elevation', 'pin'])) {
       report = await poc_enroll(JSON.stringify(data.poc_enroll));
     } else {
