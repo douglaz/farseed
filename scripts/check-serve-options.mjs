@@ -607,36 +607,58 @@ async function pairingCode() {
   const pub = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
   const path = join(temp, 'machine.pub');
   await writeFile(path, pub + ' pairing test\n');
-  const result = spawnSync('scripts/pair-machine.sh', ['--host', 'machine.example', '--port', '2222', '--user', 'operator', '--host-key', path], {encoding: 'utf8'});
+  // The script asks `sudo -n true` whether administrator access needs a password; here a stand-in
+  // answers no, so this check never calls the computer's own sudo.
+  const bin = join(temp, 'bin');
+  await mkdir(bin, {recursive: true});
+  await writeFile(join(bin, 'sudo'), '#!/bin/sh\nexit 1\n', {mode: 0o755});
+  const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, SSH_CONNECTION: ''};
+  const pair = (args, extra = {}) => spawnSync('scripts/pair-machine.sh', args, {encoding: 'utf8', env: {...env, ...extra}});
+  const result = pair(['--host', 'machine.example', '--port', '2222', '--user', 'operator', '--host-key', path]);
   assert.equal(result.status, 0, result.stderr);
   const pin = machineHostKey(pub).fingerprint_sha256;
   assert.deepEqual(parsePairingCode(result.stdout), {host:'machine.example', port:2222, user:'operator', pin});
-  const encode = json => 'farseed-pair-v1:' + Buffer.from(json).toString('base64url');
+  const encode = (json, version = 2) => `farseed-pair-v${version}:` + Buffer.from(json).toString('base64url');
   const code = result.stdout.trim();
+  assert.ok(code.startsWith('farseed-pair-v2:'), code);
   const json = Buffer.from(code.split(':')[1], 'base64url').toString();
-  for (const malformed of [code + '=', code.replace('v1:', 'v2:'), encode(json.replace('2222', '65536')),
+  assert.deepEqual(JSON.parse(json), {host:'machine.example', port:2222, user:'operator', pin, authorized:false, sudo:false});
+  // A v1 code from an older script still pairs.
+  const v1 = encode(JSON.stringify({host:'machine.example', port:2222, user:'operator', pin}), 1);
+  assert.deepEqual(parsePairingCode(v1), {host:'machine.example', port:2222, user:'operator', pin});
+  for (const malformed of [code + '=', code.replace('v2:', 'v1:'), v1.replace('v1:', 'v2:'), encode(json.replace('2222', '65536')),
     encode(json.replace('machine.example', 'machine.example/path')), encode(json.replace(pin, pin + '=')),
-    encode(json.replace('}', ',"port":22}')), encode(json.replace('"port":2222', '"other":2222'))]) {
-    assert.throws(() => parsePairingCode(malformed));
+    encode(json.replace('}', ',"port":22}')), encode(json.replace('"port":2222', '"other":2222')),
+    encode(json.replace('"sudo":false', '"sudo":"no"')), encode(json.replace('"authorized":false,', ''))]) {
+    assert.throws(() => parsePairingCode(malformed), malformed);
   }
-  const relayed = spawnSync('scripts/pair-machine.sh', ['--host', 'home-lab', '--port', '22', '--user', 'operator', '--host-key', path,
-    '--relay', 'wss://relay.example.org:8443/farseed/'], {encoding: 'utf8'});
+  const relayed = pair(['--host', 'home-lab', '--port', '22', '--user', 'operator', '--host-key', path,
+    '--relay', 'wss://relay.example.org:8443/farseed/']);
   assert.equal(relayed.status, 0, relayed.stderr);
   assert.deepEqual(parsePairingCode(relayed.stdout),
     {host:'home-lab', port:22, user:'operator', pin, relay:'wss://relay.example.org:8443/farseed/'});
   const relayJson = Buffer.from(relayed.stdout.trim().split(':')[1], 'base64url').toString();
   for (const relay of ['ws://relay.example.org/', 'wss://relay.example.org', 'wss://relay.example.org/../', 'wss://u@relay.example.org/',
     'wss://relay.example.org/?q/', 'wss://relay.example.org:0/', 'wss://relay.example.org/a b/']) {
-    const refused = spawnSync('scripts/pair-machine.sh', ['--host', 'home-lab', '--host-key', path, '--relay', relay], {encoding: 'utf8'});
+    const refused = pair(['--host', 'home-lab', '--host-key', path, '--relay', relay]);
     assert.equal(refused.status, 2, relay);
     assert.match(refused.stderr, /--relay/);
     assert.throws(() => parsePairingCode(encode(relayJson.replace('wss://relay.example.org:8443/farseed/', relay))), relay);
   }
   assert.throws(() => parsePairingCode(encode(JSON.stringify({host: 'home-lab', port: 22, user: 'operator',
-    pin, relay: 'wss://relay.example.org\n/'}))));
+    pin, relay: 'wss://relay.example.org\n/', authorized: false, sudo: false}))));
+  // --authorize is refused for another login, and for a line whose key does not match its tag.
+  const tagged = `${pub} # farseed:device-abcdef:${pin}`;
+  assert.match(pair(['--host', 'h', '--user', 'someone-else', '--host-key', path, '--authorize', tagged]).stderr, /run it as someone-else/);
+  const me = spawnSync('id', ['-un'], {encoding: 'utf8'}).stdout.trim();
+  for (const line of [`${pub} # farseed:device-abcdef:SHA256:${'A'.repeat(43)}`, `${pub} # farseed:Device:${pin}`, pub, `${tagged} extra`]) {
+    const refused = pair(['--host', 'h', '--user', me, '--host-key', path, '--authorize', line], {HOME: join(temp, 'no-home')});
+    assert.equal(refused.status, 2, line);
+    assert.match(refused.stderr, /--authorize/);
+    assert.equal(refused.stdout, '');
+  }
   // Behind NAT: --target names the machine on its relay, and the connector's matching flags follow on stderr.
-  const behindNat = (...args) => spawnSync('scripts/pair-machine.sh', ['--user', 'operator', '--host-key', path, ...args],
-    {encoding: 'utf8', env: {...process.env, SSH_CONNECTION: '192.0.2.1 50000 192.0.2.2 2022'}});
+  const behindNat = (...args) => pair(['--user', 'operator', '--host-key', path, ...args], {SSH_CONNECTION: '192.0.2.1 50000 192.0.2.2 2022'});
   const relay = 'wss://relay.example.org/';
   for (const [target, named] of [['Home-Lab:2222', 'home-lab:2222'], ['home-lab', 'home-lab:22']]) {
     const natted = behindNat('--relay', relay, '--target', target);
@@ -653,14 +675,13 @@ async function pairingCode() {
     assert.match(refused.stderr, /--target/);
     assert.equal(refused.stdout, '');
   }
-  const refusedPort = spawnSync('scripts/pair-machine.sh', ['--host-key', path, '--relay', relay, '--target', 'home-lab'],
-    {encoding: 'utf8', env: {...process.env, SSH_CONNECTION: '192.0.2.1 50000 192.0.2.2 65536'}});
+  const refusedPort = pair(['--host-key', path, '--relay', relay, '--target', 'home-lab'], {SSH_CONNECTION: '192.0.2.1 50000 192.0.2.2 65536'});
   assert.equal(refusedPort.status, 2);
   assert.match(refusedPort.stderr, /valid local SSH port/);
   assert.equal(refusedPort.stdout, '');
   assert.throws(() => parsePairingCode(encode(relayJson.replace('"relay"', '"relays"'))));
   assert.throws(() => parsePairingCode(encode(relayJson.replace('}', ',"relay":"wss://r.example/"}'))));
-  pass('pairing command and form agree on the trusted fingerprint and reject malformed codes');
+  pass('pairing command and form agree on the trusted fingerprint and reject malformed codes; v1 codes still pair');
 }
 
 async function devLabSmoke() {

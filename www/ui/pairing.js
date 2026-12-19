@@ -1,11 +1,13 @@
-const pairingPrefix = 'farseed-pair-v1:';
 const hostName = name => name.length <= 253 &&
   name.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part));
 
-export function parsePairingCode(code) {
+// A pairing code's fields: v1 carries the connection, v2 adds whether the command authorized this
+// device's key and whether passwordless sudo works. `facts` is null for a v1 code.
+function readPairingCode(code) {
   code = code.trim();
-  if (!code.startsWith(pairingPrefix) || code.length > 1024) throw Error('Invalid pairing code');
-  const payload = code.slice(pairingPrefix.length);
+  const version = code.startsWith('farseed-pair-v2:') ? 2 : code.startsWith('farseed-pair-v1:') ? 1 : 0;
+  if (!version || code.length > 1024) throw Error('Invalid pairing code');
+  const payload = code.slice('farseed-pair-v1:'.length);
   if (!/^[A-Za-z0-9_-]+$/.test(payload)) throw Error('Invalid pairing code');
   const encoded = payload.replaceAll('-', '+').replaceAll('_', '/');
   const bytes = atob(encoded);
@@ -14,22 +16,27 @@ export function parsePairingCode(code) {
   const data = JSON.parse(json);
   // Count the field separators outside strings so duplicate keys cannot be silently overwritten.
   const separators = json.match(/"(?:[^"\\]|\\.)*"|:/gs)?.filter(token => token === ':').length;
-  // Four fields, or five with an optional self-hosted relay (`pair-machine.sh --relay`).
+  // Four fields, or five with an optional self-hosted relay (`pair-machine.sh --relay`); v2 adds two facts.
   const keys = data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data) : [];
-  const fields = Object.hasOwn(data ?? {}, 'relay') ? 5 : 4;
+  const fields = (Object.hasOwn(data ?? {}, 'relay') ? 5 : 4) + (version === 2 ? 2 : 0);
   if (keys.length !== fields || separators !== fields) {
     throw Error('Invalid pairing code');
   }
-  const {host, port, user, pin, relay} = data;
+  const {host, port, user, pin, relay, authorized, sudo} = data;
   if (typeof host !== 'string' || !hostName(host) ||
       !Number.isInteger(port) || port < 1 || port > 65535 ||
       typeof user !== 'string' || !/^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|_[a-z0-9_-]{0,31})$/.test(user) ||
-      typeof pin !== 'string' || !/^SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$/.test(pin)) {
+      typeof pin !== 'string' || !/^SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$/.test(pin) ||
+      (version === 2 && (typeof authorized !== 'boolean' || typeof sudo !== 'boolean'))) {
     throw Error('Invalid pairing code');
   }
-  if (fields === 5 && !validRelayUrl(relay)) throw Error('Invalid pairing code');
-  return fields === 5 ? {host, port, user, pin, relay} : {host, port, user, pin};
+  if (Object.hasOwn(data, 'relay') && !validRelayUrl(relay)) throw Error('Invalid pairing code');
+  return {fields: Object.hasOwn(data, 'relay') ? {host, port, user, pin, relay} : {host, port, user, pin},
+    facts: version === 2 ? {authorized, sudo} : null};
 }
+
+export const parsePairingCode = code => readPairingCode(code).fields;
+export const pairingCodeFacts = code => readPairingCode(code).facts;
 
 const pairScript = 'curl -fsS https://raw.githubusercontent.com/douglaz/farseed/main/scripts/pair-machine.sh -o farseed-pair-machine.sh && sh farseed-pair-machine.sh';
 
