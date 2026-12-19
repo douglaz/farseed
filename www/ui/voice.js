@@ -190,7 +190,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     byId('v1-have-server').textContent = w.haveServer;
     byId('v1-typed').textContent = w.typed;
     byId('v1-listen').textContent = w.listen;
-    byId('v1-language-label').firstChild.textContent = w.language + ' ';
+    byId('v1-language-text').textContent = w.language;
     byId('v1-language').value = lang;
     byId('v1-gate-status').textContent = lostReason;
   }
