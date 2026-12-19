@@ -5,6 +5,17 @@
 
 // `next`: a button (`action` is the page's own word for what it does) or a command to copy
 // (`command` takes the server's details: {user, server, relayKey}).
+const login = user => typeof user === 'string' && /^(?:[a-z0-9][a-z0-9_-]{0,63}|_[a-z0-9_-]{0,31})$/i.test(user) ? user : 'LOGIN';
+const endpoint = value => typeof value === 'string' && /^[a-z0-9][a-z0-9.-]*(?::[1-9][0-9]{0,4})?$/i.test(value);
+const relayConfig = ({relayKey, server}) => {
+  const key = typeof relayKey === 'string' && /^[0-9a-f]{64}$/.test(relayKey) ? relayKey : '<this phone’s relay key>';
+  return `[[client]]\npubkey = "${key}"\ndestinations = ["${endpoint(server) ? server : 'host:22'}"]`;
+};
+const certificateCheck = ({relayHost}) => {
+  const [host, port = '443'] = (endpoint(relayHost) ? relayHost : 'relay.example.org').split(':');
+  return `echo | openssl s_client -connect ${host}:${port} -servername ${host} 2>/dev/null | openssl x509 -noout -dates -subject`;
+};
+
 export const table = [
   {
     id: 'relay-unreachable',
@@ -20,7 +31,7 @@ export const table = [
     id: 'relay-certificate',
     title: 'Your relay’s certificate is not valid.',
     cause: 'The relay’s TLS certificate expired, does not name the relay’s address, or was not issued by a trusted authority.',
-    next: {label: 'Copy the certificate check', command: ({relayHost}) => `echo | openssl s_client -connect ${relayHost ?? 'relay.example.org:443'} -servername ${(relayHost ?? 'relay.example.org').split(':')[0]} 2>/dev/null | openssl x509 -noout -dates -subject`},
+    next: {label: 'Copy the certificate check', command: certificateCheck},
     details: 'Outbound TLS from the server to the relay failed certificate verification (curl exit 35, 51, 58, 59, 60, 77, 83, 90 or 91).',
     sources: {diag: ['tls cert']},
     faults: ['certificate invalid or expired'],
@@ -39,7 +50,7 @@ export const table = [
     id: 'relay-key',
     title: 'Your relay does not know this phone yet.',
     cause: 'The relay’s configuration has no entry for this phone’s relay key.',
-    next: {label: 'Copy the relay entry', command: ({relayKey, server}) => `[[client]]\npubkey = "${relayKey ?? '<this phone’s relay key>'}"\ndestinations = ["${server ?? 'host:22'}"]`,
+    next: {label: 'Copy the relay entry', command: relayConfig,
       doc: 'Add the entry to the relay’s configuration and restart the relay.'},
     details: 'Relay refusal "pass": the AUTH key is not a [[client]] pubkey in the relay configuration.',
     sources: {relay: ['pass']},
@@ -49,7 +60,7 @@ export const table = [
     id: 'relay-destination',
     title: 'Your relay cannot pass this phone through to this server.',
     cause: 'A server at home has no farseed-relay agent connected to the relay, or the relay’s configuration does not list this server for this phone.',
-    next: {label: 'Copy the relay entry', command: ({relayKey, server}) => `[[client]]\npubkey = "${relayKey ?? '<this phone’s relay key>'}"\ndestinations = ["${server ?? 'host:22'}"]`,
+    next: {label: 'Copy the relay entry', command: relayConfig,
       doc: 'For a server at home, start its farseed-relay agent with the same --target first: the server check says whether it runs. Otherwise add the server to this phone’s entry and restart the relay.'},
     details: 'Relay refusal "destination": the AUTH destination is not in the client entry, or a reverse route has no registered connector.',
     sources: {relay: ['destination']},
@@ -114,7 +125,7 @@ export const table = [
     id: 'sudo-password',
     title: 'Administrator access on your server needs a password.',
     cause: 'Farseed installs as administrator without typing passwords, so it needs passwordless sudo for this login.',
-    next: {label: 'Copy the sudo command', command: ({user}) => `echo '${user ?? 'LOGIN'} ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/farseed`,
+    next: {label: 'Copy the sudo command', command: ({user}) => `echo '${login(user)} ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/farseed`,
       doc: 'Run it on the server, then try again. Without it, Farseed can only read the server.'},
     details: '"sudo -n true" failed: sudo asks for a password, or the login is not in sudoers.',
     sources: {trial: ['sudo'], diag: ['sudo false']},

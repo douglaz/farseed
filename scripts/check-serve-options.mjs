@@ -6,7 +6,7 @@
 //    three scripted sessions run: one, a replacement, and an exhausted script.
 // Every listener is on loopback. Run it in the web development shell with CHROME set.
 import assert from 'node:assert/strict';
-import {parsePairingCode} from '../www/ui/pairing.js';
+import {pairCommand, parsePairingCode} from '../www/ui/pairing.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
@@ -639,8 +639,7 @@ async function pairingCode() {
     {host:'home-lab', port:22, user:'operator', pin, relay:'wss://relay.example.org:8443/farseed/'});
   const relayJson = Buffer.from(relayed.stdout.trim().split(':')[1], 'base64url').toString();
   for (const relay of ['ws://relay.example.org/', 'wss://relay.example.org', 'wss://relay.example.org/../', 'wss://u@relay.example.org/',
-    'wss://relay.example.org/?q/', 'wss://relay.example.org:0/', 'wss://relay.example.org/a b/',
-    'wss://relay.example.org//', 'wss://relay.example.org:022/']) {
+    'wss://relay.example.org/?q/', 'wss://relay.example.org:0/', 'wss://relay.example.org/a b/']) {
     const refused = pair(['--host', 'home-lab', '--host-key', path, '--relay', relay]);
     assert.equal(refused.status, 2, relay);
     assert.match(refused.stderr, /--relay/);
@@ -650,6 +649,11 @@ async function pairingCode() {
     pin, relay: 'wss://relay.example.org\n/', authorized: false, sudo: false}))));
   // --authorize is refused for another login, and for a line whose key does not match its tag.
   const tagged = `${pub} # farseed:device-abcdef:${pin}`;
+  for (const relay of ['wss://relay.example.org//', 'wss://relay.example.org:022/']) {
+    assert.equal(parsePairingCode(encode(JSON.stringify({host: 'home-lab', port: 22, user: 'operator', pin, relay}), 1)).relay, relay);
+    assert.match(pairCommand({relay, target: 'home-lab:22'}, tagged).missing, /relay address/);
+    assert.equal(pair(['--host', 'home-lab', '--host-key', path, '--relay', relay]).status, 2);
+  }
   assert.match(pair(['--host', 'h', '--user', 'someone-else', '--host-key', path, '--authorize', tagged]).stderr, /run it as someone-else/);
   const me = spawnSync('id', ['-un'], {encoding: 'utf8'}).stdout.trim();
   for (const line of [`${pub} # farseed:device-abcdef:SHA256:${'A'.repeat(43)}`, `${pub} # farseed:Device:${pin}`, pub, `${tagged} extra`]) {

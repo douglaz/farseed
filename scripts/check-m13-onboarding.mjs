@@ -104,7 +104,8 @@ await withBundleLab('m13-onboarding', async lab => {
   const relay = await lab.startRelay(binary, stranger.pubkey, [alphaRoute, betaRoute]);
 
   // 1. The acceptance journey: a fresh profile, the gate's link, one command, one paste, Connect.
-  const {page, keys, waited: toCommand} = await lab.openPage(alpha, '1', {gate: true, serve: ['--public-relay-url', relay.url]});
+  const serve = ['--public-relay-url', relay.url, ...(quick ? ['--no-build'] : [])];
+  const {page, keys, waited: toCommand} = await lab.openPage(alpha, '1', {gate: true, serve});
   // openPage typed the passphrase twice and tapped Create, the backup question, Skip and the gate link.
   let taps = 6;
   const tap = selector => { taps++; return page.tap(selector); };
@@ -199,7 +200,6 @@ await withBundleLab('m13-onboarding', async lab => {
       field.dispatchEvent(new Event('input', {bubbles: true}));
     }, code);
     await explains('m13-diag-result', id, what);
-    assert.equal(diagnose({diag: parseDiagCode(code)})?.id, id);
   }
   const checkNow = async () => {
     const before = await page.evaluate("JSON.parse(localStorage.getItem('farseed-servers')).known['alpha-lab'].health?.checked_utc ?? 0");

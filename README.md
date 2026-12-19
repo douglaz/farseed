@@ -2788,6 +2788,11 @@ rest of `CNF-88` has no code here yet.
 | | `node scripts/check-m9-release.mjs` | the release preflight (`scripts/preflight-release.sh`), the response headers `ARC-32` asks of a host, the home-screen manifest and icon, and a vault reload on the real served build with no request leaving its origin |
 | | `scripts/tracer.sh`, in headless Chrome | procured-inference browser cases, crash/reload/sweep/expiry, held completion and sweep responses, and loopback enforcement; `CNF-30`, `CNF-21`, `CNF-23`'s no-pin case and `ARC-33`, as above, the relay refusals of `CNF-87` a correct client meets, and the local store's `CNF-82` and `CNF-15` in the browser; seed-backup display, hiding, full re-entry/skip, interruptions, re-display and custody in both builds (`CNF-44`, `CNF-82`), and integrated allocation refusals, completions and failed OPFS appends (`CNF-72`); `CNF-40`'s dropped command not re-run, waiting on its job record, `CNF-54`–`CNF-56`, `STA-20a` and `CNF-110`'s box-plane collection case; unresolved-command hold, concurrent admission and shared results, stopped waits with the writer free, unreachable answers and destructive replacement; typed reset confirmation and every continuation on the real pinned connection; setup batch costs and indices, unanswered class controls, Not sure and No, maintained access and non-operator boundaries in both builds; binding, derived client authentication, machine authorized_keys, ledger restart and re-display in both builds; acceptable weaker mode display and two pre-contact lowering refusals in both builds, with completed controls and unchanged modes at a host-key halt; these browser cases supply the pinned SSH attempt evidence, which has no host form |
 
+After building the local fixture for the current source tree, run
+`node scripts/check-m13-onboarding.mjs --quick` for the journey and server-check round trips.
+The full command also exercises the real stall timer and deliberately fails and interrupts the
+lab to verify cleanup.
+
 The `build` job's `cargo test --locked` also gates mode acceptance windows and atomicity,
 restatement through both typed admission paths, trust-display completeness, durable lowering
 refusals, old shapes, and independently parsed acceptance windows. The `web` job runs the

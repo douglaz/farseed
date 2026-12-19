@@ -48,6 +48,8 @@ export const pairScriptPin = {
 };
 const pairScriptUrl = `https://raw.githubusercontent.com/douglaz/farseed/${pairScriptPin.commit}/scripts/pair-machine.sh`;
 const pairScript = `(dir=$(mktemp -d) && trap 'rm -f -- "$dir/farseed-pair.sh"; rmdir -- "$dir"' 0 && cd "$dir" && curl -q -fsSL ${pairScriptUrl} -o farseed-pair.sh && echo '${pairScriptPin.sha256}  farseed-pair.sh' | sha256sum -c - && sh farseed-pair.sh`;
+const scriptRelay = text => validRelayUrl(text) &&
+  /^wss:\/\/[^/:]+(?::[1-9][0-9]{0,4})?\/(?:[A-Za-z0-9_.-]+\/)*$/.test(text);
 
 // The command to run on the server. `key` is this device's tagged authorized_keys line, which the
 // command adds; with `nat` it also names the relay and the server's name there. `missing` says what
@@ -59,15 +61,19 @@ export function pairCommand(nat, key) {
   if (!nat) return {text: `${pairScript}${authorize})`, missing: waiting};
   const relay = nat.relay.trim(), target = nat.target.trim().toLowerCase();
   const [name, port, ...rest] = target.split(':');
-  const missing = !validRelayUrl(relay) ? 'Enter your relay address first. It looks like wss://relay.example.org/ and ends in /.'
+  const relayOk = scriptRelay(relay);
+  const missing = !relayOk ? 'Enter your relay address first. It looks like wss://relay.example.org/ and ends in /.'
     : rest.length || !hostName(name) || !/^[1-9][0-9]{0,4}$/.test(port ?? '22') || Number(port ?? 22) > 65535
       ? 'Enter a server name such as home-lab:22.' : waiting;
-  return {text: `${pairScript}${authorize} --relay ${validRelayUrl(relay) ? relay : 'wss://relay.example.org/'} --target ${missing && missing !== waiting ? 'home-lab:22' : `${name}:${port ?? 22}`})`, missing};
+  return {text: `${pairScript}${authorize} --relay ${relayOk ? relay : 'wss://relay.example.org/'} --target ${missing && missing !== waiting ? 'home-lab:22' : `${name}:${port ?? 22}`})`, missing};
 }
 
 // The read-only server check, with this server's relay when it has one.
 export function checkCommand(relay) {
-  return `${pairScript} --check${validRelayUrl(relay) ? ` --relay ${relay}` : ''})`;
+  // The server check probes the relay's root health endpoint. Keep older pairing URLs usable.
+  const authority = validRelayUrl(relay) ? /^wss:\/\/([^/:]+)(?::([0-9]+))?/.exec(relay) : null;
+  const argument = authority ? ` --relay wss://${authority[1]}${authority[2] ? `:${Number(authority[2])}` : ''}/` : '';
+  return `${pairScript} --check${argument})`;
 }
 
 // What stopped a connection on its way to a server, from the failure table, or nothing when the
@@ -106,7 +112,7 @@ export function connectionProblem(reason, target = {}, relayKey) {
 // path of plain segments ending in /, with no user, query, fragment, escapes or dot segments.
 export function validRelayUrl(text) {
   if (typeof text !== 'string' || text.length > 2048 || !text.endsWith('/') || /[^A-Za-z0-9_.:/-]/.test(text)) return false;
-  const match = /^wss:\/\/([^/:]+)(?::([1-9][0-9]{0,4}))?(\/(?:[A-Za-z0-9_.-]+\/)*)$/.exec(text);
+  const match = /^wss:\/\/([^/:]+)(?::([0-9]{1,5}))?(\/.*)$/.exec(text);
   if (!match) return false;
   const [, name, port, path] = match;
   return hostName(name) &&

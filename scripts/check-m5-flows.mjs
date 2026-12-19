@@ -446,6 +446,9 @@ const scenarios = {
       expect('pair-connect', `check result ${cause}`);
     }
     check(paste({os_like: {toString: false}}) === 'invalid', 'a malformed diagnostic field is refused');
+    q('#tau-poc-user').value = 'invalid login';
+    check(paste({sudo: false}) === 'sudo-password' && q('#m13-diag-next pre').textContent.includes("'LOGIN ALL"),
+      'an invalid manual login is omitted from the command');
     paste({disk_used: 95});
     check(visible(q('#m13-diag-next pre')) && q('#m13-diag-title').textContent === 'Your server’s disk is almost full.', 'the cause comes with its command');
     q('#m13-diag-code').value = 'farseed-diag-v1:nope';

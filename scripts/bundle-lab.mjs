@@ -442,14 +442,8 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await connectScreen();
     await pair(code, machine, relayUrl);
     await page.tap('#m2-continue');
-    if (!(await page.evaluate('Boolean(reports.at(-1)?.poc_configuration?.key_set)'))) {
-      await page.screen('ai-gate');
-      await page.tap('#v1-choose-own');
-      await page.screen('ai-own');
-      await sendInferenceKey();
-      keyTests++;
-    }
-    await page.screen('installing');
+    if (await page.evaluate('Boolean(reports.at(-1)?.poc_configuration?.key_set)')) await page.screen('installing');
+    else await enterInferenceKey();
   }
 
   // Starts work and approves the requirements card when it comes, until `settled` holds.
