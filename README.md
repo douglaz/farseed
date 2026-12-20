@@ -14,7 +14,7 @@ you serve the app and run the relay that carries its SSH connections.
 - **Use your own HTTPS chat completions endpoint** and key, or the built-in prepaid credit.
 - **Rent a server** paid by Lightning, in preview (`docs/release-notes-1.0.md`).
 
-Status: release candidate `1.0.0-rc.1`. The project's checks ran on disposable systems in the lab.
+Status: release candidate `1.0.0-rc.2`. The project's checks ran on disposable systems in the lab.
 See `docs/release-notes-1.0.md` for the tested paths and their limits.
 
 ## What you need
@@ -33,7 +33,7 @@ Pick one. `QUICKSTART.md` walks through the Docker setup and first pairing; `doc
 commands for every host. Each path starts in an empty directory with the release's checksums:
 
 ```sh
-base=https://github.com/douglaz/farseed/releases/download/v1.0.0-rc.1
+base=https://github.com/douglaz/farseed/releases/download/v1.0.0-rc.2
 curl -fLO "$base/SHA256SUMS"
 ```
 
@@ -43,12 +43,12 @@ On an x86-64 Linux host with Docker and Docker Compose v2, ports 80 and 443 reac
 internet, and a domain name pointing at it:
 
 ```sh
-curl -fLO "$base/{farseed-1.0.0-rc.1.tar.gz,farseed-web-1.0.0-rc.1.tar.gz,farseed-relay-x86_64-linux}"
+curl -fLO "$base/{farseed-1.0.0-rc.2.tar.gz,farseed-web-1.0.0-rc.2.tar.gz,farseed-relay-x86_64-linux}"
 sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-1.0.0-rc.1.tar.gz && mkdir -p farseed-1.0.0-rc.1/dist/release
-tar xzf farseed-web-1.0.0-rc.1.tar.gz -C farseed-1.0.0-rc.1/dist
-install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.1/dist/release/
-cd farseed-1.0.0-rc.1/packaging/docker
+tar xzf farseed-1.0.0-rc.2.tar.gz && mkdir -p farseed-1.0.0-rc.2/dist/release
+tar xzf farseed-web-1.0.0-rc.2.tar.gz -C farseed-1.0.0-rc.2/dist
+install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.2/dist/release/
+cd farseed-1.0.0-rc.2/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 install -m 0644 relay.toml.example relay.toml
 docker compose up -d --build app
@@ -65,24 +65,24 @@ Details: `packaging/docker/README.md`.
 On Debian or Ubuntu (systemd), as root:
 
 ```sh
-curl -fLO "$base/{farseed-relay-x86_64-linux,farseed-relay-install-1.0.0-rc.1.tar.gz}"
+curl -fLO "$base/{farseed-relay-x86_64-linux,farseed-relay-install-1.0.0-rc.2.tar.gz}"
 sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-relay-install-1.0.0-rc.1.tar.gz
+tar xzf farseed-relay-install-1.0.0-rc.2.tar.gz
 sum=$(sed -n 's/  farseed-relay-x86_64-linux$//p' SHA256SUMS)
-sh farseed-relay-install-1.0.0-rc.1/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
+sh farseed-relay-install-1.0.0-rc.2/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
 # edit /etc/farseed-relay/relay.toml, then run the last command again with --start
 ```
 
 The script checks the checksum before it installs anything, creates `/etc/farseed-relay` at mode
 0700, never overwrites an existing `relay.toml`, and starts nothing until `check-config` passes. On
 Arch, run `makepkg -si` on the release's `PKGBUILD` and source archive. Serve the app,
-`farseed-web-1.0.0-rc.1.tar.gz`, from any static host with the headers in `docs/release-runbook.md`
+`farseed-web-1.0.0-rc.2.tar.gz`, from any static host with the headers in `docs/release-runbook.md`
 (templates in `packaging/web/`).
 
 ### 3. From source
 
 ```sh
-git clone --branch v1.0.0-rc.1 --recurse-submodules https://github.com/douglaz/farseed.git && cd farseed
+git clone --branch v1.0.0-rc.2 --recurse-submodules https://github.com/douglaz/farseed.git && cd farseed
 nix --extra-experimental-features 'nix-command flakes' build .#farseed-relay-static
 nix --extra-experimental-features 'nix-command flakes' develop .#web --command scripts/build-web.sh served
 ```

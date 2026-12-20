@@ -1,6 +1,6 @@
 # Farseed 1.0 release notes
 
-These notes describe the release candidate `1.0.0-rc.1`, a pre-release for testing. The final
+These notes describe the release candidate `1.0.0-rc.2`, a pre-release for testing. The final
 `v1.0.0` follows only after a validation period on real machines. Install it with
 `docs/install.md`. There is no image in a registry and no hosted copy of the app: you build the
 images and serve the app yourself.

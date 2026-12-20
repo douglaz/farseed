@@ -3,6 +3,34 @@
 Versions follow semantic versioning for the formats in `docs/upgrade.md`: every 1.x build reads
 what an earlier 1.x build wrote.
 
+## 1.0.0-rc.2 (release candidate)
+
+Fixes from the validation of rc.1 on lab servers and a real phone. No new features; the vault
+format and the relay configuration are unchanged.
+
+### Fixed
+
+- On a full disk, Start waits with the disk check to copy, and a step the server refuses with "No
+  space left on device" says the disk is full instead of giving no reason.
+- **Fix a problem** plans from what the server runs; the AI bundle's recipes join only for tools
+  verified on that server.
+- What you asked for in the chat becomes the editable goal of the server it leads to, rented or
+  saved.
+- After a reload or unlock, a task waiting for the AI key says so, with the button in its card.
+- The work card of a rented server says what Remove says: it runs until its paid period ends, and
+  nothing is cancelled with the provider.
+- The relay entry is redrawn after a pasted pairing code; the own-key restore screen is titled for
+  the key; clearer wording for a short key, a refused key, known pauses and where Lock is; buttons
+  and the server switcher no longer wrap on small phones.
+
+### Documentation
+
+- QUICKSTART's pairing steps match the screens.
+- How to add a rented server to your own relay (`docs/open-relay.md`), what `poc-defaults.json`
+  holds and where it goes (`docs/install.md`), the Docker mounts for your own certificate and that
+  file (`packaging/docker/README.md`), and the macOS relay account and folders.
+- The release notes list "no renew or delete in the app" among the renting limits.
+
 ## 1.0.0-rc.1 (release candidate)
 
 The first release candidate. Release notes, rulings and known limits: `docs/release-notes-1.0.md`.
