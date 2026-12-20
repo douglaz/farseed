@@ -1,14 +1,30 @@
 # Farseed 1.0 release notes
 
-Release candidate `1.0.0-rc.1`. Nothing is published by this candidate: the tag, the release, any
-image in a registry, a hosted copy of the app and any announcement each wait for the owner
-(`docs/release-runbook.md`, "Switch-on").
+These notes describe the release candidate `1.0.0-rc.1`, a pre-release for testing. The final
+`v1.0.0` follows only after a validation period on real machines. Install it with
+`docs/install.md`. There is no image in a registry and no hosted copy of the app: you build the
+images and serve the app yourself.
+
+## What has been tested, and what has not
+
+- **Tested in the project's lab:** the release files install on fresh Debian, Ubuntu and Arch
+  containers, the Arch package builds from the source archive, Docker Compose serves the app and
+  the relay, a browser pairs a server through each, and two builds of the release give the same
+  bytes.
+- **Not yet verified outside the lab:** an installation by someone else on their own machines, a
+  physical phone through a whole setup, and the third-party tool installers (the Standard AI
+  Bundle) against their live download sites for this candidate.
+- **macOS:** the relay and connector build and pass their tests on a Mac, including trust in the
+  Mac's own certificate bundle. A connector on a Mac reaching a relay on a separate Linux host with
+  a publicly signed certificate, and the launchd templates on a real Mac, are not proven
+  (`docs/install.md`, "macOS").
 
 ## What 1.0 is
 
 - **Core:** a phone browser connects servers you already have, through a relay you run, and works
   on them with an inference endpoint: your own HTTPS endpoint, or the built-in prepaid credit the
-  first screen offers. Every spend, pairing and change still needs a tap.
+  first screen offers. Both are part of 1.0, not previews; the credit's limits are listed below.
+  Every payment, pairing and change still needs a tap.
 - **Preview:** renting a server from the app. It works, and the app labels it "Preview"; its known
   limits are below.
 - **Relay:** self-hosted only. You run `farseed-relay` yourself (`docs/install.md`); the project runs
@@ -63,14 +79,33 @@ None is undecided. The one P0 still open, `twr-t1rrv`, is a fault on the provide
 - **Browser repeats.** A dropped HTTP/1.1 connection can make the browser repeat an inference turn
   (own endpoint or credit) or a provider request (renting). One extra turn at most per drop.
 - **Built-in credit.** The first screen offers prepaid credit alongside your own endpoint. Its
-  limits: a dropped connection can repeat a turn as above; credit is spent per turn and is not
-  refunded by the app. Whether it carries a "preview" label is an open owner question; 1.0 leaves
-  the first screen's text unchanged.
+  limits (`docs/inference-credit.md`):
+  - Credit lives only in this browser's vault. If the vault is lost, the credit is lost; the
+    12-word phrase does not bring it back, and it cannot be moved to another device.
+  - The app cannot refund or withdraw it.
+  - Each inference key is capped at 1 USD of credit and 24 hours, and a new one is made after an
+    unlock, so one session can use more than 1 USD. Your balance is the overall limit.
+  - A dropped connection can repeat a turn as above, and the repeat is billed.
+  - An invoice whose status the service never settles blocks a new one, with no way to clear it in
+    the app.
+  - The balance is what the credit service reports, in US dollars.
 - **Renting a server (preview).** Provider-side repeats and renewal as in the table; returned
   provider credit cannot be used from the app.
 - **Report size.** Each report grows by about 750 bytes per server ever saved.
+- **Third-party advisories.** The vulnerability scan passes with two accepted entries, both waiting
+  for a breaking upgrade of a library: `RUSTSEC-2026-0387` in an old copy of `crypto-bigint`, and
+  `RUSTSEC-2026-0495` in the agent-server part of `russh`, which Farseed does not use. The reason
+  for each is in `scripts/advisory-ignore.txt`. The other eleven open at the previous build are
+  fixed by library updates in this candidate.
+- **Voice.** The release carries no voice files. Without them the app works in text and says that
+  voice is unavailable; `docs/install.md` ("Voice") says how to add them.
 - **Relay.** The relay sees which client key reaches which server and how many bytes pass; it never
   sees the SSH session's content (`SECURITY.md`).
+
+## Licences
+
+Farseed is MIT or Apache-2.0. The relay binaries and the app carry the notices of the
+libraries in them; `docs/install.md` ("Licences") says where for each file.
 
 ## Not in 1.0
 

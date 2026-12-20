@@ -14,7 +14,8 @@ you serve the app and run the relay that carries its SSH connections.
 - **Use your own inference endpoint** (any HTTPS endpoint and key) or the built-in prepaid credit.
 - **Rent a server** paid by Lightning, in preview (`docs/release-notes-1.0.md`).
 
-Status: release candidate `1.0.0-rc.1`. Nothing is published yet; see `CHANGELOG.md`.
+Status: release candidate `1.0.0-rc.1`. It has been tested in the project's lab; nobody has yet
+installed it on a machine outside it. What is proven and what is not: `docs/release-notes-1.0.md`.
 
 ## What you need
 
@@ -28,15 +29,25 @@ Status: release candidate `1.0.0-rc.1`. Nothing is published yet; see `CHANGELOG
 
 ## Install: three paths
 
-Pick one. `QUICKSTART.md` walks through the Docker setup and first pairing.
+Pick one. `QUICKSTART.md` walks through the Docker setup and first pairing; `docs/install.md` has the
+commands for every host. Each path starts in an empty directory with the release's checksums:
+
+```sh
+base=https://github.com/douglaz/farseed/releases/download/v1.0.0-rc.1
+curl -fLO "$base/SHA256SUMS"
+```
 
 ### 1. Docker Compose (app and relay together)
 
-From a checkout, with the release relay binary and the served bundle in place
-(`scripts/preflight-release.sh --dry-run` builds both):
+On an x86-64 Linux host with Docker and a public domain name:
 
 ```sh
-cd packaging/docker
+curl -fLO "$base/{farseed-1.0.0-rc.1.tar.gz,farseed-web-1.0.0-rc.1.tar.gz,farseed-relay-x86_64-linux}"
+sha256sum -c SHA256SUMS --ignore-missing
+tar xzf farseed-1.0.0-rc.1.tar.gz && mkdir -p farseed-1.0.0-rc.1/dist/release
+tar xzf farseed-web-1.0.0-rc.1.tar.gz -C farseed-1.0.0-rc.1/dist
+install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.1/dist/release/
+cd farseed-1.0.0-rc.1/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 cp relay.toml.example relay.toml
 docker compose up -d --build app
@@ -50,31 +61,35 @@ Details: `packaging/docker/README.md`.
 
 ### 2. Linux relay from a checksummed binary
 
-On Debian or Ubuntu (systemd), as root, with the release binary and its SHA-256:
+On Debian or Ubuntu (systemd), as root:
 
 ```sh
-sh packaging/install.sh --binary farseed-relay-x86_64-linux --sha256 <64 hex digits>
-# edit /etc/farseed-relay/relay.toml, then:
-sh packaging/install.sh --binary farseed-relay-x86_64-linux --sha256 <64 hex digits> --start
+curl -fLO "$base/{farseed-relay-x86_64-linux,farseed-relay-install-1.0.0-rc.1.tar.gz}"
+sha256sum -c SHA256SUMS --ignore-missing
+tar xzf farseed-relay-install-1.0.0-rc.1.tar.gz
+sum=$(sed -n 's/  farseed-relay-x86_64-linux$//p' SHA256SUMS)
+sh farseed-relay-install-1.0.0-rc.1/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
+# edit /etc/farseed-relay/relay.toml, then run the last command again with --start
 ```
 
 The script checks the checksum before it installs anything, creates `/etc/farseed-relay` at mode
 0700, never overwrites an existing `relay.toml`, and starts nothing until `check-config` passes. On
-Arch, build the package from the checksummed release recipe in `dist/release/PKGBUILD`. Serve the app from any static host with the
-headers in `docs/release-runbook.md` (templates in `packaging/relay/` and `packaging/web/`).
+Arch, run `makepkg -si` on the release's `PKGBUILD` and source archive. Serve the app,
+`farseed-web-1.0.0-rc.1.tar.gz`, from any static host with the headers in `docs/release-runbook.md`
+(templates in `packaging/web/`).
 
 ### 3. From source
 
 ```sh
-git clone --recurse-submodules https://github.com/douglaz/farseed.git && cd farseed
+git clone --branch v1.0.0-rc.1 --recurse-submodules https://github.com/douglaz/farseed.git && cd farseed
 nix --extra-experimental-features 'nix-command flakes' build .#farseed-relay-static
 nix --extra-experimental-features 'nix-command flakes' develop .#web --command scripts/build-web.sh served
 ```
 
 `dist/served/` is the app, with its `SHA256SUMS`; two builds in the pinned shell are
-byte-identical. A release source archive builds without `git` (`scripts/source-archive.sh`).
+byte-identical. The release's source archive builds without `git`.
 
-The full matrix, macOS included: `docs/install.md`.
+The full matrix, macOS and the optional voice files included: `docs/install.md`.
 
 ## First run
 
@@ -106,6 +121,8 @@ In plain words (`SECURITY.md`, from the specification's `SEC-CLAIM`):
   verified.
 - **macOS** is supported as a host for the relay and its connector, not as a server Farseed
   manages. Managed servers are Linux with systemd.
+- **Built-in credit** lives only in this browser's vault, cannot be refunded, withdrawn or moved, and a
+  dropped connection can spend one extra turn.
 - **Self-hosted relay only** at 1.0: there is no project relay, so 1.0 is not yet a one-tap product
   for someone without one.
 - **Renting a server is a preview**, and a dropped connection can make the browser repeat a request
@@ -146,5 +163,6 @@ nix --extra-experimental-features 'nix-command flakes' develop .#web --command s
 
 ## License
 
-MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). The optional voice files
-include eSpeak NG under GPL-3.0, shipped as a separate asset with its source (`voice/README.md`).
+MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). The licences of the libraries in
+each release file travel with it (`docs/install.md`, "Licences"). The optional voice files are not
+in the release; they include eSpeak NG under GPL-3.0, with its source (`voice/README.md`).

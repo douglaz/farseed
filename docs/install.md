@@ -13,30 +13,49 @@ systemd (Debian, Ubuntu or Arch).
 | NixOS or Nix | `nix build .#farseed-relay` or `.#farseed-relay-static` | any static host | the flake |
 | macOS | relay or connector under launchd | not a target | `packaging/relay/com.farseed.relay*.plist` |
 
-macOS is supported as a relay and connector host only, not as a server Farseed manages. The
-install checks run Debian, Ubuntu and Arch in throwaway containers and Docker Compose on loopback
-(`scripts/check-m14-release.mjs`); macOS builds and tests run in CI.
+macOS is supported as a relay and connector host only, not as a server Farseed manages; what has
+and has not been proven there is under "macOS" below. The install checks run on Debian, Ubuntu and
+Arch in throwaway containers and on Docker Compose over loopback
+(`scripts/check-m14-release.mjs`). Nobody outside the project's lab has installed this candidate yet.
 
 ## Release files
 
-`scripts/preflight-release.sh --dry-run` builds every file below into `dist/release/` with a
-`SHA256SUMS`, and publishes nothing:
+The `v1.0.0-rc.1` release page holds these files. Download the ones your host needs:
 
-- `farseed-relay-x86_64-linux` and `farseed-relay-aarch64-linux`: static relay binaries, built from
-  `Cargo.lock` in the pinned toolchain;
-- the source archive (`scripts/source-archive.sh`), which builds with no `git`: `build.rs` checks a
-  recorded hash of the specification tree (`spec-tree.sha256`) instead of the submodule;
-- `PKGBUILD` with the archive's checksum filled in, and a relay installer archive with the
-  installer script and service templates;
-- the app bundle `dist/served/` with its own `SHA256SUMS`; two builds in the pinned shell are
-  byte-identical.
+| File | What it is |
+| --- | --- |
+| `SHA256SUMS` | the checksum of every file below |
+| `farseed-relay-x86_64-linux`, `farseed-relay-aarch64-linux` | the static relay and connector binary |
+| `farseed-relay-install-1.0.0-rc.1.tar.gz` | `install.sh`, the systemd units, the launchd templates and the `relay.toml` template |
+| `farseed-web-1.0.0-rc.1.tar.gz` | the app, as a `served/` directory with its own `SHA256SUMS` |
+| `farseed-1.0.0-rc.1.tar.gz` | the source, the specification included; it builds without `git` |
+| `PKGBUILD` | the Arch recipe, with the source archive's checksum filled in |
 
-Check a file before you use it: `sha256sum -c SHA256SUMS --ignore-missing`.
+Every block below starts in an empty directory with this:
+
+```sh
+base=https://github.com/douglaz/farseed/releases/download/v1.0.0-rc.1
+curl -fLO "$base/SHA256SUMS"
+```
+
+and checks each file against `SHA256SUMS` before using it. `sha256sum` prints `OK` beside each file
+you downloaded and fails on a mismatch. The checksums catch a damaged download; they come from the
+same page as the files, so they do not prove who made them. To check that, build the files yourself:
+`scripts/preflight-release.sh --dry-run` at the release commit, in the pinned shell, gives the same
+bytes.
 
 ## Docker Compose
 
+The app and the relay together, on an x86-64 Linux host with Docker and Docker Compose v2:
+
 ```sh
-cd packaging/docker
+curl -fLO "$base/{farseed-1.0.0-rc.1.tar.gz,farseed-web-1.0.0-rc.1.tar.gz,farseed-relay-x86_64-linux}"
+sha256sum -c SHA256SUMS --ignore-missing
+tar xzf farseed-1.0.0-rc.1.tar.gz
+mkdir -p farseed-1.0.0-rc.1/dist/release
+tar xzf farseed-web-1.0.0-rc.1.tar.gz -C farseed-1.0.0-rc.1/dist
+install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.1/dist/release/
+cd farseed-1.0.0-rc.1/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 cp relay.toml.example relay.toml
 docker compose up -d --build app
@@ -52,22 +71,25 @@ The app is served with the content policy and the other host headers of
 `docs/release-runbook.md`; the relay is at `wss://<domain>/relay/` and starts only after
 `check-config` accepts `relay.toml`. Compose publishes the app's HTTP and HTTPS ports on all
 IPv4 interfaces by default. Set `FARSEED_BIND=127.0.0.1` for loopback only. The relay itself
-listens inside the app's network namespace. Set
-`FARSEED_RELAY_BINARY=dist/release/farseed-relay-aarch64-linux` in `.env` for an ARM64 host.
-More:
-`packaging/docker/README.md`.
+listens inside the app's network namespace. On an ARM64 host, use `farseed-relay-aarch64-linux`
+instead and set `FARSEED_RELAY_BINARY=dist/release/farseed-relay-aarch64-linux` in `.env`.
+More: `packaging/docker/README.md`.
 
 ## Debian and Ubuntu
 
-As root, with the binary and the SHA-256 from `SHA256SUMS`:
+As root, on x86-64 (on ARM64, use `farseed-relay-aarch64-linux` throughout):
 
 ```sh
-sh packaging/install.sh --binary farseed-relay-x86_64-linux --sha256 <64 hex digits>
+curl -fLO "$base/{farseed-relay-x86_64-linux,farseed-relay-install-1.0.0-rc.1.tar.gz}"
+sha256sum -c SHA256SUMS --ignore-missing
+tar xzf farseed-relay-install-1.0.0-rc.1.tar.gz
+sum=$(sed -n 's/  farseed-relay-x86_64-linux$//p' SHA256SUMS)
+sh farseed-relay-install-1.0.0-rc.1/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
 ```
 
 In order, stopping at the first failure, it checks the checksum before anything is installed;
 installs `/usr/local/bin/farseed-relay`, the `farseed-relay` system user and the hardened systemd
-units from `packaging/relay/`; creates `/etc/farseed-relay` at mode 0700 with a `relay.toml` from the
+units; creates `/etc/farseed-relay` at mode 0700 with a `relay.toml` from the
 template, never replacing an existing one; and runs `farseed-relay check-config`. The template is
 refused on purpose until its keys are real. Edit `/etc/farseed-relay/relay.toml` (keys:
 `docs/upgrade.md`), then run the same command with `--start`: it starts the service only once the
@@ -79,28 +101,97 @@ from a reverse proxy in front of it (`packaging/relay/caddy.Caddyfile.example`,
 
 ## Arch
 
-Build and install the package from the source archive, as `packaging/arch/README.md` describes,
-then edit `/etc/farseed-relay/relay.toml` until `farseed-relay check-config --config
+As an ordinary user with `base-devel` installed. The package compiles the relay and runs its tests,
+which takes several minutes:
+
+```sh
+curl -fLO "$base/{PKGBUILD,farseed-1.0.0-rc.1.tar.gz}"
+sha256sum -c SHA256SUMS --ignore-missing
+makepkg -si
+```
+
+Then edit `/etc/farseed-relay/relay.toml` until `farseed-relay check-config --config
 /etc/farseed-relay/relay.toml` passes and run `systemctl enable --now farseed-relay`. Or use
-`packaging/install.sh` with the static binary.
+the static binary and installer as on Debian.
 
 ## macOS (relay or connector host)
 
-Build the relay on the Mac (`cargo build --locked --release -p farseed-relay`) or use one from CI.
-The launchd templates `packaging/relay/com.farseed.relay.plist` (the relay) and
-`com.farseed.relay-agent.plist` (a connector for a server behind NAT) say where the key, the
-configuration and the binary go, and how to load them with `launchctl bootstrap system`. The
-relay and connector use the dedicated `_farseedrelay` account. Create it before loading the
+There is no macOS binary in the release. Build the relay on the Mac from the source archive, with
+Rust and the Xcode command line tools installed:
+
+```sh
+curl -fLO "$base/{farseed-1.0.0-rc.1.tar.gz,farseed-relay-install-1.0.0-rc.1.tar.gz}"
+shasum -a 256 -c SHA256SUMS --ignore-missing
+tar xzf farseed-1.0.0-rc.1.tar.gz && tar xzf farseed-relay-install-1.0.0-rc.1.tar.gz
+(cd farseed-1.0.0-rc.1 && cargo build --locked --release -p farseed-relay)
+sudo install -m 0755 farseed-1.0.0-rc.1/target/release/farseed-relay /usr/local/bin/
+```
+
+The launchd templates in `farseed-relay-install-1.0.0-rc.1/relay/`, `com.farseed.relay.plist` (the
+relay) and `com.farseed.relay-agent.plist` (a connector for a server behind NAT), say where the
+key, the configuration and the binary go, and how to load them with `launchctl bootstrap system`.
+The relay and connector use the dedicated `_farseedrelay` account. Create it before loading the
 templates and give it access to the owner-only configuration directory (mode 0700). The
 connector trusts macOS's certificate bundle (`/etc/ssl/cert.pem`); for a private certificate
 authority, give `--ca-file <pem>`. Without either, it stops with that hint instead of guessing.
 
+What is proven, and what is not:
+
+- **Proven on a macOS machine, in CI on every change:** the relay and connector build, and their
+  tests pass there over TLS on loopback. The connector's bundle, `/etc/ssl/cert.pem`, loads; with it
+  alone a relay whose certificate no public authority signed is refused; with that certificate added
+  to the bundle the same relay is reached.
+- **Proven on Linux:** a connector reaches a relay over TLS and carries a paired SSH session, in the
+  release check.
+- **Not proven:** a connector on a Mac reaching a relay on a separate Linux host whose certificate a
+  public authority signed, and the launchd templates loaded on a Mac. Both halves of the first are
+  covered separately above, never together. After you set one up, the connector's log
+  (`/usr/local/var/log/farseed-relay-agent.log`) says whether the relay accepted it.
+
 ## Serving the app yourself
 
-Copy `dist/served/` to any static host that sends the headers in `docs/release-runbook.md` ("What the
+The relay installs above bring no app. Unpack it from `farseed-web-1.0.0-rc.1.tar.gz`:
+
+```sh
+curl -fLO "$base/farseed-web-1.0.0-rc.1.tar.gz"
+sha256sum -c SHA256SUMS --ignore-missing
+tar xzf farseed-web-1.0.0-rc.1.tar.gz && (cd served && sha256sum -c --quiet SHA256SUMS)
+```
+
+Copy `served/` to any static host that sends the headers in `docs/release-runbook.md` ("What the
 web host must send"), above all the content policy as a response header. Templates:
 `packaging/web/Caddyfile.example` and `packaging/web/nginx.conf.example`. Then check the live origin
-read-only: `scripts/preflight-release.sh --check-url https://farseed.example.org/ --bundle dist/served`.
+read-only, from the unpacked source archive, with Node:
+`node scripts/release-origin.mjs url https://farseed.example.org/ --bundle ../served`.
+
+## Voice (optional)
+
+The release carries no voice files. Without them Farseed works in text: **Listen** answers "Voice is
+unavailable. The text on screen has everything you need." and the microphone answers "The microphone
+is unavailable. You can type instead." To add voice,
+prepare `dist/voice/` on an x86-64 Linux machine with Nix and Python 3.12–3.14, as `voice/README.md`
+describes. It checks every file it downloads by SHA-256 and puts the licence texts and
+the eSpeak NG source beside them. Then:
+
+- **Docker Compose:** with `dist/voice/` in the directory you unpacked, add
+  `COMPOSE_FILE=compose.yaml:compose.voice.yaml` to `.env` and run `docker compose up -d app`.
+- **Any static host:** copy `dist/voice/` to `voice/` beside `index.html`, whole. Anyone who can
+  download eSpeak NG from your host must be able to download its source and licence there too.
+
+## Licences
+
+Farseed is MIT or Apache-2.0. Each file carries the notices of what it contains:
+
+| File | Where the notices are |
+| --- | --- |
+| the relay binaries | `farseed-relay licenses` prints them |
+| the app archive | `served/THIRD-PARTY-NOTICES.txt`, also served by your host at `/THIRD-PARTY-NOTICES.txt` |
+| the source archive | `LICENSE-MIT`, `LICENSE-APACHE`, and the notices above as source files |
+| the installer archive | `LICENSE-MIT`, `LICENSE-APACHE` |
+| the Arch package | `/usr/share/licenses/farseed-relay/` |
+| the relay image you build | `/THIRD-PARTY-NOTICES.txt` |
+| the app image you build | `/usr/share/licenses/farseed/` (Caddy and Alpine) and the app's own file |
+| the voice files you prepare | `voice/licenses/`, `voice/espeak-ng/SOURCE.md` and the model cards |
 
 ## A server behind NAT
 

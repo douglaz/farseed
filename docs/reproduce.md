@@ -47,7 +47,7 @@ Press Ctrl-C to stop either mode. The command closes its listeners and removes t
 A new vault opens on the AI gate: one card with two ways to turn on an AI, **Prepaid AI credit** or **Use my own AI**, a note on who pays, and two links, **I already have a server** (pairing and free health, no AI, no payment) and **Step-by-step screens**. A vault with saved servers and no AI opens on Home, with **Talk to the AI** one tap away. A vault holding AI credit opens on the conversation. With `serve --credit`, choose prepaid credit, get the invoice and press **Mark synthetic credit invoice paid**; the AI's first question appears once the balance is read. For your own AI, the endpoint must be `https://`; a local model needs an HTTPS proxy such as `tailscale serve https / http://127.0.0.1:11434`.
 
 The voice is local and loads on a tap. **Listen** loads speech output, and the microphone is
-available once an AI is active. [Prepare the pinned voice files](voice/README.md) and serve
+available once an AI is active. [Prepare the pinned voice files](../voice/README.md) and serve
 `dist/voice/` at `/voice/`. The lab check is `node scripts/check-v1-voice.mjs`.
 
 ### Serve options

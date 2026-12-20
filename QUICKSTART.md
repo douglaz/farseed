@@ -7,31 +7,33 @@ domain name, then your phone paired with one of your Linux servers. Other ways t
 
 ## Before you start
 
-- A Docker host with ports 80 and 443 reachable from the internet, and a domain name pointing at
+- An x86-64 Linux Docker host (for ARM64, see `docs/install.md`) with ports 80 and 443 reachable from the internet, and a domain name pointing at
   it (here `farseed.example.org`).
 - A Linux server with systemd that you can log in to over SSH (Debian, Ubuntu or Arch).
 - A phone with Android Chrome, or a desktop Chromium browser.
 - Your own HTTPS inference endpoint and key, or a Lightning wallet for prepaid credit. Pairing and
   live health need neither.
 
-## 1. Build the release files
+## 1. Download the release files (2 minutes)
 
-On an x86_64 Linux machine with Nix, Docker and Docker Compose, from a checkout with its
-`spec/` submodule:
+In an empty directory on the Docker host:
 
 ```sh
-nix --extra-experimental-features 'nix-command flakes' develop .#web --command scripts/preflight-release.sh --dry-run
+base=https://github.com/douglaz/farseed/releases/download/v1.0.0-rc.1
+curl -fLO "$base/{SHA256SUMS,farseed-1.0.0-rc.1.tar.gz,farseed-web-1.0.0-rc.1.tar.gz,farseed-relay-x86_64-linux}"
+sha256sum -c SHA256SUMS --ignore-missing
+tar xzf farseed-1.0.0-rc.1.tar.gz && mkdir -p farseed-1.0.0-rc.1/dist/release
+tar xzf farseed-web-1.0.0-rc.1.tar.gz -C farseed-1.0.0-rc.1/dist
+install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.1/dist/release/
 ```
 
-It builds the app (`dist/served/` with `SHA256SUMS`), the static relay binary and the images, runs
-the install checks in throwaway containers, prints every artifact with its checksum, and publishes
-nothing. Build time depends on the host and its cache. Copy the checkout with `dist/` to the
-Docker host if it is another machine.
+`sha256sum` must print `OK` for each of the three files. To build them yourself instead, run
+`scripts/preflight-release.sh --dry-run` from a checkout (`docs/release-runbook.md`).
 
-## 2. Start the app (5 minutes)
+## 2. Start the app (3 minutes)
 
 ```sh
-cd packaging/docker
+cd farseed-1.0.0-rc.1/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 cp relay.toml.example relay.toml
 docker compose up -d --build app

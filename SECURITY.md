@@ -47,6 +47,7 @@ In short:
 - A browser can repeat a request by itself when a reused HTTP/1.1 connection drops before any
   reply. This can bill one extra inference turn or repeat a provider request while renting
   (preview).
+- Built-in credit lives only in one browser's vault, and the app cannot refund or withdraw it.
 - The app's page is served by whoever hosts it. Host it yourself from a checked build
   (`SHA256SUMS`), with the content policy sent as a response header (`packaging/`).
 - Browser support is Android Chrome and desktop Chromium; iOS Safari and Firefox are not yet
@@ -56,7 +57,12 @@ In short:
 
 `Cargo.lock` pins every crate. CI scans it against a pinned snapshot of the RustSec advisory
 database (`scripts/check-advisories.py`); the scan runs offline, so a result always names the
-snapshot it used.
+snapshot it used. `1.0.0-rc.1` passes with two accepted advisories, each with its reason in
+`scripts/advisory-ignore.txt` and each fixed only by a breaking upgrade of a library:
+
+- `RUSTSEC-2026-0387`, in the old `crypto-bigint` 0.5.5 that `k256` 0.13 uses. The copy that SSH uses
+  is fixed.
+- `RUSTSEC-2026-0495`, in the key-agent server of `russh`. Farseed does not run one.
 
 ## Reporting a problem
 
