@@ -487,7 +487,7 @@ async function keptCompose() {
   try {
     const [before, after] = (await installCommands('Docker Compose', release)).split('docker compose run --rm relay-check\n');
     assert.equal(after, 'docker compose up -d\n');
-    ok(shell(before, scratch));
+    ok(shell(`umask 077\n${before}`, scratch));
     const page = await fetched('/');
     assert.equal(page.status, 200);
     assert.equal(page.headers['content-security-policy'], policy);
@@ -495,6 +495,7 @@ async function keptCompose() {
     assert.equal((await fetched('/voice/probe.mjs')).status, 404, 'the app image holds no voice files');
     const refused = shell('docker compose run --rm relay-check');
     assert.notEqual(refused.status, 0, 'the relay template is refused until its keys are real');
+    assert.match(refused.stdout + refused.stderr, /public key/, 'the unprivileged relay can read the template');
     await mkdir(join(tree, 'dist/voice'), {recursive: true});
     await writeFile(join(tree, 'dist/voice/probe.mjs'), 'export {};\n');
     ok(shell('docker compose up -d app', undefined, {COMPOSE_FILE: 'compose.yaml:compose.voice.yaml'}));
