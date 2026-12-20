@@ -429,7 +429,7 @@ async function keptArchPackage() {
     cat >/tmp/build.sh <<'BUILD'
 ${build}
 BUILD
-    runuser -u builder -- env CARGO_BUILD_JOBS=6 sh -eu /tmp/build.sh >/tmp/makepkg.log 2>&1 || { tail -60 /tmp/makepkg.log; exit 1; }
+    runuser -u builder -- env HOME=/home/builder CARGO_BUILD_JOBS=6 sh -eu /tmp/build.sh >/tmp/makepkg.log 2>&1 || { tail -60 /tmp/makepkg.log; exit 1; }
     grep -E '^test result|WARNING' /tmp/makepkg.log
     package=$(ls farseed-relay-[0-9]*.pkg.tar.zst)
     pacman -U --noconfirm "$package" 2>&1
