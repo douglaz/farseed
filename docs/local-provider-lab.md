@@ -78,6 +78,10 @@ curl -s --unix-socket /run/user/$UID/phone.sock http://phone/ \
    the phone's relay key and the server's address to `relay.toml` and restarts the relay. The app
    shows the relay key on the payment screen and under **Public keys & access**, and the address
    under **Connection details**.
+   If you resume the lab's guests from a saved state, sync the relay host's clock first. The relay
+   refuses a phone's signed request whose time is more than `auth_skew_secs` (120 s by default) off
+   its own, and the app then shows the server as not answering (twr-nvkq5). A guest can keep its
+   old time even while its time service reports it as synchronized.
 5. Check every result yourself over SSH as well. The app's verdict says what it checked, and that
    is the service and its TCP ports.
 
