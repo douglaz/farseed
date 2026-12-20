@@ -383,6 +383,17 @@ await withScratch(async (scratch, closing) => {
     assert.ok((await readFile(join(bundle, name))).equals(await readFile(join(root, 'www', name))), `${name} is not the source file`);
   }
   pass(`${phone.requests.length} requests, all to the page's own origin; no redirect, test control or page error`);
+
+  // 5. The bundle holds no voice files: Listen says so in plain words, and the text path goes on.
+  await tap('#tau-seed-backup-answer');
+  await tap('#tau-seed-backup-skip');
+  await tap('#v1-listen');
+  await until("document.body.dataset.speech === 'failed'", 'Listen did not report the missing voice files');
+  assert.equal(await page.evaluate("document.querySelector('#v1-gate-status').textContent"),
+    'Voice is unavailable. The text on screen has everything you need.');
+  await tap('#v1-have-server');
+  await until("document.body.dataset.screen !== 'ai-gate'", 'the gate did not go on without voice');
+  pass('without the voice files Listen says voice is unavailable, and setup goes on in text');
 });
 
 if (!mode) {
