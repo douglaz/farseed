@@ -1012,16 +1012,10 @@ fn the_binary_carries_its_licence_texts() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    for part in [
-        "Farseed, LICENSE-MIT",
-        "Farseed, LICENSE-APACHE",
-        "musl, in the static Linux binaries",
-        "ring 0.17",
-        "Permission is hereby granted, free of charge",
-    ] {
-        assert!(text.contains(part), "missing {part}");
-    }
+    assert!(
+        out.stdout == include_bytes!("../THIRD-PARTY-NOTICES.txt"),
+        "the notice output differs from the shipped file"
+    );
 }
 
 /// The platform's own certificate bundle as the connector's trust (on macOS `/etc/ssl/cert.pem`): it
