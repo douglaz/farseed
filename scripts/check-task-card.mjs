@@ -438,7 +438,8 @@ function checkPauseWording() {
   }
   check(plainPause('Installation declaration rejected; Resume to request another proposal.').startsWith('You rejected'), 'a reject names the user\'s choice');
   // A launch that found the server's disk full says so, with what to do, never the unexplained fallback.
-  const full = plainPause("job read ended without a complete record (wrapper status Some(1) is not a command status): mkdir: cannot create directory '/var/lib/tau-web/jobs/" + 'a'.repeat(48) + "': No space left on device\n");
+  // The reason as the worker composes it (refusal_reason over the launch's stderr).
+  const full = plainPause("command outcome unresolved; inspect the original pending job: job read ended without a complete record (wrapper status Some(1) is not a command status): mkdir: cannot create directory '/var/lib/tau-web/jobs/" + 'a'.repeat(48) + "': No space left on device\n");
   check(full.startsWith('Your server’s disk is full.') && /Free some space/.test(full) && /Resume/.test(full), `a full disk is named: ${full}`);
   return 'passed';
 }
