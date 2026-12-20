@@ -3,6 +3,8 @@
 //   node scripts/check-m14-release.mjs           every section (the full gate)
 //   node scripts/check-m14-release.mjs --quick   fast matrix using a served bundle and a
 //                                                fixture build recorded by the serve wrapper
+//   node scripts/check-m14-release.mjs --kept-files  installs from the files in dist/release alone,
+//                                                a full Arch package build included (network)
 //   node scripts/check-m14-release.mjs --clean   remove the images this check builds
 // Sections run in the order of `sections` below; each prints PASS lines. Run it in the web shell.
 // M14_SECTIONS="name,name" runs only those sections (for working on one of them).
@@ -17,8 +19,8 @@ import {pass, relayBinary, root, run, withBundleLab} from './bundle-lab.mjs';
 import {checkBundle, inspectOrigin, policy} from './release-origin.mjs';
 
 const mode = process.argv[2] ?? 'full';
-assert.ok(process.argv.length <= 3 && ['full', '--quick', '--clean'].includes(mode),
-  'Usage: node scripts/check-m14-release.mjs [--quick|--clean]');
+assert.ok(process.argv.length <= 3 && ['full', '--quick', '--kept-files', '--clean'].includes(mode),
+  'Usage: node scripts/check-m14-release.mjs [--quick|--kept-files|--clean]');
 const quick = mode === '--quick';
 const docker = ['--host', 'unix:///var/run/docker.sock'];
 const nix = ['--extra-experimental-features', 'nix-command flakes'];
@@ -30,6 +32,7 @@ const distros = {
 };
 const images = {relay: 'farseed-m14-relay:check', app: 'farseed-m14-app:check'};
 const release = join(root, 'dist/release');
+const version = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = "([^"]+)"/m)[1];
 const relayFile = join(release, 'farseed-relay-x86_64-linux');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -337,7 +340,6 @@ async function sourceArchive() {
     for (const name of ['a.tar.gz', 'b.tar.gz']) run('scripts/source-archive.sh', [join(scratch, name)], {timeout: 300000});
     assert.ok((await readFile(join(scratch, 'a.tar.gz'))).equals(await readFile(join(scratch, 'b.tar.gz'))), 'the archive is deterministic');
     run('tar', ['-xzf', join(scratch, 'a.tar.gz'), '-C', scratch]);
-    const version = JSON.parse((await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = ("[^"]+")/m)[1]);
     const tree = join(scratch, `farseed-${version}`);
     const path = process.env.PATH.split(':').filter(dir => spawnSync('test', ['-x', join(dir, 'git')]).status !== 0).join(':');
     const env = {...process.env, PATH: path, CARGO_TARGET_DIR: join(scratch, 'target')};
@@ -361,7 +363,6 @@ async function sourceArchive() {
 async function pkgbuild() {
   const scratch = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'm14-pkgbuild-'));
   try {
-    const version = JSON.parse((await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = ("[^"]+")/m)[1]);
     const archive = `farseed-${version}.tar.gz`;
     if (run('git', ['status', '--porcelain'])) { console.log('SKIP PKGBUILD: the checkout has uncommitted changes'); return; }
     run('scripts/source-archive.sh', [join(scratch, archive)], {timeout: 300000});
@@ -377,6 +378,121 @@ async function pkgbuild() {
     assert.match(result.stdout, /verified/);
     pass('the Arch PKGBUILD reads and accepts the release source archive by its SHA-256');
   } finally {
+    await rm(scratch, {recursive: true, force: true});
+  }
+}
+
+// The commands docs/install.md gives under a heading, with each download from the release page turned
+// into a copy of the same file from `from`, where dist/release is.
+async function installCommands(heading, from) {
+  const section = (await readFile(join(root, 'docs/install.md'), 'utf8')).split(`\n## ${heading}\n`)[1];
+  const copied = `curl -fLO "$base/SHA256SUMS"\n${section.match(/```sh\n(.*?)```/s)[1]}`
+    .replace(/^curl -fLO "\$base\/\{?([^"}]+)\}?"$/gm, (_, names) => names.split(',').map(name => `cp '${from}/${name}' .`).join('\n'));
+  assert.ok(!copied.includes('curl'), `${heading}: every download is a release file`);
+  return copied;
+}
+
+// A fresh container of each distribution sees dist/release and nothing else of this checkout.
+function inFreshContainer(distro, script, {timeout, limits = []} = {}) {
+  const result = spawnSync('docker', [...docker, 'run', '--rm', '--init', '--label', 'org.farseed.m14=1', ...limits,
+    '--volume', `${release}:/release:ro`, distros[distro], 'sh', '-euc', script], {encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024});
+  assert.equal(result.status, 0, `${distro}: ${(result.stdout + result.stderr).slice(-6000)}`);
+  return result.stdout;
+}
+
+// docs/install.md's commands for the static binary.
+async function keptInstall(distro) {
+  const out = inFreshContainer(distro, `
+    mkdir /tmp/farseed && cd /tmp/farseed
+    ${await installCommands('Debian and Ubuntu', '/release')}
+    farseed-relay --version
+    farseed-relay licenses | grep -c 'Permission is hereby granted'
+    test -f farseed-relay-install-${version}/LICENSE-MIT && test -f farseed-relay-install-${version}/LICENSE-APACHE
+    stat -c '%a %U %n' /etc/farseed-relay /etc/farseed-relay/relay.toml
+    test -f /etc/systemd/system/farseed-relay.service && test -f /etc/systemd/system/farseed-relay-agent.service`, {timeout: 120000});
+  assert.match(out, new RegExp(`^farseed-relay ${version.replaceAll('.', '\\.')}$`, 'm'));
+  assert.match(out, /^700 farseed-relay \/etc\/farseed-relay\n600 farseed-relay \/etc\/farseed-relay\/relay\.toml$/m);
+  pass(`${distro}: the kept files pass SHA256SUMS and install the relay with its units and licence texts`);
+}
+
+// makepkg on the kept PKGBUILD and source archive, as an ordinary user: prepare, build, the relay's
+// own tests and package, then pacman installs the result.
+async function keptArchPackage() {
+  const commands = await installCommands('Arch', '/release');
+  assert.match(commands, /^makepkg -si$/m);
+  // pacman -U below is makepkg's -i, which would need sudo inside the container.
+  const build = commands.replace('makepkg -si', 'makepkg --noconfirm --nocolor');
+  const out = inFreshContainer('arch', `
+    pacman -Syu --noconfirm --needed base-devel rust >/tmp/pacman.log 2>&1 || { tail -20 /tmp/pacman.log; exit 1; }
+    useradd --create-home builder
+    install -d -o builder /home/builder/farseed && cd /home/builder/farseed
+    cat >/tmp/build.sh <<'BUILD'
+${build}
+BUILD
+    runuser -u builder -- env CARGO_BUILD_JOBS=6 sh -eu /tmp/build.sh >/tmp/makepkg.log 2>&1 || { tail -60 /tmp/makepkg.log; exit 1; }
+    grep -E '^test result|WARNING' /tmp/makepkg.log
+    package=$(ls farseed-relay-[0-9]*.pkg.tar.zst)
+    pacman -U --noconfirm "$package" 2>&1
+    pacman -Qkk farseed-relay
+    pacman -Qlq farseed-relay
+    farseed-relay --version
+    farseed-relay licenses | cmp - /usr/share/licenses/farseed-relay/THIRD-PARTY-NOTICES.txt
+    id farseed-relay
+    stat -c '%a %U %n' /etc/farseed-relay /etc/farseed-relay/relay.toml
+    if runuser -u farseed-relay -- farseed-relay check-config --config /etc/farseed-relay/relay.toml; then exit 1; fi
+    grep ExecStartPre /usr/lib/systemd/system/farseed-relay.service`, {timeout: 1800000, limits: ['--memory', '12g', '--cpus', '6']});
+  assert.match(out, /test result: ok/);
+  assert.match(out, new RegExp(`^farseed-relay ${version.replaceAll('.', '\\.')}$`, 'm'));
+  assert.match(out, /^700 farseed-relay \/etc\/farseed-relay\n600 farseed-relay \/etc\/farseed-relay\/relay\.toml$/m);
+  assert.match(out, /^ExecStartPre=\/usr\/bin\/farseed-relay check-config/m);
+  for (const name of ['LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.txt']) {
+    assert.ok(out.includes(`/usr/share/licenses/farseed-relay/${name}\n`), `the package holds ${name}`);
+  }
+  pass('arch: makepkg builds the kept PKGBUILD and source archive, passes the relay tests, and pacman installs the package');
+}
+
+// docs/install.md's Docker Compose commands on the kept files, on loopback with Caddy's own test
+// authority: the app answers, the relay template is refused, and compose.voice.yaml adds /voice/.
+async function keptCompose() {
+  const scratch = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'm14-kept-'));
+  const port = await freePort(), tree = join(scratch, `farseed-${version}`);
+  const env = {...process.env, DOCKER_HOST: docker[1], COMPOSE_PROJECT_NAME: 'farseed-m14-kept', FARSEED_DOMAIN: 'localhost', FARSEED_TLS: 'internal',
+    FARSEED_BIND: '127.0.0.1', FARSEED_HTTPS_PORT: String(port), FARSEED_HTTP_PORT: String(await freePort()),
+    FARSEED_RELAY_IMAGE: 'farseed-m14-kept-relay:check', FARSEED_APP_IMAGE: 'farseed-m14-kept-app:check'};
+  const shell = (script, cwd = join(tree, 'packaging/docker'), more = {}) =>
+    spawnSync('sh', ['-euc', script], {cwd, env: {...env, ...more}, encoding: 'utf8', timeout: 900000});
+  const ok = result => { assert.equal(result.status, 0, (result.stdout + result.stderr).slice(-4000)); return result.stdout; };
+  const fetched = async path => {
+    for (let tries = 0; ; tries++) {
+      try {
+        const ca = ok(shell('docker compose exec -T app cat /data/caddy/pki/authorities/local/root.crt'));
+        return await fetchTls(`https://localhost:${port}${path}`, ca);
+      } catch (error) {
+        if (tries === 30) throw error;
+        await new Promise(done => setTimeout(done, 1000));
+      }
+    }
+  };
+  try {
+    const [before, after] = (await installCommands('Docker Compose', release)).split('docker compose run --rm relay-check\n');
+    assert.equal(after, 'docker compose up -d\n');
+    ok(shell(before, scratch));
+    const page = await fetched('/');
+    assert.equal(page.status, 200);
+    assert.equal(page.headers['content-security-policy'], policy);
+    assert.equal((await fetched('/THIRD-PARTY-NOTICES.txt')).status, 200);
+    assert.equal((await fetched('/voice/probe.mjs')).status, 404, 'the app image holds no voice files');
+    const refused = shell('docker compose run --rm relay-check');
+    assert.notEqual(refused.status, 0, 'the relay template is refused until its keys are real');
+    await mkdir(join(tree, 'dist/voice'), {recursive: true});
+    await writeFile(join(tree, 'dist/voice/probe.mjs'), 'export {};\n');
+    ok(shell('docker compose up -d app', undefined, {COMPOSE_FILE: 'compose.yaml:compose.voice.yaml'}));
+    const voice = await fetched('/voice/probe.mjs');
+    assert.equal(voice.status, 200);
+    assert.match(voice.headers['content-type'], /^text\/javascript/);
+    pass('docker compose: the kept files build and serve the app as docs/install.md says, and compose.voice.yaml adds the voice files');
+  } finally {
+    shell('docker compose down --volumes --rmi all --timeout 2');
     await rm(scratch, {recursive: true, force: true});
   }
 }
@@ -408,7 +524,6 @@ async function releaseDocs() {
   for (const link of ['QUICKSTART.md', 'docs/install.md', 'docs/upgrade.md', 'SECURITY.md', 'docs/release-notes-1.0.md']) {
     assert.ok(readme.includes(link), `README.md links ${link}`);
   }
-  const version = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = "([^"]+)"/m)[1];
   assert.match(await readFile(join(root, 'CHANGELOG.md'), 'utf8'), new RegExp(`^## ${version.replaceAll('.', '\\.')} `, 'm'),
     `CHANGELOG.md has a section for ${version}`);
   assert.match(await readFile(join(root, 'SECURITY.md'), 'utf8'), /private/i, 'SECURITY.md says how to report privately');
@@ -445,7 +560,14 @@ async function advisories() {
 }
 
 // The sections, in order. Each is [name, function, runs in --quick].
-const sections = [
+const keptSections = [
+  ['kept files on Debian', () => keptInstall('debian')],
+  ['kept files on Ubuntu', () => keptInstall('ubuntu')],
+  ['kept files on Arch', () => keptInstall('arch')],
+  ['Docker Compose from the kept files', keptCompose],
+  ['Arch package from the kept files', keptArchPackage],
+].map(([name, section]) => [name, section, false]);
+const sections = mode === '--kept-files' ? keptSections : [
   ['artifacts', artifacts, true],
   ['static relay', staticRelaySection, true],
   ['host templates', templates, true],
@@ -466,4 +588,4 @@ for (const [name, section, inQuick] of sections) {
   console.log(`== ${name}`);
   await section();
 }
-console.log(`check-m14-release ${quick ? '--quick ' : ''}passed in ${Math.round((performance.now() - started) / 1000)} s`);
+console.log(`check-m14-release ${mode === 'full' ? '' : mode + ' '}passed in ${Math.round((performance.now() - started) / 1000)} s`);

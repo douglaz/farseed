@@ -39,6 +39,7 @@ node scripts/check-m9-release.mjs
 | `farseed-relay check-config` on the template | the shipped `relay.toml.example` is refused until its keys are real |
 | `release-origin.mjs bundle dist/served` | manifest, icon and page wiring are right, both sidecars for each compressible file decode to its source, and nothing registers a Service Worker. It prints each file's SHA-256 |
 | `release-origin.mjs fixture dist/served` | a loopback host that sends the headers below serves the bundle back byte for byte |
+| `scripts/third_party_notices.py --check` | the licence notices in the relay and the app name every crate they link, at its locked version. After a change to `Cargo.lock`, run it without `--check` and commit the result |
 | `scripts/release_scan.py` | no tracked file holds build-tool attribution, a private or tailnet address, or a credential |
 
 `check-m9-release.mjs` runs that preflight, shows that each rule refuses a host or bundle that breaks
@@ -61,7 +62,7 @@ release or a mix of two.
 | `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:` on `index.html` and `worker.js`; the examples send it on all assets. Send one policy with each directive once | `ARC-32`, `ARC-33`. The page carries the policy itself, and the worker takes its policy from its own response |
 | `Cache-Control: no-cache` and an `ETag` on every file. No `immutable`, no long `max-age` | an old `worker.js` beside a new `pkg/tau_web_bg.wasm` cannot open a vault |
 | Serve the negotiated `.br` or `.gz` sidecar with `Content-Encoding` and `Vary: Accept-Encoding` | the WASM is a large download and each encoding needs its own cached response. Serve the already compressed PNG directly |
-| `text/html` for `.html`, `text/javascript` for `.js`, `text/css` for `.css`, `application/wasm` for `.wasm`, `application/manifest+json` for `.webmanifest`, `image/svg+xml` for `.svg`, `image/png` for `.png` and `application/json` for optional settings | the browser compiles, installs and draws by type |
+| `text/html` for `.html`, `text/javascript` for `.js` and the voice files' `.mjs`, `text/css` for `.css`, `application/wasm` for `.wasm`, `application/manifest+json` for `.webmanifest`, `image/svg+xml` for `.svg`, `image/png` for `.png`, `text/plain` for `.txt` and `application/json` for optional settings | the browser compiles, installs and draws by type |
 | No `Access-Control-Allow-Origin: *` | nothing needs it. If you do intend it, pass `--allow-wildcard-cors` to the check |
 | No redirect from the address users open to another path or host | the check reads the address as given |
 
@@ -93,13 +94,14 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/app.example.org/privkey.pem;
     types {
         text/html                 html;
-        text/javascript           js;
+        text/javascript           js mjs;
         text/css                  css;
         application/wasm          wasm;
         application/manifest+json webmanifest;
         image/svg+xml             svg;
         image/png                 png;
         application/json          json;
+        text/plain                txt;
     }
     add_header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:" always;
     add_header Cache-Control "no-cache" always;
@@ -166,10 +168,20 @@ A quick relay restart is safe during use: connectors return by themselves and wo
 `scripts/preflight-release.sh --dry-run` is the whole release rehearsal. It runs the checks above,
 then builds every artifact into `dist/release/` (the static relay binaries, the source archive, the
 `PKGBUILD` with its checksum, the app with `SHA256SUMS`, and the relay and app images, built locally
-only), writes `dist/release/SHA256SUMS`, runs the install matrix (`scripts/check-m14-release.mjs`:
-Debian, Ubuntu and Arch containers, Docker Compose on loopback, a pairing through each relay) and
-prints the switch-on checklist below. It creates no tag, pushes nothing and contacts no live relay,
+only) and writes `dist/release/SHA256SUMS`. It then installs from those files alone, following
+`docs/install.md`: the installer on fresh Debian, Ubuntu and Arch containers, the Docker Compose
+images, and the whole Arch package built by `makepkg` with the relay's tests and installed by
+`pacman` (`scripts/check-m14-release.mjs --kept-files`, several minutes, with downloads from the
+Arch mirrors and crates.io). The install matrix follows (`scripts/check-m14-release.mjs`: Debian,
+Ubuntu and Arch containers, Docker Compose on loopback, a pairing through each relay), and the files
+must still match `SHA256SUMS` after it. Last, it prints the switch-on checklist below. It creates no tag, pushes nothing and contacts no live relay,
 provider or registry. Keep its output: the artifact list with checksums is what a release publishes.
+
+The release carries no voice files. An operator adds them as `docs/install.md` ("Voice") describes. A
+host that distributes them also distributes eSpeak NG (GPL-3.0-or-later), so its source archive and
+licence must stay beside it; the preparer puts them there. Before an app image goes to a registry,
+read `packaging/docker/IMAGE-NOTICES.txt`: whoever pushes the image distributes the Alpine packages
+in it, and the GPL ones need their source offered too.
 
 The advisory scan runs beside it with a local copy of the pinned snapshot:
 `python3 -B scripts/check-advisories.py --db <advisory-db at scripts/advisory-db.pin>`.

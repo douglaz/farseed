@@ -66,6 +66,7 @@ step 'the wasm32 graph holds nothing ADR-0024 keeps out' scripts/check-adr-0024.
 step 'the relay refuses its template until the keys are filled in' relay_template_refused
 step 'the bundle: manifest, icon, sidecars and no Service Worker' node scripts/release-origin.mjs bundle dist/served
 step 'a host with the required headers serves it back unchanged' node scripts/release-origin.mjs fixture dist/served
+step 'the licence notices name every linked crate' python3 -B scripts/third_party_notices.py --check
 step 'no attribution, private address or credential in tracked files' python3 -B scripts/release_scan.py
 
 if [ "$dry_run" = yes ]; then
@@ -93,7 +94,7 @@ if [ "$dry_run" = yes ]; then
     local work name=farseed-relay-install-$version status
     work=$(mktemp -d)
     mkdir -p "$work/$name/relay"
-    cp packaging/install.sh "$work/$name/" &&
+    cp packaging/install.sh LICENSE-MIT LICENSE-APACHE "$work/$name/" &&
       cp packaging/relay/farseed-relay.service packaging/relay/farseed-relay-agent.service packaging/relay/relay.toml.example \
         packaging/relay/com.farseed.relay.plist packaging/relay/com.farseed.relay-agent.plist "$work/$name/relay/" &&
       deterministic_tar -C "$work" -cf - "$name" >"$out/$name.tar.gz"
@@ -135,7 +136,10 @@ if [ "$dry_run" = yes ]; then
     step 'the source archive, which builds without git, and the Arch PKGBUILD for it' release_source
     step 'the relay and app images, built locally and not pushed' release_images
     step 'SHA256SUMS over every artifact' release_sums
+    step 'installs from those files alone on Debian, Ubuntu and Arch, the Arch package built from source' \
+      node scripts/check-m14-release.mjs --kept-files
     step 'the install matrix and release gate' node scripts/check-m14-release.mjs
+    step 'the artifacts still match SHA256SUMS' sh -c "cd $out && sha256sum -c --quiet SHA256SUMS"
     step 'no tag was created and no remote ref moved' refs_unchanged
   fi
 fi
