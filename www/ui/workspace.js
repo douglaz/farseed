@@ -452,7 +452,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
 
   function setGoal(action) {
     startAttempt = undefined;
-    draft = {action, machine, tools: selectTools(), extra: custom.value.trim()};
+    // A repair compares only the tools verified on this server, never the bundle picker's choice.
+    const chosen = action === 'repair' ? tools.filter(tool => provenIds(machine).includes(tool.id)) : selectTools();
+    draft = {action, machine, tools: chosen, extra: custom.value.trim()};
   }
 
   // Work that needs an AI: straight on when one is on; a rented server's path has its own credit

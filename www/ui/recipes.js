@@ -128,7 +128,7 @@ export function recipeGuidance(action, selected) {
       `${item.name}: check with ${checksFor(item)}; upgrade with ${item.upgrade} Preserve ${item.preserve.join(', ')}.`)}\n${checkRule} ${recipeBackup} ${recipeApprovals}`;
   }
   if (action === 'repair') {
-    return `${distroLines(recipes)}\nFor Standard AI Bundle tools, compare against these recipes:\n${toolLines(recipes, item =>
+    return `${distroLines(chosen)}\nCompare against these recipes:\n${toolLines(chosen, item =>
       `${item.name}: ${item.service ? `unit ${item.service}; ` : ''}checks ${checksFor(item)}; install with ${item.install}; data ${item.preserve.join(', ')}.`)}\n${checkRule} ${recipeBackup} ${recipeApprovals}`;
   }
   if (action === 'health') {

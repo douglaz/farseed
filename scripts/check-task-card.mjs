@@ -466,8 +466,10 @@ function checkRecipes() {
   check(bundle.includes('--prefix "$HOME/.local"') && bundle.includes('to npm install -g'), 'npm installs have a login-writable fallback');
   const claude = goalText('bundle', [{id:'claude-code', name:'Claude Code'}], '');
   check(!/daemon-reload|nodejs|nodesource/.test(claude), 'a CLI without npm or a service needs neither Node nor units');
-  check(repair.startsWith('Diagnose broken services or configuration') && /approve the exact change/.test(repair) && /Repair only the broken tools/.test(repair), 'repair prefix');
-  check(repair.includes('openclaw.service') && !repair.includes('ignored'), 'repair compares every recipe and drops extra');
+  check(repair.startsWith('Diagnose broken services or configuration') && /approve the exact change/.test(repair) && /Leave healthy services/.test(repair), 'repair prefix');
+  check(repair.includes('hermes.service') && !repair.includes('openclaw.service') && !repair.includes('ignored'), 'repair compares the verified tools only and drops extra');
+  const plain = goalText('repair', [], '');
+  check(!/hermes|claude|nodesource|npm|local\/bin|Read \/etc\/os-release first/.test(plain) && plain.includes('systemctl --failed'), 'a repair without verified tools plans from the server alone');
   const health = goalText('health', [], 'ignored');
   check(health.startsWith('Check this machine’s health using only read-only commands') && health.includes('agy --version') &&
     !/install with|pacman|apt-get/.test(health) && health.includes('/etc/os-release') && !health.includes('ignored') &&

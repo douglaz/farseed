@@ -661,11 +661,32 @@ const scenarios = {
       }
       expect('installing', `${action} plan`);
       const goal = q('#m2-goal-text').textContent;
-      check(goal.startsWith(prefix) && goal.includes('hermes.service') && goal.includes('agy --version'), `${action} goal carries the recipes`);
+      check(goal.startsWith(prefix) && goal.includes('hermes.service'), `${action} goal carries the recipes`);
+      // Repair compares only the tools verified on this server; health checks any it finds.
+      check(goal.includes('agy --version') === (action === 'health'), `${action} goal names antigravity only where it should`);
       tap('#m4-back');
       expect('machine-detail', `back from ${action}`);
     }
     backToHome('day-2');
+  },
+
+  // Fix a problem on a server without the bundle plans from what that server runs.
+  repairPlain({typedEntry, q, send, base, expect, check, tap, backToHome}) {
+    send({...base(), credit: {account: true, can_start: true},
+      poc_targets: [{machine: 'plain-a', host: 'plain.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'C'.repeat(43)}]});
+    typedEntry('ai-chat', 'a plain server');
+    tap('[data-machine-name="plain-a"]');
+    expect('machine-detail', 'plain server');
+    tap('[data-maintenance="repair"]', 'repair');
+    expect('installing', 'plain repair plan');
+    const goal = q('#m2-goal-text').textContent;
+    check(goal.startsWith('Diagnose broken services or configuration'), 'the repair goal keeps its opening');
+    check(!/hermes|openclaw|claude|codex|antigravity|agy|nodesource|npm|\.local\/bin|AI Bundle/i.test(goal),
+      `a plain server's repair goal names no bundle tool or host: ${goal}`);
+    check(goal.includes('systemctl --failed') && goal.includes('df -h'), 'the repair goal starts from what the server runs');
+    tap('#m4-back');
+    expect('machine-detail', 'back from the plain repair');
+    backToHome('plain repair');
   },
 
   // Reopening: an interrupted lifecycle, then the open session's setup screen.
