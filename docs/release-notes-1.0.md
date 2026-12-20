@@ -69,7 +69,7 @@ limit stated, including checks accepted for local verification with a prerequisi
 | twr-qgsn7 | P1 | Closed: test driver | A repeat-order proof's browser timestamp. |
 | twr-vhesp | P1 | Closed: test driver | Deferred tests of an old purchase packet. |
 | twr-7cv7b | P1 | Accepted for local verification | The pinned specification carries no licence file. Confirm redistribution terms for that material before publishing artifacts. |
-| twr-b37r6 | P1 | Accepted for local verification | Resolve the remaining `crypto-bigint` exception in `SECURITY.md` before publishing artifacts. |
+| twr-b37r6 | P1 | Closed: not affected | No secret reaches the code `RUSTSEC-2026-0387` fixed in `crypto-bigint`. Checked in the source and in the built relay binaries and web module (`SECURITY.md`, “Dependencies”). |
 | twr-xtpg4 | P1 | Accepted for local verification | Enable private vulnerability reporting before directing release users to the repository's form. |
 
 The one open P0, `twr-t1rrv`, is in a provider path Farseed cannot reach.
@@ -96,9 +96,10 @@ The one open P0, `twr-t1rrv`, is in a provider path Farseed cannot reach.
   provider credit cannot be used from the app.
 - **Report size.** Each report grows by about 750 bytes per server ever saved.
 - **Third-party advisories.** Eleven advisories from the previous build are resolved by library
-  updates. The scan still lists `RUSTSEC-2026-0387` in an older copy of `crypto-bigint` and
-  `RUSTSEC-2026-0495` in the unused SSH agent server in `russh`. See `SECURITY.md` for the
-  status of each exception.
+  updates. The scan still lists two that need a breaking library version to remove:
+  `RUSTSEC-2026-0387` in an older copy of `crypto-bigint`, whose affected code no key reaches, and
+  `RUSTSEC-2026-0495` in the SSH agent server of `russh`, which Farseed does not run. See
+  `SECURITY.md` for the reasons.
 - **Voice.** The release carries no voice files. Without them the app works in text and says that
   voice is unavailable; `docs/install.md` ("Voice") says how to add them.
 - **Relay.** The relay sees which client key reaches which server and how many bytes pass; it never

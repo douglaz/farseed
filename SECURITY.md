@@ -61,8 +61,13 @@ database (`scripts/check-advisories.py`); the scan runs offline, so a result alw
 snapshot it used. The candidate has two exceptions in `scripts/advisory-ignore.txt`. Both require
 a breaking library upgrade to remove:
 
-- `RUSTSEC-2026-0387` applies to `crypto-bigint` 0.5.5 under `k256` 0.13. The release review of this
-  exception remains open. The copy that SSH uses is fixed.
+- `RUSTSEC-2026-0387`: timing differences in `crypto-bigint`, here version 0.5.5 under `k256` 0.13.
+  Farseed signs the relay's challenge and the provider's requests through it, and a relay or
+  provider can time those replies, so the path was checked in the source and in the built files. No
+  secret reaches the code the advisory fixed: the branching subtraction was written for a later
+  version, and the zero counting, division and Montgomery code is never called. In the built relay
+  binaries and web module, the arithmetic behind these signatures takes the same branches for every
+  valid key. How each browser compiles the module was not examined. The copy that SSH uses is fixed.
 - `RUSTSEC-2026-0495`, in the key-agent server of `russh`. Farseed does not run one.
 
 ## Reporting a problem
