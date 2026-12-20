@@ -213,7 +213,7 @@ async function cases(api, init) {
     'model-a', new TextEncoder().encode(value));
   const shortKey = 'short-key-12';
   const shortRefusal = JSON.parse(await configure(shortKey));
-  check(shortRefusal.error?.includes('at least 16 bytes') && !JSON.stringify(shortRefusal).includes(shortKey) &&
+  check(shortRefusal.error?.includes('at least 16 characters') && !JSON.stringify(shortRefusal).includes(shortKey) &&
     !api.poc_key_is_set(), 'poc accepted-short-key refuses before usable custody');
   const shortProbe = {stdout:shortKey};
   check(JSON.stringify(JSON.parse(await api.test_poc_protect_output(JSON.stringify(shortProbe)))) ===
@@ -222,7 +222,7 @@ async function cases(api, init) {
   check(new TextEncoder().encode(boundaryKey).length === 16, 'boundary key has exactly 16 bytes');
   check(!JSON.parse(await configure(boundaryKey)).error && api.poc_key_is_set(), '16-byte key accepted');
   const failedReplacement = JSON.parse(await configure(shortKey));
-  check(failedReplacement.error?.includes('at least 16 bytes') && api.poc_key_is_set(),
+  check(failedReplacement.error?.includes('at least 16 characters') && api.poc_key_is_set(),
     'short replacement preserves prior usable custody');
   expectedKey = boundaryKey;
   check(!JSON.parse(await api.poc_bind('machine-a')).error, 'direct inference fixture explicitly admits its original session');
@@ -485,7 +485,7 @@ async function cases(api, init) {
       terminals:releaseBound.terminals,collectable:releaseBound.collectable,withheld:releaseBound.withheld}});
   }
   const collisionConfig = JSON.parse(await configure('true'));
-  check(collisionConfig.error?.includes('at least 16 bytes'), 'short collision key refused by configuration');
+  check(collisionConfig.error?.includes('at least 16 characters'), 'short collision key refused by configuration');
   // Direct fixture registration preserves the late-credential collision independently of admission.
   const evidenceCollision = JSON.parse(await measured('poc comparison-collision',
     () => api.test_poc_job_evidence('ordinary package output','','true','')));
@@ -586,7 +586,7 @@ async function cases(api, init) {
   await api.poc_configure('https://127.0.0.1:9/v1/chat/completions', 'model-a', new TextEncoder().encode(key));
   const markerKey = '<redacted>';
   const markerConfiguration = JSON.parse(await configure(markerKey));
-  check(markerConfiguration.error?.includes('at least 16 bytes') && api.poc_key_is_set(),
+  check(markerConfiguration.error?.includes('at least 16 characters') && api.poc_key_is_set(),
     'short marker configuration refuses without replacing the current key');
   // Register the earlier marker directly in the isolated fixture despite admission refusal.
   const collision = JSON.parse(await api.test_poc_job_evidence(key, '', key, markerKey));

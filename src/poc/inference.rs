@@ -231,7 +231,7 @@ pub(crate) fn valid_key(key: &[u8]) -> Result<(), String> {
     }
     // This byte minimum keeps ordinary output within the finite scanning capacity.
     if key.len() < 16 {
-        return Err("inference key must contain at least 16 bytes for scanning capacity".into());
+        return Err("inference key is too short: a full key has at least 16 characters".into());
     }
     Ok(())
 }

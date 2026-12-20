@@ -424,6 +424,7 @@ qualification: try {
             res.writeHead(402, {'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'insufficient balance'}}));return;
           }
           if (reply.refuse === 'down') {res.writeHead(503, {'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'unavailable'}}));return;}
+          if (reply.refuse === 'key') {res.writeHead(403, {'Content-Type':'application/json'}).end(JSON.stringify({error:{message:'this key may not use this model'}}));return;}
           res.setHeader('Content-Type','application/json');res.end(JSON.stringify(conversationResponse(reply)));return;
         }
         if(creditKey){creditModelRequests[creditKey._id]=(creditModelRequests[creditKey._id]??0)+1;console.log(`Fixture model request ${creditModelRequests[creditKey._id]} with credit key ${creditKey._id}`);}

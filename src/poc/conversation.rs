@@ -25,9 +25,9 @@ pub const NO_AI: &str = "no_ai";
 pub const INVALID: &str = "invalid";
 pub const MALFORMED: &str = "malformed";
 pub const WITHHELD: &str = "withheld";
-pub const REFUSED: &str = "refused";
-/// The AI was lost: its credit ran out, or it stopped answering.
+/// The AI was lost: its credit ran out, your own AI refused the request, or it stopped answering.
 pub const EXHAUSTED: &str = "exhausted";
+pub const REFUSED: &str = "refused";
 pub const DOWN: &str = "down";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,11 +335,13 @@ pub fn parse_reply(bytes: &[u8]) -> Result<Reply, &'static str> {
     })
 }
 
-/// Which loss a refused or failed request means: the credit ran out, or the AI is not answering.
+/// Which loss a refused or failed request means: the credit ran out, your own AI refused the
+/// key or the request, or the AI is not answering.
 pub fn lost(status: Option<u16>, credit: bool, balance: Option<f64>) -> &'static str {
     match status {
         Some(401..=403 | 429) if credit && balance.is_some_and(|b| b <= 0.0) => EXHAUSTED,
         Some(402) if credit => EXHAUSTED,
+        Some(401 | 403) if !credit => REFUSED,
         _ => DOWN,
     }
 }

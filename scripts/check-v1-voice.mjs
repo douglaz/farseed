@@ -180,13 +180,17 @@ try {
   assert.equal(await b.page.evaluate("document.querySelector('#tau-poc-key').value"), '', 'the key field was cleared');
   assert.equal((await b.page.report()).poc_configuration?.key_set ?? false, false, 'nothing was configured');
   await b.page.screen('ai-own');
+  assert.equal(await script(b.page, [{refuse: 'key'}]), 200);
+  await own(serve.settings.chat_endpoint, serve.inference);
+  await b.page.wait("document.querySelector('#tau-step-credit-error').textContent.startsWith('Your AI answered but refused')");
+  await b.page.screen('ai-own');
   assert.equal(await script(b.page, [{speak: 'Your own AI is on. What do you want to set up?'}, {refuse: 'down'}]), 200);
   await own(serve.settings.chat_endpoint, serve.inference);
   await b.page.screen('ai-chat');
   await b.page.wait("document.querySelectorAll('#v1-transcript li.assistant').length === 1");
   assert.equal(await b.text('#v1-chat-source'), 'Using your own AI.');
   assert.match(conversations().at(-1), /with the synthetic inference key: "\[The user has just turned on the AI\./);
-  console.log('PASS own AI: http:// refused with the proxy hint, HTTPS turned on after its connection test');
+  console.log('PASS own AI: http:// refused with the proxy hint, a 403 named as a refusal, HTTPS turned on after its connection test');
 
   await b.say('Can you check my servers?');
   await b.page.screen('ai-gate');

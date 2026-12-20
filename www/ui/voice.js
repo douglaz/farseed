@@ -26,6 +26,8 @@ const copy = {
     aiDown: 'Your AI isn’t answering. Check it, or choose another way in; the conversation is kept.',
     connecting: 'Turning on the AI…', checkingCredit: 'Checking your AI credit…',
     ownFailed: 'Your AI isn’t answering. Check the address, the model and that the service allows this page (CORS).',
+    ownRefused: 'Your AI answered but refused the request. Check the key and that it may use this model.',
+    aiRefused: 'Your AI refused the request. Check its key, or choose another way in; the conversation is kept.',
     withheld: 'That reply was withheld because it contained protected material. Ask again in other words.',
     malformed: 'The AI sent a reply this page can’t use. Try again.',
     secretTitle: 'That looked like a secret',
@@ -57,6 +59,8 @@ const copy = {
     aiDown: 'Sua IA não está respondendo. Confira, ou escolha outro caminho; a conversa fica guardada.',
     connecting: 'Ativando a IA…', checkingCredit: 'Conferindo seu crédito de IA…',
     ownFailed: 'Sua IA não está respondendo. Confira o endereço, o modelo e se o serviço permite esta página (CORS).',
+    ownRefused: 'Sua IA respondeu, mas recusou o pedido. Confira a chave e se ela pode usar este modelo.',
+    aiRefused: 'Sua IA recusou o pedido. Confira a chave, ou escolha outro caminho; a conversa fica guardada.',
     withheld: 'Essa resposta foi retida porque continha material protegido. Pergunte de outro jeito.',
     malformed: 'A IA mandou uma resposta que esta página não consegue usar. Tente de novo.',
     secretTitle: 'Isso parecia um segredo',
@@ -88,6 +92,8 @@ const copy = {
     aiDown: 'Tu IA no responde. Revísala o elige otro camino; la conversación se guarda.',
     connecting: 'Activando la IA…', checkingCredit: 'Revisando tu crédito de IA…',
     ownFailed: 'Tu IA no responde. Revisa la dirección, el modelo y que el servicio permita esta página (CORS).',
+    ownRefused: 'Tu IA respondió, pero rechazó la solicitud. Revisa la clave y que pueda usar este modelo.',
+    aiRefused: 'Tu IA rechazó la solicitud. Revisa su clave o elige otro camino; la conversación se guarda.',
     withheld: 'Esa respuesta se retuvo porque contenía material protegido. Pregunta de otra forma.',
     malformed: 'La IA envió una respuesta que esta página no puede usar. Inténtalo de nuevo.',
     secretTitle: 'Eso parecía un secreto',
@@ -280,7 +286,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     active = null;
     activating = null;
     creditAsked = ownAsked = false;
-    lostReason = reason === 'exhausted' ? t().creditGone : t().aiDown;
+    lostReason = reason === 'exhausted' ? t().creditGone : reason === 'refused' ? t().aiRefused : t().aiDown;
     voice?.stopSpeech();
     stopMic();
     workspace.setGateFlow(null);
@@ -314,7 +320,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     if (activating === 'own' && message.error !== 'secret') {
       activating = null;
       ownAsked = false;
-      voiceTau('step-credit-error').textContent = w.ownFailed;
+      voiceTau('step-credit-error').textContent = message.error === 'refused' ? w.ownRefused : w.ownFailed;
       status('');
       render();
       return;

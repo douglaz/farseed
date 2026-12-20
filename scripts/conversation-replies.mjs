@@ -35,8 +35,8 @@ export function parseConversationScript(body) {
     const where = `reply ${index + 1}`;
     if (!plainObject(reply)) refuse(`${where}: must be an object`);
     if (Object.hasOwn(reply, 'refuse')) {
-      if (Object.keys(reply).length !== 1 || !['credit', 'down'].includes(reply.refuse)) {
-        refuse(`${where}: refuse must be "credit" or "down", alone`);
+      if (Object.keys(reply).length !== 1 || !['credit', 'down', 'key'].includes(reply.refuse)) {
+        refuse(`${where}: refuse must be "credit", "down" or "key", alone`);
       }
       return {...reply};
     }

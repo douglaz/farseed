@@ -14,6 +14,10 @@ const qr = new Function(`${qrSource} return invoiceQrMatrix('lnbc1fixtureinvoice
 assert.equal(createHash('sha256').update(Buffer.from(qr.flat().map(Number))).digest('hex'),
   'a3208c61a6e68a9dc60b00669d1fd8cd848e62486eb31cb43ef6f5f3df56ef2e', 'QR encodes the complete invoice');
 const sources = await pageSources();
+// The pause reasons the page words itself are the store's own strings.
+const storeSource = await readFile('src/store/poc.rs', 'utf8');
+assert.ok(storeSource.includes('task.pause("Installation declaration rejected; Resume to request another proposal.")'), 'reject pause reason');
+assert.ok((await readFile('src/poc/completion.rs', 'utf8')).includes('pub const FINDINGS: &str = "Handed over with findings";'), 'findings pause reason');
 const prefix = sources.boot.slice(0, sources.boot.indexOf('\nlet worker;'));
 const workspace = sources.ui;
 function checkCard(expectedWidth) {
@@ -157,6 +161,7 @@ function checkCard(expectedWidth) {
   button('Hide commands').click();
   button('What if I close this page?').click();
   check(rows().includes('Unlock and enter any key the page asks for. Work that can continue picks up then. The task keeps the same session, machine, approvals and limits. If it stays paused, press Resume.'), 'closure disclosure keeps its meaning');
+  check(rows().includes('To lock the page, go Back to Home and tap Lock. The work picks up again when you unlock.'), 'the work screen says where Lock is');
   check(card().dataset.replyTools===JSON.stringify(task.reply_tools)&&card().dataset.cycleTimings===JSON.stringify(task.cycle_timings), 'timing and reply attributes preserved');
   check(card().querySelector('p').textContent==='Setting up test machine: working.', 'first paragraph harness status');
   check(rows().includes('10 of 100 AI replies used; 23 of 200 steps used.'), 'harness limit sentence unchanged');
@@ -412,6 +417,15 @@ function checkDemoPage() {
   }
 }
 // Recipe goals and tool proof are pure functions of the UI modules; checked once per width.
+function checkPauseWording() {
+  const check = (ok, label) => { if (!ok) throw Error(label); };
+  const fallback = plainPause('an internal reason; with detail');
+  for (const reason of ['Installation declaration rejected; Resume to request another proposal.', 'Handed over with findings']) {
+    check(plainPause(reason) !== fallback, `a known stop gets its own sentence: ${reason}`);
+  }
+  check(plainPause('Installation declaration rejected; Resume to request another proposal.').startsWith('You rejected'), 'a reject names the user\'s choice');
+  return 'passed';
+}
 function checkRecipes() {
   const check = (ok, label) => { if (!ok) throw Error(label); };
   const chosen = tools.filter(tool => tool.id !== 'openclaw');
@@ -498,8 +512,9 @@ const worker=firstWorker;
     ${checkCard.toString()}
 ${checkDemoPage.toString()}
 ${checkRecipes.toString()}
+${checkPauseWording.toString()}
 ${assertMobileLayout.toString()}
-    globalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage(),recipes:checkRecipes(),layout:assertMobileLayout()});
+    globalThis.runQuietCardCheck=width=>({...checkCard(width),demo:checkDemoPage(),recipes:checkRecipes(),pauses:checkPauseWording(),layout:assertMobileLayout()});
   });`;
   const url = await writePage(directory, sources);
   const failures = [];

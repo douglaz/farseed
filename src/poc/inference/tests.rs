@@ -1191,7 +1191,10 @@ fn poc_secrets_are_protected_before_escaping_and_proposals_refuse() {
 #[test]
 fn poc_short_configuration_key_is_refused_at_the_byte_boundary() {
     let why = valid_key(b"short-key-12").unwrap_err();
-    assert!(why.contains("at least 16 bytes"), "{why}");
+    assert_eq!(
+        why,
+        "inference key is too short: a full key has at least 16 characters"
+    );
     assert!(!why.contains("short-key-12"));
     assert!(valid_key(b"boundary-key-123").is_ok());
     assert!(valid_key("éééééééé".as_bytes()).is_err());

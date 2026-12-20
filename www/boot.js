@@ -1168,7 +1168,9 @@ pauseGroup(['inspecting the recorded job; collection may wait for completion; an
 pauseGroup(['task paused: diagnostic protection failed; inspect authority and configuration before Resume'], 'The page could not safely show why it stopped. Check the session and connection settings before Resume.');
 pauseGroup(['recorded job output requires protection before checkpoint', 'verification excerpt requires protection before checkpoint'], 'The page could not safely save the command result. Unlock again before Resume; the earlier command will be checked without running it twice.');
 pauseGroup(['task revision exhausted'], 'This task has reached its saved-update limit and cannot continue. Keep its details for help.');
-pauseGroup(['journal refused', 'AES-GCM refused the record', 'move: FileSystemHandle.move() is not available'], 'The browser could not safely save the result. Reopen and unlock this page before Resume; the earlier command will be checked without running it twice.');
+pauseGroup(['Installation declaration rejected; Resume to request another proposal.'], 'You rejected the proposed requirements. Resume asks the AI for a new proposal.');
+pauseGroup(['Handed over with findings'], 'The work was handed over, but the checks below differ from the setup you approved. Review them before you continue.');
+pauseGroup(['journal refused', 'AES-GCM refused the record','move: FileSystemHandle.move() is not available'], 'The browser could not safely save the result. Reopen and unlock this page before Resume; the earlier command will be checked without running it twice.');
 const plainPause = reason => {
   if (!reason) return '';
   const verdict = 'Findings unknown until a complete re-check. ';
@@ -2769,6 +2771,7 @@ const renderTasks = (store) => {
     closeHelp.addEventListener('click', () => { choices.closeHelp = !choices.closeHelp; render(store, true); });
     card.append(closeHelp);
     if (choices.closeHelp) paragraph(card, 'Unlock and enter any key the page asks for. Work that can continue picks up then. The task keeps the same session, machine, approvals and limits. If it stays paused, press Resume.');
+    if (choices.closeHelp) paragraph(card, 'To lock the page, go Back to Home and tap Lock. The work picks up again when you unlock.');
     const action = (text, request) => {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = text;

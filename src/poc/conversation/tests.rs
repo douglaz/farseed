@@ -161,3 +161,12 @@ fn losses_name_the_credit_only_when_it_ran_out() {
     assert_eq!(lost(None, true, Some(0.0)), DOWN);
     assert_eq!(lost(Some(503), false, None), DOWN);
 }
+
+#[test]
+fn an_own_ai_that_answers_with_a_refusal_is_named_as_refusing() {
+    assert_eq!(lost(Some(401), false, None), REFUSED);
+    assert_eq!(lost(Some(403), false, None), REFUSED);
+    // Credit keeps its own reading: a refusal with credit left is the service, not the key.
+    assert_eq!(lost(Some(403), true, Some(0.4)), DOWN);
+    assert_eq!(lost(Some(429), false, None), DOWN);
+}
