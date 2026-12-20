@@ -182,6 +182,19 @@ function checkCard(expectedWidth) {
   check(rows().includes('Step 1: look at the machine, done. '), 'Step 1 Do is also its check');
   append(1,'Do',7); renderCard();
   check(rows().some(s=>s==='Step 1: look at the machine, failed with code 7. '), 'failed Step 1 Do is not done');
+  // After a reload the session waits for the key: the headline says so and the card holds the way to give it.
+  task.status='running'; task.pending=null; task.proposal=null; delete task.pause_reason;
+  const keyWait='Inference key required for another request; existing job collection remains available.';
+  store.sessions[0].readiness_reason=keyWait; store.sessions[0].session_state='waiting'; renderCard();
+  check(card().querySelector('p').textContent==='Setting up test machine: waiting for you.', `a task waiting for the key says so: ${card().querySelector('p').textContent}`);
+  check(card().querySelector('[data-task-status]').textContent.includes('Enter the AI key again to continue.'), 'the status says what to do');
+  check(button('Restore inference access')?.checkVisibility(), 'the restore button is in the card');
+  check(document.querySelector('[data-progress-step="setup"] [data-progress-line]')?.textContent.endsWith('. Waiting for you: enter the AI key again below.'), 'the progress row says the same');
+  task.pending={call:100,job:'collect'}; task.status='waiting'; renderCard();
+  check(card().querySelector('p').textContent==='Setting up test machine: waiting for the machine.' && !button('Restore inference access'), 'a pending command is collected without the key');
+  task.pending=null; task.status='running'; store.sessions[0].credit_backed=true; renderCard();
+  check(card().querySelector('p').textContent==='Setting up test machine: working.' && !button('Restore inference access'), 'available credit makes its own key');
+  delete store.sessions[0].credit_backed; delete store.sessions[0].readiness_reason; store.sessions[0].session_state='active';
   return {nodes:base.nodes, created_per_update:counts[0], commands:entries.filter(([,tool])=>tool.name==='exec').length, status_height:base.status};
 }
 function checkDemoPage() {

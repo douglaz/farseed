@@ -258,7 +258,7 @@ const renderSteps = store => {
     store: texts[store.state] ?? store.state,
     credit: store.credit_error || creditBalanceText(store.credit) || (!store.credit?.account ? 'No inference credit yet.' : 'Inference credit balance not read yet.'),
     machine: machineStepStatus(store),
-    task: store.tasks?.map(task => `${task.machine}: ${taskStatus(task.status, task)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
+    task: store.tasks?.map(task => `${task.machine}: ${awaitingInferenceKey(task, sessions.find(s => s.identity === task.start_session), store) ? 'waiting for you' : taskStatus(task.status, task)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
   };
   if (!active) for (const name of ['credit', 'machine', 'task'].filter(name => name !== 'credit' || !unlocked)) messages[name] = unlocked ? 'Record the seed backup to continue.' : name === 'machine' && store.state === 'locked' ? 'Unlock to continue checking the machine.' : 'Open the local store to view this step.';
   for (const name of stepNames) {
@@ -885,6 +885,7 @@ const renderProgress = (store) => {
         : !live ? "The setup's session ended before it finished. See its task card below."
         : awaitingAiKey(task) ? 'Waiting for you: create the AI key below.'
         : awaitingOperator(task) ? 'Waiting for you: the setup has a question for you below.'
+        : awaitingInferenceKey(task, session, store) ? 'Waiting for you: enter the AI key again below.'
         : task.status === 'paused' ? 'Waiting for you: the setup is paused. The reason, and how to continue, are below.'
         : task.inference_retry ? 'Waiting to try the AI connection again; nothing to press.'
         : task.status === 'waiting' ? 'Waiting for the machine to answer; nothing to press.'
@@ -1122,6 +1123,12 @@ const operatorLink = link => {
     if (url.protocol === 'https:' && url.hostname && !url.username && !url.password) return url;
   } catch { /* Refuse malformed links without displaying their text. */ }
 };
+// A running task whose next step is an AI request, in a session the store reports as waiting for
+// the key (after a reload or unlock). Available credit makes its own key, and a recorded command
+// is collected without one.
+const sessionKeyRequired = 'Inference key required for another request; existing job collection remains available.';
+const awaitingInferenceKey = (task, session, store) => Boolean(session?.readiness_reason === sessionKeyRequired && task.status === 'running'
+  && !task.pending && !task.proposal && !task.verifying && !(session.credit_backed && store.credit?.can_start));
 const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
 const routineTask = task => ['running', 'waiting', 'verifying'].includes(task.status) && !awaitingAiKey(task) && !awaitingOperator(task);
 const providerInvoiceDeadline = purchase => Math.floor(Date.parse(purchase.payment?.expires) / 1000) * 1000;
@@ -2558,7 +2565,8 @@ const renderTasks = (store) => {
     // Reserve the longest routine status without changing the paragraph the lanes read.
     heading.dataset.taskHeading = `Setting up ${task.machine}: waiting for the machine.`;
     const headingText = document.createElement('span');
-    headingText.textContent = `Setting up ${task.machine}: ${taskStatus(task.status, task)}.`;
+    const keyWait = awaitingInferenceKey(task, session, store);
+    headingText.textContent = `Setting up ${task.machine}: ${keyWait ? 'waiting for you' : taskStatus(task.status, task)}.`;
     heading.append(headingText);
     if (open) card.append(open);
     if (task.summary) {
@@ -2584,6 +2592,13 @@ const renderTasks = (store) => {
     paragraph(statusArea, `${origin?.step && controlCenterLabels.steps[origin.step] ? `Step ${origin.step} of 12 · ${controlCenterLabels.steps[origin.step]} · ` : origin?.step === 0 && origin.block === 'R2' ? 'Fixing a problem · ' : ''}${progress.ran} command${progress.ran === 1 ? '' : 's'} run`);
     const statusLine = paragraph(statusArea, task.status === 'paused' ? 'Task paused.' : ['complete', 'abandoned'].includes(task.status) ? taskStatus(task.status, task) : awaitingAiKey(task) || awaitingOperator(task) ? 'Waiting for you.' : task.verifying ? 'Checking the machine setup.' : 'Working on your setup.');
     card.append(statusArea);
+    if (keyWait) {
+      statusLine.textContent = 'Waiting for you. Enter the AI key again to continue.';
+      const restore = document.createElement('button');
+      restore.type = 'button'; restore.textContent = 'Restore inference access'; restore.dataset.restoreInference = task.machine;
+      restore.addEventListener('click', () => workspace.restoreInference(task.machine));
+      statusArea.append(restore);
+    }
     if (task.inference_retry) {
       statusLine.textContent = 'Waiting before trying the AI connection again.';
       rawDetails(card, {retry: task.inference_retry}, ['task', task.id, 'retry']);

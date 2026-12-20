@@ -574,11 +574,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
     go('ai-credit');
   });
-  id('m4-restore-inference').addEventListener('click', () => {
+  function restoreInference() {
     restoringInference = true;
     go('ai-credit');
     openFold?.('credit', true);
-  });
+  }
+  id('m4-restore-inference').addEventListener('click', restoreInference);
   id('m4-credit-continue').addEventListener('click', () => {
     const next = gateFlow ? 'ai-chat' : reviewingKeys ? 'remove-server' : topUp ? (target(machine) ? 'machine-detail' : 'home') : 'installing';
     topUp = false;
@@ -2369,6 +2370,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (ready && target(name)) askPoints(name, {kind: 'view'});
     },
     selectedMachine() { return machine; },
+    // A task card's own Restore button, for the server on screen.
+    restoreInference(name) { if (ready && name === machine) restoreInference(); },
     // The AI gate and conversation move between screens only through these.
     view: () => (ready ? view : undefined),
     go(next) { if (ready) go(next); },
