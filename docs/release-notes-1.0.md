@@ -93,7 +93,8 @@ The one open P0, `twr-t1rrv`, is in a provider path Farseed cannot reach.
     the app.
   - The balance is what the credit service reports, in US dollars.
 - **Renting a server (preview).** Provider-side repeats and renewal as in the table; returned
-  provider credit cannot be used from the app.
+  provider credit cannot be used from the app. There is no renew or delete in the app: a rented
+  server runs until its paid period ends, and Remove only takes it off this browser's list.
 - **Report size.** Each report grows by about 750 bytes per server ever saved.
 - **Third-party advisories.** Eleven advisories from the previous build are resolved by library
   updates. The scan still lists two that need a breaking library version to remove:

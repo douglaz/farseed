@@ -2753,7 +2753,7 @@ const renderTasks = (store) => {
       }
     }
     if (task.status === 'complete' && task.verdict && session && store.lifecycle_state !== 'ended') {
-      paragraph(card, "Finished? End session stops Farseed's AI and cancels its session key. Your machine keeps running, and billing, until you delete it.");
+      paragraph(card, "Finished? End session stops Farseed's AI and cancels its session key. The server keeps running. A rented server runs until its paid period ends; nothing is cancelled with the provider.");
       for (const {index} of progress.keys) {
         const [, tool, outcome] = task.completed[index];
         if (tool.name === 'request_ai_key' && outcome?.content?.status === 'created') paragraph(card, `The AI key for ${shortLine(tool.arguments.application, 64)} was issued for use with available credit, up to its limit, ${outcome.content.reset_period === 'monthly' ? 'with no expiry, until revoked' : 'until expiry or revocation'}.`);
@@ -2840,7 +2840,7 @@ const renderTasks = (store) => {
       paragraph(card, 'The page cannot accept a choice about the unknown result yet. Review the saved reason above before continuing.');
       rawDetails(card, {reason: task.disposition_refusal}, ['task', task.id, 'choice-refused']);
     }
-    paragraph(card, 'Stop task ends this task here. What was already done on the machine stays, and the machine keeps running and billing until you delete it.');
+    paragraph(card, 'Stop task ends this task here. What was already done on the machine stays, and the machine keeps running; a rented server runs until its paid period ends.');
     action('Stop task', { action: 'abandon' });
     const requests = document.createElement('input'); requests.type = 'number'; requests.min = task.limits.requests; requests.max = 1000; requests.value = taskLimitDrafts.get(task.id)?.[0] ?? task.limits.requests; requests.setAttribute('aria-label', 'Task request limit');
     const steps = document.createElement('input'); steps.type = 'number'; steps.min = task.limits.steps; steps.max = 2000; steps.value = taskLimitDrafts.get(task.id)?.[1] ?? task.limits.steps; steps.setAttribute('aria-label', 'Task step limit');

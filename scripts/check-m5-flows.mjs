@@ -1292,6 +1292,9 @@ const scenarios = {
       poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]};
     send(report);
     expect('ready', 'finished work, session open');
+    const finished = [...document.querySelectorAll('[data-task] p')].map(node => node.textContent).find(text => text.startsWith('Finished?'));
+    check(finished?.endsWith('A rented server runs until its paid period ends; nothing is cancelled with the provider.') && !finished.includes('billing'),
+      `the work card says what Remove says about a rented server: ${finished}`);
     tap('#m4-open-server');
     expect('machine-detail', 'server with an open session');
     const line = q('#m2-active-work'), end = q('#m10-end-session button');
