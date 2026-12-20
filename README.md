@@ -8,10 +8,10 @@ It is open source (MIT or Apache-2.0), written in Rust compiled to WebAssembly, 
 you serve the app and run the relay that carries its SSH connections.
 
 - **Connect a server you already have** with one POSIX `sh` command, see its live health for free,
-  and keep a restore point before every change, with one-tap rollback.
+  and keep restore points for changes made through Manage tools.
 - **Install and maintain tools** (the Standard AI Bundle: Hermes, OpenClaw, Claude Code, Codex,
   Antigravity, or your own choice) and repair what an update or an agent broke.
-- **Use your own inference endpoint** (any HTTPS endpoint and key) or the built-in prepaid credit.
+- **Use your own HTTPS chat completions endpoint** and key, or the built-in prepaid credit.
 - **Rent a server** paid by Lightning, in preview (`docs/release-notes-1.0.md`).
 
 Status: release candidate `1.0.0-rc.1`. The project's checks ran on disposable systems in the lab.
