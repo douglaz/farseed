@@ -45,6 +45,77 @@ const settle = page => page.evaluate("fetch('/fixture-credit-payment', {method: 
 const script = (page, replies) => page.evaluate(`fetch('/fixture-conversation-script', {method: 'POST', redirect: 'error',
   headers: {'Content-Type': 'application/json'}, body: ${JSON.stringify(JSON.stringify({version: 1, replies}))}}).then(r => r.status)`);
 
+// The browser's microphone request under this check's control. Each start waits here until the check
+// lets it succeed, with a real audio track, or fail.
+const holdMicrophone = page => page.invoke(() => {
+  window.micRequests = [];
+  navigator.mediaDevices.getUserMedia = () => new Promise((resolve, reject) => micRequests.push({resolve, reject}));
+});
+const startMicrophone = async page => {
+  const index = await page.evaluate('micRequests.length');
+  await page.tap('#v1-mic');
+  await page.wait(`micRequests.length === ${index + 1}`);
+  return index;
+};
+const answerMicrophone = (page, index, granted) => page.invoke(async (index, granted) => {
+  const request = micRequests[index];
+  if (granted) {
+    const stream = new AudioContext().createMediaStreamDestination().stream;
+    request.track = stream.getTracks()[0];
+    request.resolve(stream);
+  } else request.reject(new DOMException('Requested device not found', 'NotFoundError'));
+  // Long enough for a start that was not cancelled to reach the recorder or the status line.
+  await new Promise(done => setTimeout(done, 300));
+}, index, granted);
+const trackState = (page, index) => page.evaluate(`micRequests[${index}].track.readyState`);
+
+// Each way of turning the microphone off while its start is pending, then a late success and a late failure.
+async function checkCancelledStarts(chat) {
+  const {page} = chat;
+  await holdMicrophone(page);
+  const requests = () => page.evaluate('micRequests.length');
+  const start = () => startMicrophone(page);
+  const click = selector => () => page.invoke(selector => document.querySelector(selector).click(), selector);
+  const problems = [];
+  for (const [name, cancel, back] of [
+    ['Stop', click('#v1-stop')],
+    ['Dismiss', click('#v1-proposal-dismiss')],
+    ['leaving the chat', click('#v1-chat-typed'), async () => { await page.tap('#v1-open-ai'); await page.screen('ai-chat'); }],
+    ['a second microphone tap', click('#v1-mic')],
+  ]) {
+    for (const granted of [true, false]) {
+      const index = await start();
+      await cancel();
+      const before = await chat.text('#v1-chat-status');
+      const label = `${name}, then a late ${granted ? 'success' : 'failure'}`;
+      if (before !== '') problems.push(`${label}: the status line kept ${JSON.stringify(before)}`);
+      await page.invoke(() => { document.querySelector('#v1-chat-status').textContent = 'kept'; });
+      await answerMicrophone(page, index, granted);
+      if (granted && await trackState(page, index) !== 'ended') problems.push(`${label}: the microphone stayed on`);
+      const after = await chat.text('#v1-chat-status');
+      if (after !== 'kept') problems.push(`${label}: the status line became ${JSON.stringify(after)}`);
+      if (await requests() !== index + 1) problems.push(`${label}: the microphone was asked for again`);
+      await page.invoke(() => {
+        document.querySelector('#v1-stop').click();
+        document.querySelector('#v1-chat-status').textContent = '';
+      });
+      await back?.();
+    }
+  }
+  assert.deepEqual(problems, [], 'a cancelled microphone start stays cancelled');
+
+  // A start nobody cancelled still records, and its own failure is still shown.
+  const kept = await start();
+  await answerMicrophone(page, kept, true);
+  assert.equal(await trackState(page, kept), 'live', 'an uncancelled start records');
+  assert.equal(await chat.text('#v1-mic'), 'Stop');
+  await page.tap('#v1-stop');
+  assert.equal(await trackState(page, kept), 'ended', 'Stop ends the recording');
+  assert.equal(await chat.text('#v1-mic'), 'Speak');
+  await answerMicrophone(page, await start(), false);
+  assert.equal(await chat.text('#v1-chat-status'), 'The microphone is unavailable. You can type instead.');
+}
+
 async function open(name) {
   const page = await browserFor(serve, join(scratch, name), {captureIssues: true, flags: ['--autoplay-policy=no-user-gesture-required']});
   pages.push(page);
@@ -303,6 +374,9 @@ try {
   assert.equal(await page.evaluate("document.querySelector('#v1-text').value"), longTurn);
   assert.equal(conversations().length, earlier + 1, 'the over-limit draft was kept locally');
 
+  await checkCancelledStarts(a);
+  console.log('PASS cancelled microphone start: Stop, Dismiss, leaving and a second tap, with a late success and a late failure');
+
   // A typed turn, and a proposed action that waits for a tap.
   await a.say('I want to rent a server');
   await page.wait("document.querySelectorAll('#v1-transcript li').length === 3");
@@ -347,13 +421,39 @@ try {
 
   // Lock clears the conversation; unlock with credit goes straight to the AI, which asks again.
   assert.equal(await script(page, [{speak: 'Welcome back. What do you want to set up?'}]), 200);
+  // A microphone start is pending when the lock comes.
+  const locked = await startMicrophone(page);
   await page.tap('#tau-lock');
   await page.screen('vault-unlock');
   assert.deepEqual(await a.transcript(), [], 'lock cleared the conversation');
+  await answerMicrophone(page, locked, true);
+  assert.equal(await trackState(page, locked), 'ended', 'a microphone that arrives after the lock is stopped');
+  assert.equal(await a.text('#v1-chat-status'), '', 'nothing is written after the lock');
   await a.unlock();
   await page.screen('ai-chat');
   await page.wait("document.querySelectorAll('#v1-transcript li.assistant').length === 1");
   assert.deepEqual(await a.transcript(), [['assistant', 'Welcome back. What do you want to set up?']]);
+
+  // Stop while the speech code, then speech recognition, is still loading: the microphone is never asked for.
+  await page.invoke(() => {
+    document.querySelector('#v1-mic').click();
+    document.querySelector('#v1-stop').click();
+  });
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(await page.evaluate('document.body.dataset.recognition'), undefined, 'Stop came before recognition was loaded');
+  await page.tap('#v1-mic');
+  await page.wait("document.body.dataset.recognition === 'loading'");
+  await page.tap('#v1-stop');
+  await page.wait("document.body.dataset.recognition === 'ready'", 180000);
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(await page.evaluate('micRequests.length'), locked + 1, 'Stop during loading cancelled the start');
+  assert.equal(await a.text('#v1-chat-status'), '');
+  const failing = await startMicrophone(page);
+  await page.tap('#tau-lock');
+  await page.screen('vault-unlock');
+  await answerMicrophone(page, failing, false);
+  assert.equal(await a.text('#v1-chat-status'), '', 'a late failure writes nothing after the lock');
+  console.log('PASS cancelled microphone start: lock, and Stop while recognition loads');
   assert.deepEqual(page.issues, [], `no console, CSP, browser or uncaught page errors (credit vault): ${await page.evaluate('JSON.stringify(pageErrors)')}`);
   console.log('PASS lock and unlock with credit: no gate, a fresh opening question');
 

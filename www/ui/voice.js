@@ -167,6 +167,9 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   let voice = null;
   let voiceLoading = null;
   let voiceGeneration = 0;
+  // A microphone start in progress, from the tap until it records or fails. Cancelling clears it.
+  let micStart = null;
+  let micNote = '';
 
   const t = () => words(lang);
   // Store reports arrive while the page renders: screen changes wait for that render to finish.
@@ -211,7 +214,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     byId('v1-chat-source').textContent = active === 'credit' ? w.viaCredit : active === 'own' ? w.viaOwn : '';
     byId('v1-text-label').textContent = w.message;
     byId('v1-send').textContent = w.send;
-    byId('v1-mic').textContent = voice?.recording ? w.stop : w.speak;
+    byId('v1-mic').textContent = micStart || voice?.recording ? w.stop : w.speak;
     byId('v1-speak').textContent = w.listen;
     byId('v1-chat-typed').textContent = w.typed;
     const list = byId('v1-transcript');
@@ -239,6 +242,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   }
 
   function render() {
+    if ((micStart || voice?.recording) && workspace.view() !== 'ai-chat') stopMic();
     renderGate();
     renderChat();
   }
@@ -278,7 +282,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     creditAsked = ownAsked = false;
     lostReason = reason === 'exhausted' ? t().creditGone : t().aiDown;
     voice?.stopSpeech();
-    void voice?.finishMic(false);
+    stopMic();
     workspace.setGateFlow(null);
     navigate('ai-gate');
   }
@@ -403,26 +407,49 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     }
   }
 
+  // What the microphone put on the status line goes when it stops, unless something newer is there.
+  const noteMic = message => { micNote = message; status(message); };
+
+  // Cancels a start that is still pending. A track that arrives for it later is stopped by the engine.
+  function stopMic() {
+    micStart = null;
+    if (micNote && byId('v1-chat-status').textContent === micNote) status('');
+    micNote = '';
+    void voice?.finishMic(false);
+    renderChat();
+  }
+
   async function mic() {
     if (!active) return;
+    if (micStart) { stopMic(); return; }
     const w = t();
     const generation = voiceGeneration;
+    if (voice?.recording) {
+      await voice.finishMic(true).catch(() => { if (active && generation === voiceGeneration) status(w.micFailed); });
+      renderChat();
+      return;
+    }
+    const start = micStart = {};
+    renderChat();
     try {
       const engine = await loadVoice();
-      if (!engine || generation !== voiceGeneration) return;
-      if (engine.recording) { await engine.finishMic(true); return; }
-      if (document.body.dataset.recognition !== 'ready') { mark('recognition', 'loading'); status(w.loadingVoice); }
+      if (!engine || start !== micStart) return;
+      if (document.body.dataset.recognition !== 'ready') { mark('recognition', 'loading'); noteMic(w.loadingVoice); }
+      // The load outlives a cancelled start, so its mark does too.
       await engine.loadAsr();
-      if (!active || generation !== voiceGeneration) return;
+      if (generation !== voiceGeneration) return;
       mark('recognition', 'ready');
-      status(w.listening);
+      if (start !== micStart) return;
+      noteMic(w.listening);
       await engine.listen(lang);
     } catch {
-      if (!active || generation !== voiceGeneration) return;
+      if (generation !== voiceGeneration) return;
       if (document.body.dataset.recognition !== 'ready') mark('recognition', 'failed');
-      status(w.micFailed);
+      if (start === micStart) status(w.micFailed);
+    } finally {
+      if (start === micStart) micStart = null;
+      renderChat();
     }
-    renderChat();
   }
 
   byId('v1-choose-credit').addEventListener('click', () => {
@@ -448,12 +475,12 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     const last = transcript.findLast(message => message.role === 'assistant');
     if (last) void listen([last.text]);
   });
-  byId('v1-stop').addEventListener('click', () => { voice?.stopSpeech?.(); void voice?.finishMic?.(false); });
+  byId('v1-stop').addEventListener('click', () => { voice?.stopSpeech?.(); stopMic(); });
   byId('v1-mic').addEventListener('click', () => void mic());
   byId('v1-text-form').addEventListener('submit', event => { event.preventDefault(); submit(text.value); });
   text.addEventListener('input', () => { if (secretShaped(text.value)) tripSecret(); });
   byId('v1-proposal-open').addEventListener('click', openProposal);
-  byId('v1-proposal-dismiss').addEventListener('click', () => { proposal = null; render(); });
+  byId('v1-proposal-dismiss').addEventListener('click', () => { if (micStart) stopMic(); proposal = null; render(); });
   byId('v1-masked-open').addEventListener('click', openProtectedField);
 
   // The own-AI card: an http:// address is refused before anything is sent, with the HTTPS proxy
@@ -532,6 +559,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     text.value = '';
     byId('v1-transcript').replaceChildren();
     byId('v1-masked').hidden = true;
+    stopMic();
     status('');
     voiceGeneration++;
     voice?.dispose();
