@@ -1,0 +1,12 @@
+# Adds the optional voice files to the app (voice/README.md says how to prepare dist/voice). In .env:
+#   COMPOSE_FILE=compose.yaml:compose.voice.yaml
+# Without them the app works in text, and Listen and the microphone say that voice is unavailable.
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ../../dist/voice
+        target: /srv/farseed/voice
+        read_only: true
+        bind:
+          create_host_path: false

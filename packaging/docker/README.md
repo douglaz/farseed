@@ -4,9 +4,9 @@
 page's content policy as a response header) and the relay at `wss://<domain>/relay/`, from one
 domain name. The relay starts only after `farseed-relay check-config` accepts `relay.toml`.
 
-From the repository root, with the release relay binary and the served bundle in place
-(`scripts/preflight-release.sh --dry-run` makes both, or `nix build .#farseed-relay-static` and
-`scripts/build-web.sh served`):
+`docs/install.md` ("Docker Compose") sets this up from the release files. From a checkout instead,
+build the served bundle and the relay binary (`scripts/preflight-release.sh --dry-run` makes both, or
+`scripts/build-web.sh served` and the first line here), then from the repository root:
 
 ```sh
 mkdir -p dist/release && install -m 0755 "$(nix build .#farseed-relay-static --no-link --print-out-paths)/bin/farseed-relay" dist/release/farseed-relay-x86_64-linux
@@ -31,12 +31,21 @@ and `FARSEED_BIND` control those bindings. For ARM64, set
 `FARSEED_RELAY_BINARY=dist/release/farseed-relay-aarch64-linux` in `.env`. The `relay-check`
 service builds the image used by both relay services.
 
+The images hold no voice files, and the app works in text without them. To add voice, prepare
+`dist/voice/` (`voice/README.md`), put this in `.env` and run `docker compose up -d app`:
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.voice.yaml
+```
+
 | File | What it is |
 | --- | --- |
 | `relay.Dockerfile` | the static relay binary alone (`FROM scratch`), as user 65532 |
 | `app.Dockerfile` | Caddy (pinned by digest) with `Caddyfile` and `dist/served` |
 | `Caddyfile` | the bundle with the host headers of `docs/release-runbook.md`, and `/relay/` forwarded |
 | `compose.yaml` | `relay-check`, then `relay`, and `app` |
+| `compose.voice.yaml` | optional: `dist/voice` mounted read-only at `/voice/` |
+| `IMAGE-NOTICES.txt` | the licences of Caddy and the Alpine packages in the app image |
 | `relay.toml.example` | the relay behind Caddy: a `wss://<domain>/relay/` URL and no TLS of its own |
 
 Nothing here is pushed to a registry; images are built on the host that runs them.
