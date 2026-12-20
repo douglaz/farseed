@@ -205,6 +205,7 @@ const scenarios = {
     send({...report, credit: {account: true, can_start: false, invoices: [pending]}});
     expect('ai-credit', 'credit invoice pending');
     check(visible(q('#tau-credit-invoices .invoice-qr')) || visible(q('#tau-credit-invoices a[href^="lightning:"]')), 'pending invoice shows its QR or wallet link');
+    check(q('#ai-credit-title').textContent === 'AI credit payment', `a pending invoice titles the screen as a payment: ${q('#ai-credit-title').textContent}`);
     send({...report, credit: {account: true, can_start: true, balance: 1, balance_text: 'Inference credit: 1.00 USD',
       invoices: [{...pending, outcome: 'paid'}]}});
     expect('installing', 'paid credit advances to setup');
@@ -279,6 +280,8 @@ const scenarios = {
     expect('ai-credit', 'restore own key');
     check(q('#tau-step-credit-fold').open && q('#tau-credit').hidden && q('#m4-credit-continue').textContent === 'Back to setup'
       && visible(q('#m4-credit-continue')), 'BYO restore keeps the fold open, hides credit and offers Back to setup');
+    check(q('#ai-credit-title').textContent === 'Re-enter your AI key' && !visible(q('#tau-credit-status')),
+      `an own-key restore is titled for the key and says nothing about credit: ${q('#ai-credit-title').textContent}`);
     tap('#m4-credit-continue');
     expect('installing', 'Back to setup');
     tap('#m4-restore-inference');
@@ -293,6 +296,7 @@ const scenarios = {
     expect('ai-credit', 'credit after the stale restore');
     check(!q('#tau-credit').hidden && !(visible(q('#m4-credit-continue')) && q('#m4-credit-continue').textContent === 'Back to setup'),
       'credit opens normally once the restore is cleared');
+    check(q('#ai-credit-title').textContent === 'Add AI credit' && visible(q('#tau-credit-status')), 'the credit screen has its own title back');
   },
 
   // Pairing an existing machine: one command that carries this phone's key, a code that fills the

@@ -3426,7 +3426,6 @@ const renderCredit = (store, enabled) => {
   const latest = invoices.at(-1);
   const unresolved = creditInvoicePending(latest);
   document.getElementById('m4-credit-presets').hidden = unresolved;
-  document.getElementById('ai-credit-title').textContent = unresolved ? 'AI credit payment' : 'Add AI credit';
   $('credit-invoice').hidden = unresolved;
   $('credit-invoice').disabled = !enabled || Boolean(unresolved);
   $('credit-invoice').textContent = ['expired_unpaid','abandoned'].includes(latest?.outcome) ? 'Get a new invoice' : 'Get payment invoice';

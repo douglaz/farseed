@@ -2198,6 +2198,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const note = id('m4-credit-note');
     const invoiceBar = id('m4-credit-invoice-bar');
     const invoiceButton = tau('credit-invoice');
+    const status = tau('credit-status');
+    status.hidden = false;
     if (screen === 'ai-own') {
       configure.hidden = true;
       continueButton.hidden = true;
@@ -2224,6 +2226,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const canContinue = !unresolved && (topUp ? topUpDone : funded());
     const balanceUnread = !unresolved && !byoRestore && Boolean(report.credit?.account)
       && report.credit.balance === null && latest?.outcome === 'paid';
+    // An own-key session is restored with its key: the screen says nothing about credit.
+    id('ai-credit-title').textContent = byoRestore ? 'Re-enter your AI key' : unresolved ? 'AI credit payment' : 'Add AI credit';
+    status.hidden = byoRestore;
     if (byoRestore) {
       section.hidden = true;
       configure.hidden = true;
