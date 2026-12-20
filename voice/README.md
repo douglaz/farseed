@@ -39,8 +39,8 @@ Each voice's model card is served beside it (`piper/*.MODEL_CARD`).
 
 `licenses/LICENSES.txt` in the prepared tree holds the MIT, Apache-2.0, musl and Emscripten texts and
 the attribution below; the GPL text and source are in `espeak-ng/`.
-`licenses/onnxruntime-ThirdPartyNotices.txt` is ONNX Runtime's own list. The npm package of the
-pinned development build ships no licence files, so the list comes from the 1.32.0 release.
+`licenses/onnxruntime-ThirdPartyNotices.txt` is ONNX Runtime's own list. It comes from source commit
+`8d85527a010e294a26b274749f74294b2a32cec5`, the commit named by the pinned npm build.
 
 ## Attribution
 

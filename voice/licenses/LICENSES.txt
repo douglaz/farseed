@@ -3,7 +3,7 @@ Licences of the voice files under /voice/
 This folder holds third-party programs and models that Farseed's speech workers load. Farseed does
 not claim them. README.md beside this folder lists each part, its version and where it came from.
 
-  ONNX Runtime Web (ort/): MIT, below; the code linked into it: onnxruntime-ThirdPartyNotices.txt
+  ONNX Runtime Web (ort/): MIT, below; upstream notices at 8d85527a0: onnxruntime-ThirdPartyNotices.txt
   eSpeak NG (espeak-ng/): GPL-3.0-or-later, in espeak-ng/COPYING. Its complete Corresponding Source
     is espeak-ng/corresponding-source.tar.gz, and espeak-ng/SOURCE.md says how to rebuild it.
   Whisper base (whisper-base/): weights MIT; ONNX conversion by onnx-community, Apache-2.0
