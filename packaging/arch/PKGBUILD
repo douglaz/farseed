@@ -13,6 +13,9 @@ license=('MIT OR Apache-2.0')
 depends=('gcc-libs' 'glibc')
 makedepends=('cargo')
 backup=('etc/farseed-relay/relay.toml')
+# makepkg's default C flags ask for link-time optimisation, which leaves ring's C objects in a form
+# Rust's linker cannot read.
+options=('!lto')
 source=("farseed-${_version}.tar.gz")
 sha256sums=('SKIP')
 
