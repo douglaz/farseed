@@ -562,6 +562,35 @@ const scenarios = {
     check(!visible(advice), 'a healthy server shows no problem');
   },
 
+  // A server whose last reading found the disk 90% full holds Start with the disk text and its check.
+  fullDiskStart({typedEntry, q, send, base, expect, check, tap, visible, posted, message, pin}) {
+    const reading = available => ({checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 10, cores: 2, mem_total: 2048, mem_available: 1024,
+      disk_total: 1000, disk_available: available, uptime_secs: 7200, units: [], failed_units: []});
+    const answer = health => {
+      const asked = posted().map(item => item?.request?.server_health ?? item?.server_health).filter(item => item && !item.unit).at(-1);
+      check(Boolean(asked), 'a health read was asked for');
+      message({server_health: {request: asked.request, generation: '1', machine: 'disk-a', health}});
+    };
+    send({...base(), credit: {account: true, can_start: true}, poc_targets: [{machine: 'disk-a', host: 'disk.lan', port: 22, user: 'farseed', pin: pin('D')}]});
+    typedEntry('ai-chat', 'a server with a full disk');
+    tap('[data-machine-name="disk-a"]');
+    expect('machine-detail', 'disk-a');
+    answer(reading(0));
+    tap('[data-maintenance="repair"]', 'repair');
+    expect('installing', 'repair on a full disk');
+    const note = q('[data-start-block]');
+    check(visible(note) && /disk on disk-a is 100% full/.test(note.textContent) && /Free some space/.test(note.textContent), `a full disk is named before Start: ${note?.textContent}`);
+    check(q('[data-m2-start]').disabled && visible(q('[data-start-block-copy]')), 'Start is held and the disk check is offered');
+    tap('#m4-back');
+    expect('machine-detail', 'back from the held start');
+    tap('#m11-check-now');
+    answer(reading(500));
+    tap('[data-maintenance="repair"]', 'repair again');
+    expect('installing', 'repair with room on the disk');
+    check(!q('[data-start-block]') && !q('[data-m2-start]').disabled, 'a reading with room lets work start');
+    tap('#m4-back');
+  },
+
   // A connection that failed explains itself with next steps and Resume, never the raw reason.
   connection({q, send, base, expect, check, session, visible}) {
     const live = session('live', 'home');

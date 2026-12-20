@@ -91,8 +91,10 @@ changing anything.
 ## 5. Put it to work
 
 Choose your inference (your own endpoint and key, or prepaid credit), then say what you want:
-"install the Standard AI Bundle", "why is my disk full?", "fix the web server". Review the
+"install the Standard AI Bundle", "what is using my disk space?", "fix the web server". Review the
 proposed changes before approving them. Farseed runs the approved work and verifies the result.
+Farseed records each command on the server before it runs it, so a disk at 90% full or more must be
+freed by hand first: the server's health card gives a command that lists the largest folders.
 
 ## Next
 

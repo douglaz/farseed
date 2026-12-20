@@ -232,6 +232,20 @@ Shown for: health `disk 90% full`, diag `disk_used 90 or more`.
 
 Lab fault: disk full.
 
+## Your server’s disk is full.
+
+Farseed writes a record of each command on the server before the command runs. There was no space left for it, so the step could not start.
+
+**Next step:** Copy the disk check. Free some space on the server by hand, then tap Resume: it checks the step again without running anything twice.
+
+```sh
+df -h /; sudo du -xh --max-depth=2 / 2>/dev/null | sort -h | tail -n 15
+```
+
+Details: The server answered No space left on device when the page started a step.
+
+Shown for: reason `No space left on device`, refusals `unresolved: No space left on device`.
+
 ## Your server has no Ed25519 identity.
 
 Its SSH service has no Ed25519 host key, which Farseed uses to recognise it.

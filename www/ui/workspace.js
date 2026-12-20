@@ -1,7 +1,7 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
 import {latestBackup, newSnapshot, provenTools, restoreTools, toolStates, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
-import {detailsText, diagnose, parseDiagCode} from './diagnostics.js';
+import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
 const id = name => document.getElementById(name);
 const tau = name => id('tau-' + name);
@@ -2462,5 +2462,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       return draft?.machine === name && draft.action !== 'request' && !work(name).session ? draftGoal() : undefined;
     },
     requestFor: name => requestFor(name),
+    // Why work cannot start on a server, or undefined. Each command is recorded on the server
+    // before it runs, so a disk the last reading found 90% full or more holds Start.
+    startBlock(name) {
+      const reading = known(name).health;
+      if (reading?.state !== 'read' || work(name).session) return undefined;
+      const disk = share(reading.disk_total - reading.disk_available, reading.disk_total);
+      return disk >= 90 ? {
+        text: `The disk on ${name} is ${disk}% full. Farseed writes a record of each command on the server before it runs, so work cannot start until there is room. Free some space by hand, then tap Check now on the server’s page.`,
+        command: diskCheck,
+      } : undefined;
+    },
   };
 }

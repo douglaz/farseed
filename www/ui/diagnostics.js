@@ -16,6 +16,9 @@ const certificateCheck = ({relayHost}) => {
   return `echo | openssl s_client -connect ${host}:${port} -servername ${host} 2>/dev/null | openssl x509 -noout -dates -subject`;
 };
 
+// Lists free space and the largest folders, read-only.
+export const diskCheck = 'df -h /; sudo du -xh --max-depth=2 / 2>/dev/null | sort -h | tail -n 15';
+
 export const table = [
   {
     id: 'relay-unreachable',
@@ -163,11 +166,21 @@ export const table = [
     id: 'disk-full',
     title: 'Your server’s disk is almost full.',
     cause: 'Installs, logs and restore points need free space; at 90% full Farseed stops changing the server.',
-    next: {label: 'Copy the disk check', command: () => 'df -h /; sudo du -xh --max-depth=2 / 2>/dev/null | sort -h | tail -n 15',
+    next: {label: 'Copy the disk check', command: () => diskCheck,
       doc: 'Find the largest folders and free some space.'},
     details: 'Disk use is 90% or more in the health reading or the check command.',
     sources: {health: ['disk 90% full'], diag: ['disk_used 90 or more']},
     faults: ['disk full'],
+  },
+  {
+    id: 'disk-out',
+    title: 'Your server’s disk is full.',
+    cause: 'Farseed writes a record of each command on the server before the command runs. There was no space left for it, so the step could not start.',
+    next: {label: 'Copy the disk check', command: () => diskCheck,
+      doc: 'Free some space on the server by hand, then tap Resume: it checks the step again without running anything twice.'},
+    details: 'The server answered No space left on device when the page started a step.',
+    sources: {reason: ['No space left on device'], refusals: ['unresolved: No space left on device']},
+    faults: [],
   },
   {
     id: 'host-key-missing',
@@ -287,6 +300,8 @@ const refusalEntry = {
   disposition: 'needs-approval', barrier: 'needs-approval', 'launch-too-long': 'too-long', journal: 'vault-busy',
 };
 const stalled = 'the connection stalled';
+// The server's own words for a write that found its disk full, as a failed launch reports them.
+const diskOut = why => typeof why === 'string' && why.includes('No space left on device');
 
 function relayRefusal(reason, close) {
   if (Object.hasOwn(relayEntry, reason)) return relayEntry[reason];
@@ -331,6 +346,7 @@ export function diagnose(input, context = {}) {
     const refused = input.refused;
     if (refused.refused === 'relay') id = relayRefusal(refused.reason, refused.close_code);
     else if (refused.refused === 'failed') id = failure(refused.why);
+    else if (diskOut(refused.why)) id = 'disk-out';
     else if (refused.unresolved || refused.historical || refused.refused === 'unresolved') id = 'outcome-unknown';
     else id = refusalEntry[refused.refused] ?? (refused.held ? 'needs-approval' : 'unknown');
   } else if (input.diag) {
@@ -339,6 +355,8 @@ export function diagnose(input, context = {}) {
     const view = input.health;
     if (view.kind === 'unreachable') id = {host_key: 'host-key', reading: 'reading'}[view.reason] ?? 'connection';
     else if (view.kind === 'attention') id = view.rows?.some(row => !row.active) ? 'service-failed' : 'disk-full';
+  } else if (diskOut(input.reason)) {
+    id = 'disk-out';
   } else if (typeof input.reason === 'string') {
     id = failure(input.reason);
     if (id === 'connection' && !/^(?:transport or authentication failed|ssh: |authentication: |Can't reach the machine)/.test(input.reason)) id = 'unknown';

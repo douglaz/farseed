@@ -1195,9 +1195,10 @@ const plainPause = reason => {
     const message = pauseMessages.get(reason);
     return typeof message === 'function' ? message(reason) : message;
   }
+  const found = diagnose({reason});
+  if (found?.id === 'disk-out') return `${found.title} ${found.cause} ${found.next.doc}`;
   const machineCheck = reason.match(/^Checked the machine at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z): it has no record of this command\. /);
   if (machineCheck) return `Checked the machine at ${new Date(machineCheck[1]).toLocaleString()}: it has no record of this command.`;
-  const found = diagnose({reason});
   if (found && found.id !== 'unknown') return `${found.title} ${found.cause}`;
   if (/^collection returned no outcome for pending call \d+ job [0-9a-f]+; pending identity retained$/.test(reason)) return 'The earlier command’s result is not available yet. Resume checks it again without running it twice.';
   if (/^collection record identity mismatch for pending call \d+ job [0-9a-f]+; pending identity retained$/.test(reason)) return `The returned result does not match the earlier command. Saved reason: ${shortLine(reason, 160)}. Review this reason before Resume; the command will not be run twice.`;
@@ -4178,6 +4179,17 @@ const renderPoc = (store) => {
     row.append(configuration);
     if (liveSession) paragraph(row, `A session is running for ${target.machine}. Its progress is on the task card above.`);
     else paragraph(row, `Start session approves the selected AI connection for ${target.machine}.`);
+    const blocked = liveSession ? undefined : workspace.startBlock(target.machine);
+    if (blocked) {
+      const note = paragraph(row, blocked.text); note.dataset.startBlock = '';
+      const check = document.createElement('pre'); check.textContent = blocked.command;
+      const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Copy the disk check'; copy.dataset.startBlockCopy = '';
+      copy.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(blocked.command); copy.textContent = 'Copied'; }
+        catch { copy.textContent = 'Select and copy the text above'; }
+      });
+      row.append(check, copy);
+    }
     const defaultTemplateSelected = store.procurement?.machine === target.machine &&
       store.procurement?.approved_selection?.image?.distribution === 'nixos' && !target.control_center_started;
     const inputs = liveSession ? null : startInputs(row, target.machine, '', !useCredit, useCredit, store.goal_templates, defaultTemplateSelected, target.control_center_started);
@@ -4195,7 +4207,7 @@ const renderPoc = (store) => {
       if (liveSession && kind === 'poc_bind') continue;
       const button = document.createElement('button');
       button.type = 'button';
-      button.disabled = !enabled || (kind === 'poc_bind' && (useCredit ? !store.credit?.can_start : !store.poc_configuration?.configuration));
+      button.disabled = !enabled || (kind === 'poc_bind' && (Boolean(blocked) || (useCredit ? !store.credit?.can_start : !store.poc_configuration?.configuration)));
       button.textContent = `${label} ${target.machine}`;
       if (kind === 'poc_bind') button.dataset.m2Start = '';
       else button.dataset.m4PublicKeys = '';
