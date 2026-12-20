@@ -7,11 +7,11 @@ domain name, then your phone paired with one of your Linux servers. Other ways t
 
 ## Before you start
 
-- An x86-64 Linux Docker host (for ARM64, see `docs/install.md`) with ports 80 and 443 reachable from the internet, and a domain name pointing at
+- An x86-64 Linux host with Docker and Docker Compose v2 (for ARM64, see `docs/install.md`), ports 80 and 443 reachable from the internet, and a domain name pointing at
   it (here `farseed.example.org`).
 - A Linux server with systemd that you can log in to over SSH (Debian, Ubuntu or Arch).
 - A phone with Android Chrome, or a desktop Chromium browser.
-- Your own HTTPS inference endpoint and key, or a Lightning wallet for prepaid credit. Pairing and
+- Your own HTTPS chat completions endpoint and key, or a Lightning wallet for prepaid credit. Pairing and
   live health need neither.
 
 ## 1. Download the release files (2 minutes)

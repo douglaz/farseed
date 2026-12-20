@@ -9,8 +9,8 @@ images and serve the app yourself.
 
 - **Tested in the project's lab:** the release files install on fresh Debian, Ubuntu and Arch
   containers, the Arch package builds from the source archive, Docker Compose serves the app and
-  the relay, a browser pairs a server through each, and two builds of the release give the same
-  bytes.
+  the relay, a browser pairs a server through each, and two builds of the release on one machine, from
+  different paths with different Cargo homes, give the same bytes.
 - **Not yet verified outside the lab:** an installation by someone else on their own machines, a
   physical phone through a whole setup, and the third-party tool installers (the Standard AI
   Bundle) against their live download sites for this candidate.
@@ -22,10 +22,10 @@ images and serve the app yourself.
 ## What 1.0 is
 
 - **Core:** a phone browser connects servers you already have, through a relay you run, and works
-  on them with an inference endpoint: your own HTTPS endpoint, or the built-in prepaid credit the
-  first screen offers. Both are part of 1.0, not previews; the credit's limits are listed below.
-  Payments, pairings and proposed changes need approval. Health and verification checks can run
-  automatically.
+  on them with an inference endpoint: your own HTTPS chat completions endpoint, or
+  the built-in prepaid credit the first screen offers. Both are part of 1.0, not previews; the
+  credit's limits are listed below. Payments, pairings and proposed changes need approval. Health
+  and verification checks can run automatically.
 - **Preview:** renting a server from the app. It works, and the app labels it "Preview"; its known
   limits are below.
 - **Relay:** self-hosted only. You run `farseed-relay` yourself (`docs/install.md`); the project runs

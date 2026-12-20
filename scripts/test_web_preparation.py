@@ -123,6 +123,57 @@ class PinWatch(unittest.TestCase):
                                      'unchanged repository must retain the warm build')
 
 
+class RustFlags(unittest.TestCase):
+    """Real Cargo, with each place it reads flags from."""
+
+    def flags(self, root, target=None, **changes):
+        unset = ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_HOME', 'CARGO_BUILD_RUSTFLAGS',
+                 'CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS')
+        environment = {name: value for name, value in os.environ.items() if name not in unset} | changes
+        with patch.dict(os.environ, environment, clear=True):
+            return preparation.rust_flags(root, target or root / 'target').split('\x1f')
+
+    def test_flags_in_force_stay_in_force(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / '.cargo').mkdir()
+            config = root / '.cargo/config.toml'
+            build = '[build]\nrustflags = ["--cfg", "from_build"]\n'
+            triple = '[target.wasm32-unknown-unknown]\nrustflags = ["--cfg", "from_triple"]\n'
+            matched = "[target.'cfg(target_family = \"wasm\")']\nrustflags = [\"--cfg\", \"from_cfg\"]\n"
+            for text, changes, expected in (
+                    ('', {}, []),
+                    (build, {}, ['from_build']),
+                    (build + triple + matched, {}, ['from_triple', 'from_cfg']),
+                    (build, {'CARGO_BUILD_RUSTFLAGS': '--cfg from_variable'}, ['from_build', 'from_variable']),
+                    (build + triple, {'RUSTFLAGS': '--cfg one  --cfg two'}, ['one', 'two']),
+                    (build, {'RUSTFLAGS': '--cfg one', 'CARGO_ENCODED_RUSTFLAGS': '--cfg\x1fkey="a b"'}, ['key="a b"'])):
+                with self.subTest(text=text, changes=changes):
+                    config.write_text(text)
+                    found = self.flags(root, **changes)
+                    split = next(i for i, flag in enumerate(found) if flag.startswith('--remap-path-prefix='))
+                    self.assertEqual(found[:split:2], ['--cfg'] * len(expected))
+                    self.assertCountEqual(found[1:split:2], expected)
+                    self.assertTrue(all(flag.startswith('--remap-path-prefix=') for flag in found[split:]))
+
+    def test_cargo_home_set_unset_and_a_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            root, home, link = base / 'checkout', base / 'cargo-home', base / 'link'
+            root.mkdir()
+            home.mkdir()
+            link.symlink_to(home)
+            remap = '--remap-path-prefix={}={}'.format
+            self.assertIn(remap(Path.home() / '.cargo', '/cargo'), self.flags(root))
+            self.assertIn(remap(home, '/cargo'), self.flags(root, CARGO_HOME=str(home)))
+            through = self.flags(root, CARGO_HOME=str(link))
+            self.assertIn(remap(link, '/cargo'), through)
+            self.assertIn(remap(home, '/cargo'), through)
+            # rustc applies the last match, so a folder inside another one comes after it.
+            inside = self.flags(root, CARGO_HOME=str(root / 'home'))
+            self.assertLess(inside.index(remap(root, '/farseed')), inside.index(remap(root / 'home', '/cargo')))
+
+
 class Preparation(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -151,6 +202,11 @@ class Preparation(unittest.TestCase):
 import os, pathlib, sys
 if os.environ.get('FAIL_CARGO'): raise SystemExit(23)
 args=sys.argv[1:]
+if '--manifest-path' in args:
+    # The flags probe: Cargo reports the flags in force.
+    pathlib.Path(args[args.index('--manifest-path')+1]).with_name('flags').write_text('')
+    raise SystemExit(0)
+assert '=/cargo' in os.environ['CARGO_ENCODED_RUSTFLAGS']
 assert args[:7] == ['build','--locked','--release','-p','tau-web','--target','wasm32-unknown-unknown']
 variant='tracer' if '--features' in args else 'served'
 target=pathlib.Path(args[args.index('--target-dir')+1])

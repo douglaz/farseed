@@ -63,9 +63,9 @@ def publish(stage, destination):
         raise OSError(error, os.strerror(error), str(destination))
 
 
-def command(arguments, descriptors=()):
+def command(arguments, descriptors=(), environment=None):
     # Reap an interrupted child before releasing its consumption lock.
-    with subprocess.Popen(arguments, pass_fds=descriptors) as child:
+    with subprocess.Popen(arguments, pass_fds=descriptors, env=environment) as child:
         try:
             code = child.wait()
         except BaseException:
@@ -75,6 +75,34 @@ def command(arguments, descriptors=()):
             raise
     if code:
         raise subprocess.CalledProcessError(code, arguments)
+
+
+def rust_flags(root, target):
+    """The Rust flags Cargo would use here, then neutral names for this machine's folders.
+
+    Panic messages hold source paths. Without this the module names the builder's home and differs
+    between machines. Cargo reads flags from one place only (CARGO_ENCODED_RUSTFLAGS, RUSTFLAGS, the
+    target's settings or the build's), so setting one can drop another: a build script reports what
+    Cargo settled on, and the remaps follow it. rustc applies the last prefix that matches.
+    """
+    with tempfile.TemporaryDirectory() as temporary:
+        probe = Path(temporary)
+        (probe / "src").mkdir()
+        (probe / "src/lib.rs").write_text("")
+        (probe / "Cargo.toml").write_text('[workspace]\n[package]\nname = "flags"\nversion = "0.0.0"\nedition = "2024"\n')
+        (probe / "build.rs").write_text(
+            'fn main() { std::fs::write("flags", std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap()).unwrap() }\n')
+        # Run from the checkout: Cargo finds its configuration from the current directory.
+        subprocess.run(["cargo", "build", "--quiet", "--offline", "--target", "wasm32-unknown-unknown",
+                        "--manifest-path", str(probe / "Cargo.toml"), "--target-dir", str(probe / "target")],
+                       cwd=root, check=True)
+        flags = (probe / "flags").read_text()
+    home = root / (os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    names = {}
+    for path, name in ((root, "/farseed"), (target, "/farseed/target"), (home, "/cargo")):
+        names[str(path)] = names[str(path.resolve())] = name
+    remaps = [f"--remap-path-prefix={path}={name}" for path, name in sorted(names.items(), key=lambda item: len(item[0]))]
+    return "\x1f".join([*filter(None, [flags]), *remaps])
 
 
 def copy_assets(source, stage):
@@ -122,6 +150,7 @@ def build(root, variant, lock):
     target = Path(os.environ.get("CARGO_TARGET_DIR") or "target")
     if not target.is_absolute():
         target = root / target
+    flags = rust_flags(root, target)
     target = target / "web" / variant
     target.mkdir(parents=True, exist_ok=True)
     # Cargo's own lock ends when cargo exits. Extend protection through bindgen
@@ -131,7 +160,7 @@ def build(root, variant, lock):
         features = ["--features", "tracer"] if variant == "tracer" else []
         command(["cargo", "build", "--locked", "--release", "-p", "tau-web",
                  "--target", "wasm32-unknown-unknown", "--target-dir", str(target), *features],
-                (lock, consumption.fileno()))
+                (lock, consumption.fileno()), os.environ | {"CARGO_ENCODED_RUSTFLAGS": flags})
         with tempfile.TemporaryDirectory(prefix=f".{variant}-", dir=root / "dist") as temporary:
             # Keep generation private, but publish a directory with mkdir's
             # normal umask-derived permissions rather than tempfile's 0700.

@@ -35,6 +35,7 @@ node scripts/check-m9-release.mjs
 | `scripts/build-web.sh served` | `dist/served/` is a fresh build of this commit, with `.br` and `.gz` sidecars beside compressible files |
 | `tracer check-absence dist/served` | no test key, pin source or test switch is in it |
 | `tracer check-csp dist/served` | the page carries exactly `ARC-33`'s policy |
+| `scripts/check-local-paths.py dist/served` | no file in it holds a home directory, this checkout's path, its Cargo home or its target directory |
 | `scripts/check-adr-0024.sh` | the WebAssembly build pulls in nothing ADR-0024 keeps out |
 | `farseed-relay check-config` on the template | the shipped `relay.toml.example` is refused until its keys are real |
 | `release-origin.mjs bundle dist/served` | manifest, icon and page wiring are right, both sidecars for each compressible file decode to its source, and nothing registers a Service Worker. It prints each file's SHA-256 |
@@ -168,7 +169,8 @@ A quick relay restart is safe during use: connectors return by themselves and wo
 `scripts/preflight-release.sh --dry-run` is the whole release rehearsal. It runs the checks above,
 then builds every artifact into `dist/release/` (the static relay binaries, the source archive, the
 `PKGBUILD` with its checksum, the app with `SHA256SUMS`, and the relay and app images, built locally
-only) and writes `dist/release/SHA256SUMS`. It then installs from those files alone, following
+only) and writes `dist/release/SHA256SUMS`. It reads every artifact, unpacked, for a path of the machine
+that built it. It then installs from those files alone, following
 `docs/install.md`: the installer on fresh Debian, Ubuntu and Arch containers, the Docker Compose
 images, and the whole Arch package built by `makepkg` with the relay's tests and installed by
 `pacman` (`scripts/check-m14-release.mjs --kept-files`, several minutes, with downloads from the

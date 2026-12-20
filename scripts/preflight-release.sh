@@ -62,6 +62,7 @@ relay_template_refused() {
 step 'the served build (ARC-32)' scripts/build-web.sh served
 step 'no test key, pin source or test switch in it' cargo run --locked --quiet -p tracer -- check-absence dist/served
 step "the page's policy is ARC-33's" cargo run --locked --quiet -p tracer -- check-csp dist/served
+step 'no path of this machine in it' python3 -B scripts/check-local-paths.py dist/served
 step 'the wasm32 graph holds nothing ADR-0024 keeps out' scripts/check-adr-0024.sh
 step 'the relay refuses its template until the keys are filled in' relay_template_refused
 step 'the bundle: manifest, icon, sidecars and no Service Worker' node scripts/release-origin.mjs bundle dist/served
@@ -74,7 +75,8 @@ if [ "$dry_run" = yes ]; then
   out=dist/release
   refs_before=$(git for-each-ref --format='%(refname) %(objectname)' refs/tags refs/remotes)
   stamp=$(git log -1 --format=%ct HEAD)
-  deterministic_tar() { tar --sort=name --mtime="@$stamp" --owner=0 --group=0 --numeric-owner --format=gnu "$@" | gzip -9 -n; }
+  # Fixed modes too: file modes otherwise follow the builder's umask.
+  deterministic_tar() { tar --sort=name --mtime="@$stamp" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --format=gnu "$@" | gzip -9 -n; }
 
   release_relays() {
     local system package path
@@ -136,6 +138,7 @@ if [ "$dry_run" = yes ]; then
     step 'the source archive, which builds without git, and the Arch PKGBUILD for it' release_source
     step 'the relay and app images, built locally and not pushed' release_images
     step 'SHA256SUMS over every artifact' release_sums
+    step 'no path of this machine in any artifact, unpacked' python3 -B scripts/check-local-paths.py "$out"
     step 'installs from those files alone on Debian, Ubuntu and Arch, the Arch package built from source' \
       node scripts/check-m14-release.mjs --kept-files
     step 'the install matrix and release gate' node scripts/check-m14-release.mjs

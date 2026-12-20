@@ -335,7 +335,7 @@ async function compose() {
   });
 }
 
-// A source archive written twice is the same file, holds no working record and only the listed
+// A source archive written twice, under different umasks, is the same file, holds no working record and only the listed
 // specification files, and builds with no git on PATH; a changed or added specification file in it
 // fails the build.
 async function sourceArchive() {
@@ -343,7 +343,8 @@ async function sourceArchive() {
   try {
     const clean = run('git', ['status', '--porcelain']);
     if (clean) { console.log('SKIP source archive: the checkout has uncommitted changes'); return; }
-    for (const name of ['a.tar.gz', 'b.tar.gz']) run('scripts/source-archive.sh', [join(scratch, name)], {timeout: 300000});
+    for (const [name, mask] of [['a.tar.gz', '022'], ['b.tar.gz', '077']])
+      run('sh', ['-c', `umask ${mask}; exec scripts/source-archive.sh "$1"`, 'sh', join(scratch, name)], {timeout: 300000});
     assert.ok((await readFile(join(scratch, 'a.tar.gz'))).equals(await readFile(join(scratch, 'b.tar.gz'))), 'the archive is deterministic');
     run('tar', ['-xzf', join(scratch, 'a.tar.gz'), '-C', scratch]);
     const tree = join(scratch, `farseed-${version}`);

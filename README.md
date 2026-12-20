@@ -39,7 +39,8 @@ curl -fLO "$base/SHA256SUMS"
 
 ### 1. Docker Compose (app and relay together)
 
-On an x86-64 Linux host with Docker and a public domain name:
+On an x86-64 Linux host with Docker and Docker Compose v2, ports 80 and 443 reachable from the
+internet, and a domain name pointing at it:
 
 ```sh
 curl -fLO "$base/{farseed-1.0.0-rc.1.tar.gz,farseed-web-1.0.0-rc.1.tar.gz,farseed-relay-x86_64-linux}"
@@ -96,7 +97,7 @@ The full matrix, macOS and the optional voice files included: `docs/install.md`.
 
 1. Open your app's address on the phone and add it to the home screen.
 2. Create a vault with a passphrase and write down the 12-word recovery phrase.
-3. Choose your inference: your own HTTPS endpoint and key, or prepaid credit. Or tap
+3. Choose your inference: your own HTTPS chat completions endpoint and key, or prepaid credit. Or tap
    "I already have a server" to pair one first, free, with no inference at all.
 4. Copy the one-line pairing command onto your server, paste its result back, and confirm the
    server's key fingerprint. Its live health card appears.

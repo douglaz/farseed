@@ -39,10 +39,11 @@ curl -fLO "$base/SHA256SUMS"
 ```
 
 and checks each file against `SHA256SUMS` before using it. `sha256sum` prints `OK` beside each file
-you downloaded and fails on a mismatch. The checksums catch a damaged download; they come from the
+you downloaded except `SHA256SUMS` itself, and fails on a mismatch. The checksums catch a damaged download; they come from the
 same page as the files, so they do not prove who made them. To check that, build the files yourself:
-`scripts/preflight-release.sh --dry-run` at the release commit, in the pinned shell, gives the same
-bytes.
+`scripts/preflight-release.sh --dry-run` at the release commit, in the pinned shell on x86-64 Linux,
+gives the same bytes. This was checked with two builds on one machine, from checkouts at different
+paths with different Cargo homes.
 
 ## Docker Compose
 

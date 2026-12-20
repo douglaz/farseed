@@ -16,7 +16,8 @@ The first release candidate. Release notes, rulings and known limits: `docs/rele
 - `farseed-relay --version`; the three crates carry real versions.
 - The relay's audit line names the full client key, target, route, start and end, and bytes each
   way.
-- `SHA256SUMS` beside every served build; two builds in the pinned shell are byte-identical.
+- `SHA256SUMS` beside every served build; two builds in the pinned shell are byte-identical,
+  wherever the checkout and the Cargo home are.
 - `SECURITY.md`, and an offline scan of `Cargo.lock` against a pinned advisory snapshot in CI.
 - The 1.x upgrade contract (`docs/upgrade.md`) with a golden vault every later build must open.
 - `scripts/preflight-release.sh --dry-run`: builds every artifact, writes checksums, runs the install
