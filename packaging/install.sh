@@ -62,12 +62,16 @@ echo "checksum ok: $sum"
 for name in farseed-relay.service farseed-relay-agent.service relay.toml.example; do
   [ -f "$units/$name" ] || fail "$units/$name is missing: give --units DIR"
 done
-version=$(sh -c '"$1" --version' sh "$binary") || fail "$binary does not run on this host"
-echo "installing $version"
 
-# 2. The binary, the user and the units.
+# 2. The binary, the user and the units. A downloaded file has no execute bit and may be named
+# without a folder, so the copy is what runs, before it replaces an older relay.
 install -d -m 0755 "$prefix/bin"
 install -m 0755 "$binary" "$prefix/bin/farseed-relay.new"
+if ! version=$(sh -c '"$1" --version' sh "$prefix/bin/farseed-relay.new"); then
+  rm -f "$prefix/bin/farseed-relay.new"
+  fail "$binary does not run on this host: nothing was installed"
+fi
+echo "installing $version"
 mv -f "$prefix/bin/farseed-relay.new" "$prefix/bin/farseed-relay"
 if ! id -u "$user" >/dev/null 2>&1; then
   nologin=/usr/sbin/nologin

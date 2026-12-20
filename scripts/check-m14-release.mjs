@@ -383,11 +383,11 @@ async function pkgbuild() {
 }
 
 // The commands docs/install.md gives under a heading, with each download from the release page turned
-// into a copy of the same file from `from`, where dist/release is.
+// into a copy of the same file from `from`, where dist/release is, without an execute bit.
 async function installCommands(heading, from) {
   const section = (await readFile(join(root, 'docs/install.md'), 'utf8')).split(`\n## ${heading}\n`)[1];
   const copied = `curl -fLO "$base/SHA256SUMS"\n${section.match(/```sh\n(.*?)```/s)[1]}`
-    .replace(/^curl -fLO "\$base\/\{?([^"}]+)\}?"$/gm, (_, names) => names.split(',').map(name => `cp '${from}/${name}' .`).join('\n'));
+    .replace(/^curl -fLO "\$base\/\{?([^"}]+)\}?"$/gm, (_, names) => names.split(',').map(name => `install -m 0644 '${from}/${name}' .`).join('\n'));
   assert.ok(!copied.includes('curl'), `${heading}: every download is a release file`);
   return copied;
 }
