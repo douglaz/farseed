@@ -355,6 +355,9 @@ const scenarios = {
     check(q('#m4-step').textContent === 'Step 2 of 3', 'step 2 of 3');
     tap('#m4-back');
     expect('pair-connect', 'back to the code');
+    // The relay entry on screen is the one Copy relay entry copies: the pasted code's server, not the placeholder.
+    check(q('#m13-relay-entry').textContent.includes('"home-lab.example.org:22"') && !q('#m13-relay-entry').textContent.includes('host:22'),
+      `the shown relay entry names the pasted server: ${q('#m13-relay-entry').textContent}`);
     check(q('#m13-pair-facts').textContent.includes('needs a password'), `sudo needing a password is said plainly: ${q('#m13-pair-facts').textContent}`);
     // A v1 code still pairs; its access is chosen by hand.
     enter(code({...machine, relay: 'wss://default.example/'}));

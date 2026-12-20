@@ -753,6 +753,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       pairingStatus.textContent = message;
     } finally {
       updatePairAccess();
+      // The fields were filled by the code, not typed: redraw what is drawn from them.
+      showPairCommand();
     }
     if (advance) id('m4-pair-next').click();
   });
