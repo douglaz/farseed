@@ -39,6 +39,13 @@ class SpecTree(unittest.TestCase):
                     self.assertEqual(check(path).returncode, 1)
 
 
+    def test_the_licence_statement_names_the_pin(self):
+        pin = re.search(r"^commit ([0-9a-f]{40})$", (ROOT / "spec-tree.sha256").read_text(), re.M)[1]
+        statement = (ROOT / "LICENSE-SPEC.md").read_text()
+        self.assertIn(f"`{pin}`", statement)
+        for text in re.findall(r"`(licenses/[^`]+)`", statement):
+            self.assertTrue((ROOT / text).is_file(), text)
+
     def test_only_named_records_are_left_out(self):
         tree = set(subprocess.check_output(["git", "-C", str(ROOT / "spec"), "ls-tree", "-r", "--name-only", "HEAD"],
                                            text=True).splitlines())

@@ -191,7 +191,7 @@ Farseed is MIT or Apache-2.0.
 | --- | --- |
 | the relay binaries | `farseed-relay licenses` prints them |
 | the app archive | `served/THIRD-PARTY-NOTICES.txt`, also served by your host at `/THIRD-PARTY-NOTICES.txt` |
-| the source archive | Farseed’s `LICENSE-MIT` and `LICENSE-APACHE` and the library notices. The pinned specification under `spec/` carries no licence file of its own. |
+| the source archive | Farseed’s `LICENSE-MIT` and `LICENSE-APACHE` and the library notices. `LICENSE-SPEC.md` gives the terms of the specification under `spec/`, the same as Farseed’s, and names its two licence texts. |
 | the installer archive | `LICENSE-MIT`, `LICENSE-APACHE` |
 | the Arch package | `/usr/share/licenses/farseed-relay/` |
 | the relay image you build | `/THIRD-PARTY-NOTICES.txt` |

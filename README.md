@@ -164,6 +164,7 @@ nix --extra-experimental-features 'nix-command flakes' develop .#web --command s
 
 ## License
 
-Farseed is MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). The notices for the
+Farseed is MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`), and so is the
+specification in `spec/` (`LICENSE-SPEC.md`). The notices for the
 linked libraries travel with the relay and web app (`docs/install.md`, "Licences"). The optional voice files are not
 in the release; they include eSpeak NG under GPL-3.0, with its source (`voice/README.md`).
