@@ -12,7 +12,7 @@ build the served bundle and the relay binary (`scripts/preflight-release.sh --dr
 mkdir -p dist/release && install -m 0755 "$(nix build .#farseed-relay-static --no-link --print-out-paths)/bin/farseed-relay" dist/release/farseed-relay-x86_64-linux
 cd packaging/docker
 printf 'FARSEED_DOMAIN=app.example.org\nFARSEED_TLS=you@example.org\n' > .env
-cp relay.toml.example relay.toml
+install -m 0644 relay.toml.example relay.toml
 docker compose up -d --build app
 # Follow QUICKSTART.md to enroll the phone and add a server route to relay.toml.
 docker compose up -d --build

@@ -20,10 +20,10 @@ The first release candidate. Release notes, rulings and known limits: `docs/rele
 - `SECURITY.md`, and an offline scan of `Cargo.lock` against a pinned advisory snapshot in CI.
 - The 1.x upgrade contract (`docs/upgrade.md`) with a golden vault every later build must open.
 - `scripts/preflight-release.sh --dry-run`: builds every artifact, writes checksums, runs the install
-  matrix and prints the switch-on checklist, publishing nothing.
-
-- `farseed-relay licenses`, and the licence notices of every linked library in the app, the relay
-  binaries, the Arch package and both Docker images. The voice files carry their own.
+  matrix and prints the switch-on checklist.
+- `farseed-relay licenses` prints the relay notices. The app and Arch package carry their own
+  copies. The locally built images include the application notices, and the app image lists its
+  base image components. The optional voice files carry their own notices.
 - The dry run installs from the finished release files alone on Debian, Ubuntu and Arch, and builds
   and installs the whole Arch package from them.
 - `packaging/docker/compose.voice.yaml` serves optional voice files you prepared.
@@ -33,7 +33,7 @@ The first release candidate. Release notes, rulings and known limits: `docs/rele
 - Updated libraries that handle TLS, SSH, signatures and JSON, closing eleven advisories: `rustls`
   0.23.46, `rustls-webpki` 0.103.16, `curve25519-dalek` 5.1.0, `p521` 0.14.1, `ecdsa` 0.17.1,
   `elliptic-curve` 0.14.3, `crypto-bigint` 0.7.12, `ctutils` 0.4.9 and `serde_json` 1.0.157. Two
-  accepted advisories remain; each needs a breaking upgrade (`SECURITY.md`).
+  advisory exceptions remain, each requiring a breaking upgrade (`SECURITY.md`).
 
 ### Changed
 

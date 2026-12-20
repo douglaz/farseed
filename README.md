@@ -1,7 +1,7 @@
 # Farseed
 
 Farseed sets up, runs and repairs Linux servers from a phone browser. You talk to an inference
-model, it proposes the commands, you approve each step, and Farseed checks the result. Your keys
+model, review the proposed changes, and let Farseed run and verify the approved work. Your keys
 stay in an encrypted vault inside the browser; your servers stay yours.
 
 It is open source (MIT or Apache-2.0), written in Rust compiled to WebAssembly, and self-hosted:
@@ -14,14 +14,14 @@ you serve the app and run the relay that carries its SSH connections.
 - **Use your own inference endpoint** (any HTTPS endpoint and key) or the built-in prepaid credit.
 - **Rent a server** paid by Lightning, in preview (`docs/release-notes-1.0.md`).
 
-Status: release candidate `1.0.0-rc.1`. It has been tested in the project's lab; nobody has yet
-installed it on a machine outside it. What is proven and what is not: `docs/release-notes-1.0.md`.
+Status: release candidate `1.0.0-rc.1`. The project's checks ran on disposable systems in the lab.
+See `docs/release-notes-1.0.md` for the tested paths and their limits.
 
 ## What you need
 
 - A phone or desktop with **Android Chrome or a desktop Chromium browser**.
 - A host for the **relay** with a public name and a valid TLS certificate: Debian, Ubuntu, Arch,
-  any Docker host, or macOS (relay and connector only). A phone browser cannot open a raw
+  a Linux Docker host, or macOS (relay and connector only). A phone browser cannot open a raw
   connection to a server, so every setup needs one relay; the project runs none for you.
 - A **web origin** for the app: the same Docker host, or any static host that sends the content
   policy as a response header.
@@ -49,7 +49,7 @@ tar xzf farseed-web-1.0.0-rc.1.tar.gz -C farseed-1.0.0-rc.1/dist
 install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.1/dist/release/
 cd farseed-1.0.0-rc.1/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
-cp relay.toml.example relay.toml
+install -m 0644 relay.toml.example relay.toml
 docker compose up -d --build app
 # Follow QUICKSTART.md to add the phone's key and server route, then start the relay.
 ```
@@ -99,7 +99,7 @@ The full matrix, macOS and the optional voice files included: `docs/install.md`.
    "I already have a server" to pair one first, free, with no inference at all.
 4. Copy the one-line pairing command onto your server, paste its result back, and confirm the
    server's key fingerprint. Its live health card appears.
-5. Tell Farseed what you want installed or fixed, and approve each step.
+5. Tell Farseed what you want installed or fixed, then review and approve the proposed work.
 
 ## The security claim
 
@@ -112,7 +112,7 @@ In plain words (`SECURITY.md`, from the specification's `SEC-CLAIM`):
   of held values before the app shows it.
 - The relay sees which key reaches which server, when and how many bytes; it never sees inside
   the SSH session.
-- Nothing runs, is paid for or is paired without your tap.
+- Pairing, payments and proposed changes require approval. Health and verification checks can run automatically.
 - Farseed does not claim the model is honest: a malicious model owns the server it configures.
 
 ## Limits
@@ -163,6 +163,6 @@ nix --extra-experimental-features 'nix-command flakes' develop .#web --command s
 
 ## License
 
-MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). The licences of the libraries in
-each release file travel with it (`docs/install.md`, "Licences"). The optional voice files are not
+Farseed is MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). The notices for the
+linked libraries travel with the relay and web app (`docs/install.md`, "Licences"). The optional voice files are not
 in the release; they include eSpeak NG under GPL-3.0, with its source (`voice/README.md`).

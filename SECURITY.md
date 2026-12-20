@@ -3,7 +3,7 @@
 ## The claim, in plain words
 
 Farseed lets a phone browser set up and maintain Linux servers with an inference model doing the
-typing and you approving each step. What it claims (from `spec/04-security-model.md`,
+typing and you approving the proposed work. What it claims (from `spec/04-security-model.md`,
 `SEC-CLAIM`):
 
 - **A session reaches only the servers you bound to it,** through anything Farseed controls. Each
@@ -16,7 +16,8 @@ typing and you approving each step. What it claims (from `spec/04-security-model
   stay in the browser vault and worker. Credentials you enter go to the worker for use. It
   sends authorization only to the intended endpoints and withholds held values from page output.
   The assembled app content is checked again before it is shown.
-- **You approve pairings and changes.** A previously approved task can resume after unlock.
+- **You approve pairings and changes.** Health and verification checks can run automatically.
+  A previously approved task can resume after unlock.
   When a reply is lost, Farseed checks the recorded outcome before it permits another action.
 
 What it does not claim: that the model is honest. A malicious model owns the server it just
@@ -57,11 +58,11 @@ In short:
 
 `Cargo.lock` pins every crate. CI scans it against a pinned snapshot of the RustSec advisory
 database (`scripts/check-advisories.py`); the scan runs offline, so a result always names the
-snapshot it used. `1.0.0-rc.1` passes with two accepted advisories, each with its reason in
-`scripts/advisory-ignore.txt` and each fixed only by a breaking upgrade of a library:
+snapshot it used. The candidate has two exceptions in `scripts/advisory-ignore.txt`. Both require
+a breaking library upgrade to remove:
 
-- `RUSTSEC-2026-0387`, in the old `crypto-bigint` 0.5.5 that `k256` 0.13 uses. The copy that SSH uses
-  is fixed.
+- `RUSTSEC-2026-0387` applies to `crypto-bigint` 0.5.5 under `k256` 0.13. The release review of this
+  exception remains open. The copy that SSH uses is fixed.
 - `RUSTSEC-2026-0495`, in the key-agent server of `russh`. Farseed does not run one.
 
 ## Reporting a problem
@@ -69,5 +70,4 @@ snapshot it used. `1.0.0-rc.1` passes with two accepted advisories, each with it
 Please report a vulnerability privately through the repository's security advisory form
 ("Report a vulnerability" on the Security tab), not in a public issue. Include what you saw,
 how to reproduce it and which build (`farseed-relay --version`, or the `SHA256SUMS` of the app
-you served). You will get an answer there; fixes are released as a new version with a note in
-`CHANGELOG.md`.
+you served). Published fixes are recorded in `CHANGELOG.md`.

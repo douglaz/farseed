@@ -24,7 +24,8 @@ images and serve the app yourself.
 - **Core:** a phone browser connects servers you already have, through a relay you run, and works
   on them with an inference endpoint: your own HTTPS endpoint, or the built-in prepaid credit the
   first screen offers. Both are part of 1.0, not previews; the credit's limits are listed below.
-  Every payment, pairing and change still needs a tap.
+  Payments, pairings and proposed changes need approval. Health and verification checks can run
+  automatically.
 - **Preview:** renting a server from the app. It works, and the app labels it "Preview"; its known
   limits are below.
 - **Relay:** self-hosted only. You run `farseed-relay` yourself (`docs/install.md`); the project runs
@@ -35,10 +36,9 @@ images and serve the app yourself.
 
 ## Security rulings
 
-One row per P0 and P1 item open at the release base (`main` with M13, `5d9f665`). Each ruling is
-also recorded on its tracker item. "Fixed" items are closed; "accepted" items stay open with the
-limit stated; items that concern only test drivers or old review packets are closed with that
-reason.
+The table covers P0 and P1 items open at the release base (`main` with M13, `5d9f665`) and open
+items from candidate maintenance. "Fixed" items are closed. "Accepted" items stay open with the
+limit stated, including checks accepted for local verification with a prerequisite for publication.
 
 | Item | Rating | Ruling | Reason |
 | --- | --- | --- | --- |
@@ -68,8 +68,11 @@ reason.
 | twr-ow90b | P1 | Closed: old review packet | A packet self-check's file-mode check (second packet). |
 | twr-qgsn7 | P1 | Closed: test driver | A repeat-order proof's browser timestamp. |
 | twr-vhesp | P1 | Closed: test driver | Deferred tests of an old purchase packet. |
+| twr-7cv7b | P1 | Accepted for local verification | The pinned specification carries no licence file. Confirm redistribution terms for that material before publishing artifacts. |
+| twr-b37r6 | P1 | Accepted for local verification | Resolve the remaining `crypto-bigint` exception in `SECURITY.md` before publishing artifacts. |
+| twr-xtpg4 | P1 | Accepted for local verification | Enable private vulnerability reporting before directing release users to the repository's form. |
 
-None is undecided. The one P0 still open, `twr-t1rrv`, is a fault on the provider's side that Farseed cannot reach, so it is accepted above rather than fixed.
+The one open P0, `twr-t1rrv`, is in a provider path Farseed cannot reach.
 
 ## Known limits
 
@@ -92,11 +95,10 @@ None is undecided. The one P0 still open, `twr-t1rrv`, is a fault on the provide
 - **Renting a server (preview).** Provider-side repeats and renewal as in the table; returned
   provider credit cannot be used from the app.
 - **Report size.** Each report grows by about 750 bytes per server ever saved.
-- **Third-party advisories.** The vulnerability scan passes with two accepted entries, both waiting
-  for a breaking upgrade of a library: `RUSTSEC-2026-0387` in an old copy of `crypto-bigint`, and
-  `RUSTSEC-2026-0495` in the agent-server part of `russh`, which Farseed does not use. The reason
-  for each is in `scripts/advisory-ignore.txt`. The other eleven open at the previous build are
-  fixed by library updates in this candidate.
+- **Third-party advisories.** Eleven advisories from the previous build are resolved by library
+  updates. The scan still lists `RUSTSEC-2026-0387` in an older copy of `crypto-bigint` and
+  `RUSTSEC-2026-0495` in the unused SSH agent server in `russh`. See `SECURITY.md` for the
+  status of each exception.
 - **Voice.** The release carries no voice files. Without them the app works in text and says that
   voice is unavailable; `docs/install.md` ("Voice") says how to add them.
 - **Relay.** The relay sees which client key reaches which server and how many bytes pass; it never

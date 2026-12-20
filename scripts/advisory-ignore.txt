@@ -1,5 +1,5 @@
 # Vulnerability advisories that still apply to a locked crate, each accepted with its reason. Only
 # fixes that need a breaking version stay here: a fix within the locked major takes a lockfile update.
 # The scan fails when an entry here no longer applies, so the list shrinks as crates move.
-RUSTSEC-2026-0387 crypto-bigint timing variability, in 0.5.5 only, which k256 0.13 uses for secp256k1 scalars (the relay AUTH and rental provider signatures, and seed derivation): local timing in the browser worker and the relay, no remote timing channel shown. The copy SSH uses is fixed (0.7.12). Fix: k256 0.14, a breaking version.
+RUSTSEC-2026-0387 applies to crypto-bigint 0.5.5 under k256 0.13. The browser worker signs relay and provider authentication, the relay server verifies AUTH, and the connector signs its own AUTH. The release review of this advisory remains open. The SSH copy is fixed (0.7.12). Moving to k256 0.14 needs a breaking dependency update.
 RUSTSEC-2026-0495 russh agent server signs without the confirmation step: Farseed runs no SSH agent server and loads no key into one. Fix: russh 0.65, a breaking version.

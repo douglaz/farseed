@@ -35,11 +35,12 @@ install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.1/dist/release/
 ```sh
 cd farseed-1.0.0-rc.1/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
-cp relay.toml.example relay.toml
+install -m 0644 relay.toml.example relay.toml
 docker compose up -d --build app
 ```
 
-Open `https://farseed.example.org/` once the certificate is issued. The relay starts in step 4,
+Open `https://farseed.example.org/` once the certificate is issued. The relay container reads `relay.toml` as an unprivileged user, so keep the file readable in the container.
+The relay starts in step 4,
 once `relay.toml` holds your phone's key and a route to your server: until then its configuration
 check refuses the example keys on purpose.
 
@@ -90,8 +91,8 @@ changing anything.
 ## 5. Put it to work
 
 Choose your inference (your own endpoint and key, or prepaid credit), then say what you want:
-"install the Standard AI Bundle", "why is my disk full?", "fix the web server". Farseed shows each
-step for your approval, keeps a restore point before changes, and verifies the result.
+"install the Standard AI Bundle", "why is my disk full?", "fix the web server". Review the
+proposed changes before approving them. Farseed runs the approved work and verifies the result.
 
 ## Next
 

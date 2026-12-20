@@ -7,7 +7,7 @@ systemd (Debian, Ubuntu or Arch).
 
 | Host | Relay | App | How |
 | --- | --- | --- | --- |
-| Docker (any Linux) | image from the static binary | Caddy image with automatic HTTPS | `packaging/docker/compose.yaml` |
+| Docker (Linux x86-64 or ARM64) | image from the static binary | Caddy image with automatic HTTPS | `packaging/docker/compose.yaml` |
 | Debian, Ubuntu | static binary, systemd units | any static host | `packaging/install.sh` |
 | Arch | package built from the source archive | any static host | `packaging/arch/PKGBUILD` |
 | NixOS or Nix | `nix build .#farseed-relay` or `.#farseed-relay-static` | any static host | the flake |
@@ -16,11 +16,11 @@ systemd (Debian, Ubuntu or Arch).
 macOS is supported as a relay and connector host only, not as a server Farseed manages; what has
 and has not been proven there is under "macOS" below. The install checks run on Debian, Ubuntu and
 Arch in throwaway containers and on Docker Compose over loopback
-(`scripts/check-m14-release.mjs`). Nobody outside the project's lab has installed this candidate yet.
+(`scripts/check-m14-release.mjs`). The project's verification for this candidate is from that lab.
 
 ## Release files
 
-The `v1.0.0-rc.1` release page holds these files. Download the ones your host needs:
+Download the files for your host from the `v1.0.0-rc.1` release page once they are attached.
 
 | File | What it is |
 | --- | --- |
@@ -57,7 +57,7 @@ tar xzf farseed-web-1.0.0-rc.1.tar.gz -C farseed-1.0.0-rc.1/dist
 install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.1/dist/release/
 cd farseed-1.0.0-rc.1/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
-cp relay.toml.example relay.toml
+install -m 0644 relay.toml.example relay.toml
 docker compose up -d --build app
 # Follow QUICKSTART.md to enroll the phone and add a server route to relay.toml.
 docker compose build relay-check
@@ -65,7 +65,8 @@ docker compose run --rm relay-check
 docker compose up -d
 ```
 
-Every `docker compose` command reads the domain and the certificate setting from `.env`.
+Replace the example domain and email with your own. The relay container reads `relay.toml` as an
+unprivileged user. Keep the file readable in the container.
 
 The app is served with the content policy and the other host headers of
 `docs/release-runbook.md`; the relay is at `wss://<domain>/relay/` and starts only after
@@ -110,9 +111,14 @@ sha256sum -c SHA256SUMS --ignore-missing
 makepkg -si
 ```
 
-Then edit `/etc/farseed-relay/relay.toml` until `farseed-relay check-config --config
-/etc/farseed-relay/relay.toml` passes and run `systemctl enable --now farseed-relay`. Or use
-the static binary and installer as on Debian.
+Edit `/etc/farseed-relay/relay.toml` with `sudoedit`, then check it as the service user before starting:
+
+```sh
+sudo -u farseed-relay farseed-relay check-config --config /etc/farseed-relay/relay.toml &&
+  sudo systemctl enable --now farseed-relay
+```
+
+You can also use the static binary and installer as on Debian.
 
 ## macOS (relay or connector host)
 
@@ -121,7 +127,8 @@ Rust and the Xcode command line tools installed:
 
 ```sh
 curl -fLO "$base/{farseed-1.0.0-rc.1.tar.gz,farseed-relay-install-1.0.0-rc.1.tar.gz}"
-shasum -a 256 -c SHA256SUMS --ignore-missing
+awk '$2 == "farseed-1.0.0-rc.1.tar.gz" || $2 == "farseed-relay-install-1.0.0-rc.1.tar.gz"' SHA256SUMS > macos.SHA256SUMS
+test "$(wc -l < macos.SHA256SUMS)" -eq 2 && shasum -a 256 -c macos.SHA256SUMS
 tar xzf farseed-1.0.0-rc.1.tar.gz && tar xzf farseed-relay-install-1.0.0-rc.1.tar.gz
 (cd farseed-1.0.0-rc.1 && cargo build --locked --release -p farseed-relay)
 sudo mkdir -p /usr/local/bin
@@ -179,17 +186,17 @@ SHA-256 and puts the licence texts and the eSpeak NG source beside them. Then:
 
 ## Licences
 
-Farseed is MIT or Apache-2.0. Each file carries the notices of what it contains:
+Farseed is MIT or Apache-2.0.
 
 | File | Where the notices are |
 | --- | --- |
 | the relay binaries | `farseed-relay licenses` prints them |
 | the app archive | `served/THIRD-PARTY-NOTICES.txt`, also served by your host at `/THIRD-PARTY-NOTICES.txt` |
-| the source archive | `LICENSE-MIT`, `LICENSE-APACHE`, and the notices above as source files |
+| the source archive | Farseed’s `LICENSE-MIT` and `LICENSE-APACHE` and the library notices. The pinned specification under `spec/` carries no licence file of its own. |
 | the installer archive | `LICENSE-MIT`, `LICENSE-APACHE` |
 | the Arch package | `/usr/share/licenses/farseed-relay/` |
 | the relay image you build | `/THIRD-PARTY-NOTICES.txt` |
-| the app image you build | `/usr/share/licenses/farseed/` (Caddy and Alpine) and the app's own file |
+| the app image you build | the app notices and the base image inventory in `/usr/share/licenses/farseed/IMAGE-NOTICES.txt` |
 | the voice files you prepare | `voice/licenses/`, `voice/espeak-ng/SOURCE.md` and the model cards |
 
 ## A server behind NAT
