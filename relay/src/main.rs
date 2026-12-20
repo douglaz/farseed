@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 const USAGE: &str = "usage:
   farseed-relay --version
+  farseed-relay licenses
   farseed-relay serve --config <relay.toml>
   farseed-relay check-config --config <relay.toml>
   farseed-relay agent --relay <wss://…/> --key-file <path> --target <host:port> --local <address:port> [--ca-file <pem>]
@@ -69,6 +70,10 @@ fn keygen(out: &Path) -> Result<String, String> {
 fn version() -> String {
     format!("farseed-relay {}", env!("CARGO_PKG_VERSION"))
 }
+
+/// The licence texts of Farseed and of everything linked in here, so they travel with the binary.
+/// Written by scripts/third_party_notices.py.
+const LICENCES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
 
 /// A refused configuration needs its reason only; any other failure also shows the usage.
 enum Failure {
@@ -164,6 +169,12 @@ async fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if matches!(arguments.as_slice(), [flag] if flag == "--version" || flag == "-V") {
         println!("{}", version());
+        return ExitCode::SUCCESS;
+    }
+    if matches!(arguments.as_slice(), [word] if word == "licenses") {
+        use std::io::Write;
+        // A pager or `head` may close the pipe early.
+        let _ = std::io::stdout().write_all(LICENCES.as_bytes());
         return ExitCode::SUCCESS;
     }
     if arguments.is_empty() || arguments[0] == "--help" {

@@ -8,13 +8,14 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/app.example.org/privkey.pem;
     types {
         text/html                 html;
-        text/javascript           js;
+        text/javascript           js mjs;
         text/css                  css;
         application/wasm          wasm;
         application/manifest+json webmanifest;
         image/svg+xml             svg;
         image/png                 png;
         application/json          json;
+        text/plain                txt;
     }
     add_header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:" always;
     add_header Cache-Control "no-cache" always;

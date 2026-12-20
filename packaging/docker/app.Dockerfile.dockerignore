@@ -1,3 +1,6 @@
 *
 !dist/served
 !packaging/docker/Caddyfile
+!packaging/docker/IMAGE-NOTICES.txt
+!LICENSE-MIT
+!LICENSE-APACHE

@@ -24,7 +24,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-NOTICES = ("README.md", "espeak-ng/SOURCE.md", "espeak-ng/COPYING")
+NOTICES = ("README.md", "espeak-ng/SOURCE.md", "espeak-ng/COPYING", "licenses/LICENSES.txt",
+           "licenses/onnxruntime-ThirdPartyNotices.txt")
 CHUNK = 1 << 20
 
 

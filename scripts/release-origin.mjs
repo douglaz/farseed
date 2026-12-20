@@ -16,9 +16,11 @@ import {brotliDecompressSync, gunzipSync} from 'node:zlib';
 // ARC-33, as www/index.html carries it and `tracer check-csp` requires it.
 export const policy = "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:";
 const types = {'.html': ['text/html'], '.js': ['text/javascript', 'application/javascript'], '.css': ['text/css'],
-  '.wasm': ['application/wasm'], '.png': ['image/png'], '.svg': ['image/svg+xml'], '.webmanifest': ['application/manifest+json', 'application/json']};
+  '.wasm': ['application/wasm'], '.png': ['image/png'], '.svg': ['image/svg+xml'], '.webmanifest': ['application/manifest+json', 'application/json'],
+  '.txt': ['text/plain']};
 const codings = [['br', '.br', brotliDecompressSync], ['gzip', '.gz', gunzipSync]];
-const core = ['index.html', 'boot.js', 'worker.js', 'app.webmanifest', 'icon.svg', 'apple-touch-icon.png', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm'];
+const core = ['index.html', 'boot.js', 'worker.js', 'app.webmanifest', 'icon.svg', 'apple-touch-icon.png', 'pkg/tau_web.js', 'pkg/tau_web_bg.wasm',
+  'THIRD-PARTY-NOTICES.txt'];
 const settings = 'poc-defaults.json';
 // The build's own list of file hashes (scripts/web_preparation.py): published, never fetched by the page.
 const checksums = 'SHA256SUMS';

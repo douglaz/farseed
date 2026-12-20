@@ -1004,3 +1004,22 @@ fn the_binary_prints_its_release() {
         );
     }
 }
+
+#[test]
+fn the_binary_carries_its_licence_texts() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_farseed-relay"))
+        .arg("licenses")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    for part in [
+        "Farseed, LICENSE-MIT",
+        "Farseed, LICENSE-APACHE",
+        "musl, in the static Linux binaries",
+        "ring 0.17",
+        "Permission is hereby granted, free of charge",
+    ] {
+        assert!(text.contains(part), "missing {part}");
+    }
+}

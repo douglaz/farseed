@@ -159,7 +159,7 @@ def build(root, variant, lock):
             # Deployment defaults are supplied later and must never get stale sidecars.
             for path in sorted(stage.rglob("*")):
                 if (not path.is_file() or path.name == "poc-defaults.json" or
-                        path.suffix not in (".html", ".js", ".css", ".json", ".wasm", ".svg", ".webmanifest")):
+                        path.suffix not in (".html", ".js", ".css", ".json", ".wasm", ".svg", ".webmanifest", ".txt")):
                     continue
                 command([brotli, "-q", "11", "-f", "-o", str(path) + ".br", str(path)],
                         (lock, consumption.fileno()))

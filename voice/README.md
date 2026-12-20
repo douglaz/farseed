@@ -12,7 +12,7 @@ python3 -m venv .venv-voice
 ```
 
 Serve the generated `dist/voice/` tree at `/voice/`, including the eSpeak NG Corresponding Source
-beside its program. The preparer can reuse pinned files from `--from DIR` or `FARSEED_VOICE_DIR`. It
+beside its program. `docs/install.md` ("Voice") says where to put it for each host. The preparer can reuse pinned files from `--from DIR` or `FARSEED_VOICE_DIR`. It
 downloads missing input models from Hugging Face and the runtime from npm. The Piper conversion
 stores large FLOAT initializers as float16 and prepends casts back to float32. The model still
 calculates in float32. Run `python3 scripts/voice_assets.py --offline` to validate an existing
@@ -36,6 +36,11 @@ downloads.
 | Whisper base (q8 ONNX) | `whisper-base/` | 79.4 MB | Apache-2.0 (onnx-community model card); OpenAI Whisper weights MIT |
 
 Each voice's model card is served beside it (`piper/*.MODEL_CARD`).
+
+`licenses/LICENSES.txt` in the prepared tree holds the MIT, Apache-2.0, musl and Emscripten texts and
+the attribution below; the GPL text and source are in `espeak-ng/`.
+`licenses/onnxruntime-ThirdPartyNotices.txt` is ONNX Runtime's own list. The npm package of the
+pinned development build ships no licence files, so the list comes from the 1.32.0 release.
 
 ## Attribution
 

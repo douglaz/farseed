@@ -1,6 +1,7 @@
 # The Farseed relay for Arch Linux, built from the release source archive
 # (scripts/source-archive.sh). scripts/preflight-release.sh --dry-run writes a copy beside the
 # archive with its SHA-256 filled in; makepkg -si then builds and installs it.
+# SPDX-License-Identifier: MIT OR Apache-2.0
 pkgname=farseed-relay
 pkgver=1.0.0rc1
 _version=1.0.0-rc.1
@@ -45,4 +46,5 @@ package() {
   install -Dm0600 packaging/relay/relay.toml.example "$pkgdir/etc/farseed-relay/relay.toml"
   install -Dm0644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm0644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+  install -Dm0644 relay/THIRD-PARTY-NOTICES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.txt"
 }
