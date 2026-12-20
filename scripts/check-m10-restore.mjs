@@ -36,9 +36,9 @@ await teardownCase('m10-teardown', async lab => {
   await lab.startRelay(binary, client.pubkey, [{target, sshPort: machine.sshPort, key: await lab.connectorKey(binary)}]);
 });
 
-// Every flow at 360x740, and this milestone's at 390x844: both themes, with the contrast, overflow,
-// single-action, covered-field and dead-end guard after every step.
-for (const [args, what] of [[m10Flows, 'the recovery, retry and purchase-exit flows at 390x844'], [['--viewport=360x740'], 'every flow at 360x740']]) {
+// Every flow at 360x740, and this milestone's dark at 390x844 and light at 360x644: both themes, with the
+// contrast, overflow, single-action, covered-field and dead-end guard after every step.
+for (const [args, what] of [[m10Flows, 'the recovery, retry and purchase-exit flows, dark at 390x844 and light at 360x644'], [['--viewport=360x740'], 'every flow at 360x740']]) {
   const flows = await runCheck(join(root, 'scripts/check-m5-flows.mjs'), args, 300000);
   assert.equal(flows.status, 0, flows.stdout + flows.stderr);
   pass(`${what}: dark and light, contrast, no overflow, one sticky action that covers no field, no dead end`);

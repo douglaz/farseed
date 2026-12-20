@@ -1,4 +1,4 @@
-// The page's flows as a state machine, at 390x844 (or --viewport=WIDTHxHEIGHT) in the dark and the light theme. Each scenario
+// The page's flows as a state machine, dark at 390x844 and light at 360x644 (or both at --viewport=WIDTHxHEIGHT). Each scenario
 // opens a fresh page (the real HTML, CSS, boot.js and UI modules, with a stand-in worker) and
 // drives it with synthetic worker reports and taps. Every transition is guarded: no console,
 // uncaught or CSP error, no "Harness failed:", no horizontal overflow, text and controls at 4.5:1
@@ -44,6 +44,11 @@ function flowKit() {
     const sticky = [...document.querySelectorAll('.sticky-cta button.primary, .sticky-cta a.primary')].filter(visible);
     check(sticky.length <= 1, `${label}: ${sticky.length} sticky primary actions on ${current}`);
     check(window.pageIssues.length === 0, `${label}: ${window.pageIssues.join('; ')}`);
+    // A one-word button keeps its word on one line: a narrow row must not squeeze it to "Edi" / "t".
+    // A word with no break opportunity (letters and digits only) is checked; "machine-a" may break at its hyphen.
+    const broken = [...document.querySelectorAll('button')].filter(button => visible(button) && /^[\p{L}\p{N}]+$/u.test(button.textContent.trim())
+      && (() => { const range = document.createRange(); range.selectNodeContents(button); return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size > 1; })());
+    check(broken.length === 0, `${label}: a one-word button wraps inside its word: ${broken.map(describe).join(', ')}`);
     const problems = screenProblems();
     check(problems.length === 0, `${label}: ${problems.slice(0, 4).join(', ')}`);
     return current;
@@ -1408,7 +1413,10 @@ const scenarios = {
 // ---------------------------------------------------------------------------------------------
 
 const viewport = /^--viewport=(\d+)x(\d+)$/.exec(process.argv[2] ?? '');
-const [width, height] = viewport ? [Number(viewport[1]), Number(viewport[2])] : [390, 844];
+// By default the dark theme runs at 390x844 and the light theme at 360x644, a small phone's
+// viewport; --viewport runs both themes at the size given.
+const sizes = viewport ? {dark: [Number(viewport[1]), Number(viewport[2])], light: [Number(viewport[1]), Number(viewport[2])]}
+  : {dark: [390, 844], light: [360, 644]};
 const chosen = process.argv.slice(viewport ? 3 : 2);
 for (const name of chosen) assert.ok(scenarios[name], `unknown scenario ${name}; known: ${Object.keys(scenarios).join(', ')}`);
 const names = chosen.length ? chosen : Object.keys(scenarios);
@@ -1458,6 +1466,7 @@ const kit = (${flowKit.toString()})();
 const scenario = ${scenarios[name].toString().replace(/^(async )?(\w+)\(/, '$1function (')};
 globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.length, theme: document.documentElement.dataset.theme ?? 'dark'}; };
 });`;
+      const [width, height] = sizes[theme];
       const page = await browser.open({url, script, width, height});
       try {
         const result = await page.afterLoad('runFlow()');
@@ -1482,4 +1491,4 @@ globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.l
 }
 if (signal) process.exit(signal === 'SIGINT' ? 130 : 143);
 assert.deepEqual(failures, [], failures.join('\n'));
-console.log(`check-m5-flows: ${names.length} scenarios passed in both themes at ${width}x${height}`);
+console.log(`check-m5-flows: ${names.length} scenarios passed, dark at ${sizes.dark.join('x')}, light at ${sizes.light.join('x')}`);

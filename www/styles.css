@@ -89,6 +89,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 button.danger { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
 .compact-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .compact-line p { margin-bottom: 0; }
+.compact-line > button { flex-shrink: 0; }
 .sticky-cta {
   position: fixed;
   z-index: 1;
