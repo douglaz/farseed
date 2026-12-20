@@ -145,10 +145,9 @@ authority, give `--ca-file <pem>`. Without either, it stops with that hint inste
 
 What is proven, and what is not:
 
-- **Proven on a macOS machine, in CI on every change:** the relay and connector build, and their
-  tests pass there over TLS on loopback. The connector's bundle, `/etc/ssl/cert.pem`, loads; with it
-  alone a relay whose certificate no public authority signed is refused; with that certificate added
-  to the bundle the same relay is reached.
+- **Covered by the macOS CI job:** the relay and connector build and exercise TLS on loopback.
+  The certificate test loads `/etc/ssl/cert.pem`, expects a private relay certificate to be
+  refused, then expects a connection after that certificate is added to a copy of the bundle.
 - **Proven on Linux:** a connector reaches a relay over TLS and carries a paired SSH session, in the
   release check.
 - **Not proven:** a connector on a Mac reaching a relay on a separate Linux host whose certificate a

@@ -14,9 +14,9 @@ images and serve the app yourself.
 - **Not yet verified outside the lab:** an installation by someone else on their own machines, a
   physical phone through a whole setup, and the third-party tool installers (the Standard AI
   Bundle) against their live download sites for this candidate.
-- **macOS:** the relay and connector build and pass their tests on a Mac, including trust in the
-  Mac's own certificate bundle. A connector on a Mac reaching a relay on a separate Linux host with
-  a publicly signed certificate, and the launchd templates on a real Mac, are not proven
+- **macOS:** the macOS CI job builds the relay and connector and tests TLS trust on loopback with
+  the platform certificate bundle. A connection from a Mac to a separate Linux relay with a
+  publicly signed certificate and the launchd templates still need validation
   (`docs/install.md`, "macOS").
 
 ## What 1.0 is
