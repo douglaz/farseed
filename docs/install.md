@@ -124,6 +124,7 @@ curl -fLO "$base/{farseed-1.0.0-rc.1.tar.gz,farseed-relay-install-1.0.0-rc.1.tar
 shasum -a 256 -c SHA256SUMS --ignore-missing
 tar xzf farseed-1.0.0-rc.1.tar.gz && tar xzf farseed-relay-install-1.0.0-rc.1.tar.gz
 (cd farseed-1.0.0-rc.1 && cargo build --locked --release -p farseed-relay)
+sudo mkdir -p /usr/local/bin
 sudo install -m 0755 farseed-1.0.0-rc.1/target/release/farseed-relay /usr/local/bin/
 ```
 
@@ -144,9 +145,8 @@ What is proven, and what is not:
 - **Proven on Linux:** a connector reaches a relay over TLS and carries a paired SSH session, in the
   release check.
 - **Not proven:** a connector on a Mac reaching a relay on a separate Linux host whose certificate a
-  public authority signed, and the launchd templates loaded on a Mac. Both halves of the first are
-  covered separately above, never together. After you set one up, the connector's log
-  (`/usr/local/var/log/farseed-relay-agent.log`) says whether the relay accepted it.
+  public authority signed, and the launchd templates loaded on a Mac. After you set one up, the
+  connector's log (`/usr/local/var/log/farseed-relay-agent.log`) says whether the relay accepted it.
 
 ## Serving the app yourself
 
@@ -168,10 +168,9 @@ read-only, from the unpacked source archive, with Node:
 
 The release carries no voice files. Without them Farseed works in text: **Listen** answers "Voice is
 unavailable. The text on screen has everything you need." and the microphone answers "The microphone
-is unavailable. You can type instead." To add voice,
-prepare `dist/voice/` on an x86-64 Linux machine with Nix and Python 3.12–3.14, as `voice/README.md`
-describes. It checks every file it downloads by SHA-256 and puts the licence texts and
-the eSpeak NG source beside them. Then:
+is unavailable. You can type instead." To add voice, prepare `dist/voice/` on an x86-64 Linux machine
+with Nix and Python 3.12–3.14, as `voice/README.md` describes. It checks every file it downloads by
+SHA-256 and puts the licence texts and the eSpeak NG source beside them. Then:
 
 - **Docker Compose:** with `dist/voice/` in the directory you unpacked, add
   `COMPOSE_FILE=compose.yaml:compose.voice.yaml` to `.env` and run `docker compose up -d app`.
