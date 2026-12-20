@@ -13,7 +13,7 @@
 #      and only with --start (systemd hosts).
 # Run it as root. Options: --units DIR (default: relay/ beside this script), --prefix DIR
 # (default /usr/local), --config-dir DIR (default /etc/farseed-relay), --unit-dir DIR
-# (default /etc/systemd/system).
+# (default /etc/systemd/system). Use administrator-controlled parent directories.
 set -eu
 
 binary='' sum='' start=no prefix=/usr/local config_dir=/etc/farseed-relay unit_dir=/etc/systemd/system
@@ -47,32 +47,55 @@ esac
 [ ${#sum} -eq 64 ] || fail "--sha256 must be 64 lowercase hex characters"
 [ -f "$binary" ] || fail "$binary: no such file"
 
-# 1. The checksum, before anything is installed.
+# 1. Check a private copy, and use those same bytes for the install.
+work=$(mktemp -d)
+pending=
+cleanup() {
+  if [ -n "$pending" ]; then rm -f -- "$pending"; fi
+  rm -f -- "$work/relay" "$work/unit"
+  rmdir -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+cat <"$binary" >"$work/relay"
 if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "$binary" | cut -d ' ' -f 1)
+  actual=$(sha256sum <"$work/relay")
 else
-  actual=$(shasum -a 256 "$binary" | cut -d ' ' -f 1)
+  actual=$(shasum -a 256 <"$work/relay")
 fi
+actual=${actual%% *}
 if [ "$actual" != "$sum" ]; then
   fail "$binary has SHA-256 $actual, not the published $sum: nothing was installed"
 fi
 echo "checksum ok: $sum"
 
 [ "$(id -u)" -eq 0 ] || fail "run as root (the checksum matched; nothing was installed)"
+[ ! -L "$config_dir" ] || fail "$config_dir must be a real directory"
+config=$config_dir/relay.toml
+if [ -e "$config" ] || [ -L "$config" ]; then
+  [ -f "$config" ] && [ ! -L "$config" ] || fail "$config must be a regular file"
+fi
 for name in farseed-relay.service farseed-relay-agent.service relay.toml.example; do
   [ -f "$units/$name" ] || fail "$units/$name is missing: give --units DIR"
 done
 
-# 2. The binary, the user and the units. A downloaded file has no execute bit and may be named
-# without a folder, so the copy is what runs, before it replaces an older relay.
-install -d -m 0755 "$prefix/bin"
-install -m 0755 "$binary" "$prefix/bin/farseed-relay.new"
-if ! version=$(sh -c '"$1" --version' sh "$prefix/bin/farseed-relay.new"); then
-  rm -f "$prefix/bin/farseed-relay.new"
+# 2. The binary, the user and the units. Run the staged binary before replacing an older relay.
+install -d -m 0755 -- "$prefix/bin"
+stage() {
+  pending=$(mktemp -- "${3%/*}/.farseed-relay.XXXXXX")
+  install -m "$1" -- "$2" "$pending"
+}
+replace() {
+  mv -fT -- "$pending" "$1"
+  pending=
+}
+binary_dest=$prefix/bin/farseed-relay
+stage 0755 "$work/relay" "$binary_dest"
+if ! version=$("$pending" --version); then
   fail "$binary does not run on this host: nothing was installed"
 fi
 echo "installing $version"
-mv -f "$prefix/bin/farseed-relay.new" "$prefix/bin/farseed-relay"
+replace "$binary_dest"
 if ! id -u "$user" >/dev/null 2>&1; then
   nologin=/usr/sbin/nologin
   [ -x "$nologin" ] || nologin=/sbin/nologin
@@ -86,21 +109,24 @@ fi
 install -d -m 0755 "$unit_dir"
 for name in farseed-relay.service farseed-relay-agent.service; do
   sed "s|/usr/local/bin/farseed-relay|$prefix/bin/farseed-relay|g; s|/etc/farseed-relay|$config_dir|g" \
-    "$units/$name" >"$unit_dir/$name.new"
-  chmod 0644 "$unit_dir/$name.new"
-  mv -f "$unit_dir/$name.new" "$unit_dir/$name"
+    "$units/$name" >"$work/unit"
+  stage 0644 "$work/unit" "$unit_dir/$name"
+  replace "$unit_dir/$name"
 done
 
 # 3. The configuration folder, owner-only, and a template that never replaces a real file.
-install -d -m 0700 "$config_dir"
+install -d -m 0700 -- "$config_dir"
 chown "$user:$user" "$config_dir"
 chmod 0700 "$config_dir"
-config=$config_dir/relay.toml
-if [ -e "$config" ]; then
+if [ -e "$config" ] || [ -L "$config" ]; then
+  [ -f "$config" ] && [ ! -L "$config" ] || fail "$config must be a regular file"
   echo "kept the existing $config"
 else
-  install -m 0600 "$units/relay.toml.example" "$config"
-  chown "$user:$user" "$config"
+  pending=$(mktemp -- "$config_dir/../.farseed-relay.XXXXXX")
+  install -m 0600 -o "$user" -g "$user" -- "$units/relay.toml.example" "$pending"
+  ln -T -- "$pending" "$config"
+  rm -f -- "$pending"
+  pending=
   echo "wrote $config from the template: replace its example values"
 fi
 

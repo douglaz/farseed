@@ -197,11 +197,16 @@ async function installOn(distro) {
     for (const path of ['/usr/local/bin/farseed-relay', '/etc/farseed-relay', '/etc/systemd/system/farseed-relay.service']) {
       assert.notEqual(exec(container, ['test', '-e', path]).status, 0, `${distro}: ${path} exists after a wrong checksum`);
     }
-    const first = install(['--sha256', sum]);
+    const download = '-relay download\\test\nbinary';
+    assert.equal(exec(container, ['cp', '/rel/farseed-relay-x86_64-linux', `/tmp/${download}`]).status, 0);
+    const first = exec(container, ['sh', '-ec', 'cd /tmp && exec sh /pkg/install.sh --binary "$1" --sha256 "$2"',
+      'sh', download, sum]);
     assert.equal(first.status, 0, first.stdout + first.stderr);
     assert.match(first.stdout, /not started/);
-    assert.equal(exec(container, ['stat', '-c', '%a %U', '/etc/farseed-relay', '/etc/farseed-relay/relay.toml']).stdout,
-      '700 farseed-relay\n600 farseed-relay\n');
+    assert.equal(exec(container, ['stat', '-c', '%a %U:%G', '/usr/local/bin/farseed-relay',
+      '/etc/systemd/system/farseed-relay.service', '/etc/systemd/system/farseed-relay-agent.service',
+      '/etc/farseed-relay', '/etc/farseed-relay/relay.toml']).stdout,
+      '755 root:root\n644 root:root\n644 root:root\n700 farseed-relay:farseed-relay\n600 farseed-relay:farseed-relay\n');
     assert.match(exec(container, ['cat', '/etc/systemd/system/farseed-relay.service']).stdout, /ExecStartPre=\/usr\/local\/bin\/farseed-relay check-config/);
     const started = install(['--sha256', sum, '--start']);
     assert.equal(started.status, 3, `${distro}: --start with the template still in place must refuse`);
