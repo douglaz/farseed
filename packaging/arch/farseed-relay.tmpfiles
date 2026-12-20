@@ -1,3 +1,5 @@
-# The relay's configuration folder: owner-only (packaging/arch/PKGBUILD).
+# The relay's configuration folder, owner-only, with a relay.toml from the template unless there is
+# one already (packaging/arch/PKGBUILD). systemd does not change the owner of a root-owned file inside
+# another user's folder, so the copy is made with the right owner.
 d /etc/farseed-relay 0700 farseed-relay farseed-relay -
-z /etc/farseed-relay/relay.toml 0600 farseed-relay farseed-relay -
+C /etc/farseed-relay/relay.toml 0600 farseed-relay farseed-relay - /usr/share/farseed-relay/relay.toml.example

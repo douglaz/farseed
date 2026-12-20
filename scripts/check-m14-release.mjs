@@ -439,11 +439,17 @@ BUILD
     farseed-relay licenses | cmp - /usr/share/licenses/farseed-relay/THIRD-PARTY-NOTICES.txt
     id farseed-relay
     stat -c '%a %U %n' /etc/farseed-relay /etc/farseed-relay/relay.toml
-    if runuser -u farseed-relay -- farseed-relay check-config --config /etc/farseed-relay/relay.toml; then exit 1; fi
+    if runuser -u farseed-relay -- farseed-relay check-config --config /etc/farseed-relay/relay.toml 2>/tmp/refused; then exit 1; fi
+    cat /tmp/refused
+    echo '# kept' >>/etc/farseed-relay/relay.toml
+    pacman -U --noconfirm "$package" 2>&1
+    tail -n 1 /etc/farseed-relay/relay.toml
     grep ExecStartPre /usr/lib/systemd/system/farseed-relay.service`, {timeout: 1800000, limits: ['--memory', '12g', '--cpus', '6']});
   assert.match(out, /test result: ok/);
   assert.match(out, new RegExp(`^farseed-relay ${version.replaceAll('.', '\\.')}$`, 'm'));
   assert.match(out, /^700 farseed-relay \/etc\/farseed-relay\n600 farseed-relay \/etc\/farseed-relay\/relay\.toml$/m);
+  assert.match(out, /public key/, 'the relay user reads the template, which is refused for its example keys');
+  assert.match(out, /^# kept$/m, 'installing again keeps relay.toml');
   assert.match(out, /^ExecStartPre=\/usr\/bin\/farseed-relay check-config/m);
   for (const name of ['LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.txt']) {
     assert.ok(out.includes(`/usr/share/licenses/farseed-relay/${name}\n`), `the package holds ${name}`);

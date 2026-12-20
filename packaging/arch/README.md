@@ -2,7 +2,8 @@
 
 `PKGBUILD` builds the relay from the release source archive (`scripts/source-archive.sh`), and
 installs it to `/usr/bin` with the hardened systemd units, the `farseed-relay` system user
-(`farseed-relay.sysusers`) and an owner-only `/etc/farseed-relay` (`farseed-relay.tmpfiles`).
+(`farseed-relay.sysusers`) and an owner-only `/etc/farseed-relay` with a `relay.toml` from the template,
+never replacing one that is there (`farseed-relay.tmpfiles`).
 The repository copy carries `sha256sums=('SKIP')`; `scripts/preflight-release.sh --dry-run` writes
 `dist/release/PKGBUILD` with the archive's SHA-256 filled in, and that is the copy on the release page.
 Put the
