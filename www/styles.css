@@ -267,7 +267,7 @@ button[data-armed] { border-color: var(--warn); color: var(--warn); }
 .health-service { display: inline-flex; align-items: center; gap: 8px; }
 .pill[data-tone="stale"] { opacity: .7; }
 .log-lines { max-height: 60vh; overflow-y: auto; overflow-x: hidden; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; padding: 10px; font-size: .78rem; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
-.switcher-toggle { font: inherit; font-weight: 650; padding: 4px 10px; }
+.switcher-toggle { font: inherit; font-weight: 650; padding: 4px 10px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .switcher-toggle::after { content: " ▾"; }
 .switcher { position: absolute; z-index: 3; inset-inline: 12px; top: 100%; display: grid; gap: 6px; padding: 10px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
 .switcher button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; margin: 0; }

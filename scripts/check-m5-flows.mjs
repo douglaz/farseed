@@ -49,6 +49,12 @@ function flowKit() {
     const broken = [...document.querySelectorAll('button')].filter(button => visible(button) && /^[\p{L}\p{N}]+$/u.test(button.textContent.trim())
       && (() => { const range = document.createRange(); range.selectNodeContents(button); return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size > 1; })());
     check(broken.length === 0, `${label}: a one-word button wraps inside its word: ${broken.map(describe).join(', ')}`);
+    // The header's server switcher stays one line; a long name is shortened, not wrapped.
+    const toggle = document.querySelector('.switcher-toggle');
+    if (toggle && visible(toggle)) {
+      const range = document.createRange(); range.selectNodeContents(toggle);
+      check(new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size === 1, `${label}: the server switcher wraps: ${toggle.textContent}`);
+    }
     const problems = screenProblems();
     check(problems.length === 0, `${label}: ${problems.slice(0, 4).join(', ')}`);
     return current;
