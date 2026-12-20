@@ -1023,3 +1023,32 @@ fn the_binary_carries_its_licence_texts() {
         assert!(text.contains(part), "missing {part}");
     }
 }
+
+/// The platform's own certificate bundle as the connector's trust (on macOS `/etc/ssl/cert.pem`): it
+/// loads, it refuses a relay whose certificate no public authority signed, and the same bundle with
+/// that certificate added reaches the relay.
+#[tokio::test]
+async fn the_platform_bundle_decides_which_relay_is_trusted() {
+    let bundle = match net::system_bundle(net::SYSTEM_BUNDLES) {
+        Ok(bundle) => bundle,
+        Err(error) if cfg!(target_os = "macos") => panic!("{error}"),
+        Err(_) => return, // A Linux host without ca-certificates.
+    };
+    let lab = lab("").await;
+    let url = format!("{}v1/tcp/service.lan/22", lab.url);
+    let platform = net::roots(Some(&bundle)).unwrap();
+    assert!(platform.len() > 50, "only {} roots", platform.len());
+    let refused = net::connect(&url, &Some(Arc::new(platform))).await;
+    let error = refused.err().expect("an unknown authority is refused");
+    assert!(error.contains("UnknownIssuer"), "{error}");
+
+    let extended = lab.ca.with_file_name("extended.pem");
+    let mut pem = std::fs::read(&bundle).unwrap();
+    pem.push(b'\n');
+    pem.extend(std::fs::read(&lab.ca).unwrap());
+    std::fs::write(&extended, pem).unwrap();
+    let roots = net::roots(Some(&extended)).unwrap();
+    net::connect(&url, &Some(Arc::new(roots)))
+        .await
+        .expect("the added certificate is trusted");
+}
