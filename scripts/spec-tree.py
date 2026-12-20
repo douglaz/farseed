@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
-"""Writes spec-tree.sha256: the pinned spec/ commit and the SHA-256 of every file in its tree.
+"""Writes spec-tree.sha256: the pinned spec/ commit and the SHA-256 of each file a release carries.
 
 A release source archive has no git, so build.rs checks spec/ against this file instead of the
-submodule (spec_archive.rs). A checkout's build refuses a manifest naming another commit.
+submodule (spec_archive.rs): it holds exactly these files, unchanged. scripts/source-archive.sh packs
+them from this list. A checkout's build refuses a manifest naming another commit.
 
   python3 scripts/spec-tree.py            rewrite spec-tree.sha256 from the pinned submodule
   python3 scripts/spec-tree.py --check    exit 1 unless spec-tree.sha256 matches it
   python3 scripts/spec-tree.py --check --manifest PATH
 """
 import argparse
+import fnmatch
 import hashlib
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-HEADER = ("# The pinned spec/ tree: its commit and the SHA-256 of each file. Written by\n"
-          "# scripts/spec-tree.py; build.rs checks a source archive's spec/ against it.\n")
+HEADER = ("# The pinned spec/ commit and the SHA-256 of each of its files a source archive carries.\n"
+          "# Written by scripts/spec-tree.py; build.rs checks an archive's spec/ against it.\n")
+# Working records, evidence and tools of the specification's own repository: no build reads them.
+# Every other file is listed, so one added by a later pin is carried and checked by default.
+LEFT_OUT = (".beads/*", ".github/*", ".gitignore", "AGENTS.md", "TASKS.md", "flake.lock", "flake.nix", "lean-01.md",
+            "prototypes/*", "tools/*", "docs/agents/*", "docs/archive/*", "docs/findings/*", "docs/review/*",
+            "docs/design/*.json", "docs/design/*.py", "docs/design/20??-*")
 
 
 def git(*arguments, cwd=ROOT):
@@ -36,6 +43,8 @@ def expected():
     names = sorted(name for name in git("ls-tree", "-r", "--name-only", "HEAD", cwd=spec).splitlines() if name)
     lines = [HEADER, f"commit {pin}\n"]
     for name in names:
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in LEFT_OUT):
+            continue
         lines.append(f"{hashlib.sha256((spec / name).read_bytes()).hexdigest()}  {name}\n")
     return "".join(lines)
 

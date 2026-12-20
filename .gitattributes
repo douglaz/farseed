@@ -1,0 +1,24 @@
+# What the release source archive leaves out (scripts/source-archive.sh): working records, CI and
+# the development lab. It keeps what builds, installs and licenses Farseed, and the user documents.
+# scripts/spec-tree.py says what it leaves out of spec/.
+/.beads export-ignore
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/.gitmodules export-ignore
+/AGENTS.md export-ignore
+/CONTEXT.md export-ignore
+/docs/agents export-ignore
+/docs/internals export-ignore
+/docs/reproduce.md export-ignore
+/docs/spec-*-uptake.md export-ignore
+/tests/*.mjs export-ignore
+/tests/poc-inference export-ignore
+/scripts/* export-ignore
+/scripts/build-web.sh -export-ignore
+/scripts/pair-machine.sh -export-ignore
+/scripts/piper-fp16.py -export-ignore
+/scripts/release-origin.mjs -export-ignore
+/scripts/third_party_notices.py -export-ignore
+/scripts/voice_assets.py -export-ignore
+/scripts/web_preparation.py -export-ignore

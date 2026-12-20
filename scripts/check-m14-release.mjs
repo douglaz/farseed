@@ -14,7 +14,7 @@ import {createHash} from 'node:crypto';
 import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile} from 'node:fs/promises';
 import {get} from 'node:https';
 import {createServer} from 'node:net';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {pass, relayBinary, root, run, withBundleLab} from './bundle-lab.mjs';
 import {checkBundle, inspectOrigin, policy} from './release-origin.mjs';
 
@@ -335,8 +335,9 @@ async function compose() {
   });
 }
 
-// A source archive written twice is the same file, and it builds with no git on PATH; a changed
-// specification file in it fails the build.
+// A source archive written twice is the same file, holds no working record and only the listed
+// specification files, and builds with no git on PATH; a changed or added specification file in it
+// fails the build.
 async function sourceArchive() {
   const scratch = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'm14-archive-'));
   try {
@@ -346,6 +347,11 @@ async function sourceArchive() {
     assert.ok((await readFile(join(scratch, 'a.tar.gz'))).equals(await readFile(join(scratch, 'b.tar.gz'))), 'the archive is deterministic');
     run('tar', ['-xzf', join(scratch, 'a.tar.gz'), '-C', scratch]);
     const tree = join(scratch, `farseed-${version}`);
+    const names = run('tar', ['-tzf', join(scratch, 'a.tar.gz')]).split('\n').map(name => name.slice(`farseed-${version}/`.length));
+    assert.deepEqual(names.filter(name => /(^|\/)(\.beads|\.github|\.git[a-z]*|AGENTS\.md|TASKS\.md)(\/|$)/.test(name)), [], 'no working record is in the archive');
+    assert.deepEqual(names.filter(name => /^spec\/.*[^/]$/.test(name)).sort(),
+      [...(await readFile(join(tree, 'spec-tree.sha256'), 'utf8')).matchAll(/^[0-9a-f]{64} {2}(.+)$/gm)].map(([, name]) => `spec/${name}`).sort(),
+      'spec/ holds exactly the listed files');
     const path = process.env.PATH.split(':').filter(dir => spawnSync('test', ['-x', join(dir, 'git')]).status !== 0).join(':');
     const env = {...process.env, PATH: path, CARGO_TARGET_DIR: join(scratch, 'target')};
     assert.notEqual(spawnSync('sh', ['-c', 'command -v git'], {env}).status, 0, 'git is off PATH');
@@ -354,11 +360,19 @@ async function sourceArchive() {
       assert.equal(built.status, 0, built.stderr.slice(-4000));
     }
     assert.equal(run(join(scratch, 'target/debug/farseed-relay'), ['--version']), `farseed-relay ${version}`);
-    await writeFile(join(tree, 'spec/bundle/inference.toml'), '\n', {flag: 'a'});
-    const tampered = spawnSync('cargo', ['build', '--offline', '--locked', '-p', 'tau-web', '--lib'], {cwd: tree, env, encoding: 'utf8', timeout: 1800000});
-    assert.notEqual(tampered.status, 0, 'a changed spec file must fail the archive build');
-    assert.match(tampered.stderr, /spec\/bundle\/inference\.toml differs from the pinned tree/);
-    pass('the source archive is deterministic, builds the app crate and the relay with no git, and refuses a changed spec file');
+    const refuses = async (name, text, refusal) => {
+      const file = join(tree, name), before = await readFile(file).catch(() => null);
+      await mkdir(dirname(file), {recursive: true});
+      await writeFile(file, text, {flag: 'a'});
+      const tampered = spawnSync('cargo', ['build', '--offline', '--locked', '-p', 'tau-web', '--lib'], {cwd: tree, env, encoding: 'utf8', timeout: 1800000});
+      assert.notEqual(tampered.status, 0, `${name} must fail the archive build`);
+      assert.match(tampered.stderr, refusal);
+      await (before ? writeFile(file, before) : rm(dirname(file), {recursive: true}));
+    };
+    await refuses('spec/bundle/inference.toml', '\n', /spec\/bundle\/inference\.toml differs from the pinned tree/);
+    await refuses('spec/04-security-model.md', '\n', /spec\/04-security-model\.md differs from the pinned tree/);
+    await refuses('spec/.beads/issues.jsonl', '\n', /spec\/\.beads\/issues\.jsonl is not one of the files/);
+    pass('the source archive is deterministic, holds no working record, builds the app crate and the relay with no git, and refuses a changed or added spec file');
   } finally {
     await rm(scratch, {recursive: true, force: true});
   }

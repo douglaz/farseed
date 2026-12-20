@@ -87,7 +87,8 @@ nix --extra-experimental-features 'nix-command flakes' develop .#web --command s
 ```
 
 `dist/served/` is the app, with its `SHA256SUMS`; two builds in the pinned shell are
-byte-identical. The release's source archive builds without `git`.
+byte-identical. The release's source archive builds without `git`; it leaves out the development
+records, lab and checks, which are in the repository.
 
 The full matrix, macOS and the optional voice files included: `docs/install.md`.
 
@@ -146,8 +147,8 @@ relay: new binary, `check-config`, then restart. The contract and the steps: `do
 | `docs/release-runbook.md` | publishing a release: dry run, switch-on, rollback |
 | `docs/release-notes-1.0.md` | what 1.0 is, every security ruling and known limit |
 | `SECURITY.md` | the claim, what a relay sees, how to report a problem |
-| `docs/reproduce.md` | reproducing the browser journey with local fixtures |
-| `docs/internals/README.md` | the harness, its gates and their evidence |
+| `docs/reproduce.md` | reproducing the browser journey with local fixtures (repository only) |
+| `docs/internals/README.md` | the harness, its gates and their evidence (repository only) |
 
 The specification Farseed implements is vendored at `spec/` (`douglaz/farseed-spec`), pinned to an
 exact commit; the build refuses any other tree. This repository claims no conformance to it.

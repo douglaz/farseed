@@ -1,6 +1,6 @@
 //! Building from a release source archive (M14): `spec/` arrives as plain files with no git, so
-//! the build checks it against `spec-tree.sha256`, the pinned tree's recorded content hashes,
-//! instead of the submodule check. `build.rs` and `tests/spec_archive.rs` both compile this file.
+//! the build checks it against `spec-tree.sha256`, the recorded content hash of every pinned file
+//! an archive carries, instead of the submodule check. `build.rs` and `tests/spec_archive.rs` both compile this file.
 //! `scripts/spec-tree.py` writes the manifest from the pinned submodule.
 
 use std::path::Path;
@@ -8,7 +8,7 @@ use std::path::Path;
 /// The manifest, at the repository root.
 pub const MANIFEST: &str = "spec-tree.sha256";
 
-/// The pinned commit and every file of its tree, sorted by path, with its SHA-256.
+/// The pinned commit and every file of it an archive carries, sorted by path, with its SHA-256.
 pub struct Manifest {
     pub commit: String,
     pub files: Vec<(String, String)>,
@@ -85,8 +85,8 @@ pub fn verify(spec: &Path, manifest: &Manifest) -> Result<(), String> {
         .find(|p| listed.binary_search(&p.as_str()).is_err())
     {
         return Err(format!(
-            "spec/{extra} is not in the pinned tree {} ({MANIFEST}), so this build is not \
-             built from it",
+            "spec/{extra} is not one of the files {MANIFEST} lists for the pinned tree {}, so this \
+             build is not built from it",
             manifest.commit
         ));
     }

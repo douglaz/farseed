@@ -28,7 +28,7 @@ Download the files for your host from the `v1.0.0-rc.1` release page once they a
 | `farseed-relay-x86_64-linux`, `farseed-relay-aarch64-linux` | the static relay and connector binary |
 | `farseed-relay-install-1.0.0-rc.1.tar.gz` | `install.sh`, the systemd units, the launchd templates and the `relay.toml` template |
 | `farseed-web-1.0.0-rc.1.tar.gz` | the app, as a `served/` directory with its own `SHA256SUMS` |
-| `farseed-1.0.0-rc.1.tar.gz` | the source, the specification included; it builds without `git` |
+| `farseed-1.0.0-rc.1.tar.gz` | the source, with the text of the specification it follows; it builds without `git` |
 | `PKGBUILD` | the Arch recipe, with the source archive's checksum filled in |
 
 Every block below starts in an empty directory with this:

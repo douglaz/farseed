@@ -70,7 +70,7 @@ fn an_archive_spec_must_match_the_manifest_exactly() {
     assert!(
         verify(&root, &manifest)
             .unwrap_err()
-            .contains("is not in the pinned tree")
+            .contains("is not one of the files")
     );
     std::fs::remove_file(root.join("bundle/extra.toml")).unwrap();
 
@@ -98,6 +98,38 @@ fn the_manifest_grammar_is_strict() {
     ] {
         assert!(parse(&bad).is_err(), "{bad:?}");
     }
+}
+
+/// The committed manifest against the real files it lists: a changed chapter, which no code
+/// compiles in, and a tracker file put back are both refused.
+#[test]
+fn the_committed_manifest_refuses_a_changed_or_added_file() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(repository.join("spec-tree.sha256")).unwrap();
+    let manifest = parse(&text).unwrap();
+    let (root, _) = tree("committed", &[]);
+    for (path, _) in &manifest.files {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::copy(repository.join("spec").join(path), file).unwrap();
+    }
+    verify(&root, &manifest).unwrap();
+
+    let chapter = root.join("04-security-model.md");
+    let original = std::fs::read(&chapter).unwrap();
+    std::fs::write(&chapter, [&original[..], b"\n"].concat()).unwrap();
+    let refusal = verify(&root, &manifest).unwrap_err();
+    assert!(
+        refusal.contains("spec/04-security-model.md differs"),
+        "{refusal}"
+    );
+    std::fs::write(&chapter, original).unwrap();
+
+    std::fs::create_dir(root.join(".beads")).unwrap();
+    std::fs::write(root.join(".beads/issues.jsonl"), "").unwrap();
+    let refusal = verify(&root, &manifest).unwrap_err();
+    assert!(refusal.contains("spec/.beads/issues.jsonl"), "{refusal}");
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

@@ -1,8 +1,9 @@
 #!/bin/sh
 # scripts/source-archive.sh OUT.tar.gz
-# The release source archive: this commit's tracked files with spec/ as plain files, and no git.
-# build.rs then checks spec/ against spec-tree.sha256 instead of the submodule. The archive is
-# deterministic: sorted names, numeric root ownership and the commit's own time.
+# The release source archive: this commit's tracked files, less those .gitattributes marks
+# export-ignore, with the spec/ files spec-tree.sha256 lists as plain files, and no git. build.rs then
+# checks spec/ against that list instead of the submodule. The archive is deterministic: sorted
+# names, numeric root ownership and the commit's own time.
 set -eu
 [ $# -eq 1 ] || { echo "usage: scripts/source-archive.sh OUT.tar.gz" >&2; exit 2; }
 out=$1
@@ -17,7 +18,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 git archive --format=tar --prefix="$prefix/" HEAD | tar -x -C "$work"
 rmdir "$work/$prefix/spec" 2>/dev/null || true
-git -C spec archive --format=tar --prefix="$prefix/spec/" HEAD | tar -x -C "$work"
+sed -n 's/^[0-9a-f]\{64\}  //p' spec-tree.sha256 |
+  xargs -d '\n' git --literal-pathspecs -C spec archive --format=tar --prefix="$prefix/spec/" HEAD -- |
+  tar -x -C "$work"
 tar --sort=name --mtime="@$stamp" --owner=0 --group=0 --numeric-owner --format=gnu \
   -C "$work" -cf - "$prefix" | gzip -9 -n >"$out"
 echo "wrote $out ($prefix, commit $(git rev-parse HEAD))"

@@ -3,7 +3,7 @@
 This is the shortest path to a working setup: the app and the relay on one Docker host with a
 domain name, then your phone paired with one of your Linux servers. Other ways to install are in
 `docs/install.md`. To reproduce the browser journey with local fixtures instead, see
-`docs/reproduce.md`.
+`docs/reproduce.md` in the repository.
 
 ## Before you start
 
