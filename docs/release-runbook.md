@@ -174,8 +174,9 @@ images, and the whole Arch package built by `makepkg` with the relay's tests and
 `pacman` (`scripts/check-m14-release.mjs --kept-files`, several minutes, with downloads from the
 Arch mirrors and crates.io). The install matrix follows (`scripts/check-m14-release.mjs`: Debian,
 Ubuntu and Arch containers, Docker Compose on loopback, a pairing through each relay), and the files
-must still match `SHA256SUMS` after it. Last, it prints the switch-on checklist below. It creates no tag, pushes nothing and contacts no live relay,
-provider or registry. Keep its output: the artifact list with checksums is what a release publishes.
+must still match `SHA256SUMS` after it. Last, it prints the switch-on checklist below. It creates no
+tag, pushes nothing and contacts no live relay or provider. Keep its output: the artifact list with
+checksums is what a release publishes.
 
 The release carries no voice files. An operator adds them as `docs/install.md` ("Voice") describes. A
 host that distributes them also distributes eSpeak NG (GPL-3.0-or-later), so its source archive and
