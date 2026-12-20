@@ -31,6 +31,23 @@ and `FARSEED_BIND` control those bindings. For ARM64, set
 `FARSEED_RELAY_BINARY=dist/release/farseed-relay-aarch64-linux` in `.env`. The `relay-check`
 service builds the image used by both relay services.
 
+To use a certificate you already have, or to add the renting and credit settings
+(`poc-defaults.json`, `docs/install.md`), mount them into the app with a `compose.override.yaml`
+beside `compose.yaml`; keep only the lines you need:
+
+```yaml
+services:
+  app:
+    volumes:
+      - ./certs:/certs:ro                                             # cert.pem and key.pem
+      - ./poc-defaults.json:/srv/farseed/poc-defaults.json:ro
+```
+
+For the certificate, also set `FARSEED_TLS=/certs/cert.pem /certs/key.pem` in `.env`. Compose reads
+`compose.override.yaml` by itself unless `.env` sets `COMPOSE_FILE`; then add it to that list, as in
+`COMPOSE_FILE=compose.yaml:compose.voice.yaml:compose.override.yaml`. Run
+`docker compose up -d app` after a change.
+
 The images hold no voice files, and the app works in text without them. To add voice, prepare
 `dist/voice/` (`voice/README.md`), put this in `.env` and run `docker compose up -d app`:
 

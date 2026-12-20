@@ -130,6 +130,37 @@ The phone's `[[client]]` entry is under **Relay access for this phone** on the s
 `sh pair-machine.sh --check --relay wss://relay.example.org/ --target home-lab:22` changes nothing
 and checks the server's side, including the TLS connection to the relay and its clock.
 
+## A rented server
+
+A server rented in the app gets its address only when the provider hands it over, after payment and
+readiness, so your relay learns it then. On the server's work screen in the app, read the phone's
+**Relay AUTH public key** (under **Public keys & access**, and on the payment screen) and the
+server's address (**Connection details**: "Connect to 198.51.100.20 on port 22"). Add both to
+`relay.toml`: the address to this phone's `[[client]]` entry, which you add if the phone has none
+yet, and a route the relay dials itself:
+
+```toml
+[[client]]
+pubkey = "<the phone's relay AUTH public key>"
+destinations = ["198.51.100.20:22"]   # add to the list if the entry already exists
+
+[[direct]]
+target = "198.51.100.20:22"
+```
+
+Then check the file and restart the relay:
+
+```sh
+sudo -u farseed-relay farseed-relay check-config --config /etc/farseed-relay/relay.toml &&
+  sudo systemctl restart farseed-relay
+```
+
+With Docker Compose: `docker compose run --rm relay-check && docker compose restart relay`. The app
+goes on with setup once the relay lets the phone through; until then it names what the relay
+refused and offers the entry to copy. A deployment that sets `relay_key`
+in `poc-defaults.json` gives every phone the same relay key, so its one `[[client]]` entry is the
+one to extend.
+
 ## When the page can't connect
 
 [Troubleshooting](troubleshooting.md) lists every failure the page names, with its cause and next step.

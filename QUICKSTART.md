@@ -61,9 +61,13 @@ behind home Wi-Fi or NAT, choose **Behind home Wi-Fi / NAT** instead and follow
 2. Tap **Copy pairing command** and run it on your server, from a trusted console, as the login
    Farseed should use. It is a POSIX `sh` script fetched at a pinned commit and checked by SHA-256
    before it runs; it adds one tagged line to `authorized_keys` and changes nothing else.
-3. Paste the code it prints into **Paste pairing code**.
-4. Open **Relay access for this phone** and tap **Copy relay entry**: a `[[client]]` entry with
-   this phone's key and your server as its destination. In `relay.toml` on the Docker host, set
+3. Paste the code it prints into **Paste pairing code**. When the command added this phone's key,
+   the app moves on by itself to **Confirm your server**; otherwise check what it read and tap
+   **Continue**.
+4. Before you connect, let the relay in on this phone. Tap **← Back**, open **Relay access for this
+   phone** and tap **Copy relay entry**: a `[[client]]` entry with this phone's key and your server
+   as its destination. (If you skip this, **Connect server** stops with "Your relay does not know
+   this phone yet." and offers the same entry to copy.) In `relay.toml` on the Docker host, set
    `url` to `wss://farseed.example.org/relay/`, replace the example `[[client]]` entry with the one
    you copied, and replace the `[[agent]]` entry with a route to the same server:
 
@@ -81,8 +85,10 @@ behind home Wi-Fi or NAT, choose **Behind home Wi-Fi / NAT** instead and follow
    It runs the configuration check first and starts the relay only if `relay.toml` passes;
    `docker compose run --rm relay-check` names the first problem. After a later change to
    `relay.toml`, run `docker compose run --rm relay-check && docker compose restart relay`.
-5. Check that the server identity (Ed25519 fingerprint) matches what the script printed, and tap
-   **Continue**. Confirm the server, and its live health card appears.
+5. Tap **Continue** to come back to **Confirm your server**. Open **Technical details** and check
+   that the Ed25519 fingerprint matches what the script printed. Keep or change the suggested
+   name, say whether strangers will use it, tick the two approvals and tap **Connect server**. It
+   signs in once to check the server, saves it, and its live health card appears.
 
 If anything fails, the page names the problem in plain words; every case is in
 `docs/troubleshooting.md`. `sh pair-machine.sh --check` on the server checks its side without
@@ -99,5 +105,7 @@ freed by hand first: the server's health card gives a command that lists the lar
 ## Next
 
 - Add a second phone or computer: **Devices** in the app.
+- Rent servers or use prepaid credit: put `poc-defaults.json` beside the app (`docs/install.md`),
+  then add each rented server to your relay (`docs/open-relay.md`, "A rented server").
 - Upgrade later: `docs/upgrade.md` (new binary, `check-config`, restart).
 - What is and is not protected: `SECURITY.md`; known limits: `docs/release-notes-1.0.md`.

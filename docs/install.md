@@ -139,8 +139,26 @@ sudo install -m 0755 farseed-1.0.0-rc.1/target/release/farseed-relay /usr/local/
 The launchd templates in `farseed-relay-install-1.0.0-rc.1/relay/`, `com.farseed.relay.plist` (the
 relay) and `com.farseed.relay-agent.plist` (a connector for a server behind NAT), say where the
 key, the configuration and the binary go, and how to load them with `launchctl bootstrap system`.
-The relay and connector use the dedicated `_farseedrelay` account. Create it before loading the
-templates and give it access to the owner-only configuration directory (mode 0700). The
+The relay and connector use the dedicated `_farseedrelay` account. Create it, its configuration
+folder (owner-only, mode 0700) and its log files before loading the templates. Pick an ID below 500
+that `dscl . -list /Users UniqueID` and `dscl . -list /Groups PrimaryGroupID` do not show yet (480
+here):
+
+```sh
+sudo dscl . -create /Groups/_farseedrelay PrimaryGroupID 480
+sudo dscl . -create /Users/_farseedrelay UniqueID 480
+sudo dscl . -create /Users/_farseedrelay PrimaryGroupID 480
+sudo dscl . -create /Users/_farseedrelay UserShell /usr/bin/false
+sudo dscl . -create /Users/_farseedrelay NFSHomeDirectory /var/empty
+sudo dscl . -create /Users/_farseedrelay IsHidden 1
+sudo install -d -m 0700 -o _farseedrelay -g _farseedrelay /usr/local/etc/farseed-relay
+sudo install -d -m 0755 /usr/local/var/log
+sudo install -m 0640 -o _farseedrelay -g _farseedrelay /dev/null /usr/local/var/log/farseed-relay.log
+sudo install -m 0640 -o _farseedrelay -g _farseedrelay /dev/null /usr/local/var/log/farseed-relay-agent.log
+```
+
+Put `relay.toml` and its TLS files, or the connector's key, in `/usr/local/etc/farseed-relay` owned
+by `_farseedrelay`. The
 connector trusts macOS's certificate bundle (`/etc/ssl/cert.pem`); for a private certificate
 authority, give `--ca-file <pem>`. Without either, it stops with that hint instead of guessing.
 
@@ -170,6 +188,30 @@ web host must send"), above all the content policy as a response header. Templat
 `packaging/web/Caddyfile.example` and `packaging/web/nginx.conf.example`. Then check the live origin
 read-only, from the unpacked source archive, with Node:
 `node scripts/release-origin.mjs url https://farseed.example.org/ --bundle ../served`.
+
+## Renting a server and prepaid credit: `poc-defaults.json`
+
+Renting a server and prepaid AI credit read their services from `poc-defaults.json`, a file you put
+beside the app's `index.html`. Without it the app still pairs your own servers and uses your own AI
+key, but renting says "The provider is not configured. Deployment defaults are missing or invalid."
+All five fields are required, and everything in the file is public:
+
+```json
+{
+  "provider_origin": "https://provider.example.org",
+  "relay_url": "wss://farseed.example.org/relay/",
+  "chat_endpoint": "https://credit.example.org/v1/chat/completions",
+  "model": "example-model",
+  "topup_sat": 1000
+}
+```
+
+`provider_origin` is the server provider's API origin (HTTPS, no path), `relay_url` the relay the
+app fills in for rented and paired servers, `chat_endpoint` and `model` the prepaid-credit AI
+service, and `topup_sat` the suggested top-up (100 to 5,000 sat). The exact rules are in
+[Deployment defaults](inference-credit.md#deployment-defaults). On a static host, copy the file into
+the served directory. With Docker Compose, mount it into the app (`packaging/docker/README.md`).
+Each rented server then needs a route on your relay: [A rented server](open-relay.md#a-rented-server).
 
 ## Voice (optional)
 
