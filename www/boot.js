@@ -182,6 +182,8 @@ const unlockNow = performance.now.bind(performance);
 let unlockPageMarks = null;
 const goalOutcomes = new Map();
 const creditGoalDrafts = new Map();
+// A chat request's edits before Start, by machine: {request, text}.
+const requestDrafts = new Map();
 const creditTemplateDrafts = new Map();
 const goalTemplateDrafts = new Map();
 const setupDrafts = new Map();
@@ -4015,6 +4017,7 @@ const clearPocInputs = () => {
   $('provider-key').value = '';
   $('provider-email-address').value = '';
   creditGoalDrafts.clear();
+  requestDrafts.clear();
   creditTemplateDrafts.clear();
   goalTemplateDrafts.clear();
   setupDrafts.clear();
@@ -4060,7 +4063,18 @@ const templateControls = (parent, template, draft) => {
 const startInputs = (row, machine, initialGoal = '', documentSource = true, creditMode = false, templates = [], defaultTemplateSelected = false, controlCenterStarted = false) => {
   const goal = document.createElement('textarea'); if (creditMode) goal.dataset.creditGoal = machine; goal.dataset.startGoal = machine;
   const suggested = workspace.goalFor(machine);
+  const request = workspace.requestFor(machine);
   goal.setAttribute('aria-label', 'Goal before Start session');
+  if (request !== undefined) {
+    // The chat's request, as the user wrote it, to edit before Start.
+    const edited = requestDrafts.get(machine);
+    goal.value = edited?.request === request ? edited.text : request;
+    goal.addEventListener('input', () => requestDrafts.set(machine, {request, text: goal.value}));
+    const label = document.createElement('label');
+    label.append(document.createTextNode('Your goal, from the chat. Edit it before you start:'), goal);
+    row.append(label);
+    return () => ({goal: goal.value, document_source: null});
+  }
   goal.value = suggested ?? creditGoalDrafts.get(machine) ?? initialGoal;
   if (suggested !== undefined) {
     goal.readOnly = true;

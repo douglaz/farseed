@@ -162,6 +162,8 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   let report = {};
   // The transcript lives in page memory only: never the journal. Lock clears it.
   let transcript = [];
+  // Where the request behind the next opened card begins: the user's lines since the last one.
+  let requestFrom = 0;
   let pendingTurn = null;
   let active = null;          // 'credit' | 'own' once a turn has answered
   let activating = null;      // 'credit' | 'own' while the connection test runs
@@ -369,8 +371,12 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     proposal = null;
     render();
     const machine = payload?.machine;
+    const request = transcript.slice(Math.min(requestFrom, transcript.length)).filter(message => message.role === 'user')
+      .map(message => message.text.trim()).filter(Boolean).join('\n');
+    requestFrom = transcript.length;
     if (action === 'add_credit') workspace.openTopUp();
-    else if (action === 'rent_server') workspace.startPath('rent');
+    else if (action === 'rent_server') workspace.startPath('rent', request);
+    else if (action === 'open_server' && workspace.hasServer(machine)) workspace.openWithRequest(machine, request);
     else if (action === 'pair_server') workspace.startPath('pair');
     else if (action === 'enter_secret') openProtectedField();
     else if ((action === 'open_server' || action === 'remove_server') && workspace.hasServer(machine)) workspace.showServer(machine);
@@ -557,6 +563,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
 
   function clear() {
     transcript = [];
+    requestFrom = 0;
     pendingTurn = null;
     active = activating = null;
     creditAsked = ownAsked = false;

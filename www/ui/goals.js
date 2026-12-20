@@ -26,6 +26,8 @@ export const goalAction = text => Object.keys(openings).find(action => typeof te
 const withExtra = (text, extra) => `${text}${extra ? '\n\nAdditional instructions: ' + extra : ''}`;
 
 export function goalText(action, selected, extra) {
+  // What the user asked for in the chat, as they wrote it: shown in an editable box before Start.
+  if (action === 'request') return extra;
   if (action === 'repair') {
     return 'Diagnose broken services or configuration after an update or edit. Inspect service state, recent logs and configuration with read-only commands first. Read /etc/os-release, then look for missing binaries (command -v, then ~/.local/bin), corrupted configuration and inactive or broken service units. Explain the cause and propose the smallest fix. Ask me to approve the exact change and any restart before applying either. If I approve, preserve a recoverable copy of any changed configuration, apply the fix, restart only the affected service and verify its health. Repair only the broken tools: leave healthy tools, user data and existing backups alone, and prefer restoring the newest valid backup over writing new settings. Report what was changed and what the checks found.\n\n' + recipeGuidance('repair', selected);
   }

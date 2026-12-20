@@ -194,6 +194,60 @@ const scenarios = {
     expect('ai-credit', 'purchased machine resumes at AI credit');
   },
 
+  // What the user asks in the chat becomes the suggested goal, editable, for the server it leads to.
+  chatRequest({q, send, base, expect, check, tap, posted, message, backToHome, visible, pin}) {
+    const saved = {machine: 'paired-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')};
+    const report = {...base(), poc_configuration: {key_set: true, configuration: {endpoint: 'https://ai.example/v1/chat/completions', model: 'm'}},
+      poc_targets: [saved]};
+    send(report);
+    expect('ai-chat', 'own AI opens the conversation');
+    const turns = () => posted().map(item => item?.conversation ?? item?.request?.conversation).filter(Boolean);
+    const answer = ok => message({conversation: {request: turns().at(-1).request, ok: {speak: 'Fine.', proposed_action: null, card_payload: null, ...ok}, source: 'own'}});
+    answer({speak: 'What do you want to set up?'});
+    const say = (text, ok) => {
+      q('#v1-text').value = text;
+      tap('#v1-send');
+      answer(ok);
+    };
+    say('My disk is full.', {});
+    say('Find what fills it and free some space.', {proposed_action: 'open_server', card_payload: {machine: 'paired-a'}});
+    tap('#v1-proposal-open');
+    expect('installing', 'the saved server opens on its work');
+    const box = () => q('[data-start-goal="paired-a"]');
+    check(visible(box()) && !box().readOnly && box().value === 'My disk is full.\nFind what fills it and free some space.',
+      `the request is the saved server's goal, editable: ${box()?.value}`);
+    box().value = 'Find what fills the disk.';
+    box().dispatchEvent(new Event('input', {bubbles: true}));
+    send(report);
+    check(box().value === 'Find what fills the disk.', 'an edit survives the next report');
+    tap('[data-m2-start]');
+    const bind = posted().map(item => item?.poc_bind ?? item?.request?.poc_bind).filter(Boolean).at(-1);
+    check(bind?.machine === 'paired-a' && bind.goal === 'Find what fills the disk.' && bind.document_source === null, `Start sends the edited goal: ${JSON.stringify(bind)}`);
+    // A rental from the chat: the order screen says the request is the goal, and the handed-over server starts with it.
+    send(report);
+    backToHome('saved server');
+    tap('#v1-open-ai');
+    expect('ai-chat', 'back to the chat');
+    say('Rent a small server for a PostgreSQL database with a daily backup.', {proposed_action: 'rent_server'});
+    tap('#v1-proposal-open');
+    expect('rent-server', 'the rental opens');
+    check(q('#m4-bundle-summary').previousElementSibling.textContent === 'Your goal, from the chat' && !visible(q('#m4-edit-bundle'))
+      && q('#m4-bundle-summary').textContent.includes('PostgreSQL'), 'the order screen names the request instead of the bundle');
+    tap('#m4-back');
+    expect('ai-chat', 'Back from the rental returns to the chat');
+    tap('#v1-chat-typed');
+    expect('home', 'step-by-step screens');
+    send({...report, procurement: {phase: 'payment_readiness', machine: 'rented-b', vm_id: 7, payment: {id: 8, vm_id: 7, is_paid: false,
+      expires: new Date(Date.now() + 900000).toISOString(), amount: 100000, tax: 0, processing_fee: 0, currency: 'BTC', data: {lightning: 'lnbc1000synthetic'}}}});
+    tap('[data-machine-name="rented-b"]');
+    expect('rent-pay', 'the rental waits for payment');
+    send({...report, procurement: {phase: 'handed_off', machine: 'rented-b'}, poc_targets: [saved, {...saved, machine: 'rented-b', host: '192.0.2.10'}]});
+    expect('installing', 'the handed-over server goes to its work');
+    const rented = q('[data-start-goal="rented-b"]');
+    check(visible(rented) && !rented.readOnly && rented.value === 'Rent a small server for a PostgreSQL database with a daily backup.',
+      `the rented server's goal is the request, editable: ${rented?.value}`);
+  },
+
   // AI credit: a pending invoice's QR, then payment advances to setup by itself.
   creditPending({q, send, base, expect, check, tap, expiry, visible}) {
     const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}]};

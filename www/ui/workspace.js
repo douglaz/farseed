@@ -303,6 +303,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let machine;
   let path;
   let draft;
+  // The chat's request for a server it leads to; it becomes that server's suggested goal.
+  let chatRequest;
   let startAttempt;
   let enrollment;
   let pendingRoute;
@@ -355,6 +357,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
   const draftGoal = () => draft && draft.machine === machine ? goalText(draft.action, draft.tools, draft.extra) : undefined;
+  const requestFor = name => draft?.machine === name && draft.action === 'request' && !work(name).session ? draft.extra : undefined;
   const funded = () => report.credit?.can_start || report.poc_configuration?.key_set;
   const waiting = () => waitingStates.includes(report.lifecycle_state);
   const purchase = () => report.procurement ?? {};
@@ -513,6 +516,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     gateFlow = null;
     machine = undefined;
     draft = undefined;
+    chatRequest = undefined;
     startAttempt = undefined;
     topUp = false;
     restoringInference = false;
@@ -1084,7 +1088,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       } else if (view === 'rent-pay') {
         if (purchase().phase === 'handed_off' && purchase().machine) {
           machine = purchase().machine;
-          draft ??= {action: 'bundle', machine, tools: selectTools(), extra: custom.value.trim()};
+          draft ??= chatRequest ? {action: 'request', machine, tools: [], extra: chatRequest}
+            : {action: 'bundle', machine, tools: selectTools(), extra: custom.value.trim()};
+          chatRequest = undefined;
           view = funded() ? 'installing' : 'ai-credit';
         } else {
           catalogueRequested = false;
@@ -1148,6 +1154,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
 
   function renderBundle() {
     const selected = selectTools();
+    // A rental the chat asked for is set up for that request, not the bundle: the row says so.
+    id('m4-bundle-summary').previousElementSibling.textContent = chatRequest ? 'Your goal, from the chat' : 'Standard AI Bundle';
+    id('m4-edit-bundle').hidden = Boolean(chatRequest);
+    if (chatRequest) {
+      id('m4-bundle-summary').textContent = `“${chatRequest.length > 140 ? chatRequest.slice(0, 139) + '…' : chatRequest}” You can edit it once the server is ready.`;
+      return;
+    }
     id('m4-bundle-summary').textContent = selected[0]?.id === 'hermes'
       ? ['Hermes (default)', selected.length > 1 && `${selected.length - 1} more tools`].filter(Boolean).join(' + ')
       : selected.map(tool => tool.name).join(', ');
@@ -2117,7 +2130,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m2-plan-approvals').textContent = waiting() ? 'Checking saved work after an interruption…'
       : machine ? machine : '';
     const goal = session?.goal?.text ?? draftGoal() ?? latest?.goal;
-    id('m2-plan-goal').hidden = !goal;
+    // A request from the chat is shown in its own editable box below.
+    id('m2-plan-goal').hidden = !goal || (!session && requestFor(machine) !== undefined);
     id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
     const rows = id('m2-progress').children;
     rows[1].firstChild.textContent = ({repair: 'Repair ', backup: 'Back up ', restore: 'Restore '})[action] ?? 'Install ';
@@ -2377,7 +2391,21 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     go(next) { if (ready) go(next); },
     gateFlow: () => gateFlow,
     setGateFlow(flow) { gateFlow = flow; },
-    startPath: next => start(next),
+    // A chat's request goes with the path it opens: a rented server gets it as its first goal.
+    startPath(next, request) {
+      start(next);
+      if (!ready || next !== 'rent' || !request) return;
+      chatRequest = request;
+      refresh();
+    },
+    // A saved server opened from the chat with a request: its work screen, with that goal to edit.
+    openWithRequest(name, request) {
+      if (!ready || !target(name)) return;
+      showServer(name);
+      if (!request || work(name).session) return;
+      draft = {action: 'request', machine: name, tools: [], extra: request};
+      prepareWork();
+    },
     hasServer: name => Boolean(target(name)) && !removed(name),
     showServer(name) { if (ready && target(name)) showServer(name); },
     openTopUp() {
@@ -2429,7 +2457,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       view = 'installing';
     },
     goalFor(name) {
-      return draft?.machine === name && !work(name).session ? draftGoal() : undefined;
+      return draft?.machine === name && draft.action !== 'request' && !work(name).session ? draftGoal() : undefined;
     },
+    requestFor: name => requestFor(name),
   };
 }
