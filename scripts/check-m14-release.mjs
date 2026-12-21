@@ -582,7 +582,7 @@ async function releaseDocs() {
   for (const link of ['QUICKSTART.md', 'docs/install.md', 'docs/upgrade.md', 'SECURITY.md', 'docs/release-notes-1.0.md']) {
     assert.ok(readme.includes(link), `README.md links ${link}`);
   }
-  assert.match(await readFile(join(root, 'CHANGELOG.md'), 'utf8'), new RegExp(`^## ${version.replaceAll('.', '\\.')} `, 'm'),
+  assert.match(await readFile(join(root, 'CHANGELOG.md'), 'utf8'), new RegExp(`^## ${version.replaceAll('.', '\\.')}(?: |$)`, 'm'),
     `CHANGELOG.md has a section for ${version}`);
   assert.match(await readFile(join(root, 'SECURITY.md'), 'utf8'), /private/i, 'SECURITY.md says how to report privately');
   const journal = (await readFile(join(root, 'src/store/journal.rs'), 'utf8')).match(/JOURNAL_VERSION: u64 = (\d+);/)[1];
