@@ -108,6 +108,7 @@ await withBundleLab('m13-onboarding', async lab => {
   // 1. The acceptance journey: a fresh profile, the gate's link, one command, one paste, Connect.
   const serve = ['--public-relay-url', relay.url, ...(quick ? ['--no-build'] : [])];
   const {page, keys, waited: toCommand} = await lab.openPage(alpha, '1', {gate: true, serve});
+  await page.call('Page.bringToFront', {}, page.sessionId);
   // openPage typed the passphrase twice and tapped Create, the backup question, Skip and the gate link.
   let taps = 6;
   const tap = selector => { taps++; return page.tap(selector); };
@@ -448,7 +449,7 @@ await withBundleLab('m13-onboarding', async lab => {
   await page.tap('#m13-health-next [data-next-action=repair]');
   await wait("document.querySelector('#m12-access').open && document.querySelector('#m12-repair-code').getClientRects().length > 0",
     'Pair again did not open the re-pair step');
-  assert.equal(await page.evaluate('document.activeElement?.id'), 'm12-repair-code', 'Pair again moves focus to the code field');
+  await wait("document.activeElement?.id === 'm12-repair-code'", 'Pair again did not focus the code field', 3000);
   mapped('host key changed', 'health card: host-key, Pair again opens the re-pair step');
   pass('a changed host key is refused, named, and leads to re-pairing');
 

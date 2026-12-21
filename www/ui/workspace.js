@@ -880,7 +880,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     } else if (action === 'repair') {
       id('m12-access').open = true;
       id('m12-repair-open').click();
-      id('m12-repair-code').focus();
     } else if (action === 'relay-check') openRelayCheck(target(machine)?.relay);
     else if (action === 'copy-details') copy(detailsText(found), id('m13-health-status'), 'Copy failed.');
   }
@@ -1390,9 +1389,18 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     render();
   });
   id('m12-repair-open').addEventListener('click', () => {
-    repairing = {machine};
+    const attempt = {machine};
+    repairing = attempt;
     accessNotes.delete(machine);
     render();
+    const field = id('m12-repair-code');
+    const previous = document.activeElement;
+    field.focus();
+    // Opening the details and revealing the field can take a frame in the browser.
+    requestAnimationFrame(() => {
+      if (repairing === attempt && view === 'machine-detail' && id('m12-access').open
+        && (document.activeElement === previous || document.activeElement === body)) field.focus();
+    });
   });
   id('m12-repair-check').addEventListener('click', () => {
     const saved = target(machine);
