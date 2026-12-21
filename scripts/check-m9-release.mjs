@@ -75,9 +75,12 @@ async function preflight(closing) {
   const lines = output.split('\n').filter(line => /^(==|PASS|FAIL|  FAIL|  note)/.test(line));
   console.log(lines.map(line => `  preflight | ${line}`).join('\n'));
   assert.equal(status, 0, output.slice(-4000));
-  assert.equal(lines.filter(line => line.startsWith('== ')).length, 10, 'every step ran');
+  assert.equal(lines.filter(line => line.startsWith('== ')).length, 12, 'every step ran');
+  for (const step of ['paid pass refusals and vault recovery', 'paid rental review and handover']) {
+    assert.ok(lines.includes('PASS ' + step), step);
+  }
   assert.ok(lines.at(-1).startsWith('PASS preflight: ') && !lines.some(line => line.includes('FAIL')), 'every step passed');
-  pass('preflight-release.sh: build, absence, policy, local paths, dependency graph, relay template, bundle, host headers, licence notices and tracked-file scan');
+  pass('preflight-release.sh: build, absence, policy, local paths, dependency graph, relay template, bundle, host headers, licence notices, paid passes, rental review and tracked-file scan');
 }
 
 // Each rule on its own: a host that breaks one header is refused for that header and nothing else.
