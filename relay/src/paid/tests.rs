@@ -1,0 +1,86 @@
+use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+const URL: &str = "wss://relay.example/";
+const HOST: &str = "8.8.8.8";
+struct Lab(AtomicBool);
+impl Invoices for Lab {
+    async fn issue(&self, sats: u64) -> Result<(String, String), ()> {
+        assert_eq!(sats, 100);
+        Ok(("hash".into(), "invoice".into()))
+    }
+    async fn settlement(&self, hash: &str, sats: u64) -> Result<Option<u64>, ()> {
+        assert_eq!((hash, sats), ("hash", 100));
+        Ok(self.0.load(Ordering::Relaxed).then(auth::now))
+    }
+}
+#[tokio::test]
+async fn purchase_refusals_and_revocation() {
+    let dir = std::env::temp_dir().join(auth::challenge());
+    std::fs::create_dir(&dir).unwrap();
+    let cfg = Settings {
+        price_sat: 100,
+        length_secs: 3600,
+        state_dir: dir.clone(),
+        inventory_file: dir.join("inventory"),
+        lnd_host: String::new(),
+        lnd_port: 0,
+        certificate_file: PathBuf::new(),
+        macaroon_file: PathBuf::new(),
+    };
+    std::fs::write(
+        &cfg.inventory_file,
+        json!({"valid_until":auth::now()+7200,"own":["8.8.4.4"],"environment":["9.9.9.0/24"]})
+            .to_string(),
+    )
+    .unwrap();
+    let relay = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
+    let key = auth::Secret::generate();
+    let pk = key.public_hex();
+    let sign = |args| key.auth(URL, "pass-control-v1", args);
+    let allowed = |host| relay.state.lock().unwrap().allowed(&pk, host, auth::now());
+    assert_eq!(allowed(HOST), Err(Refusal::Pass));
+    let terms = relay.terms().to_string();
+    let buy = sign(vec!["pass", "buy", &terms]);
+    assert_eq!(relay.action(URL, buy.clone()).await.unwrap().0, 402);
+    assert_eq!(allowed(HOST), Err(Refusal::Pass));
+    let record = sign(vec!["pass", "record", HOST]);
+    assert!(relay.action(URL, record.clone()).await.is_err());
+    relay.invoices.0.store(true, Ordering::Relaxed);
+    assert_eq!(relay.action(URL, buy).await.unwrap().1["status"], "active");
+    assert_eq!(allowed(HOST), Err(Refusal::Destination));
+    let mut invalid = record.clone();
+    invalid["sig"] = Value::Null;
+    assert!(relay.action(URL, invalid.clone()).await.is_err());
+    let other = auth::Secret::generate();
+    invalid["sig"] =
+        other.auth(URL, "pass-control-v1", vec!["pass", "record", HOST])["sig"].clone();
+    assert!(relay.action(URL, invalid).await.is_err());
+    let private = std::net::Ipv4Addr::from([10, 1, 2, 3]).to_string();
+    for host in [private.as_str(), "8.8.4.4", "169.254.169.254"] {
+        assert!(
+            relay
+                .action(URL, sign(vec!["pass", "record", host]))
+                .await
+                .is_err()
+        )
+    }
+    relay.action(URL, record.clone()).await.unwrap();
+    let expires = allowed(HOST).unwrap();
+    assert_eq!(
+        relay.state.lock().unwrap().allowed(&pk, HOST, expires),
+        Err(Refusal::Pass)
+    );
+    assert_eq!(allowed("8.8.4.4"), Err(Refusal::Destination));
+    let stop = relay.terminated(&pk, HOST);
+    tokio::pin!(stop);
+    tokio::select! {_=&mut stop=>panic!("live pass stopped"),_=tokio::task::yield_now()=>{}}
+    relay
+        .action(URL, sign(vec!["pass", "revoke"]))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), stop)
+        .await
+        .unwrap();
+    assert_eq!(allowed(HOST), Err(Refusal::Pass));
+    assert!(relay.action(URL, record).await.is_err());
+}

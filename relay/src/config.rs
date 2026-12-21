@@ -108,6 +108,7 @@ pub fn owner_only(path: &Path) -> Result<std::fs::File, String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    paid: Option<crate::paid::Settings>,
     url: String,
     listen: SocketAddr,
     tls_cert: Option<PathBuf>,
@@ -189,6 +190,7 @@ pub struct Tls {
 
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) paid: Option<crate::paid::Settings>,
     pub url: String,
     /// The URL's path, `/…/`: every request path must start with it.
     pub prefix: String,
@@ -282,6 +284,10 @@ impl Config {
             crate::net::acceptor(&tls.cert, &tls.key).map_err(|e| format!(
                 "tls_cert and tls_key: {e}. Check that the relay user can read both PEM files and that the key matches the certificate."
             ))?;
+        }
+        if let Some(paid) = &self.paid {
+            paid.check()?;
+            return Ok("paid relay with TLS".into());
         }
         if self.clients.is_empty() {
             return Err(
@@ -414,7 +420,19 @@ impl Config {
             }
             agents.push(Agent { pubkey, targets });
         }
+        if file.paid.is_some()
+            && (tls.is_none()
+                || prefix != "/"
+                || url != url.to_ascii_lowercase()
+                || url.ends_with(":443/")
+                || !clients.is_empty()
+                || !direct.is_empty()
+                || !agents.is_empty())
+        {
+            return Err("paid mode requires a dedicated TLS origin without legacy routes".into());
+        }
         Ok(Config {
+            paid: file.paid,
             url,
             prefix,
             listen: file.listen,

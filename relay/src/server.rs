@@ -129,6 +129,7 @@ struct State {
 }
 
 pub struct Relay {
+    paid: Option<crate::paid::Paid>,
     config: Config,
     state: Mutex<State>,
     registration: Notify,
@@ -190,12 +191,22 @@ fn is_health_check(head: &[u8], prefix: &str) -> bool {
 }
 
 /// Answers a health check and returns `None`, or returns the stream with its request unread.
-async fn answer_health(mut stream: Box<dyn Io>, prefix: &str) -> Option<Box<dyn Io>> {
+async fn answer_health(
+    mut stream: Box<dyn Io>,
+    prefix: &str,
+    relay: &Relay,
+) -> Option<Box<dyn Io>> {
     let mut head = Vec::new();
     while !head.windows(4).any(|end| end == b"\r\n\r\n") {
         if head.len() >= HEAD_LIMIT || stream.read_buf(&mut head).await.ok()? == 0 {
             return None;
         }
+    }
+    if let Some(paid) = &relay.paid
+        && head.starts_with(b"POST /pass HTTP/1.1\r\n")
+    {
+        paid.http(&mut stream, &relay.config.url, &head).await;
+        return None;
     }
     if is_health_check(&head, prefix) {
         let _ = stream
@@ -277,15 +288,29 @@ impl Relay {
             config.url = format!("wss://{address}/");
         }
         let relay = Arc::new(Relay {
+            paid: config
+                .paid
+                .as_ref()
+                .map(crate::paid::Paid::open)
+                .transpose()?,
             config,
             state: Mutex::default(),
             registration: Notify::new(),
         });
         let serving = relay.clone();
         let task = tokio::spawn(async move {
+            let maintenance = async {
+                if let Some(paid) = &serving.paid {
+                    paid.reconcile().await
+                }
+                std::future::pending::<()>().await
+            };
+            tokio::pin!(maintenance);
             let handshakes = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED));
             loop {
-                let Ok((tcp, _)) = listener.accept().await else {
+                let incoming =
+                    tokio::select! { result=listener.accept()=>result, _=&mut maintenance=>break };
+                let Ok((tcp, _)) = incoming else {
                     // Out of file descriptors, for one: wait for sessions to end instead of spinning.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
@@ -325,13 +350,25 @@ impl Relay {
     async fn connection(self: Arc<Relay>, stream: Box<dyn Io>, permit: OwnedSemaphorePermit) {
         let path = Arc::new(Mutex::new(String::new()));
         let seen_path = path.clone();
+        let paid_authority = self
+            .paid
+            .as_ref()
+            .map(|_| self.config.url[6..].trim_end_matches('/').to_string());
         #[allow(clippy::result_large_err)] // tungstenite's callback signature
         let callback = move |request: &Request, response: Response| {
-            *seen_path.lock().expect("path lock") = request.uri().path().to_string();
+            if paid_authority.as_ref().is_none_or(|a| {
+                request
+                    .headers()
+                    .get("host")
+                    .is_some_and(|h| h == a.as_str())
+                    && request.uri().query().is_none()
+            }) {
+                *seen_path.lock().expect("path lock") = request.uri().path().to_string();
+            }
             Ok(response)
         };
         let accepted = tokio::time::timeout(STEP_TIMEOUT, async {
-            let stream = answer_health(stream, &self.config.prefix).await?;
+            let stream = answer_health(stream, &self.config.prefix, &self).await?;
             tokio_tungstenite::accept_hdr_async_with_config(
                 stream,
                 callback,
@@ -349,6 +386,14 @@ impl Relay {
             return net::close(&mut ws, 1008).await;
         };
         let parts: Vec<&str> = rest.split('/').collect();
+        if let Some(paid) = &self.paid {
+            return match parts.as_slice() {
+                ["v2", "tcp", host, port] => {
+                    paid.tunnel(ws, &self.config.url, host, port, permit).await
+                }
+                _ => net::close(&mut ws, 1008).await,
+            };
+        }
         match parts.as_slice() {
             ["v1", "tcp", host, port] => match Target::new(host, port) {
                 Some(target) if target.host == *host => self.client(ws, target, permit).await,

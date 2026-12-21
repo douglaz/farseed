@@ -5,6 +5,7 @@ pub mod agent;
 pub mod auth;
 pub mod config;
 pub mod net;
+mod paid;
 /// The harness's own AUTH code. Including the file, rather than depending on the harness crate,
 /// keeps the relay buildable without the pinned specification the harness compiles in.
 #[path = "../../src/relay_auth.rs"]
