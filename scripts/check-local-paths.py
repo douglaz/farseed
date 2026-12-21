@@ -27,6 +27,8 @@ ALLOWED = {
     'templates/control-center/playbook.md': PLAYBOOK,
     'src/poc/restore_points.rs': {b'/home/farseed/.labagent': 1},  # a lab machine in a test
     'tests/vectors/pacman-c8ccc368.conf': {b'/home/custompkgs': 1},  # Arch's own pacman.conf
+    # The relay's macOS service account, named by its Directory Services record; it has no home there.
+    'docs/install.md': {b'/Users/_farseedrelay': 5},
 }
 
 
