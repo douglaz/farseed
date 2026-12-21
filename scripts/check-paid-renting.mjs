@@ -30,7 +30,7 @@ const quote = messages.at(-1);
 assert.equal(quote.request.op, 'status');
 const terms = {price_sat: 100, length_secs: 86400, max_destinations: 4};
 context.receivePass(quote.id, {status: 'none', terms});
-assert.match($('pass-text').textContent, /100 sats.*1 days.*4 hosts/);
+assert.match($('pass-text').textContent, /100 sats.*1 day.*4 hosts/);
 assert.equal(messages.length, 1);
 $('pass-buy').click();
 $('pass-buy').click();
@@ -57,3 +57,20 @@ context.receivePass(messages[2].id, {status: 'recorded'});
 context.recordHandover(purchase);
 assert.equal(messages.length, 3);
 console.log('Paid renting controls passed');
+
+// A durable allocation changes the set of secrets the page must be checked
+// against. Even a lost invoice response needs a publication with the new stamp.
+const worker = readFileSync(new URL('../www/worker.js', import.meta.url), 'utf8');
+const branch = worker.slice(worker.indexOf('  if (data.relay_pass) {'), worker.indexOf('  if (data.conversation) {'));
+const events = [];
+const run = vm.runInNewContext('(async data => {' + branch + '})', {
+  URL, AbortSignal, retirementRequested: false, pageVisible: true,
+  publication_generation: () => 7n, lockWait: new AbortController(),
+  relay_pass_request: async () => { events.push('reserve'); return 'signed'; },
+  open: async () => 'updated',
+  reportStore: async (report, generation) => events.push(report + generation),
+  fetch: async () => { events.push('network'); throw Error(); },
+  postMessage: data => events.push(data.relay_pass.value.status),
+});
+await run({relay_pass: messages[1]});
+assert.deepEqual(events, ['reserve', 'updated7', 'network', 'unavailable']);

@@ -3701,8 +3701,9 @@ function receivePass(id, value) {
   $('pass-wallet').hidden = !invoice;
   $('pass-wallet').removeAttribute('href');
   if (status === 'none' || status === 'pending') {
-    const quote = terms.price_sat + ' sats for ' + (terms.length_secs / 86400).toLocaleString(undefined, {maximumFractionDigits: 4}) +
-      ' days, up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
+    const duration = terms.length_secs % 86400 ? terms.length_secs + ' seconds'
+      : terms.length_secs === 86400 ? '1 day' : terms.length_secs / 86400 + ' days';
+    const quote = terms.price_sat + ' sats for ' + duration + ', up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
     output.textContent = quote;
     if (invoice) {
       $('pass-wallet').href = 'lightning:' + invoice;

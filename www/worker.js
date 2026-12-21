@@ -516,6 +516,8 @@ onmessage = async ({ data: envelope }) => {
       const origin = new URL(request.url);
       if (origin.protocol !== 'wss:' || origin.origin + '/' !== request.url) throw Error();
       const body = await relay_pass_request(JSON.stringify(request));
+      // Reserving a pass changes the holdings stamp even if the network fails.
+      if (request.op === 'buy' && current()) await reportStore(await open(), generation, '', 'machine');
       if (!current()) return;
       const endpoint = 'https://' + origin.host + '/pass';
       const response = await fetch(endpoint, {method: body ? 'POST' : 'GET', body: body || undefined,
