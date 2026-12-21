@@ -19,6 +19,10 @@ import {fixtureAssetType, readLiveAsset} from './live-www.mjs';
 import {distroReply} from './distro-replies.mjs';
 
 const scenario=process.argv[2]??'fixed';
+// Pass the tracer web build from the published first candidate to the same-profile upgrade check.
+const upgradeFrom = scenario === 'rc-upgrade' ? process.argv[3] : null;
+if (scenario === 'rc-upgrade' && !upgradeFrom) throw Error('Usage: check-provisioning.mjs rc-upgrade RC1_TRACER_WEB_DIR');
+let upgraded = false;
 const serving = scenario === 'serve';
 if (!serving && process.argv.slice(3).some(option => option.startsWith('--public-'))) {
   console.error('Public endpoints apply only to serve.');
@@ -75,7 +79,7 @@ if (machineSsh) {
 }
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
-const localJourney = serving || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
+const localJourney = serving || Boolean(upgradeFrom) || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
 // The Standard AI Bundle in the lab: offline probes stand in for the official installers.
 const distroLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === 'distros';
 const bundleLab = distroLab || (devLab && process.env.TAU_DEV_LAB_BUNDLE === '1');
@@ -183,7 +187,7 @@ const readinessScenarios=['readiness-wait','readiness-reload','readiness-reorder
 const readinessCase=readinessScenarios.includes(scenario);
 const scenarios=['invoice-expiry-display',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','payment-poll','pending-custody','custom','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
 if(scenario==='list'){console.log(JSON.stringify(scenarios));process.exit(0);}
-if(!serving && !scenarios.includes(scenario))throw Error('unknown provisioning case');
+if(!serving && !upgradeFrom && !scenarios.includes(scenario))throw Error('unknown provisioning case');
 const deadlineCase=scenario.startsWith('custom-deadline-');
 const deadlineInside=scenario==='custom-deadline-inside';
 let responseDelay=0,responseAborts=0,deadlineMeasurement=null;
@@ -316,6 +320,11 @@ const watchdog=serving?undefined:setTimeout(()=>{
   if(localJourney&&fixture?.exitCode===null&&fixture.signalCode===null)fixture.kill('SIGKILL');
 },240000);
 qualification: try {
+  if (upgradeFrom) {
+    const name = 'pkg/tau_web_bg.wasm';
+    const [old, next] = await Promise.all([readFile(join(upgradeFrom, name)), readFile(join('dist/tracer', name))]);
+    check(!old.equals(next), 'the upgrade must load two different web builds');
+  }
   const cert=join(temp,'cert.pem'),key=join(temp,'key.pem');
   check(spawnSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'}).status===0,'isolated certificate creation');
   const tls={key:await readFile(key),cert:await readFile(cert)};
@@ -429,6 +438,10 @@ qualification: try {
         }
         if(creditKey){creditModelRequests[creditKey._id]=(creditModelRequests[creditKey._id]??0)+1;console.log(`Fixture model request ${creditModelRequests[creditKey._id]} with credit key ${creditKey._id}`);}
         const proposing=request.tools.length===1&&request.tools[0].function.name==='propose_declaration';
+        if (upgradeFrom && !upgraded && !proposing && modelCalls > 0) {
+          res.destroy();
+          return;
+        }
         let tool,argumentsValue;
         if (modelScript) {
           // A set script answers in order, once each, whatever the page offers.
@@ -627,7 +640,7 @@ if (${readinessCase}) {
     <output id="fixture-credit-pay-status"></output><script type="module" src="/fixture-credit-payment.js"></script>` : '');
   page=createServer(tls,async(req,res)=>{
     try{
-      if (liveWww) res.setHeader('Cache-Control', 'no-store');
+      if (liveWww || upgradeFrom) res.setHeader('Cache-Control', 'no-store');
       if (localJourney && serveLocalLink(req, res)) return;
       if (localJourney && req.method === 'POST' && req.url === '/fixture-payment') {
         if (!pageCaller(req.headers.origin) || payments.length !== 1 || paid) {res.writeHead(409).end();return;}
@@ -760,7 +773,7 @@ if (${readinessCase}) {
         file = path === '/' ? 'index.html' : path.slice(1);
         contentType = fixtureAssetType(file);
         if (!contentType) {res.writeHead(404).end();return;}
-        data = await readFile(join('dist/tracer', file));
+        data = await readFile(join(upgradeFrom && !upgraded ? upgradeFrom : 'dist/tracer', file));
       }
       if(file==='index.html'){
         check(data.toString().includes(requiredCsp),'served CSP unchanged');
@@ -1569,6 +1582,38 @@ if (${readinessCase}) {
               await wait(`events.filter(e=>e.fixture_task_complete).length>${responseRun}`);
             }
             await wait("['complete','paused'].includes(reports.at(-1)?.tasks?.[0]?.status) && reports.at(-1)?.tasks?.[0]?.requests>0");
+            if (upgradeFrom) {
+              const before = await report();
+              const task = before.tasks[0];
+              check(task.status === 'paused' && !task.verdict && task.completed.length > 0,
+                'the old app saved a paused task after doing work and before verification');
+              const savedServer = () => evaluate("JSON.parse(localStorage.getItem('farseed-servers'))?.known?.['machine-a']?.name ?? Boolean(JSON.parse(localStorage.getItem('farseed-servers'))?.known?.['machine-a'])");
+              const server = await savedServer();
+              check(Boolean(server), 'the old app saved the rented server on Home');
+              const journal = await journalMetadata(1);
+              const launched = (await control({inspect: true})).launches.length;
+              const fields = ({identity, vm_id, payment, billing, target, publication}) => ({identity, vm_id, payment, billing, target, publication});
+              upgraded = true;
+              await reload();
+              const after = await report();
+              assert.deepEqual(fields(after.procurement), fields(before.procurement), 'rental, invoice and published identity survive');
+              assert.deepEqual(after.poc_targets, before.poc_targets, 'pinned server survives');
+              assert.equal(await savedServer(), server, 'the saved server stays on Home');
+              assert.deepEqual(after.sessions.map(s => s.identity), before.sessions.map(s => s.identity), 'same session journal');
+              const reopened = after.tasks.find(row => row.id === task.id);
+              check(reopened?.status === 'paused' && !reopened.verdict, 'the same task stays paused with no verdict');
+              assert.deepEqual(reopened.completed, task.completed, 'earlier command outcomes survive');
+              check((await journalMetadata(1)).records >= journal.records, 'the authenticated journal kept its records');
+              assert.equal((await control({inspect: true})).launches.length, launched, 'unlock does not repeat prior work');
+              await invoke((url, key) => {
+                document.querySelector('#tau-poc-endpoint').value = url;
+                document.querySelector('#tau-poc-model').value = 'fixture-a';
+                document.querySelector('#tau-poc-key').value = key;
+                document.querySelector('#tau-poc-inference-form').requestSubmit();
+              }, providerOrigin + '/inference', inference);
+              await wait('reports.at(-1)?.poc_configuration?.key_set');
+              console.log('Upgrade kept the vault, saved server, session, paused task, rental and purchase records.');
+            }
             if(scenario==='mismatched-host'){
               await wait("reports.at(-1)?.tasks?.[0]?.pause_reason?.includes('host-key')");check((await control({inspect:true})).launches.length===0,'mismatched first host key refuses execution');
             }else{
