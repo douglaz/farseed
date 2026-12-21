@@ -70,7 +70,7 @@ and Firefox still need validation. See [the complete release limits](docs/releas
 | Design decisions | [Provider resend](docs/adr/0001-resend-only-to-honouring-provider.md) and [reopening purchases](docs/adr/0002-reopen-continues-first-sends-and-never-repeats-a-paid-send.md). The repository describes specification updates [66762f1](docs/spec-66762f1-uptake.md) and [9086166](docs/spec-9086166-uptake.md). |
 | Contribute from the repository | [Product vocabulary](CONTEXT.md), [domain docs](docs/agents/domain.md), [issue tracker](docs/agents/issue-tracker.md), [triage labels](docs/agents/triage-labels.md) |
 
-The build uses the exact pinned revision of [the specification](spec/). This candidate makes
+The build uses the exact pinned revision of [the specification](spec/). Farseed 1.0.0 makes
 no specification conformance claim. The [upgrade guide](docs/upgrade.md) describes the data
 Farseed keeps across 1.x upgrades and how to replace the relay.
 

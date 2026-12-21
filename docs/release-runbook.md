@@ -166,11 +166,11 @@ A quick relay restart is safe during use: connectors return by themselves and wo
 
 ## The 1.0 dry run
 
-`scripts/preflight-release.sh --dry-run` is the whole release rehearsal. It runs the checks above,
-then builds every artifact into `dist/release/` (the static relay binaries, the source archive, the
-`PKGBUILD` with its checksum, the app with `SHA256SUMS`, and the relay and app images, built locally
-only) and writes `dist/release/SHA256SUMS`. It reads every artifact, unpacked, for a path of the machine
-that built it. It then installs from those files alone, following
+`scripts/preflight-release.sh --dry-run` runs the release rehearsal. It writes the static relay
+binaries, installer archive, source archive, web archive, Arch `PKGBUILD` and `SHA256SUMS` to
+`dist/release/`. It also builds the relay and app images locally and removes them after the build
+check. It reads each release artifact, unpacked, for machine-local paths.
+It then installs from those files alone, following
 `docs/install.md`: the installer on fresh Debian, Ubuntu and Arch containers, the Docker Compose
 images, and the whole Arch package built by `makepkg` with the relay's tests and installed by
 `pacman` (`scripts/check-m14-release.mjs --kept-files`, several minutes, with downloads from the

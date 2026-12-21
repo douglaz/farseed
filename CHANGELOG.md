@@ -5,7 +5,8 @@ what an earlier 1.x build wrote.
 
 ## 1.0.0
 
-Version 1.0.0-rc.2 released as final, with no other changes.
+Version 1.0.0-rc.2 released as final. Version metadata, packaging, documentation and release checks
+were updated. App and relay behavior is unchanged.
 
 ## 1.0.0-rc.2 (release candidate)
 
@@ -40,7 +41,7 @@ format and the relay configuration are unchanged.
 
 ## 1.0.0-rc.1 (release candidate)
 
-The first release candidate. Release notes, rulings and known limits: `docs/release-notes-1.0.md`.
+The first release candidate. See the [rc.1 release notes](https://github.com/douglaz/farseed/blob/v1.0.0-rc.1/docs/release-notes-1.0.md) for its rulings and known limits.
 
 ### Added
 

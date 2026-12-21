@@ -58,7 +58,7 @@ In short:
 
 `Cargo.lock` pins every crate. CI scans it against a pinned snapshot of the RustSec advisory
 database (`scripts/check-advisories.py`); the scan runs offline, so a result always names the
-snapshot it used. The candidate has two exceptions in `scripts/advisory-ignore.txt`. Both require
+snapshot it used. Farseed 1.0.0 has two exceptions in `scripts/advisory-ignore.txt`. Both require
 a breaking library upgrade to remove:
 
 - `RUSTSEC-2026-0387`: timing differences in `crypto-bigint`, here version 0.5.5 under `k256` 0.13.

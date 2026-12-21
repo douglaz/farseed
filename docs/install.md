@@ -16,7 +16,7 @@ systemd (Debian, Ubuntu or Arch).
 macOS is supported as a relay and connector host only, not as a server Farseed manages; what has
 and has not been proven there is under "macOS" below. The install checks run on Debian, Ubuntu and
 Arch in throwaway containers and on Docker Compose over loopback
-(`scripts/check-m14-release.mjs`). The project's verification for this candidate is from that lab.
+(`scripts/check-m14-release.mjs`). The project's verification for this release is from that lab.
 
 ## Release files
 

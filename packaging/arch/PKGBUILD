@@ -3,7 +3,7 @@
 # archive with its SHA-256 filled in; makepkg -si then builds and installs it.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 pkgname=farseed-relay
-pkgver=1.0.0rc2
+pkgver=1.0.0
 _version=1.0.0
 pkgrel=1
 pkgdesc='Authenticated WebSocket-to-TCP relay and reverse connector for the Farseed phone app'

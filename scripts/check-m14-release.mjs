@@ -34,9 +34,13 @@ const images = {relay: 'farseed-m14-relay:check', app: 'farseed-m14-app:check'};
 const release = join(root, 'dist/release');
 const version = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = "([^"]+)"/m)[1];
 const relayFile = join(release, 'farseed-relay-x86_64-linux');
-// For an in-place upgrade, mount the previous candidate's checked binary and extracted installer.
+// Mount a checked binary and extracted installer from one of the two published candidates.
 const previousRelease = process.env.FARSEED_PREVIOUS_RELAY_KIT;
-const previousVersion = process.env.FARSEED_PREVIOUS_RELAY_VERSION ?? '1.0.0-rc.1';
+const previousVersion = process.env.FARSEED_PREVIOUS_RELAY_VERSION ?? '1.0.0-rc.2';
+if (previousRelease) {
+  assert.ok(['1.0.0-rc.1', '1.0.0-rc.2'].includes(previousVersion),
+    'the previous relay kit must be from v1.0.0-rc.1 or v1.0.0-rc.2');
+}
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 if (mode === '--clean') {
@@ -484,6 +488,7 @@ BUILD
     grep -E '^test result|WARNING' /tmp/makepkg.log
     package=$(ls farseed-relay-[0-9]*.pkg.tar.zst)
     pacman -U --noconfirm "$package" 2>&1
+    pacman -Q farseed-relay
     pacman -Qkk farseed-relay
     pacman -Qlq farseed-relay
     farseed-relay --version
@@ -497,6 +502,7 @@ BUILD
     tail -n 1 /etc/farseed-relay/relay.toml
     grep ExecStartPre /usr/lib/systemd/system/farseed-relay.service`, {timeout: 1800000, limits: ['--memory', '12g', '--cpus', '6']});
   assert.match(out, /test result: ok/);
+  assert.ok(out.split('\n').includes(`farseed-relay ${version}-1`), 'installed Arch package has the release version');
   assert.match(out, new RegExp(`^farseed-relay ${version.replaceAll('.', '\\.')}$`, 'm'));
   assert.match(out, /^700 farseed-relay \/etc\/farseed-relay\n600 farseed-relay \/etc\/farseed-relay\/relay\.toml$/m);
   assert.match(out, /public key/, 'the relay user reads the template, which is refused for its example keys');

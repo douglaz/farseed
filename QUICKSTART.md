@@ -20,11 +20,12 @@ In an empty directory on the Docker host:
 
 ```sh
 base=https://github.com/douglaz/farseed/releases/download/v1.0.0
-curl -fLO "$base/{SHA256SUMS,farseed-1.0.0.tar.gz,farseed-web-1.0.0.tar.gz,farseed-relay-x86_64-linux}"
-sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-1.0.0.tar.gz && mkdir -p farseed-1.0.0/dist/release
-tar xzf farseed-web-1.0.0.tar.gz -C farseed-1.0.0/dist
-install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0/dist/release/
+curl --fail-early -fLO "$base/{SHA256SUMS,farseed-1.0.0.tar.gz,farseed-web-1.0.0.tar.gz,farseed-relay-x86_64-linux}" &&
+  sha256sum -c SHA256SUMS --ignore-missing &&
+  tar xzf farseed-1.0.0.tar.gz &&
+  mkdir -p farseed-1.0.0/dist/release &&
+  tar xzf farseed-web-1.0.0.tar.gz -C farseed-1.0.0/dist &&
+  install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0/dist/release/
 ```
 
 `sha256sum` must print `OK` for each of the three files. To build them yourself instead, run

@@ -50,8 +50,10 @@ Because `relay.toml` refuses unknown keys, the order matters:
 1. Install the new binary beside the old one (`packaging/install.sh` verifies its checksum first).
 2. Run `farseed-relay check-config --config /etc/farseed-relay/relay.toml` with the new binary.
    Fix anything it reports before going on; the running relay is untouched.
-3. Restart the service (`systemctl restart farseed-relay`, or `docker compose up -d` for the
-   image). Open sessions end; phones reconnect when you next use them.
+3. For systemd, install the checked binary at the service’s configured path and run
+   `systemctl restart farseed-relay`. For Docker Compose, put the checked binary at the path
+   selected by `FARSEED_RELAY_BINARY` and run `docker compose up -d --build`. Open sessions end.
+   Phones reconnect when you next use them.
 4. A reverse connector reconnects by itself after the relay restarts. Upgrade the connector the
    same way, in any order relative to the relay.
 
