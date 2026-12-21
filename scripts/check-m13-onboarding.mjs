@@ -446,7 +446,9 @@ await withBundleLab('m13-onboarding', async lab => {
   await checkNow();
   await explains('m13-health-advice', 'host-key', 'rotated host key');
   await page.tap('#m13-health-next [data-next-action=repair]');
-  await wait("document.querySelector('#m12-access').open && document.activeElement === document.querySelector('#m12-repair-code')", 'Pair again did not open the re-pair step');
+  await wait("document.querySelector('#m12-access').open && document.querySelector('#m12-repair-code').getClientRects().length > 0",
+    'Pair again did not open the re-pair step');
+  assert.equal(await page.evaluate('document.activeElement?.id'), 'm12-repair-code', 'Pair again moves focus to the code field');
   mapped('host key changed', 'health card: host-key, Pair again opens the re-pair step');
   pass('a changed host key is refused, named, and leads to re-pairing');
 

@@ -540,7 +540,8 @@ const scenarios = {
       expect('machine-detail', label);
       return q('#m13-health-advice');
     };
-    send({...base(), poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]});
+    const report = {...base(), poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]};
+    send(report);
     expect('home', 'a vault with a server and no AI opens on Home');
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'machine-a');
@@ -562,7 +563,10 @@ const scenarios = {
     check(advice.dataset.cause === 'disk-full' && visible(q('#m13-health-next pre[data-next-command="disk-full"]')), 'a full disk offers its disk check');
     advice = again({checked_utc: Math.floor(Date.now() / 1000), state: 'unreachable', reason: 'host_key'}, 'a changed host key');
     check(advice.dataset.cause === 'host-key' && q('#m13-health-title').textContent === 'This is not the server you paired.', 'a changed host key is explained');
-    tap('#m13-health-next [data-next-action="repair"]');
+    const repair = q('#m13-health-next [data-next-action="repair"]');
+    send(report);
+    check(q('#m13-health-next [data-next-action="repair"]') === repair, 'a new report keeps the repair button in place for a tap');
+    tap(repair);
     check(q('#m12-access').open && visible(q('#m12-repair-code')), 'Pair again opens Re-pair this server');
     advice = again(reading(), 'a healthy server');
     check(!visible(advice), 'a healthy server shows no problem');

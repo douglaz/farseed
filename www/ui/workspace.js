@@ -836,9 +836,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // A failure's one next step: a button that does it, or a command with its Copy button.
   // `act` does a button's action; the connect screen's by default.
   function renderNext(slot, found, act = pairAction) {
+    const next = found?.next;
+    const current = slot.firstElementChild;
+    if (next?.action && !next.command && current?.dataset.nextAction === next.action && current.textContent === next.label) {
+      current.onclick = () => act(next.action, found);
+      return;
+    }
     slot.replaceChildren();
-    if (!found) return;
-    const next = found.next;
+    if (!next) return;
     if (next.command) {
       appendText(slot, 'pre', next.command).dataset.nextCommand = found.id;
       const button = appendText(slot, 'button', next.label);
@@ -851,7 +856,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const button = appendText(slot, 'button', next.label);
     button.type = 'button';
     button.dataset.nextAction = next.action;
-    button.addEventListener('click', () => act(next.action, found));
+    button.onclick = () => act(next.action, found);
   }
   function openRelayCheck(relay) {
     if (validRelayUrl(relay)) window.open(`https://${relay.slice('wss://'.length)}healthz`, '_blank', 'noopener');

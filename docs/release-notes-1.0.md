@@ -68,9 +68,9 @@ limit stated, including checks accepted for local verification with a prerequisi
 | twr-ow90b | P1 | Closed: old review packet | A packet self-check's file-mode check (second packet). |
 | twr-qgsn7 | P1 | Closed: test driver | A repeat-order proof's browser timestamp. |
 | twr-vhesp | P1 | Closed: test driver | Deferred tests of an old purchase packet. |
-| twr-7cv7b | P1 | Accepted for local verification | The pinned specification carries no licence file of its own. `LICENSE-SPEC.md` states its terms, the same as Farseed’s, with both texts. The project owner confirms that statement before anything is published. |
+| twr-7cv7b | P1 | Closed: licence confirmed | The project owner confirmed that the pinned specification is offered under MIT or Apache-2.0. See [LICENSE-SPEC.md](../LICENSE-SPEC.md) for both texts. |
 | twr-b37r6 | P1 | Closed: not affected | No secret reaches the code `RUSTSEC-2026-0387` fixed in `crypto-bigint`. Checked in the source and in the built relay binaries and web module (`SECURITY.md`, “Dependencies”). |
-| twr-xtpg4 | P1 | Accepted for local verification | Enable private vulnerability reporting before directing release users to the repository's form. |
+| twr-xtpg4 | P1 | Closed: private reporting enabled | Use the repository's private vulnerability reporting form. See [SECURITY.md](../SECURITY.md#reporting-a-problem) for what to include. |
 
 The one open P0, `twr-t1rrv`, is in a provider path Farseed cannot reach.
 
