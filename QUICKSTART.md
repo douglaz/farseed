@@ -19,12 +19,12 @@ domain name, then your phone paired with one of your Linux servers. Other ways t
 In an empty directory on the Docker host:
 
 ```sh
-base=https://github.com/douglaz/farseed/releases/download/v1.0.0-rc.2
-curl -fLO "$base/{SHA256SUMS,farseed-1.0.0-rc.2.tar.gz,farseed-web-1.0.0-rc.2.tar.gz,farseed-relay-x86_64-linux}"
+base=https://github.com/douglaz/farseed/releases/download/v1.0.0
+curl -fLO "$base/{SHA256SUMS,farseed-1.0.0.tar.gz,farseed-web-1.0.0.tar.gz,farseed-relay-x86_64-linux}"
 sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-1.0.0-rc.2.tar.gz && mkdir -p farseed-1.0.0-rc.2/dist/release
-tar xzf farseed-web-1.0.0-rc.2.tar.gz -C farseed-1.0.0-rc.2/dist
-install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.2/dist/release/
+tar xzf farseed-1.0.0.tar.gz && mkdir -p farseed-1.0.0/dist/release
+tar xzf farseed-web-1.0.0.tar.gz -C farseed-1.0.0/dist
+install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0/dist/release/
 ```
 
 `sha256sum` must print `OK` for each of the three files. To build them yourself instead, run
@@ -33,7 +33,7 @@ install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.2/dist/release/
 ## 2. Start the app (3 minutes)
 
 ```sh
-cd farseed-1.0.0-rc.2/packaging/docker
+cd farseed-1.0.0/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 install -m 0644 relay.toml.example relay.toml
 docker compose up -d --build app

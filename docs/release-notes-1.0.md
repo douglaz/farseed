@@ -1,9 +1,6 @@
 # Farseed 1.0 release notes
 
-These notes describe the release candidate `1.0.0-rc.2`, a pre-release for testing. The final
-`v1.0.0` follows only after a validation period on real machines. Install it with
-`docs/install.md`. There is no image in a registry and no hosted copy of the app: you build the
-images and serve the app yourself.
+Install Farseed `1.0.0` with `docs/install.md`. You build the images and serve the app yourself.
 
 ## What has been tested, and what has not
 
@@ -13,7 +10,7 @@ images and serve the app yourself.
   different paths with different Cargo homes, give the same bytes.
 - **Not yet verified outside the lab:** an installation by someone else on their own machines, a
   physical phone through a whole setup, and the third-party tool installers (the Standard AI
-  Bundle) against their live download sites for this candidate.
+  Bundle) against their live download sites for this release.
 - **macOS:** the macOS CI job builds the relay and connector and tests TLS trust on loopback with
   the platform certificate bundle. A connection from a Mac to a separate Linux relay with a
   publicly signed certificate and the launchd templates still need validation

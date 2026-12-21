@@ -3,6 +3,10 @@
 Versions follow semantic versioning for the formats in `docs/upgrade.md`: every 1.x build reads
 what an earlier 1.x build wrote.
 
+## 1.0.0
+
+Version 1.0.0-rc.2 released as final, with no other changes.
+
 ## 1.0.0-rc.2 (release candidate)
 
 Fixes from the validation of rc.1 on lab servers and a real phone. No new features; the vault

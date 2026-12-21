@@ -200,6 +200,6 @@ async fn main() -> ExitCode {
 mod tests {
     #[test]
     fn version_names_the_crate_release() {
-        assert_eq!(super::version(), "farseed-relay 1.0.0-rc.2");
+        assert_eq!(super::version(), "farseed-relay 1.0.0");
     }
 }

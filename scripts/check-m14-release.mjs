@@ -36,6 +36,7 @@ const version = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^versi
 const relayFile = join(release, 'farseed-relay-x86_64-linux');
 // For an in-place upgrade, mount the previous candidate's checked binary and extracted installer.
 const previousRelease = process.env.FARSEED_PREVIOUS_RELAY_KIT;
+const previousVersion = process.env.FARSEED_PREVIOUS_RELAY_VERSION ?? '1.0.0-rc.1';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 if (mode === '--clean') {
@@ -218,7 +219,7 @@ async function installOn(distro) {
     const started = previous ? installOld(['--start']) : install(['--sha256', sum, '--start']);
     assert.equal(started.status, 3, `${distro}: --start with the template still in place must refuse`);
     if (previous) {
-      assert.equal(exec(container, ['/usr/local/bin/farseed-relay', '--version']).stdout.trim(), 'farseed-relay 1.0.0-rc.1');
+      assert.equal(exec(container, ['/usr/local/bin/farseed-relay', '--version']).stdout.trim(), `farseed-relay ${previousVersion}`);
     }
 
     // The relay, as the lab configures it, but installed: its configuration and TLS files copied into
@@ -262,7 +263,7 @@ wait $child
     assert.match(again.stdout, /kept the existing \/etc\/farseed-relay\/relay\.toml[\s\S]*the configuration passes/);
     if (previous) {
       const afterFiles = exec(container, ['sh', '-ec', stored]);
-      assert.equal(afterFiles.status, 0, 'the candidate leaves the configuration and identity files readable');
+      assert.equal(afterFiles.status, 0, 'the release leaves the configuration and identity files readable');
       assert.ok(afterFiles.stdout === beforeFiles.stdout, 'upgrade preserves relay configuration, TLS files and connector key bytes');
       assert.equal(exec(container, ['/usr/local/bin/farseed-relay', '--version']).stdout.trim(), `farseed-relay ${version}`);
       await relay.stopRelay();

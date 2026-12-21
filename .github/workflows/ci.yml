@@ -200,7 +200,7 @@ jobs:
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-v1-voice.mjs
       - name: an existing server paired in one command onto its live health card, and every lab fault explained
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m13-onboarding.mjs
-      - name: the release candidate (install matrix, compose file, release documents; full at a checkpoint)
+      - name: the release (install matrix, compose file, release documents; full at a checkpoint)
         run: |
           export CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}"
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then

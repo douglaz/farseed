@@ -20,21 +20,21 @@ Arch in throwaway containers and on Docker Compose over loopback
 
 ## Release files
 
-Download the files for your host from the `v1.0.0-rc.2` release page once they are attached.
+Download the files for your host from the `v1.0.0` release page.
 
 | File | What it is |
 | --- | --- |
 | `SHA256SUMS` | the checksum of every file below |
 | `farseed-relay-x86_64-linux`, `farseed-relay-aarch64-linux` | the static relay and connector binary |
-| `farseed-relay-install-1.0.0-rc.2.tar.gz` | `install.sh`, the systemd units, the launchd templates and the `relay.toml` template |
-| `farseed-web-1.0.0-rc.2.tar.gz` | the app, as a `served/` directory with its own `SHA256SUMS` |
-| `farseed-1.0.0-rc.2.tar.gz` | the source, with the text of the specification it follows; it builds without `git` |
+| `farseed-relay-install-1.0.0.tar.gz` | `install.sh`, the systemd units, the launchd templates and the `relay.toml` template |
+| `farseed-web-1.0.0.tar.gz` | the app, as a `served/` directory with its own `SHA256SUMS` |
+| `farseed-1.0.0.tar.gz` | the source, with the text of the specification it follows; it builds without `git` |
 | `PKGBUILD` | the Arch recipe, with the source archive's checksum filled in |
 
 Every block below starts in an empty directory with this:
 
 ```sh
-base=https://github.com/douglaz/farseed/releases/download/v1.0.0-rc.2
+base=https://github.com/douglaz/farseed/releases/download/v1.0.0
 curl -fLO "$base/SHA256SUMS"
 ```
 
@@ -50,13 +50,13 @@ paths with different Cargo homes.
 The app and the relay together, on an x86-64 Linux host with Docker and Docker Compose v2:
 
 ```sh
-curl -fLO "$base/{farseed-1.0.0-rc.2.tar.gz,farseed-web-1.0.0-rc.2.tar.gz,farseed-relay-x86_64-linux}"
+curl -fLO "$base/{farseed-1.0.0.tar.gz,farseed-web-1.0.0.tar.gz,farseed-relay-x86_64-linux}"
 sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-1.0.0-rc.2.tar.gz
-mkdir -p farseed-1.0.0-rc.2/dist/release
-tar xzf farseed-web-1.0.0-rc.2.tar.gz -C farseed-1.0.0-rc.2/dist
-install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.2/dist/release/
-cd farseed-1.0.0-rc.2/packaging/docker
+tar xzf farseed-1.0.0.tar.gz
+mkdir -p farseed-1.0.0/dist/release
+tar xzf farseed-web-1.0.0.tar.gz -C farseed-1.0.0/dist
+install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0/dist/release/
+cd farseed-1.0.0/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 install -m 0644 relay.toml.example relay.toml
 docker compose up -d --build app
@@ -82,11 +82,11 @@ More: `packaging/docker/README.md`.
 As root, on x86-64 (on ARM64, use `farseed-relay-aarch64-linux` throughout):
 
 ```sh
-curl -fLO "$base/{farseed-relay-x86_64-linux,farseed-relay-install-1.0.0-rc.2.tar.gz}"
+curl -fLO "$base/{farseed-relay-x86_64-linux,farseed-relay-install-1.0.0.tar.gz}"
 sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-relay-install-1.0.0-rc.2.tar.gz
+tar xzf farseed-relay-install-1.0.0.tar.gz
 sum=$(sed -n 's/  farseed-relay-x86_64-linux$//p' SHA256SUMS)
-sh farseed-relay-install-1.0.0-rc.2/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
+sh farseed-relay-install-1.0.0/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
 ```
 
 In order, stopping at the first failure, it checks the checksum before anything is installed;
@@ -107,7 +107,7 @@ As an ordinary user with `base-devel` installed. The package compiles the relay 
 which takes several minutes:
 
 ```sh
-curl -fLO "$base/{PKGBUILD,farseed-1.0.0-rc.2.tar.gz}"
+curl -fLO "$base/{PKGBUILD,farseed-1.0.0.tar.gz}"
 sha256sum -c SHA256SUMS --ignore-missing
 makepkg -si
 ```
@@ -127,16 +127,16 @@ There is no macOS binary in the release. Build the relay on the Mac from the sou
 Rust and the Xcode command line tools installed:
 
 ```sh
-curl -fLO "$base/{farseed-1.0.0-rc.2.tar.gz,farseed-relay-install-1.0.0-rc.2.tar.gz}"
-awk '$2 == "farseed-1.0.0-rc.2.tar.gz" || $2 == "farseed-relay-install-1.0.0-rc.2.tar.gz"' SHA256SUMS > macos.SHA256SUMS
+curl -fLO "$base/{farseed-1.0.0.tar.gz,farseed-relay-install-1.0.0.tar.gz}"
+awk '$2 == "farseed-1.0.0.tar.gz" || $2 == "farseed-relay-install-1.0.0.tar.gz"' SHA256SUMS > macos.SHA256SUMS
 test "$(wc -l < macos.SHA256SUMS)" -eq 2 && shasum -a 256 -c macos.SHA256SUMS
-tar xzf farseed-1.0.0-rc.2.tar.gz && tar xzf farseed-relay-install-1.0.0-rc.2.tar.gz
-(cd farseed-1.0.0-rc.2 && cargo build --locked --release -p farseed-relay)
+tar xzf farseed-1.0.0.tar.gz && tar xzf farseed-relay-install-1.0.0.tar.gz
+(cd farseed-1.0.0 && cargo build --locked --release -p farseed-relay)
 sudo mkdir -p /usr/local/bin
-sudo install -m 0755 farseed-1.0.0-rc.2/target/release/farseed-relay /usr/local/bin/
+sudo install -m 0755 farseed-1.0.0/target/release/farseed-relay /usr/local/bin/
 ```
 
-The launchd templates in `farseed-relay-install-1.0.0-rc.2/relay/`, `com.farseed.relay.plist` (the
+The launchd templates in `farseed-relay-install-1.0.0/relay/`, `com.farseed.relay.plist` (the
 relay) and `com.farseed.relay-agent.plist` (a connector for a server behind NAT), say where the
 key, the configuration and the binary go, and how to load them with `launchctl bootstrap system`.
 The relay and connector use the dedicated `_farseedrelay` account. Create it, its configuration
@@ -175,12 +175,12 @@ What is proven, and what is not:
 
 ## Serving the app yourself
 
-The relay installs above bring no app. Unpack it from `farseed-web-1.0.0-rc.2.tar.gz`:
+The relay installs above bring no app. Unpack it from `farseed-web-1.0.0.tar.gz`:
 
 ```sh
-curl -fLO "$base/farseed-web-1.0.0-rc.2.tar.gz"
+curl -fLO "$base/farseed-web-1.0.0.tar.gz"
 sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-web-1.0.0-rc.2.tar.gz && (cd served && sha256sum -c --quiet SHA256SUMS)
+tar xzf farseed-web-1.0.0.tar.gz && (cd served && sha256sum -c --quiet SHA256SUMS)
 ```
 
 Copy `served/` to any static host that sends the headers in `docs/release-runbook.md` ("What the

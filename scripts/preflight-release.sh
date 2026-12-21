@@ -10,7 +10,7 @@
 #       Reads a staging or public address with GET requests only: the policy header, caching,
 #       compression, the manifest and the icon. With --bundle, every file must equal that build.
 #   scripts/preflight-release.sh --dry-run
-#       The release candidate, without releasing it: every local check above, then every artifact
+#       The release rehearsal: every local check above, then every artifact
 #       in dist/release with its SHA256SUMS, the install matrix (scripts/check-m14-release.mjs)
 #       and the owner's switch-on checklist. It creates no tag and pushes or publishes nothing.
 set -uo pipefail
@@ -154,17 +154,17 @@ fi
 if [ "$dry_run" = yes ]; then
   cat <<'EOF'
 == The switch-on checklist: owner decisions, none of them taken by this dry run
-  1. D9: tag the release candidate on the public repository, marked pre-release, and attach
-     dist/release/* with its SHA256SUMS. The final 1.0 tag is a separate go.
+  1. D9: tag the checked commit v1.0.0 and attach dist/release/* with its SHA256SUMS.
+     Mark it as the latest release, with no announcement.
   2. D9: push the relay and app images to a registry, if images are offered.
   3. D9: deploy the hosted app at its official origin and DNS name, then check it with
      scripts/preflight-release.sh --check-url https://<origin>/ --bundle dist/served
-  4. D9: re-pin the pairing command to the release tag's commit, then any announcement.
+  4. D9: if the pairing script changes, check its published commit and checksum before re-pinning.
   5. D7: renew or replace the deployed relay's pass before 2027-01-16; change a live relay only
      with the owner's word.
   6. D8: the real-installer, real-phone and real-router validation, within its budget.
-  Roll back with one step: delete the pre-release, or point the hosted origin back at the previous
-  dist/served. A relay host reinstalls the previous binary, runs check-config, then restarts.
+  For a web rollback, point the hosted origin back at the previous dist/served.
+  A relay host reinstalls the previous binary, runs check-config, then restarts.
 EOF
 fi
 changes=$(git status --porcelain)

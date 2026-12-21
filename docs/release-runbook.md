@@ -194,18 +194,17 @@ The advisory scan runs beside it with a local copy of the pinned snapshot:
 Each step is the owner's decision, taken one at a time (`D9`, `D7`, `D8`); nothing in this
 repository takes any of them.
 
-1. **Release candidate tag and artifacts (`D9`).** Tag the dry-run commit `v1.0.0-rc.N`, attach
-   `dist/release/*` and its `SHA256SUMS`, marked pre-release, no announcement.
-2. **Pin the pairing script to the tag.** The pairing command fetches `scripts/pair-machine.sh` by
-   commit and checksum; re-pin it to the tagged commit if it moved.
-3. **Final tag (`D9`).** `v1.0.0` on a commit whose dry run passed, with the same artifacts.
-4. **Images in a registry (`D9`).** Only with a separate go; until then each host builds its own.
-5. **A hosted copy of the app and its DNS name (`D9`).** The cutover below, for that origin.
-6. **The deployed relay (`D7`).** Its pass expires on 2027-01-16; renewing or replacing it, or any
+1. **Final tag and artifacts (`D9`).** Tag the checked commit `v1.0.0` and attach
+   `dist/release/*` with its `SHA256SUMS`. Mark it as the latest release, with no announcement.
+2. **Pairing script pin.** The pairing command fetches `scripts/pair-machine.sh` by commit and
+   checksum. If the script changes, verify its published commit and checksum before re-pinning.
+3. **Images in a registry (`D9`).** Only with a separate go; until then each host builds its own.
+4. **A hosted copy of the app and its DNS name (`D9`).** The cutover below, for that origin.
+5. **The deployed relay (`D7`).** Its pass expires on 2027-01-16; renewing or replacing it, or any
    change to a live relay, is the owner's.
-7. **Proof outside the lab (`D8`).** A real phone, a real installer run and a capped inference
+6. **Proof outside the lab (`D8`).** A real phone, a real installer run and a capped inference
    spend, when the owner chooses.
-8. **Announcement (`D9`).**
+7. **Announcement (`D9`).**
 
 Rolling a release back is one command on the web host (step 1 of "Rollback") and one on the relay
 host (put the previous binary back and restart).

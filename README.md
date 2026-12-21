@@ -10,8 +10,8 @@ You host the app and the relay that carries its SSH connections.
 - Use your own HTTPS chat completions endpoint and key, or buy prepaid inference credit.
 - Try renting a server with Lightning in preview.
 
-The current candidate is `1.0.0-rc.2`. The [release notes](docs/release-notes-1.0.md) list the
-paths tested in the lab and the limits of this candidate.
+The [1.0.0 release notes](docs/release-notes-1.0.md) list the install paths tested in the lab
+and the known limits.
 
 ## What you need
 
