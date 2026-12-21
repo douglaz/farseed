@@ -476,7 +476,7 @@ async fn resume_with_progress(
         return pause_authority(runtime, &task, why).await;
     }
     if task.pending.is_some() {
-        return inspect(runtime, &task, session, reread).await;
+        return inspect(runtime, &task, session, reread, false).await;
     }
     if (task.template.as_deref() == Some(super::template::ID)
         || task
@@ -614,7 +614,10 @@ async fn resume_with_progress(
             return Ok(current);
         }
         if current.pending.is_some() {
-            return inspect(runtime, &current, session, None).await;
+            let disk_full = result
+                .as_ref()
+                .is_err_and(|why| why.contains(super::wait::NO_SPACE));
+            return inspect(runtime, &current, session, None, disk_full).await;
         }
         if current.revision != task.revision {
             if task.proposal.as_ref().is_some_and(|proposal| {
@@ -671,7 +674,15 @@ async fn inspect(
     task: &Task,
     session: &str,
     timed_reread: Option<&RereadPublication>,
+    // The launch just made was refused because the server's disk is full.
+    disk_full: bool,
 ) -> Result<Task, String> {
+    // Read before the inspection clears it: a later read of the same job keeps the cause.
+    let known_full = disk_full
+        || task
+            .pause_reason
+            .as_deref()
+            .is_some_and(|why| why.ends_with(super::wait::DISK_FULL));
     if let Err(why) = runtime.authority(&task.id, session).await {
         return pause_authority(runtime, task, why).await;
     }
@@ -747,14 +758,17 @@ async fn inspect(
         }
         // One record from the inspection: nothing lands between a pause and the outcome.
         Ok(Observation::NoResult { why, observation }) => {
-            if let Some(disposed) = runtime.dispose_unknown(task, observation).await? {
+            // A full disk refuses the next command too: say so before the page settles this one
+            // and asks the model for another. Resume settles it as usual.
+            if !disk_full && let Some(disposed) = runtime.dispose_unknown(task, observation).await?
+            {
                 return Ok(disposed);
             }
             runtime
                 .change(
                     task,
                     Change::Wait {
-                        why,
+                        why: with_disk_cause(why, known_full),
                         running: false,
                     },
                 )
@@ -765,12 +779,26 @@ async fn inspect(
                 .change(
                     task,
                     Change::Wait {
-                        why,
+                        why: with_disk_cause(why, known_full),
                         running: false,
                     },
                 )
                 .await
         }
+    }
+}
+
+/// A launch refused by a full disk leaves no record, or part of one: only then is it the cause.
+fn with_disk_cause(why: String, disk_full: bool) -> String {
+    use super::wait::{DISK_FULL, INCOMPLETE, MISSING};
+    if disk_full
+        && [MISSING, INCOMPLETE]
+            .iter()
+            .any(|cause| why.contains(cause))
+    {
+        format!("{why} {DISK_FULL}")
+    } else {
+        why
     }
 }
 

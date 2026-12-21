@@ -437,9 +437,10 @@ function checkPauseWording() {
     check(plainPause(reason) !== fallback, `a known stop gets its own sentence: ${reason}`);
   }
   check(plainPause('Installation declaration rejected; Resume to request another proposal.').startsWith('You rejected'), 'a reject names the user\'s choice');
-  // A launch that found the server's disk full says so, with what to do, never the unexplained fallback.
-  // The reason as the worker composes it (refusal_reason over the launch's stderr).
-  const full = plainPause("command outcome unresolved; inspect the original pending job: job read ended without a complete record (wrapper status Some(1) is not a command status): mkdir: cannot create directory '/var/lib/tau-web/jobs/" + 'a'.repeat(48) + "': No space left on device\n");
+  // The reason the task loop saves when a launch found the server's disk full (poc_launch_refused_by_a_full_disk).
+  const missing = 'Checked the machine at 2026-12-20T20:04:02.000Z: it has no record of this command. collection could not confirm whether the command reached the machine; Resume will check again without running it twice for pending call 7 job ' + 'a'.repeat(48) + '; pending identity retained';
+  check(plainPause(missing).startsWith('Checked the machine at'), 'a missing record alone keeps its own sentence');
+  const full = plainPause(missing + ' The server reported: No space left on device.');
   check(full.startsWith('Your server’s disk is full.') && /Free some space/.test(full) && /Resume/.test(full), `a full disk is named: ${full}`);
   return 'passed';
 }

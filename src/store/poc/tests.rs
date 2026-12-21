@@ -442,6 +442,10 @@ struct Fixture {
     unreachable: bool,
     /// A read with no usable result is decided as the browser observer does (its 150 s window is wasm-only).
     decide_unknown: bool,
+    /// The launch itself fails with this wrapper error, and no job record is written.
+    launch_error: Option<&'static str>,
+    /// Whether that failed launch is recorded as sent, so the page may settle its outcome.
+    launch_sent: bool,
     drop_after_missing: bool,
     collection_reports: Option<Vec<Value>>,
     observe_release: Option<Rc<Cell<bool>>>,
@@ -485,6 +489,8 @@ impl Fixture {
                 observe_error: false,
                 unreachable: false,
                 decide_unknown: false,
+                launch_error: None,
+                launch_sent: false,
                 drop_after_missing: false,
                 collection_reports: None,
                 observe_release: None,
@@ -593,6 +599,18 @@ impl Runtime for Fixture {
         let pending = self.task(&task.id);
         assert_eq!(pending.pending.as_ref().unwrap().call, call);
         let job = pending.pending.as_ref().unwrap().job.clone();
+        if let Some(stderr) = self.launch_error {
+            if self.launch_sent {
+                unknown_tests::transmitted(&mut self.store.borrow_mut(), call, &job);
+            }
+            *self.remote.borrow_mut().sends.entry(job).or_default() += 1;
+            // The reason the browser runtime returns for a wrapper that exits before its record.
+            let mut delivered = crate::jobs::ReadDelivery::default();
+            delivered.status = Some(1);
+            delivered.extended_data(stderr.as_bytes());
+            let report = crate::jobs::unresolved(call, &delivered.record().unwrap_err(), None);
+            return Err(self.store.borrow().poc_refusal(&report));
+        }
         let proposal = pending.proposal.as_ref().unwrap();
         let (exit, output) = if proposal.check_batch() {
             let mut output = Vec::new();

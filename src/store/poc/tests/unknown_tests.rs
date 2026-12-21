@@ -6,7 +6,7 @@ use crate::harness::Journal;
 use crate::store::poc::disposition::LOOK_FIRST;
 
 /// The browser commits this once it has sent a prepared launch; only then can its outcome be unknown.
-fn transmitted(s: &mut Store<MemoryStorage>, call: u64, job: &str) {
+pub(super) fn transmitted(s: &mut Store<MemoryStorage>, call: u64, job: &str) {
     let attempt = LaunchAttempt {
         call,
         job: job.into(),
@@ -600,6 +600,67 @@ fn poc_unsent_launch_keeps_the_card_and_nothing_is_recorded_by_the_page() {
     let store = f.store.borrow();
     assert!(store.dispatch.dispositions.is_empty());
     assert!(store.poc_disposition_offer(&task.id, &session).is_ok());
+}
+
+#[test]
+fn poc_launch_refused_by_a_full_disk_keeps_that_cause_beside_the_missing_record() {
+    use crate::poc::wait::{DISK_FULL as FULL, MISSING};
+    for (stderr, full) in [
+        (
+            "mkdir: cannot create directory '/var/lib/tau-web/jobs/x': No space left on device\n",
+            true,
+        ),
+        (
+            "mkdir: cannot create directory '/var/lib/tau-web/jobs/x': Permission denied\n",
+            false,
+        ),
+    ] {
+        let (mut f, task, session) = Fixture::new();
+        f.decide_unknown = true;
+        f.launch_error = Some(stderr);
+        let mut model = Script::one("install", exec("install"));
+        let paused = block_on(run::drive(&mut f, &mut model, &task.id, &session)).unwrap();
+        assert_eq!(paused.status, Status::Paused);
+        let pending = paused.pending.clone().unwrap();
+        let why = paused.pause_reason.clone().unwrap();
+        assert!(why.contains(MISSING), "{why}");
+        assert_eq!(why.ends_with(FULL), full, "{why}");
+        // Another read of the same missing record keeps the cause, once, and sends nothing.
+        let again = block_on(run::resume(&mut f, &mut model, &task.id, &session)).unwrap();
+        let why = again.pause_reason.clone().unwrap();
+        assert_eq!(why.matches(FULL).count(), usize::from(full), "{why}");
+        assert_eq!(again.pending.as_ref(), Some(&pending));
+        assert_eq!(f.remote.borrow().sends[&pending.job], 1);
+        // The saved reason survives a reload.
+        let replayed = reopen(&f.store.borrow());
+        assert_eq!(
+            replayed.poc_task(&task.id).unwrap().pause_reason,
+            again.pause_reason
+        );
+    }
+}
+
+#[test]
+fn poc_full_disk_pauses_an_ai_command_the_page_would_settle_until_resume() {
+    let (mut f, task, session) = Fixture::new();
+    f.decide_unknown = true;
+    f.launch_sent = true;
+    f.launch_error = Some("mkdir: cannot create directory: No space left on device\n");
+    let mut model = Script::one("install", exec("install"));
+    let paused = block_on(run::drive(&mut f, &mut model, &task.id, &session)).unwrap();
+    assert_eq!(paused.status, Status::Paused);
+    let job = paused.pending.clone().unwrap().job;
+    let why = paused.pause_reason.unwrap();
+    assert!(why.ends_with(crate::poc::wait::DISK_FULL), "{why}");
+    // One model reply, and no further one is asked for while the disk is full.
+    assert_eq!(model.seen.len(), 1);
+    // Resume settles the missing record as before, and the command is not sent again.
+    let settled = block_on(run::resume(&mut f, &mut model, &task.id, &session)).unwrap();
+    assert!(settled.pending.is_none());
+    let (id, _, outcome) = settled.completed.last().unwrap();
+    assert_eq!(id, "install");
+    assert_eq!(outcome["content"]["outcome"], "unknown");
+    assert_eq!(f.remote.borrow().sends[&job], 1);
 }
 
 #[test]

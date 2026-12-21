@@ -108,6 +108,10 @@ pub(crate) const NO_METADATA: &str = "has no committed observation metadata";
 pub(crate) const FOREIGN: &str = "recorded a foreign machine record; record mismatch";
 pub(crate) const COMMAND_MISMATCH: &str = "recorded a command/record mismatch";
 pub(crate) const MISSING: &str = "could not confirm whether the command reached the machine; Resume will check again without running it twice";
+/// What the server's own tools print when a launch finds no room for its job record.
+pub(crate) const NO_SPACE: &str = "No space left on device";
+/// Added after the saved reason of such a launch; fixed text, never the server's output.
+pub(crate) const DISK_FULL: &str = "The server reported: No space left on device.";
 pub(crate) const ENDED: &str = "recorded process ended without a trustworthy exit status";
 pub(crate) const INCOMPLETE: &str = "recorded an incomplete job record";
 pub(crate) const STILL_RUNNING: &str = "recorded job still running";
