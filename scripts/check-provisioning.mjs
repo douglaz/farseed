@@ -3,6 +3,8 @@ import {minimum} from './completion-page.mjs';
 import {purchaseSnapshot} from './layout-page.mjs';
 const layoutProof=process.env.TAU_LAYOUT_PROOF==='1';
 import {createServer} from 'node:https';
+import {createConnection, createServer as tcpServer} from 'node:net';
+import {setTimeout as networkDelay} from 'node:timers/promises';
 import {readFile, writeFile, mkdtemp, rm, mkdir, open, rename} from 'node:fs/promises';
 import {spawn, spawnSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
@@ -23,6 +25,46 @@ const scenario=process.argv[2]??'fixed';
 const upgradeFrom = scenario === 'rc-upgrade' ? process.argv[3] : null;
 if (scenario === 'rc-upgrade' && !upgradeFrom) throw Error('Usage: check-provisioning.mjs rc-upgrade RC1_TRACER_WEB_DIR');
 let upgraded = false;
+const impaired = scenario === 'rc-network' ? process.argv[3] : null;
+if (scenario === 'rc-network' && !['browser-relay', 'relay-server', 'browser-inference'].includes(impaired)) {
+  throw Error('Usage: check-provisioning.mjs rc-network browser-relay|relay-server|browser-inference');
+}
+
+// A disposable loopback link. A slower chunk every fifth write models a transient stall,
+// and a cut closes both TCP ends. TLS and SSH still run between their usual endpoints.
+let link, upstreamPort, cut = false, faultApplied = false, delayed = 0, stalled = 0, refused = 0;
+const linkSockets = new Set();
+async function openLink() {
+  link = tcpServer(client => {
+    if (cut || !upstreamPort) {
+      if (cut) refused++;
+      client.destroy();
+      return;
+    }
+    const upstream = createConnection(upstreamPort, '127.0.0.1');
+    for (const socket of [client, upstream]) {
+      linkSockets.add(socket);
+      socket.on('close', () => { linkSockets.delete(socket); client.destroy(); upstream.destroy(); });
+    }
+    const copy = async (from, to) => {
+      for await (const chunk of from) {
+        const stall = ++delayed % 5 === 0;
+        if (stall) stalled++;
+        await networkDelay(stall ? 280 : 35);
+        if (to.destroyed) return;
+        if (!to.write(chunk)) await once(to, 'drain');
+      }
+      to.end();
+    };
+    void Promise.all([copy(client, upstream), copy(upstream, client)]).catch(() => {
+      client.destroy();
+      upstream.destroy();
+    });
+  });
+  link.listen(0, '127.0.0.1');
+  await once(link, 'listening');
+  return link.address().port;
+}
 const serving = scenario === 'serve';
 if (!serving && process.argv.slice(3).some(option => option.startsWith('--public-'))) {
   console.error('Public endpoints apply only to serve.');
@@ -79,7 +121,7 @@ if (machineSsh) {
 }
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
-const localJourney = serving || Boolean(upgradeFrom) || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
+const localJourney = serving || Boolean(upgradeFrom || impaired) || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
 // The Standard AI Bundle in the lab: offline probes stand in for the official installers.
 const distroLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === 'distros';
 const bundleLab = distroLab || (devLab && process.env.TAU_DEV_LAB_BUNDLE === '1');
@@ -187,7 +229,7 @@ const readinessScenarios=['readiness-wait','readiness-reload','readiness-reorder
 const readinessCase=readinessScenarios.includes(scenario);
 const scenarios=['invoice-expiry-display',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','payment-poll','pending-custody','custom','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
 if(scenario==='list'){console.log(JSON.stringify(scenarios));process.exit(0);}
-if(!serving && !upgradeFrom && !scenarios.includes(scenario))throw Error('unknown provisioning case');
+if(!serving && !upgradeFrom && !impaired && !scenarios.includes(scenario))throw Error('unknown provisioning case');
 const deadlineCase=scenario.startsWith('custom-deadline-');
 const deadlineInside=scenario==='custom-deadline-inside';
 let responseDelay=0,responseAborts=0,deadlineMeasurement=null;
@@ -332,17 +374,27 @@ qualification: try {
   const der=spawnSync('openssl',['pkey','-pubin','-outform','DER'],{input:pem.stdout});check(der.status===0,'certificate public encoding');
   const spki=digest(der.stdout).toString('base64');
   const fixtureArgs = ['poc-fixtures'];
+  const linkPort = impaired ? await openLink() : null;
+  const relayProxy = impaired === 'browser-relay' ? `wss://127.0.0.1:${linkPort}/` : null;
   if (serving) {
     fixtureArgs.push('serve');
     if (machineSsh) fixtureArgs.push('--machine-ssh', machineSsh);
     if (publicRelayUrl) fixtureArgs.push('--relay-alias', publicRelayUrl);
-  } else if (localJourney) fixtureArgs.push('purchase');
+  } else if (relayProxy) fixtureArgs.push('serve', '--relay-alias', relayProxy);
+  else if (localJourney) fixtureArgs.push('purchase');
   fixture=spawn(process.env.TAU_POC_TRACER ?? 'target/debug/tracer',fixtureArgs,{stdio:['pipe','pipe','inherit']});
   const lines=createInterface({input:fixture.stdout}),responses=[],pending=[];
   lines.on('line',line=>{const value=JSON.parse(line),r=pending.shift();r?r(value):responses.push(value);});
   const read=()=>responses.length?Promise.resolve(responses.shift()):new Promise(r=>pending.push(r));
   const control=async value=>{fixture.stdin.write(JSON.stringify(value)+'\n');return read();};
   fixtureInfo=await read();await control({provisioning:true});
+  if (relayProxy) {
+    upstreamPort = Number(new URL(fixtureInfo.relay).port);
+    fixtureInfo.relay = relayProxy;
+  } else if (impaired === 'relay-server') {
+    upstreamPort = fixtureInfo.port;
+    check((await control({ssh_proxy_port: linkPort})).proxy_installed, 'the relay dials the impaired loopback link');
+  }
   if (localJourney) await control({reads:{active:'inactive',enabled:'disabled'}});
   if (serving && machineSsh) await control({relay_pass:publicIdentity(deploymentRelay)});
   const markPaid = () => {
@@ -438,6 +490,11 @@ qualification: try {
         }
         if(creditKey){creditModelRequests[creditKey._id]=(creditModelRequests[creditKey._id]??0)+1;console.log(`Fixture model request ${creditModelRequests[creditKey._id]} with credit key ${creditKey._id}`);}
         const proposing=request.tools.length===1&&request.tools[0].function.name==='propose_declaration';
+        if (impaired && !faultApplied && !proposing && modelCalls > 0) {
+          faultApplied = cut = true;
+          for (const socket of linkSockets) socket.destroy();
+          if (impaired === 'browser-inference') return;
+        }
         if (upgradeFrom && !upgraded && !proposing && modelCalls > 0) {
           res.destroy();
           return;
@@ -567,6 +624,8 @@ qualification: try {
   provider=createServer(tls,providerHandler);
   provider.listen(0,'127.0.0.1');await once(provider,'listening');
   const providerOrigin=`https://127.0.0.1:${provider.address().port}`;
+  if (impaired === 'browser-inference') upstreamPort = provider.address().port;
+  const connectInference = impaired === 'browser-inference' ? `https://127.0.0.1:${linkPort}/inference` : providerOrigin + '/inference';
   let alternateOrigin=null;
   // --credit: the stand-in credit service on its own loopback origin, called cross-origin by the
   // page only, as the credit service is.
@@ -633,7 +692,7 @@ if (${readinessCase}) {
   const advertisedProvider = publicProviderOrigin ?? providerOrigin;
   const creditHook = advertisedCredit ? `\nfixtureApi.test_credit_origin(${JSON.stringify(advertisedCredit)}, ${JSON.stringify(advertisedProvider)});\n` : '';
   const fixtureSettings = {provider_origin:advertisedProvider+'/',relay_url:publicRelayUrl ?? fixtureInfo.relay,
-    chat_endpoint:advertisedProvider+'/inference',model:'fixture-a',topup_sat:1200};
+    chat_endpoint:impaired === 'browser-inference' ? connectInference : advertisedProvider+'/inference',model:'fixture-a',topup_sat:1200};
   const paymentControl = `<button id="fixture-pay" type="button">Mark synthetic invoice paid</button>
     <output id="fixture-pay-status"></output><script type="module" src="/fixture-payment.js"></script>`
     + (credit ? `<button id="fixture-credit-pay" type="button">Mark synthetic credit invoice paid</button>
@@ -1558,7 +1617,7 @@ if (${readinessCase}) {
             if(originCase){assert.deepEqual(current.procurement.target,savedTarget);assert.deepEqual(current.procurement.identity,identity);check(current.procurement.origin===providerOrigin&&current.procurement.publication.origin===providerOrigin,'replayed Handoff retains authority');originChecks++;}
             if (!localJourney) await control({keys:current.procurement.public_keys});
             await wait("!document.querySelector('#tau-poc-inference-form button').disabled");
-            await invoke((url,key)=>{document.querySelector('#tau-poc-endpoint').value=url;document.querySelector('#tau-poc-model').value='fixture-a';document.querySelector('#tau-poc-key').value=key;document.querySelector('#tau-poc-inference-form').requestSubmit();},providerOrigin+'/inference',inference);
+            await invoke((url,key)=>{document.querySelector('#tau-poc-endpoint').value=url;document.querySelector('#tau-poc-model').value='fixture-a';document.querySelector('#tau-poc-key').value=key;document.querySelector('#tau-poc-inference-form').requestSubmit();},connectInference,inference);
             await wait('reports.at(-1)?.poc_configuration?.key_set').catch(async error => {
               if (localJourney) console.error(JSON.stringify(await evaluate("({online:navigator.onLine, keyStatus:document.querySelector('#tau-poc-key-status').textContent, error:reports.at(-1)?.store_error})")));
               throw error;
@@ -1582,14 +1641,26 @@ if (${readinessCase}) {
               await wait(`events.filter(e=>e.fixture_task_complete).length>${responseRun}`);
             }
             await wait("['complete','paused'].includes(reports.at(-1)?.tasks?.[0]?.status) && reports.at(-1)?.tasks?.[0]?.requests>0");
+            if (impaired) {
+              const task = (await report()).tasks[0];
+              check(faultApplied && delayed > 0 && stalled > 0, 'the link was delayed, stalled and disconnected');
+              check(task.status === 'paused' && !task.verdict && task.completed.length > 0,
+                'a dropped link preserves the completed setup command and cannot establish delivery');
+              const text = await invoke(id => document.querySelector(`[data-task="${id}"]`)?.innerText ?? '', task.id);
+              check(/paused|waiting/i.test(text) && /connection|reply|verification|check/i.test(text)
+                && !text.includes('a reason it cannot explain'), 'the task card names the interruption');
+              check(impaired === 'browser-inference' || refused > 0, 'verification reached the disconnected link');
+              cut = false;
+              console.log(`Link ${impaired}: ${delayed} delayed chunks, ${stalled} longer stalls, disconnected with the task paused.`);
+            }
             if (upgradeFrom) {
               const before = await report();
               const task = before.tasks[0];
               check(task.status === 'paused' && !task.verdict && task.completed.length > 0,
                 'the old app saved a paused task after doing work and before verification');
-              const savedServer = () => evaluate("JSON.parse(localStorage.getItem('farseed-servers'))?.known?.['machine-a']?.name ?? Boolean(JSON.parse(localStorage.getItem('farseed-servers'))?.known?.['machine-a'])");
-              const server = await savedServer();
-              check(Boolean(server), 'the old app saved the rented server on Home');
+              const savedServers = () => evaluate("[...document.querySelectorAll('#m2-home-machines [data-machine-name]')].map(row => row.dataset.machineName)");
+              const servers = await savedServers();
+              check(servers.includes('machine-a'), 'the old app lists the saved server on Home');
               const journal = await journalMetadata(1);
               const launched = (await control({inspect: true})).launches.length;
               const fields = ({identity, vm_id, payment, billing, target, publication}) => ({identity, vm_id, payment, billing, target, publication});
@@ -1598,7 +1669,7 @@ if (${readinessCase}) {
               const after = await report();
               assert.deepEqual(fields(after.procurement), fields(before.procurement), 'rental, invoice and published identity survive');
               assert.deepEqual(after.poc_targets, before.poc_targets, 'pinned server survives');
-              assert.equal(await savedServer(), server, 'the saved server stays on Home');
+              assert.deepEqual(await savedServers(), servers, 'the saved server list stays on Home');
               assert.deepEqual(after.sessions.map(s => s.identity), before.sessions.map(s => s.identity), 'same session journal');
               const reopened = after.tasks.find(row => row.id === task.id);
               check(reopened?.status === 'paused' && !reopened.verdict, 'the same task stays paused with no verdict');
@@ -1630,7 +1701,7 @@ if (${readinessCase}) {
                 const checked = status.tasks[0].verification.map(read => read.command);
                 assert.deepEqual(checked, ["systemctl is-active -- 'fixture-service'.service",
                   "systemctl is-enabled -- 'fixture-service'.service", 'ss -H -n -l -t -u']);
-                assert.equal(observed.launches.length, 3, 'one before-setup read, one setup job and one batch of verification reads');
+                if (!impaired) assert.equal(observed.launches.length, 3, 'one before-setup read, one setup job and one batch of verification reads');
                 assert.equal(observed.launches.filter(job => job.command === setupCommand).length, 1);
                 console.log(verdict);
                 console.log(JSON.stringify({sshCommands:['ss -H -n -l -t -u', setupCommand, ...checked]}));
@@ -1696,6 +1767,8 @@ if (${readinessCase}) {
   await closeBrowser(browser,()=>call('Browser.close'));
 } finally {
   for(const timer of fixtureTimers)clearTimeout(timer);
+  for (const socket of linkSockets) socket.destroy();
+  if (link) await new Promise(resolve => link.close(resolve));
   try {
     if(browser?.exitCode===null && browser.signalCode===null){const exited=once(browser,'exit');browser.kill('SIGTERM');await exited;}
     socket?.close();

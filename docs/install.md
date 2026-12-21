@@ -193,7 +193,7 @@ read-only, from the unpacked source archive, with Node:
 
 Renting a server and prepaid AI credit read their services from `poc-defaults.json`, a file you put
 beside the app's `index.html`. Without it the app still pairs your own servers and uses your own AI
-key, but renting says "The provider is not configured. Deployment defaults are missing or invalid."
+key. The deployment details name `poc-defaults.json` and say how to correct a missing or invalid file.
 All five fields are required, and everything in the file is public:
 
 ```json

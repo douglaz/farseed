@@ -21,12 +21,22 @@ units=$(dirname "$0")/relay
 user=farseed-relay
 
 fail() { echo "install.sh: $*" >&2; exit 1; }
-usage() { sed -n '4,4p;16,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '4,4p;16,19p' "$0" | sed 's/^# \{0,1\}//'; }
+absolute_dir() {
+  case $2 in
+    /*) ;;
+    *) fail "$1 needs an absolute directory. See install.sh --help." ;;
+  esac
+  case $2 in
+    *[!a-zA-Z0-9_./-]*) fail "$1 needs a directory that can be written verbatim in a service unit. Use letters, digits, underscores, dots and hyphens in its path." ;;
+  esac
+}
 
 while [ $# -gt 0 ]; do
   case $1 in
-    --start|-h|--help) ;;
-    *) [ $# -ge 2 ] || usage ;;
+    --binary|--sha256|--units|--prefix|--config-dir|--unit-dir)
+      [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#--}" = "$2" ] ||
+        fail "$1 needs a value. See install.sh --help." ;;
   esac
   case $1 in
     --binary) binary=$2; shift 2 ;;
@@ -36,16 +46,21 @@ while [ $# -gt 0 ]; do
     --config-dir) config_dir=$2; shift 2 ;;
     --unit-dir) unit_dir=$2; shift 2 ;;
     --start) start=yes; shift ;;
-    -h|--help) usage ;;
-    *) usage ;;
+    -h|--help) usage; exit 0 ;;
+    --*) fail "unknown option ${1%%=*}. See install.sh --help." ;;
+    *) fail "unexpected argument. See install.sh --help." ;;
   esac
 done
-[ -n "$binary" ] && [ -n "$sum" ] || usage
+[ -n "$binary" ] || fail "--binary is required. Pass the downloaded relay binary."
+[ -n "$sum" ] || fail "--sha256 is required. Copy the binary’s checksum from SHA256SUMS."
+absolute_dir --prefix "$prefix"
+absolute_dir --config-dir "$config_dir"
+[ -n "$unit_dir" ] || fail "--unit-dir is empty. Pass the service unit directory."
 case $sum in
-  *[!0-9a-f]*) fail "--sha256 must be 64 lowercase hex characters" ;;
+  *[!0-9a-f]*) fail "--sha256 must be 64 lowercase hex characters. Copy the binary’s checksum from SHA256SUMS." ;;
 esac
-[ ${#sum} -eq 64 ] || fail "--sha256 must be 64 lowercase hex characters"
-[ -f "$binary" ] || fail "$binary: no such file"
+[ ${#sum} -eq 64 ] || fail "--sha256 must be 64 lowercase hex characters. Copy the binary’s checksum from SHA256SUMS."
+[ -f "$binary" ] && [ -r "$binary" ] || fail "--binary is unreadable or missing. Pass the downloaded relay binary."
 
 # 1. Check a private copy, and use those same bytes for the install.
 work=$(mktemp -d)
@@ -65,22 +80,22 @@ else
 fi
 actual=${actual%% *}
 if [ "$actual" != "$sum" ]; then
-  fail "$binary has SHA-256 $actual, not the published $sum: nothing was installed"
+  fail "--binary does not match --sha256, so nothing was installed. Download the binary again and use its matching entry in SHA256SUMS."
 fi
 echo "checksum ok: $sum"
 
 [ "$(id -u)" -eq 0 ] || fail "run as root (the checksum matched; nothing was installed)"
-[ ! -L "$config_dir" ] || fail "$config_dir must be a real directory"
+[ ! -L "$config_dir" ] || fail "--config-dir must be a real directory. Pass the directory itself."
 config=$config_dir/relay.toml
 if [ -e "$config" ] || [ -L "$config" ]; then
-  [ -f "$config" ] && [ ! -L "$config" ] || fail "$config must be a regular file"
+  [ -f "$config" ] && [ ! -L "$config" ] || fail "--config-dir: relay.toml must be a regular file. Put the configuration in that file."
 fi
 for name in farseed-relay.service farseed-relay-agent.service relay.toml.example; do
   [ -f "$units/$name" ] || fail "$units/$name is missing: give --units DIR"
 done
 
 # 2. The binary, the user and the units. Run the staged binary before replacing an older relay.
-install -d -m 0755 -- "$prefix/bin"
+install -d -m 0755 -- "$prefix/bin" || fail "--prefix: cannot create the binary directory. Use a writable installation directory."
 stage() {
   pending=$(mktemp -- "${3%/*}/.farseed-relay.XXXXXX")
   install -m "$1" -- "$2" "$pending"
@@ -92,7 +107,7 @@ replace() {
 binary_dest=$prefix/bin/farseed-relay
 stage 0755 "$work/relay" "$binary_dest"
 if ! version=$("$pending" --version); then
-  fail "$binary does not run on this host: nothing was installed"
+  fail "--binary does not run on this host. Download the relay for this host’s architecture."
 fi
 echo "installing $version"
 replace "$binary_dest"
@@ -106,7 +121,7 @@ if ! id -u "$user" >/dev/null 2>&1; then
     adduser -S -D -H -h /nonexistent -s "$nologin" "$user"
   fi
 fi
-install -d -m 0755 "$unit_dir"
+install -d -m 0755 -- "$unit_dir" || fail "--unit-dir: cannot create the service unit directory. Use a writable directory."
 for name in farseed-relay.service farseed-relay-agent.service; do
   sed "s|/usr/local/bin/farseed-relay|$prefix/bin/farseed-relay|g; s|/etc/farseed-relay|$config_dir|g" \
     "$units/$name" >"$work/unit"
@@ -115,11 +130,11 @@ for name in farseed-relay.service farseed-relay-agent.service; do
 done
 
 # 3. The configuration folder, owner-only, and a template that never replaces a real file.
-install -d -m 0700 -- "$config_dir"
+install -d -m 0700 -- "$config_dir" || fail "--config-dir: cannot create the configuration directory. Use a writable directory."
 chown "$user:$user" "$config_dir"
 chmod 0700 "$config_dir"
 if [ -e "$config" ] || [ -L "$config" ]; then
-  [ -f "$config" ] && [ ! -L "$config" ] || fail "$config must be a regular file"
+  [ -f "$config" ] && [ ! -L "$config" ] || fail "--config-dir: relay.toml must be a regular file. Put the configuration in that file."
   echo "kept the existing $config"
 else
   pending=$(mktemp -- "$config_dir/../.farseed-relay.XXXXXX")

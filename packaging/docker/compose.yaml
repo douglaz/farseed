@@ -43,8 +43,8 @@ services:
       context: ../..
       dockerfile: packaging/docker/app.Dockerfile
     environment:
-      FARSEED_DOMAIN: ${FARSEED_DOMAIN:?set FARSEED_DOMAIN to the name the app is served at}
-      FARSEED_TLS: ${FARSEED_TLS:?set FARSEED_TLS to an email address for automatic certificates}
+      FARSEED_DOMAIN: ${FARSEED_DOMAIN:?in .env beside compose.yaml set FARSEED_DOMAIN to the app’s domain without a scheme or path}
+      FARSEED_TLS: ${FARSEED_TLS:?in .env beside compose.yaml set FARSEED_TLS to your certificate email or to both mounted PEM paths}
     ports:
       - "${FARSEED_BIND:-0.0.0.0}:${FARSEED_HTTP_PORT:-80}:80"
       - "${FARSEED_BIND:-0.0.0.0}:${FARSEED_HTTPS_PORT:-443}:443"

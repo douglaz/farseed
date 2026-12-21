@@ -27,9 +27,13 @@ const defaultsFields = ['provider_origin', 'relay_url', 'chat_endpoint', 'model'
 const defaultsInputs = ['provider-origin', 'provider-relay', 'poc-relay', 'poc-endpoint', 'poc-model', 'credit-amount'];
 const defaultsEdited = new Set();
 for (const id of defaultsInputs) $(id).addEventListener('input', () => defaultsEdited.add(id));
-const validDefaults = value => {
-  if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(k => ![...defaultsFields, 'relay_key'].includes(k)) || !defaultsFields.every(k => Object.hasOwn(value, k))) return false;
+const defaultsProblem = value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Use a single JSON object.';
+  const missing = defaultsFields.filter(field => !Object.hasOwn(value, field));
+  if (missing.length) return `Add the required fields: ${missing.join(', ')}.`;
+  if (Object.keys(value).some(field => field !== 'relay_key' && !defaultsFields.includes(field))) {
+    return `Remove unrecognized fields. The supported fields are ${defaultsFields.join(', ')} and optional relay_key.`;
+  }
   const ipv4 = host => host.split('.').length === 4 && host.split('.').every(p => /^(0|[1-9][0-9]{0,2})$/.test(p) && Number(p) <= 255);
   const dns = host => host.length > 0 && host.length <= 253 && host.split('.').every(p =>
     p.length <= 63 && /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(p));
@@ -60,42 +64,62 @@ const validDefaults = value => {
     if (kind === 'chat' && !/^[A-Za-z0-9/\-._~!$&'()*+,;=:]*$/.test(path)) return false;
     try { return new URL(text).protocol === (kind === 'relay' ? 'wss:' : 'https:'); } catch { return false; }
   };
-  return url(value.provider_origin, 'provider') && url(value.relay_url, 'relay') &&
-    url(value.chat_endpoint, 'chat') && typeof value.model === 'string' && value.model.trim() === value.model &&
-    value.model.length > 0 && value.model.length <= 128 && /^[A-Za-z0-9._/:\-]+$/.test(value.model) &&
-    Number.isInteger(value.topup_sat) && value.topup_sat >= 100 && value.topup_sat <= 5000;
+  if (!url(value.provider_origin, 'provider')) return 'provider_origin: enter the provider’s HTTPS origin without a path or credentials.';
+  if (!url(value.relay_url, 'relay')) return 'relay_url: enter the public wss:// address, ending in a slash.';
+  if (!url(value.chat_endpoint, 'chat')) return 'chat_endpoint: enter the full HTTPS chat completions URL without credentials, query or fragment.';
+  if (typeof value.model !== 'string' || value.model.trim() !== value.model || !/^[A-Za-z0-9._/:\-]{1,128}$/.test(value.model)) {
+    return 'model: enter the endpoint’s model ID, using 1–128 letters, digits, dots, underscores, slashes, colons or hyphens.';
+  }
+  if (!Number.isInteger(value.topup_sat) || value.topup_sat < 100 || value.topup_sat > 5000) {
+    return 'topup_sat: enter a whole number from 100 to 5000.';
+  }
 };
 const validRelayKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key) &&
   BigInt('0x' + key) > 0n && BigInt('0x' + key) < 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
-const defaultsMissing = 'The provider is not configured. Deployment defaults are missing or invalid.';
+const defaultsNotice = detail => { $('defaults-status').textContent = `poc-defaults.json: ${detail}`; };
 // Whether the last read of the deployment defaults failed: a slow or lost connection, not a choice.
 let defaultsFailed = false;
 const loadDefaults = async () => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
-  let absent = false;
+  const refuse = (detail, retry = false) => {
+    defaultsFailed = retry;
+    defaultsNotice(detail);
+    return {provider_origin: null, relay_key: null};
+  };
   try {
     const response = await fetch(new URL('poc-defaults.json', location.href), {credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal});
-    // A host without the settings file is not configured: a retry cannot change that.
-    absent = response.status === 404;
-    if (!response.ok || new URL(response.url).origin !== location.origin) throw Error();
+    if (response.status === 404) return refuse('File missing. To enable renting and prepaid credit, place it beside the app.');
+    if (!response.ok || new URL(response.url).origin !== location.origin) {
+      return refuse('The settings could not be read. Serve the file from the app’s HTTPS origin and try again.', true);
+    }
     const reader = response.body.getReader();
     const chunks = []; let size = 0;
     while (true) {
       const {done, value} = await reader.read(); if (done) break;
-      size += value.byteLength; if (size > 16384) { controller.abort(); throw Error(); } chunks.push(value);
+      size += value.byteLength;
+      if (size > 16384) {
+        controller.abort();
+        return refuse('The file exceeds 16 KiB. Keep only the documented settings.');
+      }
+      chunks.push(value);
     }
     const bytes = new Uint8Array(size); let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    const value = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes));
-    if (!validDefaults(value)) throw Error();
+    let value;
+    try {
+      value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
+    } catch {
+      return refuse('Correct the file to valid UTF-8 JSON.');
+    }
+    const problem = defaultsProblem(value);
+    if (problem) return refuse(problem);
     defaultsFailed = false;
-    return {provider_origin: value.provider_origin, relay_key: validRelayKey(value.relay_key) ? value.relay_key : null,
+    const relayKey = validRelayKey(value.relay_key) ? value.relay_key : null;
+    return {provider_origin: value.provider_origin, relay_key: relayKey, invalidRelayKey: Object.hasOwn(value, 'relay_key') && !relayKey,
       fields: Object.fromEntries(defaultsFields.map(field => [field, value[field]]))};
   } catch {
-    defaultsFailed = !absent;
-    $('defaults-status').textContent = defaultsMissing;
-    return {provider_origin: null, relay_key: null};
+    return refuse('The settings did not arrive. Check the connection and try again.', true);
   } finally { clearTimeout(timer); }
 };
 let defaultsPublished = false;
@@ -105,7 +129,7 @@ const publishDefaults = (material, accepted) => {
   if (defaultsPublished || !material.fields) return;
   defaultsPublished = true;
   if (!accepted) {
-    $('defaults-status').textContent = defaultsMissing;
+    defaultsNotice('The worker refused the settings. Check the public fields and use a separate key for relay_key.');
     return;
   }
   providerConfigured = true;
@@ -116,7 +140,9 @@ const publishDefaults = (material, accepted) => {
   workspace.setDefaultRelay(deploymentRelay);
   updateInferenceFacts();
   updateCreditAmount(renderedReport?.credit);
-  $('defaults-status').textContent = 'Deployment defaults loaded. Public fields remain editable; review and approval use the displayed values.';
+  $('defaults-status').textContent = material.invalidRelayKey
+    ? 'Deployment defaults loaded. poc-defaults.json relay_key was refused. Replace it with a valid relay key or remove it and enroll manually.'
+    : 'Deployment defaults loaded. Public fields remain editable; review and approval use the displayed values.';
 };
 let defaultsReady = loadDefaults();
 
@@ -2788,8 +2814,10 @@ const renderTasks = (store) => {
     closeHelp.setAttribute('aria-expanded', String(choices.closeHelp));
     closeHelp.addEventListener('click', () => { choices.closeHelp = !choices.closeHelp; render(store, true); });
     card.append(closeHelp);
-    if (choices.closeHelp) paragraph(card, 'Unlock and enter any key the page asks for. Work that can continue picks up then. The task keeps the same session, machine, approvals and limits. If it stays paused, press Resume.');
-    if (choices.closeHelp) paragraph(card, 'To lock the page, go Back to Home and tap Lock. The work picks up again when you unlock.');
+    if (choices.closeHelp) {
+      paragraph(card, 'Unlock and enter any key the page asks for. Work that can continue picks up then. The task keeps the same session, machine, approvals and limits. If it stays paused, press Resume.');
+      paragraph(card, 'To lock the page, go Back to Home and tap Lock. The work picks up again when you unlock.');
+    }
     const action = (text, request) => {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = text;

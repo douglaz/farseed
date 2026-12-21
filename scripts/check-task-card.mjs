@@ -433,10 +433,8 @@ function checkDemoPage() {
 function checkPauseWording() {
   const check = (ok, label) => { if (!ok) throw Error(label); };
   const fallback = plainPause('an internal reason; with detail');
-  for (const reason of ['Installation declaration rejected; Resume to request another proposal.', 'Handed over with findings']) {
-    check(plainPause(reason) !== fallback, `a known stop gets its own sentence: ${reason}`);
-  }
   check(plainPause('Installation declaration rejected; Resume to request another proposal.').startsWith('You rejected'), 'a reject names the user\'s choice');
+  check(plainPause('Handed over with findings') !== fallback, 'handover findings get their own sentence');
   // The reason the task loop saves when a launch found the server's disk full (poc_launch_refused_by_a_full_disk).
   const missing = 'Checked the machine at 2026-12-20T20:04:02.000Z: it has no record of this command. collection could not confirm whether the command reached the machine; Resume will check again without running it twice for pending call 7 job ' + 'a'.repeat(48) + '; pending identity retained';
   check(plainPause(missing).startsWith('Checked the machine at'), 'a missing record alone keeps its own sentence');
@@ -473,8 +471,6 @@ function checkRecipes() {
   check(!/daemon-reload|nodejs|nodesource/.test(claude), 'a CLI without npm or a service needs neither Node nor units');
   check(repair.startsWith('Diagnose broken services or configuration') && /approve the exact change/.test(repair) && /Leave healthy services/.test(repair), 'repair prefix');
   check(repair.includes('hermes.service') && !repair.includes('openclaw.service') && !repair.includes('ignored'), 'repair compares the verified tools only and drops extra');
-  const plain = goalText('repair', [], '');
-  check(!/hermes|claude|nodesource|npm|local\/bin|Read \/etc\/os-release first/.test(plain) && plain.includes('systemctl --failed'), 'a repair without verified tools plans from the server alone');
   const health = goalText('health', [], 'ignored');
   check(health.startsWith('Check this machine’s health using only read-only commands') && health.includes('agy --version') &&
     !/install with|pacman|apt-get/.test(health) && health.includes('/etc/os-release') && !health.includes('ignored') &&

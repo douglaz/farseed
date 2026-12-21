@@ -1,171 +1,82 @@
 # Farseed
 
-Farseed sets up, runs and repairs Linux servers from a phone browser. You talk to an inference
-model, review the proposed changes, and let Farseed run and verify the approved work. Your keys
-stay in an encrypted vault inside the browser; your servers stay yours.
+Farseed sets up, maintains and repairs Linux servers from a phone browser. Describe the work,
+review the proposed changes, and approve what runs. Farseed checks the result on the server.
+You host the app and the relay that carries its SSH connections.
 
-It is open source (MIT or Apache-2.0), written in Rust compiled to WebAssembly, and self-hosted:
-you serve the app and run the relay that carries its SSH connections.
+- Pair a server you already have with one shell command and check its health without inference.
+- Install the standard bundle or tools you choose, diagnose problems, and keep restore points
+  for changes made through **Manage tools**.
+- Use your own HTTPS chat completions endpoint and key, or buy prepaid inference credit.
+- Try renting a server with Lightning in preview.
 
-- **Connect a server you already have** with one POSIX `sh` command, see its live health for free,
-  and keep restore points for changes made through Manage tools.
-- **Install and maintain tools** (the Standard AI Bundle: Hermes, OpenClaw, Claude Code, Codex,
-  Antigravity, or your own choice) and repair what an update or an agent broke.
-- **Use your own HTTPS chat completions endpoint** and key, or the built-in prepaid credit.
-- **Rent a server** paid by Lightning, in preview (`docs/release-notes-1.0.md`).
-
-Status: release candidate `1.0.0-rc.2`. The project's checks ran on disposable systems in the lab.
-See `docs/release-notes-1.0.md` for the tested paths and their limits.
+The current candidate is `1.0.0-rc.2`. The [release notes](docs/release-notes-1.0.md) list the
+paths tested in the lab and the limits of this candidate.
 
 ## What you need
 
-- A phone or desktop with **Android Chrome or a desktop Chromium browser**.
-- A host for the **relay** with a public name and a valid TLS certificate: Debian, Ubuntu, Arch,
-  a Linux Docker host, or macOS (relay and connector only). A phone browser cannot open a raw
-  connection to a server, so every setup needs one relay; the project runs none for you.
-- A **web origin** for the app: the same Docker host, or any static host that sends the content
-  policy as a response header.
-- One or more **Linux servers with systemd** to manage (Debian, Ubuntu or Arch).
+- Android Chrome or a desktop Chromium browser.
+- One Linux server with SSH and systemd to manage, running Debian, Ubuntu or Arch.
+- A host for the web app and the relay. The app needs HTTPS and the content policy sent as a
+  response header. The relay needs a hostname and a trusted TLS certificate, either directly or
+  at a reverse proxy. The project runs no public relay.
 
-## Install: three paths
+## Quickest install
 
-Pick one. `QUICKSTART.md` walks through the Docker setup and first pairing; `docs/install.md` has the
-commands for every host. Each path starts in an empty directory with the release's checksums:
+Use the [Docker Compose quick start](QUICKSTART.md) to run the app and relay on one host. Have an
+x86-64 Linux host with Docker Compose v2, a domain pointing to it, and ports 80 and 443 reachable
+for automatic HTTPS. The guide takes you through the checksummed download, starting the app,
+and starting the relay once its configuration has a browser key and server route.
 
-```sh
-base=https://github.com/douglaz/farseed/releases/download/v1.0.0-rc.2
-curl -fLO "$base/SHA256SUMS"
-```
-
-### 1. Docker Compose (app and relay together)
-
-On an x86-64 Linux host with Docker and Docker Compose v2, ports 80 and 443 reachable from the
-internet, and a domain name pointing at it:
-
-```sh
-curl -fLO "$base/{farseed-1.0.0-rc.2.tar.gz,farseed-web-1.0.0-rc.2.tar.gz,farseed-relay-x86_64-linux}"
-sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-1.0.0-rc.2.tar.gz && mkdir -p farseed-1.0.0-rc.2/dist/release
-tar xzf farseed-web-1.0.0-rc.2.tar.gz -C farseed-1.0.0-rc.2/dist
-install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0-rc.2/dist/release/
-cd farseed-1.0.0-rc.2/packaging/docker
-printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
-install -m 0644 relay.toml.example relay.toml
-docker compose up -d --build app
-# Follow QUICKSTART.md to add the phone's key and server route, then start the relay.
-```
-
-The app is served at `https://farseed.example.org/` with automatic HTTPS and the content policy as
-a header; the relay answers at `wss://farseed.example.org/relay/`. The relay starts only after
-`farseed-relay check-config` accepts `relay.toml`; `QUICKSTART.md` walks through the first pairing.
-Details: `packaging/docker/README.md`.
-
-### 2. Linux relay from a checksummed binary
-
-On Debian or Ubuntu (systemd), as root:
-
-```sh
-curl -fLO "$base/{farseed-relay-x86_64-linux,farseed-relay-install-1.0.0-rc.2.tar.gz}"
-sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-relay-install-1.0.0-rc.2.tar.gz
-sum=$(sed -n 's/  farseed-relay-x86_64-linux$//p' SHA256SUMS)
-sh farseed-relay-install-1.0.0-rc.2/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
-# edit /etc/farseed-relay/relay.toml, then run the last command again with --start
-```
-
-The script checks the checksum before it installs anything, creates `/etc/farseed-relay` at mode
-0700, never overwrites an existing `relay.toml`, and starts nothing until `check-config` passes. On
-Arch, run `makepkg -si` on the release's `PKGBUILD` and source archive. Serve the app,
-`farseed-web-1.0.0-rc.2.tar.gz`, from any static host with the headers in `docs/release-runbook.md`
-(templates in `packaging/web/`).
-
-### 3. From source
-
-```sh
-git clone --branch v1.0.0-rc.2 --recurse-submodules https://github.com/douglaz/farseed.git && cd farseed
-nix --extra-experimental-features 'nix-command flakes' build .#farseed-relay-static
-nix --extra-experimental-features 'nix-command flakes' develop .#web --command scripts/build-web.sh served
-```
-
-`dist/served/` is the app, with its `SHA256SUMS`; two builds in the pinned shell are
-byte-identical. The release's source archive builds without `git`; it leaves out the development
-records, lab and checks, which are in the repository.
-
-The full matrix, macOS and the optional voice files included: `docs/install.md`.
+The [install guide](docs/install.md) covers ARM64, Debian, Ubuntu, Arch, macOS relay hosts,
+building from source, independent static hosting, your own certificate and optional voice files.
+The [Docker guide](packaging/docker/README.md) explains its mounts and settings.
 
 ## First run
 
-1. Open your app's address on the phone and add it to the home screen.
+1. Open your app's HTTPS address and add it to your home screen.
 2. Create a vault with a passphrase and write down the 12-word recovery phrase.
-3. Choose your inference: your own HTTPS chat completions endpoint and key, or prepaid credit. Or tap
-   "I already have a server" to pair one first, free, with no inference at all.
-4. Copy the one-line pairing command onto your server, paste its result back, and confirm the
-   server's key fingerprint. Its live health card appears.
-5. Tell Farseed what you want installed or fixed, then review and approve the proposed work.
+3. Tap **I already have a server**. Run the pairing command from a trusted server console, paste
+   its code, authorize this browser on the relay, and compare the SSH fingerprint before tapping
+   **Connect server**. The live health card appears after sign-in.
+4. Choose an inference endpoint or prepaid credit, then tell Farseed what to install or fix.
+   Approve the proposed work. If interrupted, reopen the same vault and resume the saved task.
 
-## The security claim
+## Security and limits
 
-In plain words (`SECURITY.md`, from the specification's `SEC-CLAIM`):
+Every session is bound to the servers you chose. The browser checks each server's pinned SSH
+host key on every connection. The relay sees connection metadata and byte counts. SSH
+commands and output are encrypted between the browser worker and the server. Vault keys stay
+in the browser, and protection checks for exact copies of held values before output is shown.
+Pairings, payments and proposed changes need your approval. Health and verification checks can
+run automatically. Use an inference provider you trust with the access granted to the session.
+See [the security claim and how to report a vulnerability](SECURITY.md).
 
-- A session reaches only the servers you bound to it. Every server's SSH host key is pinned and
-  checked on each connection; nothing is trusted on first use.
-- The worker keeps the vault's keys and credit tokens. It sends authentication credentials to
-  their intended endpoints and checks worker output and assembled app content for exact copies
-  of held values before the app shows it.
-- The relay sees which key reaches which server, when and how many bytes; it never sees inside
-  the SSH session.
-- Pairing, payments and proposed changes require approval. Health and verification checks can run automatically.
-- Farseed does not claim the model is honest: a malicious model owns the server it configures.
-
-## Limits
-
-- **Supported browsers:** Android Chrome and desktop Chromium. iOS Safari and Firefox are not yet
-  verified.
-- **macOS** is supported as a host for the relay and its connector, not as a server Farseed
-  manages. Managed servers are Linux with systemd.
-- **Built-in credit** lives only in this browser's vault, cannot be refunded, withdrawn or moved, and a
-  dropped connection can spend one extra turn.
-- **Self-hosted relay only** at 1.0: there is no project relay, so 1.0 is not yet a one-tap product
-  for someone without one.
-- **Renting a server is a preview**, and a dropped connection can make the browser repeat a request
-  by itself. Every accepted limit, with its tracker item: `docs/release-notes-1.0.md`.
-- Output protection matches exact copies, not encoded or transformed ones.
-
-## Upgrading
-
-Every 1.x build opens vaults, pairings and restore points made by an earlier 1.x build. For a
-relay: new binary, `check-config`, then restart. The contract and the steps: `docs/upgrade.md`.
+Prepaid credit stays in the current browser's vault and cannot be refunded, withdrawn or moved.
+A dropped HTTP/1.1 connection can repeat an inference turn or a rental provider request. Renting
+has no in-app renewal or cancellation controls. macOS hosts the relay or connector. iOS Safari
+and Firefox still need validation. See [the complete release limits](docs/release-notes-1.0.md#known-limits).
 
 ## Documentation
 
-| Read | For |
+| Topic | Where to read |
 | --- | --- |
-| `QUICKSTART.md` | the self-hoster's fifteen-minute path |
-| `docs/install.md` | the install matrix: Debian, Ubuntu, Arch, Docker, macOS |
-| `docs/upgrade.md` | the 1.x formats and how to upgrade |
-| `docs/troubleshooting.md` | plain-English fixes for every pairing and server problem |
-| `docs/open-relay.md` | the relay and its reverse connector in depth |
-| `docs/release-runbook.md` | publishing a release: dry run, switch-on, rollback |
-| `docs/release-notes-1.0.md` | what 1.0 is, every security ruling and known limit |
-| `SECURITY.md` | the claim, what a relay sees, how to report a problem |
-| `docs/reproduce.md` | reproducing the browser journey with local fixtures (repository only) |
-| `docs/internals/README.md` | the harness, its gates and their evidence (repository only) |
+| Set up and pair | [Quick start](QUICKSTART.md), [install guide](docs/install.md), [troubleshooting](docs/troubleshooting.md) |
+| Operate or upgrade the relay | [Relay and reverse connector](docs/open-relay.md), [upgrade guide](docs/upgrade.md) |
+| Work and recover | [Same-session resume](docs/same-session-resume.md), [output protection](docs/output-protection.md) |
+| Inference and renting | [Prepaid credit](docs/inference-credit.md), [provisioning](docs/provisioning.md) |
+| Releases | [Changelog](CHANGELOG.md), [release notes](docs/release-notes-1.0.md), [release runbook](docs/release-runbook.md) |
+| Reproduce and verify | [Local browser journey](docs/reproduce.md), [local provider lab](docs/local-provider-lab.md), [internals and checks](docs/internals/README.md), [edit checks](AGENTS.md) |
+| Design decisions | [Provider resend](docs/adr/0001-resend-only-to-honouring-provider.md), [reopening purchases](docs/adr/0002-reopen-continues-first-sends-and-never-repeats-a-paid-send.md), specification updates [66762f1](docs/spec-66762f1-uptake.md) and [9086166](docs/spec-9086166-uptake.md) |
+| Contribute | [Domain vocabulary](docs/agents/domain.md), [issue tracker](docs/agents/issue-tracker.md), [triage labels](docs/agents/triage-labels.md) |
 
-The specification Farseed implements is vendored at `spec/` (`douglaz/farseed-spec`), pinned to an
-exact commit; the build refuses any other tree. This repository claims no conformance to it.
+The build uses the exact pinned revision of [the specification](spec/). This candidate makes
+no specification conformance claim. The [upgrade guide](docs/upgrade.md) describes the data
+Farseed keeps across 1.x upgrades and how to replace the relay.
 
-## Building and checking
+## Licence
 
-Checks per edit and the full gate are in `AGENTS.md`; the toolchain and every check in depth are in
-`docs/internals/README.md`. The release dry run builds every artifact and publishes nothing:
-
-```sh
-nix --extra-experimental-features 'nix-command flakes' develop .#web --command scripts/preflight-release.sh --dry-run
-```
-
-## License
-
-Farseed is MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`), and so is the
-specification in `spec/` (`LICENSE-SPEC.md`). The notices for the
-linked libraries travel with the relay and web app (`docs/install.md`, "Licences"). The optional voice files are not
-in the release; they include eSpeak NG under GPL-3.0, with its source (`voice/README.md`).
+Farseed is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+The [pinned specification](LICENSE-SPEC.md) is offered on the same terms. Library notices
+travel with the relay and app. Optional [voice files](voice/README.md) include eSpeak NG
+under GPL-3.0 with its source.

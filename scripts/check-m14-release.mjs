@@ -34,6 +34,8 @@ const images = {relay: 'farseed-m14-relay:check', app: 'farseed-m14-app:check'};
 const release = join(root, 'dist/release');
 const version = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = "([^"]+)"/m)[1];
 const relayFile = join(release, 'farseed-relay-x86_64-linux');
+// For an in-place upgrade, mount the previous candidate's checked binary and extracted installer.
+const previousRelease = process.env.FARSEED_PREVIOUS_RELAY_KIT;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 if (mode === '--clean') {
@@ -183,9 +185,12 @@ async function pairingSmoke(lab, machine, relayUrl, letIn, label) {
 async function installOn(distro) {
   const binary = relayFile;
   const sum = sha256(await readFile(binary));
+  const previous = distro === 'debian' && previousRelease;
+  const beforeSum = previous && sha256(await readFile(join(previous, 'farseed-relay-x86_64-linux')));
   await withBundleLab(`m14-install-${distro}`, async lab => {
     const start = () => run('docker', [...docker, 'run', '--detach', '--rm', '--init', '--network', 'host', ...lab.labels,
       '--volume', `${lab.scratch}:${lab.scratch}`, '--volume', `${join(root, 'packaging')}:/pkg:ro`, '--volume', `${release}:/rel:ro`,
+      ...(previous ? ['--volume', `${previous}:/previous:ro`] : []),
       distros[distro], 'sleep', 'infinity']);
     const exec = (container, args) => spawnSync('docker', [...docker, 'exec', container, ...args], {encoding: 'utf8', timeout: 120000});
     const container = start();
@@ -199,8 +204,10 @@ async function installOn(distro) {
     }
     const download = '-relay download\\test\nbinary';
     assert.equal(exec(container, ['cp', '/rel/farseed-relay-x86_64-linux', `/tmp/${download}`]).status, 0);
-    const first = exec(container, ['sh', '-ec', 'cd /tmp && exec sh /pkg/install.sh --binary "$1" --sha256 "$2"',
-      'sh', download, sum]);
+    const installOld = extra => exec(container, ['sh', '/previous/install.sh', '--binary',
+      '/previous/farseed-relay-x86_64-linux', '--sha256', beforeSum, ...extra]);
+    const first = previous ? installOld([]) : exec(container,
+      ['sh', '-ec', 'cd /tmp && exec sh /pkg/install.sh --binary "$1" --sha256 "$2"', 'sh', download, sum]);
     assert.equal(first.status, 0, first.stdout + first.stderr);
     assert.match(first.stdout, /not started/);
     assert.equal(exec(container, ['stat', '-c', '%a %U:%G', '/usr/local/bin/farseed-relay',
@@ -208,8 +215,11 @@ async function installOn(distro) {
       '/etc/farseed-relay', '/etc/farseed-relay/relay.toml']).stdout,
       '755 root:root\n644 root:root\n644 root:root\n700 farseed-relay:farseed-relay\n600 farseed-relay:farseed-relay\n');
     assert.match(exec(container, ['cat', '/etc/systemd/system/farseed-relay.service']).stdout, /ExecStartPre=\/usr\/local\/bin\/farseed-relay check-config/);
-    const started = install(['--sha256', sum, '--start']);
+    const started = previous ? installOld(['--start']) : install(['--sha256', sum, '--start']);
     assert.equal(started.status, 3, `${distro}: --start with the template still in place must refuse`);
+    if (previous) {
+      assert.equal(exec(container, ['/usr/local/bin/farseed-relay', '--version']).stdout.trim(), 'farseed-relay 1.0.0-rc.1');
+    }
 
     // The relay, as the lab configures it, but installed: its configuration and TLS files copied into
     // /etc/farseed-relay for the relay's user, and run as that user.
@@ -236,10 +246,30 @@ wait $child
     const machine = asServer(await lab.machine('debian', {hostname: 'alpha-lab'}));
     const stranger = await lab.connectorKey(relayBinary(), 'stranger');
     const relay = await lab.startRelay(wrapper, stranger.pubkey, [{target: 'alpha-lab:22', sshPort: machine.sshPort, direct: true}]);
+    const healthUrl = new URL('healthz', relay.url.replace('wss:', 'https:'));
+    const stored = 'cd /etc/farseed-relay && sha256sum relay.toml fullchain.pem privkey.pem connector.key';
+    let beforeFiles;
+    if (previous) {
+      assert.equal((await fetchTls(healthUrl, await readFile(cert))).status, 200, 'the previous relay serves this configuration');
+      const made = exec(container, ['sh', '-ec',
+        'umask 077; runuser -u farseed-relay -- /usr/local/bin/farseed-relay keygen --out /etc/farseed-relay/connector.key >/dev/null']);
+      assert.equal(made.status, 0, 'the old relay creates a connector identity');
+      beforeFiles = exec(container, ['sh', '-ec', stored]);
+      assert.equal(beforeFiles.status, 0, 'capture the old configuration and identity file checksums');
+    }
     const again = install(['--sha256', sum]);
     assert.equal(again.status, 0, again.stdout + again.stderr);
     assert.match(again.stdout, /kept the existing \/etc\/farseed-relay\/relay\.toml[\s\S]*the configuration passes/);
-    const health = await fetchTls(new URL('healthz', relay.url.replace('wss:', 'https:')), await readFile(cert));
+    if (previous) {
+      const afterFiles = exec(container, ['sh', '-ec', stored]);
+      assert.equal(afterFiles.status, 0, 'the candidate leaves the configuration and identity files readable');
+      assert.ok(afterFiles.stdout === beforeFiles.stdout, 'upgrade preserves relay configuration, TLS files and connector key bytes');
+      assert.equal(exec(container, ['/usr/local/bin/farseed-relay', '--version']).stdout.trim(), `farseed-relay ${version}`);
+      await relay.stopRelay();
+      await relay.restartRelay();
+      pass('relay upgrade keeps configuration, certificate and connector identity in place');
+    }
+    const health = await fetchTls(healthUrl, await readFile(cert));
     assert.equal(health.status, 200);
     assert.equal(health.body, 'ok\n');
     assert.ok(health.headers.date, 'the health answer carries the relay clock');

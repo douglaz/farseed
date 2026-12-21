@@ -204,19 +204,69 @@ pub struct Config {
 
 fn targets(list: &[String], what: &str) -> Result<BTreeSet<Target>, String> {
     let mut set = BTreeSet::new();
-    for text in list {
-        let target = Target::parse(text).ok_or_else(|| format!("{what} is not host:port"))?;
+    for (index, text) in list.iter().enumerate() {
+        let target = Target::parse(text).ok_or_else(|| {
+            format!("{what}[{index}] is not host:port. Enter a host and a port from 1 to 65535.")
+        })?;
         if !set.insert(target) {
-            return Err(format!("{what} {text:?} is listed twice"));
+            return Err(format!(
+                "{what}[{index}] is listed twice. Remove the duplicate destination."
+            ));
         }
     }
     Ok(set)
 }
 
+// TOML's formatted errors can include the original value. Publish only known field names and
+// source coordinates, including when the problem is in an unknown assignment or table.
+fn parse_error(text: &str, error: toml::de::Error) -> String {
+    const FIELDS: &[&str] = &[
+        "url",
+        "listen",
+        "tls_cert",
+        "tls_key",
+        "auth_skew_secs",
+        "max_sessions_per_client",
+        "idle_timeout_secs",
+        "client",
+        "direct",
+        "agent",
+        "pubkey",
+        "destinations",
+        "target",
+        "address",
+        "targets",
+    ];
+    let missing = error
+        .message()
+        .strip_prefix("missing field `")
+        .and_then(|name| name.strip_suffix('`'));
+    let position = error.span().map_or(0, |span| span.start);
+    let before = &text[..position];
+    let line_start = before.rfind('\n').map_or(0, |end| end + 1);
+    let line = text[line_start..].lines().next().unwrap_or_default();
+    let field = missing.or_else(|| line.trim_start().split_once('=').map(|(key, _)| key.trim()));
+    let field = field.filter(|name| FIELDS.contains(name));
+    let line_number = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+    match (missing, field) {
+        (Some(_), Some(field)) => {
+            format!("{field} is missing near line {line_number}. Add the required field.")
+        }
+        (_, Some(field)) => format!(
+            "{field} is invalid at line {line_number}. Match its TOML type and format to relay.toml.example."
+        ),
+        _ => format!(
+            "invalid relay configuration at line {line_number}, column {}. Correct the TOML there and use field names from relay.toml.example.",
+            before[line_start..].chars().count() + 1
+        ),
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
         let named = |e: String| format!("{}: {e}", path.display());
-        let text = std::fs::read_to_string(path).map_err(|e| named(e.to_string()))?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| named(format!("cannot read relay configuration ({e}). Check --config and the file’s read permissions.")))?;
         Config::parse(&text).map_err(named)
     }
 
@@ -224,29 +274,40 @@ impl Config {
     /// the key, and that every listed key can reach something. Returns a summary without keys.
     pub fn check(&self) -> Result<String, String> {
         if let Some(tls) = &self.tls {
-            owner_only(&tls.key)?;
-            crate::net::acceptor(&tls.cert, &tls.key)?;
+            owner_only(&tls.key).map_err(|e| {
+                format!(
+                    "tls_key: {e}. Set tls_key to the readable PEM key owned by the relay user."
+                )
+            })?;
+            crate::net::acceptor(&tls.cert, &tls.key).map_err(|e| format!(
+                "tls_cert and tls_key: {e}. Check that the relay user can read both PEM files and that the key matches the certificate."
+            ))?;
         }
         if self.clients.is_empty() {
-            return Err("no [[client]] is listed, so no browser could use this relay".into());
+            return Err(
+                "no [[client]] is listed. Copy the browser’s relay entry into this file.".into(),
+            );
         }
         let reverse: BTreeSet<&Target> = self.agents.iter().flat_map(|a| &a.targets).collect();
-        for client in &self.clients {
-            let key = &client.pubkey[..12];
+        for (index, client) in self.clients.iter().enumerate() {
             if client.destinations.is_empty() {
-                return Err(format!("client {key}… has no destinations"));
+                return Err(format!(
+                    "client[{index}].destinations has no destinations. Add at least one host:port."
+                ));
             }
             for target in &client.destinations {
                 if !reverse.contains(target) && !self.direct.iter().any(|d| d.target == *target) {
                     return Err(format!(
-                        "client {key}… may reach {target}, but no [[direct]] or [[agent]] entry provides it"
+                        "client[{index}].destinations includes {target}, but no [[direct]] or [[agent]] entry provides it. Add a route or remove the destination."
                     ));
                 }
             }
         }
-        for agent in &self.agents {
+        for (index, agent) in self.agents.iter().enumerate() {
             if agent.targets.is_empty() {
-                return Err(format!("agent {}… has no targets", &agent.pubkey[..12]));
+                return Err(format!(
+                    "agent[{index}].targets has no targets. Add at least one host:port."
+                ));
             }
         }
         Ok(format!(
@@ -266,24 +327,15 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Config, String> {
-        let file: File = toml::from_str(text).map_err(|error: toml::de::Error| {
-            // TOML errors can include the original line, including its value.
-            match error.span() {
-                Some(span) => format!(
-                    "invalid relay configuration at line {}",
-                    text[..span.start].matches('\n').count() + 1
-                ),
-                None => "invalid relay configuration".into(),
-            }
-        })?;
+        let file: File = toml::from_str(text).map_err(|error| parse_error(text, error))?;
         let tls = match (file.tls_cert, file.tls_key) {
             (Some(cert), Some(key)) => Some(Tls { cert, key }),
             (None, None) => None,
-            _ => return Err("tls_cert and tls_key go together".into()),
+            _ => return Err("tls_cert and tls_key go together. Set both PEM paths, or omit both behind a local TLS proxy.".into()),
         };
         if tls.is_none() && !file.listen.ip().is_loopback() {
             return Err(
-                "without tls_cert and tls_key the relay listens on loopback only, behind a TLS proxy"
+                "listen must use a loopback address without tls_cert and tls_key. Use a local TLS proxy or set both PEM paths."
                     .into(),
             );
         }
@@ -306,12 +358,19 @@ impl Config {
         }
         let mut keys = BTreeSet::new();
         let mut clients = Vec::new();
-        for client in &file.client {
-            let pubkey = public_key(&client.pubkey).map_err(|e| format!("[[client]] {e}"))?;
+        for (index, client) in file.client.iter().enumerate() {
+            let field = format!("client[{index}].pubkey");
+            let pubkey = public_key(&client.pubkey)
+                .map_err(|e| format!("{field}: {e}. Copy the browser’s relay public key."))?;
             if !keys.insert(pubkey.clone()) {
-                return Err("a public key is listed twice".into());
+                return Err(format!(
+                    "{field} is listed twice. Keep one entry per public key."
+                ));
             }
-            let destinations = targets(&client.destinations, "client destination")?;
+            let destinations = targets(
+                &client.destinations,
+                &format!("client[{index}].destinations"),
+            )?;
             clients.push(Client {
                 pubkey,
                 destinations,
@@ -319,10 +378,15 @@ impl Config {
         }
         let mut routes = BTreeSet::new();
         let mut direct = Vec::new();
-        for entry in &file.direct {
-            let target = Target::parse(&entry.target).ok_or("direct target is not host:port")?;
+        for (index, entry) in file.direct.iter().enumerate() {
+            let field = format!("direct[{index}].target");
+            let target = Target::parse(&entry.target).ok_or_else(|| {
+                format!("{field} is not host:port. Enter a host and a port from 1 to 65535.")
+            })?;
             if !routes.insert(target.clone()) {
-                return Err(format!("route {target} is listed twice"));
+                return Err(format!(
+                    "{field}: route {target} is listed twice. Keep one route for this target."
+                ));
             }
             let address = entry
                 .address
@@ -330,15 +394,22 @@ impl Config {
             direct.push(Direct { target, address });
         }
         let mut agents = Vec::new();
-        for agent in &file.agent {
-            let pubkey = public_key(&agent.pubkey).map_err(|e| format!("[[agent]] {e}"))?;
+        for (index, agent) in file.agent.iter().enumerate() {
+            let field = format!("agent[{index}].pubkey");
+            let pubkey = public_key(&agent.pubkey)
+                .map_err(|e| format!("{field}: {e}. Copy the connector’s relay public key."))?;
             if !keys.insert(pubkey.clone()) {
-                return Err("a public key is listed twice".into());
+                return Err(format!(
+                    "{field} is listed twice. Keep one entry per public key."
+                ));
             }
-            let targets = targets(&agent.targets, "agent target")?;
+            let field = format!("agent[{index}].targets");
+            let targets = targets(&agent.targets, &field)?;
             for target in &targets {
                 if !routes.insert(target.clone()) {
-                    return Err(format!("route {target} is listed twice"));
+                    return Err(format!(
+                        "{field}: route {target} is listed twice. Keep one route for this target."
+                    ));
                 }
             }
             agents.push(Agent { pubkey, targets });
@@ -420,8 +491,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("accepted {text}"))
         };
         let unknown = refused("surprise = \"fixture-only-value\"");
-        assert_eq!(unknown, "invalid relay configuration at line 3");
+        assert!(unknown.contains("line 3") && unknown.contains("relay.toml.example"));
         assert!(!unknown.contains("fixture-only-value"));
+        assert!(refused("idle_timeout_secs = false").contains("idle_timeout_secs is invalid"));
         assert!(refused("tls_cert = \"c.pem\"").contains("go together"));
         assert!(
             refused(&format!(
@@ -455,7 +527,10 @@ mod tests {
         let open = Config::parse("url = \"wss://r.example/\"\nlisten = \"0.0.0.0:443\"")
             .err()
             .unwrap();
-        assert!(open.contains("loopback only"), "{open}");
+        assert!(
+            open.contains("listen must use a loopback address"),
+            "{open}"
+        );
         for url in [
             "ws://r.example/",
             "wss://r.example",

@@ -473,7 +473,7 @@ pub const BODY_LIMIT: usize = 256 * 1024;
 
 /// Strict origin grammar, checked before any URL parser can repair forbidden input.
 pub(crate) fn provider_origin(input: &str) -> Result<String, String> {
-    const INVALID: &str = "Enter an HTTPS provider origin with a DNS or IP host and optional port; no credentials, path, query, fragment, whitespace or backslash.";
+    const INVALID: &str = "Provider HTTPS origin: enter an HTTPS provider origin with a DNS or IP host and optional port. Leave out credentials, path, query, fragment, whitespace and backslash.";
     let refuse = || INVALID.to_string();
     if input.len() > 320
         || input.chars().any(|c| c.is_whitespace() || c.is_control())

@@ -99,12 +99,14 @@ async fn run(arguments: Vec<String>) -> Result<(), Failure> {
         "serve" => {
             let map = options(rest, &["--config"])?;
             let path = required(&map, "--config")?;
-            let config = config::Config::load(Path::new(path))?;
+            let config = config::Config::load(Path::new(path)).map_err(Failure::Refused)?;
             // Also check automatic restarts and direct container starts.
             config
                 .check()
                 .map_err(|error| Failure::Refused(format!("{path}: {error}")))?;
-            Ok(server::serve(config).await?)
+            server::serve(config)
+                .await
+                .map_err(|error| Failure::Refused(format!("{path}: {error}")))
         }
         "check-config" => {
             let map = options(rest, &["--config"])?;

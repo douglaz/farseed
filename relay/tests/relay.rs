@@ -736,7 +736,11 @@ fn check_config_accepts_a_sound_setup_and_names_each_fault() {
         .replace("/etc/farseed-relay/fullchain.pem", cert.to_str().unwrap())
         .replace("/etc/farseed-relay/privkey.pem", key.to_str().unwrap());
     std::fs::write(&path, &example).unwrap();
-    assert!(check_config(&path).1.contains("[[client]] public key"));
+    assert!(
+        check_config(&path)
+            .1
+            .contains("client[0].pubkey: public key")
+    );
     let filled = example
         .replace("BROWSER_PUBLIC_KEY", &browser)
         .replace("CONNECTOR_PUBLIC_KEY", &agent);
@@ -759,7 +763,7 @@ fn check_config_accepts_a_sound_setup_and_names_each_fault() {
         (routes.replace(&browser, &"f".repeat(64)), "BIP-340"),
         (
             routes.replace("home-lab:22", "invalid-target-fixture"),
-            "client destination is not host:port",
+            "client[0].destinations[0] is not host:port",
         ),
         (
             format!("idle_timeout_secs = 0\n{routes}"),

@@ -1287,7 +1287,7 @@ const scenarios = {
     await settled();
     expect('rent-server', 'not configured');
     check(!visible(q('#m10-offers-retry')) && !visible(q('#m10-defaults-retry')) &&
-      q('#tau-defaults-status').textContent === 'The provider is not configured. Deployment defaults are missing or invalid.', 'a missing settings file offers no retry');
+      q('#tau-defaults-status').textContent.startsWith('poc-defaults.json: File missing.'), 'a missing settings file names the file and offers no retry');
   },
 
   // Server offers that cannot load say so on the rent screen, and Try again works once the

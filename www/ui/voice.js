@@ -379,7 +379,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     else if (action === 'open_server' && workspace.hasServer(machine)) workspace.openWithRequest(machine, request);
     else if (action === 'pair_server') workspace.startPath('pair');
     else if (action === 'enter_secret') openProtectedField();
-    else if ((action === 'open_server' || action === 'remove_server') && workspace.hasServer(machine)) workspace.showServer(machine);
+    else if (action === 'remove_server' && workspace.hasServer(machine)) workspace.showServer(machine);
     else if (action === 'install_tools') {
       for (const box of document.querySelectorAll('[name="bundle-tool"]')) box.checked = !payload?.tools || payload.tools.includes(box.value);
       workspace.go('home');

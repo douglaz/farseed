@@ -351,6 +351,13 @@ pub async fn run(
             sshd.present_other
                 .store(wrong, std::sync::atomic::Ordering::SeqCst);
             json!({"changed":true})
+        } else if let Some(port) = value["ssh_proxy_port"].as_u64() {
+            let port = u16::try_from(port)
+                .ok()
+                .filter(|port| *port != 0)
+                .ok_or("fixture requires a nonzero SSH proxy port")?;
+            *relay.fixture_port.lock().unwrap() = Some(port);
+            json!({"proxy_installed":true})
         } else if value.get("keys").is_some()
             || (machine.is_some() && value.get("relay_pass").is_some())
         {

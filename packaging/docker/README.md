@@ -31,6 +31,20 @@ and `FARSEED_BIND` control those bindings. For ARM64, set
 `FARSEED_RELAY_BINARY=dist/release/farseed-relay-aarch64-linux` in `.env`. The `relay-check`
 service builds the image used by both relay services.
 
+Run `docker compose config --quiet` from this directory to check `.env`, `compose.yaml` and any
+overrides without printing interpolated settings. If Compose reports an error, check the field
+in the named file:
+
+| Field | Correct it in |
+| --- | --- |
+| `FARSEED_DOMAIN`, `FARSEED_TLS` | In `.env`, set the host name without a scheme or path, and use a certificate email or the two container PEM paths. Run `docker compose logs app` if certificate setup fails. |
+| `FARSEED_BIND`, `FARSEED_HTTP_PORT`, `FARSEED_HTTPS_PORT` | In `.env`, choose a local bind address and two free host ports. |
+| `FARSEED_RELAY_BINARY` | In `.env`, name the release binary for the host architecture, relative to the release directory. |
+| `FARSEED_APP_IMAGE`, `FARSEED_RELAY_IMAGE` | In `.env`, use valid image names and tags, or omit these fields to use the default local names. |
+| `COMPOSE_FILE` | In `.env`, list existing Compose files, beginning with `compose.yaml`. |
+| `services.app.volumes` | In `compose.override.yaml` or `compose.voice.yaml`, point each source at an existing file or directory of the correct type. |
+| `relay.toml` mount | Keep `relay.toml` beside `compose.yaml`, readable by the relay user. Run `docker compose run --rm relay-check` to check its fields. |
+
 To use a certificate you already have, or to add the renting and credit settings
 (`poc-defaults.json`, `docs/install.md`), mount them into the app with a `compose.override.yaml`
 beside `compose.yaml`; keep only the lines you need:

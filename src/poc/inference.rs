@@ -179,7 +179,10 @@ pub struct Configuration {
 impl Configuration {
     pub fn new(endpoint: String, model: String) -> Result<Self, String> {
         if endpoint.is_empty() {
-            return Err("inference endpoint missing".into());
+            return Err(
+                "HTTPS chat completions endpoint: enter the full URL from your inference provider."
+                    .into(),
+            );
         }
         if endpoint.len() > 2048
             || !crate::goals::document_url(&endpoint)
@@ -188,7 +191,7 @@ impl Configuration {
             || !valid_path(&endpoint)
         {
             return Err(
-                "inference endpoint must be an HTTPS URL without credentials, query or fragment"
+                "HTTPS chat completions endpoint: enter the full HTTPS URL without credentials, query or fragment."
                     .into(),
             );
         }
@@ -198,7 +201,7 @@ impl Configuration {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-._/:".contains(&b))
         {
-            return Err("inference model id invalid".into());
+            return Err("Model: enter the ID your endpoint serves, using 1–128 letters, digits, dots, underscores, slashes, colons or hyphens.".into());
         }
         Ok(Self { endpoint, model })
     }

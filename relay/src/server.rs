@@ -248,7 +248,7 @@ fn session_end_line(
 pub async fn serve(config: Config) -> Result<(), String> {
     let listener = TcpListener::bind(config.listen)
         .await
-        .map_err(|e| format!("listening on {}: {e}", config.listen))?;
+        .map_err(|e| format!("listen: cannot bind the configured address ({e}). Free the port or choose an available address and port."))?;
     let address = listener
         .local_addr()
         .map_err(|e| format!("bound address: {e}"))?;

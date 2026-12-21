@@ -251,7 +251,7 @@ export async function creditProof(c) {
     assert.equal(observed.leaks,0,'no protected defaults value reaches an input setter, even transiently');
     assert.equal(observed.writes,0,'refused defaults publish none of the public fields');
     assert.deepEqual(observed.values,fallback);
-    assert.match(observed.text,/missing or invalid/);
+    assert.match(observed.text,/^poc-defaults\.json:/);
     assert.equal(observed.deployed,false);
     cases++;
    }
@@ -274,6 +274,9 @@ export async function creditProof(c) {
    assert.equal(await evaluate("document.querySelector('#tau-poc-model').value"),row.loaded?'example-model':'');
    assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"),row.loaded?'1200':'1000');
    assert.equal(await evaluate("document.querySelector('#tau-relay-deployment-status').textContent.includes('manual enrollment')"),!row.deployed);
+   if (row.key !== undefined && row.loaded && !row.deployed) {
+    assert.match(await evaluate("document.querySelector('#tau-defaults-status').textContent"),/poc-defaults\.json relay_key was refused/);
+   }
    assert.equal(await invoke(key=>document.body.textContent.includes(key)||[...document.querySelectorAll('input,textarea')].some(n=>n.value.includes(key)),scalar),false);
    assert.equal(JSON.stringify(r).includes(scalar),false);
   }
@@ -295,7 +298,7 @@ export async function creditProof(c) {
   };
   for(const [field,values]of Object.entries(invalid))for(const value of values){
    await reload({[field]:value});assert.deepEqual(await read(),fallback,field+': '+value);
-   assert.match(await evaluate("document.querySelector('#tau-defaults-status').textContent"),/missing or invalid/);
+   assert.match(await evaluate("document.querySelector('#tau-defaults-status').textContent"),new RegExp(`^poc-defaults\\.json: (?:${field}:|Add the required fields: ${field}\\.)`));
   }
   for(const override of [{},{provider_origin:'https://provider.example:8443/',relay_url:'wss://relay.example:8443/route_v1/sub-path/',chat_endpoint:"https://credit.example:8443/v1/chat_completions~!$&'()*+,;=:"},{provider_origin:'https://[::1]:8443/',relay_url:'wss://127.0.0.1/v1/',chat_endpoint:'https://127.0.0.1:8443/v1/chat/completions'}]){
    await reload(override);const expected={...base,...override};
@@ -312,7 +315,8 @@ export async function creditProof(c) {
    assert.equal(values['provider-origin'],'https://provider.example');assert.equal(values['provider-relay'],'wss://relay.example/');assert.equal(values['poc-endpoint'],'https://credit.example/v1/chat/completions');assert.equal(values['poc-model'],'example-model');assert.equal(values['credit-amount'],'1200');
   }else{assert.equal(values['provider-origin'],'');assert.equal(values['provider-relay'],'');assert.equal(values['poc-endpoint'],'');assert.equal(values['poc-model'],'');assert.equal(values['credit-amount'],'1000');}
   assert.equal(values['poc-class'],'');assert.equal(values['provider-class'],'');
-  check(await evaluate("document.querySelector('#tau-defaults-status').textContent.includes('"+(['credit-defaults','credit-defaults-directory'].includes(name)?'loaded':'missing or invalid')+"')"),'defaults are one same-directory object with unchanged fallback and unanswered classes');
+  const expected = ['credit-defaults', 'credit-defaults-directory'].includes(name) ? /loaded/ : /^poc-defaults\.json: (File missing|topup_sat)/;
+  assert.match(await evaluate("document.querySelector('#tau-defaults-status').textContent"), expected);
   return;
  }
  await invoke(()=>{document.querySelector('#tau-passphrase').value=document.querySelector('#tau-confirm').value='durable fixture passphrase';document.querySelector('#tau-create').click();});
