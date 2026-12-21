@@ -2247,7 +2247,17 @@ impl<S: Storage> Store<S> {
                 let expected = TargetRecord {
                     machine: p.machine.clone(),
                     relay: p.relay.clone(),
-                    profile: "v1".into(),
+                    profile: if self
+                        .allocation()
+                        .paid_pass
+                        .as_ref()
+                        .is_some_and(|pass| pass.relay_locator.url == p.relay)
+                    {
+                        "paid-v2"
+                    } else {
+                        "v1"
+                    }
+                    .into(),
                     host: match rules {
                         AddressRules::Current => p.vendor.handoff_host(&p.selected, vm)?,
                         AddressRules::Earlier => p.vendor.allocated_ipv4(vm)?,
@@ -3650,7 +3660,17 @@ impl<S: Storage> Store<S> {
         let target = TargetRecord {
             machine: p.machine.clone(),
             relay: p.relay.clone(),
-            profile: "v1".into(),
+            profile: if self
+                .allocation()
+                .paid_pass
+                .as_ref()
+                .is_some_and(|pass| pass.relay_locator.url == p.relay)
+            {
+                "paid-v2"
+            } else {
+                "v1"
+            }
+            .into(),
             host: handoff_host(&saved, vm)?,
             port: 22,
             user: p.user.clone(),

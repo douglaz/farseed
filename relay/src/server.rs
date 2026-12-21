@@ -208,6 +208,18 @@ async fn answer_health(
         paid.http(&mut stream, &relay.config.url, &head).await;
         return None;
     }
+    if let Some(paid) = &relay.paid
+        && head.starts_with(b"GET /pass HTTP/1.1\r\n")
+    {
+        let body = json!({"status":"none","terms":paid.terms()}).to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return None;
+    }
     if is_health_check(&head, prefix) {
         let _ = stream
             .write_all(&healthy(std::time::SystemTime::now()))

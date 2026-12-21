@@ -1550,6 +1550,39 @@ impl<S: Storage> Store<S> {
         })
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) async fn reserve_paid_pass(&mut self, url: &str) -> Result<(), String> {
+        if self.deployment_relay.is_some() || !crate::poc::targets::paid_origin(url) {
+            return Err("A paid relay needs its own key and a secure origin.".into());
+        }
+        if let Some(pass) = &self.allocation().paid_pass {
+            return if pass.relay_locator.url == url {
+                Ok(())
+            } else {
+                Err("This pass belongs to another relay.".into())
+            };
+        }
+        let identity = self
+            .allocation()
+            .issue(Family::Passes)
+            .map_err(|e| e.to_string())?;
+        let public_key = hex::encode(
+            self.seed()
+                .ok_or("Unlock first.")?
+                .relay_key(identity.derivation_version, identity.index)
+                .map_err(|_| "Relay key unavailable.")?
+                .public_key(),
+        );
+        self.record(allocation::Event::PurchasePass(Box::new(
+            allocation::PaidPass {
+                identity,
+                relay_locator: allocation::DirectLocator { url: url.into() },
+                public_key,
+            },
+        )))
+        .await
+    }
+
     /// The harness derives this per attempt; no session receives the relay key.
     pub fn relay_key(&self) -> Option<crate::credential::RelayKey> {
         let identity = &self
@@ -1565,6 +1598,16 @@ impl<S: Storage> Store<S> {
                     )
             })?
             .identity;
+        if let Some(pass) = &self.allocation().paid_pass {
+            if &pass.identity != identity {
+                return None;
+            }
+            let key = self
+                .seed()?
+                .relay_key(identity.derivation_version, identity.index)
+                .ok()?;
+            return (hex::encode(key.public_key()) == pass.public_key).then_some(key);
+        }
         if let Some(key) = &self.deployment_relay {
             return Some(crate::credential::RelayKey(key.0));
         }
@@ -5035,6 +5078,27 @@ mod tests {
             &kdf(),
             pass(passphrase),
         ))
+    }
+
+    #[test]
+    fn paid_pass_reopens_without_reallocating() {
+        let phrase = "a dedicated test phrase";
+        let (storage, mut s) = store(phrase, 0);
+        let url = "wss://relay.example/";
+        assert!(block_on(s.reserve_paid_pass(url)).is_err());
+        block_on(s.seed_backup(allocation::Completion::Skipped)).unwrap();
+        block_on(s.reserve_paid_pass(url)).unwrap();
+        let pk = s.relay_key().unwrap().public_key();
+        drop(s);
+        let mut s = block_on(unlock(storage, &kdf(), pass(phrase))).unwrap();
+        block_on(s.reserve_paid_pass(url)).unwrap();
+        assert!(block_on(s.reserve_paid_pass("wss://other.example/")).is_err());
+        assert_eq!(s.allocation().next_unused().passes, 1);
+        assert_eq!(s.relay_key().unwrap().public_key(), pk);
+        assert_eq!(
+            s.allocation().paid_pass.as_ref().unwrap().public_key,
+            hex::encode(pk)
+        );
     }
 
     fn recorded(store: &Store<MemoryStorage>) -> Vec<Entry> {

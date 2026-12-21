@@ -184,7 +184,7 @@ impl<B: Invoices> Paid<B> {
             }
         }
     }
-    fn terms(&self) -> Value {
+    pub(crate) fn terms(&self) -> Value {
         json!({"price_sat":self.config.price_sat,"length_secs":self.config.length_secs,"max_destinations":timing().max_destinations})
     }
     async fn purchase(&self, key: &str, buy: bool) -> Result<(u16, Value), ()> {

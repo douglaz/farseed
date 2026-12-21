@@ -31,13 +31,21 @@ pub fn auth_event(
     created_at: u64,
     aux: &[u8; 32],
 ) -> Result<Value, String> {
-    let key = SigningKey::from_bytes(secret).map_err(|e| format!("relay key: {e}"))?;
-    let pubkey = hex::encode(key.verifying_key().to_bytes());
     let tags = json!([
         ["relay", relay_url],
         ["challenge", challenge],
         ["destination", host, port.to_string()],
     ]);
+    sign_event(secret, tags, created_at, aux)
+}
+pub(crate) fn sign_event(
+    secret: &[u8; 32],
+    tags: Value,
+    created_at: u64,
+    aux: &[u8; 32],
+) -> Result<Value, String> {
+    let key = SigningKey::from_bytes(secret).map_err(|e| format!("relay key: {e}"))?;
+    let pubkey = hex::encode(key.verifying_key().to_bytes());
     let id = event_id(&pubkey, created_at, AUTH_KIND, &tags, "");
     let sig = key
         .sign_raw(&id, aux)

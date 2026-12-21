@@ -113,6 +113,25 @@ pub fn valid_relay(value: &str) -> bool {
         })
 }
 
+pub(crate) fn paid_origin(url: &str) -> bool {
+    if !valid_relay(url)
+        || url[6..].matches('/').count() != 1
+        || url.ends_with(":443/")
+        || url != url.to_ascii_lowercase()
+    {
+        return false;
+    }
+    let authority = url[6..].trim_end_matches('/');
+    let name = match authority.split_once(':') {
+        Some((_, p)) if p.starts_with('0') => return false,
+        Some((name, _)) => name,
+        None => authority,
+    };
+    let last = name.rsplit('.').next().unwrap_or_default();
+    name.parse::<std::net::Ipv4Addr>().is_ok()
+        || (!last.bytes().all(|b| b.is_ascii_digit()) && !last.starts_with("0x"))
+}
+
 impl TargetRecord {
     pub fn validate(&self) -> Result<(), String> {
         if !token(&self.machine, 64) {
@@ -148,6 +167,9 @@ impl TargetRecord {
     /// Admission occurs before the transport may contact a relay.
     pub fn relay_url(&self) -> Result<String, String> {
         self.validate()?;
+        if self.profile == "paid-v2" && paid_origin(&self.relay) {
+            return Ok(format!("{}v2/tcp/{}/{}", self.relay, self.host, self.port));
+        }
         if self.profile != "v1" {
             return Err(format!("unsupported relay profile: {}", self.profile));
         }
@@ -192,7 +214,16 @@ pub fn resolve<S: crate::store::Storage>(
         .poc_target(machine)
         .ok_or("machine has no stored target or pin")?;
     // An unsupported profile keeps its own reason (without echoing the stored value) ahead of the custody check.
-    if record.profile != "v1" {
+    if record.profile == "paid-v2" {
+        if !store
+            .allocation()
+            .paid_pass
+            .as_ref()
+            .is_some_and(|pass| pass.relay_locator.url == record.relay)
+        {
+            return Err("Paid relay identity unavailable.".into());
+        }
+    } else if record.profile != "v1" {
         return Err("unsupported relay profile".into());
     }
     let unavailable = "The machine connection is unavailable. Try again.";

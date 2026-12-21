@@ -1786,6 +1786,12 @@ async fn connect(
             .await
             .map_err(|why| watch.handshake_error("challenge", why))?;
         watch.heard();
+        if target.profile == "paid-v2" && challenge["relay"] != target.relay {
+            let _ = meta.wrapped().close_with_code(4002);
+            return Err(Refusal::Failed(
+                "The relay origin differs from the approved route.".into(),
+            ));
+        }
         let challenge = challenge["challenge"]
             .as_str()
             .ok_or_else(|| Refusal::Failed(format!("challenge: {challenge}")))?;

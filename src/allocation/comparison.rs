@@ -278,6 +278,7 @@ impl Seeds {
     /// The core in the state `start` projects.
     fn build(&mut self, start: &Journal) -> Metadata {
         Metadata {
+            paid_pass: None,
             seed: self.id(start.seed),
             derivation_version: start.derivation_version,
             next_unused: start.next_unused,

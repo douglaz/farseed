@@ -100,12 +100,27 @@ impl NextUnused {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) paid_pass: Option<Box<PaidPass>>,
     seed: String,
     derivation_version: u32,
     next_unused: NextUnused,
     entries: Vec<Entry>,
     restored_from_import: bool,
     seed_backup: Option<Completion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaidPass {
+    pub identity: Identity,
+    pub relay_locator: DirectLocator,
+    pub public_key: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectLocator {
+    pub url: String,
 }
 
 /// The recorded completion of the seed-backup ceremony (`STA-23`).
@@ -127,6 +142,7 @@ pub enum Event {
     },
     /// A family's next unused index, reserved before any external effect (`STA-22b`).
     Reserve(Identity),
+    PurchasePass(Box<PaidPass>),
     /// The adapter's observations of a reserved or created identity.
     Created(Identity),
     Failed(Identity),
@@ -261,6 +277,7 @@ impl Metadata {
             derivation_version: VERSION,
             next_unused: NextUnused::default(),
             entries: Vec::new(),
+            paid_pass: None,
             restored_from_import: false,
             seed_backup: None,
         }
@@ -331,6 +348,20 @@ impl Metadata {
                 }
                 self.seed_backup = Some(*completion);
             }
+            Event::PurchasePass(pass) => {
+                if pass.identity.family != Family::Passes
+                    || self.paid_pass.is_some()
+                    || self.entries.iter().any(|e| {
+                        e.identity.seed == self.seed
+                            && e.identity.family == Family::Passes
+                            && matches!(e.status, Status::Reserved | Status::Created)
+                    })
+                {
+                    return Err(Refusal::Inapplicable(pass.identity.clone()));
+                }
+                self.apply(&Event::Reserve(pass.identity.clone()))?;
+                self.paid_pass = Some(pass.clone());
+            }
             Event::Reserve(identity) => {
                 if identity.derivation_version != VERSION {
                     return Err(Refusal::UnknownVersion(identity.derivation_version));
@@ -369,6 +400,7 @@ impl Metadata {
                 // The fresh seed has derived nothing, so each family starts at 0 under it; the
                 // old entries are retained (`STA-22b`), under the old seed's identifier.
                 self.seed = seed.clone();
+                self.paid_pass = None;
                 self.next_unused = NextUnused::default();
                 self.restored_from_import = false;
                 self.seed_backup = None;

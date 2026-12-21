@@ -234,6 +234,7 @@ async fn publication(
                         "recorded":store.provider_account().is_some(),
                         "entered":store.provider_account_entered(),
                         "relay_deployed":store.deployment_relay_present(),
+                        "paid_relay":store.allocation().paid_pass.as_ref().map(|p|&p.relay_locator.url),
                     }),
                     &[],
                 )

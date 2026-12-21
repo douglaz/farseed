@@ -172,6 +172,19 @@ fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
         .check_import(&seed_id)
         .map_err(|_| INCONSISTENT)?;
     let relay_identity = poc_targets::eligible_pass(&body.allocation).cloned();
+    if let Some(pass) = &body.allocation.paid_pass {
+        let id = &pass.identity;
+        if Some(id) != relay_identity.as_ref()
+            || !crate::poc::targets::paid_origin(&pass.relay_locator.url)
+            || hex::encode(
+                seed.relay_key(id.derivation_version, id.index)
+                    .map_err(|_| INCONSISTENT)?
+                    .public_key(),
+            ) != pass.public_key
+        {
+            return Err(INCONSISTENT.into());
+        }
+    }
     let machines: BTreeMap<_, _> = body
         .allocation
         .entries()

@@ -8,6 +8,133 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use zeroize::Zeroize;
 
+/// Control messages never accept a caller-supplied destination. Registration reads
+/// the address and origin of a completed, pinned handover from the unlocked vault.
+#[wasm_bindgen]
+pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        url: String,
+        op: String,
+        terms: Option<Terms>,
+        machine: Option<String>,
+    }
+    let request: Request = serde_json::from_str(&input).map_err(|_| "Invalid relay action.")?;
+    let url = request.url;
+    if !crate::poc::targets::paid_origin(&url) {
+        return Err("Use a secure relay origin ending in a slash.".into());
+    }
+    let owner = crate::lifecycle::owner();
+    let continuation = owner.continuation()?;
+    let local = crate::worker::local();
+    let mut local = local.lock().await;
+    continuation.check()?;
+    if local.dispatch_refusal().is_some() {
+        return Err("Unlock before using a relay pass.".into());
+    }
+    let store = local.store().ok_or("Unlock before using a relay pass.")?;
+    let tag = match request.op.as_str() {
+        "buy" => {
+            let terms = request.terms.ok_or("Review the relay terms first.")?;
+            terms.check()?;
+            store.reserve_paid_pass(&url).await?;
+            json!(["pass", "buy", json!(terms).to_string()])
+        }
+        "status" if store.allocation().paid_pass.is_none() => return Ok(String::new()),
+        "status" => json!(["pass", "status"]),
+        "revoke" => json!(["pass", "revoke"]),
+        "record" => {
+            let machine = request.machine.ok_or("No machine selected.")?;
+            let target = store
+                .poc_target(&machine)
+                .filter(|t| t.profile == "paid-v2" && t.relay == url)
+                .ok_or("No paid handover.")?;
+            let purchase = store.procurement_current_view();
+            if purchase["phase"] != "handed_off"
+                || purchase["machine"] != machine
+                || purchase["target"] != json!(target)
+            {
+                return Err("No confirmed handover.".into());
+            }
+            json!(["pass", "record", target.host])
+        }
+        _ => return Err("Unknown relay action.".into()),
+    };
+    continuation.check()?;
+    let pass = store
+        .allocation()
+        .paid_pass
+        .as_ref()
+        .filter(|p| p.relay_locator.url == url)
+        .ok_or("No pass for this relay.")?;
+    let key = store.relay_key().ok_or("Relay key unavailable.")?;
+    let mut aux = [0u8; 32];
+    getrandom::fill(&mut aux).map_err(|_| "Randomness unavailable.")?;
+    let tags = json!([["relay", url], ["challenge", "pass-control-v1"], tag]);
+    let event =
+        crate::relay_auth::sign_event(&key.0, tags, (js_sys::Date::now() / 1000.0) as u64, &aux)?;
+    if event["pubkey"] != pass.public_key {
+        return Err("Unexpected relay identity.".into());
+    }
+    Ok(event.to_string())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Terms {
+    price_sat: u64,
+    length_secs: u32,
+    max_destinations: u32,
+}
+impl Terms {
+    fn check(&self) -> Result<(), JsValue> {
+        if self.price_sat == 0
+            || self.price_sat > 2_100_000_000_000_000
+            || self.length_secs == 0
+            || self.max_destinations == 0
+        {
+            return Err("Invalid relay terms.".into());
+        }
+        Ok(())
+    }
+}
+
+#[wasm_bindgen]
+pub fn relay_pass_reply(status: u16, input: String) -> Result<String, JsValue> {
+    let bad = "The relay response could not be verified.";
+    let v: Value = serde_json::from_str(&input).map_err(|_| bad)?;
+    let state = v["status"].as_str().ok_or(bad)?;
+    let result = match (status, state) {
+        (200, "none") | (402, "pending") => {
+            let terms: Terms = serde_json::from_value(v["terms"].clone()).map_err(|_| bad)?;
+            terms.check()?;
+            if status == 402 {
+                let payment = json!({"id":v["id"],"data":{"lightning":v["invoice"]}});
+                let invoice = lnvps::lightning_invoice_terms(&payment).ok_or(bad)?;
+                if invoice.expires <= (js_sys::Date::now() / 1000.0) as u64
+                    || invoice.amount_millisats != terms.price_sat * 1000
+                {
+                    return Err(bad.into());
+                }
+                json!({"status":state,"terms":terms,"invoice":v["invoice"]})
+            } else {
+                json!({"status":state,"terms":terms})
+            }
+        }
+        (200, "active")
+            if v["expires"]
+                .as_u64()
+                .is_some_and(|t| t > (js_sys::Date::now() / 1000.0) as u64) =>
+        {
+            json!({"status":state,"remaining":v["remaining"].as_u64().ok_or(bad)?,"expires":v["expires"]})
+        }
+        (200, "revoked" | "expired" | "recorded") => json!({"status":state}),
+        _ => return Err(bad.into()),
+    };
+    Ok(result.to_string())
+}
+
 const UNKNOWN_MUTATION: &str = "Provider mutation outcome unknown or browser access unavailable; the saved intent is retained. Use read-only Refresh/Resume to reconcile or remain paused; never retry the mutation.";
 
 thread_local! {
