@@ -28,7 +28,7 @@ x86-64 Linux host with Docker Compose v2, a domain pointing to it, and ports 80 
 for automatic HTTPS. The guide takes you through the checksummed download, starting the app,
 and starting the relay once its configuration has a browser key and server route.
 
-The [install guide](docs/install.md) covers ARM64, Debian, Ubuntu, Arch, macOS relay hosts,
+The [install guide](docs/install.md) covers ARM64, Debian, Ubuntu, [Arch](packaging/arch/README.md), macOS relay hosts,
 building from source, independent static hosting, your own certificate and optional voice files.
 The [Docker guide](packaging/docker/README.md) explains its mounts and settings.
 
@@ -63,12 +63,12 @@ and Firefox still need validation. See [the complete release limits](docs/releas
 | --- | --- |
 | Set up and pair | [Quick start](QUICKSTART.md), [install guide](docs/install.md), [troubleshooting](docs/troubleshooting.md) |
 | Operate or upgrade the relay | [Relay and reverse connector](docs/open-relay.md), [upgrade guide](docs/upgrade.md) |
-| Work and recover | [Same-session resume](docs/same-session-resume.md), [output protection](docs/output-protection.md) |
+| Work and recover | [Same-session resume](docs/same-session-resume.md), [output protection](docs/output-protection.md), [control center playbook](templates/control-center/playbook.md) |
 | Inference and renting | [Prepaid credit](docs/inference-credit.md), [provisioning](docs/provisioning.md) |
 | Releases | [Changelog](CHANGELOG.md), [release notes](docs/release-notes-1.0.md), [release runbook](docs/release-runbook.md) |
 | Reproduce and verify | [Local provider lab](docs/local-provider-lab.md). In the repository, see the [local browser journey](docs/reproduce.md), [internals and checks](docs/internals/README.md) and [edit checks](AGENTS.md). |
 | Design decisions | [Provider resend](docs/adr/0001-resend-only-to-honouring-provider.md) and [reopening purchases](docs/adr/0002-reopen-continues-first-sends-and-never-repeats-a-paid-send.md). The repository describes specification updates [66762f1](docs/spec-66762f1-uptake.md) and [9086166](docs/spec-9086166-uptake.md). |
-| Contribute from the repository | [Domain vocabulary](docs/agents/domain.md), [issue tracker](docs/agents/issue-tracker.md), [triage labels](docs/agents/triage-labels.md) |
+| Contribute from the repository | [Product vocabulary](CONTEXT.md), [domain docs](docs/agents/domain.md), [issue tracker](docs/agents/issue-tracker.md), [triage labels](docs/agents/triage-labels.md) |
 
 The build uses the exact pinned revision of [the specification](spec/). This candidate makes
 no specification conformance claim. The [upgrade guide](docs/upgrade.md) describes the data
