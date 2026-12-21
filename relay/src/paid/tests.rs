@@ -18,6 +18,7 @@ async fn purchase_refusals_and_revocation() {
     let dir = std::env::temp_dir().join(auth::challenge());
     std::fs::create_dir(&dir).unwrap();
     let cfg = Settings {
+        operator: "Example operator".into(),
         price_sat: 100,
         length_secs: 3600,
         state_dir: dir.clone(),
@@ -41,7 +42,10 @@ async fn purchase_refusals_and_revocation() {
     assert_eq!(allowed(HOST), Err(Refusal::Pass));
     let terms = relay.terms().to_string();
     let buy = sign(vec!["pass", "buy", &terms]);
-    assert_eq!(relay.action(URL, buy.clone()).await.unwrap().0, 402);
+    let (status, quote) = relay.action(URL, buy.clone()).await.unwrap();
+    assert_eq!(status, 402);
+    assert_eq!(quote["terms"]["operator"], "Example operator");
+    assert_eq!(quote["terms"], relay.terms());
     assert_eq!(allowed(HOST), Err(Refusal::Pass));
     let record = sign(vec!["pass", "record", HOST]);
     assert!(relay.action(URL, record.clone()).await.is_err());

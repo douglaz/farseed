@@ -39,7 +39,7 @@ one full pacing window. A crash or storage loss can interrupt service.
 Mount a browser-trusted full certificate chain, its owner-only private key, the LND
 REST server certificate and a binary, owner-only macaroon limited to creating and
 looking up invoices. Give the node a dedicated HTTPS endpoint. Keep credentials
-out of environment variables, images, shell arguments and logs. Set the price in
+out of environment variables, images, shell arguments and logs. Set the public operator name, the price in
 whole sats and the duration in seconds before offering a pass.
 
 Supply `inventory.json` atomically from the hosting inventory. It contains

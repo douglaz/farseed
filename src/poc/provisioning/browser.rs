@@ -83,13 +83,17 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Terms {
+    operator: String,
     price_sat: u64,
     length_secs: u32,
     max_destinations: u32,
 }
 impl Terms {
     fn check(&self) -> Result<(), JsValue> {
-        if self.price_sat == 0
+        if self.operator.trim().is_empty()
+            || self.operator.len() > 120
+            || self.operator.chars().any(char::is_control)
+            || self.price_sat == 0
             || self.price_sat > 2_100_000_000_000_000
             || self.length_secs == 0
             || self.max_destinations == 0

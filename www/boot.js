@@ -3703,7 +3703,7 @@ function receivePass(id, value) {
   if (status === 'none' || status === 'pending') {
     const duration = terms.length_secs % 86400 ? terms.length_secs + ' seconds'
       : terms.length_secs === 86400 ? '1 day' : terms.length_secs / 86400 + ' days';
-    const quote = terms.price_sat + ' sats for ' + duration + ', up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
+    const quote = terms.operator + ' offers ' + terms.price_sat + ' sats for ' + duration + ', up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
     output.textContent = quote;
     if (invoice) {
       $('pass-wallet').href = 'lightning:' + invoice;

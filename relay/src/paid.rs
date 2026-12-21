@@ -24,6 +24,7 @@ use tokio::sync::watch;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    pub operator: String,
     pub price_sat: u64,
     pub length_secs: u64,
     pub state_dir: PathBuf,
@@ -35,7 +36,10 @@ pub struct Settings {
 }
 impl Settings {
     pub fn check(&self) -> Result<(), String> {
-        if self.price_sat == 0
+        if self.operator.trim().is_empty()
+            || self.operator.len() > 120
+            || self.operator.chars().any(char::is_control)
+            || self.price_sat == 0
             || self.price_sat > 2_100_000_000_000_000
             || self.length_secs == 0
             || self.length_secs > u32::MAX as u64
@@ -49,6 +53,7 @@ impl Settings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Invoice {
+    operator: String,
     hash: String,
     invoice: String,
     sats: u64,
@@ -185,7 +190,7 @@ impl<B: Invoices> Paid<B> {
         }
     }
     pub(crate) fn terms(&self) -> Value {
-        json!({"price_sat":self.config.price_sat,"length_secs":self.config.length_secs,"max_destinations":timing().max_destinations})
+        json!({"operator":self.config.operator,"price_sat":self.config.price_sat,"length_secs":self.config.length_secs,"max_destinations":timing().max_destinations})
     }
     async fn purchase(&self, key: &str, buy: bool) -> Result<(u16, Value), ()> {
         let _guard = self.purchases.lock().await;
@@ -216,6 +221,7 @@ impl<B: Invoices> Paid<B> {
                     expires: 0,
                     revoked: false,
                     pending: Some(Invoice {
+                        operator: self.config.operator.clone(),
                         hash,
                         invoice,
                         sats,
@@ -228,7 +234,7 @@ impl<B: Invoices> Paid<B> {
             let Some(at) = self.invoices.settlement(&i.hash, i.sats).await? else {
                 return Ok((
                     402,
-                    json!({"status":"pending","id":i.hash,"invoice":i.invoice,"terms":{"price_sat":i.sats,"length_secs":i.length,"max_destinations":timing().max_destinations}}),
+                    json!({"status":"pending","id":i.hash,"invoice":i.invoice,"terms":{"operator":i.operator,"price_sat":i.sats,"length_secs":i.length,"max_destinations":timing().max_destinations}}),
                 ));
             };
             p = self.update(key, |p| {
