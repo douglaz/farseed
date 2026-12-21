@@ -134,6 +134,7 @@ const publishDefaults = (material, accepted) => {
   }
   providerConfigured = true;
   deploymentRelay = material.fields.relay_url;
+  if (passMode() === 'publisher') $('pass-mode').value = 'manual';
   for (const [id, field] of [['provider-origin', 'provider_origin'], ['provider-relay', 'relay_url'], ['poc-endpoint', 'chat_endpoint'], ['poc-model', 'model'], ['credit-amount', 'topup_sat']]) {
     if ($(id) && !defaultsEdited.has(id) && !providerReviewToken) $(id).value = material.fields[field];
   }
@@ -3661,6 +3662,109 @@ const renderPurchaseHistory = (parent, store) => {
   });
 };
 
+// The page chooses and displays terms. Only the worker can sign a pass action.
+let passSequence = 0;
+let passTimer;
+let passState = {};
+const passMode = () => $('pass-mode').value;
+const passUrl = () => $('provider-relay').value;
+function clearPass() {
+  clearTimeout(passTimer);
+  passSequence++;
+  passState = {};
+  $('pass-wallet').hidden = true;
+  $('pass-wallet').removeAttribute('href');
+  $('pass-text').textContent = '';
+  $('pass-buy').hidden = $('pass-retry').hidden = true;
+}
+function sendPass(op, extra = {}) {
+  clearTimeout(passTimer);
+  const url = passUrl();
+  if (!worker || document.hidden || passMode() !== 'direct' || !url) return;
+  const id = ++passSequence;
+  passState = {...passState, op, url, id, busy: true};
+  $('pass-buy').disabled = true;
+  $('pass-retry').hidden = true;
+  worker.postMessage({relay_pass: {id, request: {url, op, ...extra}}});
+  passTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
+}
+function receivePass(id, value) {
+  if (id !== passState.id || passUrl() !== passState.url || passMode() !== 'direct') return;
+  clearTimeout(passTimer);
+  const {status, terms, invoice} = value;
+  const {op, url} = passState;
+  passState = {...passState, id: null, busy: false, status, terms, expires: value.expires};
+  const output = $('pass-text');
+  $('pass-buy').hidden = status !== 'none';
+  $('pass-buy').disabled = status !== 'none';
+  $('pass-retry').hidden = status !== 'unavailable';
+  $('pass-wallet').hidden = !invoice;
+  $('pass-wallet').removeAttribute('href');
+  if (status === 'none' || status === 'pending') {
+    const quote = terms.price_sat + ' sats for ' + (terms.length_secs / 86400).toLocaleString(undefined, {maximumFractionDigits: 4}) +
+      ' days, up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
+    output.textContent = quote;
+    if (invoice) {
+      $('pass-wallet').href = 'lightning:' + invoice;
+      output.textContent += ' Waiting for your Lightning payment.';
+      passTimer = setTimeout(() => sendPass('status'), 4000);
+    }
+  } else if (status === 'active' && value.remaining > 0) {
+    output.textContent = 'Pass active until ' + new Date(value.expires * 1000).toLocaleString() + '. ' + value.remaining + ' hosts left.';
+  } else if (status === 'recorded') {
+    output.textContent = 'The relay recorded this server. You can start setup.';
+    $('pass-progress').textContent = output.textContent;
+  } else if (status === 'unavailable') {
+    output.textContent = 'The relay did not confirm this step. Check its address and retry before paying again.';
+    if (op === 'record') {
+      $('pass-progress').textContent = 'Waiting for relay access. A private or excluded address cannot be reached.';
+      passTimer = setTimeout(() => recordHandover(renderedReport?.procurement), 10000);
+    }
+  } else {
+    passState.status = 'blocked';
+    output.textContent = 'This pass is full, expired or revoked. Do not pay an old invoice.';
+  }
+}
+function recordHandover(purchase) {
+  if (purchase?.phase !== 'handed_off' || purchase.target?.profile !== 'paid-v2' || passState.busy) return;
+  if (passState.status === 'recorded' && passState.machine === purchase.machine) return;
+  $('provider-relay').value = purchase.target.relay;
+  $('pass-mode').value = 'direct';
+  passState.machine = purchase.machine;
+  $('pass-progress').textContent = 'Recording the provider address with the relay…';
+  sendPass('record', {machine: purchase.machine});
+}
+function showPass() {
+  const direct = passMode() === 'direct';
+  $('pass-box').hidden = !direct;
+  $('pass-missing').hidden = passMode() !== 'publisher';
+  $('provider-relay-guidance').hidden = passMode() !== 'manual';
+  if (direct) {
+    $('pass-operator').textContent = 'Relay operator at ' + passUrl() + ' sees which key reaches which servers and when. Best effort only. No uptime or permanence guarantee.';
+    if (!passState.busy && passUrl() && !passState.status) sendPass('status');
+  }
+}
+$('pass-mode').addEventListener('change', () => {
+  clearPass();
+  if (passMode() !== 'publisher') el('m2-purchase-technical').open = true;
+  showPass();
+});
+$('provider-relay').addEventListener('input', clearPass);
+$('provider-relay').addEventListener('change', showPass);
+$('pass-buy').addEventListener('click', () => {
+  if (passState.status === 'none' && !passState.busy && passState.url === passUrl())
+    sendPass('buy', {terms: passState.terms});
+});
+$('pass-retry').addEventListener('click', () => sendPass('status'));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && worker && passMode() === 'direct' && passState.url) {
+    if (passState.op === 'record') {
+      passState.busy = false;
+      recordHandover(renderedReport?.procurement);
+    } else sendPass('status');
+  }
+});
+
 const renderProvider = (store, enabled) => {
   const worker = snapshotWorker();
   const purchase = store.procurement ?? {};
@@ -3991,6 +4095,15 @@ const renderProvider = (store, enabled) => {
   $('provider-invoice').hidden = !canInvoice;
   $('provider-invoice').classList.toggle('primary', canInvoice);
   $('provider-invoice').disabled = !enabled || !canInvoice;
+  const saved = store.provider_configuration?.paid_relay;
+  if (saved && !passState.url) {
+    $('provider-relay').value = saved;
+    $('pass-mode').value = 'direct';
+  }
+  if (store.state === 'unlocked') {
+    recordHandover(purchase);
+    showPass();
+  }
 };
 $('provider-key-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -4013,6 +4126,15 @@ $('provider-selection-form').addEventListener('submit', event => {
 });
 $('provider-approval-form').addEventListener('submit', event => {
   event.preventDefault(); if (providerSelectionDirty) return;
+  if (passMode() === 'publisher') {
+    $('pass-missing').hidden = false;
+    return;
+  }
+  if (passMode() === 'direct' && (passState.url !== passUrl() || passState.status !== 'active'
+      || passState.expires * 1000 <= Date.now())) {
+    if (!passState.busy) sendPass('status');
+    return;
+  }
   workspace.approvePurchase($('provider-machine').value);
   providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: $('provider-relay').value, class_answer: $('provider-class').value, approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
 });
@@ -4409,6 +4531,11 @@ const start = ({quiet = false} = {}) => {
     finally { if (key.byteLength) key.fill(0); }
   });
   worker.onmessage = ({ data }) => {
+    if (data.relay_pass) {
+      if (worker === current && data.relay_pass.generation === current.generation)
+        receivePass(data.relay_pass.id, data.relay_pass.value);
+      return;
+    }
     if (data.machine_file_list) { receiveMachineFileList(data.machine_file_list, current); return; }
     if (data.server_health) {
       if (worker === current && data.server_health.generation === current.generation) workspace.receiveHealth(data.server_health);
@@ -4637,6 +4764,9 @@ el('m10-reload').addEventListener('click', () => location.reload());
 // Retirement acknowledges only after a begun append and secret disposal finish.
 const RETIRE_EXPLANATION_MS = 5000;
 const lock = () => {
+  clearPass();
+  $('pass-progress').textContent = $('pass-operator').textContent = '';
+  $('pass-mode').value = deploymentRelay ? 'manual' : 'publisher';
   const previous = worker;
   if (!previous) return;
   worker = undefined;

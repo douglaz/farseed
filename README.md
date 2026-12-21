@@ -2,7 +2,7 @@
 
 Farseed sets up, maintains and repairs Linux servers from a phone browser. Describe the work,
 review the proposed changes, and approve what runs. Farseed checks the result on the server.
-You host the app and the relay that carries its SSH connections.
+Host the app and use a [paid relay for renting](docs/paid-relay.md) or run your own SSH relay.
 
 - Pair a server you already have with one shell command and check its health without inference.
 - Install the standard bundle or tools you choose, diagnose problems, and keep restore points
@@ -19,7 +19,8 @@ and the known limits.
 - One Linux server with SSH and systemd to manage, running Debian, Ubuntu or Arch.
 - A host for the web app and the relay. The app needs HTTPS and the content policy sent as a
   response header. The relay needs a hostname and a trusted TLS certificate, either directly or
-  at a reverse proxy. The project runs no public relay.
+  at a reverse proxy. The project’s paid relay is best effort, with no uptime or permanence guarantee.
+  This build awaits verified publisher discovery before the project route can open.
 
 ## Quickest install
 

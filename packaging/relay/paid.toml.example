@@ -1,0 +1,16 @@
+# Dedicated listener. Mount files relative to the service working directory.
+url = "wss://relay.example.org/"
+listen = "[::]:8443"
+tls_cert = "server.pem"
+tls_key = "server.key"
+
+[paid]
+# Example terms only. The four-host cap is compiled from the timing bundle.
+price_sat = 100
+length_secs = 2592000
+state_dir = "state"
+inventory_file = "inventory.json"
+lnd_host = "invoices.example.org"
+lnd_port = 443
+certificate_file = "lnd.pem"
+macaroon_file = "invoices.macaroon"

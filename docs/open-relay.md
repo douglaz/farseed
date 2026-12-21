@@ -1,5 +1,9 @@
 # Self-host the relay
 
+For renting, see [paid relay access](paid-relay.md). The project route is best effort and
+awaits verified discovery. A paid operator can register the provider address automatically.
+The manual relay instructions below apply to self-hosting.
+
 The page reaches a machine's SSH server through a relay: a WebSocket-to-TCP bridge. `farseed-relay`
 is one you can run yourself. It is not an open proxy: it reaches only the destinations you list, for
 the browser keys you list, and the SSH session inside it runs end to end between the page and the

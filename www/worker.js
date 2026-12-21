@@ -3,7 +3,7 @@
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
 import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details, check_page_aggregate } from './pkg/tau_web.js';
 import { credit_request, leftover_read } from './pkg/tau_web.js';
-import { deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
+import { relay_pass_request, relay_pass_reply, deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
 import { poc_held, poc_devices, poc_pairing_keys, poc_trial } from './pkg/tau_web.js';
@@ -502,6 +502,43 @@ onmessage = async ({ data: envelope }) => {
     const erased = !retirementRequested && await erase_closed_vault();
     // After erasing, a new worker opens the empty directory.
     postMessage({vault_erased: erased});
+    return;
+  }
+  if (data.relay_pass) {
+    const {id, request} = data.relay_pass;
+    const generation = publication_generation();
+    const current = () => !retirementRequested && pageVisible && generation === publication_generation();
+    const reply = value => {
+      if (current()) postMessage({relay_pass: {id, generation: generation.toString(), value}});
+    };
+    try {
+      if (!current() || !Number.isSafeInteger(id)) return;
+      const origin = new URL(request.url);
+      if (origin.protocol !== 'wss:' || origin.origin + '/' !== request.url) throw Error();
+      const body = await relay_pass_request(JSON.stringify(request));
+      if (!current()) return;
+      const endpoint = 'https://' + origin.host + '/pass';
+      const response = await fetch(endpoint, {method: body ? 'POST' : 'GET', body: body || undefined,
+        credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+        signal: AbortSignal.any([lockWait.signal, AbortSignal.timeout(15000)])});
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8', {fatal: true});
+      let text = '', size = 0;
+      while (current()) {
+        const {done, value} = await reader.read();
+        if (done) {
+          const result = JSON.parse(relay_pass_reply(response.status, text + decoder.decode()));
+          if (request.op === 'buy' && result.invoice && ['price_sat', 'length_secs', 'max_destinations']
+            .some(k => request.terms[k] !== result.terms[k])) throw Error();
+          reply(result);
+          return;
+        }
+        size += value.length;
+        if (size > 16384) break;
+        text += decoder.decode(value, {stream: true});
+      }
+      await reader.cancel();
+    } catch { reply({status: 'unavailable'}); }
     return;
   }
   if (data.conversation) {

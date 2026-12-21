@@ -45,6 +45,8 @@ jobs:
       - name: the PoC's narrow tests (runs build.rs, so the pin and bundle gates run here)
         if: ${{ github.event_name != 'workflow_dispatch' }}
         run: cargo test --locked poc
+      - name: Paid pass recovery and admission
+        run: cargo test --locked --lib paid
       - name: the self-hostable relay's tests (WIR-5 to WIR-10, CHN-8, the reverse connector)
         if: ${{ github.event_name != 'workflow_dispatch' }}
         run: cargo test --locked -p farseed-relay
@@ -142,6 +144,8 @@ jobs:
           done
       - name: synthetic purchase through visible delivery
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-provisioning.mjs fixed
+      - name: Paid rental review and handover
+        run: node scripts/check-paid-renting.mjs
       - name: the page's cards, mobile flows and recipes, offline
         run: |
           export CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}"

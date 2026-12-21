@@ -1,5 +1,9 @@
 # Install matrix
 
+For renting, see [paid relay access](paid-relay.md). The project route is best effort and
+awaits verified discovery. A paid operator can register the provider address automatically.
+The manual relay instructions below apply to self-hosting.
+
 Farseed has two parts to host: the **app** (a static directory, `dist/served/`) and the **relay**
 (`farseed-relay`, one binary that is both the relay and the reverse connector). Your phone opens the
 app; the app reaches your servers through the relay. The servers Farseed manages need only SSH and

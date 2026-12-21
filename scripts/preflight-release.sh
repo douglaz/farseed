@@ -68,6 +68,8 @@ step 'the relay refuses its template until the keys are filled in' relay_templat
 step 'the bundle: manifest, icon, sidecars and no Service Worker' node scripts/release-origin.mjs bundle dist/served
 step 'a host with the required headers serves it back unchanged' node scripts/release-origin.mjs fixture dist/served
 step 'the licence notices name every linked crate' python3 -B scripts/third_party_notices.py --check
+step 'paid pass refusals and vault recovery' cargo test --locked --lib paid
+step 'paid rental review and handover' node scripts/check-paid-renting.mjs
 step 'no attribution, private address or credential in tracked files' python3 -B scripts/release_scan.py
 
 if [ "$dry_run" = yes ]; then
@@ -97,7 +99,7 @@ if [ "$dry_run" = yes ]; then
     work=$(mktemp -d)
     mkdir -p "$work/$name/relay"
     cp packaging/install.sh LICENSE-MIT LICENSE-APACHE "$work/$name/" &&
-      cp packaging/relay/farseed-relay.service packaging/relay/farseed-relay-agent.service packaging/relay/relay.toml.example \
+      cp packaging/relay/paid.toml.example packaging/relay/farseed-relay.service packaging/relay/farseed-relay-agent.service packaging/relay/relay.toml.example \
         packaging/relay/com.farseed.relay.plist packaging/relay/com.farseed.relay-agent.plist "$work/$name/relay/" &&
       deterministic_tar -C "$work" -cf - "$name" >"$out/$name.tar.gz"
     status=$?
