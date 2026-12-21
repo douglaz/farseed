@@ -1205,6 +1205,7 @@ pauseGroup(['recorded job output requires protection before checkpoint', 'verifi
 pauseGroup(['task revision exhausted'], 'This task has reached its saved-update limit and cannot continue. Keep its details for help.');
 pauseGroup(['Installation declaration rejected; Resume to request another proposal.'], 'You rejected the proposed requirements. Resume asks the AI for a new proposal.');
 pauseGroup(['Handed over with findings'], 'The work was handed over, but the checks below differ from the setup you approved. Review them before you continue.');
+pauseGroup(['Findings unknown until a complete re-check'], 'The checks did not finish. Check the connection and the server, then tap Prepare complete re-check and Resume.');
 pauseGroup(['journal refused', 'AES-GCM refused the record','move: FileSystemHandle.move() is not available'], 'The browser could not safely save the result. Reopen and unlock this page before Resume; the earlier command will be checked without running it twice.');
 const plainPause = reason => {
   if (!reason) return '';

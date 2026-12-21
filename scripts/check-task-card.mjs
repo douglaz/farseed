@@ -435,6 +435,7 @@ function checkPauseWording() {
   const fallback = plainPause('an internal reason; with detail');
   check(plainPause('Installation declaration rejected; Resume to request another proposal.').startsWith('You rejected'), 'a reject names the user\'s choice');
   check(plainPause('Handed over with findings') !== fallback, 'handover findings get their own sentence');
+  check(plainPause('Findings unknown until a complete re-check').includes('Prepare complete re-check'), 'incomplete verification names its next action');
   // The reason the task loop saves when a launch found the server's disk full (poc_launch_refused_by_a_full_disk).
   const missing = 'Checked the machine at 2026-12-20T20:04:02.000Z: it has no record of this command. collection could not confirm whether the command reached the machine; Resume will check again without running it twice for pending call 7 job ' + 'a'.repeat(48) + '; pending identity retained';
   check(plainPause(missing).startsWith('Checked the machine at'), 'a missing record alone keeps its own sentence');

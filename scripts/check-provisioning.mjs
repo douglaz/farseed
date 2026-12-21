@@ -1666,6 +1666,12 @@ if (${readinessCase}) {
                 && !text.includes('a reason it cannot explain'), 'the task card names the interruption');
               check(impaired === 'browser-inference' || refused > 0, 'verification reached the disconnected link');
               cut = false;
+              if (impaired !== 'browser-inference') {
+                const revision = task.revision;
+                await invoke(() => [...document.querySelectorAll('[data-task] button')]
+                  .find(button => button.textContent === 'Prepare complete re-check').click());
+                await wait(`reports.at(-1)?.tasks?.[0]?.revision > ${JSON.stringify(revision)}`);
+              }
               console.log(`Link ${impaired}: ${delayed} delayed chunks, ${stalled} longer stalls, disconnected with the task paused.`);
             }
             if (upgradeFrom) {
