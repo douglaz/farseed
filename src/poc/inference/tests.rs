@@ -1220,9 +1220,14 @@ fn poc_config_and_size_bounds_refuse_without_echoing_input() {
         let why = Configuration::new(endpoint.into(), "model-a".into())
             .err()
             .unwrap();
+        assert!(why.starts_with("HTTPS chat completions endpoint:"));
         assert!(!why.contains("secret"));
     }
-    assert!(Configuration::new(config().endpoint, "".into()).is_err());
+    assert!(
+        Configuration::new(config().endpoint, "".into())
+            .unwrap_err()
+            .starts_with("Model:")
+    );
     assert!(
         request(
             &store(),

@@ -32,16 +32,31 @@ if (scenario === 'rc-network' && !['browser-relay', 'relay-server', 'browser-inf
 
 // A disposable loopback link. A slower chunk every fifth write models a transient stall,
 // and a cut closes both TCP ends. TLS and SSH still run between their usual endpoints.
-let link, upstreamPort, cut = false, faultApplied = false, delayed = 0, stalled = 0, refused = 0;
+let link, linkExit, upstreamPort, cut = false, faultApplied = false, delayed = 0, stalled = 0, refused = 0;
 const linkSockets = new Set();
 async function openLink() {
+  const netem = process.env.FARSEED_TEST_LINK_DIR;
+  const connect = () => createConnection(upstreamPort, '127.0.0.1');
+  if (netem) {
+    linkExit = tcpServer(client => {
+      const upstream = connect();
+      for (const socket of [client, upstream]) {
+        linkSockets.add(socket);
+        socket.on('error', () => { client.destroy(); upstream.destroy(); });
+        socket.on('close', () => { linkSockets.delete(socket); client.destroy(); upstream.destroy(); });
+      }
+      client.pipe(upstream).pipe(client);
+    });
+    linkExit.listen(join(netem, 'exit'));
+    await once(linkExit, 'listening');
+  }
   link = tcpServer(client => {
     if (cut || !upstreamPort) {
       if (cut) refused++;
       client.destroy();
       return;
     }
-    const upstream = createConnection(upstreamPort, '127.0.0.1');
+    const upstream = netem ? createConnection(join(netem, 'entry')) : connect();
     for (const socket of [client, upstream]) {
       linkSockets.add(socket);
       socket.on('close', () => { linkSockets.delete(socket); client.destroy(); upstream.destroy(); });
@@ -1769,6 +1784,7 @@ if (${readinessCase}) {
   for(const timer of fixtureTimers)clearTimeout(timer);
   for (const socket of linkSockets) socket.destroy();
   if (link) await new Promise(resolve => link.close(resolve));
+  if (linkExit) await new Promise(resolve => linkExit.close(resolve));
   try {
     if(browser?.exitCode===null && browser.signalCode===null){const exited=once(browser,'exit');browser.kill('SIGTERM');await exited;}
     socket?.close();

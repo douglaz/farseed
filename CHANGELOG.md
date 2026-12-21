@@ -22,6 +22,9 @@ format and the relay configuration are unchanged.
 - The relay entry is redrawn after a pasted pairing code; the own-key restore screen is titled for
   the key; clearer wording for a short key, a refused key, known pauses and where Lock is; buttons
   and the server switcher no longer wrap on small phones.
+- The re-pair action stays in place while the health card refreshes.
+- Relay configuration, missing Compose settings, installer arguments and app settings name the
+  field to correct.
 
 ### Documentation
 

@@ -132,7 +132,7 @@ async function observe(tls, settings) {
       assert.match(status.defaults, /^Deployment defaults loaded\./);
       assert.equal(status.provider, settings.provider_origin);
     } else {
-      assert.match(status.defaults, /^The provider is not configured\./);
+      assert.match(status.defaults, /^poc-defaults\.json: File missing\./);
       assert.equal(status.provider, '');
     }
     await Promise.all(attaching);
