@@ -69,8 +69,15 @@ limit stated, including checks accepted for local verification with a prerequisi
 | twr-b37r6 | P1 | Closed: not affected | No secret reaches the code `RUSTSEC-2026-0387` fixed in `crypto-bigint`. Checked in the source and in the built relay binaries and web module (`SECURITY.md`, “Dependencies”). |
 | twr-xtpg4 | P1 | Closed: private reporting enabled | Use the repository's private vulnerability reporting form. See [SECURITY.md](../SECURITY.md#reporting-a-problem) for what to include. |
 | twr-86ofq | P1 | Accepted for local verification only | The paid relay preview can use an explicitly chosen operator. Publication of the project default is blocked until the specification pins the publisher key and discovery endpoints and the app verifies signed announcements under CHN-19. |
+| twr-oqhad | P0 | Accepted, with the limit stated | 1.0.0 removed device lines with no check that a usable line was left. A removal now refuses to leave no line that lets the session's key sign in and run a step, read the way `sshd` reads it, but it still counts a matching line longer than the server's line limit, which `sshd` skips. Limit: such a line exists only if written by hand. |
+| twr-ujwk0 | P1 | Accepted, with the limit stated | After a key rotation whose cleanup was refused, the vault keeps the old key but does not prove it against the pinned server before using it again. Limit: if the old key no longer signs in, re-pair the server. |
+| twr-et54v | P1 | Accepted, with the limit stated | A device-key edit whose answer arrives while the vault is locked can lose its "not confirmed" status after unlock. Limit: **Show devices** reads the server's key list as it is. |
+| twr-1bq4h | P1 | Accepted, with the limit stated | `pair-machine.sh --authorize` appends to `authorized_keys` in place, so a write that fails part way (a full disk) can leave a partial line. Limit: `sshd` does not accept a partial line; remove it by hand and run the pairing again. |
+| twr-mby4n | P1 | Accepted, with the limit stated | **Revoke** acts on its own server and removes only the Farseed lines shown there under that label. Limit: "removed" covers those lines only; an untagged copy of the key, or a line under another label, still lets it in. |
+| twr-7wmca | P1 | Accepted, with the limit stated | The vault journal format number did not change when paid passes were added. Limit: a vault in which a paid pass was bought after 1.0.0 cannot be opened by 1.0.0; downgrading it is not supported. |
 
-The one open P0, `twr-t1rrv`, is in a provider path Farseed cannot reach.
+Two P0 items are open: `twr-t1rrv`, in a provider path Farseed cannot reach, and `twr-oqhad`, a
+remaining case of a key-list check that 1.0.0 did not have at all.
 
 ## Known limits
 

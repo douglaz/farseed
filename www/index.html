@@ -359,7 +359,7 @@
 <pre id="m2-pair-command"></pre>
 <button id="m2-copy-pair-command" type="button">Copy pairing command</button>
 <p id="m2-pair-copy-status" role="status"></p>
-<p class="hint">It adds this phone’s key for your login, then prints a code. No Python is needed.</p>
+<p class="hint">It adds this phone’s key for your login, then prints a code. No Python is needed, but it needs <code>flock</code> (util-linux), and <code>~/.ssh/authorized_keys</code> must be a regular file, not a link.</p>
 <details id="m13-script"><summary>What the command runs</summary>
 <p class="hint">The pairing script from Farseed’s source, at a fixed version. The command checks it before running it and stops if a single byte differs.</p>
 <p>SHA-256: <code id="m13-script-sum"></code></p>

@@ -13,23 +13,32 @@ what an earlier 1.x build wrote.
   rotation reserves no new key while a line holding the current one has a tag naming another key.
 - Device-key steps and `pair-machine.sh --authorize` take the same lock on `~/.ssh`, so pairing
   can no longer undo a rotation. Edits keep the file's owner, group and mode, verified before the
-  file is replaced, and sync the file and its directory.
+  file is replaced. After the replacement, the file is read again through the locked directory and
+  must be the one written, with its bytes, before it and its directory are synced; otherwise the
+  edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
 
 ### Changed
 
+- Revoke on the Devices screen acts on its own server only, and removes only the keys shown there
+  under that label. A key added under the label since, or the device's lines on another server,
+  are left alone: revoke it on each server from that server's row.
 - Revoking a device on a server that does not answer no longer waits for it: nothing is removed
   there, and the page says so. Revoke it again once the server answers. A removal that 1.0.0 saved
   for later no longer runs by itself; the Devices list shows it until a revocation there succeeds.
 - Revoking a device is refused, with nothing removed, when the only line that lets this device in
-  has an option such as `from=`, `command=` or `expiry-time=`.
+  has an option such as `from=`, `command=` or `expiry-time=` ("no eligible signer entry was
+  found"). Options that leave a step working, such as `no-pty`, still count.
 
 ### Upgrading
 
 - The pairing script now needs `flock` (util-linux) and refuses an `authorized_keys` that is a
   symbolic link, as the device-key steps already did. The page pins the new script's commit.
-- The vault journal format is unchanged: a vault this build saved still opens in 1.0.0.
+- The vault journal format is unchanged, and the device-key records this build writes keep the
+  shapes 1.0.0 reads. This is not a guarantee that 1.0.0 opens every vault this build saved: a
+  paid pass bought in this build is journaled as `PurchasePass`, which `main` already writes in
+  format 5 and 1.0.0 cannot read (`twr-7wmca`).
 - Rust API: `Tagged` gains `key`, so struct literals need it. `Store::rotate_begin` takes the
   server's key list. `Access::Remove` selects by the key on the line, and `Store::revocation` no
   longer records a `RevokePending`. A removal's script comes from `Access::command_as`, with the
