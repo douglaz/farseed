@@ -10,18 +10,21 @@ assert.equal(blocked.id, 'relay-address');
 assert.match(blocked.cause, /Reachability is unknown/);
 
 const html = readFileSync(new URL('../www/index.html', import.meta.url), 'utf8');
+assert.ok(html.includes('This build does not include the project relay address. Choose your own relay below.'), 'missing locator message');
 const source = readFileSync(new URL('../www/boot.js', import.meta.url), 'utf8');
 const elements = new Map();
 const messages = [];
 const $ = name => {
   assert.ok(html.includes('id="tau-' + name + '"'), name);
   if (!elements.has(name)) elements.set(name, {
+    value: '', elements: [], dataset: {}, classList: {toggle() {}},
+    append() {}, after() {}, replaceChildren() {}, querySelector: () => ({}),
     addEventListener(event, fn) { this[event] = fn; },
     removeAttribute(attr) { delete this[attr]; },
   });
   return elements.get(name);
 };
-const context = {document: {addEventListener() {}}, $, el: () => ({}),
+const context = {document: {addEventListener() {}, createElement: () => ({append() {}})}, $, el: () => ({}),
   worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}};
 function passControls(code) {
   const declaration = code.match(/^const publisherRelay = .+;$/m)?.[0];
@@ -61,7 +64,7 @@ assert.equal(context.hasRelayCoverage('wss://different.example/'), true);
 $('pass-mode').value = 'direct';
 context.clearPass();
 assert.ok(!$('pass-wallet').href);
-const purchase = {machine: 'new-server', target: {profile: 'paid-v2', relay: url}};
+const purchase = {machine: 'new-server', relay: url, target: {profile: 'paid-v2', relay: url}};
 context.recordHandover(purchase);
 assert.equal(messages.length, 2);
 purchase.phase = 'handed_off';
@@ -108,58 +111,123 @@ assert.deepEqual(outcomes, ['unavailable', 'unavailable']);
 // Execute the controls and approval handler from a prepared bundle.
 if (process.argv.length > 2) {
   const [boot, expectedUrl, expectedOperator] = process.argv.slice(2);
+  const scenario = process.argv[5];
   const built = readFileSync(boot, 'utf8');
   const approvals = [];
   const requests = [];
   elements.clear();
   // This is the HTML default for a fresh page.
   assert.match(html, /<select id="tau-pass-mode">\s*<option value="publisher">/);
-  $('pass-mode').value = 'publisher';
-  $('provider-relay').value = '';
-  const page = vm.createContext({...context, providerSelectionDirty: false,
+  const noop = () => {};
+  const page = vm.createContext({...context, structuredClone, Option: function () {},
+    providerSelectionDirty: false, providerConfigured: true, providerCompletedMachine: null,
+    providerReviewToken: null, providerMachineTyped: false, providerCatalogue: null, defaultsFailed: false,
+    providerStopStage: null,
+    providerCloseState: null, providerDisplayedBilling: null, refreshProviderInvoice: null,
+    snapshotWorker: noop, updateProviderResources: noop, updateProviderClose: noop,
+    renderPurchaseHistory: noop, purchaseStatus: noop, payReadiness: noop, rawDetails: noop,
+    readableCpus: noop, readableSize: noop, shortMoney: noop, readableInterval: noop,
+    paragraph: noop, detailFold: () => ({dataset: {}}),
     renderedReport: {}, providerDisplayedSelection: {}, providerDisplayedOrigin: 'https://provider.example/',
     workspace: {approvePurchase() {}}, providerRequest: action => approvals.push(action),
     worker: {postMessage: data => requests.push(data.relay_pass)}});
   const approval = built.slice(built.indexOf("$('provider-approval-form').addEventListener"),
     built.indexOf("$('provider-email-form').addEventListener"));
-  vm.runInContext(passControls(built) + approval, page);
-  page.showPass(false);
-  assert.equal(requests.length, 0);
-  page.showPass();
-  $('provider-approval-form').submit({preventDefault() {}});
-  if (!expectedUrl) {
-    assert.equal(requests.length, 0);
-    assert.equal(approvals.length, 0);
-    assert.equal($('pass-missing').hidden, false);
+  const render = built.slice(built.indexOf('const renderProvider ='), built.indexOf("$('provider-key-form').addEventListener"));
+  vm.runInContext(passControls(built) + render + '\nthis.renderProvider = renderProvider;\n' + approval, page);
+  const submit = () => $('provider-approval-form').submit({preventDefault() {}});
+  $('pass-mode').value = 'publisher';
+  if (scenario) {
+    assert.ok(expectedUrl);
+    const report = page.renderedReport = {state: 'unlocked'};
+    if (scenario === 'saved-direct') {
+      report.provider_configuration = {paid_relay: expectedUrl};
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'direct');
+      assert.equal($('provider-relay-field').hidden, false);
+      assert.equal(requests[0].request.url, expectedUrl);
+      page.receivePass(requests[0].id, {status: 'none', terms});
+      assert.equal($('pass-buy').hidden, false);
+      $('pass-mode').value = 'publisher';
+      $('pass-mode').change();
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'publisher');
+    } else if (scenario === 'manual-renewal') {
+      report.procurement = {phase: 'terms_changed', origin: 'https://provider.example/', machine: 'saved',
+        relay: url, class_answer: 'no', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'manual');
+      assert.equal($('pass-mode').disabled, true);
+      assert.equal($('provider-relay-field').hidden, false);
+      assert.equal($('provider-relay').value, url);
+      $('provider-relay').value = expectedUrl;
+      submit();
+      assert.equal(approvals[0].approval.relay, url);
+      assert.equal(requests.length, 0);
+    } else if (scenario === 'deployment-key') {
+      report.provider_configuration = {relay_deployed: true};
+      $('provider-relay').value = url;
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'manual');
+      submit();
+      assert.equal(approvals[0].approval.relay, url);
+      assert.equal(requests.length, 0);
+    } else if (scenario === 'handover') {
+      $('pass-mode').value = 'manual';
+      $('provider-relay').value = expectedUrl;
+      const saved = {...purchase, target: {...purchase.target, relay: expectedUrl}};
+      page.recordHandover(saved);
+      assert.equal($('pass-mode').value, 'manual');
+      assert.equal($('provider-relay').value, expectedUrl);
+      assert.equal(requests[0].request.url, url);
+      page.receivePass(requests[0].id, {status: 'recorded'});
+      assert.match($('pass-progress').textContent, /recorded this server/);
+    } else assert.fail('unknown control ' + scenario);
   } else {
-    assert.equal(requests[0].request.url, expectedUrl);
-    assert.equal(requests[0].request.op, 'status');
-    assert.equal($('provider-relay').value, '');
-    assert.equal($('provider-relay').readOnly, true);
-    assert.equal($('pass-missing').hidden, true);
-    assert.ok($('pass-operator').textContent.includes(expectedOperator));
-    assert.match($('pass-operator').textContent, /Best effort only/);
-    assert.match($('pass-operator').textContent, /This build includes this address/);
-    assert.match($('pass-operator').textContent, /no signed continuity or withdrawal/);
-    assert.match($('pass-operator').textContent, /old domain stops serving it, older builds lose access .* until replaced/);
-    assert.equal(approvals.length, 0);
-    page.receivePass(requests[0].id, {status: 'none', terms});
-    assert.equal($('pass-buy').hidden, true);
-    $('pass-retry').click();
-    page.receivePass(requests.at(-1).id, {status: 'none', terms: {...terms, operator: expectedOperator}});
-    assert.equal($('pass-buy').hidden, false);
-    $('pass-buy').click();
-    assert.equal(requests.at(-1).request.url, expectedUrl);
-    assert.equal(requests.at(-1).request.op, 'buy');
-    page.receivePass(requests.at(-1).id, {status: 'active', remaining: 3, expires: Date.now() / 1000 + 60});
-    $('provider-approval-form').submit({preventDefault() {}});
-    assert.equal(approvals[0].approval.relay, expectedUrl);
-    $('pass-mode').value = 'manual';
-    $('pass-mode').change();
-    assert.equal($('provider-relay').readOnly, false);
-    $('provider-relay').value = url;
-    $('provider-approval-form').submit({preventDefault() {}});
-    assert.equal(approvals[1].approval.relay, url);
+    if (expectedUrl) $('provider-relay').value = url;
+    page.showPass(false);
+    assert.equal(requests.length, 0);
+    page.showPass();
+    submit();
+    if (!expectedUrl) {
+      assert.equal(requests.length, 0);
+      assert.equal(approvals.length, 0);
+      assert.equal($('pass-missing').hidden, false);
+    } else {
+      assert.equal(requests[0].request.url, expectedUrl);
+      assert.equal(requests[0].request.op, 'status');
+      assert.equal($('provider-relay').value, url);
+      assert.equal($('provider-relay-field').hidden, true);
+      assert.equal($('provider-relay').readOnly, true);
+      assert.equal($('pass-missing').hidden, true);
+      assert.ok($('pass-operator').textContent.includes(expectedOperator));
+      assert.match($('pass-operator').textContent, /Best effort only/);
+      assert.match($('pass-operator').textContent, /This build includes this address/);
+      assert.match($('pass-operator').textContent, /no signed continuity or withdrawal/);
+      assert.match($('pass-operator').textContent, /old domain stops serving it, older builds lose access .* until replaced/);
+      assert.equal(approvals.length, 0);
+      page.receivePass(requests[0].id, {status: 'none', terms});
+      assert.equal($('pass-buy').hidden, true);
+      $('pass-retry').click();
+      page.receivePass(requests.at(-1).id, {...pending, terms});
+      assert.equal($('pass-wallet').hidden, true);
+      assert.ok(!$('pass-wallet').href);
+      $('pass-retry').click();
+      page.receivePass(requests.at(-1).id, {status: 'none', terms: {...terms, operator: expectedOperator}});
+      assert.equal($('pass-buy').hidden, false);
+      $('pass-buy').click();
+      assert.equal(requests.at(-1).request.url, expectedUrl);
+      assert.equal(requests.at(-1).request.op, 'buy');
+      page.receivePass(requests.at(-1).id, {status: 'active', remaining: 3, expires: Date.now() / 1000 + 60});
+      $('provider-approval-form').submit({preventDefault() {}});
+      assert.equal(approvals[0].approval.relay, expectedUrl);
+      $('pass-mode').value = 'manual';
+      $('pass-mode').change();
+      assert.equal($('provider-relay').readOnly, false);
+      $('provider-relay').value = url;
+      $('provider-approval-form').submit({preventDefault() {}});
+      assert.equal(approvals[1].approval.relay, url);
+    }
   }
 }
 console.log('Paid renting controls passed');
