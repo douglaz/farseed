@@ -78,6 +78,7 @@ limit stated, including checks accepted for local verification with a prerequisi
 | twr-7wmca | P1 | Accepted, with the limit stated | The vault journal format number did not change when paid passes were added. Limit: a vault in which a paid pass was bought after 1.0.0 cannot be opened by 1.0.0; downgrading it is not supported. |
 | twr-3gwlr | P1 | Accepted for local verification only | The fixed-locator rental uses a direct paid pass. Restore of publisher locators must validate and merge their retained announcements, preserve them on re-export, and block relay contact in a fixed build. |
 | twr-cyb27 | P1 | Accepted for local verification only | The fixed-locator rental uses the compiled canonical address. Review must normalize new direct input, and Restore must preserve historical direct locator text while blocking relay contact pending correction. |
+| twr-2hvp0 | P1 | Accepted, with the limit stated | Approving an order on a different manual relay before the paid relay records a handed-off server moves that paid purchase into history, and its registration is not retried. Limit: wait for "The relay recorded this server" before ordering on another relay; otherwise the paid relay may never record that server. |
 
 Two P0 items are open: `twr-t1rrv`, in a provider path Farseed cannot reach, and `twr-oqhad`, a
 remaining case of a key-list check that 1.0.0 did not have at all.
