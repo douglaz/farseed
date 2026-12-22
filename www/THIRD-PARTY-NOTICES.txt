@@ -52,6 +52,7 @@ Written by scripts/third_party_notices.py from Cargo.lock.
   elliptic-curve 0.14.3: Apache-2.0 OR MIT
   ff 0.13.1: MIT/Apache-2.0
   ff 0.14.0: MIT/Apache-2.0
+  form_urlencoded 1.2.3: MIT OR Apache-2.0
   futures 0.3.34: MIT OR Apache-2.0
   futures-channel 0.3.34: MIT OR Apache-2.0
   futures-core 0.3.34: MIT OR Apache-2.0
@@ -72,12 +73,22 @@ Written by scripts/third_party_notices.py from Cargo.lock.
   hkdf 0.13.0: MIT OR Apache-2.0
   hmac 0.13.0: MIT OR Apache-2.0
   hybrid-array 0.4.15: MIT OR Apache-2.0
+  icu_collections 2.4.0: Unicode-3.0
+  icu_locale_core 2.4.0: Unicode-3.0
+  icu_normalizer 2.4.0: Unicode-3.0
+  icu_normalizer_data 2.4.0: Unicode-3.0
+  icu_properties 2.4.0: Unicode-3.0
+  icu_properties_data 2.4.0: Unicode-3.0
+  icu_provider 2.4.0: Unicode-3.0
+  idna 1.1.0: MIT OR Apache-2.0
+  idna_adapter 1.2.2: Apache-2.0 OR MIT
   inout 0.2.2: MIT OR Apache-2.0
   itoa 1.0.18: MIT OR Apache-2.0
   js-sys 0.3.104: MIT OR Apache-2.0
   k256 0.13.4: Apache-2.0 OR MIT
   keccak 0.2.2: Apache-2.0 OR MIT
   kem 0.3.0: Apache-2.0 OR MIT
+  litemap 0.8.3: Unicode-3.0
   log 0.4.34: MIT OR Apache-2.0
   md5 0.8.1: Apache-2.0 OR MIT
   memchr 2.8.3: Unlicense OR MIT
@@ -92,12 +103,14 @@ Written by scripts/third_party_notices.py from Cargo.lock.
   p521 0.14.1: Apache-2.0 OR MIT
   pbkdf2 0.13.0: MIT OR Apache-2.0
   pem-rfc7468 1.0.0: Apache-2.0 OR MIT
+  percent-encoding 2.3.2: MIT OR Apache-2.0
   pharos 0.5.3: Unlicense
   pin-project-lite 0.2.17: Apache-2.0 OR MIT
   pkcs5 0.8.1: Apache-2.0 OR MIT
   pkcs8 0.11.0: Apache-2.0 OR MIT
   poly1305 0.9.1: Apache-2.0 OR MIT
   polyval 0.7.3: Apache-2.0 OR MIT
+  potential_utf 0.1.6: Unicode-3.0
   primefield 0.14.0: Apache-2.0 OR MIT
   primeorder 0.14.0: Apache-2.0 OR MIT
   rand 0.10.3: MIT OR Apache-2.0
@@ -124,25 +137,36 @@ Written by scripts/third_party_notices.py from Cargo.lock.
   signature 2.2.0: Apache-2.0 OR MIT
   signature 3.0.0: Apache-2.0 OR MIT
   slab 0.4.12: MIT
+  smallvec 1.16.6: MIT OR Apache-2.0
   spki 0.8.1: Apache-2.0 OR MIT
   sponge-cursor 0.1.0: MIT OR Apache-2.0
   ssh-cipher 0.3.0: Apache-2.0 OR MIT
   ssh-encoding 0.3.0: Apache-2.0 OR MIT
   ssh-key 0.7.0-rc.11: Apache-2.0 OR MIT
+  stable_deref_trait 1.2.1: MIT OR Apache-2.0
   subtle 2.6.1: BSD-3-Clause
   thiserror 2.0.21: MIT OR Apache-2.0
+  tinystr 0.8.5: Unicode-3.0
   tokio 1.53.2: MIT
   typenum 1.20.1: MIT OR Apache-2.0
   unicode-ident 1.0.26: (MIT OR Apache-2.0) AND Unicode-3.0
   universal-hash 0.6.1: MIT OR Apache-2.0
   untrusted 0.9.0: ISC
+  url 2.5.9: MIT OR Apache-2.0
+  utf8_iter 1.1.0: Apache-2.0 OR MIT
+  utf_types 1.0.0: Apache-2.0 OR MIT
   wasm-bindgen 0.2.127: MIT OR Apache-2.0
   wasm-bindgen-futures 0.4.77: MIT OR Apache-2.0
   wasm-bindgen-shared 0.2.127: MIT OR Apache-2.0
   web-sys 0.3.104: MIT OR Apache-2.0
   wnaf 0.14.1: Apache-2.0 OR MIT
+  writeable 0.6.4: Unicode-3.0
   ws_stream_wasm 0.7.5: Unlicense
+  yoke 0.8.4: Unicode-3.0
+  zerofrom 0.1.8: Unicode-3.0
   zeroize 1.9.1: Apache-2.0 OR MIT
+  zerotrie 0.2.5: Unicode-3.0
+  zerovec 0.11.9: Unicode-3.0
   zmij 1.0.23: MIT
   The Rust standard library
 
@@ -827,6 +851,7 @@ elliptic-curve 0.13.8
 elliptic-curve 0.14.3
 ff 0.13.1
 ff 0.14.0
+form_urlencoded 1.2.3
 ghash 0.6.0
 group 0.13.0
 group 0.14.0
@@ -834,6 +859,8 @@ hex-literal 1.1.0
 hkdf 0.13.0
 hmac 0.13.0
 hybrid-array 0.4.15
+idna 1.1.0
+idna_adapter 1.2.2
 inout 0.2.2
 js-sys 0.3.104
 k256 0.13.4
@@ -850,6 +877,7 @@ p384 0.14.0
 p521 0.14.1
 pbkdf2 0.13.0
 pem-rfc7468 1.0.0
+percent-encoding 2.3.2
 pkcs5 0.8.1
 pkcs8 0.11.0
 poly1305 0.9.1
@@ -872,12 +900,17 @@ sha3 0.11.0
 sha3 0.12.0
 signature 2.2.0
 signature 3.0.0
+smallvec 1.16.6
 spki 0.8.1
 sponge-cursor 0.1.0
 ssh-cipher 0.3.0
 ssh-encoding 0.3.0
 ssh-key 0.7.0-rc.11
+stable_deref_trait 1.2.1
 universal-hash 0.6.1
+url 2.5.9
+utf8_iter 1.1.0
+utf_types 1.0.0
 wasm-bindgen 0.2.127
 wasm-bindgen-futures 0.4.77
 wasm-bindgen-shared 0.2.127
@@ -2819,6 +2852,36 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
+form_urlencoded 1.2.3
+==============================================================================
+
+Copyright (c) 2013-2016 The rust-url developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
 futures 0.3.34
 futures-channel 0.3.34
 futures-core 0.3.34
@@ -3693,6 +3756,133 @@ hkdf 0.13.0
 
 Copyright (c) 2015-2018 Vlad Filippov
 Copyright (c) 2018-2021 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+icu_collections 2.4.0
+icu_locale_core 2.4.0
+icu_normalizer 2.4.0
+icu_normalizer_data 2.4.0
+icu_properties 2.4.0
+icu_properties_data 2.4.0
+icu_provider 2.4.0
+litemap 0.8.3
+potential_utf 0.1.6
+tinystr 0.8.5
+writeable 0.6.4
+yoke 0.8.4
+zerofrom 0.1.8
+zerotrie 0.2.5
+zerovec 0.11.9
+==============================================================================
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 2020-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0
+
+—
+
+Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
+ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+
+==============================================================================
+idna 1.1.0
+percent-encoding 2.3.2
+url 2.5.9
+==============================================================================
+
+Copyright (c) 2013-2025 The rust-url developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+idna_adapter 1.2.2
+==============================================================================
+
+Copyright (c) The rust-url developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -5293,10 +5483,70 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
+smallvec 1.16.6
+==============================================================================
+
+Copyright (c) 2018 The Servo Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
 sponge-cursor 0.1.0
 ==============================================================================
 
 Copyright (c) 2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+stable_deref_trait 1.2.1
+==============================================================================
+
+Copyright (c) 2017 Robert Grosse
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -5711,6 +5961,109 @@ untrusted 0.9.0
 // WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+==============================================================================
+utf8_iter 1.1.0
+==============================================================================
+
+Copyright Mozilla Foundation
+
+Licensed under the Apache License (Version 2.0), or the MIT license,
+(the "Licenses") at your option. You may not use this file except in
+compliance with one of the Licenses. You may obtain copies of the
+Licenses at:
+
+   https://www.apache.org/licenses/LICENSE-2.0
+   https://opensource.org/licenses/MIT
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Licenses is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the Licenses for the specific language governing permissions and
+limitations under the Licenses.
+
+--
+
+Test code is dedicated to the Public Domain when so designated (see
+the individual files for PD/CC0-dedicated sections).
+
+--
+
+The implementation for Utf8CharIndices was adapted from the
+CharIndices implementation of the Rust standard library at revision
+ab32548539ec38a939c1b58599249f3b54130026
+(https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/library/core/src/str/iter.rs).
+
+Excerpt from https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/COPYRIGHT ,
+which refers to
+https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/LICENSE-APACHE
+and
+https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/LICENSE-MIT
+:
+
+For full authorship information, see the version control history or
+https://thanks.rust-lang.org
+
+Except as otherwise noted (below and/or in individual files), Rust is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+
+==============================================================================
+utf8_iter 1.1.0
+utf_types 1.0.0
+==============================================================================
+
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+utf_types 1.0.0
+==============================================================================
+
+Copyright Mozilla Foundation
+
+Licensed under the Apache License (Version 2.0), or the MIT license,
+(the "Licenses") at your option. You may not use this file except in
+compliance with one of the Licenses. You may obtain copies of the
+Licenses at:
+
+   https://www.apache.org/licenses/LICENSE-2.0
+   https://opensource.org/licenses/MIT
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Licenses is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the Licenses for the specific language governing permissions and
+limitations under the Licenses.
+
+--
+
+Test code is dedicated to the Public Domain when so designated (see
+the individual files for PD/CC0-dedicated sections).
 
 ==============================================================================
 wnaf 0.14.1
