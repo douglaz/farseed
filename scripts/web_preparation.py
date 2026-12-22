@@ -4,6 +4,7 @@ import contextlib
 import ctypes
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 
 LOCK_FD = "TAU_WEB_PREPARATION_FD"
@@ -121,6 +123,43 @@ def copy_assets(source, stage):
             raise ValueError(f"missing required web asset: {name}")
 
 
+LOCATOR = "bundle/relay-locator.toml"
+
+
+def publisher_relay(path, manifest):
+    """Read the optional fixed publisher locator (CHN-19 amendment)."""
+    try:
+        source = path.read_bytes()
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise ValueError(f"{LOCATOR}: locator file is missing")
+        return None
+    entry = f"{hashlib.sha256(source).hexdigest()}  {LOCATOR}"
+    if entry not in manifest.read_text().splitlines():
+        raise ValueError(f"{LOCATOR}: locator must match the pinned specification manifest")
+    try:
+        locator = tomllib.loads(source.decode("utf-8"))
+    except ValueError:
+        raise ValueError(f"{LOCATOR}: expected valid UTF-8 TOML") from None
+    if set(locator) != {"url", "operator"} or not all(isinstance(value, str) for value in locator.values()):
+        raise ValueError(f"{LOCATOR}: expected exactly two strings, url and operator")
+    url, operator = locator["url"], locator["operator"]
+    # The paid-pass protocol binds the exact origin, including its trailing slash.
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    origin = re.fullmatch(rf"wss://({label}(?:\.{label})*)(?::([1-9][0-9]{{0,4}}))?/", url)
+    if not origin or len(origin[1]) > 253 or (origin[2] and (int(origin[2]) > 65535 or origin[2] == "443")):
+        raise ValueError(f"{LOCATOR}: url must be a canonical wss:// origin ending in /")
+    host = origin[1]
+    if re.match(r"(?:[0-9]+$|0x)", host.rsplit(".", 1)[-1]):
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            raise ValueError(f"{LOCATOR}: url uses a noncanonical numeric host") from None
+    if not operator.strip() or len(operator.encode()) > 120 or re.search(r"[\x00-\x1f\x7f-\x9f]", operator):
+        raise ValueError(f"{LOCATOR}: operator must be a nonempty name of at most 120 UTF-8 bytes without controls")
+    return locator
+
+
 CHECKSUMS = "SHA256SUMS"
 
 
@@ -136,7 +175,7 @@ def write_checksums(stage):
     (stage / CHECKSUMS).write_text("".join(lines))
 
 
-def build(root, variant, lock):
+def build(root, variant, lock, locator):
     optimizer = shutil.which(os.environ.get("WASM_OPT", "wasm-opt"))
     brotli = shutil.which(os.environ.get("BROTLI", "brotli"))
     gzip = shutil.which("gzip")
@@ -177,6 +216,15 @@ def build(root, variant, lock):
                     (lock, consumption.fileno()))
             optimized.replace(wasm)
             copy_assets(root / "www", stage)
+            if locator is not None:
+                boot_path = stage / "boot.js"
+                boot = boot_path.read_text(encoding="utf-8")
+                original = "const publisherRelay = null;"
+                if boot.count(original) != 1:
+                    raise ValueError("expected one publisher relay declaration in boot.js")
+                boot_path.write_text(
+                    boot.replace(original, f"const publisherRelay = {json.dumps(locator, sort_keys=True)};"),
+                    encoding="utf-8")
             if variant == "tracer":
                 worker_path = stage / "worker.js"
                 worker = worker_path.read_text()
@@ -197,6 +245,7 @@ def build(root, variant, lock):
                                    check=True, pass_fds=(lock, consumption.fileno()))
             write_checksums(stage)
             publish(stage, root / "dist" / variant)
+    print("Publisher relay locator: " + ("included" if locator is not None else "absent (project relay unavailable)"))
     print(f"built dist/{variant}")
 
 
@@ -213,7 +262,8 @@ def main():
     try:
         root = Path(__file__).resolve().parent.parent
         with preparation_lock(root, inherited=True) as lock:
-            build(root, variant, lock)
+            locator = publisher_relay(root / "spec" / LOCATOR, root / "spec-tree.sha256")
+            build(root, variant, lock, locator)
         code = 0
     except subprocess.CalledProcessError as error:
         code = error.returncode if error.returncode >= 0 else 128 - error.returncode

@@ -265,6 +265,7 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]['exit'], expected)
         self.assertLessEqual(records[0]['start_ns'], records[0]['end_ns'])
+        return out.decode(), err.decode()
 
     def wait_marker(self, marker):
         deadline = time.monotonic() + 10
@@ -326,6 +327,58 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                 os.utime(path, (1, 1))
         self.finish(self.start())
         self.assertEqual(sidecars(), first)
+
+    def test_fixed_publisher_relay_build(self):
+        shutil.copyfile(ROOT / 'www/boot.js', self.root / 'www/boot.js')
+        built = self.root / 'dist/served/boot.js'
+        out, _ = self.finish(self.start())
+        self.assertIn('Publisher relay locator: absent', out)
+        check = ['node', str(ROOT / 'scripts/check-paid-renting.mjs'), str(built)]
+        subprocess.run(check, check=True)
+
+        name = 'bundle/relay-locator.toml'
+        locator = self.root / 'spec' / name
+        locator.parent.mkdir(parents=True)
+        manifest = self.root / 'spec-tree.sha256'
+
+        def pin(url, operator, extra=''):
+            source = f'url = {json.dumps(url)}\noperator = {json.dumps(operator)}\n{extra}'.encode()
+            locator.write_bytes(source)
+            manifest.write_text(f'{hashlib.sha256(source).hexdigest()}  {name}\n')
+
+        url, operator = 'wss://publisher.example:8443/', 'Example "Relay" Operator'
+        pin(url, operator)
+        out, _ = self.finish(self.start())
+        self.assertIn('Publisher relay locator: included', out)
+        subprocess.run([*check, url, operator], check=True)
+        configured = built.read_bytes()
+        self.assertEqual(gzip.decompress(built.with_suffix('.js.gz').read_bytes()), configured)
+
+        for bad_url, bad_operator, extra in [
+            ('ws://publisher.example/', operator, ''),
+            ('wss://publisher.example/relay/', operator, ''),
+            ('wss://publisher.example/%2e%2e/', operator, ''),
+            ('wss://publisher.example@elsewhere.example/', operator, ''),
+            ('wss://publisher.example/?q=1', operator, ''),
+            ('wss://publisher.example/#relay', operator, ''),
+            ('wss://publisher.example:0/', operator, ''),
+            ('wss://publisher.example:443/', operator, ''),
+            ('wss://publisher.example:65536/', operator, ''),
+            ('wss://0x7f000001/', operator, ''),
+            (url, '  ', ''),
+            (url, 'Example\nRelay', ''),
+            (url, operator, 'other = "another value"\n'),
+            (url, operator, 'operator = "duplicate"\n'),
+        ]:
+            with self.subTest(url=bad_url, operator=bad_operator, extra=extra):
+                pin(bad_url, bad_operator, extra)
+                _, err = self.finish(self.start(), expected=1)
+                self.assertIn(name, err)
+                self.assertEqual(built.read_bytes(), configured)
+        pin(url, operator)
+        locator.write_text(f'url = "wss://other.example/"\noperator = "{operator}"\n')
+        _, err = self.finish(self.start(), expected=1)
+        self.assertIn('must match the pinned specification manifest', err)
 
     def test_checksums_list_every_published_file(self):
         self.finish(self.start())
@@ -434,12 +487,12 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         with patch.dict(os.environ, self.env, clear=True), preparation.preparation_lock(self.root) as lock:
             with patch.object(preparation.shutil, 'copyfile', side_effect=OSError('copy failed')):
                 with self.assertRaisesRegex(OSError, 'copy failed'):
-                    preparation.build(self.root, 'served', lock)
+                    preparation.build(self.root, 'served', lock, None)
             self.bundle('served')
             with patch.object(preparation.ctypes, 'CDLL') as library:
                 library.return_value.renameat2.return_value = -1
                 with patch.object(preparation.ctypes, 'get_errno', return_value=errno.EIO):
-                    with self.assertRaises(OSError): preparation.build(self.root, 'served', lock)
+                    with self.assertRaises(OSError): preparation.build(self.root, 'served', lock, None)
             self.bundle('served')
         for name in ('index.html', 'styles.css', 'app.webmanifest', 'icon.svg', 'apple-touch-icon.png', 'ui/workspace.js', 'ui/goals.js',
                      'ui/pairing.js', 'ui/recipes.js', 'ui/voice.js', 'ui/diagnostics.js'):

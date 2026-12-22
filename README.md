@@ -20,7 +20,7 @@ and the known limits.
 - A host for the web app and the relay. The app needs HTTPS and the content policy sent as a
   response header. The relay needs a hostname and a trusted TLS certificate, either directly or
   at a reverse proxy. The project’s paid relay is best effort, with no uptime or permanence guarantee.
-  This build awaits verified publisher discovery before the project route can open.
+  Builds with the publisher's fixed relay locator offer the project relay by default when renting.
 
 ## Quickest install
 

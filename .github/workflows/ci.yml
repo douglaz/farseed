@@ -154,7 +154,7 @@ jobs:
       - name: the local fixture's serve options
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-serve-options.mjs
       # After the serve options check: its recorded build lets the --no-build tests run too.
-      - name: the Python tools' tests (web preparation, fixture runner, Docker lab, tracer and this workflow)
+      - name: the Python tools' tests (web preparation and relay locators, fixture runner, Docker lab, tracer and this workflow)
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: mobile purchase, setup and delivery
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m2-ui.mjs

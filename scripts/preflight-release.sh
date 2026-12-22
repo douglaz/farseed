@@ -70,6 +70,7 @@ step 'a host with the required headers serves it back unchanged' node scripts/re
 step 'the licence notices name every linked crate' python3 -B scripts/third_party_notices.py --check
 step 'paid pass refusals and vault recovery' cargo test --locked --lib paid
 step 'paid rental review and handover' node scripts/check-paid-renting.mjs
+step 'publisher relay locator builds and refusal' python3 -B -m unittest scripts.test_web_preparation.Preparation.test_fixed_publisher_relay_build
 step 'no attribution, private address or credential in tracked files' python3 -B scripts/release_scan.py
 
 if [ "$dry_run" = yes ]; then

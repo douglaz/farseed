@@ -32,7 +32,7 @@ node scripts/check-m9-release.mjs
 
 | Step | What a pass means |
 | --- | --- |
-| `scripts/build-web.sh served` | `dist/served/` is a fresh build of this commit, with `.br` and `.gz` sidecars beside compressible files |
+| `scripts/build-web.sh served` | `dist/served/` is a fresh build of this commit, with `.br` and `.gz` sidecars beside compressible files. The build reports the presence of the [fixed publisher relay locator](paid-relay.md#build-with-a-fixed-publisher-relay). |
 | `tracer check-absence dist/served` | no test key, pin source or test switch is in it |
 | `tracer check-csp dist/served` | the page carries exactly `ARC-33`'s policy |
 | `scripts/check-local-paths.py dist/served` | no file in it holds a home directory, this checkout's path, its Cargo home or its target directory |

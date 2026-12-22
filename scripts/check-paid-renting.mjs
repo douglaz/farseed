@@ -23,12 +23,19 @@ const $ = name => {
 };
 const context = {document: {addEventListener() {}}, $, el: () => ({}),
   worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}};
-vm.runInNewContext(source.slice(source.indexOf('let passSequence ='), source.indexOf('const renderProvider =')), context);
+function passControls(code) {
+  const declaration = code.match(/^const publisherRelay = .+;$/m)?.[0];
+  assert.ok(declaration, 'expected the compiled publisher relay declaration');
+  return declaration + '\n' + code.slice(code.indexOf('let passSequence ='), code.indexOf('const renderProvider ='));
+}
+vm.runInNewContext(passControls(source), context);
 const url = 'wss://relay.example/';
 $('provider-relay').value = url;
 $('pass-mode').value = 'publisher';
 context.showPass();
 assert.equal(messages.length, 0);
+assert.equal($('pass-missing').hidden, false);
+assert.equal(context.hasRelayCoverage(url), false);
 $('pass-mode').value = 'direct';
 $('pass-mode').change();
 const quote = messages.at(-1);
@@ -97,4 +104,59 @@ const runReply = vm.runInNewContext('(async data => {' + branch + '})', {
 await runReply({relay_pass: messages[1]});
 await runReply({relay_pass: {id: quote.id, request: {url, op: 'status'}}});
 assert.deepEqual(outcomes, ['unavailable', 'unavailable']);
+
+// Execute the controls and approval handler from a prepared bundle.
+if (process.argv.length > 2) {
+  const [boot, expectedUrl, expectedOperator] = process.argv.slice(2);
+  const built = readFileSync(boot, 'utf8');
+  const approvals = [];
+  const requests = [];
+  elements.clear();
+  // This is the HTML default for a fresh page.
+  assert.match(html, /<select id="tau-pass-mode">\s*<option value="publisher">/);
+  $('pass-mode').value = 'publisher';
+  $('provider-relay').value = '';
+  const page = vm.createContext({...context, providerSelectionDirty: false,
+    renderedReport: {}, providerDisplayedSelection: {}, providerDisplayedOrigin: 'https://provider.example/',
+    workspace: {approvePurchase() {}}, providerRequest: action => approvals.push(action),
+    worker: {postMessage: data => requests.push(data.relay_pass)}});
+  const approval = built.slice(built.indexOf("$('provider-approval-form').addEventListener"),
+    built.indexOf("$('provider-email-form').addEventListener"));
+  vm.runInContext(passControls(built) + approval, page);
+  page.showPass(false);
+  assert.equal(requests.length, 0);
+  page.showPass();
+  $('provider-approval-form').submit({preventDefault() {}});
+  if (!expectedUrl) {
+    assert.equal(requests.length, 0);
+    assert.equal(approvals.length, 0);
+    assert.equal($('pass-missing').hidden, false);
+  } else {
+    assert.equal(requests[0].request.url, expectedUrl);
+    assert.equal(requests[0].request.op, 'status');
+    assert.equal($('provider-relay').value, '');
+    assert.equal($('provider-relay').readOnly, true);
+    assert.equal($('pass-missing').hidden, true);
+    assert.ok($('pass-operator').textContent.includes(expectedOperator));
+    assert.match($('pass-operator').textContent, /Best effort only/);
+    assert.equal(approvals.length, 0);
+    page.receivePass(requests[0].id, {status: 'none', terms});
+    assert.equal($('pass-buy').hidden, true);
+    $('pass-retry').click();
+    page.receivePass(requests.at(-1).id, {status: 'none', terms: {...terms, operator: expectedOperator}});
+    assert.equal($('pass-buy').hidden, false);
+    $('pass-buy').click();
+    assert.equal(requests.at(-1).request.url, expectedUrl);
+    assert.equal(requests.at(-1).request.op, 'buy');
+    page.receivePass(requests.at(-1).id, {status: 'active', remaining: 3, expires: Date.now() / 1000 + 60});
+    $('provider-approval-form').submit({preventDefault() {}});
+    assert.equal(approvals[0].approval.relay, expectedUrl);
+    $('pass-mode').value = 'manual';
+    $('pass-mode').change();
+    assert.equal($('provider-relay').readOnly, false);
+    $('provider-relay').value = url;
+    $('provider-approval-form').submit({preventDefault() {}});
+    assert.equal(approvals[1].approval.relay, url);
+  }
+}
 console.log('Paid renting controls passed');

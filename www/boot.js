@@ -3,6 +3,9 @@ import {diagnose} from './ui/diagnostics.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat} from './ui/workspace.js';
 import {createConversation} from './ui/voice.js';
 
+// Fixed publisher locator (CHN-19 amendment), supplied when the web bundle is built.
+const publisherRelay = null;
+
 // The page sends passphrase and re-entry bytes once and clears fields immediately. The only
 // mnemonic display is the dedicated seed-backup ceremony; lock removes its words and inputs.
 // Begin module loading before page setup or deployment-default reads.
@@ -134,7 +137,7 @@ const publishDefaults = (material, accepted) => {
   }
   providerConfigured = true;
   deploymentRelay = material.fields.relay_url;
-  if (passMode() === 'publisher') $('pass-mode').value = 'manual';
+  if (!publisherRelay && passMode() === 'publisher') $('pass-mode').value = 'manual';
   for (const [id, field] of [['provider-origin', 'provider_origin'], ['provider-relay', 'relay_url'], ['poc-endpoint', 'chat_endpoint'], ['poc-model', 'model'], ['credit-amount', 'topup_sat']]) {
     if ($(id) && !defaultsEdited.has(id) && !providerReviewToken) $(id).value = material.fields[field];
   }
@@ -3668,7 +3671,13 @@ let passTimer;
 let recordedHandover;
 let passState = {};
 const passMode = () => $('pass-mode').value;
-const passUrl = () => $('provider-relay').value;
+const projectPass = () => passMode() === 'publisher' && publisherRelay !== null;
+const paidPass = () => projectPass() || passMode() === 'direct';
+const passUrl = () => projectPass() ? publisherRelay.url : $('provider-relay').value;
+function selectPaidRelay(url) {
+  $('pass-mode').value = url === publisherRelay?.url ? 'publisher' : 'direct';
+  if (!projectPass()) $('provider-relay').value = url;
+}
 function clearPass() {
   clearTimeout(passTimer);
   passSequence++;
@@ -3681,7 +3690,7 @@ function clearPass() {
 function sendPass(op, extra = {}) {
   clearTimeout(passTimer);
   const url = passUrl();
-  if (!worker || document.hidden || passMode() !== 'direct' || !url) return;
+  if (!worker || document.hidden || !paidPass() || !url) return;
   const id = ++passSequence;
   passState = {...passState, op, url, id, busy: true};
   $('pass-buy').disabled = true;
@@ -3690,9 +3699,14 @@ function sendPass(op, extra = {}) {
   passTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
 }
 function receivePass(id, value) {
-  if (id !== passState.id || passUrl() !== passState.url || passMode() !== 'direct') return;
+  if (id !== passState.id || passUrl() !== passState.url || !paidPass()) return;
   clearTimeout(passTimer);
-  const {status, terms, invoice} = value;
+  let {status, terms, invoice} = value;
+  const operatorMismatch = projectPass() && ['none', 'pending'].includes(status) && terms.operator !== publisherRelay.operator;
+  if (operatorMismatch) {
+    status = 'unavailable';
+    invoice = undefined;
+  }
   const {op, url} = passState;
   passState = {...passState, id: null, busy: false, status, terms, expires: value.expires};
   const output = $('pass-text');
@@ -3718,7 +3732,9 @@ function receivePass(id, value) {
     $('pass-progress').textContent = output.textContent;
     recordedHandover = passState.machine;
   } else if (status === 'unavailable') {
-    output.textContent = 'The relay did not confirm this step. Check its address and retry before paying again.';
+    output.textContent = operatorMismatch
+      ? 'This relay reported a different operator from the one in this build. Check again before paying.'
+      : 'The relay did not confirm this step. Check its address and retry before paying again.';
     if (op === 'record') {
       $('pass-progress').textContent = 'Waiting for relay access. A private or excluded address cannot be reached.';
       passTimer = setTimeout(() => recordHandover(renderedReport?.procurement), 10000);
@@ -3730,27 +3746,27 @@ function receivePass(id, value) {
 }
 function hasRelayCoverage(savedRelay) {
   if (passMode() === 'manual' && passUrl() !== savedRelay) return true;
-  if (passMode() === 'publisher') return false;
+  if (passMode() === 'publisher' && !projectPass()) return false;
   return passState.url === passUrl() && passState.status === 'active'
     && !passState.busy && passState.expires * 1000 > Date.now();
 }
 function recordHandover(purchase) {
   if (purchase?.phase !== 'handed_off' || purchase.target?.profile !== 'paid-v2' || passState.busy) return;
   if (recordedHandover === purchase.machine) return;
-  $('provider-relay').value = purchase.target.relay;
-  $('pass-mode').value = 'direct';
+  selectPaidRelay(purchase.target.relay);
   passState.machine = purchase.machine;
   $('pass-progress').textContent = 'Recording the provider address with the relay…';
   sendPass('record', {machine: purchase.machine});
 }
-function showPass() {
-  const direct = passMode() === 'direct';
-  $('pass-box').hidden = !direct;
-  $('pass-missing').hidden = passMode() !== 'publisher';
+function showPass(quotePublisher = true) {
+  $('pass-box').hidden = !paidPass();
+  $('pass-missing').hidden = passMode() !== 'publisher' || projectPass();
+  $('provider-relay-field').hidden = $('provider-relay').readOnly = projectPass();
   $('provider-relay-guidance').hidden = passMode() !== 'manual';
-  if (direct) {
-    $('pass-operator').textContent = 'Relay operator at ' + passUrl() + ' sees which key reaches which servers and when. Best effort only. No uptime or permanence guarantee.';
-    if (!passState.busy && passUrl() && !passState.status) sendPass('status');
+  if (paidPass()) {
+    const operator = projectPass() ? publisherRelay.operator + ' at ' : 'Relay operator at ';
+    $('pass-operator').textContent = operator + passUrl() + ' sees which key reaches which servers and when. Best effort only. No uptime or permanence guarantee.';
+    if ((!projectPass() || quotePublisher) && !passState.busy && passUrl() && !passState.status) sendPass('status');
   }
 }
 $('pass-mode').addEventListener('change', () => {
@@ -3766,7 +3782,7 @@ $('pass-buy').addEventListener('click', () => {
 });
 $('pass-retry').addEventListener('click', () => sendPass('status'));
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && worker && passMode() === 'direct' && passState.url) {
+  if (!document.hidden && worker && paidPass() && passState.url) {
     if (passState.op === 'record') {
       passState.busy = false;
       recordHandover(renderedReport?.procurement);
@@ -4105,13 +4121,10 @@ const renderProvider = (store, enabled) => {
   $('provider-invoice').classList.toggle('primary', canInvoice);
   $('provider-invoice').disabled = !enabled || !canInvoice;
   const saved = store.provider_configuration?.paid_relay;
-  if (saved && !passState.url) {
-    $('provider-relay').value = saved;
-    $('pass-mode').value = 'direct';
-  }
+  if (saved && !passState.url) selectPaidRelay(saved);
   if (store.state === 'unlocked') {
     recordHandover(purchase);
-    showPass();
+    showPass(Boolean(purchase.selection || saved));
   }
 };
 $('provider-key-form').addEventListener('submit', event => {
@@ -4135,18 +4148,18 @@ $('provider-selection-form').addEventListener('submit', event => {
 });
 $('provider-approval-form').addEventListener('submit', event => {
   event.preventDefault(); if (providerSelectionDirty) return;
-  if (passMode() === 'publisher') {
+  if (passMode() === 'publisher' && !projectPass()) {
     $('pass-missing').hidden = false;
     return;
   }
   if (!hasRelayCoverage(renderedReport?.provider_configuration?.paid_relay)) {
-    $('pass-mode').value = 'direct';
+    if (!projectPass()) $('pass-mode').value = 'direct';
     showPass();
     if (!passState.busy) sendPass('status');
     return;
   }
   workspace.approvePurchase($('provider-machine').value);
-  providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: $('provider-relay').value, class_answer: $('provider-class').value, approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
+  providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: passUrl(), class_answer: $('provider-class').value, approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
 });
 $('provider-email-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -4777,7 +4790,7 @@ const lock = () => {
   clearPass();
   recordedHandover = undefined;
   $('pass-progress').textContent = $('pass-operator').textContent = '';
-  $('pass-mode').value = deploymentRelay ? 'manual' : 'publisher';
+  $('pass-mode').value = deploymentRelay && !publisherRelay ? 'manual' : 'publisher';
   const previous = worker;
   if (!previous) return;
   worker = undefined;

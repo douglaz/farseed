@@ -5,18 +5,18 @@ hosts, on any port. The relay operator sees which key reaches which machines and
 and can correlate purchases by their destination sets. The provider supplies the host key.
 The relay cannot vouch for that key or see inside the pinned SSH session.
 
-The project route is best effort. There is no uptime or permanence guarantee. This build
-has no pinned publisher discovery key or starting set, so it cannot verify a project
-announcement. It will not guess a relay address. Use **Another paid relay** with an
-operator you know or [run your own relay](open-relay.md). A relay cannot manage its own
-host. Keep an independent working route for that machine.
+The project relay is best effort, with no uptime or permanence guarantee. When the build
+includes the project relay's address, the order review selects it and names its operator.
+If the project relay is unavailable in your build, use **Another paid relay** with an
+operator you know or [run your own relay](open-relay.md). Keep an independent working
+route for the relay host, which it cannot manage itself.
 
 ## Rent with a paid operator
 
-1. In the order review choose **Another paid relay** and enter the operator’s secure
-   WebSocket origin, including the final slash. Check the operator, price, duration
-   and host count. **Buy relay pass** requests a Lightning invoice. Verify the amount
-   in your wallet. The relay and server have separate invoices.
+1. In the order review use **Farseed project** if available, or choose **Another paid
+   relay** and enter its secure WebSocket origin, including the final slash. Check the
+   operator, price, duration and host count. **Buy relay pass** requests a Lightning
+   invoice. Verify the amount in your wallet. The relay and server have separate invoices.
 2. Wait for the relay to confirm payment. Order the server and pay the provider.
    This authorizes Farseed to record the address the provider hands over on that pass.
    A private address or a missing host pin stops setup.
@@ -27,6 +27,27 @@ host. Keep an independent working route for that machine.
 A vault currently supports one relay identity. Use a fresh vault for a first paid
 purchase. Switching a paid pass to another operator, renewing it, and replacing
 an exhausted or revoked pass in the same vault are unavailable.
+
+## Build with a fixed publisher relay
+
+Under the fixed publisher locator amendment to `CHN-19` (`farseed-spec@5810cf7`), the web build reads
+`bundle/relay-locator.toml` from its pinned specification. The file contains two strings.
+For example, replace these illustrative values with the publisher's chosen endpoint and
+the exact operator name served in the relay's paid terms.
+
+```toml
+url = "wss://relay.example/"
+operator = "Example Relay Operator"
+```
+
+Use a canonical lowercase `wss://` origin with a final slash. A nondefault port is
+optional. The origin cannot include credentials, a path beyond the root slash, a query
+or a fragment. The operator name must be nonempty and fit the paid terms.
+
+After pinning the specification that supplies the file, run `scripts/build-web.sh served`.
+The build reports whether it includes the locator. The trust display uses the compiled
+operator name (`TRU-A2`). A change to the domain requires a new build, and older builds
+keep the old address. The fixed locator has no signed continuity or withdrawal.
 
 ## Operator setup
 

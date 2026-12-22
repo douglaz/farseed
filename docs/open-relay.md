@@ -1,7 +1,7 @@
 # Self-host the relay
 
-For renting, see [paid relay access](paid-relay.md). The project route is best effort and
-awaits verified discovery. A paid operator can register the provider address automatically.
+For renting, see [paid relay access](paid-relay.md). Builds with the fixed publisher locator
+offer the best-effort project relay. A paid operator can register the provider address automatically.
 The manual relay instructions below apply to self-hosting.
 
 The page reaches a machine's SSH server through a relay: a WebSocket-to-TCP bridge. `farseed-relay`
