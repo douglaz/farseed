@@ -8,6 +8,7 @@ use crate::store::devices::Record;
 use crate::worker::local;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const DEADLINE_MS: i32 = 60_000;
@@ -23,7 +24,9 @@ pub(crate) enum Problem {
     ActiveKey,
     /// A line the edit selected names another key in its tag. Nothing was changed.
     Mismatched,
-    /// An edit may have changed the file, and a fresh read could not say what it holds.
+    /// The edit would leave no line with the key this step signed in with. Nothing was changed.
+    SignerMissing,
+    /// An edit may have changed the file, and running it again could not say what it holds.
     Uncertain,
     /// Anything else, said plainly.
     Refused(String),
@@ -36,6 +39,7 @@ impl Problem {
             Problem::Unreachable => "The server did not answer. Check that it is on, then try again.".into(),
             Problem::ActiveKey => "This device signs in with that key. It was kept.".into(),
             Problem::Mismatched => "A key line on this server has a Farseed tag that names another key, so nothing was removed. Fix or remove that line by hand.".into(),
+            Problem::SignerMissing => "The key this device signs in with is no longer in this server's key list, so nothing was removed.".into(),
             Problem::Uncertain => "The server may have changed its key list, but did not confirm it and could not be read back. Check its keys before trying again.".into(),
             Problem::Refused(why) => why.clone(),
         }
@@ -43,12 +47,17 @@ impl Problem {
 }
 
 /// Runs one key step on `machine` and reads back what the file holds afterwards. An edit whose
-/// outcome is uncertain is reconciled with a fresh read, whose listing the caller checks.
+/// outcome is uncertain runs once more: under the server's lock it waits for any earlier run,
+/// changes nothing if the first one landed, and lists the file only once it and its directory are
+/// synced. Only that listing, complete, settles it; anything less keeps it uncertain.
 async fn access(machine: &str, step: Access, rotating: bool) -> Result<Listing, Problem> {
-    match run(machine, step, rotating).await {
-        Err(Problem::Uncertain) => run(machine, Access::Read, false)
-            .await
-            .map_err(|_| Problem::Uncertain),
+    match run(machine, step.clone(), rotating).await {
+        Err(Problem::Uncertain) => match run(machine, step, rotating).await {
+            Err(Problem::Refused(_) | Problem::Unreachable | Problem::HostKey { .. }) => {
+                Err(Problem::Uncertain)
+            }
+            again => again,
+        },
         done => done,
     }
 }
@@ -97,7 +106,14 @@ async fn run(machine: &str, step: Access, rotating: bool) -> Result<Listing, Pro
     .await;
     let local = local();
     let mut writer = local.lock().await;
-    let store = writer.store().ok_or(Problem::Refused(LOCKED.into()))?;
+    // Locked while the step ran: an edit may have landed all the same.
+    let Some(store) = writer.store() else {
+        return Err(if changes {
+            Problem::Uncertain
+        } else {
+            Problem::Refused(LOCKED.into())
+        });
+    };
     let current = store.check_probe_session(&session).is_ok() && continuation.check().is_ok();
     store.probe_close(&session.identity);
     if !current {
@@ -113,6 +129,7 @@ async fn run(machine: &str, step: Access, rotating: bool) -> Result<Listing, Pro
             Ending::Refused(why) => Err(Problem::Refused(why)),
             Ending::ActiveKey => Err(Problem::ActiveKey),
             Ending::Mismatched => Err(Problem::Mismatched),
+            Ending::SignerMissing => Err(Problem::SignerMissing),
             Ending::Uncertain => Err(Problem::Uncertain),
         },
         Err(Refusal::HostKey { presented, .. }) => Err(Problem::HostKey { presented }),
@@ -207,16 +224,12 @@ async fn rotate(machine: &str) -> Result<Value, String> {
     let (own_label, (old, new, switched)) = begun;
     let new_fingerprint = new.fingerprint();
     // Another device can install this key under the name used in its access request.
-    // Keep that name so the other device's approval to revoke it still applies.
+    // Keep that name so the other device's approval to revoke it still applies. A line holding
+    // either key under a tag naming another key stops the rotation before anything is written.
     let before = access(machine, Access::Read, false)
         .await
         .map_err(|problem| problem.text())?;
-    let label = before
-        .tagged
-        .iter()
-        .find(|line| line.matches && line.fingerprint == new_fingerprint)
-        .or_else(|| before.holding(&old).min_by(|a, b| a.label.cmp(&b.label)))
-        .map_or(own_label.clone(), |line| line.label.clone());
+    let label = before.rotation_label(&old, &new, &own_label)?;
     let mut removed = before;
     if !switched {
         // The new line is sent with the key that works today, and read back.
@@ -236,9 +249,15 @@ async fn rotate(machine: &str) -> Result<Value, String> {
                     .into(),
             );
         }
-        // The proof: the new key signs in on its own.
+        // The proof: the new key signs in on its own. The switch is recorded only while no line
+        // holding either key has a tag that names another key.
         match access(machine, Access::Read, true).await {
-            Ok(listing) if listing.has(&new_fingerprint) => removed = listing,
+            Ok(listing) if listing.has(&new_fingerprint) => {
+                if listing.rotation_label(&old, &new, &own_label).is_err() {
+                    return Err("The new key signed in, but a key line holding this device's key now has a Farseed tag that names another key, so the switch was not recorded and this device still signs in with the old key. Fix or remove that line by hand, then rotate again.".into());
+                }
+                removed = listing;
+            }
             Ok(_) | Err(Problem::Refused(_)) => {
                 // The new key was not verified. Clean up its lines while signed in with the old key.
                 let cleanup = access(machine, Access::Retire { key: new.clone() }, false)
@@ -249,6 +268,7 @@ async fn rotate(machine: &str) -> Result<Value, String> {
                                 .into()
                         }
                         Problem::Mismatched => "The new key could not be verified, and the old key signed in. A line holding the new key has a tag that names another key, so nothing was removed. Fix or remove that line by hand, then rotate again.".into(),
+                        Problem::SignerMissing => "The new key could not be verified. The old key signed in, but its line is no longer on the server, so the new key's line was kept.".into(),
                         _ => problem.text(),
                     })?;
                 if cleanup.holds(&new) {
@@ -281,6 +301,8 @@ async fn rotate(machine: &str) -> Result<Value, String> {
                         .into()
                 }
                 Problem::Mismatched => "The new key signed in, but the old key is still on the server: a line holding it has a tag that names another key, so nothing was removed. Fix or remove that line by hand, then rotate again.".into(),
+                // The new key's line went after it signed in: the old key stays the way back in.
+                Problem::SignerMissing => "The new key signed in, but its line is no longer on the server, so the old key's line was kept as the way back in. Nothing was removed.".into(),
                 _ => problem.text(),
             })?;
     }
@@ -300,9 +322,11 @@ async fn rotate(machine: &str) -> Result<Value, String> {
     )
 }
 
-/// Removes `label`'s lines from every saved server it can reach and records the rest. Refused for
-/// this device's own label, and on any server where it would remove the key this device uses.
-async fn revoke(label: &str) -> Result<Value, String> {
+/// Removes `label`'s lines from every saved server it can reach and records the rest. `seen`
+/// holds, for each server the page listed, the fingerprints it showed under the label: the
+/// removal is bound to those. Refused for this device's own label, and on any server where it
+/// would remove the key this device uses.
+async fn revoke(label: &str, seen: BTreeMap<String, Vec<String>>) -> Result<Value, String> {
     if !super::valid_label(label) {
         return Err("This is not a device label.".into());
     }
@@ -317,84 +341,87 @@ async fn revoke(label: &str) -> Result<Value, String> {
     };
     let mut results = Vec::new();
     for machine in machines {
-        let (own, this) = ours(&machine).await?;
-        let step = Access::Revoke {
-            label: label.into(),
-            keep: this.clone(),
-        };
-        let result = match access(&machine, step, false).await {
-            Ok(listing) if listing.labelled(label).next().is_none() => {
-                settle(Record::RevokeDone {
-                    machine: machine.clone(),
-                    label: label.into(),
-                })
-                .await?;
-                json!({"machine": machine, "removed": true, "keys": keys_view(&machine, &listing, &this, &own)})
+        let keys = seen.get(&machine).cloned();
+        let result = async {
+            // Recorded first, so a lost answer or a locked vault leaves it waiting.
+            {
+                let local = local();
+                let mut writer = local.lock().await;
+                let store = writer.store().ok_or(LOCKED)?;
+                store
+                    .revocation_queue(&machine, label, keys.clone())
+                    .await?;
             }
-            Ok(_) => {
-                json!({"machine": machine, "refused": "The lines did not read back as removed."})
-            }
-            Err(Problem::Unreachable) => pending(&machine, label).await?,
-            // The lines may be gone: the revocation waits, and its next run reads them back.
-            Err(Problem::Uncertain) => {
-                let mut waiting = pending(&machine, label).await?;
-                waiting["uncertain"] = true.into();
-                waiting
-            }
-            Err(problem) => json!({"machine": machine, "refused": problem.text()}),
-        };
-        results.push(result);
+            Ok::<_, String>(revoke_on(&machine, label, keys, true).await)
+        }
+        .await;
+        results.push(result.unwrap_or_else(|why| json!({"machine": machine, "refused": why})));
     }
     Ok(json!({"revoked": label, "servers": results}))
 }
 
-async fn pending(machine: &str, label: &str) -> Result<Value, String> {
-    let waiting = {
-        let local = local();
-        let mut writer = local.lock().await;
-        let store = writer.store().ok_or(LOCKED)?;
-        store
-            .pending_revocations(machine)
-            .iter()
-            .any(|l| l == label)
+/// Runs one waiting revocation of `label` on `machine` and settles it once no line under the
+/// label is left. Bound to `keys`, it removes only those; unbound, it removes every line under
+/// the label only for an approval given just now (`fresh`), and otherwise only reads.
+async fn revoke_on(machine: &str, label: &str, keys: Option<Vec<String>>, fresh: bool) -> Value {
+    let mut result = json!({"machine": machine, "label": label});
+    let (own, this) = match ours(machine).await {
+        Ok(ours) => ours,
+        Err(why) => {
+            result["refused"] = why.into();
+            return result;
+        }
     };
-    if !waiting {
-        settle(Record::RevokePending {
-            machine: machine.into(),
+    let step = if keys.is_some() || fresh {
+        Access::Revoke {
             label: label.into(),
-        })
-        .await?;
+            keep: this.clone(),
+            keys,
+        }
+    } else {
+        Access::Read
+    };
+    match access(machine, step, false).await {
+        Ok(listing) => {
+            if listing.labelled(label).next().is_some() {
+                // Lines under the label that no approval named: a fresh one decides.
+                result["unapproved"] = true.into();
+            } else if let Err(why) = settle(Record::RevokeDone {
+                machine: machine.into(),
+                label: label.into(),
+            })
+            .await
+            {
+                result["refused"] = why.into();
+            } else {
+                result["removed"] = true.into();
+            }
+            result["keys"] = keys_view(machine, &listing, &this, &own);
+        }
+        Err(Problem::Unreachable) => result["pending"] = true.into(),
+        // The lines may be gone: the revocation waits, and its next run settles it.
+        Err(Problem::Uncertain) => {
+            result["pending"] = true.into();
+            result["uncertain"] = true.into();
+        }
+        Err(problem) => result["refused"] = problem.text().into(),
     }
-    Ok(json!({"machine": machine, "pending": true}))
+    result
 }
 
-/// Applies the revocations waiting for `machine`, now that it answers.
+/// Applies the revocations waiting for `machine`, now that it answers: each on its own, so one
+/// that is refused or needs a fresh approval never holds up the others.
 async fn apply_pending(machine: &str) -> Result<Value, String> {
-    let labels = {
+    let waiting = {
         let local = local();
         let mut writer = local.lock().await;
         writer.store().ok_or(LOCKED)?.pending_revocations(machine)
     };
-    let (_, this) = ours(machine).await?;
-    let mut applied = Vec::new();
-    for label in labels {
-        let remove = Access::Revoke {
-            label: label.clone(),
-            keep: this.clone(),
-        };
-        let listing = access(machine, remove, false)
-            .await
-            .map_err(|problem| problem.text())?;
-        if listing.labelled(&label).next().is_none() {
-            settle(Record::RevokeDone {
-                machine: machine.into(),
-                label: label.clone(),
-            })
-            .await?;
-            applied.push(label);
-        }
+    let mut labels = Vec::new();
+    for (label, keys) in waiting {
+        labels.push(revoke_on(machine, &label, keys, false).await);
     }
-    Ok(json!({"machine": machine, "applied": applied}))
+    Ok(json!({"machine": machine, "labels": labels}))
 }
 
 /// Adds another device's keys, one per named server, each read back.
@@ -419,6 +446,7 @@ async fn authorize(label: &str, keys: Vec<(String, PublicKey)>) -> Result<Value,
                 json!({"machine": machine, "added": true, "untagged": listing.untagged, "untagged_sha256": listing.untagged_sha256})
             }
             Ok(_) => json!({"machine": machine, "refused": "The new line did not read back."}),
+            Err(Problem::Uncertain) => json!({"machine": machine, "uncertain": true}),
             Err(problem) => json!({"machine": machine, "refused": problem.text()}),
         };
         results.push(result);
@@ -443,6 +471,9 @@ enum Ask {
     },
     Revoke {
         label: String,
+        /// The fingerprints the page showed under the label, by server.
+        #[serde(default)]
+        seen: BTreeMap<String, Vec<String>>,
     },
     ApplyPending {
         machine: String,
@@ -519,7 +550,7 @@ pub async fn poc_devices(ask: String) -> String {
                     "farseed-relay check-config --config /etc/farseed-relay/relay.toml".into();
                 Ok(reply)
             }
-            Ask::Revoke { label } => revoke(&label).await,
+            Ask::Revoke { label, seen } => revoke(&label, seen).await,
             Ask::Preview { list } => {
                 let local = local();
                 let mut writer = local.lock().await;

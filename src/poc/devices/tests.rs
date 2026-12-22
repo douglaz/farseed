@@ -68,7 +68,8 @@ fn only_a_plain_label_is_ever_written_into_a_script() {
         assert!(
             Access::Revoke {
                 label: bad.into(),
-                keep: key(1)
+                keep: key(1),
+                keys: None,
             }
             .command_as(&key(1))
             .is_err()
@@ -90,10 +91,20 @@ fn a_removal_runs_only_with_the_signing_key_and_never_by_tag() {
     let revoke = Access::Revoke {
         label: "phone".into(),
         keep: key(1),
+        keys: None,
     };
     assert!(revoke.command().is_err());
     assert!(Access::Retire { key: key(2) }.command().is_err());
     assert!(revoke.command_as(&key(1)).is_ok());
+    // A bound revocation writes only fingerprints into the script.
+    for keys in [vec!["SHA256:x';rm".to_string()], vec![String::new()]] {
+        let bound = Access::Revoke {
+            label: "phone".into(),
+            keep: key(1),
+            keys: Some(keys),
+        };
+        assert!(bound.command_as(&key(1)).is_err());
+    }
     assert!(Access::Read.command().is_ok());
     // A recorded removal by tag still reads, but never runs.
     let recorded: Access = serde_json::from_str(&format!(
@@ -153,6 +164,7 @@ fn adding_and_removing_keeps_every_untagged_byte() {
     let all = Access::Revoke {
         label: "laptop".into(),
         keep: key(1),
+        keys: None,
     };
     let removed = run(&dir, &all);
     assert!(!removed.has(&key(2).fingerprint()));
@@ -173,6 +185,7 @@ fn adding_and_removing_keeps_every_untagged_byte() {
         &Access::Revoke {
             label: "tablet".into(),
             keep: key(1),
+            keys: None,
         },
     );
     run(&dir, &Access::Retire { key: key(9) });
@@ -204,7 +217,7 @@ fn a_missing_file_is_created_private_and_listed_empty() {
 #[test]
 fn a_tag_whose_key_differs_is_never_a_working_key() {
     let forged = format!(
-        "farseed-access untagged 0 {}\nfarseed-access tagged {} # farseed:phone:{}\n",
+        "farseed-access untagged 0 {}\nfarseed-access tagged {} # farseed:phone:{}\nfarseed-access end 1\n",
         "0".repeat(64),
         key(1).as_str(),
         key(2).fingerprint()
@@ -246,7 +259,7 @@ fn a_key_shows_its_last_sign_in_when_the_ssh_journal_can_be_read() {
         BTreeMap::from([(ours, "2026-12-18T11:30:00+0000".to_string())])
     );
     // A line that is not a sign-in record is never read as one.
-    let forged = parse(b"farseed-access untagged 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nfarseed-access signin now; SHA256:x\n").unwrap();
+    let forged = parse(b"farseed-access untagged 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nfarseed-access end 0\nfarseed-access signin now; SHA256:x\n").unwrap();
     assert!(forged.signins.is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -265,6 +278,7 @@ fn revocation_checks_every_line_before_removing_the_active_key() {
     let step = Access::Revoke {
         label: "phone".into(),
         keep: own.clone(),
+        keys: None,
     };
     for count in [1, MAX_TAGGED] {
         let original = format!("{}{current}{OTHER}", other.repeat(count));
@@ -328,46 +342,20 @@ fn a_rotation_readback_failure_leaves_the_original_file_in_place() {
     let original = format!("{}{}{OTHER}", entry(&active), entry(&abandoned));
     std::fs::write(&file, &original).unwrap();
     let inode = std::fs::metadata(&file).unwrap().ino();
-    // Inject an I/O error on the candidate readback. All other operations use the real file.
-    let output = Command::new("python3")
-        .args([
-            "-c",
-            r#"
-import errno
-from pathlib import Path
-import runpy
-import sys
-
-script, *args = sys.argv[1:]
-target = Path.home() / '.ssh' / 'authorized_keys'
-original = target.stat()
-
-def fail_readback(event, args):
-    if event != 'open' or args[1] != 'r' or not isinstance(args[0], str):
-        return
-    path = Path(args[0])
-    if path.parent == target.parent and (path.name.startswith('.farseed-') or
-            path == target and path.stat().st_ino != original.st_ino):
-        raise OSError(errno.EIO, 'injected readback failure')
-
-sys.addaudithook(fail_readback)
-sys.argv = [script, *args]
-runpy.run_path(script, run_name='__main__')
-"#,
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/poc/devices/authorized_keys.py"
-            ),
+    // Inject an I/O error on the staged file's readback. All other operations use the real file.
+    let output = editor(
+        &dir,
+        "import os\ndef fail_readback(event, args):\n    if event == 'open' and Path(str(args[0])).name.startswith('.farseed-') and args[2] & 3 == os.O_RDONLY:\n        raise OSError(errno.EIO, 'injected readback failure')\nsys.addaudithook(fail_readback)",
+        &[
             "retire",
             "",
             abandoned.as_str(),
             active.as_str(),
             MARK,
             "64",
-        ])
-        .env("HOME", &dir)
-        .output()
-        .unwrap();
+        ],
+        std::process::Stdio::piped(),
+    );
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("injected readback failure"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
@@ -457,6 +445,7 @@ fn a_revocation_refuses_the_whole_edit_when_a_tag_disagrees_with_its_key() {
     let step = Access::Revoke {
         label: "phone".into(),
         keep: active.clone(),
+        keys: None,
     };
     let output = Command::new("sh")
         .args(["-c", &step.command_as(&active).unwrap()])
@@ -596,7 +585,7 @@ fn an_edit_whose_output_is_lost_after_the_rename_reports_an_uncertain_outcome() 
 #[test]
 fn only_a_refusal_proves_that_an_edit_changed_nothing() {
     let edit = Access::Retire { key: key(2) };
-    let listed = format!("{MARK} untagged 0 {}\n", "0".repeat(64));
+    let listed = format!("{MARK} untagged 0 {}\n{MARK} end 0\n", "0".repeat(64));
     assert!(matches!(
         edit.ending(Some(0), false, listed.as_bytes()),
         Ending::Listed(_)
@@ -611,6 +600,7 @@ fn only_a_refusal_proves_that_an_edit_changed_nothing() {
         Ending::Refused(_)
     ));
     assert_eq!(edit.ending(Some(6), false, b""), Ending::Mismatched);
+    assert_eq!(edit.ending(Some(8), false, b""), Ending::SignerMissing);
     // A lost status or output, a crash, or a cut-short listing may follow the rename.
     for (status, truncated, output) in [
         (Some(7), false, b"".as_slice()),
@@ -631,4 +621,208 @@ fn only_a_refusal_proves_that_an_edit_changed_nothing() {
         Access::Read.ending(Some(6), false, b""),
         Ending::Refused(_)
     ));
+}
+
+/// Holds the device-key lock on `home`'s `~/.ssh`, as a running edit does, until dropped.
+fn hold_lock(home: &Path) -> std::fs::File {
+    let directory = std::fs::File::open(home.join(".ssh")).unwrap();
+    directory.lock().unwrap();
+    directory
+}
+
+/// Commits `text` as the editor does: a staged file renamed over the original.
+fn replace(home: &Path, text: &str) {
+    let staged = home.join(".ssh/.farseed-test");
+    std::fs::write(&staged, text).unwrap();
+    std::fs::rename(&staged, home.join(".ssh/authorized_keys")).unwrap();
+}
+
+#[test]
+fn a_retirement_keeps_the_old_key_when_the_new_key_is_gone() {
+    let dir = home("retire-signer-gone");
+    let file = dir.join(".ssh/authorized_keys");
+    let (old, new) = (key(2), key(1));
+    // The new key signed in, then its line went before the edit took the lock.
+    let original = format!("{}{OTHER}", entry("laptop", &old, &old));
+    std::fs::write(&file, &original).unwrap();
+    let output = Command::new("sh")
+        .args(["-c", &Access::Retire { key: old }.command_as(&new).unwrap()])
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    assert_eq!(output.status.code(), Some(8), "{output:?}");
+    assert_eq!(
+        Access::Retire { key: key(2) }.ending(Some(8), false, &output.stdout),
+        Ending::SignerMissing
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pairing_waits_for_a_device_key_edit_and_keeps_what_it_wrote() {
+    let dir = home("pairing-lock");
+    let file = dir.join(".ssh/authorized_keys");
+    // The last line has no LF, so pairing replaces the file with a copy that starts with its key.
+    std::fs::write(&file, OTHER).unwrap();
+    let host_key = dir.join("host_key.pub");
+    std::fs::write(&host_key, &OTHER[OTHER.rfind("ssh-ed25519").unwrap()..]).unwrap();
+    let phone = entry("phone", &key(3), &key(3));
+    let lock = hold_lock(&dir);
+    let pairing = Command::new("sh")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/pair-machine.sh"
+        ))
+        .args(["--host", "lab.example", "--port", "22", "--host-key"])
+        .arg(&host_key)
+        .args(["--authorize", phone.trim_end()])
+        .env("HOME", &dir)
+        .env_remove("SSH_CONNECTION")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // The edit holding the lock commits a rotation's new line, then lets go.
+    let rotated = format!("{}{OTHER}", entry("laptop", &key(4), &key(4)));
+    replace(&dir, &rotated);
+    drop(lock);
+    let output = pairing.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{phone}{rotated}")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rotation_never_inherits_or_acts_on_a_mistagged_line() {
+    let dir = home("rotation-label");
+    let file = dir.join(".ssh/authorized_keys");
+    let (old, new) = (key(2), key(1));
+    let label = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        run(&dir, &Access::Read).rotation_label(&old, &new, "device-own")
+    };
+    // The old key under another device's tag, or the new key under one: nothing is written.
+    assert!(label(&format!("{}{OTHER}", entry("laptop", &old, &key(9)))).is_err());
+    assert!(
+        label(&format!(
+            "{}{}",
+            entry("phone", &old, &old),
+            entry("laptop", &new, &key(9))
+        ))
+        .is_err()
+    );
+    // Only a line whose tag names its own key passes its label on.
+    assert_eq!(
+        label(&format!("{}{OTHER}", entry("phone", &old, &old))).unwrap(),
+        "phone"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_queued_revocation_removes_only_the_keys_it_was_approved_for() {
+    let dir = home("revoke-bound");
+    let file = dir.join(".ssh/authorized_keys");
+    let active = key(1);
+    // `phone` was approved for removal with key 5; key 6 was enrolled under the same name later.
+    let (ours, later) = (
+        entry("laptop", &active, &active),
+        entry("phone", &key(6), &key(6)),
+    );
+    std::fs::write(
+        &file,
+        format!("{ours}{}{later}{OTHER}", entry("phone", &key(5), &key(5))),
+    )
+    .unwrap();
+    let step = Access::Revoke {
+        label: "phone".into(),
+        keep: active.clone(),
+        keys: Some(vec![key(5).fingerprint()]),
+    };
+    let output = Command::new("sh")
+        .args(["-c", &step.command_as(&active).unwrap()])
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{ours}{later}{OTHER}")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_listing_cut_off_after_its_header_is_not_an_empty_list() {
+    let header = format!("{MARK} untagged 0 {}\n", "0".repeat(64));
+    assert!(parse(header.as_bytes()).is_err());
+}
+
+#[test]
+fn a_failed_diagnostic_after_the_rename_still_reports_an_uncertain_edit() {
+    let dir = home("diagnostic");
+    std::fs::write(dir.join(".ssh/authorized_keys"), OTHER).unwrap();
+    let line = entry("phone", &key(3), &key(3));
+    // An ambiguous rename error, then a diagnostic whose first write fails.
+    let hook = "class Flaky:\n    failed = False\n    def write(self, text):\n        if not Flaky.failed:\n            Flaky.failed = True\n            raise OSError(errno.EIO, 'injected diagnostic failure')\n        return sys.__stderr__.write(text)\n    def flush(self):\n        sys.__stderr__.flush()\nsys.stderr = Flaky()\ndef rename(event, args):\n    if event == 'os.rename':\n        raise OSError(errno.EIO, 'injected ambiguous rename')\nsys.addaudithook(rename)";
+    let output = editor(
+        &dir,
+        hook,
+        &["add", "phone", line.trim_end(), "", MARK, "64"],
+        std::process::Stdio::piped(),
+    );
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_waits_for_an_edit_that_holds_the_lock() {
+    let dir = home("read-lock");
+    std::fs::write(dir.join(".ssh/authorized_keys"), OTHER).unwrap();
+    let lock = hold_lock(&dir);
+    let read = Command::new("sh")
+        .args(["-c", &Access::Read.command().unwrap()])
+        .env("HOME", &dir)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    replace(
+        &dir,
+        &format!("{}{OTHER}", entry("phone", &key(4), &key(4))),
+    );
+    drop(lock);
+    let output = read.wait_with_output().unwrap();
+    assert!(parse(&output.stdout).unwrap().holds(&key(4)), "{output:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_edit_whose_staged_mode_changed_leaves_the_original_file() {
+    let dir = home("metadata-changed");
+    let file = dir.join(".ssh/authorized_keys");
+    std::fs::write(&file, OTHER).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o2640)).unwrap();
+    let inode = std::fs::metadata(&file).unwrap().ino();
+    // The kernel clears the set-group-ID bit of the staged file without an error.
+    let hook = "import os\ndef clear(event, args):\n    if event == 'open' and Path(str(args[0])).name.startswith('.farseed-') and args[2] & 3 == os.O_RDONLY:\n        os.chmod(Path.home() / '.ssh' / Path(str(args[0])).name, 0o640)\nsys.addaudithook(clear)";
+    let line = entry("phone", &key(3), &key(3));
+    let output = editor(
+        &dir,
+        hook,
+        &["add", "phone", line.trim_end(), "", MARK, "64"],
+        std::process::Stdio::piped(),
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let after = std::fs::metadata(&file).unwrap();
+    assert_eq!((after.ino(), after.mode() & 0o7777), (inode, 0o2640));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), OTHER);
+    assert!(staging_files(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

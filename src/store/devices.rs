@@ -4,7 +4,7 @@ use super::*;
 use crate::poc::devices::{Access, PublicKey};
 use crate::poc::targets::TargetRecord;
 use crate::store::utility::Plan;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -24,8 +24,16 @@ pub enum Record {
     RotateEnd { machine: String },
     /// Given up before the switch: the old key stays in use.
     RotateAbandon { machine: String },
-    /// A device's lines wait for this server to be reachable again.
-    RevokePending { machine: String, label: String },
+    /// A device's lines wait for this server to be reachable again. `keys` are the fingerprints
+    /// the operator saw under the label there when approving; a record without them (1.0.0, or
+    /// a server not shown then) removes nothing on its own, since a line under the label may
+    /// belong to a device enrolled later.
+    RevokePending {
+        machine: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keys: Option<Vec<String>>,
+    },
     /// The device's lines are gone from the server, read back.
     RevokeDone { machine: String, label: String },
 }
@@ -42,7 +50,7 @@ pub(super) struct State {
     rotations: BTreeMap<String, Rotating>,
     /// A server's client key once a rotation switched it; absent, the enrolled machine identity.
     active: BTreeMap<String, Identity>,
-    revocations: BTreeSet<(String, String)>,
+    revocations: BTreeMap<(String, String), Option<Vec<String>>>,
 }
 
 pub const BUSY: &str = "End the work session on this server, and let its open step finish, first.";
@@ -205,7 +213,7 @@ impl<S: Storage> Store<S> {
             && !self
                 .devices
                 .revocations
-                .contains(&(machine.clone(), label.clone()))
+                .contains_key(&(machine.clone(), label.clone()))
         {
             // Done at once: nothing was waiting, so nothing is written.
             return Ok(());
@@ -213,6 +221,34 @@ impl<S: Storage> Store<S> {
         self.check_devices(&record)?;
         self.commit(&Event::Devices(record.clone())).await?;
         self.apply_devices(&record)
+    }
+
+    /// Records, before anything is sent, that `label` is to be removed from `machine`, bound to
+    /// `keys`. A later approval replaces an earlier one's keys.
+    pub async fn revocation_queue(
+        &mut self,
+        machine: &str,
+        label: &str,
+        keys: Option<Vec<String>>,
+    ) -> Result<(), String> {
+        let named = (machine.to_string(), label.to_string());
+        match self.devices.revocations.get(&named) {
+            Some(bound) if *bound == keys => return Ok(()),
+            Some(_) => {
+                self.revocation(Record::RevokeDone {
+                    machine: named.0.clone(),
+                    label: named.1.clone(),
+                })
+                .await?
+            }
+            None => {}
+        }
+        self.revocation(Record::RevokePending {
+            machine: named.0,
+            label: named.1,
+            keys,
+        })
+        .await
     }
 
     /// Saves the servers another vault's list names, each under a new key of this vault's own,
@@ -291,19 +327,19 @@ impl<S: Storage> Store<S> {
     /// Every server with revocations waiting, and their labels.
     pub fn revocations_view(&self) -> BTreeMap<String, Vec<String>> {
         let mut view: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (machine, label) in &self.devices.revocations {
+        for (machine, label) in self.devices.revocations.keys() {
             view.entry(machine.clone()).or_default().push(label.clone());
         }
         view
     }
 
-    /// The device labels still to be removed from `machine`.
-    pub fn pending_revocations(&self, machine: &str) -> Vec<String> {
+    /// The device labels still to be removed from `machine`, each with the keys it is bound to.
+    pub fn pending_revocations(&self, machine: &str) -> Vec<(String, Option<Vec<String>>)> {
         self.devices
             .revocations
             .iter()
-            .filter(|(named, _)| named == machine)
-            .map(|(_, label)| label.clone())
+            .filter(|((named, _), _)| named == machine)
+            .map(|((_, label), keys)| (label.clone(), keys.clone()))
             .collect()
     }
 
@@ -316,7 +352,7 @@ impl<S: Storage> Store<S> {
         rotating: bool,
     ) -> Result<String, String> {
         let step = match step {
-            Access::Revoke { label, .. } => {
+            Access::Revoke { label, keys, .. } => {
                 if label == self.device_label()? {
                     return Err(
                         "This is this device's own key. Revoke it from another device.".into(),
@@ -328,6 +364,7 @@ impl<S: Storage> Store<S> {
                 Access::Revoke {
                     label,
                     keep: self.client_public_key(&active)?,
+                    keys,
                 }
             }
             step => step,
@@ -402,15 +439,25 @@ impl<S: Storage> Store<S> {
                     return Err("a switched key rotation cannot be given up".into());
                 }
             }
-            Record::RevokePending { machine, label } | Record::RevokeDone { machine, label } => {
+            Record::RevokePending { machine, label, .. }
+            | Record::RevokeDone { machine, label } => {
                 saved(machine)?;
                 if !crate::poc::devices::valid_label(label) {
                     return Err("a revocation names no device label".into());
                 }
+                if let Record::RevokePending {
+                    keys: Some(keys), ..
+                } = record
+                    && !keys
+                        .iter()
+                        .all(|key| crate::poc::devices::valid_fingerprint(key))
+                {
+                    return Err("a revocation names no key fingerprint".into());
+                }
                 let waiting = self
                     .devices
                     .revocations
-                    .contains(&(machine.clone(), label.clone()));
+                    .contains_key(&(machine.clone(), label.clone()));
                 if waiting == matches!(record, Record::RevokePending { .. }) {
                     return Err("a revocation was recorded out of order".into());
                 }
@@ -455,10 +502,14 @@ impl<S: Storage> Store<S> {
             Record::RotateEnd { machine } | Record::RotateAbandon { machine } => {
                 self.devices.rotations.remove(machine);
             }
-            Record::RevokePending { machine, label } => {
+            Record::RevokePending {
+                machine,
+                label,
+                keys,
+            } => {
                 self.devices
                     .revocations
-                    .insert((machine.clone(), label.clone()));
+                    .insert((machine.clone(), label.clone()), keys.clone());
             }
             Record::RevokeDone { machine, label } => {
                 self.devices

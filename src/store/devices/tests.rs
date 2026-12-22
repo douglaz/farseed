@@ -248,6 +248,7 @@ fn a_revocation_waits_for_its_server_and_is_settled_once() {
     let pending = Record::RevokePending {
         machine: "machine-a".into(),
         label: "laptop".into(),
+        keys: None,
     };
     let done = Record::RevokeDone {
         machine: "machine-a".into(),
@@ -257,6 +258,7 @@ fn a_revocation_waits_for_its_server_and_is_settled_once() {
     let own = Record::RevokePending {
         machine: "machine-a".into(),
         label: store.device_label().unwrap(),
+        keys: None,
     };
     assert!(block_on(store.revocation(own)).is_err());
     // Removed at once: nothing waited, so nothing is written.
@@ -266,7 +268,31 @@ fn a_revocation_waits_for_its_server_and_is_settled_once() {
     block_on(store.revocation(pending.clone())).unwrap();
     assert!(block_on(store.revocation(pending.clone())).is_err());
     let mut store = reopen(&store).unwrap();
-    assert_eq!(store.pending_revocations("machine-a"), ["laptop"]);
+    assert_eq!(
+        store.pending_revocations("machine-a"),
+        [("laptop".to_string(), None)]
+    );
+    // A fresh approval binds it to the keys shown: written in the format 1.0 refuses as newer.
+    let shown = Some(vec![pin(7)]);
+    block_on(store.revocation_queue("machine-a", "laptop", shown.clone())).unwrap();
+    let bound = Event::Devices(Record::RevokePending {
+        machine: "machine-a".into(),
+        label: "laptop".into(),
+        keys: shown.clone(),
+    });
+    assert_eq!(
+        journal::record(&bound).journal_version,
+        journal::DEVICE_KEYS_VERSION
+    );
+    assert_eq!(
+        journal::record(&Event::Devices(pending.clone())).journal_version,
+        journal::JOURNAL_VERSION
+    );
+    let mut store = reopen(&store).unwrap();
+    assert_eq!(
+        store.pending_revocations("machine-a"),
+        [("laptop".to_string(), shown)]
+    );
     block_on(store.revocation(done.clone())).unwrap();
     let store = reopen(&store).unwrap();
     assert!(store.pending_revocations("machine-a").is_empty());

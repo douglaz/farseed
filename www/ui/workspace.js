@@ -342,6 +342,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const deviceViews = new Map();
   const accessNotes = new Map();
   const revocationReads = new Set();
+  // What the last attempt at a waiting revocation found, by `${machine} ${label}`.
+  const revocationNotes = new Map();
   let repairing;
   let addReview;
   let requestList;
@@ -1302,6 +1304,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     else post?.({devices: {ask, request}});
     return request;
   }
+  const revocationText = server => server.removed ? 'removed' : server.uncertain ? 'may have been removed; checking again when it is reachable'
+    : server.pending ? 'waiting until it is reachable'
+    : server.unapproved ? 'a key under this name was not shown when you approved its removal, so it was kept; show devices and revoke it again'
+    : server.refused;
   const devicesBusy = name => [...deviceRequests.values()].some(item => !name || item.machine === name || signsIn(item.kind) && !item.machine);
   const said = (data, fallback) => typeof data.error === 'string' && data.error.length < 300 ? data.error : fallback;
   function receiveDevices(data) {
@@ -1333,17 +1339,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     } else if (asked.kind === 'authorize') {
       addReview = {...addReview, done: data};
       id('m12-devices-status').textContent = data.error ? said(data, 'The device could not be added.')
-        : (data.servers ?? []).map(server => `${server.machine}: ${server.added ? 'added' : server.refused}`).join(' · ') +
+        : (data.servers ?? []).map(server => `${server.machine}: ${server.added ? 'added' : server.uncertain ? 'may have been added; show devices to check' : server.refused}`).join(' · ') +
           (typeof data.relay_note === 'string' ? ` ${data.relay_note}` : '');
     } else if (asked.kind === 'revoke') {
       id('m12-devices-status').textContent = data.error ? data.error
-        : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? 'removed' : server.uncertain ? 'may have been removed; checking again when it is reachable' : server.pending ? 'waiting until it is reachable' : server.refused}`).join(' · ');
+        : (data.servers ?? []).map(server => `${server.machine}: ${revocationText(server)}`).join(' · ');
       for (const server of data.servers ?? []) {
         if (server.keys) deviceViews.set(server.machine, server.keys);
+        revocationNotes.delete(`${server.machine} ${server.label}`);
         if (server.pending) {
           revocationReads.delete(server.machine);
           attempted.set(server.machine, Date.now());
         }
+      }
+    } else if (asked.kind === 'apply_pending') {
+      for (const result of data.labels ?? []) {
+        if (result.keys) deviceViews.set(name, result.keys);
+        if (result.removed || result.pending && !result.uncertain) revocationNotes.delete(`${name} ${result.label}`);
+        else revocationNotes.set(`${name} ${result.label}`, revocationText(result));
       }
     } else if (asked.kind === 'preview') {
       requestList = data.preview ? {servers: data.preview, list: asked.list} : {error: said(data, 'This server list could not be read.')};
@@ -1463,14 +1476,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           revoke.disabled = devicesBusy();
           revoke.addEventListener('click', () => {
             if (devicesBusy()) return;
-            askDevices({kind: 'revoke', label: line.label});
+            // Bound to the keys shown under this name on each listed server.
+            const seen = Object.fromEntries([...deviceViews].filter(([, shown]) => Array.isArray(shown?.tagged))
+              .map(([server, shown]) => [server, shown.tagged.filter(other => other.label === line.label && other.matches).map(other => other.fingerprint)]));
+            askDevices({kind: 'revoke', label: line.label, seen});
             render();
           });
           row.append(' ', revoke);
         }
       }
       if (view && !view.error) appendText(items, 'li', `${view.untagged} other line${view.untagged === 1 ? '' : 's'} in authorized_keys, left untouched`);
-      for (const pending of report.revocations?.[name] ?? []) appendText(items, 'li', `${pending}: removal waits until this server is reachable`);
+      for (const pending of report.revocations?.[name] ?? []) appendText(items, 'li', `${pending}: ${revocationNotes.get(`${name} ${pending}`) ?? 'removal waits until this server is reachable'}`);
       const sessions = (report.sessions ?? []).filter(session => session.bound_set?.includes(name));
       for (const session of sessions.slice(-3)) {
         const state = ['ended', 'running'].includes(session.session_state) ? session.session_state : 'waiting';

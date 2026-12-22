@@ -307,20 +307,27 @@ if [ -n "$authorize" ]; then
     [ "$(fingerprint "ssh-ed25519 $2")" = "${4#farseed:*:}" ] || fail "--authorize: the key does not match its tag; copy the line again"
     keys_dir=$HOME/.ssh
     [ -d "$keys_dir" ] || mkdir -m 700 "$keys_dir"
-    keys_file=$(readlink -f -- "$keys_dir/authorized_keys") || fail "could not resolve authorized_keys"
-    if [ -e "$keys_file" ]; then
-        [ -f "$keys_file" ] && [ -r "$keys_file" ] || fail "authorized_keys must be a readable file"
+    command -v flock >/dev/null 2>&1 || fail "flock is needed; it comes with util-linux"
+    # Farseed's device-key steps lock this directory too: everything below reads and writes under
+    # that lock, by names inside the directory that holds it.
+    cd "$keys_dir" || fail "could not open $keys_dir"
+    exec 9<.
+    flock -w 60 9 || fail "another key change holds $keys_dir; try again"
+    keys_file=authorized_keys
+    if [ -e "$keys_file" ] || [ -L "$keys_file" ]; then
+        [ -f "$keys_file" ] && [ ! -L "$keys_file" ] && [ -r "$keys_file" ] ||
+            fail "$keys_dir/authorized_keys must be a readable file, not a link"
     fi
     if [ -f "$keys_file" ] && grep -qxF -- "$authorize" "$keys_file"; then
-        printf 'This key is already in %s:\n  %s\n' "$keys_file" "$authorize" >&2
+        printf 'This key is already in %s:\n  %s\n' "$keys_dir/$keys_file" "$authorize" >&2
     else
-        printf 'Adding this key to %s:\n  %s\n' "$keys_file" "$authorize" >&2
+        printf 'Adding this key to %s:\n  %s\n' "$keys_dir/$keys_file" "$authorize" >&2
         if [ ! -f "$keys_file" ]; then
             (set -C; printf '%s\n' "$authorize" > "$keys_file")
         elif [ -s "$keys_file" ] && [ "$(tail -c 1 "$keys_file" | od -An -tx1 | tr -d ' \n')" != 0a ]; then
             # The last line has no line end: the key goes first, so every existing byte stays.
             [ -w "$keys_file" ] || fail "authorized_keys is not writable"
-            temporary=$(mktemp "${keys_file%/*}/.authorized_keys.XXXXXX")
+            temporary=$(mktemp ./.authorized_keys.XXXXXX)
             trap 'rm -f -- "$temporary"' 0
             { printf '%s\n' "$authorize"; cat "$keys_file"; } > "$temporary"
             cp --attributes-only --preserve=mode,ownership -- "$keys_file" "$temporary"
@@ -333,6 +340,7 @@ if [ -n "$authorize" ]; then
         fi
     fi
     grep -qxF -- "$authorize" "$keys_file" && authorized=true
+    exec 9<&-
 fi
 sudo_ok=false
 if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then sudo_ok=true; fi

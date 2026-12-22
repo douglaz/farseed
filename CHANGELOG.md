@@ -3,6 +3,34 @@
 Versions follow semantic versioning for the formats in `docs/upgrade.md`: every 1.x build reads
 what an earlier 1.x build wrote.
 
+## Unreleased
+
+### Fixed
+
+- Rotating a device key can no longer lock you out of a server. Lines are removed by the key they
+  hold, never by a tag; no step removes the key it signed in with, or anything once that key's line
+  is gone; a rotation stops before writing if a line holding either key has a tag naming another
+  key.
+- Device-key steps and `pair-machine.sh --authorize` take the same lock on `~/.ssh`, so pairing
+  can no longer undo a rotation. Edits keep the file's owner, group and mode, verified before the
+  file is replaced, and sync the file and its directory. An edit whose answer is lost runs once
+  more and is shown as uncertain until a complete listing confirms it.
+- A revocation that waits for an offline server removes only the keys the Devices list showed
+  there when you approved it. Each waiting revocation runs on its own and shows what it found.
+  One saved by 1.0.0 removes nothing by itself: if lines remain under its name, revoke it again.
+
+### Upgrading
+
+- The pairing script now needs `flock` (util-linux) and refuses an `authorized_keys` that is a
+  symbolic link, as the device-key steps already did. The page pins the new script's commit.
+- The vault journal writes format 6 for a rotation's retirement step and for a revocation bound to
+  keys. A 1.0 app refuses a vault holding such a record as newer, unchanged (`docs/upgrade.md`).
+- Rust API: `Access` gains `Retire` and `Revoke::keys`, `Tagged` gains `key`, and the device
+  record `RevokePending` gains `keys`, so exhaustive matches and struct literals on them need
+  updating. `pending_revocations` returns each label with its keys. A removal's script comes from
+  `Access::command_as`, with the key the session signs in with; `command()` refuses removals, and a
+  recorded `Remove` step never runs again.
+
 ## 1.0.0
 
 Version 1.0.0-rc.2 released as final. Version metadata, packaging, documentation and release checks

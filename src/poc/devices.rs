@@ -2,8 +2,8 @@
 //! in the login's `~/.ssh/authorized_keys`. A Farseed line ends with `# farseed:<label>:<fp>`,
 //! where `fp` is the key's own SHA-256 fingerprint. Only such lines are ever added or removed;
 //! every other line is kept byte for byte. Lines are removed by the key they hold, never by their
-//! tag alone. Each edit verifies the staged file, with the original's owner and mode, before
-//! replacing the original.
+//! tag alone. Every step holds a lock on `~/.ssh` that the pairing script takes too. Each edit
+//! verifies the staged file, with the original's owner and mode, before replacing the original.
 //! No step makes a model request or spends credit.
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
@@ -96,8 +96,14 @@ pub enum Access {
     Read,
     /// Adds `key` tagged with `label`, unless that exact line is already there.
     Add { label: String, key: PublicKey },
-    /// Revokes a label. `keep` records the active key in the stored plan.
-    Revoke { label: String, keep: PublicKey },
+    /// Revokes a label. `keep` records the active key in the stored plan. With `keys`, only the
+    /// label's lines whose key has one of these fingerprints: the ones the operator approved.
+    Revoke {
+        label: String,
+        keep: PublicKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keys: Option<Vec<String>>,
+    },
     /// Removes every tagged line that holds `key`, whatever its tag says: a rotation's old key,
     /// or its new key when the rotation is given up.
     Retire { key: PublicKey },
@@ -151,6 +157,28 @@ impl Listing {
     pub fn holds(&self, key: &PublicKey) -> bool {
         self.holding(key).next().is_some()
     }
+    /// The label a rotation from `old` to `new` writes the new key's line under: the new key's,
+    /// else the old key's, else `own`. Refused while a line holding either key has a tag that
+    /// names another key, so nothing is written or switched under another device's name.
+    pub fn rotation_label(
+        &self,
+        old: &PublicKey,
+        new: &PublicKey,
+        own: &str,
+    ) -> Result<String, String> {
+        if self
+            .holding(old)
+            .chain(self.holding(new))
+            .any(|line| !line.matches)
+        {
+            return Err("A key line on this server holding this device's key has a Farseed tag that names another key, so nothing was changed. Fix or remove that line by hand, then rotate again.".into());
+        }
+        Ok(self
+            .holding(new)
+            .next()
+            .or_else(|| self.holding(old).min_by(|a, b| a.label.cmp(&b.label)))
+            .map_or(own.to_string(), |line| line.label.clone()))
+    }
 }
 
 /// What a step's exit status establishes about the file.
@@ -163,6 +191,8 @@ pub enum Ending {
     ActiveKey,
     /// A line the edit selected names another key in its tag. Nothing was changed.
     Mismatched,
+    /// The edit would leave no line with the key the session signs in with. Nothing was changed.
+    SignerMissing,
     /// An edit that may have replaced the file without confirming it. Only a fresh read says
     /// what the file holds.
     Uncertain,
@@ -173,9 +203,20 @@ impl Access {
         match self {
             Access::Read | Access::Retire { .. } => Ok(()),
             Access::Remove { .. } => Err(TAG_REMOVAL.into()),
-            Access::Add { label, .. } | Access::Revoke { label, .. } if valid_label(label) => {
+            Access::Revoke {
+                label,
+                keys: Some(keys),
+                ..
+            } if valid_label(label)
+                && keys.len() <= MAX_TAGGED
+                && keys.iter().all(|key| valid_fingerprint(key)) =>
+            {
                 Ok(())
             }
+            Access::Add { label, .. }
+            | Access::Revoke {
+                label, keys: None, ..
+            } if valid_label(label) => Ok(()),
             _ => Err("a device label is 1 to 32 lowercase letters, digits or dashes".into()),
         }
     }
@@ -202,6 +243,7 @@ impl Access {
                 Ending::Refused("This server has too many tagged keys to verify safely.".into())
             }
             (Some(6), false) if changes => Ending::Mismatched,
+            (Some(8), false) if changes => Ending::SignerMissing,
             _ if changes => Ending::Uncertain,
             _ => Ending::Refused("The server did not confirm its key list.".into()),
         }
@@ -235,7 +277,13 @@ impl Access {
                 "",
             ),
             Access::Retire { key } => ("retire", "", key.as_str().to_string(), signing()?),
-            Access::Revoke { label, .. } => ("revoke", label.as_str(), String::new(), signing()?),
+            Access::Revoke { label, keys, .. } => (
+                "revoke",
+                label.as_str(),
+                keys.as_ref()
+                    .map_or(String::new(), |keys| format!("keys:{}", keys.join(","))),
+                signing()?,
+            ),
             Access::Remove { .. } => return Err(TAG_REMOVAL.into()),
         };
         // All interpolated arguments were validated above or constructed from a typed public key.
@@ -248,11 +296,14 @@ impl Access {
 }
 
 /// Reads a step's output. A tagged line whose key does not hash to its tag is reported as not
-/// matching, so it never counts as a working key.
+/// matching, so it never counts as a working key. A listing counts only once its end line names
+/// as many tagged lines as it holds, so a cut-off listing never reads as a shorter one.
 pub fn parse(output: &[u8]) -> Result<Listing, String> {
     let text = std::str::from_utf8(output).map_err(|_| "the key listing is not text")?;
+    let incomplete = || "the key listing is incomplete".to_string();
     let mut untagged = None;
     let mut tagged = Vec::new();
+    let mut ended = false;
     let mut signins = BTreeMap::new();
     for line in text.lines() {
         let Some(rest) = line
@@ -261,7 +312,15 @@ pub fn parse(output: &[u8]) -> Result<Listing, String> {
         else {
             continue;
         };
-        if let Some(counts) = rest.strip_prefix("untagged ") {
+        if ended && !rest.starts_with("signin ") {
+            return Err(incomplete());
+        }
+        if let Some(count) = rest.strip_prefix("end ") {
+            ended = untagged.is_some() && count.parse() == Ok(tagged.len());
+            if !ended {
+                return Err(incomplete());
+            }
+        } else if let Some(counts) = rest.strip_prefix("untagged ") {
             let (count, digest) = counts.split_once(' ').ok_or("a key count is malformed")?;
             let count = count.parse().map_err(|_| "a key count is malformed")?;
             if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -299,6 +358,9 @@ pub fn parse(output: &[u8]) -> Result<Listing, String> {
         }
     }
     let (untagged, untagged_sha256) = untagged.ok_or("the server did not list its keys")?;
+    if !ended {
+        return Err(incomplete());
+    }
     Ok(Listing {
         tagged,
         untagged,
