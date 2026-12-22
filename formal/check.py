@@ -119,3 +119,4 @@ if __name__ == "__main__":
         oracle = build(work)
         vectors(oracle, work)
         traces(oracle, work)
+    subprocess.run([sys.executable, "formal/prove.py"], check=True)
