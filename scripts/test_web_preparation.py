@@ -406,7 +406,9 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         for scenario in ('saved-direct', 'manual-renewal', 'deployment-key', 'handover',
                          'saved-with-deployment-key', 'handover-capacity', 'handover-retry',
                          'project-renewal', 'project-handover', 'handover-hold', 'same-url-manual-renewal',
-                         'ordered-project-renewal', 'retry-unlock', 'capacity-timeout'):
+                         'ordered-project-renewal', 'retry-unlock', 'capacity-timeout',
+                         'recorded-on-status', 'pass-expiry-renewal', 'domain-rollover',
+                         'stalled-delivery-recovery'):
             with self.subTest(scenario=scenario):
                 subprocess.run([*check, url, operator, scenario], check=True)
         configured = built.read_bytes()

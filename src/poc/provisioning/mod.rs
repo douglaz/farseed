@@ -832,3 +832,64 @@ pub fn published_pin(vm: &Value) -> Result<(Value, String), String> {
 pub fn allocated_ipv4(vm: &Value) -> Result<String, String> {
     Vendor::Lnvps.allocated_ipv4(vm)
 }
+
+/// Validates a relay `/pass` HTTP response against the exact operation requested.
+///
+/// Only states that the requested operation can return are accepted: for example,
+/// `"recorded"` is valid only for `"record"`, never for `"status"` or `"buy"`.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn parse_relay_pass_reply(
+    op: &str,
+    status: u16,
+    input: &str,
+    now_secs: u64,
+) -> Result<Value, &'static str> {
+    let bad = "The relay response could not be verified.";
+    let v: Value = serde_json::from_str(input).map_err(|_| bad)?;
+    let state = v["status"].as_str().ok_or(bad)?;
+    match (op, status, state) {
+        ("status", 200, "none") => {
+            let terms: crate::allocation::PaidTerms =
+                serde_json::from_value(v["terms"].clone()).map_err(|_| bad)?;
+            if !terms.valid() {
+                return Err(bad);
+            }
+            Ok(serde_json::json!({"status": state, "terms": terms}))
+        }
+        ("status" | "buy", 402, "pending") => {
+            let terms: crate::allocation::PaidTerms =
+                serde_json::from_value(v["terms"].clone()).map_err(|_| bad)?;
+            if !terms.valid() {
+                return Err(bad);
+            }
+            let payment = serde_json::json!({"id": v["id"], "data": {"lightning": v["invoice"]}});
+            let invoice = lnvps::lightning_invoice_terms(&payment).ok_or(bad)?;
+            if invoice.expires <= now_secs || invoice.amount_millisats != terms.price_sat * 1000 {
+                return Err(bad);
+            }
+            Ok(serde_json::json!({"status": state, "terms": terms, "invoice": v["invoice"]}))
+        }
+        ("status" | "buy", 200, "active")
+            if v["expires"].as_u64().is_some_and(|t| t > now_secs) =>
+        {
+            Ok(serde_json::json!({
+                "status": state,
+                "remaining": v["remaining"].as_u64().ok_or(bad)?,
+                "expires": v["expires"]
+            }))
+        }
+        ("status" | "buy", 200, "expired") => {
+            let mut out = serde_json::json!({"status": state});
+            if let Some(expires) = v["expires"].as_u64() {
+                out["expires"] = serde_json::json!(expires);
+            }
+            if let Some(remaining) = v["remaining"].as_u64() {
+                out["remaining"] = serde_json::json!(remaining);
+            }
+            Ok(out)
+        }
+        ("status" | "buy" | "revoke", 200, "revoked") => Ok(serde_json::json!({"status": state})),
+        ("record", 200, "recorded") => Ok(serde_json::json!({"status": state})),
+        _ => Err(bad),
+    }
+}

@@ -7397,3 +7397,196 @@ fn procurement_history_page_keeps_purchase_details_protected_and_current() {
             .is_none()
     );
 }
+
+#[test]
+fn unpaid_order_stop_cancels_pre_create_phases_and_replays() {
+    // 1. Approved (before key registration or create)
+    {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        approve(&mut s, &mut api);
+        assert_eq!(s.procurement_current_view()["phase"], "approved");
+        assert_eq!(s.procurement_current_view()["can_cancel_unpaid"], true);
+        let calls_before = api.calls.len();
+        block_on(s.procurement_stop(&mut api, StopStage::UnpaidOrder)).unwrap();
+        assert_eq!(
+            api.calls.len(),
+            calls_before,
+            "no provider network call needed"
+        );
+        assert!(s.procurement.is_none());
+        assert!(
+            s.procurement_current_view()["closed"]
+                .as_str()
+                .unwrap()
+                .starts_with("Stopped: unpaid order cancelled")
+        );
+        let reloaded = reopen(&s);
+        assert!(reloaded.procurement.is_none());
+        assert!(reloaded.procurement_can_start());
+    }
+
+    // 2. Stalled email_verification
+    {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.email_account = Some(json!({
+            "email": "",
+            "email_verified": false,
+            "contact_nip17": false,
+            "contact_email": true,
+            "country_code": null,
+            "state": null
+        }));
+        api.email_channels = Some(json!({"email": true}));
+        approve(&mut s, &mut api);
+        block_on(s.procurement_resume(&mut api, false)).unwrap();
+        assert_eq!(s.procurement_current_view()["phase"], "email_verification");
+        assert_eq!(s.procurement_current_view()["can_cancel_unpaid"], true);
+        block_on(s.procurement_stop(&mut api, StopStage::UnpaidOrder)).unwrap();
+        assert!(s.procurement.is_none());
+        assert!(!s.procurement_email_eligible());
+        let mut reloaded = reopen(&s);
+        assert!(reloaded.procurement.is_none());
+        // Fresh purchase can start immediately after cancelling stalled email verification.
+        api.email_account = None;
+        api.email_channels = None;
+        approve(&mut reloaded, &mut api);
+        assert_eq!(reloaded.procurement_current_view()["phase"], "approved");
+    }
+
+    // 3. Stalled registration_uncertain (otherwise dead-ended) and terms_changed
+    {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.lose_registration = true;
+        approve(&mut s, &mut api);
+        assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+        assert_eq!(
+            s.procurement_current_view()["phase"],
+            "registration_uncertain"
+        );
+        assert_eq!(s.procurement_current_view()["can_cancel_unpaid"], true);
+        block_on(s.procurement_stop(&mut api, StopStage::UnpaidOrder)).unwrap();
+        assert!(reopen(&s).procurement.is_none());
+    }
+    {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        approve(&mut s, &mut api);
+        api.current_selection.charge.amount *= 2;
+        api.current_selection.offer["cost_plan"]["amount"] =
+            api.current_selection.charge.amount.into();
+        assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+        assert_eq!(s.procurement_current_view()["phase"], "terms_changed");
+        assert_eq!(s.procurement_current_view()["can_cancel_unpaid"], true);
+        block_on(s.procurement_stop(&mut api, StopStage::UnpaidOrder)).unwrap();
+        assert!(reopen(&s).procurement.is_none());
+    }
+}
+
+#[test]
+fn unpaid_order_stop_strictly_refuses_committed_or_in_flight_orders() {
+    // 1. create_uncertain (create already sent; single-send invariant applies)
+    {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.lose_create = true;
+        approve(&mut s, &mut api);
+        assert!(block_on(s.procurement_resume(&mut api, false)).is_err());
+        assert_eq!(s.procurement_current_view()["phase"], "create_uncertain");
+        assert_eq!(s.procurement_current_view()["can_cancel_unpaid"], false);
+        assert!(block_on(s.procurement_stop(&mut api, StopStage::UnpaidOrder)).is_err());
+        assert!(s.procurement.is_some());
+    }
+
+    // 2. initial_invoice (VM already created at provider)
+    {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        approve(&mut s, &mut api);
+        let _ = block_on(s.procurement_resume(&mut api, false));
+        assert_eq!(s.procurement_current_view()["phase"], "initial_invoice");
+        assert_eq!(s.procurement_current_view()["can_cancel_unpaid"], false);
+        assert!(block_on(s.procurement_stop(&mut api, StopStage::UnpaidOrder)).is_err());
+        assert!(s.procurement.is_some());
+    }
+
+    // 3. payment_readiness (unpaid and paid)
+    {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        approve(&mut s, &mut api);
+        let _ = block_on(s.procurement_resume(&mut api, false));
+        let _ = block_on(s.procurement_resume(&mut api, true));
+        assert_eq!(s.procurement_current_view()["phase"], "payment_readiness");
+        assert_eq!(s.procurement_current_view()["can_cancel_unpaid"], false);
+        assert!(block_on(s.procurement_stop(&mut api, StopStage::UnpaidOrder)).is_err());
+
+        // Mark paid -> still strictly refused
+        api.payments[0]["is_paid"] = json!(true);
+        api.machines[0]["status"]["state"] = json!("creating");
+        let _ = block_on(s.procurement_payment_check(&mut api));
+        assert_eq!(s.procurement_current_view()["payment"]["is_paid"], true);
+        assert_eq!(s.procurement_current_view()["can_cancel_unpaid"], false);
+        assert!(block_on(s.procurement_stop(&mut api, StopStage::UnpaidOrder)).is_err());
+    }
+}
+
+#[test]
+fn paid_pass_domain_rollover_refuses_activation_during_open_purchase_and_allows_next_purchase_after_handoff()
+ {
+    let old_url = "wss://old-relay.example/";
+    let new_url = "wss://new-relay.example/";
+    let terms = crate::allocation::PaidTerms {
+        operator: "Example relay".into(),
+        price_sat: 100,
+        length_secs: 86400,
+        max_destinations: 4,
+    };
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    block_on(s.reserve_paid_pass(old_url, &terms)).unwrap();
+    block_on(s.procurement_select(
+        &mut api,
+        Choice {
+            offer_id: 1,
+            image_id: 3,
+            resources: None,
+        },
+    ))
+    .unwrap();
+    block_on(s.procurement_approve(
+        &mut api,
+        Approval {
+            relay: old_url.into(),
+            ..approval()
+        },
+    ))
+    .unwrap();
+    // Staging is fine, but activating while an unfinished purchase is open must be refused.
+    block_on(s.stage_paid_pass_renewal(new_url, &terms)).unwrap();
+    assert!(block_on(s.activate_paid_pass_renewal(new_url)).is_err());
+
+    // Complete the purchase through handoff.
+    let _ = block_on(s.procurement_resume(&mut api, false));
+    let _ = block_on(s.procurement_resume(&mut api, true));
+    api.payments[0]["is_paid"] = json!(true);
+    api.machines[0]["status"]["state"] = json!("running");
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    block_on(s.procurement_readiness_check(&mut api)).unwrap();
+    assert_eq!(s.procurement_current_view()["phase"], "handed_off");
+    let machine = s.procurement_current_view()["machine"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Now record the handed-off server on the replacement pass and activate rollover.
+    block_on(s.record_pending_pass_host(new_url, &machine)).unwrap();
+    block_on(s.activate_paid_pass_renewal(new_url)).unwrap();
+    assert_eq!(s.poc_target(&machine).unwrap().relay, new_url);
+    assert!(
+        s.procurement_can_start(),
+        "subsequent purchases remain allowed after domain rollover"
+    );
+}

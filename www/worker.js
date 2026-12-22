@@ -515,7 +515,13 @@ onmessage = async ({ data: envelope }) => {
       if (!current() || !Number.isSafeInteger(id)) return;
       const origin = new URL(request.url);
       if (origin.protocol !== 'wss:' || origin.origin + '/' !== request.url) throw Error();
-      const {body, terms} = JSON.parse(await relay_pass_request(JSON.stringify(request)));
+      const prepared = JSON.parse(await relay_pass_request(JSON.stringify(request)));
+      if (prepared.local) {
+        if (current()) await reportStore(await open(), generation, '', 'machine');
+        reply({status: request.op === 'activate' ? 'activated' : request.op === 'cancel_renewal' ? 'cancelled' : 'recorded'});
+        return;
+      }
+      const {body, terms} = prepared;
       // Reserving a pass changes the holdings stamp even if the network fails.
       if (request.op === 'buy' && current()) await reportStore(await open(), generation, '', 'machine');
       if (!current()) return;
@@ -529,9 +535,13 @@ onmessage = async ({ data: envelope }) => {
       while (current()) {
         const {done, value} = await reader.read();
         if (done) {
-          const result = JSON.parse(relay_pass_reply(response.status, text + decoder.decode()));
+          const result = JSON.parse(relay_pass_reply(request.op, response.status, text + decoder.decode()));
           if (result.invoice && (!terms || Object.keys(terms).some(k => terms[k] !== result.terms[k])))
             throw Error();
+          if (request.renewal && request.op === 'record' && result.status === 'recorded') {
+            await relay_pass_request(JSON.stringify({url: request.url, op: 'confirm_record', machine: request.machine, renewal: true}));
+            if (current()) await reportStore(await open(), generation, '', 'machine');
+          }
           reply(result);
           return;
         }

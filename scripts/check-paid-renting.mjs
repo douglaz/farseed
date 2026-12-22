@@ -24,7 +24,7 @@ const $ = name => {
   });
   return elements.get(name);
 };
-const context = {document: {addEventListener() {}, createElement: () => ({append() {}})}, $, el: () => ({}),
+const context = {document: {addEventListener() {}, createElement: () => ({append() {}, addEventListener(e, fn) { this[e] = fn; }, remove() {}})}, $, el: () => ({}),
   worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}, renderedReport: undefined};
 function passControls(code) {
   const declaration = code.match(/^const publisherRelay = .+;$/m)?.[0];
@@ -109,6 +109,42 @@ await runReply({relay_pass: messages[1]});
 await runReply({relay_pass: {id: quote.id, request: {url, op: 'status'}}});
 assert.deepEqual(outcomes, ['unavailable', 'unavailable']);
 
+// Worker passes the requested op to relay_pass_reply and handles renewal local commits.
+const seenOps = [];
+const renewalEvents = [];
+const runOpBound = vm.runInNewContext('(async data => {' + branch + '})', {
+  URL, AbortSignal, TextDecoder, retirementRequested: false, pageVisible: true,
+  publication_generation: () => 9n, lockWait: new AbortController(),
+  relay_pass_request: async raw => {
+    const req = JSON.parse(raw);
+    renewalEvents.push(req.op + (req.renewal ? ':renewal' : ''));
+    if (req.renewal && ['confirm_record', 'activate', 'cancel_renewal'].includes(req.op)) {
+      return JSON.stringify({local: true});
+    }
+    return JSON.stringify({body: 'signed', terms});
+  },
+  open: async () => 'store',
+  reportStore: async () => renewalEvents.push('published'),
+  fetch: async () => ({status: 200, body: {getReader: () => ({read: async () => ({done: true})})}}),
+  relay_pass_reply: (op, status) => {
+    seenOps.push([op, status]);
+    if (op === 'status') throw Error('recorded rejected on status');
+    return JSON.stringify({status: 'recorded'});
+  },
+  postMessage: data => renewalEvents.push('reply:' + data.relay_pass.value.status),
+});
+await runOpBound({relay_pass: {id: 101, request: {url, op: 'status'}}});
+await runOpBound({relay_pass: {id: 102, request: {url, op: 'record', machine: 'srv-1', renewal: true}}});
+await runOpBound({relay_pass: {id: 103, request: {url, op: 'activate', renewal: true}}});
+await runOpBound({relay_pass: {id: 104, request: {url, op: 'cancel_renewal', renewal: true}}});
+assert.deepEqual(seenOps, [['status', 200], ['record', 200]]);
+assert.deepEqual(renewalEvents, [
+  'status', 'reply:unavailable',
+  'record:renewal', 'confirm_record:renewal', 'published', 'reply:recorded',
+  'activate:renewal', 'published', 'reply:activated',
+  'cancel_renewal:renewal', 'published', 'reply:cancelled',
+]);
+
 // Execute the controls and approval handler from a prepared bundle.
 if (process.argv.length > 2) {
   const [boot, expectedUrl, expectedOperator] = process.argv.slice(2);
@@ -128,9 +164,9 @@ if (process.argv.length > 2) {
     providerStopStage: null,
     providerCloseState: null, providerDisplayedBilling: null, refreshProviderInvoice: null,
     snapshotWorker: noop, updateProviderResources: noop, updateProviderClose: noop,
-    renderPurchaseHistory: noop, purchaseStatus: noop, payReadiness: noop, rawDetails: noop,
+    renderPurchaseHistory: noop, purchaseStatus: noop, payReadiness: p => Boolean(p?.payment?.is_paid && !p?.target), rawDetails: noop, providerInvoiceDeadline: p => Math.floor(Date.parse(p?.payment?.expires) / 1000) * 1000, invoiceDeadline: p => p?.recovered_invoice_deadline_ms ?? (p?.payment?.expires ? Math.floor(Date.parse(p.payment.expires) / 1000) * 1000 : Infinity), invoiceExpired: d => d <= Date.now(), invoiceControls: noop, lightningMillisats: () => 0, boundInvoiceTotal: q => q?.amount ?? 0, readableDuration: () => '', readinessWait: () => 'Checking server…', localTime: () => '12:00',
     readableCpus: noop, readableSize: noop, shortMoney: noop, readableInterval: noop,
-    paragraph: noop, detailFold: () => ({dataset: {}}),
+    paragraph: () => ({append() {}}), detailFold: () => ({dataset: {}, append() {}}), disarmArchive: noop, readableMoney: () => '',
     renderedReport: {}, providerDisplayedSelection: {}, providerDisplayedOrigin: 'https://provider.example/',
     workspace: {approvePurchase() {}}, providerRequest: action => approvals.push(action),
     worker: {postMessage: data => requests.push(data.relay_pass)}});
@@ -406,6 +442,210 @@ if (process.argv.length > 2) {
       assert.equal(requests[0].request.url, url);
       page.receivePass(requests[0].id, {status: 'recorded'});
       assert.match($('pass-progress').textContent, /recorded this server/);
+    } else if (scenario === 'recorded-on-status') {
+      // R6 review-6 P2: "recorded" on a status request must be treated as unavailable,
+      // keeping capacityHold active and "Check relay again" visible.
+      report.provider_selection_reviewed = true;
+      report.procurement = {origin: 'https://provider.example/', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      page.receivePass(requests.at(-1).id, active);
+      report.procurement = {...purchase, relay: expectedUrl, origin: 'https://provider.example/',
+        selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      page.receivePass(requests.at(-1).id, {status: 'recorded'});
+      const statusReq = requests.at(-1);
+      assert.equal(statusReq.request.op, 'status');
+      orderHeld(true, 'hold stays active before fresh status');
+      // Spoofed/misbound "recorded" reply on the status request must NOT clear capacityHold.
+      page.receivePass(statusReq.id, {status: 'recorded'});
+      orderHeld(true, 'recorded on status must keep capacityHold');
+      assert.equal($('pass-retry').hidden, false, 'Check relay again stays visible after recorded on status');
+      submit();
+      assert.equal(approvals.length, 0, 'no approval after recorded on status');
+      // Only a validated status reply clears the hold.
+      $('pass-retry').click();
+      const retryReq = requests.at(-1);
+      assert.equal(retryReq.request.op, 'status');
+      page.receivePass(retryReq.id, active);
+      orderHeld(false, 'validated status reply releases capacityHold');
+      submit();
+      assert.equal(approvals.length, 1);
+    } else if (scenario === 'pass-expiry-renewal') {
+      const renewalTerms = {...terms, operator: expectedOperator, price_sat: 200};
+      report.provider_configuration = {paid_relay: expectedUrl, paid_relay_servers: ['srv-1', 'srv-2']};
+      page.renderProvider(report, true);
+      const statusReq = requests.at(-1);
+      assert.equal(statusReq.request.op, 'status');
+      // Near-expiry (< 7 days) surfaces non-alarmist warning with exact expiry, affected servers, and Renew pass.
+      const nearExpiry = Math.floor(Date.now() / 1000) + 3 * 86400;
+      page.receivePass(statusReq.id, {status: 'active', remaining: 2, expires: nearExpiry});
+      assert.equal($('pass-alert').hidden, false, 'near-expiry alert shown');
+      assert.match($('pass-alert-text').textContent, /expires on .*3 days left/i);
+      assert.match($('pass-alert-servers').textContent, /srv-1, srv-2/);
+      assert.equal($('pass-renew').hidden, false);
+      // Out-of-slots, expired, and revoked also surface Renew pass cleanly.
+      $('pass-retry').click();
+      page.receivePass(requests.at(-1).id, {status: 'active', remaining: 0, expires: nearExpiry});
+      assert.equal($('pass-alert').hidden, false);
+      assert.match($('pass-alert-text').textContent, /out of host slots/i);
+      $('pass-retry').click();
+      page.receivePass(requests.at(-1).id, {status: 'expired', expires: Math.floor(Date.now() / 1000) - 3600});
+      assert.match($('pass-alert-text').textContent, /expired on/i);
+      assert.equal($('pass-renew').hidden, false);
+      // Start in-place renewal: quote -> buy -> pending invoice -> settled active -> record srv-1 -> record srv-2 -> activate.
+      $('pass-renew').click();
+      const renewQuote = requests.at(-1);
+      assert.equal(renewQuote.request.op, 'status');
+      assert.equal(renewQuote.request.renewal, true);
+      assert.equal(renewQuote.request.url, expectedUrl);
+      page.receivePass(renewQuote.id, {status: 'none', terms: renewalTerms});
+      assert.equal($('pass-renewal').hidden, false);
+      assert.equal($('pass-renewal-buy').hidden, false);
+      $('pass-renewal-buy').click();
+      const renewBuy = requests.at(-1);
+      assert.equal(renewBuy.request.op, 'buy');
+      assert.equal(renewBuy.request.renewal, true);
+      page.receivePass(renewBuy.id, {status: 'pending', invoice: 'lnbc200n1renew', terms: renewalTerms});
+      assert.equal($('pass-renewal-wallet').href, 'lightning:lnbc200n1renew');
+      timer();
+      const renewPoll = requests.at(-1);
+      assert.equal(renewPoll.request.op, 'status');
+      assert.equal(renewPoll.request.renewal, true);
+      // Negative control: failed/unavailable poll keeps old pass intact and never activates.
+      page.receivePass(renewPoll.id, {status: 'unavailable'});
+      assert.equal($('pass-renewal-retry').hidden, false);
+      assert.equal(requests.some(r => r.request.op === 'activate'), false);
+      $('pass-renewal-retry').click();
+      page.receivePass(requests.at(-1).id, {status: 'active', remaining: 2, expires: Date.now() / 1000 + 30 * 86400});
+      const rec1 = requests.at(-1);
+      assert.equal(rec1.request.op, 'record');
+      assert.equal(rec1.request.renewal, true);
+      assert.equal(rec1.request.machine, 'srv-1');
+      assert.equal(requests.some(r => r.request.op === 'activate'), false, 'never activates before all servers recorded');
+      page.receivePass(rec1.id, {status: 'recorded'});
+      const rec2 = requests.at(-1);
+      assert.equal(rec2.request.op, 'record');
+      assert.equal(rec2.request.machine, 'srv-2');
+      page.receivePass(rec2.id, {status: 'recorded'});
+      const act = requests.at(-1);
+      assert.equal(act.request.op, 'activate');
+      assert.equal(act.request.renewal, true);
+      page.receivePass(act.id, {status: 'activated'});
+      assert.match($('pass-alert-text').textContent, /Relay pass renewed/);
+    } else if (scenario === 'domain-rollover') {
+      const oldRelay = 'wss://old-project.example/';
+      const newTerms = {...terms, operator: expectedOperator, price_sat: 150};
+      report.provider_configuration = {paid_relay: oldRelay, paid_relay_servers: ['srv-1']};
+      page.renderProvider(report, true);
+      // Existing saved pass stays active as fallback until rollover finishes.
+      assert.equal($('pass-mode').value, 'direct');
+      assert.equal($('provider-relay').value, oldRelay);
+      assert.equal($('pass-alert').hidden, false);
+      assert.match($('pass-alert-text').textContent, new RegExp(expectedUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      assert.match($('pass-alert-text').textContent, /stays active/);
+      assert.equal($('pass-renew').hidden, false);
+      $('pass-renew').click();
+      const q = requests.at(-1);
+      assert.equal(q.request.url, expectedUrl);
+      assert.equal(q.request.renewal, true);
+      // Negative control 1: operator mismatch on new compiled locator refuses buy and keeps old pass.
+      page.receivePass(q.id, {status: 'none', terms: {...terms, operator: 'Wrong Operator'}});
+      assert.equal($('pass-renewal-buy').hidden, true);
+      assert.equal($('pass-renewal-retry').hidden, false);
+      assert.equal($('provider-relay').value, oldRelay);
+      // Negative control 2: cancel before buying leaves old pass untouched without sending activate.
+      $('pass-renewal-cancel').click();
+      assert.equal($('pass-renewal').hidden, true);
+      assert.equal($('provider-relay').value, oldRelay);
+      // Start rollover again; negative control 3: active replacement with 0 slots refuses activation.
+      $('pass-renew').click();
+      page.receivePass(requests.at(-1).id, {status: 'none', terms: newTerms});
+      $('pass-renewal-buy').click();
+      page.receivePass(requests.at(-1).id, {status: 'active', remaining: 0, expires: Date.now() / 1000 + 86400});
+      assert.equal(requests.some(r => r.request.op === 'activate'), false, 'insufficient slots refuses cutover');
+      assert.match($('pass-renewal-text').textContent, /not enough/);
+      // Cancel staged renewal calls cancel_renewal and preserves old pass.
+      $('pass-renewal-cancel').click();
+      const cancelReq = requests.at(-1);
+      assert.equal(cancelReq.request.op, 'cancel_renewal');
+      assert.equal(cancelReq.request.renewal, true);
+      page.receivePass(cancelReq.id, {status: 'cancelled'});
+      assert.equal($('provider-relay').value, oldRelay);
+      // Successful domain rollover records srv-1 on new locator and switches to publisher route.
+      $('pass-renew').click();
+      page.receivePass(requests.at(-1).id, {status: 'none', terms: newTerms});
+      $('pass-renewal-buy').click();
+      page.receivePass(requests.at(-1).id, {status: 'active', remaining: 3, expires: Date.now() / 1000 + 30 * 86400});
+      const rec = requests.at(-1);
+      assert.equal(rec.request.op, 'record');
+      assert.equal(rec.request.url, expectedUrl);
+      assert.equal(rec.request.machine, 'srv-1');
+      page.receivePass(rec.id, {status: 'recorded'});
+      const act = requests.at(-1);
+      assert.equal(act.request.op, 'activate');
+      page.receivePass(act.id, {status: 'activated'});
+      assert.equal($('pass-mode').value, 'publisher');
+    } else if (scenario === 'stalled-delivery-recovery') {
+      // Preview labels remain intact.
+      assert.ok(html.includes('id="m14-rent-preview"'), 'Preview badge intact');
+      assert.ok(html.includes('id="m14-rent-preview-note"'), 'Preview note intact');
+      assert.ok(html.includes('id="m10-rent-preview"'), 'Preview warning intact');
+      // 1. Stalled email_verification: plain-English summary shows unpaid + not created + cancel option.
+      report.procurement = {phase: 'email_verification', machine: 'srv-1', email_entered: true, can_cancel_unpaid: true,
+        origin: 'https://provider.example/', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      assert.equal($('provider-delivery-summary').hidden, false);
+      assert.match($('provider-delivery-summary').textContent, /Payment: Unpaid.*Not created yet.*Cancel unpaid order/);
+      // 2. Stalled unpaid expired invoice: explains unpaid expiry and Check now / Close purchase; no readiness check button.
+      report.procurement = {phase: 'payment_readiness', machine: 'srv-1', vm_id: 7, can_cancel_unpaid: false,
+        origin: 'https://provider.example/', selection: {offer: {}, image: {}, charge: {}},
+        payment: {id: 'pay1', is_paid: false, amount: 1000, tax: 0, currency: 'BTC', expires: new Date(Date.now() - 60000).toISOString(), data: {lightning: 'lnbc1expired'}}};
+      page.renderProvider(report, true);
+      assert.match($('provider-delivery-summary').textContent, /Payment: Unpaid \(invoice expired\).*VM #7.*Close purchase/);
+      assert.equal($('provider-check-readiness').hidden, true);
+      // 3. Stalled paid readiness wait: shows Paid summary and Check server status button.
+      report.procurement = {phase: 'payment_readiness', machine: 'srv-1', vm_id: 7, can_cancel_unpaid: false, paid_at: Math.floor(Date.now() / 1000) - 60,
+        origin: 'https://provider.example/', selection: {offer: {}, image: {}, charge: {}},
+        payment: {id: 'pay1', is_paid: true, amount: 1000, tax: 0, currency: 'BTC', expires: new Date(Date.now() + 600000).toISOString(), data: {lightning: 'lnbc1paid'}}};
+      report.readiness = {kind: 'checking', expired: false};
+      page.renderProvider(report, true);
+      assert.match($('provider-delivery-summary').textContent, /Payment: Paid.*VM #7.*Check server status/);
+      assert.equal($('provider-check-readiness').hidden, false);
+      // 4. Stalled handed_off paid-v2 relay handover: manual Retry handover works while keeping approvalHeld true.
+      report.provider_configuration = {paid_relay: expectedUrl, paid_relay_servers: ['srv-1']};
+      report.provider_selection_reviewed = true;
+      report.procurement = {...purchase, machine: 'srv-1', relay: expectedUrl,
+        target: {profile: 'paid-v2', relay: expectedUrl}, origin: 'https://provider.example/',
+        selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      const firstRec = requests.at(-1);
+      assert.equal(firstRec.request.op, 'record');
+      page.receivePass(firstRec.id, {status: 'unavailable'});
+      assert.equal($('pass-handover-retry').hidden, false, 'Retry handover shown after failure');
+      assert.match($('provider-delivery-summary').textContent, /Relay: Recording pending.*Retry handover/);
+      orderHeld(true, 'failed handover still holds new orders');
+      submit();
+      assert.equal(approvals.length, 0, 'no duplicate approval during stalled handover');
+      $('pass-handover-retry').click();
+      const manualRetry = requests.at(-1);
+      assert.equal(manualRetry.request.op, 'record');
+      assert.notEqual(manualRetry.id, firstRec.id);
+      page.receivePass(manualRetry.id, {status: 'recorded'});
+      assert.equal($('pass-handover-retry').hidden, true);
+      assert.match($('provider-delivery-summary').textContent, /Relay: Recorded/);
+      // 5. Reload mid-renewal auto-resumes pending renewal without re-buying.
+      page.resetRelaySession();
+      report.provider_configuration = {
+        paid_relay: 'wss://old-project.example/',
+        paid_relay_servers: ['srv-1'],
+        pending_paid_relay: expectedUrl,
+        pending_paid_relay_recorded: [],
+      };
+      report.procurement = {};
+      page.renderProvider(report, true);
+      const resumed = requests.find(r => r.request.renewal === true && r.request.url === expectedUrl);
+      assert.ok(resumed, 'pending renewal auto-resumes status check after reload');
+      assert.equal(resumed.request.op, 'status');
     } else assert.fail('unknown control ' + scenario);
   } else {
     if (expectedUrl) $('provider-relay').value = url;
@@ -458,5 +698,80 @@ if (process.argv.length > 2) {
       assert.equal(approvals[1].approval.relay, url);
     }
   }
+}
+
+// Rule-removal negative controls: removing any key guard must make its control fail.
+{
+  const checkRecordedHold = code => {
+    const localEls = new Map();
+    const sent = [];
+    const local$ = name => {
+      if (!localEls.has(name)) localEls.set(name, {
+        value: '', elements: [], dataset: {}, classList: {toggle() {}},
+        append() {}, after() {}, replaceChildren() {}, querySelector: () => ({}),
+        addEventListener(event, fn) { this[event] = fn; },
+        removeAttribute(attr) { delete this[attr]; },
+      });
+      return localEls.get(name);
+    };
+    const ctx = {
+      document: {addEventListener() {}, createElement: () => ({append() {}, addEventListener() {}, remove() {}})},
+      $: local$, el: () => ({}),
+      worker: {postMessage: data => sent.push(data.relay_pass)},
+      setTimeout() {}, clearTimeout() {}, renderedReport: {},
+    };
+    vm.runInNewContext(passControls(code), ctx);
+    local$('pass-mode').value = 'direct';
+    local$('provider-relay').value = url;
+    ctx.recordHandover({phase: 'handed_off', machine: 'm1', relay: url, target: {profile: 'paid-v2', relay: url}});
+    ctx.receivePass(sent.at(-1).id, {status: 'recorded'});
+    const st = sent.at(-1);
+    assert.equal(st.request.op, 'status');
+    ctx.receivePass(st.id, {status: 'recorded'});
+    assert.equal(ctx.approvalHeld(), true);
+    assert.equal(local$('pass-retry').hidden, false);
+  };
+  // Control passes on unmodified boot.js.
+  checkRecordedHold(source);
+  // Removing the operation-bound status check makes the control fail.
+  const brokenOp = source.replace(
+    "const allowedForOp = passState.op === 'buy'",
+    "const allowedForOp = ['recorded', 'none', 'pending', 'active', 'expired', 'revoked', 'unavailable']; const _unusedOp = passState.op === 'buy'",
+  );
+  assert.notEqual(brokenOp, source);
+  assert.throws(() => checkRecordedHold(brokenOp), 'rule-removal: allowing recorded on status must fail');
+
+  // Removing the renewal slot-sufficiency guard must make the insufficient-slots control fail.
+  const checkSlotGuard = code => {
+    const localEls = new Map();
+    const sent = [];
+    const local$ = name => {
+      if (!localEls.has(name)) localEls.set(name, {
+        value: '', elements: [], dataset: {}, classList: {toggle() {}},
+        append() {}, after() {}, replaceChildren() {}, querySelector: () => ({}),
+        addEventListener(event, fn) { this[event] = fn; },
+        removeAttribute(attr) { delete this[attr]; },
+      });
+      return localEls.get(name);
+    };
+    const ctx = {
+      document: {addEventListener() {}, createElement: () => ({append() {}, addEventListener() {}, remove() {}})},
+      $: local$, el: () => ({}),
+      worker: {postMessage: data => sent.push(data.relay_pass)},
+      setTimeout() {}, clearTimeout() {},
+      renderedReport: {provider_configuration: {paid_relay: url, paid_relay_servers: ['srv-1']}},
+    };
+    vm.runInNewContext(passControls(code), ctx);
+    ctx.startPassRenewal('wss://new.example/');
+    ctx.receivePass(sent.at(-1).id, {status: 'active', remaining: 0, expires: Date.now() / 1000 + 86400});
+    assert.equal(sent.some(r => r.request.op === 'record' || r.request.op === 'activate'), false);
+  };
+  checkSlotGuard(source);
+  const brokenSlots = source.replace(
+    'if (remainingSlots !== undefined && remainingSlots < remainingServers.length)',
+    'if (false && remainingSlots !== undefined && remainingSlots < remainingServers.length)',
+  );
+  assert.notEqual(brokenSlots, source);
+  assert.throws(() => checkSlotGuard(brokenSlots), 'rule-removal: dropping slot guard must fail');
 }
 console.log('Paid renting controls passed');

@@ -235,6 +235,9 @@ async fn publication(
                         "entered":store.provider_account_entered(),
                         "relay_deployed":store.deployment_relay_present(),
                         "paid_relay":store.allocation().paid_pass.as_ref().map(|p|&p.relay_locator.url),
+                        "paid_relay_servers":store.paid_v2_machines(),
+                        "pending_paid_relay":store.pending_paid_pass().map(|p|&p.pass.relay_locator.url),
+                        "pending_paid_relay_recorded":store.pending_paid_pass().map(|p|p.recorded_machines.iter().cloned().collect::<Vec<_>>()),
                     }),
                     &[],
                 )

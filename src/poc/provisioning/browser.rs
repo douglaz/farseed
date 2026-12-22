@@ -19,6 +19,8 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
         op: String,
         terms: Option<crate::allocation::PaidTerms>,
         machine: Option<String>,
+        #[serde(default)]
+        renewal: bool,
     }
     let request: Request = serde_json::from_str(&input).map_err(|_| "Invalid relay action.")?;
     let url = request.url;
@@ -34,16 +36,54 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
         return Err("Unlock before using a relay pass.".into());
     }
     let store = local.store().ok_or("Unlock before using a relay pass.")?;
-    let tag = match request.op.as_str() {
-        "buy" => {
+    if request.renewal {
+        match request.op.as_str() {
+            "confirm_record" => {
+                let machine = request.machine.ok_or("No machine selected.")?;
+                store.record_pending_pass_host(&url, &machine).await?;
+                return Ok(json!({"local": true}).to_string());
+            }
+            "activate" => {
+                store.activate_paid_pass_renewal(&url).await?;
+                return Ok(json!({"local": true}).to_string());
+            }
+            "cancel_renewal" => {
+                store.cancel_paid_pass_renewal().await?;
+                return Ok(json!({"local": true}).to_string());
+            }
+            _ => {}
+        }
+    }
+    let tag = match (request.renewal, request.op.as_str()) {
+        (false, "buy") => {
             let terms = request.terms.ok_or("Review the relay terms first.")?;
             store.reserve_paid_pass(&url, &terms).await?;
             json!(["pass", "buy", json!(terms).to_string()])
         }
-        "status" if store.allocation().paid_pass.is_none() => return Ok("{}".into()),
-        "status" => json!(["pass", "status"]),
-        "revoke" => json!(["pass", "revoke"]),
-        "record" => {
+        (true, "buy") => {
+            let terms = request.terms.ok_or("Review the relay terms first.")?;
+            store.stage_paid_pass_renewal(&url, &terms).await?;
+            json!(["pass", "buy", json!(terms).to_string()])
+        }
+        (false, "status")
+            if store
+                .allocation()
+                .paid_pass
+                .as_ref()
+                .is_none_or(|p| p.relay_locator.url != url) =>
+        {
+            return Ok("{}".into());
+        }
+        (true, "status")
+            if store
+                .pending_paid_pass()
+                .is_none_or(|p| p.pass.relay_locator.url != url) =>
+        {
+            return Ok("{}".into());
+        }
+        (_, "status") => json!(["pass", "status"]),
+        (false, "revoke") => json!(["pass", "revoke"]),
+        (false, "record") => {
             let machine = request.machine.ok_or("No machine selected.")?;
             let target = store
                 .poc_target(&machine)
@@ -58,16 +98,42 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
             }
             json!(["pass", "record", target.host])
         }
+        (true, "record") => {
+            let machine = request.machine.ok_or("No machine selected.")?;
+            let active_url = store
+                .allocation()
+                .paid_pass
+                .as_ref()
+                .map(|p| p.relay_locator.url.as_str())
+                .ok_or("No saved relay pass.")?;
+            let target = store
+                .poc_target(&machine)
+                .filter(|t| t.profile == "paid-v2" && t.relay == active_url)
+                .ok_or("Server does not use the active paid relay pass.")?;
+            json!(["pass", "record", target.host])
+        }
         _ => return Err("Unknown relay action.".into()),
     };
     continuation.check()?;
-    let pass = store
-        .allocation()
-        .paid_pass
-        .as_ref()
-        .filter(|p| p.relay_locator.url == url)
-        .ok_or("No pass for this relay.")?;
-    let key = store.relay_key().ok_or("Relay key unavailable.")?;
+    let (pass, key) = if request.renewal {
+        let pending = store
+            .pending_paid_pass()
+            .filter(|p| p.pass.relay_locator.url == url)
+            .ok_or("No pending pass renewal for this relay.")?;
+        let key = store
+            .pending_paid_pass_key()
+            .ok_or("Pending relay key unavailable.")?;
+        (&pending.pass, key)
+    } else {
+        let pass = store
+            .allocation()
+            .paid_pass
+            .as_ref()
+            .filter(|p| p.relay_locator.url == url)
+            .ok_or("No pass for this relay.")?;
+        let key = store.relay_key().ok_or("Relay key unavailable.")?;
+        (pass.as_ref(), key)
+    };
     let mut aux = [0u8; 32];
     getrandom::fill(&mut aux).map_err(|_| "Randomness unavailable.")?;
     let tags = json!([["relay", url], ["challenge", "pass-control-v1"], tag]);
@@ -80,40 +146,9 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
-pub fn relay_pass_reply(status: u16, input: String) -> Result<String, JsValue> {
-    let bad = "The relay response could not be verified.";
-    let v: Value = serde_json::from_str(&input).map_err(|_| bad)?;
-    let state = v["status"].as_str().ok_or(bad)?;
-    let result = match (status, state) {
-        (200, "none") | (402, "pending") => {
-            let terms: crate::allocation::PaidTerms =
-                serde_json::from_value(v["terms"].clone()).map_err(|_| bad)?;
-            if !terms.valid() {
-                return Err(bad.into());
-            }
-            if status == 402 {
-                let payment = json!({"id":v["id"],"data":{"lightning":v["invoice"]}});
-                let invoice = lnvps::lightning_invoice_terms(&payment).ok_or(bad)?;
-                if invoice.expires <= (js_sys::Date::now() / 1000.0) as u64
-                    || invoice.amount_millisats != terms.price_sat * 1000
-                {
-                    return Err(bad.into());
-                }
-                json!({"status":state,"terms":terms,"invoice":v["invoice"]})
-            } else {
-                json!({"status":state,"terms":terms})
-            }
-        }
-        (200, "active")
-            if v["expires"]
-                .as_u64()
-                .is_some_and(|t| t > (js_sys::Date::now() / 1000.0) as u64) =>
-        {
-            json!({"status":state,"remaining":v["remaining"].as_u64().ok_or(bad)?,"expires":v["expires"]})
-        }
-        (200, "revoked" | "expired" | "recorded") => json!({"status":state}),
-        _ => return Err(bad.into()),
-    };
+pub fn relay_pass_reply(op: String, status: u16, input: String) -> Result<String, JsValue> {
+    let result =
+        parse_relay_pass_reply(&op, status, &input, (js_sys::Date::now() / 1000.0) as u64)?;
     Ok(result.to_string())
 }
 

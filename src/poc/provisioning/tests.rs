@@ -1196,3 +1196,61 @@ fn provisioning_an_answered_catalogue_offers_exactly_the_approved_offer_before_a
     assert!(!Vendor::Lnvps.offers_exactly(&public(json!([])), false, &approved));
     assert!(!Vendor::Lnvps.offers_exactly(&json!({}), false, &approved));
 }
+
+#[test]
+fn relay_pass_reply_binds_status_variants_to_requested_operation() {
+    let now = 1_800_000_000u64;
+    let terms = json!({
+        "operator": "Example relay",
+        "price_sat": 100,
+        "length_secs": 86400,
+        "max_destinations": 4
+    });
+    let recorded = json!({"status": "recorded"}).to_string();
+    let none = json!({"status": "none", "terms": terms}).to_string();
+    let active = json!({"status": "active", "expires": now + 3600, "remaining": 2}).to_string();
+    let expired = json!({"status": "expired", "expires": now - 60, "remaining": 1}).to_string();
+    let revoked = json!({"status": "revoked"}).to_string();
+
+    // R6 review-6 P2: "recorded" is valid only for "record", never for "status" or "buy".
+    assert!(parse_relay_pass_reply("status", 200, &recorded, now).is_err());
+    assert!(parse_relay_pass_reply("buy", 200, &recorded, now).is_err());
+    assert!(parse_relay_pass_reply("revoke", 200, &recorded, now).is_err());
+    assert_eq!(
+        parse_relay_pass_reply("record", 200, &recorded, now).unwrap(),
+        json!({"status": "recorded"})
+    );
+
+    // "record" accepts only "recorded".
+    assert!(parse_relay_pass_reply("record", 200, &active, now).is_err());
+    assert!(parse_relay_pass_reply("record", 200, &none, now).is_err());
+    assert!(parse_relay_pass_reply("record", 200, &revoked, now).is_err());
+
+    // "none" is valid for "status", never for "buy".
+    assert_eq!(
+        parse_relay_pass_reply("status", 200, &none, now).unwrap()["status"],
+        "none"
+    );
+    assert!(parse_relay_pass_reply("buy", 200, &none, now).is_err());
+
+    // "active", "expired", and "revoked" validate for "status" and "buy", preserving expiry info.
+    assert_eq!(
+        parse_relay_pass_reply("status", 200, &active, now).unwrap(),
+        json!({"status": "active", "remaining": 2, "expires": now + 3600})
+    );
+    assert_eq!(
+        parse_relay_pass_reply("buy", 200, &active, now).unwrap()["remaining"],
+        2
+    );
+    assert_eq!(
+        parse_relay_pass_reply("status", 200, &expired, now).unwrap(),
+        json!({"status": "expired", "expires": now - 60, "remaining": 1})
+    );
+    assert_eq!(
+        parse_relay_pass_reply("revoke", 200, &revoked, now).unwrap(),
+        json!({"status": "revoked"})
+    );
+    // An active reply with a non-future expiry is rejected.
+    let stale_active = json!({"status": "active", "expires": now, "remaining": 2}).to_string();
+    assert!(parse_relay_pass_reply("status", 200, &stale_active, now).is_err());
+}

@@ -152,6 +152,14 @@ pub mod held;
 pub mod history_bench;
 pub(crate) mod inference;
 mod output;
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        dead_code,
+        reason = "paid-pass renewal actions are driven by the dedicated browser worker"
+    )
+)]
+pub(crate) mod paid_pass;
 pub mod poc;
 pub mod poc_targets;
 #[cfg_attr(
@@ -369,6 +377,8 @@ pub(crate) enum Event {
     Held(held::Record),
     /// Re-pairing, key rotation and device revocation on saved servers.
     Devices(devices::Record),
+    /// Staged renewal and domain rollover of a paid relay pass.
+    PaidPass(paid_pass::Record),
 }
 
 impl Drop for Event {
@@ -542,6 +552,7 @@ pub struct Store<S> {
     utility: utility::State,
     held: held::State,
     devices: devices::State,
+    paid_pass: paid_pass::State,
     /// The targets a restore brought back, by machine name.
     restored_targets: std::collections::BTreeSet<String>,
     procurement: Option<provisioning::Purchase>,
@@ -765,6 +776,7 @@ impl<S: Storage> Store<S> {
             utility: Default::default(),
             held: Default::default(),
             devices: Default::default(),
+            paid_pass: Default::default(),
             restored_targets: Default::default(),
             procurement: None,
             procurement_recovery: Default::default(),
@@ -2270,6 +2282,9 @@ impl<S: Storage> Store<S> {
                     .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::Devices(record)) => self
                     .replay_devices(record)
+                    .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
+                (_, Event::PaidPass(record)) => self
+                    .replay_paid_pass(record)
                     .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::Exposure(exposure) | Event::PocCreditExposure(exposure)) => {
                     if matches!(event, Event::PocCreditExposure(_))

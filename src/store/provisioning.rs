@@ -60,6 +60,9 @@ fn stopped_message(p: &Purchase, stage: StopStage, entered: bool) -> String {
                 )
             }
         }
+        StopStage::UnpaidOrder => {
+            "Stopped: unpaid order cancelled before any server was created. Nothing was ordered or charged. You can start over.".into()
+        }
         StopStage::FirstContact => {
             let vm =
                 p.vm.as_ref()
@@ -247,6 +250,9 @@ pub enum StopStage {
     /// A paid machine whose published host key never arrived inside the wait: the operator
     /// archives the purchase so another can start. Nothing is read or changed at the provider.
     FirstContact,
+    /// An approved order cancelled before any machine-creation request or invoice was ever sent.
+    /// Nothing was ordered at the provider and nothing was charged.
+    UnpaidOrder,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1068,10 +1074,22 @@ impl<S: Storage> Store<S> {
                 .iter()
                 .chain(self.procurement.iter())
                 .all(|p| {
-                    p.target
-                        .as_ref()
-                        .is_some_and(|target| self.poc_target(&p.machine) == Some(target))
-                        && self.poc_target_matches_identity(&p.machine, &p.identity)
+                    p.target.as_ref().is_some_and(|target| {
+                        self.poc_target(&p.machine).is_some_and(|current| {
+                            current == target
+                                || (target.profile == "paid-v2"
+                                    && current.profile == "paid-v2"
+                                    && self.allocation().paid_pass.as_ref().is_some_and(|pass| {
+                                        pass.relay_locator.url == current.relay
+                                    })
+                                    && current.machine == target.machine
+                                    && current.host == target.host
+                                    && current.port == target.port
+                                    && current.user == target.user
+                                    && current.elevation == target.elevation
+                                    && current.pin == target.pin)
+                        })
+                    }) && self.poc_target_matches_identity(&p.machine, &p.identity)
                 })
             && self
                 .dispatch
@@ -1275,6 +1293,15 @@ impl<S: Storage> Store<S> {
                 json!(deadline.map_or(0, |nanos| nanos.div_ceil(NANOS_PER_MILLI)));
         }
         view["stop_after"] = json!(stop_after(p).filter(|_| p.vm.is_none()));
+        view["can_cancel_unpaid"] = json!(
+            p.create.is_none()
+                && p.vm.is_none()
+                && p.invoice.is_none()
+                && p.payment.is_none()
+                && p.paid_at.is_none()
+                && p.target.is_none()
+                && p.invoice_recovery_block.is_none()
+        );
         view
     }
     pub(crate) async fn procurement_catalogue(
@@ -1769,12 +1796,27 @@ impl<S: Storage> Store<S> {
             Record::PurchaseStopped(stop) => {
                 if p.target.is_some()
                     || p.invoice_recovery_block.is_some()
-                    || (stop.stage != StopStage::FirstContact
+                    || (!matches!(stop.stage, StopStage::FirstContact | StopStage::UnpaidOrder)
                         && !(200..300).contains(&stop.read_status))
                 {
                     return Err(REFUSED.into());
                 }
                 match stop.stage {
+                    StopStage::UnpaidOrder => {
+                        // Strict refusal if any server creation, VM, invoice, payment, or handoff exists.
+                        if stop.read_status != 0
+                            || !stop.failing_ids.is_empty()
+                            || !stop.history.is_empty()
+                            || p.create.is_some()
+                            || p.vm.is_some()
+                            || p.invoice.is_some()
+                            || p.payment.is_some()
+                            || p.paid_at.is_some()
+                            || p.target.is_some()
+                        {
+                            return Err(REFUSED.into());
+                        }
+                    }
                     StopStage::FirstContact => {
                         // No provider read backs this stop: the wait is the page's own clock.
                         if stop.read_status != 0
@@ -2865,6 +2907,17 @@ impl<S: Storage> Store<S> {
                     .await?;
                 let history = initial_history(&p, &value)?;
                 self.offer_payment_stop(history, status, checked_at)?;
+            }
+            StopStage::UnpaidOrder => {
+                return self
+                    .procurement_commit(Record::PurchaseStopped(Stopped {
+                        checked_at: api.now(),
+                        stage: StopStage::UnpaidOrder,
+                        read_status: 0,
+                        failing_ids: Vec::new(),
+                        history: Vec::new(),
+                    }))
+                    .await;
             }
             StopStage::FirstContact => {
                 return self
