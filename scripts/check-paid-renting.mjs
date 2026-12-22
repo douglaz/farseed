@@ -137,7 +137,23 @@ if (process.argv.length > 2) {
   const approval = built.slice(built.indexOf("$('provider-approval-form').addEventListener"),
     built.indexOf("$('provider-email-form').addEventListener"));
   const render = built.slice(built.indexOf('const renderProvider ='), built.indexOf("$('provider-key-form').addEventListener"));
-  vm.runInContext(passControls(built) + render + '\nthis.renderProvider = renderProvider;\n' + approval, page);
+  // The worker start, failure and Retry paths, with the page around them stubbed.
+  const restart = built.slice(built.indexOf('\nconst start = '), built.indexOf("el('m10-reload').addEventListener"))
+    .replace('import.meta.url', "'https://page.example/'");
+  const workers = [];
+  Object.assign(page, {URL, firstStart: false, stallTimer: undefined, unlockPageMarks: null, heldReleasing: new Set(),
+    goalOutcomes: new Map(), defaultsReady: {then() {}}, crypto: {randomUUID: () => 'incarnation'},
+    loadRetry: {addEventListener(event, fn) { this[event] = fn; }}, deploymentUsesRelayKey: false, deploymentRelay: undefined,
+    Worker: function () {
+      workers.push(this);
+      this.terminate = noop;
+      this.postMessage = data => requests.push(data.request?.relay_pass);
+    },
+    clearDetails: noop, resetPageAggregate: noop, dropRecovery: noop, setLoadingText: noop, show: noop, render: noop,
+    watchStall: noop, clearWords: noop});
+  page.workspace.workerChanged = noop;
+  vm.runInContext(passControls(built) + render + '\nthis.renderProvider = renderProvider;\n' + approval
+    + restart + '\nthis.start = start;\n', page);
   const submit = () => $('provider-approval-form').submit({preventDefault() {}});
   const active = {status: 'active', remaining: 1, expires: Date.now() / 1000 + 60};
   // TRU-A2: the project route names its operator and the limits of a compiled address.
@@ -263,6 +279,92 @@ if (process.argv.length > 2) {
       page.receivePass(status.id, active);
       page.renderProvider(report, true);
       projectDisclosed('a later report');
+      submit();
+      assert.equal(approvals[0].approval.relay, expectedUrl);
+    } else if (scenario === 'same-url-manual-renewal') {
+      // A manual purchase on the compiled address, with no saved paid pass, reopens as manual.
+      report.provider_configuration = {paid_relay: null};
+      const renewal = {phase: 'terms_changed', origin: 'https://provider.example/', machine: 'saved',
+        relay: expectedUrl, class_answer: 'no', selection: {offer: {}, image: {}, charge: {}}};
+      report.procurement = renewal;
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'manual', 'the fresh project default is no choice');
+      assert.equal($('pass-mode').disabled, true);
+      assert.equal($('provider-relay').value, expectedUrl);
+      submit();
+      assert.equal(approvals[0].approval.relay, expectedUrl);
+      assert.equal(requests.length, 0, 'a manual reapproval asks for no paid pass');
+      // Choosing the project route does not claim a purchase that saved no paid pass.
+      page.resetRelaySession();
+      report.procurement = {};
+      page.renderProvider(report, true);
+      $('pass-mode').value = 'publisher';
+      $('pass-mode').change();
+      report.procurement = renewal;
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'manual', 'a project choice needs the saved pass');
+      // A pass saved after the route was set, with no project choice in this unlock, reopens as direct.
+      page.resetRelaySession();
+      report.procurement = {};
+      page.renderProvider(report, true);
+      report.provider_configuration = {paid_relay: expectedUrl};
+      report.procurement = renewal;
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'direct', 'a saved pass without a project choice reopens as direct');
+    } else if (scenario === 'ordered-project-renewal') {
+      // Ordering through the project route is a choice: its terms reapproval keeps the route.
+      report.provider_configuration = {paid_relay: null};
+      report.procurement = {origin: 'https://provider.example/', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      page.receivePass(requests.at(-1).id, active);
+      submit();
+      assert.equal(approvals[0].approval.relay, expectedUrl);
+      report.provider_configuration = {paid_relay: expectedUrl};
+      report.procurement = {phase: 'terms_changed', origin: 'https://provider.example/', machine: 'saved',
+        relay: expectedUrl, class_answer: 'no', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      projectDisclosed('terms reapproval after a project order');
+    } else if (scenario === 'retry-unlock') {
+      report.provider_configuration = {paid_relay: expectedUrl};
+      page.start();
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'direct');
+      $('pass-mode').value = 'manual';
+      $('pass-mode').change();
+      $('provider-relay').value = url;
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'manual', 'the chosen route holds within the unlock');
+      workers.at(-1).onerror({message: 'the worker stopped'});
+      page.loadRetry.click();
+      assert.equal(workers.length, 2);
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'direct', 'Retry and unlock restore the saved route');
+      assert.equal($('provider-relay').value, expectedUrl);
+      assert.equal(requests.at(-1).request.url, expectedUrl);
+    } else if (scenario === 'capacity-timeout') {
+      report.provider_selection_reviewed = true;
+      report.procurement = {origin: 'https://provider.example/', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      page.receivePass(requests.at(-1).id, active);
+      report.procurement = {...purchase, relay: expectedUrl, origin: 'https://provider.example/',
+        selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      page.receivePass(requests.at(-1).id, {status: 'recorded'});
+      assert.equal(requests.at(-1).request.op, 'status');
+      timer();
+      orderHeld(true, 'a capacity timeout keeps the hold');
+      assert.equal($('pass-retry').hidden, false);
+      submit();
+      assert.equal(approvals.length, 0);
+      for (const [reply, when] of [[{status: 'unavailable'}, 'an unavailable relay'], [{status: 'none', terms}, 'a different operator']]) {
+        $('pass-retry').click();
+        page.receivePass(requests.at(-1).id, reply);
+        orderHeld(true, when + ' keeps the hold');
+        assert.equal($('pass-retry').hidden, false, when);
+      }
+      $('pass-retry').click();
+      page.receivePass(requests.at(-1).id, active);
+      orderHeld(false, 'an answer from the relay releases the hold');
       submit();
       assert.equal(approvals[0].approval.relay, expectedUrl);
     } else if (scenario === 'project-handover' || scenario === 'handover-hold') {

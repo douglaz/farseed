@@ -3674,6 +3674,8 @@ let recordedHandover;
 let pendingHandover;
 let handoverTimer;
 let relayRouteSet = false;
+// The holder picked the project route in this unlock, by selecting it or ordering through it.
+let projectChosen = false;
 let relayDraft;
 let capacityHold;
 let orderBlocked = true;
@@ -3733,14 +3735,15 @@ function receivePass(id, value) {
   }
   if (id !== passState.id || passUrl() !== passState.url || !paidPass()) return;
   clearTimeout(passTimer);
-  if (capacityHold === passState.url) capacityHold = undefined;
-  showApprovalHold();
   let {status, terms, invoice} = value;
   const operatorMismatch = projectPass() && ['none', 'pending'].includes(status) && terms?.operator !== publisherRelay.operator;
   if (operatorMismatch) {
     status = 'unavailable';
     invoice = undefined;
   }
+  // Only an answer from the relay itself reports its capacity.
+  if (status !== 'unavailable' && capacityHold === passState.url) capacityHold = undefined;
+  showApprovalHold();
   passState = {...passState, id: null, busy: false, status, terms, expires: value.expires};
   const output = $('pass-text');
   $('pass-buy').hidden = status !== 'none';
@@ -3803,8 +3806,23 @@ function showPass(quotePublisher = true) {
     if ((!projectPass() || quotePublisher) && !passState.busy && passUrl() && !passState.status) sendPass('status');
   }
 }
+// A new unlock, or a replaced worker, starts again from the saved route and drops relay work in flight.
+function resetRelaySession() {
+  clearPass();
+  clearTimeout(handoverTimer);
+  pendingHandover = undefined;
+  capacityHold = undefined;
+  recordedHandover = undefined;
+  relayDraft = undefined;
+  relayRouteSet = false;
+  projectChosen = false;
+  $('pass-progress').textContent = $('pass-operator').textContent = '';
+  $('pass-mode').value = deploymentUsesRelayKey || (deploymentRelay && !publisherRelay) ? 'manual' : 'publisher';
+  $('pass-hold').hidden = true;
+}
 $('pass-mode').addEventListener('change', () => {
   relayRouteSet = true;
+  projectChosen = passMode() === 'publisher';
   clearPass();
   if (passMode() !== 'publisher') el('m2-purchase-technical').open = true;
   showPass();
@@ -3918,7 +3936,9 @@ const renderProvider = (store, enabled) => {
       relayDraft = {mode: passMode(), url: $('provider-relay').value};
       clearPass();
     }
-    const project = relayDraft.mode === 'publisher' && publisherRelay !== null && purchase.relay === publisherRelay.url;
+    // The project route stays only for its own saved pass, chosen in this unlock. A fresh page default is no choice.
+    const project = projectChosen && relayDraft.mode === 'publisher' && publisherRelay !== null
+      && saved === purchase.relay && purchase.relay === publisherRelay.url;
     $('pass-mode').value = project ? 'publisher' : saved === purchase.relay ? 'direct' : 'manual';
     $('provider-machine').value = purchase.machine;
     $('provider-relay').value = purchase.relay;
@@ -4216,6 +4236,7 @@ $('provider-approval-form').addEventListener('submit', event => {
     if (!passState.busy) sendPass('status');
     return;
   }
+  if (projectPass()) projectChosen = true;
   workspace.approvePurchase($('provider-machine').value);
   providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: renewalRelay ?? passUrl(), class_answer: $('provider-class').value, approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
 });
@@ -4578,6 +4599,7 @@ const start = ({quiet = false} = {}) => {
   clearTimeout(stallTimer);
   loadRetry.hidden = true;
   if (!quiet) {
+    resetRelaySession();
     dropRecovery();
     $('loading').hidden = false;
     setLoadingText('Loading the app…');
@@ -4845,15 +4867,7 @@ el('m10-reload').addEventListener('click', () => location.reload());
 // Retirement acknowledges only after a begun append and secret disposal finish.
 const RETIRE_EXPLANATION_MS = 5000;
 const lock = () => {
-  clearPass();
-  clearTimeout(handoverTimer);
-  pendingHandover = undefined;
-  capacityHold = undefined;
-  recordedHandover = undefined;
-  relayDraft = undefined;
-  relayRouteSet = false;
-  $('pass-progress').textContent = $('pass-operator').textContent = '';
-  $('pass-mode').value = deploymentUsesRelayKey || (deploymentRelay && !publisherRelay) ? 'manual' : 'publisher';
+  resetRelaySession();
   const previous = worker;
   if (!previous) return;
   worker = undefined;
