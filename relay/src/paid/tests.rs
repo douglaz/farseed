@@ -13,8 +13,7 @@ impl Invoices for Lab {
         Ok(self.0.load(Ordering::Relaxed).then(auth::now))
     }
 }
-#[tokio::test]
-async fn purchase_refusals_and_revocation() {
+fn fixture() -> Settings {
     let dir = std::env::temp_dir().join(auth::challenge());
     std::fs::create_dir(&dir).unwrap();
     let cfg = Settings {
@@ -34,6 +33,12 @@ async fn purchase_refusals_and_revocation() {
             .to_string(),
     )
     .unwrap();
+    cfg
+}
+
+#[tokio::test]
+async fn purchase_refusals_and_revocation() {
+    let cfg = fixture();
     let relay = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
     let key = auth::Secret::generate();
     let pk = key.public_hex();
@@ -107,7 +112,7 @@ async fn purchase_refusals_and_revocation() {
     assert!(relay.action(URL, record.clone()).await.is_err());
     drop(relay);
     // An interrupted replacement is not authoritative. Reopen the last commit.
-    std::fs::write(dir.join("passes.new"), "{").unwrap();
+    std::fs::write(cfg.state_dir.join("passes.new"), "{").unwrap();
     let relay = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
     assert_eq!(
         relay
@@ -128,5 +133,20 @@ async fn purchase_refusals_and_revocation() {
         Err(Refusal::Pace)
     );
     drop(relay);
-    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(cfg.state_dir).unwrap();
+}
+
+#[tokio::test]
+async fn uncertain_commit_withholds_invoice_on_retry() {
+    let cfg = fixture();
+    let mut relay = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
+    // The replacement can be written and renamed, but syncing this descriptor fails.
+    relay.directory = File::open("/dev/null").unwrap();
+    let key = auth::Secret::generate();
+    let terms = relay.terms().to_string();
+    let buy = key.auth(URL, "pass-control-v1", vec!["pass", "buy", &terms]);
+    assert!(relay.action(URL, buy.clone()).await.is_err());
+    assert!(relay.action(URL, buy).await.is_err());
+    drop(relay);
+    std::fs::remove_dir_all(cfg.state_dir).unwrap();
 }
