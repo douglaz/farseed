@@ -352,7 +352,8 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         out, _ = self.finish(self.start())
         self.assertIn('Publisher relay locator: included', out)
         subprocess.run([*check, url, operator], check=True)
-        for scenario in ('saved-direct', 'manual-renewal', 'deployment-key', 'handover'):
+        for scenario in ('saved-direct', 'manual-renewal', 'deployment-key', 'handover',
+                         'saved-with-deployment-key', 'handover-capacity'):
             with self.subTest(scenario=scenario):
                 subprocess.run([*check, url, operator, scenario], check=True)
         configured = built.read_bytes()

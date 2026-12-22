@@ -1617,9 +1617,19 @@ impl<S: Storage> Store<S> {
             if protocol::provider_origin(&p.origin)? != p.origin {
                 return Err(REFUSED.into());
             }
+            let valid_relay = if self
+                .allocation()
+                .paid_pass
+                .as_ref()
+                .is_some_and(|pass| pass.relay_locator.url == p.relay)
+            {
+                crate::poc::targets::paid_origin(&p.relay)
+            } else {
+                crate::poc::targets::valid_relay(&p.relay)
+            };
             if p.account.len() != 64
                 || !p.account.bytes().all(|b| b.is_ascii_hexdigit())
-                || !crate::poc::targets::valid_relay(&p.relay)
+                || !valid_relay
                 || p.machine.is_empty()
                 || p.machine.len() > 64
                 || !p.machine.as_bytes()[0].is_ascii_alphanumeric()

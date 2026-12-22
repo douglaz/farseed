@@ -75,7 +75,8 @@ assert.equal(messages[2].request.op, 'record');
 assert.ok(!('host' in messages[2].request));
 context.receivePass(messages[2].id, {status: 'recorded'});
 context.recordHandover(purchase);
-assert.equal(messages.length, 3);
+assert.equal(messages.length, 4);
+assert.equal(messages[3].request.op, 'status');
 
 // A durable allocation changes the set of secrets the page must be checked
 // against. Even a lost invoice response needs a publication with the new stamp.
@@ -115,11 +116,13 @@ if (process.argv.length > 2) {
   const built = readFileSync(boot, 'utf8');
   const approvals = [];
   const requests = [];
+  let timer;
   elements.clear();
   // This is the HTML default for a fresh page.
   assert.match(html, /<select id="tau-pass-mode">\s*<option value="publisher">/);
   const noop = () => {};
   const page = vm.createContext({...context, structuredClone, Option: function () {},
+    setTimeout: callback => { timer = callback; }, clearTimeout: () => { timer = undefined; },
     providerSelectionDirty: false, providerConfigured: true, providerCompletedMachine: null,
     providerReviewToken: null, providerMachineTyped: false, providerCatalogue: null, defaultsFailed: false,
     providerStopStage: null,
@@ -172,6 +175,42 @@ if (process.argv.length > 2) {
       submit();
       assert.equal(approvals[0].approval.relay, url);
       assert.equal(requests.length, 0);
+    } else if (scenario === 'saved-with-deployment-key') {
+      report.provider_configuration = {paid_relay: expectedUrl, relay_deployed: true};
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'direct');
+      assert.equal($('pass-mode').disabled, false);
+      report.procurement = {phase: 'terms_changed', origin: 'https://provider.example/', machine: 'saved',
+        relay: expectedUrl, class_answer: 'no', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'direct');
+      assert.equal(requests.at(-1).request.url, expectedUrl);
+      page.receivePass(requests.at(-1).id, {status: 'active', remaining: 1, expires: Date.now() / 1000 + 60});
+      submit();
+      assert.equal(approvals[0].approval.relay, expectedUrl);
+    } else if (scenario === 'handover-capacity') {
+      page.showPass();
+      const active = {status: 'active', remaining: 1, expires: Date.now() / 1000 + 60};
+      page.receivePass(requests.at(-1).id, active);
+      assert.equal(page.hasRelayCoverage(expectedUrl), true);
+      const saved = {...purchase, relay: expectedUrl};
+      page.recordHandover(saved);
+      const record = requests.at(-1);
+      assert.equal(record.request.op, 'record');
+      submit();
+      assert.equal(approvals.length, 0, 'no order while the last slot is being registered');
+      assert.equal(page.hasRelayCoverage(expectedUrl), false, 'registration invalidates the previous status');
+      assert.equal(requests.at(-1), record, 'wait for registration before refreshing capacity');
+      page.receivePass(record.id, {status: 'recorded'});
+      const status = requests.at(-1);
+      assert.equal(status.request.op, 'status');
+      assert.equal(status.request.url, expectedUrl);
+      submit();
+      assert.equal(approvals.length, 0, 'no order until fresh capacity arrives');
+      page.receivePass(status.id, {...active, remaining: 0});
+      submit();
+      assert.equal(approvals.length, 0, 'no order after consuming the last slot');
+      assert.equal($('pass-mode').value, 'publisher');
     } else if (scenario === 'handover') {
       $('pass-mode').value = 'manual';
       $('provider-relay').value = expectedUrl;
@@ -218,6 +257,11 @@ if (process.argv.length > 2) {
       $('pass-buy').click();
       assert.equal(requests.at(-1).request.url, expectedUrl);
       assert.equal(requests.at(-1).request.op, 'buy');
+      page.receivePass(requests.at(-1).id, {...pending, terms: {...terms, operator: expectedOperator}});
+      assert.equal($('pass-wallet').hidden, false);
+      assert.equal($('pass-wallet').href, 'lightning:' + pending.invoice);
+      timer();
+      assert.equal(requests.at(-1).request.op, 'status');
       page.receivePass(requests.at(-1).id, {status: 'active', remaining: 3, expires: Date.now() / 1000 + 60});
       $('provider-approval-form').submit({preventDefault() {}});
       assert.equal(approvals[0].approval.relay, expectedUrl);

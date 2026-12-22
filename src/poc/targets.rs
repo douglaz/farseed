@@ -83,12 +83,9 @@ fn host(value: &str) -> bool {
         })
 }
 
-/// A WIR-14 origin or a legacy WSS relay base with an optional path.
+/// A deliberately narrow WSS URL grammar: DNS/IPv4 authority, optional numeric port and path.
+/// It excludes user information, query, fragment, escapes and dot segments.
 pub fn valid_relay(value: &str) -> bool {
-    valid_legacy_relay(value) || paid_origin(value)
-}
-
-fn valid_legacy_relay(value: &str) -> bool {
     let Some(rest) = value.strip_prefix("wss://") else {
         return false;
     };
@@ -128,7 +125,12 @@ impl TargetRecord {
         if !token(&self.machine, 64) {
             return Err("invalid machine name".into());
         }
-        if !valid_relay(&self.relay) {
+        let valid_relay = if self.profile == "paid-v2" {
+            paid_origin(&self.relay)
+        } else {
+            valid_relay(&self.relay)
+        };
+        if !valid_relay {
             return Err("invalid relay URL; use wss with a trailing slash".into());
         }
         if !token(&self.profile, 32) {
@@ -158,7 +160,7 @@ impl TargetRecord {
     /// Admission occurs before the transport may contact a relay.
     pub fn relay_url(&self) -> Result<String, String> {
         self.validate()?;
-        if self.profile == "paid-v2" && paid_origin(&self.relay) {
+        if self.profile == "paid-v2" {
             return Ok(format!("{}v2/tcp/{}/{}", self.relay, self.host, self.port));
         }
         if self.profile != "v1" {
@@ -334,10 +336,20 @@ mod tests {
             "wss://relay.invalid/#x",
             "wss://relay.invalid/../",
             "wss://relay.invalid/%2f/",
+            "wss://relay.invalid:0/",
             "wss://relay.invalid:65536/",
             "wss://relay.invalid\\evil/",
         ] {
             assert!(!valid_relay(bad), "{bad}");
+            assert!(
+                TargetRecord {
+                    relay: bad.into(),
+                    ..record.clone()
+                }
+                .validate()
+                .is_err(),
+                "{bad}"
+            );
         }
         for field in ["machine", "host", "user", "pin", "port"] {
             let mut bad = record.clone();

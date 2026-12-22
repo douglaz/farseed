@@ -3690,9 +3690,9 @@ function clearPass() {
   $('pass-buy').hidden = $('pass-retry').hidden = true;
 }
 function sendPass(op, extra = {}) {
-  clearTimeout(passTimer);
   const url = passUrl();
-  if (!worker || document.hidden || !paidPass() || !url) return;
+  if (!worker || document.hidden || !paidPass() || !url || pendingHandover?.relay === url) return;
+  clearTimeout(passTimer);
   const id = ++passSequence;
   passState = {...passState, op, url, id, busy: true};
   $('pass-buy').disabled = true;
@@ -3703,7 +3703,7 @@ function sendPass(op, extra = {}) {
 function receivePass(id, value) {
   if (id === pendingHandover?.id) {
     clearTimeout(handoverTimer);
-    const {machine} = pendingHandover;
+    const {machine, relay} = pendingHandover;
     pendingHandover = undefined;
     if (value.status === 'recorded') {
       recordedHandover = machine;
@@ -3712,6 +3712,7 @@ function receivePass(id, value) {
       $('pass-progress').textContent = 'Waiting for relay access. A private or excluded address cannot be reached.';
       handoverTimer = setTimeout(() => recordHandover(renderedReport?.procurement), 10000);
     }
+    if (passUrl() === relay) sendPass('status');
     return;
   }
   if (id !== passState.id || passUrl() !== passState.url || !paidPass()) return;
@@ -3762,7 +3763,8 @@ function recordHandover(purchase) {
   if (!relay || recordedHandover === machine || pendingHandover) return;
   clearTimeout(handoverTimer);
   const id = ++passSequence;
-  pendingHandover = {id, machine};
+  pendingHandover = {id, machine, relay};
+  if (passState.url === relay) clearPass();
   $('pass-progress').textContent = 'Recording the provider address with the relay…';
   worker.postMessage({relay_pass: {id, request: {url: relay, op: 'record', machine}}});
   handoverTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
@@ -3888,7 +3890,7 @@ const renderProvider = (store, enabled) => {
       relayDraft = {mode: passMode(), url: $('provider-relay').value};
       clearPass();
     }
-    $('pass-mode').value = saved === purchase.relay && !deployed ? 'direct' : 'manual';
+    $('pass-mode').value = saved === purchase.relay ? 'direct' : 'manual';
     $('provider-machine').value = purchase.machine;
     $('provider-relay').value = purchase.relay;
     $('provider-class').value = purchase.class_answer;
@@ -3898,7 +3900,7 @@ const renderProvider = (store, enabled) => {
     relayDraft = undefined;
     clearPass();
   }
-  $('pass-mode').disabled = renewal || deployed;
+  $('pass-mode').disabled = renewal || (deployed && !saved);
   if (store.provider_catalogue) {
     const previousOffer = $('provider-offer').value;
     const previousImage = $('provider-image').value;
@@ -4144,7 +4146,7 @@ const renderProvider = (store, enabled) => {
   $('provider-invoice').classList.toggle('primary', canInvoice);
   $('provider-invoice').disabled = !enabled || !canInvoice;
   if (store.state === 'unlocked') {
-    if (!renewal && deployed) $('pass-mode').value = 'manual';
+    if (!renewal && deployed && !saved) $('pass-mode').value = 'manual';
     else if (!renewal && saved && !relayModeChosen && !passState.url) {
       $('pass-mode').value = 'direct';
       $('provider-relay').value = saved;
@@ -4177,6 +4179,7 @@ $('provider-approval-form').addEventListener('submit', event => {
   event.preventDefault(); if (providerSelectionDirty) return;
   const purchase = renderedReport?.procurement;
   const renewalRelay = purchase?.phase === 'terms_changed' ? purchase.relay : undefined;
+  if (pendingHandover && pendingHandover.relay === (renewalRelay ?? passUrl())) return;
   if (passMode() === 'publisher' && !projectPass()) {
     $('pass-missing').hidden = false;
     return;

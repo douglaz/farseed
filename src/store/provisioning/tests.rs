@@ -1302,6 +1302,46 @@ fn approval() -> Approval {
 }
 
 #[test]
+fn provisioning_relay_approval_uses_the_saved_paid_locator() {
+    let mut store = ready();
+    let mut api = Fixture::new(false);
+    block_on(store.procurement_select(
+        &mut api,
+        Choice {
+            offer_id: 1,
+            image_id: 3,
+            resources: None,
+        },
+    ))
+    .unwrap();
+    for relay in ["wss://relay.invalid:0/", "wss://[2001:db8::1]:8443/"] {
+        let approval = Approval {
+            relay: relay.into(),
+            ..approval()
+        };
+        assert!(
+            block_on(store.procurement_approve(&mut api, approval)).is_err(),
+            "{relay}"
+        );
+    }
+
+    let relay = "wss://[2001:db8::1]:8443/";
+    let terms = crate::allocation::PaidTerms {
+        operator: "Example relay".into(),
+        price_sat: 100,
+        length_secs: 86400,
+        max_destinations: 1,
+    };
+    block_on(store.reserve_paid_pass(relay, &terms)).unwrap();
+    let approval = Approval {
+        relay: relay.into(),
+        ..approval()
+    };
+    block_on(store.procurement_approve(&mut api, approval)).unwrap();
+    assert_eq!(store.procurement.as_ref().unwrap().relay, relay);
+}
+
+#[test]
 fn provisioning_delayed_fixed_and_custom_terms_require_same_identity_reapproval_across_reload() {
     for custom in [false, true] {
         for reload in [false, true] {

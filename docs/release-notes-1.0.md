@@ -76,7 +76,8 @@ limit stated, including checks accepted for local verification with a prerequisi
 | twr-1bq4h | P1 | Accepted, with the limit stated | `pair-machine.sh --authorize` appends to `authorized_keys` in place, so a write that fails part way (a full disk) can leave a partial line. Limit: a partial line that keeps the whole key but loses part of its comment can still let that key sign in. After a failed pairing write, inspect `authorized_keys`, remove any partial line by hand and run the pairing again. |
 | twr-mby4n | P1 | Accepted, with the limit stated | **Revoke** acts on its own server and removes only the Farseed lines shown there under that label. Limit: "removed" covers those lines only; an untagged copy of the key, or a line under another label, still lets it in. |
 | twr-7wmca | P1 | Accepted, with the limit stated | The vault journal format number did not change when paid passes were added. Limit: a vault in which a paid pass was bought after 1.0.0 cannot be opened by 1.0.0; downgrading it is not supported. |
-| twr-3gwlr | P1 | Accepted for local verification only | The fixed-locator rental uses direct paid-pass Restore. Restore of publisher locators must preserve the validated announcement and block use until the app supports that locator. |
+| twr-3gwlr | P1 | Accepted for local verification only | The fixed-locator rental uses a direct paid pass. Restore of publisher locators must validate and merge their retained announcements, preserve them on re-export, and block relay contact in a fixed build. |
+| twr-cyb27 | P1 | Accepted for local verification only | The fixed-locator rental uses the compiled canonical address. Review must normalize new direct input, and Restore must preserve historical direct locator text while blocking relay contact pending correction. |
 
 Two P0 items are open: `twr-t1rrv`, in a provider path Farseed cannot reach, and `twr-oqhad`, a
 remaining case of a key-list check that 1.0.0 did not have at all.
