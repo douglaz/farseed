@@ -476,7 +476,8 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         other.mkdir()
         for name in ('scripts', 'www'):
             shutil.copytree(self.root / name, other / name, symlinks=True)
-        shutil.copyfile(self.root / 'Cargo.lock', other / 'Cargo.lock')
+        for name in ('Cargo.lock', 'spec-tree.sha256'):
+            shutil.copyfile(self.root / name, other / name)
         child = subprocess.Popen(['bash', 'scripts/build-web.sh', 'served'], cwd=other,
                                  env=self.env | {'CARGO_TARGET_DIR': str(self.root / 'shared')},
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
