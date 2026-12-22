@@ -19,8 +19,9 @@ Usage: sh pair-machine.sh [--host NAME] [--port N] [--user LOGIN] [--host-key FI
   --host-key   Ed25519 public host key (.pub)
   --relay      your self-hosted relay (see docs/open-relay.md)
   --target     for a machine behind NAT: the name its connector holds on --relay, such as home-lab:22
-  --authorize  the line Farseed shows: adds this phone's key for the current login
-  --check      read-only: checks this server and prints a farseed-diag-v1: code
+  --authorize  the line Farseed shows: adds this phone's key for the current login. Needs flock
+               (util-linux), and ~/.ssh/authorized_keys must be a regular file, not a link
+  --check     read-only: checks this server and prints a farseed-diag-v1: code
   --ca-file    with --check: the certificate authority of a relay with a private certificate
 EOF
 }

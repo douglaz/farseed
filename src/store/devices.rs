@@ -1,10 +1,10 @@
 //! A server's connection and this vault's key on it: re-pairing a reinstalled server, rotating
-//! this device's key on one server, and revocations waiting for an unreachable server.
+//! this device's key on one server, and the revocations 1.0.0 left waiting for a server.
 use super::*;
-use crate::poc::devices::{Access, PublicKey};
+use crate::poc::devices::{Access, Listing, MISTAGGED, PublicKey};
 use crate::poc::targets::TargetRecord;
 use crate::store::utility::Plan;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -24,16 +24,9 @@ pub enum Record {
     RotateEnd { machine: String },
     /// Given up before the switch: the old key stays in use.
     RotateAbandon { machine: String },
-    /// A device's lines wait for this server to be reachable again. `keys` are the fingerprints
-    /// the operator saw under the label there when approving; a record without them (1.0.0, or
-    /// a server not shown then) removes nothing on its own, since a line under the label may
-    /// belong to a device enrolled later.
-    RevokePending {
-        machine: String,
-        label: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        keys: Option<Vec<String>>,
-    },
+    /// A device's lines waited for this server to be reachable again. Only 1.0.0 wrote it: this
+    /// build shows it and never runs it, since it names no keys, only the label.
+    RevokePending { machine: String, label: String },
     /// The device's lines are gone from the server, read back.
     RevokeDone { machine: String, label: String },
 }
@@ -50,7 +43,7 @@ pub(super) struct State {
     rotations: BTreeMap<String, Rotating>,
     /// A server's client key once a rotation switched it; absent, the enrolled machine identity.
     active: BTreeMap<String, Identity>,
-    revocations: BTreeMap<(String, String), Option<Vec<String>>>,
+    revocations: BTreeSet<(String, String)>,
 }
 
 pub const BUSY: &str = "End the work session on this server, and let its open step finish, first.";
@@ -141,12 +134,26 @@ impl<S: Storage> Store<S> {
     }
 
     /// Reserves a new client key for `machine` and returns its line and this vault's label.
-    pub async fn rotate_begin(&mut self, machine: &str) -> Result<(String, PublicKey), String> {
+    /// `before` is the server's key list, read just now with the active key: a line holding that
+    /// key under a tag naming another key refuses the rotation before anything is reserved.
+    pub async fn rotate_begin(
+        &mut self,
+        machine: &str,
+        before: &Listing,
+    ) -> Result<(String, PublicKey), String> {
         self.authority.ordinary()?;
         crate::poc::targets::resolve(self, machine)?;
         self.server_idle(machine)?;
         if self.devices.rotations.contains_key(machine) {
             return Err(ROTATING.into());
+        }
+        let old = self.client_public_key(
+            &self
+                .active_identity(machine)
+                .ok_or("machine has no stored target or pin")?,
+        )?;
+        if before.mistagged(&old) {
+            return Err(MISTAGGED.into());
         }
         let to = match self.allocation().issue(Family::Machines) {
             Ok(to) => to,
@@ -195,60 +202,26 @@ impl<S: Storage> Store<S> {
         self.apply_devices(&record)
     }
 
-    /// Records that a device's lines are to be removed from `machine`, or that they are gone.
+    /// Records that a device's lines are gone from `machine`, read back, which settles a removal
+    /// that 1.0.0 left waiting there. Nothing waits for a server any more: a `RevokePending`
+    /// would let 1.0.0 remove every line under the label, so it is never written.
     pub async fn revocation(&mut self, record: Record) -> Result<(), String> {
         self.authority.ordinary()?;
-        if !matches!(
-            record,
-            Record::RevokePending { .. } | Record::RevokeDone { .. }
-        ) {
-            return Err("not a revocation".into());
-        }
-        if let Record::RevokePending { label, .. } = &record
-            && *label == self.device_label()?
-        {
-            return Err("This is this device's own key. Revoke it from another device.".into());
-        }
         if let Record::RevokeDone { machine, label } = &record
             && !self
                 .devices
                 .revocations
-                .contains_key(&(machine.clone(), label.clone()))
+                .contains(&(machine.clone(), label.clone()))
         {
             // Done at once: nothing was waiting, so nothing is written.
             return Ok(());
         }
+        if !matches!(record, Record::RevokeDone { .. }) {
+            return Err("A removal no longer waits for a server.".into());
+        }
         self.check_devices(&record)?;
         self.commit(&Event::Devices(record.clone())).await?;
         self.apply_devices(&record)
-    }
-
-    /// Records, before anything is sent, that `label` is to be removed from `machine`, bound to
-    /// `keys`. A later approval replaces an earlier one's keys.
-    pub async fn revocation_queue(
-        &mut self,
-        machine: &str,
-        label: &str,
-        keys: Option<Vec<String>>,
-    ) -> Result<(), String> {
-        let named = (machine.to_string(), label.to_string());
-        match self.devices.revocations.get(&named) {
-            Some(bound) if *bound == keys => return Ok(()),
-            Some(_) => {
-                self.revocation(Record::RevokeDone {
-                    machine: named.0.clone(),
-                    label: named.1.clone(),
-                })
-                .await?
-            }
-            None => {}
-        }
-        self.revocation(Record::RevokePending {
-            machine: named.0,
-            label: named.1,
-            keys,
-        })
-        .await
     }
 
     /// Saves the servers another vault's list names, each under a new key of this vault's own,
@@ -327,19 +300,19 @@ impl<S: Storage> Store<S> {
     /// Every server with revocations waiting, and their labels.
     pub fn revocations_view(&self) -> BTreeMap<String, Vec<String>> {
         let mut view: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (machine, label) in self.devices.revocations.keys() {
+        for (machine, label) in &self.devices.revocations {
             view.entry(machine.clone()).or_default().push(label.clone());
         }
         view
     }
 
-    /// The device labels still to be removed from `machine`, each with the keys it is bound to.
-    pub fn pending_revocations(&self, machine: &str) -> Vec<(String, Option<Vec<String>>)> {
+    /// The device labels still to be removed from `machine`.
+    pub fn pending_revocations(&self, machine: &str) -> Vec<String> {
         self.devices
             .revocations
             .iter()
-            .filter(|((named, _), _)| named == machine)
-            .map(|((_, label), keys)| (label.clone(), keys.clone()))
+            .filter(|(named, _)| named == machine)
+            .map(|(_, label)| label.clone())
             .collect()
     }
 
@@ -352,7 +325,7 @@ impl<S: Storage> Store<S> {
         rotating: bool,
     ) -> Result<String, String> {
         let step = match step {
-            Access::Revoke { label, keys, .. } => {
+            Access::Revoke { label, .. } => {
                 if label == self.device_label()? {
                     return Err(
                         "This is this device's own key. Revoke it from another device.".into(),
@@ -364,7 +337,6 @@ impl<S: Storage> Store<S> {
                 Access::Revoke {
                     label,
                     keep: self.client_public_key(&active)?,
-                    keys,
                 }
             }
             step => step,
@@ -439,25 +411,15 @@ impl<S: Storage> Store<S> {
                     return Err("a switched key rotation cannot be given up".into());
                 }
             }
-            Record::RevokePending { machine, label, .. }
-            | Record::RevokeDone { machine, label } => {
+            Record::RevokePending { machine, label } | Record::RevokeDone { machine, label } => {
                 saved(machine)?;
                 if !crate::poc::devices::valid_label(label) {
                     return Err("a revocation names no device label".into());
                 }
-                if let Record::RevokePending {
-                    keys: Some(keys), ..
-                } = record
-                    && !keys
-                        .iter()
-                        .all(|key| crate::poc::devices::valid_fingerprint(key))
-                {
-                    return Err("a revocation names no key fingerprint".into());
-                }
                 let waiting = self
                     .devices
                     .revocations
-                    .contains_key(&(machine.clone(), label.clone()));
+                    .contains(&(machine.clone(), label.clone()));
                 if waiting == matches!(record, Record::RevokePending { .. }) {
                     return Err("a revocation was recorded out of order".into());
                 }
@@ -502,14 +464,10 @@ impl<S: Storage> Store<S> {
             Record::RotateEnd { machine } | Record::RotateAbandon { machine } => {
                 self.devices.rotations.remove(machine);
             }
-            Record::RevokePending {
-                machine,
-                label,
-                keys,
-            } => {
+            Record::RevokePending { machine, label } => {
                 self.devices
                     .revocations
-                    .insert((machine.clone(), label.clone()), keys.clone());
+                    .insert((machine.clone(), label.clone()));
             }
             Record::RevokeDone { machine, label } => {
                 self.devices

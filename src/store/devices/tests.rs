@@ -50,6 +50,13 @@ fn reopen(store: &Store<MemoryStorage>) -> Result<Store<MemoryStorage>, String> 
         pass(),
     ))
 }
+/// A key list read just now with no tagged line.
+fn clean() -> Listing {
+    crate::poc::devices::parse(
+        b"farseed-access untagged 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nfarseed-access end 0\n",
+    )
+    .unwrap()
+}
 /// The public key a live utility session signs in with.
 fn signs_with(store: &Store<MemoryStorage>, session: &str) -> PublicKey {
     let session = store.live_probe_session(session).unwrap();
@@ -115,7 +122,7 @@ fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore()
     let old = store
         .client_public_key(&store.active_identity("machine-a").unwrap())
         .unwrap();
-    let (label, new) = block_on(store.rotate_begin("machine-a")).unwrap();
+    let (label, new) = block_on(store.rotate_begin("machine-a", &clean())).unwrap();
     assert_eq!(label, store.device_label().unwrap());
     assert_ne!(new, old);
     assert_eq!(
@@ -134,7 +141,7 @@ fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore()
     assert_eq!(signs_with(&store, &session), new);
     store.probe_close(&session);
     // Nothing else changes how the server is reached while a rotation is under way.
-    assert!(block_on(store.rotate_begin("machine-a")).is_err());
+    assert!(block_on(store.rotate_begin("machine-a", &clean())).is_err());
     assert!(block_on(store.repair(target("192.0.2.7", 4))).is_err());
 
     block_on(store.rotate_settle(
@@ -149,14 +156,17 @@ fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore()
     let session = block_on(store.probe_open("machine-a", vec![Read::Vitals])).unwrap();
     assert_eq!(signs_with(&store, &session), new);
     store.probe_close(&session);
-    let retire = Access::Retire { key: old.clone() };
-    let session = block_on(store.access_open("machine-a", retire.clone(), false)).unwrap();
+    // The old key's lines go in a step that guards the key the session signs in with.
+    let remove = Access::Remove {
+        label: label.clone(),
+        fingerprint: Some(old.fingerprint()),
+    };
+    let session = block_on(store.access_open("machine-a", remove.clone(), false)).unwrap();
     let live = store.live_probe_session(&session).unwrap();
-    let expected = crate::jobs::fixed_read(
-        &retire.command_as(&new).unwrap(),
-        crate::jobs::Elevation::None,
+    assert_eq!(
+        store.probe_command(&live, 0).unwrap(),
+        crate::jobs::fixed_read(&remove.command_as(&new).unwrap(), Elevation::None)
     );
-    assert_eq!(store.probe_command(&live, 0).unwrap(), expected);
     store.probe_close(&session);
     assert!(
         block_on(store.rotate_settle(
@@ -203,7 +213,7 @@ fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore()
     // A restored vault reaches what is listed and makes no new key.
     restored.probe_close(&session);
     assert_eq!(
-        block_on(restored.rotate_begin("machine-a")).unwrap_err(),
+        block_on(restored.rotate_begin("machine-a", &clean())).unwrap_err(),
         RESTORED
     );
 }
@@ -214,7 +224,7 @@ fn a_rotation_given_up_before_its_switch_keeps_the_old_key() {
     let old = store
         .client_public_key(&store.active_identity("machine-a").unwrap())
         .unwrap();
-    block_on(store.rotate_begin("machine-a")).unwrap();
+    block_on(store.rotate_begin("machine-a", &clean())).unwrap();
     assert!(
         block_on(store.rotate_settle(
             "machine-a",
@@ -239,63 +249,75 @@ fn a_rotation_given_up_before_its_switch_keeps_the_old_key() {
     store.probe_close(&session);
     assert!(block_on(store.access_open("machine-a", Access::Read, true)).is_err());
     // A later rotation reserves another key again.
-    block_on(store.rotate_begin("machine-a")).unwrap();
+    block_on(store.rotate_begin("machine-a", &clean())).unwrap();
 }
 
 #[test]
-fn a_revocation_waits_for_its_server_and_is_settled_once() {
+fn a_rotation_whose_key_line_names_another_key_reserves_nothing() {
     let mut store = paired();
-    let pending = Record::RevokePending {
-        machine: "machine-a".into(),
-        label: "laptop".into(),
-        keys: None,
+    let old = store
+        .client_public_key(&store.active_identity("machine-a").unwrap())
+        .unwrap();
+    // The real read step on a real file where the old key's line carries another key's tag.
+    let home = std::env::temp_dir().join(format!("farseed-preflight-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let other = PublicKey::from_bytes(&[9; 32]);
+    std::fs::write(
+        home.join(".ssh/authorized_keys"),
+        format!(
+            "{} # farseed:laptop:{}\n",
+            old.as_str(),
+            other.fingerprint()
+        ),
+    )
+    .unwrap();
+    let output = std::process::Command::new("sh")
+        .args(["-c", &Access::Read.command().unwrap()])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+    let listing = crate::poc::devices::parse(&output.stdout).unwrap();
+    let records = store.next;
+    assert_eq!(
+        block_on(store.rotate_begin("machine-a", &listing)).unwrap_err(),
+        crate::poc::devices::MISTAGGED
+    );
+    // Nothing was reserved or written, so re-pairing is not blocked.
+    assert_eq!(store.next, records);
+    assert_eq!(store.rotation("machine-a"), None);
+    block_on(store.repair(target("192.0.2.7", 4))).unwrap();
+}
+
+#[test]
+fn a_revocation_never_waits_and_one_from_1_0_only_settles() {
+    let mut store = paired();
+    let record = |kind: &str, label: &str| -> Record {
+        serde_json::from_value(
+            serde_json::json!({"kind": kind, "machine": "machine-a", "label": label}),
+        )
+        .unwrap()
     };
-    let done = Record::RevokeDone {
-        machine: "machine-a".into(),
-        label: "laptop".into(),
-    };
-    // This device's own key never waits for removal.
-    let own = Record::RevokePending {
-        machine: "machine-a".into(),
-        label: store.device_label().unwrap(),
-        keys: None,
-    };
+    let (pending, done) = (
+        record("revoke_pending", "laptop"),
+        record("revoke_done", "laptop"),
+    );
+    // Nothing is queued: 1.0.0 would remove every line under the label on its own.
+    let records = store.next;
+    assert!(block_on(store.revocation(pending.clone())).is_err());
+    let own = record("revoke_pending", &store.device_label().unwrap());
     assert!(block_on(store.revocation(own)).is_err());
     // Removed at once: nothing waited, so nothing is written.
-    let records = store.next;
     block_on(store.revocation(done.clone())).unwrap();
     assert_eq!(store.next, records);
-    block_on(store.revocation(pending.clone())).unwrap();
-    assert!(block_on(store.revocation(pending.clone())).is_err());
+    // One saved by 1.0.0 is read and shown, and a removal read back settles it.
+    block_on(store.commit(&Event::Devices(pending))).unwrap();
     let mut store = reopen(&store).unwrap();
-    assert_eq!(
-        store.pending_revocations("machine-a"),
-        [("laptop".to_string(), None)]
-    );
-    // A fresh approval binds it to the keys shown: written in the format 1.0 refuses as newer.
-    let shown = Some(vec![pin(7)]);
-    block_on(store.revocation_queue("machine-a", "laptop", shown.clone())).unwrap();
-    let bound = Event::Devices(Record::RevokePending {
-        machine: "machine-a".into(),
-        label: "laptop".into(),
-        keys: shown.clone(),
-    });
-    assert_eq!(
-        journal::record(&bound).journal_version,
-        journal::DEVICE_KEYS_VERSION
-    );
-    assert_eq!(
-        journal::record(&Event::Devices(pending.clone())).journal_version,
-        journal::JOURNAL_VERSION
-    );
-    let mut store = reopen(&store).unwrap();
-    assert_eq!(
-        store.pending_revocations("machine-a"),
-        [("laptop".to_string(), shown)]
-    );
+    assert_eq!(store.revocations_view()["machine-a"], ["laptop"]);
     block_on(store.revocation(done.clone())).unwrap();
     let store = reopen(&store).unwrap();
-    assert!(store.pending_revocations("machine-a").is_empty());
+    assert!(store.revocations_view().is_empty());
     let mut bad = paired();
     block_on(bad.commit(&Event::Devices(done))).unwrap();
     assert!(

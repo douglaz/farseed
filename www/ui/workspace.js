@@ -341,9 +341,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const deviceRequests = new Map();
   const deviceViews = new Map();
   const accessNotes = new Map();
-  const revocationReads = new Set();
-  // What the last attempt at a waiting revocation found, by `${machine} ${label}`.
-  const revocationNotes = new Map();
   let repairing;
   let addReview;
   let requestList;
@@ -1012,7 +1009,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         pointResults.clear();
         closeApproval();
         deviceRequests.clear();
-        revocationReads.clear();
         deviceViews.clear();
         accessNotes.clear();
         repairing = addReview = requestList = undefined;
@@ -1186,7 +1182,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     Object.entries(known(name).tools).filter(([, how]) => how === 'service').map(([tool]) => tool));
   const checking = name => healthQueue.includes(name) || [...healthRequests.values()].some(item => item.machine === name && !item.unit);
   const readable = name => ready && !waiting() && target(name) && !work(name).session &&
-    (!removed(name) || Boolean(report.revocations?.[name]?.length));
+    !removed(name);
   const due = name => {
     const age = Date.now() - (known(name).health?.checked_utc ?? 0) * 1000;
     return age >= refreshEvery || age < -60000;
@@ -1241,8 +1237,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (reading && target(asked.machine)) {
         fleet.known.set(asked.machine, {...known(asked.machine), health: reading});
         writeFleet();
-        if (reading.state === 'read' && report.revocations?.[asked.machine]?.length) revocationReads.add(asked.machine);
-        else revocationReads.delete(asked.machine);
       }
     }
     pumpHealth();
@@ -1260,11 +1254,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function tickHealth() {
     if (!ready || document.visibilityState !== 'visible' || Math.abs(Date.now() - lastTick) < 5000) return;
     lastTick = Date.now();
-    const names = Object.keys(report.revocations ?? {}).filter(name => !revocationReads.has(name));
-    if (view === 'machine-detail' && due(machine)) names.push(machine);
-    if (navigator.onLine) autoCheck([...new Set(names)]);
+    if (navigator.onLine) autoCheck(view === 'machine-detail' && due(machine) ? [machine] : []);
     else pumpHealth();
-    applyRevocations();
     tickPoints();
     if (view === 'home' || view === 'machine-detail') render();
   }
@@ -1286,7 +1277,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // Device keys. Every step is a closed one on the login's own authorized_keys: no AI request.
   // A server takes one fixed session at a time, so a step that signs in waits for a health read
   // on its server, or on any server when it goes to all of them, and holds health reads off.
-  const signsIn = kind => ['keys', 'rotate', 'repair', 'authorize', 'revoke', 'apply_pending'].includes(kind);
+  const signsIn = kind => ['keys', 'rotate', 'repair', 'authorize', 'revoke'].includes(kind);
   const deviceStep = name => [...deviceRequests.values()].some(item => !item.held && signsIn(item.kind) && (!item.machine || item.machine === name));
   function pumpDevices() {
     for (const [request, item] of deviceRequests) {
@@ -1304,10 +1295,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     else post?.({devices: {ask, request}});
     return request;
   }
-  const revocationText = server => server.removed ? 'removed' : server.uncertain ? 'may have been removed; checking again when it is reachable'
-    : server.pending ? 'waiting until it is reachable'
-    : server.unapproved ? 'a key under this name was not shown when you approved its removal, so it was kept; show devices and revoke it again'
-    : server.refused;
+  // An edit the server did not confirm is never sent again; the key list read afterwards is shown.
+  const unconfirmed = done => `may have been ${done}, but the server did not confirm it, so it was not sent again. Check its devices before you try again`;
   const devicesBusy = name => [...deviceRequests.values()].some(item => !name || item.machine === name || signsIn(item.kind) && !item.machine);
   const said = (data, fallback) => typeof data.error === 'string' && data.error.length < 300 ? data.error : fallback;
   function receiveDevices(data) {
@@ -1339,25 +1328,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     } else if (asked.kind === 'authorize') {
       addReview = {...addReview, done: data};
       id('m12-devices-status').textContent = data.error ? said(data, 'The device could not be added.')
-        : (data.servers ?? []).map(server => `${server.machine}: ${server.added ? 'added' : server.uncertain ? 'may have been added; show devices to check' : server.refused}`).join(' · ') +
+        : (data.servers ?? []).map(server => `${server.machine}: ${server.added ? 'added' : server.uncertain ? unconfirmed('added') : server.refused}`).join(' · ') +
           (typeof data.relay_note === 'string' ? ` ${data.relay_note}` : '');
+      for (const server of data.servers ?? []) if (server.keys) deviceViews.set(server.machine, server.keys);
     } else if (asked.kind === 'revoke') {
       id('m12-devices-status').textContent = data.error ? data.error
-        : (data.servers ?? []).map(server => `${server.machine}: ${revocationText(server)}`).join(' · ');
-      for (const server of data.servers ?? []) {
-        if (server.keys) deviceViews.set(server.machine, server.keys);
-        revocationNotes.delete(`${server.machine} ${server.label}`);
-        if (server.pending) {
-          revocationReads.delete(server.machine);
-          attempted.set(server.machine, Date.now());
-        }
-      }
-    } else if (asked.kind === 'apply_pending') {
-      for (const result of data.labels ?? []) {
-        if (result.keys) deviceViews.set(name, result.keys);
-        if (result.removed || result.pending && !result.uncertain) revocationNotes.delete(`${name} ${result.label}`);
-        else revocationNotes.set(`${name} ${result.label}`, revocationText(result));
-      }
+        : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? 'removed' : server.uncertain ? unconfirmed('removed') : server.refused}`).join(' · ');
+      for (const server of data.servers ?? []) if (server.keys) deviceViews.set(server.machine, server.keys);
     } else if (asked.kind === 'preview') {
       requestList = data.preview ? {servers: data.preview, list: asked.list} : {error: said(data, 'This server list could not be read.')};
     } else if (asked.kind === 'adopt') {
@@ -1436,19 +1413,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     askDevices({kind: 'repair', target: repairing.target}, machine);
     render();
   });
-  // Only a completed health request can release a pending removal. Keep checking pending
-  // servers from the visible workspace, even while the operator stays on Home.
-  function applyRevocations() {
-    if (!ready || !navigator.onLine) return;
-    for (const name of revocationReads) {
-      if (!report.revocations?.[name]?.length) revocationReads.delete(name);
-      else if (!devicesBusy(name) && readable(name) && !stepOpen(name)) {
-        revocationReads.delete(name);
-        attempted.set(name, Date.now());
-        askDevices({kind: 'apply_pending', machine: name}, name);
-      }
-    }
-  }
   function renderDevices() {
     const list = id('m12-devices-servers');
     const label = Object.values(Object.fromEntries(deviceViews)).find(view => view?.this_label)?.this_label;
@@ -1476,17 +1440,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           revoke.disabled = devicesBusy();
           revoke.addEventListener('click', () => {
             if (devicesBusy()) return;
-            // Bound to the keys shown under this name on each listed server.
-            const seen = Object.fromEntries([...deviceViews].filter(([, shown]) => Array.isArray(shown?.tagged))
-              .map(([server, shown]) => [server, shown.tagged.filter(other => other.label === line.label && other.matches).map(other => other.fingerprint)]));
-            askDevices({kind: 'revoke', label: line.label, seen});
+            askDevices({kind: 'revoke', label: line.label});
             render();
           });
           row.append(' ', revoke);
         }
       }
       if (view && !view.error) appendText(items, 'li', `${view.untagged} other line${view.untagged === 1 ? '' : 's'} in authorized_keys, left untouched`);
-      for (const pending of report.revocations?.[name] ?? []) appendText(items, 'li', `${pending}: ${revocationNotes.get(`${name} ${pending}`) ?? 'removal waits until this server is reachable'}`);
+      // Saved by 1.0.0 for a server that did not answer. It names no keys, so it never runs.
+      for (const pending of report.revocations?.[name] ?? []) appendText(items, 'li', `${pending}: a removal an earlier version saved for later. It no longer runs by itself; revoke ${pending} again to remove its keys here.`);
       const sessions = (report.sessions ?? []).filter(session => session.bound_set?.includes(name));
       for (const session of sessions.slice(-3)) {
         const state = ['ended', 'running'].includes(session.session_state) ? session.session_state : 'waiting';
@@ -1602,7 +1564,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const affected = new Set([...pointRequests.values()].map(item => item.machine));
     pointRequests.clear();
     deviceRequests.clear();
-    revocationReads.clear();
     healthRequests.clear();
     if (log?.pending) log = {...log, pending: false, waiting: false, error: 'The log could not be read. Try again.'};
     if (approval) failApproval('The app reopened. It checks the server for the last step before you can try again.');
@@ -2366,7 +2327,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         ![...pointRequests.values()].some(item => item.machine === machine)) askPoints(machine, {kind: 'view'});
     renderApproval();
     if (screen === 'home') renderDevices();
-    applyRevocations();
     const steps = path === 'rent' ? rentSteps : pairSteps;
     const step = steps.indexOf(screen) + 1;
     id('m4-step').textContent = step ? `Step ${step} of ${steps.length}` : '';

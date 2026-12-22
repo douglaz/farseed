@@ -139,7 +139,7 @@ fn golden_vault_newer_format_is_refused_unchanged_with_a_plain_message() {
             .encrypt(
                 &nonce.into(),
                 Payload {
-                    msg: br#"{"journal_version":7,"event":{"later":{}}}"#,
+                    msg: br#"{"journal_version":6,"event":{"later":{}}}"#,
                     aad: record_aad(&store.id, EVENT, last, &record.previous).as_bytes(),
                 },
             )

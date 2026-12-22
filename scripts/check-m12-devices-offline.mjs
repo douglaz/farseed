@@ -4,7 +4,8 @@
 // freezes mid-command: a tap made offline is held and sent once, the page's own timer drops the
 // silent link, and the command runs once with no extra model request. A server's host key changes
 // and is re-paired side by side from a fresh code. A rotates its key on a server. B asks for access,
-// A adds it on both servers and revokes it, on one of them once it is back. Lines in authorized_keys
+// A adds it on both servers and revokes it: on the one that is down, nothing waits, and A revokes
+// it there again once it is back. Lines in authorized_keys
 // without a Farseed tag stay byte-identical. Scripted model, 0 sat, no internet, loopback only.
 // Usage: node scripts/check-m12-devices-offline.mjs (web shell).
 import assert from 'node:assert/strict';
@@ -296,18 +297,21 @@ await withBundleLab('m12-devices-offline', async lab => {
   await page.wait("/alpha: removed/.test(document.querySelector('#m12-devices-status').textContent)", 300000).catch(async () => {
     throw Error(`B was not revoked: ${await page.evaluate("document.querySelector('#m12-devices-status').textContent")}`);
   });
-  assert.match(await page.evaluate("document.querySelector('#m12-devices-status').textContent"), /beta: waiting until it is reachable/);
+  assert.match(await page.evaluate("document.querySelector('#m12-devices-status').textContent"), /beta: The server did not answer, so nothing was removed there and nothing waits for it\./);
   assert.deepEqual(tags(alpha.machine).map(([label]) => label), [labelA], 'B left alpha at once');
   assert.ok(tags(beta.machine).some(([label]) => label === deviceB), 'beta was not reached');
-  assert.deepEqual((await page.report()).revocations?.beta, [deviceB]);
-  assert.match(await page.evaluate("document.querySelector('[data-device-server=\"beta\"]').textContent"), new RegExp(`${deviceB}: removal waits until this server is reachable`));
+  assert.equal((await page.report()).revocations?.beta, undefined, 'nothing waits for beta');
   await guard('home');
   await relay.startAgent(beta.route);
-  await page.tap('#m4-vault-options summary');
-  // Stay on Home. A waiting revocation must collect a fresh read without another tap.
-  await until(() => !tags(beta.machine).some(([label]) => label === deviceB),
-    'The waiting revocation was not applied automatically', 120000);
-  await wait('!reports.at(-1)?.revocations?.beta', 'The revocation stayed waiting');
+  // Once beta answers, A lists its devices again and revokes B there.
+  await page.tap('#m12-devices-check');
+  const betaRevoke = `[data-device-server="beta"] [data-revoke="${deviceB}"]`;
+  await wait(`document.querySelectorAll('[data-device-server="beta"] [data-device-label]').length === 2 && document.querySelector('${betaRevoke}') && !document.querySelector('${betaRevoke}').disabled`,
+    'A did not list beta again', 120000);
+  await page.tap(betaRevoke);
+  await page.wait("/beta: removed/.test(document.querySelector('#m12-devices-status').textContent)", 300000).catch(async () => {
+    throw Error(`B was not revoked on beta: ${await page.evaluate("document.querySelector('#m12-devices-status').textContent")}`);
+  });
   for (const server of [alpha, beta]) {
     assert.deepEqual(tags(server.machine).map(([label]) => label), [labelA]);
     assert.equal(untagged(server.machine), server.untagged, 'the lines written by hand are byte-identical');
@@ -316,7 +320,7 @@ await withBundleLab('m12-devices-offline', async lab => {
   assert.deepEqual([refused.alpha, refused.beta], ['unreachable', 'unreachable'], JSON.stringify(refused));
   assert.deepEqual(other.issues, [], 'no console, CSP, browser or uncaught page errors on B');
   await other.close();
-  pass('A revoked B at once on alpha and on beta once it was back; B is refused on both, and untagged lines are byte-identical');
+  pass('A revoked B at once on alpha, and on beta again once it was back, with nothing queued; B is refused on both, and untagged lines are byte-identical');
 
   const final = await lab.finish();
   assert.equal(final.model_requests, beta.requests * 2 + lab.keyTests(), 'every model request belongs to the two installs or the key test');

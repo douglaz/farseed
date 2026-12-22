@@ -51,10 +51,35 @@ def fingerprint(key):
     return b'SHA256:' + base64.b64encode(digest).rstrip(b'=')
 
 
+# Options that change neither the sign-in nor the commands a step runs.
+HARMLESS = {b'agent-forwarding', b'no-agent-forwarding', b'port-forwarding', b'no-port-forwarding',
+            b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty'}
+
+
+def blob(text):
+    """The Ed25519 key at the start of `text`, as sshd reads one: the type, spaces or tabs, then
+    base64 up to the next space or tab. None if there is none."""
+    match = re.match(rb'ssh-ed25519[ \t]+([^ \t]+)', text)
+    try:
+        return match and base64.b64decode(re.sub(rb'\s', b'', match[1]), validate=True)
+    except ValueError:
+        return None
+
+
 def signs_in(line):
-    """Whether `line` authorizes the session's key: it holds the key, after any options."""
-    key = re.escape(active_key.encode())
-    return not line.lstrip().startswith(b'#') and re.search(rb'(^|\s)' + key + rb'(\s|$)', line)
+    """Whether `line` lets the session's key sign in and run a step, read as sshd reads it: a key
+    at the start, or one after an options field. A comment never counts, nor does an option that
+    can refuse the sign-in or change what runs (a source address, a forced command, an expiry, a
+    certificate authority). A quote in the options field belongs to such an option's value, so
+    ending the field at the first space or tab never counts a line sshd would not."""
+    text = line.lstrip(b' \t')
+    if text.startswith(b'#'):
+        return False
+    key, options = blob(text), []
+    if key is None:
+        field, rest = re.match(rb'([^ \t]*)[ \t]*(.*)', text, re.S).groups()
+        options, key = field.lower().split(b','), blob(rest)
+    return key is not None and key == blob(active_key.encode()) and HARMLESS.issuperset(options)
 
 
 def change(before):
@@ -67,22 +92,16 @@ def change(before):
             return entry + b'\n' + before
         return before + entry + b'\n'
 
-    # `revoke` selects the lines tagged with the label, all of them or, with `keys:`, those whose
-    # key has one of the listed fingerprints; `retire` every tagged line that holds the key
-    # `value`, whatever its tag says. A classified line uses the canonical public key encoding,
-    # so keys compare as bytes. A tag can lie: the edit is refused if it would remove the
-    # session's own key or a line whose tag names another key, or leave no line for that key.
-    bound = None
-    if operation == 'revoke' and value.startswith('keys:'):
-        bound = set(value[len('keys:'):].encode().split(b',')) - {b''}
-    if not active_key or not (operation == 'revoke' and label and (not value or bound is not None)
-                              or operation == 'retire' and value):
+    # `remove` selects the lines tagged with the label and, given a fingerprint, only those whose
+    # key, read from the line itself, has it. A tag can lie: the edit is refused if it would
+    # remove the session's own key (a classified line holds the canonical encoding, so keys
+    # compare as bytes) or a line whose tag names another key, or leave no line that lets the
+    # session's key sign in.
+    if operation != 'remove' or not label or not active_key:
         sys.exit(3)
 
     def selected(match):
-        if operation == 'retire':
-            return match[1] == value.encode()
-        return match[2] == label.encode() and (bound is None or fingerprint(match[1]) in bound)
+        return match[2] == label.encode() and (not value or fingerprint(match[1]) == value.encode())
 
     kept = []
     for line in lines:

@@ -691,7 +691,7 @@ onmessage = async ({ data: envelope }) => {
     if (retirementRequested || generation !== publication_generation()) return;
     postMessage({devices: {...result.devices, kind: request.ask.kind, request: request.request, generation: generation.toString()}});
     // What changed the vault is reported to the page as a whole.
-    if (['repair', 'rotate', 'adopt', 'revoke', 'apply_pending', 'authorize'].includes(request.ask.kind)) {
+    if (['repair', 'rotate', 'adopt', 'revoke', 'authorize'].includes(request.ask.kind)) {
       await reportStore(await open(), generation);
     }
     return;

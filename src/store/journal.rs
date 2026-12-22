@@ -11,10 +11,6 @@ pub(super) struct Journal<E> {
 /// The journal version this build writes. 5 is the 1.0 format (`docs/upgrade.md`): version 4 plus
 /// the operator key record. A change an earlier 1.x build cannot read raises it.
 pub(super) const JOURNAL_VERSION: u64 = 5;
-/// Version 5 plus device-key records 1.0 cannot read: a key retirement, and a revocation bound to
-/// the keys the operator approved. Only such a record is written as 6, so a vault without one
-/// still opens in 1.0, and one with it is refused there as newer, unchanged.
-pub(super) const DEVICE_KEYS_VERSION: u64 = 6;
 
 /// A vault from a later format is refused before anything is written (`docs/upgrade.md`).
 pub(crate) const NEWER: &str = "This vault was saved by a newer version of Farseed, so this \
@@ -23,30 +19,6 @@ version did not open it. Open it with that version or a later one.";
 pub(super) fn journal<E>(event: E) -> Journal<E> {
     Journal {
         journal_version: JOURNAL_VERSION,
-        event,
-    }
-}
-
-/// The journal wrapper of a record this build commits, in the oldest version that reads it.
-pub(super) fn record(event: &Event) -> Journal<&Event> {
-    use crate::poc::devices::Access;
-    let device_keys = match event {
-        Event::Devices(devices::Record::RevokePending { keys, .. }) => keys.is_some(),
-        Event::Utility(utility::Record::Open {
-            plan: utility::Plan::Access { step, .. },
-            ..
-        }) => matches!(
-            step,
-            Access::Retire { .. } | Access::Revoke { keys: Some(_), .. }
-        ),
-        _ => false,
-    };
-    Journal {
-        journal_version: if device_keys {
-            DEVICE_KEYS_VERSION
-        } else {
-            JOURNAL_VERSION
-        },
         event,
     }
 }
@@ -226,8 +198,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {
         None | Some(1 | 3) => {
             return Err(format!("unsupported earlier journal format. {UNCHANGED}"));
         }
-        Some(2 | 4 | JOURNAL_VERSION | DEVICE_KEYS_VERSION) => (),
-        Some(version) if version > DEVICE_KEYS_VERSION => {
+        Some(2 | 4 | JOURNAL_VERSION) => (),
+        Some(version) if version > JOURNAL_VERSION => {
             return Err(format!("{NEWER} {UNCHANGED}"));
         }
         Some(_) => return Err(format!("unknown journal version. {UNCHANGED}")),

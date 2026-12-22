@@ -9,14 +9,18 @@ fn key(byte: u8) -> PublicKey {
 
 /// Runs a step's script with `home` as the login's home directory.
 fn run(home: &Path, step: &Access) -> Listing {
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(step.command_as(&key(1)).unwrap())
-        .env("HOME", home)
-        .output()
-        .unwrap();
+    let output = edit(home, step, &key(1));
     assert!(output.status.success(), "{output:?}");
     parse(&output.stdout).unwrap()
+}
+
+/// Runs a step's script on `home`'s real file, for a session that signs in with `signer`.
+fn edit(home: &Path, step: &Access, signer: &PublicKey) -> std::process::Output {
+    Command::new("sh")
+        .args(["-c", &step.command_as(signer).unwrap()])
+        .env("HOME", home)
+        .output()
+        .unwrap()
 }
 
 fn home(name: &str) -> std::path::PathBuf {
@@ -69,7 +73,6 @@ fn only_a_plain_label_is_ever_written_into_a_script() {
             Access::Revoke {
                 label: bad.into(),
                 keep: key(1),
-                keys: None,
             }
             .command_as(&key(1))
             .is_err()
@@ -87,32 +90,22 @@ fn only_a_plain_label_is_ever_written_into_a_script() {
 }
 
 #[test]
-fn a_removal_runs_only_with_the_signing_key_and_never_by_tag() {
+fn a_removal_runs_only_with_the_signing_key() {
     let revoke = Access::Revoke {
         label: "phone".into(),
         keep: key(1),
-        keys: None,
+    };
+    let remove = |fingerprint: &str| Access::Remove {
+        label: "phone".into(),
+        fingerprint: Some(fingerprint.into()),
     };
     assert!(revoke.command().is_err());
-    assert!(Access::Retire { key: key(2) }.command().is_err());
+    assert!(remove(&key(2).fingerprint()).command().is_err());
     assert!(revoke.command_as(&key(1)).is_ok());
-    // A bound revocation writes only fingerprints into the script.
-    for keys in [vec!["SHA256:x';rm".to_string()], vec![String::new()]] {
-        let bound = Access::Revoke {
-            label: "phone".into(),
-            keep: key(1),
-            keys: Some(keys),
-        };
-        assert!(bound.command_as(&key(1)).is_err());
-    }
+    assert!(remove(&key(2).fingerprint()).command_as(&key(1)).is_ok());
+    // Only a fingerprint is ever written into the script.
+    assert!(remove("SHA256:x';rm").command_as(&key(1)).is_err());
     assert!(Access::Read.command().is_ok());
-    // A recorded removal by tag still reads, but never runs.
-    let recorded: Access = serde_json::from_str(&format!(
-        r#"{{"kind":"remove","label":"phone","fingerprint":"{}"}}"#,
-        key(2).fingerprint()
-    ))
-    .unwrap();
-    assert!(recorded.command_as(&key(1)).is_err());
 }
 
 #[test]
@@ -153,18 +146,17 @@ fn adding_and_removing_keeps_every_untagged_byte() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.ends_with(OTHER), "{text}");
 
-    // Retiring a key removes only the lines that hold it.
+    // A fingerprint removes only its own key's line under the label.
     let extra = Access::Add {
         label: "laptop".into(),
         key: key(4),
     };
     run(&dir, &extra);
-    let one = run(&dir, &Access::Retire { key: key(4) });
+    let one = run(&dir, &retire("laptop", &key(4)));
     assert!(one.has(&key(2).fingerprint()) && !one.holds(&key(4)));
     let all = Access::Revoke {
         label: "laptop".into(),
         keep: key(1),
-        keys: None,
     };
     let removed = run(&dir, &all);
     assert!(!removed.has(&key(2).fingerprint()));
@@ -185,10 +177,9 @@ fn adding_and_removing_keeps_every_untagged_byte() {
         &Access::Revoke {
             label: "tablet".into(),
             keep: key(1),
-            keys: None,
         },
     );
-    run(&dir, &Access::Retire { key: key(9) });
+    run(&dir, &retire("laptop", &key(9)));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -278,7 +269,6 @@ fn revocation_checks_every_line_before_removing_the_active_key() {
     let step = Access::Revoke {
         label: "phone".into(),
         keep: own.clone(),
-        keys: None,
     };
     for count in [1, MAX_TAGGED] {
         let original = format!("{}{current}{OTHER}", other.repeat(count));
@@ -307,18 +297,7 @@ fn rotation_removal_refuses_to_remove_the_active_key_with_a_mismatched_tag() {
         abandoned.as_str()
     );
     std::fs::write(&file, &original).unwrap();
-    let remove = |key: &PublicKey| {
-        Command::new("sh")
-            .args([
-                "-c",
-                &Access::Retire { key: key.clone() }
-                    .command_as(&active)
-                    .unwrap(),
-            ])
-            .env("HOME", &dir)
-            .output()
-            .unwrap()
-    };
+    let remove = |key: &PublicKey| edit(&dir, &retire("phone", key), &active);
     // The active key's line is kept, whatever its tag names.
     assert_eq!(remove(&active).status.code(), Some(4));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
@@ -347,9 +326,9 @@ fn a_rotation_readback_failure_leaves_the_original_file_in_place() {
         &dir,
         "import os\ndef fail_readback(event, args):\n    if event == 'open' and Path(str(args[0])).name.startswith('.farseed-') and args[2] & 3 == os.O_RDONLY:\n        raise OSError(errno.EIO, 'injected readback failure')\nsys.addaudithook(fail_readback)",
         &[
-            "retire",
-            "",
-            abandoned.as_str(),
+            "remove",
+            "phone",
+            &abandoned.fingerprint(),
             active.as_str(),
             MARK,
             "64",
@@ -387,6 +366,14 @@ fn editor(
         .unwrap()
 }
 
+/// A rotation's cleanup step: `label`'s lines holding `key`, selected by the key on the line.
+fn retire(label: &str, key: &PublicKey) -> Access {
+    Access::Remove {
+        label: label.into(),
+        fingerprint: Some(key.fingerprint()),
+    }
+}
+
 fn entry(label: &str, key: &PublicKey, tagged: &PublicKey) -> String {
     format!(
         "{} # farseed:{label}:{}\n",
@@ -415,12 +402,8 @@ fn a_rotation_removal_keeps_another_devices_key_under_the_abandoned_tag() {
         entry("phone", &other_device, &abandoned)
     );
     std::fs::write(&file, &original).unwrap();
-    let step = Access::Retire { key: abandoned };
-    let output = Command::new("sh")
-        .args(["-c", &step.command_as(&active).unwrap()])
-        .env("HOME", &dir)
-        .output()
-        .unwrap();
+    let step = retire("phone", &abandoned);
+    let output = edit(&dir, &step, &active);
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         original,
@@ -445,13 +428,8 @@ fn a_revocation_refuses_the_whole_edit_when_a_tag_disagrees_with_its_key() {
     let step = Access::Revoke {
         label: "phone".into(),
         keep: active.clone(),
-        keys: None,
     };
-    let output = Command::new("sh")
-        .args(["-c", &step.command_as(&active).unwrap()])
-        .env("HOME", &dir)
-        .output()
-        .unwrap();
+    let output = edit(&dir, &step, &active);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert_eq!(output.status.code(), Some(6), "{output:?}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -469,12 +447,8 @@ fn a_mistagged_old_key_is_never_reported_as_removed() {
         entry("phone", &old, &key(8))
     );
     std::fs::write(&file, &original).unwrap();
-    let step = Access::Retire { key: old.clone() };
-    let output = Command::new("sh")
-        .args(["-c", &step.command_as(&new).unwrap()])
-        .env("HOME", &dir)
-        .output()
-        .unwrap();
+    let step = retire("phone", &old);
+    let output = edit(&dir, &step, &new);
     let left = std::fs::read_to_string(&file).unwrap();
     assert!(
         !(output.status.success() && left.contains(old.as_str())),
@@ -488,7 +462,7 @@ fn a_mistagged_old_key_is_never_reported_as_removed() {
             false,
             &output.stdout
         ),
-        Ending::Mismatched
+        Err(Problem::Mismatched)
     );
     assert_eq!(left, original);
     let listing = run(&dir, &Access::Read);
@@ -577,30 +551,33 @@ fn an_edit_whose_output_is_lost_after_the_rename_reports_an_uncertain_outcome() 
         label: "phone".into(),
         key: key(3),
     };
-    assert_eq!(add.ending(Some(7), false, b""), Ending::Uncertain);
+    assert_eq!(
+        add.ending(Some(7), false, b""),
+        Err(Problem::Uncertain(None))
+    );
     assert!(run(&dir, &Access::Read).has(&key(3).fingerprint()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn only_a_refusal_proves_that_an_edit_changed_nothing() {
-    let edit = Access::Retire { key: key(2) };
+    let edit = retire("phone", &key(2));
     let listed = format!("{MARK} untagged 0 {}\n{MARK} end 0\n", "0".repeat(64));
-    assert!(matches!(
-        edit.ending(Some(0), false, listed.as_bytes()),
-        Ending::Listed(_)
-    ));
+    assert!(edit.ending(Some(0), false, listed.as_bytes()).is_ok());
     assert!(matches!(
         edit.ending(Some(3), false, b""),
-        Ending::Refused(_)
+        Err(Problem::Refused(_))
     ));
-    assert_eq!(edit.ending(Some(4), false, b""), Ending::ActiveKey);
+    assert_eq!(edit.ending(Some(4), false, b""), Err(Problem::ActiveKey));
     assert!(matches!(
         edit.ending(Some(5), false, b""),
-        Ending::Refused(_)
+        Err(Problem::Refused(_))
     ));
-    assert_eq!(edit.ending(Some(6), false, b""), Ending::Mismatched);
-    assert_eq!(edit.ending(Some(8), false, b""), Ending::SignerMissing);
+    assert_eq!(edit.ending(Some(6), false, b""), Err(Problem::Mismatched));
+    assert_eq!(
+        edit.ending(Some(8), false, b""),
+        Err(Problem::SignerMissing)
+    );
     // A lost status or output, a crash, or a cut-short listing may follow the rename.
     for (status, truncated, output) in [
         (Some(7), false, b"".as_slice()),
@@ -610,16 +587,19 @@ fn only_a_refusal_proves_that_an_edit_changed_nothing() {
         (Some(0), true, listed.as_bytes()),
         (Some(0), false, b"no listing"),
     ] {
-        assert_eq!(edit.ending(status, truncated, output), Ending::Uncertain);
+        assert_eq!(
+            edit.ending(status, truncated, output),
+            Err(Problem::Uncertain(None))
+        );
     }
     // A read changes nothing, so its failures are plain refusals.
     assert!(matches!(
         Access::Read.ending(None, false, b""),
-        Ending::Refused(_)
+        Err(Problem::Refused(_))
     ));
     assert!(matches!(
         Access::Read.ending(Some(6), false, b""),
-        Ending::Refused(_)
+        Err(Problem::Refused(_))
     ));
 }
 
@@ -645,16 +625,12 @@ fn a_retirement_keeps_the_old_key_when_the_new_key_is_gone() {
     // The new key signed in, then its line went before the edit took the lock.
     let original = format!("{}{OTHER}", entry("laptop", &old, &old));
     std::fs::write(&file, &original).unwrap();
-    let output = Command::new("sh")
-        .args(["-c", &Access::Retire { key: old }.command_as(&new).unwrap()])
-        .env("HOME", &dir)
-        .output()
-        .unwrap();
+    let output = edit(&dir, &retire("laptop", &old), &new);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert_eq!(output.status.code(), Some(8), "{output:?}");
     assert_eq!(
-        Access::Retire { key: key(2) }.ending(Some(8), false, &output.stdout),
-        Ending::SignerMissing
+        retire("laptop", &key(2)).ending(Some(8), false, &output.stdout),
+        Err(Problem::SignerMissing)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -720,39 +696,6 @@ fn a_rotation_never_inherits_or_acts_on_a_mistagged_line() {
     assert_eq!(
         label(&format!("{}{OTHER}", entry("phone", &old, &old))).unwrap(),
         "phone"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_queued_revocation_removes_only_the_keys_it_was_approved_for() {
-    let dir = home("revoke-bound");
-    let file = dir.join(".ssh/authorized_keys");
-    let active = key(1);
-    // `phone` was approved for removal with key 5; key 6 was enrolled under the same name later.
-    let (ours, later) = (
-        entry("laptop", &active, &active),
-        entry("phone", &key(6), &key(6)),
-    );
-    std::fs::write(
-        &file,
-        format!("{ours}{}{later}{OTHER}", entry("phone", &key(5), &key(5))),
-    )
-    .unwrap();
-    let step = Access::Revoke {
-        label: "phone".into(),
-        keep: active.clone(),
-        keys: Some(vec![key(5).fingerprint()]),
-    };
-    let output = Command::new("sh")
-        .args(["-c", &step.command_as(&active).unwrap()])
-        .env("HOME", &dir)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
-        format!("{ours}{later}{OTHER}")
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -824,5 +767,94 @@ fn an_edit_whose_staged_mode_changed_leaves_the_original_file() {
     assert_eq!((after.ino(), after.mode() & 0o7777), (inode, 0o2640));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), OTHER);
     assert!(staging_files(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_uncertain_edit_is_never_sent_again() {
+    let dir = home("uncertain-add");
+    let file = dir.join(".ssh/authorized_keys");
+    let original = format!("{}{OTHER}", entry("laptop", &key(1), &key(1)));
+    std::fs::write(&file, &original).unwrap();
+    let add = Access::Add {
+        label: "phone".into(),
+        key: key(3),
+    };
+    let sh = |step: &Access| edit(&dir, step, &key(1));
+    let mut sent = Vec::new();
+    let result = crate::store::block_on(once(add.clone(), |step| {
+        sent.push(step.clone());
+        let output = sh(&step);
+        let ending = step.ending(
+            output.status.code().map(|code| code as u32),
+            false,
+            &output.stdout,
+        );
+        std::future::ready(if sent.len() == 1 {
+            // The add landed but its answer was lost, and another device then revoked the key.
+            assert!(ending.is_ok());
+            let revoke = Access::Revoke {
+                label: "phone".into(),
+                keep: key(1),
+            };
+            assert!(sh(&revoke).status.success());
+            Err(Problem::Uncertain(None))
+        } else {
+            ending
+        })
+    }));
+    // Only a read followed, so the revoked key stays revoked and the outcome stays uncertain.
+    assert_eq!(sent, [add, Access::Read]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    let Err(Problem::Uncertain(Some(observed))) = result else {
+        panic!("{result:?}");
+    };
+    assert!(!observed.holds(&key(3)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_signer_counts_only_as_sshd_reads_it() {
+    let dir = home("signer");
+    let file = dir.join(".ssh/authorized_keys");
+    let signer = key(1);
+    let blob = signer.as_str().split_once(' ').unwrap().1;
+    let phone = entry("phone", &key(5), &key(5));
+    let revoke = Access::Revoke {
+        label: "phone".into(),
+        keep: signer.clone(),
+    };
+    // The editor's exit status, and whether the file was left as it was.
+    let attempt = |line: &str| {
+        let original = format!("{line}\n{phone}");
+        std::fs::write(&file, &original).unwrap();
+        let output = edit(&dir, &revoke, &signer);
+        let left = std::fs::read_to_string(&file).unwrap();
+        assert!(left == original || left == format!("{line}\n"), "{left}");
+        (output.status.code(), left == original)
+    };
+    // sshd splits the key's fields on any run of spaces or tabs, and these options change
+    // neither the sign-in nor what a step runs.
+    for line in [
+        format!("ssh-ed25519\t{blob} written by hand"),
+        format!("ssh-ed25519   {blob}"),
+        format!(" \tssh-ed25519 {blob}"),
+        format!("no-agent-forwarding,NO-X11-FORWARDING\tssh-ed25519 \t{blob} laptop"),
+    ] {
+        assert_eq!(attempt(&line), (Some(0), false), "{line}");
+    }
+    // The key only in a comment, or behind an option that can refuse the sign-in or change
+    // what runs: nothing is removed.
+    for line in [
+        format!("# ssh-ed25519 {blob}"),
+        format!("ssh-rsa AAAAB3Nza ssh-ed25519 {blob}"),
+        format!("{} ssh-ed25519 {blob}", key(6).as_str()),
+        format!("from=\"192.0.2.9\" ssh-ed25519 {blob}"),
+        format!("command=\"echo a b\" ssh-ed25519 {blob}"),
+        format!("cert-authority ssh-ed25519 {blob}"),
+        format!("no-agent-forwarding,expiry-time=\"20200101\" ssh-ed25519 {blob}"),
+    ] {
+        assert_eq!(attempt(&line), (Some(8), true), "{line}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

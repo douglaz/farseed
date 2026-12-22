@@ -7,29 +7,34 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
-- Rotating a device key can no longer lock you out of a server. Lines are removed by the key they
-  hold, never by a tag; no step removes the key it signed in with, or anything once that key's line
-  is gone; a rotation stops before writing if a line holding either key has a tag naming another
-  key.
+- Rotating a device key can no longer lock you out of a server. A rotation removes lines by the
+  key they hold, never by their tag. No edit removes the key it signed in with, a line whose tag
+  names another key, or the last line that lets that key sign in, read the way `sshd` reads it. A
+  rotation reserves no new key while a line holding the current one has a tag naming another key.
 - Device-key steps and `pair-machine.sh --authorize` take the same lock on `~/.ssh`, so pairing
   can no longer undo a rotation. Edits keep the file's owner, group and mode, verified before the
-  file is replaced, and sync the file and its directory. An edit whose answer is lost runs once
-  more and is shown as uncertain until a complete listing confirms it.
-- A revocation that waits for an offline server removes only the keys the Devices list showed
-  there when you approved it. Each waiting revocation runs on its own and shows what it found.
-  One saved by 1.0.0 removes nothing by itself: if lines remain under its name, revoke it again.
+  file is replaced, and sync the file and its directory.
+- A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
+  with the key list read once afterwards, until you act.
+
+### Changed
+
+- Revoking a device on a server that does not answer no longer waits for it: nothing is removed
+  there, and the page says so. Revoke it again once the server answers. A removal that 1.0.0 saved
+  for later no longer runs by itself; the Devices list shows it until a revocation there succeeds.
+- Revoking a device is refused, with nothing removed, when the only line that lets this device in
+  has an option such as `from=`, `command=` or `expiry-time=`.
 
 ### Upgrading
 
 - The pairing script now needs `flock` (util-linux) and refuses an `authorized_keys` that is a
   symbolic link, as the device-key steps already did. The page pins the new script's commit.
-- The vault journal writes format 6 for a rotation's retirement step and for a revocation bound to
-  keys. A 1.0 app refuses a vault holding such a record as newer, unchanged (`docs/upgrade.md`).
-- Rust API: `Access` gains `Retire` and `Revoke::keys`, `Tagged` gains `key`, and the device
-  record `RevokePending` gains `keys`, so exhaustive matches and struct literals on them need
-  updating. `pending_revocations` returns each label with its keys. A removal's script comes from
-  `Access::command_as`, with the key the session signs in with; `command()` refuses removals, and a
-  recorded `Remove` step never runs again.
+- The vault journal format is unchanged: a vault this build saved still opens in 1.0.0.
+- Rust API: `Tagged` gains `key`, so struct literals need it. `Store::rotate_begin` takes the
+  server's key list. `Access::Remove` selects by the key on the line, and `Store::revocation` no
+  longer records a `RevokePending`. A removal's script comes from `Access::command_as`, with the
+  key the session signs in with; `command()` refuses removals. `Problem`, `once` and
+  `Access::ending` are new.
 
 ## 1.0.0
 

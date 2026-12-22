@@ -1,9 +1,11 @@
 //! Device keys on a server: the closed steps that read, add and remove this vault's tagged lines
 //! in the login's `~/.ssh/authorized_keys`. A Farseed line ends with `# farseed:<label>:<fp>`,
 //! where `fp` is the key's own SHA-256 fingerprint. Only such lines are ever added or removed;
-//! every other line is kept byte for byte. Lines are removed by the key they hold, never by their
-//! tag alone. Every step holds a lock on `~/.ssh` that the pairing script takes too. Each edit
-//! verifies the staged file, with the original's owner and mode, before replacing the original.
+//! every other line is kept byte for byte. A rotation removes lines by the key they hold, never by
+//! their tag. No edit removes the key the session signs in with, a line whose tag names another
+//! key, or the last line that lets that key sign in. Every step holds a lock on `~/.ssh` that the
+//! pairing script takes too. Each edit verifies the staged file, with the original's owner and
+//! mode, before replacing the original.
 //! No step makes a model request or spends credit.
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
@@ -15,8 +17,6 @@ use std::collections::BTreeMap;
 const MARK: &str = "farseed-access";
 /// How many tagged lines a listing reports.
 pub const MAX_TAGGED: usize = 64;
-/// Why a recorded `Access::Remove` never runs again.
-const TAG_REMOVAL: &str = "This removal selects lines by their tag. Rotate again.";
 /// How many sign-ins from the SSH journal a listing reports.
 const MAX_SIGNINS: usize = 256;
 
@@ -96,19 +96,11 @@ pub enum Access {
     Read,
     /// Adds `key` tagged with `label`, unless that exact line is already there.
     Add { label: String, key: PublicKey },
-    /// Revokes a label. `keep` records the active key in the stored plan. With `keys`, only the
-    /// label's lines whose key has one of these fingerprints: the ones the operator approved.
-    Revoke {
-        label: String,
-        keep: PublicKey,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        keys: Option<Vec<String>>,
-    },
-    /// Removes every tagged line that holds `key`, whatever its tag says: a rotation's old key,
-    /// or its new key when the rotation is given up.
-    Retire { key: PublicKey },
-    /// Selected lines by the fingerprint in their tag, which can name another key. Recorded
-    /// plans still read, but it never runs again: `Retire` replaces it.
+    /// Revokes a label. `keep` records the active key in the stored plan; the script protects
+    /// the key the session actually signs in with.
+    Revoke { label: String, keep: PublicKey },
+    /// Removes the lines tagged with `label` whose key, read from the line itself, has this
+    /// fingerprint: a rotation's old key, or its new key when the rotation is given up.
     Remove {
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +131,8 @@ pub struct Listing {
     pub signins: BTreeMap<String, String>,
 }
 
+pub const MISTAGGED: &str = "A key line on this server holding this device's key has a Farseed tag that names another key, so nothing was changed. Fix or remove that line by hand, then rotate again.";
+
 impl Listing {
     pub fn has(&self, fingerprint: &str) -> bool {
         self.tagged
@@ -157,6 +151,10 @@ impl Listing {
     pub fn holds(&self, key: &PublicKey) -> bool {
         self.holding(key).next().is_some()
     }
+    /// Whether a line holding `key` has a tag that names another key.
+    pub fn mistagged(&self, key: &PublicKey) -> bool {
+        self.holding(key).any(|line| !line.matches)
+    }
     /// The label a rotation from `old` to `new` writes the new key's line under: the new key's,
     /// else the old key's, else `own`. Refused while a line holding either key has a tag that
     /// names another key, so nothing is written or switched under another device's name.
@@ -166,12 +164,8 @@ impl Listing {
         new: &PublicKey,
         own: &str,
     ) -> Result<String, String> {
-        if self
-            .holding(old)
-            .chain(self.holding(new))
-            .any(|line| !line.matches)
-        {
-            return Err("A key line on this server holding this device's key has a Farseed tag that names another key, so nothing was changed. Fix or remove that line by hand, then rotate again.".into());
+        if self.mistagged(old) || self.mistagged(new) {
+            return Err(MISTAGGED.into());
         }
         Ok(self
             .holding(new)
@@ -181,42 +175,70 @@ impl Listing {
     }
 }
 
-/// What a step's exit status establishes about the file.
+/// Why a step established nothing, or not enough.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Ending {
-    Listed(Listing),
-    /// Nothing was changed, for this reason.
-    Refused(String),
+pub enum Problem {
+    /// The server answered with another host key; `presented` is its fingerprint.
+    HostKey { presented: String },
+    /// The relay or the server did not answer, and nothing was sent.
+    Unreachable,
     /// The edit would remove the key the session signs in with. Nothing was changed.
     ActiveKey,
     /// A line the edit selected names another key in its tag. Nothing was changed.
     Mismatched,
     /// The edit would leave no line with the key the session signs in with. Nothing was changed.
     SignerMissing,
-    /// An edit that may have replaced the file without confirming it. Only a fresh read says
-    /// what the file holds.
-    Uncertain,
+    /// An edit may have changed the file without confirming it. It is never sent again; the
+    /// listing read once afterwards, if any, is only what the file held then.
+    Uncertain(Option<Listing>),
+    /// Anything else, said plainly. Nothing was changed.
+    Refused(String),
+}
+
+impl Problem {
+    pub fn text(&self) -> String {
+        match self {
+            Problem::HostKey { .. } => "This server answered with a different host key than the saved one, so nothing was sent. If you reinstalled it, re-pair it.".into(),
+            Problem::Unreachable => "The server did not answer. Check that it is on, then try again.".into(),
+            Problem::ActiveKey => "This device signs in with that key. It was kept.".into(),
+            Problem::Mismatched => "A key line on this server has a Farseed tag that names another key, so nothing was removed. Fix or remove that line by hand.".into(),
+            Problem::SignerMissing => "The key this device signs in with is no longer in this server's key list, so nothing was removed.".into(),
+            Problem::Uncertain(Some(_)) => "The server may have changed its key list, but did not confirm it, so the change was not sent again. The list shown was read afterwards. Check it before you try again.".into(),
+            Problem::Uncertain(None) => "The server may have changed its key list, but did not confirm it, so the change was not sent again. Show its devices before you try again.".into(),
+            Problem::Refused(why) => why.clone(),
+        }
+    }
+}
+
+/// Sends `step` once through `send`. An edit whose outcome is uncertain is never sent again,
+/// since the file may have changed since: the key list is read once, and the outcome stays
+/// uncertain with that listing.
+pub async fn once<F, Sent>(step: Access, mut send: F) -> Result<Listing, Problem>
+where
+    F: FnMut(Access) -> Sent,
+    Sent: std::future::Future<Output = Result<Listing, Problem>>,
+{
+    match send(step).await {
+        Err(Problem::Uncertain(_)) => Err(Problem::Uncertain(send(Access::Read).await.ok())),
+        done => done,
+    }
 }
 
 impl Access {
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Access::Read | Access::Retire { .. } => Ok(()),
-            Access::Remove { .. } => Err(TAG_REMOVAL.into()),
-            Access::Revoke {
-                label,
-                keys: Some(keys),
+            Access::Read => Ok(()),
+            Access::Remove {
+                fingerprint: Some(fingerprint),
                 ..
-            } if valid_label(label)
-                && keys.len() <= MAX_TAGGED
-                && keys.iter().all(|key| valid_fingerprint(key)) =>
+            } if !valid_fingerprint(fingerprint) => Err("not a key fingerprint".into()),
+            Access::Add { label, .. }
+            | Access::Remove { label, .. }
+            | Access::Revoke { label, .. }
+                if valid_label(label) =>
             {
                 Ok(())
             }
-            Access::Add { label, .. }
-            | Access::Revoke {
-                label, keys: None, ..
-            } if valid_label(label) => Ok(()),
             _ => Err("a device label is 1 to 32 lowercase letters, digits or dashes".into()),
         }
     }
@@ -226,26 +248,36 @@ impl Access {
     }
 
     /// Reads a finished step: its exit status, whether its output was cut short, and the output.
-    pub fn ending(&self, status: Option<u32>, truncated: bool, output: &[u8]) -> Ending {
+    /// Only a refusal proves that an edit changed nothing.
+    pub fn ending(
+        &self,
+        status: Option<u32>,
+        truncated: bool,
+        output: &[u8],
+    ) -> Result<Listing, Problem> {
         let changes = self.changes();
         match (status, truncated) {
-            (Some(0), false) => match parse(output) {
-                Ok(listing) => Ending::Listed(listing),
-                Err(_) if changes => Ending::Uncertain,
-                Err(why) => Ending::Refused(why),
-            },
-            (Some(3), false) if changes => Ending::Refused(
+            (Some(0), false) => parse(output).map_err(|why| {
+                if changes {
+                    Problem::Uncertain(None)
+                } else {
+                    Problem::Refused(why)
+                }
+            }),
+            (Some(3), false) if changes => Err(Problem::Refused(
                 "The server's key file could not be changed safely, so it was left as it was."
                     .into(),
-            ),
-            (Some(4), false) if changes => Ending::ActiveKey,
-            (Some(5), false) => {
-                Ending::Refused("This server has too many tagged keys to verify safely.".into())
-            }
-            (Some(6), false) if changes => Ending::Mismatched,
-            (Some(8), false) if changes => Ending::SignerMissing,
-            _ if changes => Ending::Uncertain,
-            _ => Ending::Refused("The server did not confirm its key list.".into()),
+            )),
+            (Some(4), false) if changes => Err(Problem::ActiveKey),
+            (Some(5), false) => Err(Problem::Refused(
+                "This server has too many tagged keys to verify safely.".into(),
+            )),
+            (Some(6), false) if changes => Err(Problem::Mismatched),
+            (Some(8), false) if changes => Err(Problem::SignerMissing),
+            _ if changes => Err(Problem::Uncertain(None)),
+            _ => Err(Problem::Refused(
+                "The server did not confirm its key list.".into(),
+            )),
         }
     }
 
@@ -276,15 +308,13 @@ impl Access {
                 format!("{} # farseed:{label}:{}", key.as_str(), key.fingerprint()),
                 "",
             ),
-            Access::Retire { key } => ("retire", "", key.as_str().to_string(), signing()?),
-            Access::Revoke { label, keys, .. } => (
-                "revoke",
+            Access::Remove { label, fingerprint } => (
+                "remove",
                 label.as_str(),
-                keys.as_ref()
-                    .map_or(String::new(), |keys| format!("keys:{}", keys.join(","))),
+                fingerprint.clone().unwrap_or_default(),
                 signing()?,
             ),
-            Access::Remove { .. } => return Err(TAG_REMOVAL.into()),
+            Access::Revoke { label, .. } => ("remove", label.as_str(), String::new(), signing()?),
         };
         // All interpolated arguments were validated above or constructed from a typed public key.
         Ok(format!(
