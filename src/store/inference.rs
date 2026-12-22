@@ -400,6 +400,10 @@ impl<S: Storage> Store<S> {
     /// Stops dispatch before any await. Dropping the row-2 holdings zeroizes their buffers.
     #[cfg(any(test, feature = "tracer"))]
     pub fn end_inference_sessions(&mut self) -> Vec<String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        for live in &self.sessions {
+            tests::confinement::ending(&live.identity);
+        }
         self.inference.ended = true;
 
         self.inference.unsent.clear();

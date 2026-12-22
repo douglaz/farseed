@@ -822,6 +822,32 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the differential corpus"]
+    fn confinement_vectors() {
+        let file = std::fs::read(std::env::var_os("FARSEED_VECTORS").unwrap()).unwrap();
+        type Case = (Vec<u8>, Vec<Vec<u8>>);
+        let cases: Vec<Case> = serde_json::from_slice(&file).unwrap();
+        assert!(!cases.is_empty());
+        let results: Vec<_> = cases
+            .iter()
+            .map(|(body, values)| {
+                let held = Held {
+                    borrowed: values.iter().map(Vec::as_slice).collect(),
+                    mnemonic: Zeroizing::new(String::new()),
+                    derived: vec![],
+                    bindings: vec![],
+                };
+                redact(body, &[], &held).ok().map(|out| out.bytes)
+            })
+            .collect();
+        std::fs::write(
+            std::env::var_os("FARSEED_RESULTS").unwrap(),
+            serde_json::to_vec(&results).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn overlapping_empty_and_marker_matches() {
         let held = Held {
             borrowed: vec![b"abc", b"bcd", b""],
