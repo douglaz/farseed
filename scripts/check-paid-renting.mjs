@@ -139,6 +139,9 @@ if (process.argv.length > 2) {
     assert.equal($('pass-missing').hidden, true);
     assert.ok($('pass-operator').textContent.includes(expectedOperator));
     assert.match($('pass-operator').textContent, /Best effort only/);
+    assert.match($('pass-operator').textContent, /This build includes this address/);
+    assert.match($('pass-operator').textContent, /no signed continuity or withdrawal/);
+    assert.match($('pass-operator').textContent, /old domain stops serving it, older builds lose access .* until replaced/);
     assert.equal(approvals.length, 0);
     page.receivePass(requests[0].id, {status: 'none', terms});
     assert.equal($('pass-buy').hidden, true);

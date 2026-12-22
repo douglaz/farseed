@@ -30,7 +30,7 @@ an exhausted or revoked pass in the same vault are unavailable.
 
 ## Build with a fixed publisher relay
 
-Under the fixed publisher locator amendment to `CHN-19` (`farseed-spec@5810cf7`), the web build reads
+Under the fixed publisher locator amendment to `CHN-19` (`farseed-spec@f316d00`), the web build reads
 `bundle/relay-locator.toml` from its pinned specification. The file contains two strings.
 For example, replace these illustrative values with the publisher's chosen endpoint and
 the exact operator name served in the relay's paid terms.
@@ -46,8 +46,10 @@ or a fragment. The operator name must be nonempty and fit the paid terms.
 
 After pinning the specification that supplies the file, run `scripts/build-web.sh served`.
 The build reports whether it includes the locator. The trust display uses the compiled
-operator name (`TRU-A2`). A change to the domain requires a new build, and older builds
-keep the old address. The fixed locator has no signed continuity or withdrawal.
+operator name and identifies the address as compiled into the build (`TRU-A2`). A domain
+move requires a new build. If the old domain stops serving the relay, older builds lose
+access to the project default until replaced. The fixed locator has no signed continuity
+or withdrawal.
 
 ## Operator setup
 

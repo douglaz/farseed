@@ -3765,7 +3765,10 @@ function showPass(quotePublisher = true) {
   $('provider-relay-guidance').hidden = passMode() !== 'manual';
   if (paidPass()) {
     const operator = projectPass() ? publisherRelay.operator + ' at ' : 'Relay operator at ';
-    $('pass-operator').textContent = operator + passUrl() + ' sees which key reaches which servers and when. Best effort only. No uptime or permanence guarantee.';
+    const locatorNotice = projectPass()
+      ? ' This build includes this address. It provides no signed continuity or withdrawal. If the relay moves and its old domain stops serving it, older builds lose access to the project relay until replaced.'
+      : '';
+    $('pass-operator').textContent = operator + passUrl() + ' sees which key reaches which servers and when. Best effort only. No uptime or permanence guarantee.' + locatorNotice;
     if ((!projectPass() || quotePublisher) && !passState.busy && passUrl() && !passState.status) sendPass('status');
   }
 }
