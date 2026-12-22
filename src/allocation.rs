@@ -19,9 +19,6 @@ use crate::seed::VERSION;
 use serde::{Deserialize, Serialize};
 use tau_web_lean::allocation as lean;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod comparison;
-
 /// A role family, each with its own counter. Roles 0–2 share the machine index; role 3 takes
 /// a pass index and role 4 a handoff index (`STA-22`, credential format v1's role table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -651,7 +648,7 @@ fn decode_journal(
 }
 
 /// The core's own tests: `STA-22b`'s counters, tombstones, exhaustion and restriction. The store's
-/// journaling of it is tested in `src/store.rs`, and the companion comparison in `comparison`.
+/// journaling of it is tested in `src/store.rs`, and native Lean parity in `tau-web-lean`.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests {
     use super::*;
