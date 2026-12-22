@@ -435,12 +435,21 @@ impl Metadata {
                 };
                 let lean_event = match event {
                     Event::Created(_) => lean::Event::Created(lean_id),
-                    Event::Failed(_) => lean::Event::Failed(lean_id),
+                    Event::Failed(_) => lean::Event::Failed {
+                        id: lean_id,
+                        checked_sequence: 0,
+                        appended: true,
+                    },
                     Event::Destroyed(_) => lean::Event::Destroy(lean_id),
                     _ => unreachable!(),
                 };
                 let world = encode_world(self, &table, &self.entries[at..=at], None);
-                let next = lean::step(lean::current_params(), &world, &lean_event);
+                // An adapter's Failed observation carries no local proof (`unsentFailure`).
+                let params = lean::Params {
+                    unsent_failure: !matches!(event, Event::Failed(_)),
+                    ..lean::current_params()
+                };
+                let next = lean::step(params, &world, &lean_event);
                 let status = Status::from_lean(next.journal.entries[0].status);
                 if status == self.entries[at].status {
                     return Err(Refusal::Inapplicable(identity.clone()));
@@ -473,6 +482,8 @@ impl Metadata {
                     sheet: None,
                     next_seed,
                     issued: Vec::new(),
+                    pending: Vec::new(),
+                    sent: Vec::new(),
                 };
                 let next = lean::step(lean::current_params(), &world, &lean::Event::Replace);
                 *self = decode_journal(&next.journal, &table, None);
@@ -606,6 +617,10 @@ fn encode_journal(meta: &Metadata, table: &SeedTable<'_>, entries: &[Entry]) -> 
             .collect(),
         restored: meta.restored_from_import,
         ceremony: meta.seed_backup.map(Completion::to_lean),
+        create_intents: Vec::new(),
+        mappings: Vec::new(),
+        sequence: 0,
+        failures: Vec::new(),
     }
 }
 
@@ -620,6 +635,8 @@ fn encode_world(
         sheet,
         next_seed: table.len_u32(),
         issued: Vec::new(),
+        pending: Vec::new(),
+        sent: Vec::new(),
     }
 }
 

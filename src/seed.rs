@@ -67,6 +67,10 @@ impl TryFrom<u32> for Role {
             tau_web_lean::allocation::Credential::AttestRecipient => Role::AttestRecipient,
             tau_web_lean::allocation::Credential::Relay => Role::Relay,
             tau_web_lean::allocation::Credential::PostHarness => Role::PostHarness,
+            // Role 6 has a row, but no harness route derives it.
+            tau_web_lean::allocation::Credential::AttestAuthority => {
+                return Err(DeriveError::UnknownRole(role));
+            }
         })
     }
 }
@@ -252,13 +256,17 @@ impl Seed {
     /// before anything is derived, and a refused step is this role and index's error: there is no
     /// next index to try.
     fn child(&self, version: u32, role: Role, index: u32) -> Result<[u8; 32], DeriveError> {
+        self.derive_child(version, role as u32, index)
+    }
+
+    fn derive_child(&self, version: u32, role: u32, index: u32) -> Result<[u8; 32], DeriveError> {
         if version != VERSION {
             return Err(DeriveError::UnknownVersion(version));
         }
         let path = [
             hardened(NAMESPACE)?,
             hardened(version)?,
-            hardened(role as u32)?,
+            hardened(role)?,
             hardened(index)?,
         ];
         let (mut key, mut chain) = first_step(&self.bytes)?;
@@ -449,8 +457,8 @@ mod tests {
         let vectors = v1["vectors"].as_array().unwrap();
         assert_eq!(
             vectors.len(),
-            10,
-            "one vector per role 0-4 at indices 0 and 1"
+            12,
+            "one vector per role 0-4 and 6 at indices 0 and 1"
         );
         let mut seen = BTreeSet::new();
         for vector in vectors {
@@ -461,13 +469,22 @@ mod tests {
                 "role {role} index {index} twice"
             );
             assert_eq!(vector["path"], format!("m/707285'/1'/{role}'/{index}'"));
-            let encoding = if matches!(role, 0 | 4) {
+            let encoding = if matches!(role, 0 | 4 | 6) {
                 "ed25519"
             } else {
                 "secp256k1-xonly"
             };
             assert_eq!(vector["public_encoding"], encoding, "role {role}");
-            let (secret, public) = derive(&seed, VERSION, role, index).unwrap();
+            let (secret, public) = if role == 6 {
+                // The certificate-attest path is outside the harness's supported credential routes.
+                let secret = seed.derive_child(VERSION, role, index).unwrap();
+                let public = ed25519_dalek::SigningKey::from_bytes(&secret)
+                    .verifying_key()
+                    .to_bytes();
+                (secret, public)
+            } else {
+                derive(&seed, VERSION, role, index).unwrap()
+            };
             assert_eq!(
                 hex::encode(secret),
                 vector["private_hex"],
@@ -479,7 +496,10 @@ mod tests {
                 "role {role} index {index}"
             );
         }
-        let all: BTreeSet<_> = (0..5).flat_map(|r| [(r, 0), (r, 1)]).collect();
+        let all: BTreeSet<_> = [0, 1, 2, 3, 4, 6]
+            .into_iter()
+            .flat_map(|role| [(role, 0), (role, 1)])
+            .collect();
         assert_eq!(seen, all);
     }
 
@@ -830,16 +850,14 @@ mod tests {
             assert_eq!(Role::try_from(role), Err(DeriveError::UnknownRole(role)));
         }
         assert_eq!(Role::try_from(4), Ok(Role::PostHarness));
-        assert_eq!(tau_web_lean::allocation::role_count(), 5);
+        assert_eq!(tau_web_lean::allocation::role_count(), 7);
         assert_eq!(tau_web_lean::allocation::index_limit(), MAX_INDEX + 1);
         for role in 0..=15 {
+            // The table's only row the harness does not derive is role 6.
             assert_eq!(
-                Role::try_from(role).is_ok(),
-                role < tau_web_lean::allocation::role_count()
-            );
-            assert_eq!(
-                Role::try_from(role).is_ok(),
-                tau_web_lean::allocation::role_row(role).is_some()
+                Role::try_from(role).is_ok() || role == 6,
+                tau_web_lean::allocation::role_row(role).is_some(),
+                "role {role}"
             );
         }
     }

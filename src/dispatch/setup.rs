@@ -88,6 +88,8 @@ pub struct Access {
     pub revision: u32,
 }
 
+pub(crate) const LEGACY_AD_HOC_REVISION: u32 = 3;
+
 pub fn ad_hoc_revision() -> u32 {
     crate::TENANT_PROFILES
         .iter()

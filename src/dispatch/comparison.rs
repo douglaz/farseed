@@ -3,11 +3,12 @@ use super::*;
 use crate::credential::{LocalPassphrase, WrappingKey};
 use crate::harness::{AppendRefusal, Entry, Journal};
 use crate::store::{self, Event, Fault, Kdf, MemoryStorage, OperationError, Salt, Store, block_on};
+use crate::witness_fixture;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
-const FILE: &str = "spec/docs/design/dispatch-witnesses-v8.json";
+const FILE: &str = "docs/design/dispatch-witnesses-v8.json";
 const GUARDS: &[&str] = &[
     "approvalResetRequiresRescue",
     "approvedReinstallBoundary",
@@ -1854,8 +1855,8 @@ fn check(bytes: &[u8]) -> Result<String, String> {
         ));
     }
     record.push_str(&format!(
-        "  spec commit: {}\n  implementation revision: the commit the test ran at\n",
-        crate::SPEC_COMMIT
+        "  witness revision: {}\n  compiled specification: {}\n  implementation revision: the commit the test ran at\n",
+        witness_fixture::REVISION, crate::SPEC_COMMIT
     ));
     Ok(record)
 }
@@ -1865,14 +1866,13 @@ fn check_file(path: &Path) -> Result<String, String> {
 }
 #[test]
 fn the_dispatch_core_passes_the_companion_comparison() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE);
-    let record = check_file(&path).unwrap_or_else(|e| panic!("{e}"));
+    let record = check(&witness_fixture::read(FILE)).unwrap_or_else(|e| panic!("{FILE}: {e}"));
     assert!(!record.contains("uncommitted"));
     println!("{record}");
 }
 #[test]
 fn every_stage1_projection_and_outcome_rejects_unknown_vocabulary() {
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE)).unwrap();
+    let bytes = witness_fixture::read(FILE);
     let original: Value = serde_json::from_slice(&bytes).unwrap();
     for (short, pointer, bad) in [
         (
@@ -1927,7 +1927,7 @@ fn every_stage1_projection_and_outcome_rejects_unknown_vocabulary() {
 
 #[test]
 fn comparison_breaks_are_red_and_name_the_trace() {
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE)).unwrap();
+    let bytes = witness_fixture::read(FILE);
     let mut original: Value = serde_json::from_slice(&bytes).unwrap();
     let witnesses = original["witnesses"].as_array_mut().unwrap();
     let first = witnesses
@@ -1983,10 +1983,7 @@ fn comparison_breaks_are_red_and_name_the_trace() {
 
 #[test]
 fn schema8_requires_all_binding_and_receipt_fields_and_rejects_unknown_vocabulary() {
-    let root: Value = serde_json::from_slice(
-        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE)).unwrap(),
-    )
-    .unwrap();
+    let root: Value = serde_json::from_slice(&witness_fixture::read(FILE)).unwrap();
     let witness = root["witnesses"]
         .as_array()
         .unwrap()
@@ -2547,10 +2544,7 @@ fn driver_counts_authenticated_start_calls_and_dispositions_before_later_risks()
 
 #[test]
 fn parser_contract_requires_exact_event_outcomes_in_every_route() {
-    let document: Value = serde_json::from_slice(
-        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE)).unwrap(),
-    )
-    .unwrap();
+    let document: Value = serde_json::from_slice(&witness_fixture::read(FILE)).unwrap();
     let mut routes = BTreeSet::new();
     let mut kinds = BTreeSet::new();
     for group in ["witnesses", "enumeration"] {

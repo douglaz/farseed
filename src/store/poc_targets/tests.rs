@@ -128,6 +128,36 @@ fn poc_targets_replay_refuses_a_restored_target_the_restore_path_did_not_write()
 }
 
 #[test]
+fn poc_targets_replay_preserves_the_legacy_restored_profile() {
+    let mut store = ready();
+    let mut metadata = store.allocation().export();
+    let machine = metadata.issue(Family::Machines).unwrap();
+    metadata
+        .apply(&allocation::Event::Reserve(machine.clone()))
+        .unwrap();
+    let relay = metadata.issue(Family::Passes).unwrap();
+    metadata
+        .apply(&allocation::Event::Reserve(relay.clone()))
+        .unwrap();
+    block_on(store.commit(&Event::Allocation(allocation::Event::Restore(metadata)))).unwrap();
+
+    let mut record = Record::restored(enrollment().target, machine, relay, ClassAnswer::No);
+    record.access.revision = 3;
+    block_on(store.commit(&Event::PocRestoredTarget(record))).unwrap();
+    let restored = reopen(&store).unwrap();
+    assert_eq!(restored.poc_targets["machine-a"].access.revision, 3);
+    assert_eq!(
+        restored.dispatch.approved_entries["machine-a"]
+            .approved
+            .access
+            .as_ref()
+            .unwrap()
+            .revision,
+        3
+    );
+}
+
+#[test]
 fn poc_targets_atomic_encrypted_enrollment_replay_and_public_identity() {
     let mut store = ready();
     enroll(&mut store);

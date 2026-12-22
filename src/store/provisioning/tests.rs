@@ -917,6 +917,39 @@ fn provisioning_history_missing_payment_terms_cannot_issue_invoice() {
 }
 
 #[test]
+fn provisioning_replays_the_profile_of_approvals_without_a_profile_revision() {
+    let mut current = ready();
+    let mut legacy = reopen(&current);
+    approve(&mut current, &mut Fixture::new(false));
+    let approved = current.procurement.as_ref().unwrap();
+    assert_eq!(
+        approved.access().revision,
+        crate::dispatch::ad_hoc_revision()
+    );
+
+    let mut approval = serde_json::to_value(approved).unwrap();
+    assert!(
+        approval
+            .as_object_mut()
+            .unwrap()
+            .remove("profile_revision")
+            .is_some()
+    );
+    let record = Record::Approved(serde_json::from_value(approval).unwrap());
+    block_on(legacy.commit(&Event::Procurement(record))).unwrap();
+    let replayed = reopen(&legacy);
+    assert_eq!(
+        replayed.dispatch.approved_entries["machine-a"]
+            .approved
+            .access
+            .as_ref()
+            .unwrap()
+            .revision,
+        3
+    );
+}
+
+#[test]
 fn provisioning_fixed_and_custom_encrypted_same_identity_handoff_and_replay() {
     for custom in [false, true] {
         let mut s = ready();

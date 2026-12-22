@@ -148,6 +148,8 @@ pub struct Purchase {
     pub identity: Identity,
     pub relay_identity: Identity,
     pub class_answer: ClassAnswer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_revision: Option<u32>,
     pub account: String,
     pub relay: String,
     pub selected: Selection,
@@ -209,6 +211,15 @@ pub struct Purchase {
 }
 
 impl Purchase {
+    pub(super) fn access(&self) -> Access {
+        Access {
+            revision: self
+                .profile_revision
+                .unwrap_or(crate::dispatch::LEGACY_AD_HOC_REVISION),
+            ..Access::ad_hoc()
+        }
+    }
+
     fn summary(&self) -> Value {
         json!({
             "machine": self.machine,
@@ -1563,6 +1574,7 @@ impl<S: Storage> Store<S> {
                     .map_err(|e| e.to_string())?,
             },
             class_answer: approval.class_answer,
+            profile_revision: Some(crate::dispatch::ad_hoc_revision()),
             account: api.account(),
             relay: approval.relay,
             user: self
@@ -1613,6 +1625,10 @@ impl<S: Storage> Store<S> {
     ) -> Result<Purchase, String> {
         if let Record::Approved(p) = record {
             if !self.procurement_can_start()
+                || p.profile_revision.is_some_and(|revision| {
+                    !(crate::dispatch::LEGACY_AD_HOC_REVISION..=crate::dispatch::ad_hoc_revision())
+                        .contains(&revision)
+                })
                 || self.dispatch.approved_entries.contains_key(&p.machine)
                 || self.poc_targets.contains_key(&p.machine)
                 || self
@@ -2410,7 +2426,7 @@ impl<S: Storage> Store<S> {
                     },
                 },
                 identity: p.identity.clone(),
-                access: Some(Access::ad_hoc()),
+                access: Some(p.access()),
             };
             match mode {
                 ProcurementApply::Live => {
@@ -2447,11 +2463,13 @@ impl<S: Storage> Store<S> {
         }
         self.procurement = Some(p.clone());
         if let Record::Handoff { target, .. } = record {
+            let access = p.access();
             let record = Self::purchase_target_record(
                 target.clone(),
                 p.identity,
                 p.relay_identity,
                 p.class_answer,
+                access,
             );
             self.replay_poc_target(number, &record)?;
         }

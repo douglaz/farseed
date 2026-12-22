@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a native Lean 4 oracle built from the unmodified spec/tools/formal/TauWeb/Allocation.lean
-# to generate or verify crates/tau-web-lean/tests/allocation-oracle.txt (and optional full 70,000-step
+# to generate or verify crates/tau-web-lean/tests/allocation-oracle.txt (and optional full 82,000-step
 # trace dump for live differential comparison).
 set -euo pipefail
 
@@ -80,6 +80,7 @@ private def credStr : Credential → String
   | .attestRecipient => "attestRecipient"
   | .relay           => "relay"
   | .postHarness     => "postHarness"
+  | .attestAuthority => "attestAuthority"
 
 private def secStr : Secret → String
   | .ed25519Seed => "ed25519Seed"
@@ -106,20 +107,34 @@ private def entryStr (e : Entry) : String :=
 private def joinWith (sep : String) (xs : List String) : String :=
   String.intercalate sep xs
 
+private def idsStr (ids : List Identity) : String :=
+  s!"[{joinWith "," (ids.map idStr)}]"
+
+private def failureStr (f : Identity × Nat) : String :=
+  s!"{idStr f.1}@{f.2}"
+
+private def mappingStr (m : Mapping) : String :=
+  let pred := match m.predecessor with
+    | none => "-"
+    | some i => idStr i
+  let mach := match m.machine with
+    | none => "-"
+    | some n => s!"{n}"
+  s!"{idStr m.allocation}>{m.entry}/{pred}/{mach}"
+
 private def journalStr (j : Journal) : String :=
   let cer := match j.ceremony with
     | none => "-"
     | some c => compStr c
   let ents := joinWith "," (j.entries.map entryStr)
-  s!"{j.epoch};{j.version};{j.next.machine}/{j.next.pass}/{j.next.handoff};{boolStr j.restored};{cer};[{ents}]"
+  s!"{j.epoch};{j.version};{j.next.machine}/{j.next.pass}/{j.next.handoff};{boolStr j.restored};{cer};[{ents}];{idsStr j.createIntents};[{joinWith "," (j.mappings.map mappingStr)}];{j.sequence};[{joinWith "," (j.failures.map failureStr)}]"
 
 private def worldStr (p : Params) (w : World) : String :=
   let adm := s!"{boolStr (admits p w.journal .machine)}{boolStr (admits p w.journal .pass)}{boolStr (admits p w.journal .handoff)}"
   let sh := match w.sheet with
     | none => "-"
     | some s => journalStr s
-  let iss := joinWith "," (w.issued.map idStr)
-  s!"{adm}|{journalStr w.journal}|{sh}|{w.nextSeed}|[{iss}]"
+  s!"{adm}|{journalStr w.journal}|{sh}|{w.nextSeed}|{idsStr w.issued}|{idsStr w.pending}|{idsStr w.sent}"
 
 private def fnv1aUpdate (h : UInt64) (s : String) : UInt64 :=
   s.toUTF8.foldl (fun acc b => (acc ^^^ b.toUInt64) * 0x100000001b3) h
@@ -136,7 +151,7 @@ private def famOf (n : UInt64) : Family :=
 private def pickEvent (rng : UInt64) (w : World) : Event × UInt64 :=
   let r1 := nextRng rng
   let r2 := nextRng r1
-  let kind := (r1 >>> 32) % 10
+  let kind := (r1 >>> 32) % 15
   let arg := r2 >>> 32
   let pickId (fallbackFam : Family) : Identity :=
     let len := w.journal.entries.length
@@ -145,6 +160,8 @@ private def pickEvent (rng : UInt64) (w : World) : Event × UInt64 :=
       (w.journal.entries.getD idx ⟨w.journal.fresh fallbackFam, .reserved⟩).id
     else
       { epoch := w.journal.epoch, version := 1, family := fallbackFam, index := (arg % 5).toNat }
+  -- Bits the identity choice does not use.
+  let coin := (r2 >>> 40) % 4 != 3
   let ev :=
     if kind == 0 then
       .ceremony (if arg % 2 == 0 then .fullReentry else .skipped) (arg % 3 != 0)
@@ -153,16 +170,33 @@ private def pickEvent (rng : UInt64) (w : World) : Event × UInt64 :=
     else if kind == 4 then
       .created (pickId (famOf arg))
     else if kind == 5 then
-      .failed (pickId (famOf arg))
+      .failed (pickId (famOf arg)) (w.journal.sequence + if coin then 0 else 1) (arg % 5 != 0)
     else if kind == 6 then
       .destroy (pickId (famOf arg))
     else if kind == 7 then
       .exportSheet
     else if kind == 8 then
       .restore
-    else
+    else if kind == 9 then
       .replace
+    else if kind == 10 then
+      .beginCreate (pickId (famOf arg))
+    else if kind == 11 then
+      .createIntent (pickId (famOf arg)) coin
+    else if kind == 12 then
+      .sendCreate (w.pending.headD (pickId (famOf arg))) coin
+    else if kind == 13 then
+      .inconclusive (arg % 4).toNat
+    else
+      .replay
   (ev, r2)
+
+private def machine (index : Nat) : Identity :=
+  { epoch := 0, version := 1, family := .machine, index }
+
+/-- Opaque associations every transition must retain: both optional members present, then absent. -/
+private def mappings : List Mapping :=
+  [ ⟨machine 1, 7, some (machine 0), some 3⟩, ⟨machine 0, 8, none, none⟩ ]
 
 private def prefixEvents : List Event :=
   [ .allocate .machine
@@ -171,8 +205,14 @@ private def prefixEvents : List Event :=
   , .allocate .machine
   , .exportSheet
   , .allocate .pass
-  , .created { epoch := 0, version := 1, family := .machine, index := 0 }
-  , .destroy { epoch := 0, version := 1, family := .machine, index := 0 }
+  , .beginCreate (machine 0)
+  , .sendCreate (machine 0) true
+  , .created (machine 0)
+  , .destroy (machine 0)
+  , .allocate .machine
+  , .beginCreate (machine 1)
+  , .failed (machine 1) 4 true
+  , .sendCreate (machine 1) true
   , .restore
   , .allocate .handoff
   , .replace
@@ -194,7 +234,7 @@ def main (args : List String) : IO Unit := do
     | _ => none
   let mut fullLines : Array String := #[]
 
-  IO.println s!"CONST|count={count}|indexLimit={indexLimit}|current={boolStr current.restoredAllocatesNone},{boolStr current.backupRecorded}"
+  IO.println s!"CONST|count={count}|indexLimit={indexLimit}|current={boolStr current.restoredAllocatesNone},{boolStr current.backupRecorded},{boolStr current.unsentFailure},{boolStr current.failureDurable},{boolStr current.senderFence}"
 
   -- Roles 0..=15
   for r in List.range 16 do
@@ -217,10 +257,10 @@ def main (args : List String) : IO Unit := do
       IO.println s!"BOUND|{famStr fam}|{start}|1|{worldStr current w1}"
       IO.println s!"BOUND|{famStr fam}|{start}|2|{worldStr current w2}"
 
-  -- 2,000 x 35 traces (11-event prefix + 24 seeded events)
+  -- 2,000 x 41 traces (17-event prefix + 24 seeded events) from a journal that carries mappings
   for traceId in List.range 2000 do
     let mut rng : UInt64 := (traceId.toUInt64 + 1) * 0x9e3779b97f4a7c15
-    let mut w : World := init
+    let mut w : World := { init with journal := { init.journal with mappings := mappings } }
     let mut h : UInt64 := 0xcbf29ce484222325
     let s0 := worldStr current w
     h := fnv1aUpdate (fnv1aUpdate h s0) "\n"

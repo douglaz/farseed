@@ -28,4 +28,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - run: python3 formal/check.py
+      - name: Check the pinned specification and its emitted witnesses
+        working-directory: spec
+        run: bash tools/check-all.sh
+      - name: Exercise the pinned specification's gate controls
+        working-directory: spec
+        run: bash tools/check-controls.sh
+      - name: Compare the application with the confinement oracle
+        run: python3 formal/check.py

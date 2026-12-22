@@ -102,7 +102,7 @@ def traces(oracle, work):
 
 
 def build(work):
-    revision = "cba97ead09afd54ffa18adf10f3e97ad45b2a6e4"
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD:spec"], text=True).strip()
     for name in ["lakefile.toml", "Main.lean", "lean-toolchain"]:
         shutil.copyfile(Path("formal", name), work / name)
     (work / "TauWeb").mkdir()

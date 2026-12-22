@@ -29,6 +29,8 @@ pub mod seed;
 pub mod store;
 #[cfg(feature = "tracer")]
 pub mod testonly;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod witness_fixture;
 
 /// The spec commit this build was compiled from. Every release records it (ADR-0031).
 pub const SPEC_COMMIT: &str = env!("TAU_SPEC_COMMIT");

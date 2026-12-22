@@ -29,6 +29,7 @@ pub enum Credential {
     AttestRecipient = 2,
     Relay = 3,
     PostHarness = 4,
+    AttestAuthority = 5,
 }
 
 #[repr(u8)]
@@ -65,6 +66,9 @@ pub enum Completion {
 pub struct Params {
     pub restored_allocates_none: bool,
     pub backup_recorded: bool,
+    pub unsent_failure: bool,
+    pub failure_durable: bool,
+    pub sender_fence: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +85,22 @@ pub struct Entry {
     pub status: Status,
 }
 
+/// An admitted entry, predecessor and machine association; every transition retains it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mapping {
+    pub allocation: Identity,
+    pub entry: u32,
+    pub predecessor: Option<Identity>,
+    pub machine: Option<u32>,
+}
+
+/// An admitted failure proof: the allocation and the sequence the writer checked it against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub id: Identity,
+    pub checked_sequence: u32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Next {
     pub machine: u32,
@@ -88,7 +108,7 @@ pub struct Next {
     pub handoff: u32,
 }
 
-/// Allocation journal (`STA-22b`); `entries` is newest-first, matching `Allocation.lean`.
+/// Allocation journal (`STA-22b`); every list is newest-first, matching `Allocation.lean`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Journal {
     pub epoch: u32,
@@ -97,15 +117,21 @@ pub struct Journal {
     pub entries: Vec<Entry>,
     pub restored: bool,
     pub ceremony: Option<Completion>,
+    pub create_intents: Vec<Identity>,
+    pub mappings: Vec<Mapping>,
+    pub sequence: u32,
+    pub failures: Vec<Failure>,
 }
 
-/// Full formal allocator world; `issued` is newest-first, matching `Allocation.lean`.
+/// Full formal allocator world; every list is newest-first, matching `Allocation.lean`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct World {
     pub journal: Journal,
     pub sheet: Option<Journal>,
     pub next_seed: u32,
     pub issued: Vec<Identity>,
+    pub pending: Vec<Identity>,
+    pub sent: Vec<Identity>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +142,22 @@ pub enum Event {
     },
     Allocate(Family),
     Created(Identity),
-    Failed(Identity),
+    Failed {
+        id: Identity,
+        checked_sequence: u32,
+        appended: bool,
+    },
+    BeginCreate(Identity),
+    CreateIntent {
+        id: Identity,
+        appended: bool,
+    },
+    SendCreate {
+        id: Identity,
+        appended: bool,
+    },
+    Inconclusive(u32),
+    Replay,
     Destroy(Identity),
     ExportSheet,
     Restore,
@@ -139,6 +180,7 @@ fn dec_cred(t: u8) -> Credential {
         2 => Credential::AttestRecipient,
         3 => Credential::Relay,
         4 => Credential::PostHarness,
+        5 => Credential::AttestAuthority,
         _ => panic!("invalid Lean Credential tag: {t}"),
     }
 }
@@ -276,6 +318,60 @@ unsafe fn dec_list<T>(mut list: Obj, mut f: impl FnMut(Obj) -> T) -> Vec<T> {
     }
 }
 
+unsafe fn enc_ids(ids: &[Identity]) -> OwnedObj {
+    unsafe { enc_list(ids, |id| enc_id(*id)) }
+}
+
+unsafe fn dec_ids(list: Obj) -> Vec<Identity> {
+    unsafe { dec_list(list, |id| dec_id(id)) }
+}
+
+unsafe fn enc_option(value: Option<OwnedObj>) -> OwnedObj {
+    unsafe {
+        match value {
+            None => OwnedObj::new(rt::lean_box(0)),
+            Some(o) => ctor(1, [o], &[]),
+        }
+    }
+}
+
+/// The borrowed payload of a Lean `Option`.
+unsafe fn dec_option(o: Obj) -> Option<Obj> {
+    unsafe {
+        match rt::lean_obj_tag(o) {
+            0 => None,
+            1 => Some(rt::lean_ctor_get(o, 0)),
+            t => panic!("invalid Lean Option tag: {t}"),
+        }
+    }
+}
+
+unsafe fn enc_mapping(m: &Mapping) -> OwnedObj {
+    unsafe {
+        ctor(
+            0,
+            [
+                enc_id(m.allocation),
+                enc_nat(m.entry),
+                enc_option(m.predecessor.map(|id| enc_id(id))),
+                enc_option(m.machine.map(|n| enc_nat(n))),
+            ],
+            &[],
+        )
+    }
+}
+
+unsafe fn dec_mapping(o: Obj) -> Mapping {
+    unsafe {
+        Mapping {
+            allocation: dec_id(rt::lean_ctor_get(o, 0)),
+            entry: dec_nat(rt::lean_ctor_get(o, 1)),
+            predecessor: dec_option(rt::lean_ctor_get(o, 2)).map(|id| dec_id(id)),
+            machine: dec_option(rt::lean_ctor_get(o, 3)).map(|n| dec_nat(n)),
+        }
+    }
+}
+
 unsafe fn enc_params(p: Params) -> OwnedObj {
     unsafe {
         ctor(
@@ -284,6 +380,9 @@ unsafe fn enc_params(p: Params) -> OwnedObj {
             &[
                 u8::from(p.restored_allocates_none),
                 u8::from(p.backup_recorded),
+                u8::from(p.unsent_failure),
+                u8::from(p.failure_durable),
+                u8::from(p.sender_fence),
             ],
         )
     }
@@ -301,13 +400,23 @@ unsafe fn enc_journal(j: &Journal) -> OwnedObj {
             &[],
         );
         let entries = enc_list(&j.entries, |e| ctor(0, [enc_id(e.id)], &[e.status as u8]));
-        let cer = match j.ceremony {
-            None => OwnedObj::new(rt::lean_box(0)),
-            Some(c) => ctor(1, [OwnedObj::new(rt::lean_box(c as usize))], &[]),
-        };
+        let cer = enc_option(j.ceremony.map(|c| OwnedObj::new(rt::lean_box(c as usize))));
+        let failures = enc_list(&j.failures, |f| {
+            ctor(0, [enc_id(f.id), enc_nat(f.checked_sequence)], &[])
+        });
         ctor(
             0,
-            [enc_nat(j.epoch), enc_nat(j.version), next, entries, cer],
+            [
+                enc_nat(j.epoch),
+                enc_nat(j.version),
+                next,
+                entries,
+                cer,
+                enc_ids(&j.create_intents),
+                enc_list(&j.mappings, |m| enc_mapping(m)),
+                enc_nat(j.sequence),
+                failures,
+            ],
             &[u8::from(j.restored)],
         )
     }
@@ -316,7 +425,6 @@ unsafe fn enc_journal(j: &Journal) -> OwnedObj {
 unsafe fn dec_journal(o: Obj) -> Journal {
     unsafe {
         let n = rt::lean_ctor_get(o, 2);
-        let cer = rt::lean_ctor_get(o, 4);
         Journal {
             epoch: dec_nat(rt::lean_ctor_get(o, 0)),
             version: dec_nat(rt::lean_ctor_get(o, 1)),
@@ -329,29 +437,31 @@ unsafe fn dec_journal(o: Obj) -> Journal {
                 id: dec_id(rt::lean_ctor_get(e, 0)),
                 status: dec_status(rt::lean_ctor_get_uint8(e, USIZE_BYTES)),
             }),
-            ceremony: match rt::lean_obj_tag(cer) {
-                0 => None,
-                1 => Some(dec_completion(rt::lean_unbox(rt::lean_ctor_get(cer, 0)))),
-                t => panic!("invalid Lean Option Completion tag: {t}"),
-            },
-            restored: rt::lean_ctor_get_uint8(o, 5 * USIZE_BYTES) != 0,
+            ceremony: dec_option(rt::lean_ctor_get(o, 4))
+                .map(|c| dec_completion(rt::lean_unbox(c))),
+            create_intents: dec_ids(rt::lean_ctor_get(o, 5)),
+            mappings: dec_list(rt::lean_ctor_get(o, 6), |m| dec_mapping(m)),
+            sequence: dec_nat(rt::lean_ctor_get(o, 7)),
+            failures: dec_list(rt::lean_ctor_get(o, 8), |f| Failure {
+                id: dec_id(rt::lean_ctor_get(f, 0)),
+                checked_sequence: dec_nat(rt::lean_ctor_get(f, 1)),
+            }),
+            restored: rt::lean_ctor_get_uint8(o, 9 * USIZE_BYTES) != 0,
         }
     }
 }
 
 unsafe fn enc_world(w: &World) -> OwnedObj {
     unsafe {
-        let sheet = match &w.sheet {
-            None => OwnedObj::new(rt::lean_box(0)),
-            Some(s) => ctor(1, [enc_journal(s)], &[]),
-        };
         ctor(
             0,
             [
                 enc_journal(&w.journal),
-                sheet,
+                enc_option(w.sheet.as_ref().map(|s| enc_journal(s))),
                 enc_nat(w.next_seed),
-                enc_list(&w.issued, |id| enc_id(*id)),
+                enc_ids(&w.issued),
+                enc_ids(&w.pending),
+                enc_ids(&w.sent),
             ],
             &[],
         )
@@ -360,16 +470,13 @@ unsafe fn enc_world(w: &World) -> OwnedObj {
 
 unsafe fn dec_world(o: Obj) -> World {
     unsafe {
-        let sh = rt::lean_ctor_get(o, 1);
         World {
             journal: dec_journal(rt::lean_ctor_get(o, 0)),
-            sheet: match rt::lean_obj_tag(sh) {
-                0 => None,
-                1 => Some(dec_journal(rt::lean_ctor_get(sh, 0))),
-                t => panic!("invalid Lean Option Journal tag: {t}"),
-            },
+            sheet: dec_option(rt::lean_ctor_get(o, 1)).map(|s| dec_journal(s)),
             next_seed: dec_nat(rt::lean_ctor_get(o, 2)),
-            issued: dec_list(rt::lean_ctor_get(o, 3), |id| dec_id(id)),
+            issued: dec_ids(rt::lean_ctor_get(o, 3)),
+            pending: dec_ids(rt::lean_ctor_get(o, 4)),
+            sent: dec_ids(rt::lean_ctor_get(o, 5)),
         }
     }
 }
@@ -383,11 +490,24 @@ unsafe fn enc_event(ev: &Event) -> OwnedObj {
             } => ctor(0, [], &[completion as u8, u8::from(appended)]),
             Event::Allocate(f) => ctor(1, [], &[f as u8]),
             Event::Created(id) => ctor(2, [enc_id(id)], &[]),
-            Event::Failed(id) => ctor(3, [enc_id(id)], &[]),
-            Event::Destroy(id) => ctor(4, [enc_id(id)], &[]),
-            Event::ExportSheet => OwnedObj::new(rt::lean_box(5)),
-            Event::Restore => OwnedObj::new(rt::lean_box(6)),
-            Event::Replace => OwnedObj::new(rt::lean_box(7)),
+            Event::Failed {
+                id,
+                checked_sequence,
+                appended,
+            } => ctor(
+                3,
+                [enc_id(id), enc_nat(checked_sequence)],
+                &[u8::from(appended)],
+            ),
+            Event::BeginCreate(id) => ctor(4, [enc_id(id)], &[]),
+            Event::CreateIntent { id, appended } => ctor(5, [enc_id(id)], &[u8::from(appended)]),
+            Event::SendCreate { id, appended } => ctor(6, [enc_id(id)], &[u8::from(appended)]),
+            Event::Inconclusive(reason) => ctor(7, [enc_nat(reason)], &[]),
+            Event::Replay => OwnedObj::new(rt::lean_box(8)),
+            Event::Destroy(id) => ctor(9, [enc_id(id)], &[]),
+            Event::ExportSheet => OwnedObj::new(rt::lean_box(10)),
+            Event::Restore => OwnedObj::new(rt::lean_box(11)),
+            Event::Replace => OwnedObj::new(rt::lean_box(12)),
         }
     }
 }
@@ -405,18 +525,11 @@ pub fn role_row(role: u32) -> Option<RoleRow> {
     unsafe {
         let role = enc_nat(role);
         let r = OwnedObj::new(raw::l_TauWeb_Allocation_row(role.get()));
-        match rt::lean_obj_tag(r.get()) {
-            0 => None,
-            1 => {
-                let row = rt::lean_ctor_get(r.get(), 0);
-                Some(RoleRow {
-                    family: dec_family(rt::lean_ctor_get_uint8(row, 0)),
-                    credential: dec_cred(rt::lean_ctor_get_uint8(row, 1)),
-                    secret: dec_secret(rt::lean_ctor_get_uint8(row, 2)),
-                })
-            }
-            t => panic!("invalid Lean Option Row tag: {t}"),
-        }
+        dec_option(r.get()).map(|row| RoleRow {
+            family: dec_family(rt::lean_ctor_get_uint8(row, 0)),
+            credential: dec_cred(rt::lean_ctor_get_uint8(row, 1)),
+            secret: dec_secret(rt::lean_ctor_get_uint8(row, 2)),
+        })
     }
 }
 
@@ -434,9 +547,13 @@ pub fn current_params() -> Params {
     // SAFETY: returns an owned (persistent) Lean `Params`.
     unsafe {
         let r = OwnedObj::new(raw::l_TauWeb_Allocation_current());
+        let guard = |at| rt::lean_ctor_get_uint8(r.get(), at) != 0;
         Params {
-            restored_allocates_none: rt::lean_ctor_get_uint8(r.get(), 0) != 0,
-            backup_recorded: rt::lean_ctor_get_uint8(r.get(), 1) != 0,
+            restored_allocates_none: guard(0),
+            backup_recorded: guard(1),
+            unsent_failure: guard(2),
+            failure_durable: guard(3),
+            sender_fence: guard(4),
         }
     }
 }
@@ -470,14 +587,14 @@ pub fn fresh(journal: &Journal, family: Family) -> Identity {
 }
 
 pub fn step(params: Params, world: &World, event: &Event) -> World {
-    // SAFETY: borrows `p` and `e`, consumes `w` (transferred out of its guard at the call), and
+    // SAFETY: borrows `p`, consumes `w` and `e` (transferred out of their guards at the call), and
     // returns an owned `World`.
     unsafe {
         let (p, e, w) = (enc_params(params), enc_event(event), enc_world(world));
         let r = OwnedObj::new(raw::l_TauWeb_Allocation_step(
             p.get(),
             w.into_raw(),
-            e.get(),
+            e.into_raw(),
         ));
         dec_world(r.get())
     }
@@ -514,13 +631,13 @@ mod tests {
         let params = current_params();
         let mut world = init_world();
         let normal = released(|| drop(step(params, &world, &Event::Replace)));
-        // Params, event and result; `step` consumes the world.
-        assert_eq!(normal, (false, 3));
+        // Params and result; `step` consumes the world and the event.
+        assert_eq!(normal, (false, 2));
         world.next_seed = u32::MAX;
         // Lean returns `nextSeed = 2^32`, which `dec_nat` refuses mid-decode.
         assert_eq!(
             released(|| drop(step(params, &world, &Event::Replace))),
-            (true, 3)
+            (true, 2)
         );
     }
 }

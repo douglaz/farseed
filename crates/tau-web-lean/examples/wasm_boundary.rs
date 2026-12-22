@@ -2,46 +2,69 @@
 //! and negative controls directly inside compiled `wasm32-unknown-unknown` under Node.js.
 
 use tau_web_lean::allocation::{
-    self as lean, Completion, Credential, Event, Family, Next, Params, RoleRow, Secret,
+    self as lean, Completion, Credential, Event, Family, Next, Params, RoleRow, Secret, Status,
 };
 
 #[unsafe(no_mangle)]
 pub extern "C" fn check_allocation_boundaries() -> u32 {
     let limit = lean::index_limit();
-    if limit != (1u32 << 31) || lean::role_count() != 5 {
+    if limit != (1u32 << 31) || lean::role_count() != 7 {
         return 1;
     }
     let roles = [
-        (Family::Machine, Credential::SshClient, Secret::Ed25519Seed),
-        (Family::Machine, Credential::AttestSender, Secret::Secp256k1),
         (
+            0,
+            Family::Machine,
+            Credential::SshClient,
+            Secret::Ed25519Seed,
+        ),
+        (
+            1,
+            Family::Machine,
+            Credential::AttestSender,
+            Secret::Secp256k1,
+        ),
+        (
+            2,
             Family::Machine,
             Credential::AttestRecipient,
             Secret::Secp256k1,
         ),
-        (Family::Pass, Credential::Relay, Secret::Secp256k1),
+        (3, Family::Pass, Credential::Relay, Secret::Secp256k1),
         (
+            4,
             Family::Handoff,
             Credential::PostHarness,
             Secret::Ed25519Seed,
         ),
+        (
+            6,
+            Family::Machine,
+            Credential::AttestAuthority,
+            Secret::Ed25519Seed,
+        ),
     ];
-    for (r, (family, credential, secret)) in roles.into_iter().enumerate() {
-        if lean::role_row(r as u32)
+    for (role, family, credential, secret) in roles {
+        if lean::role_row(role)
             != Some(RoleRow {
                 family,
                 credential,
                 secret,
             })
         {
-            return 10 + r as u32;
+            return 10 + role;
         }
     }
-    if (5..=15).any(|r| lean::role_row(r).is_some()) {
+    if lean::role_row(5).is_some() || (7..=15).any(|r| lean::role_row(r).is_some()) {
         return 30;
     }
     let params = lean::current_params();
-    if !params.restored_allocates_none || !params.backup_recorded {
+    if !params.restored_allocates_none
+        || !params.backup_recorded
+        || !params.unsent_failure
+        || !params.failure_durable
+        || !params.sender_fence
+    {
         return 50;
     }
 
@@ -115,7 +138,7 @@ pub extern "C" fn check_allocation_boundaries() -> u32 {
         lean::step(
             Params {
                 restored_allocates_none: false,
-                backup_recorded: true,
+                ..params
             },
             &w,
             ev,
@@ -126,14 +149,35 @@ pub extern "C" fn check_allocation_boundaries() -> u32 {
     }
     let wb = lean::step(
         Params {
-            restored_allocates_none: true,
             backup_recorded: false,
+            ..params
         },
         &lean::init_world(),
         &Event::Allocate(Family::Machine),
     );
     if wb.issued.len() != 1 || wb.issued[0].index != 0 {
         return 201;
+    }
+    // A sequence past 2^31 proves a failure like any other: the proof names it exactly.
+    let mut wf = lean::init_world();
+    wf.journal.ceremony = Some(Completion::FullReentry);
+    wf = lean::step(params, &wf, &Event::Allocate(Family::Machine));
+    wf.journal.sequence = limit;
+    let failed = |checked_sequence| Event::Failed {
+        id: wf.issued[0],
+        checked_sequence,
+        appended: true,
+    };
+    if lean::step(params, &wf, &failed(limit - 1)) != wf {
+        return 210;
+    }
+    let done = lean::step(params, &wf, &failed(limit));
+    if done.journal.entries[0].status != Status::Failed
+        || done.journal.failures.len() != 1
+        || done.journal.failures[0].checked_sequence != limit
+        || done.journal.sequence != limit + 1
+    {
+        return 211;
     }
     0
 }

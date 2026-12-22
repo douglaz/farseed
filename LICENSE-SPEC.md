@@ -1,11 +1,8 @@
 # Licence of the specification in `spec/`
 
-The specification in `spec/`, from <https://github.com/douglaz/farseed-spec> at commit
-`9086166b0ee62387da6440da059f5b89f01a0d8d`, is offered under the same terms as Farseed: MIT or
-Apache-2.0, at your option.
+The [pinned specification](https://github.com/douglaz/farseed-spec/tree/2f17fd0f83a267433f06c2009db9225b46a7ef8f)
+is offered under either the MIT licence or Apache-2.0, at your option. The current texts are in
+[`spec/LICENSE-MIT`](spec/LICENSE-MIT) and [`spec/LICENSE-APACHE`](spec/LICENSE-APACHE).
 
-That commit carries no licence file of its own. The specification's repository added both texts
-later, in commit `8307f2919d4136d2b8746400d769edbf31da24fc`. They are copied here unchanged:
-
-- `licenses/spec-LICENSE-MIT.txt`
-- `licenses/spec-LICENSE-APACHE.txt`
+The earlier copies in `licenses/` record the licence texts from revision
+`8307f2919d4136d2b8746400d769edbf31da24fc`.

@@ -414,7 +414,7 @@ mod tests {
             .collect();
         assert_eq!(
             table.keys().copied().collect::<Vec<_>>(),
-            (1..=23).collect::<Vec<_>>()
+            (1..=25).collect::<Vec<_>>()
         );
         table
     }
@@ -448,11 +448,13 @@ mod tests {
     #[test]
     fn the_row_check_refuses_retired_absent_and_misnamed_rows() {
         let table = sec5();
-        for row in [8, 13, 22, 24, 99] {
+        for row in [8, 13, 22, 26, 99] {
             assert!(check_row(&table, row, "").is_err(), "row {row}");
         }
         assert!(check_row(&table, 4, "SSH client private key").is_err());
         assert!(check_row(&table, 3, "SSH client private key").is_ok());
+        check_row(&table, 24, "Application inference key").unwrap();
+        check_row(&table, 25, "Attest certificate authority").unwrap();
     }
 
     /// What one parse finds: types holding key material by a field's type, the types

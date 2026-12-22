@@ -63,8 +63,8 @@ re-pair that server first.
 
 ## Build with a fixed publisher relay
 
-Under the fixed publisher locator amendment to `CHN-19` (`farseed-spec@f316d00`), the web build reads
-`bundle/relay-locator.toml` from its pinned specification. The file contains two strings.
+Under `CHN-19`, the web build reads the optional `bundle/relay-locator.toml` from its pinned
+specification. The `2f17fd0` bundle has no production locator. The file contains two strings.
 For example, replace these illustrative values with the publisher's chosen endpoint and
 the exact operator name served in the relay's paid terms.
 

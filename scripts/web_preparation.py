@@ -263,8 +263,7 @@ def main():
     try:
         root = Path(__file__).resolve().parent.parent
         with preparation_lock(root, inherited=True) as lock:
-            # Follow CHN-19 as amended at f316d00. The 9086166 bundle has no
-            # production locator pending the owner's choice of URL and operator.
+            # CHN-19 makes the production locator optional in the pinned bundle.
             locator = publisher_relay(root / "spec" / LOCATOR, root / "spec-tree.sha256")
             build(root, variant, lock, locator)
         code = 0

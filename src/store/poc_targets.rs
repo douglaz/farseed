@@ -398,7 +398,7 @@ impl<S: Storage> Store<S> {
                 || purchase.identity != record.machine_identity
                 || purchase.relay_identity != record.relay_identity
                 || purchase.class_answer != record.class_answer
-                || record.access != Access::ad_hoc()
+                || record.access != purchase.access()
             {
                 return Err("purchase handoff identity conflicts".into());
             }
@@ -538,9 +538,14 @@ impl<S: Storage> Store<S> {
             return Err("a restored target outside a restored store".into());
         }
         record.target.validate()?;
+        let current_access = Access::ad_hoc();
+        let legacy_access = Access {
+            revision: crate::dispatch::LEGACY_AD_HOC_REVISION,
+            ..current_access.clone()
+        };
         if !record.application_inference_keys.is_empty()
             || record.key_card_class.is_some()
-            || record.access != Access::ad_hoc()
+            || (record.access != current_access && record.access != legacy_access)
         {
             return Err("a restored target carries more than its connection and identity".into());
         }
@@ -695,13 +700,14 @@ impl<S: Storage> Store<S> {
         identity: Identity,
         relay_identity: Identity,
         class_answer: ClassAnswer,
+        access: Access,
     ) -> Record {
         Record {
             target,
             machine_identity: identity,
             relay_identity,
             class_answer,
-            access: Access::ad_hoc(),
+            access,
             application_inference_keys: Vec::new(),
             key_card_class: None,
         }

@@ -363,7 +363,7 @@ fn access_comes_from_the_compiled_profile_and_no_input_seals() {
             .1
             .contains(&format!("Profile revision: {} (", ad_hoc_revision()))
     );
-    assert_eq!(ad_hoc_revision(), 3);
+    assert_eq!(ad_hoc_revision(), 4);
     let mut store = approved();
     for machine in store.dispatch.approved_entries.values() {
         assert_eq!(machine.approved.access, Some(Access::ad_hoc()));
@@ -413,7 +413,7 @@ fn access_comes_from_the_compiled_profile_and_no_input_seals() {
 
 #[test]
 fn recorded_profile_revision_replays_unchanged_and_allows_binding_after_answer() {
-    for revision in [ad_hoc_revision() + 1, u32::MAX] {
+    for revision in [3, ad_hoc_revision() + 1, u32::MAX] {
         for separate_access in [false, true] {
             let source = approved();
             let mut approval: SetupRecord =

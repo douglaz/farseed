@@ -8,7 +8,7 @@ Farseed was called tau-web until November 2026. The crate, the store, the on-dis
 most of this document still use the old name.
 
 **The specification lives in [`douglaz/farseed-spec`](https://github.com/douglaz/farseed-spec)
-and is vendored here at `spec/`, pinned to an exact commit, today `9086166`** (spec ADR-0031).
+and is vendored here at `spec/`, pinned to an exact commit, today `2f17fd0`** (spec ADR-0031).
 The build refuses to run if the checked-out tree does not match the pin, and every release
 records the spec commit it was built from. What the build compiles in from the pin:
 
@@ -24,37 +24,26 @@ else. Both were once labelled `CNF-1`–`CNF-4`; the specification's own task li
 that mislabel as corrected on 2026-09-21, at the pin bump that took this repository to the
 commit closing the formal companion.
 
-Start reading at [`spec/00-overview.md`](./spec/00-overview.md). What to build first is
-[`spec/06-first-stage.md`](./spec/06-first-stage.md); what it must demonstrate is the
-"Stage 1" rows of the stage applicability table in
-[`spec/07-conformance.md`](./spec/07-conformance.md), and its "Before declaring stage 1
-complete" paragraph.
+Start with the [specification overview](../../spec/00-overview.md),
+[implementation tasks](../../spec/TASKS.md) and the requirements in
+[`07-conformance.md`](../../spec/07-conformance.md). The LNVPS path in
+[`06-first-stage.md`](../../spec/06-first-stage.md) uses published host keys under `CHN-R7`.
+Each capability has its own conformance rows. The [earlier uptake inventory](../spec-9086166-uptake.md)
+records the contracts reviewed at `9086166`.
 
-At the pin `9086166`, stage 1 is `STG-21`'s scenario: one live LNVPS machine on
-catalogue plain Arch with no tenant, created through a typed adapter and paid by a Lightning
-invoice from the operator's own wallet. Hermes is installed with its own installer.
-Items 53 and 55 leave their `delivery_reboot` cases to the dedicated row. Item 95
-cases (e) and (f) run on M alone at stage 1; their A/B output-release assertions, and
-case (e)'s copied-key assertions, belong to stage 2.
-LNVPS accepts no buyer boot configuration, so attest cannot run there (`STG-21`);
-first contact uses `CHN-R7`'s published-key route. The table's attest row does not gate
-LNVPS stage 1.
+The ad-hoc profile is revision 4. It distinguishes the conservative default from an explicit
+answer to the signed class question. The existing setup path still records an explicit answer.
+Previously recorded profile revisions replay as written. New rental approvals record the profile
+revision; approvals predating that field keep revision 3 during replay and handoff. The
+[same-session recovery](../same-session-resume.md) guide describes the implemented paths.
 
-The pinned table's CNF items are **Stage 1: required**
-`1–7, 10–17, 21, 23–26, 28–30, 32, 34–35, 37, 39–44, 49–56, 66–73, 78–79, 81–83, 87–91, 93–95, 99–104, 109–112`;
-**Stage 1: publisher-default hosting** `113` (required deployment/live admission evidence remains pending);
-**Stage 1: record measurements** `45–47`; **Stage 1: model-written check reports** `107`;
-**Stage 1: re-entry** `108`; and **Stage 1: recovery export/import and Replace** `19–20, 84`.
-The **Attest first-contact route** items `18, 23 (attest-window case), 61, 74–75, 109 (attest admission)` do not gate
-stage 1. These rows define completion requirements; the implementation described below is
-still under construction.
-
-See [the source-delta and open-citation inventory](docs/spec-9086166-uptake.md) for this pin's wider contracts and remaining owners. Shared receipt fixtures below establish no live
-adapter, complete protected-finalizer, native-policy or publisher-hosting
-acceptance. Ordinary visibility-only hide preserves eligible sessions in `www/boot.js`;
-explicit app Lock and processed pagehide retire the execution while preserving logical sessions.
-See [same-session recovery](docs/same-session-resume.md) for the current PoC behavior,
-reviewed against b6d1252 (4d991cde plus ADR-0072) while the compiled pin remains 9086166b.
+The confinement workflow checks the current specification's Lean proofs, emitted witnesses,
+and negative controls. It also runs the redaction and offline history comparisons against
+the oracle from the same pin. The Rust allocation and dispatch drivers still exercise every
+assertion and negative control in their schema 2 and schema 8 inputs, respectively. Those
+historical inputs require the specification's Git history. Allocation schema 3's local
+unsent-create evidence and dispatch schema 10's contact and deletion history have formal
+witness coverage. Full release-history capture remains open as `twr-a9j8z`.
 
 ## The harness
 
@@ -754,8 +743,8 @@ CNF-112's adapter owners; they do not complete either feature. See the
 [uptake inventory](docs/spec-9086166-uptake.md) for exact contracts, unchanged inputs and owners.
 
 **The dispatch companion comparison** follows ADR-0032's comparison rule. It reads
-`spec/docs/design/dispatch-witnesses-v8.json` at run time, never compiled in. Its partition is an
-**implementation reading**: rescue content first, then reboot content in start or steps, then
+`docs/design/dispatch-witnesses-v8.json` from specification revision `9086166` at run time.
+Its partition is an **implementation reading**: rescue content first, then reboot content in start or steps, then
 stage1. Empty reboot results and installation entries alone never route a trace; pairs stay
 whole. The header requires schema 8, namespace `TauWeb.Dispatch`, 3 events over 8 distinct
 alphabet events, and all 470 traces filtered to distinct request call ids, exactly once and
@@ -1765,9 +1754,8 @@ failed append, a move that lands then fails, and a worker killed after the commi
 destroyed indices never reissued across a reopen; the journaled restore; and seed-backup ceremony persistence and failed appends across a reopen.
 
 **The companion comparison** (spec ADR-0032, "How the implementation is compared").
-`src/allocation/comparison.rs`, a host test, reads `spec/docs/design/allocation-witnesses-v2.json`
-from the pinned tree at run time with `std::fs`. It is never compiled in (ADR-0031), so a missing
-file is a red test.
+The host test in `src/allocation/comparison.rs` reads `docs/design/allocation-witnesses-v2.json`
+from specification revision `9086166` at run time. A missing file fails the test.
 
 - **The header.** Schema 2, module `allocation`, non-empty `witnesses` and `enumeration`, and an
   enumeration of Σ|alphabet|^k traces for k = 0…`bound.events`, each starting from the initial
