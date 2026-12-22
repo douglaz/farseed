@@ -1,6 +1,7 @@
 # Run as the SSH login user. Split only on LF and keep the original bytes of every
 # line, including a final line without LF. Every step holds a lock on ~/.ssh, which
-# pair-machine.sh takes too, and names files only inside that locked directory.
+# pair-machine.sh takes too, and names files only inside that locked directory. The one exception
+# is a read of a login that may search ~/.ssh but not list it, which opens the file by its path.
 #
 # Exit status: 0 the file is listed, ending with its count of tagged lines, and after an edit
 # the file at the name was read back as the one written, then it and its directory synced; 3
@@ -13,6 +14,7 @@ import fcntl
 import hashlib
 import os
 import re
+import socket
 import stat
 import sys
 import time
@@ -63,17 +65,28 @@ FIELD = re.compile(rb'(?:\\"|\\(?!")|[^ \t"\\]|"(?:\\"|\\(?!")|[^"\\])*")*')
 PERMIT = re.compile(rb'(permitopen|permitlisten)="((?:\\"|\\(?!")|[^"\\])*)"', re.I)
 
 
+def port(text):
+    """Whether sshd's port conversion (OpenSSH's `a2port`) reads `text` as a port from 1 to 65535:
+    a decimal as `strtoll` reads it (C white space, one optional sign, digits, any number of them
+    zeros in front), or else a TCP service name this server resolves, as sshd resolves it here."""
+    number = re.fullmatch(rb'[ \t\n\v\f\r]*\+?0*([0-9]{1,5})', text)
+    if number and 0 < int(number[1]) < 65536:
+        return True
+    try:
+        return 0 < socket.getservbyname(text.decode('ascii'), 'tcp') < 65536
+    except (OSError, ValueError):
+        return False
+
+
 def permitted(value, listen):
     """Whether sshd accepts `value`, with its escaped quotes undone, for `permitopen`
-    (`host:port`) or `permitlisten` (`[host:]port`): the grammar sshd(8) documents, checked as
-    sshd checks it. The host is bracketed or runs to the first colon, under 1025 bytes; the port is
-    `*` or 1 to 65535. A form sshd(8) leaves out (`host/port`, a service name, a signed port) is
-    not counted, which can only refuse an edit."""
+    (`host:port`) or `permitlisten` (`[host:]port`), checked as OpenSSH 9.6's `auth-options.c`
+    checks it. The host is bracketed or runs to the first colon, under 1025 bytes; the port is `*`
+    or one `port` accepts. A `host/port` form is not counted, which can only refuse an edit."""
     if listen and b':' not in value:
         value = b'*:' + value
-    match = re.fullmatch(rb'(\[[^\]\0]*\]|(?!\[)[^:/\0]*):(\*|[0-9]+)', value)
-    return bool(match) and len(match[1]) < 1025 and (
-        match[2] == b'*' or 0 < int(match[2]) < 65536)
+    match = re.fullmatch(rb'(\[[^\]\0]*\]|(?!\[)[^:/\0]*):(.*)', value, re.S)
+    return bool(match) and len(match[1]) < 1025 and (match[2] == b'*' or port(match[2]))
 
 
 def compatible(field):
@@ -176,7 +189,8 @@ def listing(data):
 
 def locked(edit):
     """~/.ssh, opened and locked: exclusively for an edit, which creates it if missing. A read
-    of a login without it has nothing to lock."""
+    of a login without it has nothing to lock. A read of a login that may search it but not list
+    it gets its path, unlocked, as sshd and 1.0.0 read the file; an edit refuses."""
     directory = os.path.join(os.path.expanduser('~'), '.ssh')
     if edit:
         try:
@@ -189,6 +203,10 @@ def locked(edit):
         if edit:
             raise
         return None
+    except PermissionError:
+        if edit:
+            raise
+        return directory
     deadline = time.monotonic() + 20
     while True:
         try:
@@ -200,11 +218,17 @@ def locked(edit):
             time.sleep(0.1)
 
 
+def where(name):
+    """`name` in ~/.ssh: through the locked directory, or by its path for an unlocked read."""
+    return (name, lock) if isinstance(lock, int) else (os.path.join(lock, name), None)
+
+
 def read(name, follow=False):
     """`name`'s bytes and status. A link is followed only when `follow` is set, and what is
     opened must be a regular file."""
     flags = os.O_RDONLY | os.O_NONBLOCK | (0 if follow else os.O_NOFOLLOW)
-    fd = os.open(name, flags, dir_fd=lock)
+    path, at = where(name)
+    fd = os.open(path, flags, dir_fd=at)
     with os.fdopen(fd, 'rb') as file:
         status = os.fstat(file.fileno())
         if not stat.S_ISREG(status.st_mode):
@@ -220,7 +244,12 @@ def current(follow=False):
     try:
         return read(NAME, follow)
     except FileNotFoundError:
-        if follow and NAME in os.listdir(lock):
+        if follow:
+            path, at = where(NAME)
+            try:
+                os.stat(path, dir_fd=at, follow_symlinks=False)
+            except FileNotFoundError:
+                return b'', None
             raise OSError('authorized_keys is a link to nothing')
         return b'', None
 

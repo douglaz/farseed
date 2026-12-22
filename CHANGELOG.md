@@ -38,14 +38,16 @@ what an earlier 1.x build wrote.
 - Revoking a device is refused, with nothing removed, when the only line that lets this device in
   has an option such as `from=`, `command=` or `expiry-time=` ("no eligible signer entry was
   found"). Options that leave a step working, such as `no-pty`, `restrict`, or a `permitopen` or
-  `permitlisten` written as `sshd(8)` documents it, still count.
+  `permitlisten` whose port OpenSSH accepts (a decimal, signed or zero-padded, or a TCP service
+  name the server knows), still count.
 
 ### Upgrading
 
 - The pairing script now needs `flock` (util-linux) and refuses an `authorized_keys` that is a
   symbolic link, as device-key edits already did in 1.0.0. The page pins the new script's commit.
   **Show devices** still reads a link to a regular file, as 1.0.0 did; a link to anything else,
-  or to nothing, is refused.
+  or to nothing, is refused. It also reads the file when `~/.ssh` can be searched but not listed,
+  as 1.0.0 did; edits need to list and lock it, and refuse.
 - The vault journal format is unchanged, and the device-key records this build writes keep the
   shapes 1.0.0 reads. This is not a guarantee that 1.0.0 opens every vault this build saved: a
   paid pass bought in this build is journaled as `PurchasePass`, which `main` already writes in

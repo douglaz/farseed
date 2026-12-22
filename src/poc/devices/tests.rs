@@ -846,6 +846,8 @@ fn a_signer_counts_only_as_sshd_reads_it() {
     let file = dir.join(".ssh/authorized_keys");
     let signer = key(1);
     let blob = signer.as_str().split_once(' ').unwrap().1;
+    // More zeros than Python converts to an integer.
+    let padding = "0".repeat(5000);
     let phone = entry("phone", &key(5), &key(5));
     let revoke = Access::Revoke {
         label: "phone".into(),
@@ -872,12 +874,21 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("no-port-forwarding,no-pty ssh-ed25519 {blob} laptop"),
         format!("restrict ssh-ed25519 {blob}"),
         format!("restrict,no-pty ssh-ed25519 {blob} laptop"),
-        // Forwarding limits, in the grammar sshd(8) documents, never touch `exec`.
+        // Forwarding limits never touch `exec`.
         format!("permitopen=\"host:22\" ssh-ed25519 {blob}"),
         format!("PERMITOPEN=\"192.0.2.1:*\",permitopen=\"[2001:db8::1]:443\" ssh-ed25519 {blob}"),
         format!("permitopen=\"a host:22\"\tssh-ed25519 {blob} laptop"),
         format!("permitlisten=\"8080\" ssh-ed25519 {blob}"),
         format!("restrict,permitlisten=\"localhost:8080\",permitopen=\":22\" ssh-ed25519 {blob}"),
+        // OpenSSH 9.6 reads a port as `strtoll` reads a decimal (white space, a sign, zeros in
+        // front, however many), or as a TCP service name the server resolves.
+        format!("permitopen=\"host:+8080\" ssh-ed25519 {blob}"),
+        format!("permitlisten=\"+8080\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host: +22\",permitopen=\"host:\t0022\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:{padding}22\" ssh-ed25519 {blob}"),
+        format!("permitlisten=\"{padding}8080\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:ssh\" ssh-ed25519 {blob}"),
+        format!("permitlisten=\"ssh\",permitlisten=\"localhost:ssh\" ssh-ed25519 {blob}"),
     ] {
         assert_eq!(attempt(&line), (Some(0), false), "{line}");
     }
@@ -897,7 +908,8 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("restrict,expiry-time=\"20200101\" ssh-ed25519 {blob}"),
         // sshd refuses the whole line for a malformed forwarding limit: no port, port 0 or above
         // 65535, text after a bracketed host, no quotes, an unterminated quote, text after the
-        // value. A form sshd(8) leaves out (a service name, `host/port`) is not counted either.
+        // value, a port that is neither a decimal nor a TCP service name. A `host/port` form,
+        // which sshd accepts, is not counted.
         format!("permitopen=\"host\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:0\" ssh-ed25519 {blob}"),
         format!("restrict,permitopen=\"host:65536\" ssh-ed25519 {blob}"),
@@ -907,7 +919,20 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("permitopen=\"host:22\"x ssh-ed25519 {blob}"),
         format!("permitlisten=\"0\" ssh-ed25519 {blob}"),
         format!("permitlisten=\"localhost:\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:ssh\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:-22\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:+0\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:++22\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:+65536\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:{padding}0\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:{padding}65536\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:99999999999999999999999\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:22 \" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:0x16\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:2_2\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:SSH\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host: ssh\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:farseed-no-such-service\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:\u{662}\u{662}\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host/22\" ssh-ed25519 {blob}"),
     ] {
         assert_eq!(attempt(&line), (Some(8), true), "{line}");
@@ -917,6 +942,56 @@ fn a_signer_counts_only_as_sshd_reads_it() {
             .text()
             .starts_with("No eligible signer entry was found")
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_lists_the_file_when_the_directory_can_only_be_searched() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = home("search-only");
+    let ssh = dir.join(".ssh");
+    let file = ssh.join("authorized_keys");
+    let signer = key(1);
+    let original = format!(
+        "{}{}{OTHER}",
+        entry("laptop", &signer, &signer),
+        entry("phone", &key(5), &key(5))
+    );
+    let revoke = Access::Revoke {
+        label: "phone".into(),
+        keep: signer.clone(),
+    };
+    // Each step runs with `.ssh` searchable but not readable, as sshd and 1.0.0 can read it.
+    let locked = |step: &Access| {
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o100)).unwrap();
+        assert!(std::fs::read_dir(&ssh).is_err());
+        let output = edit(&dir, step, &signer);
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        output
+    };
+    std::fs::write(&file, &original).unwrap();
+    let read = locked(&Access::Read);
+    assert!(read.status.success(), "{read:?}");
+    let listing = parse(&read.stdout).unwrap();
+    assert!(listing.has(&signer.fingerprint()) && listing.has(&key(5).fingerprint()));
+    assert_eq!(listing.untagged, 4);
+    // An edit needs the lock on the directory: it refuses and changes nothing.
+    assert_eq!(locked(&revoke).status.code(), Some(3));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    // A link to a regular file is read through; a link to nothing is refused; no entry is empty.
+    std::fs::rename(&file, dir.join("keys")).unwrap();
+    symlink(dir.join("keys"), &file).unwrap();
+    let read = locked(&Access::Read);
+    assert!(read.status.success(), "{read:?}");
+    assert!(parse(&read.stdout).unwrap().has(&key(5).fingerprint()));
+    std::fs::remove_file(dir.join("keys")).unwrap();
+    assert_eq!(locked(&Access::Read).status.code(), Some(3));
+    assert_eq!(edit(&dir, &Access::Read, &signer).status.code(), Some(3));
+    std::fs::remove_file(&file).unwrap();
+    let read = locked(&Access::Read);
+    assert!(read.status.success(), "{read:?}");
+    let listing = parse(&read.stdout).unwrap();
+    assert!(listing.tagged.is_empty() && listing.untagged == 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
