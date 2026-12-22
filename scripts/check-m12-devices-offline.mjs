@@ -6,7 +6,8 @@
 // and is re-paired side by side from a fresh code. A rotates its key on a server. B asks for access,
 // A adds it on both servers and revokes it server by server: on the one that is down, nothing waits,
 // and A revokes it there again once it is back, which leaves the other server untouched, even a key
-// added there since under the same label. Lines in authorized_keys
+// added there since under the same label, and on its own server a key enrolled since the listing.
+// The keys shown under a label go in one edit or not at all. Lines in authorized_keys
 // without a Farseed tag stay byte-identical. Scripted model, 0 sat, no internet, loopback only.
 // Usage: node scripts/check-m12-devices-offline.mjs (web shell).
 import assert from 'node:assert/strict';
@@ -312,23 +313,59 @@ await withBundleLab('m12-devices-offline', async lab => {
   await wait("!document.querySelector('#m12-devices-check').disabled", 'the revocation on beta did not end', 120000);
   assert.ok(tags(beta.machine).some(([label]) => label === deviceB), 'beta was not reached');
   assert.equal((await page.report()).revocations?.beta, undefined, 'nothing waits for beta');
+  // A tagged line under `label` holding the key whose 32 bytes are all `fill`, its tag naming the
+  // key of `tagFill`.
+  const keyBlob = fill => Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, fill)]);
+  const fingerprint = fill => `SHA256:${createHash('sha256').update(keyBlob(fill)).digest('base64').replace(/=+$/, '')}`;
+  const keyLine = (label, fill, tagFill = fill) => `ssh-ed25519 ${keyBlob(fill).toString('base64')} # farseed:${label}:${fingerprint(tagFill)}`;
+  const append = (server, ...lines) => server.machine.inside(['sh', '-c', 'file=$1; shift; printf "%s\\n" "$@" >>"$file"', 'sh', keysFile, ...lines]);
+  const dropLabel = (server, label) => server.machine.inside(['sh', '-c', 'grep -v " # farseed:$1:" "$2" >"$2.new"; cat "$2.new" >"$2"; rm "$2.new"', 'sh', label, keysFile]);
+  // Taps a Revoke button and returns the status line once that revocation has ended.
+  async function revokeAndRead(selector) {
+    const before = await page.evaluate(revokeStatus);
+    await page.tap(selector);
+    await wait(`${revokeStatus} !== ${JSON.stringify(before)} && !document.querySelector('#m12-devices-check').disabled`, `the revocation at ${selector} did not end`, 300000);
+    return page.evaluate(revokeStatus);
+  }
   // Meanwhile B is added on alpha again, with a new key under the same label.
-  const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]);
-  const readded = `ssh-ed25519 ${blob.toString('base64')} # farseed:${deviceB}:SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`;
-  alpha.machine.inside(['sh', '-c', 'printf "%s\\n" "$1" >>"$2"', 'sh', readded, keysFile]);
+  const readded = keyLine(deviceB, 7);
+  append(alpha, readded);
   const alphaNow = alpha.machine.inside(['cat', keysFile]);
   await guard('home');
   await relay.startAgent(beta.route);
-  // Once beta answers, A lists its devices again and revokes B there: alpha is left untouched.
+  // Once beta answers, A lists its devices again. Before A revokes B there, B enrolls another key
+  // on beta that the page has not shown: only the line shown goes, the status says that another
+  // key under the label is left, and alpha is left untouched.
   await page.tap('#m12-devices-check');
   await wait(`document.querySelectorAll('[data-device-server="beta"] [data-device-label]').length === 2 && document.querySelector('${revokeOn('beta')}') && !document.querySelector('${revokeOn('beta')}').disabled`,
     'A did not list beta again', 120000);
-  await page.tap(revokeOn('beta'));
-  await page.wait(`/beta: removed/.test(${revokeStatus})`, 300000).catch(async () => {
-    throw Error(`B was not revoked on beta: ${await page.evaluate(revokeStatus)}`);
-  });
-  assert.equal(alpha.machine.inside(['cat', keysFile]), alphaNow, 'the second revocation left alpha untouched');
-  alpha.machine.inside(['sh', '-c', 'grep -vxF -e "$1" "$2" >"$2.new"; cat "$2.new" >"$2"; rm "$2.new"', 'sh', readded, keysFile]);
+  const enrolled = keyLine(deviceB, 8);
+  append(beta, enrolled);
+  const stale = await revokeAndRead(revokeOn('beta'));
+  const betaLeft = beta.machine.inside(['cat', keysFile]).split('\n').filter(line => tagOf(line)?.[0] === deviceB);
+  const alphaAfter = alpha.machine.inside(['cat', keysFile]);
+  dropLabel(alpha, deviceB);
+  dropLabel(beta, deviceB);
+  // The keys shown under one label on a server go in one edit or not at all. Under `tablet` on
+  // alpha, two keys have a line each, and the later key in the order the old build removed them one
+  // by one has a second line whose tag names a third key, which refuses the edit.
+  const [first, second] = [9, 10].sort((a, b) => fingerprint(a) < fingerprint(b) ? -1 : 1);
+  append(alpha, keyLine('tablet', first), keyLine('tablet', second), keyLine('tablet', second, 11));
+  const alphaTablet = alpha.machine.inside(['cat', keysFile]);
+  const revokeTablet = '[data-device-server="alpha"] [data-revoke="tablet"]';
+  await page.tap('#m12-devices-check');
+  await wait(`document.querySelectorAll('[data-device-server="alpha"] [data-device-label="tablet"]').length === 3 && !document.querySelector('${revokeTablet}').disabled`,
+    'A did not list the tablet keys on alpha', 120000);
+  const mixed = await revokeAndRead(revokeTablet);
+  const alphaMixed = alpha.machine.inside(['cat', keysFile]);
+  dropLabel(alpha, 'tablet');
+  // Both are checked only here, so one run shows each.
+  console.log(JSON.stringify({stale, betaLeft: betaLeft.length, mixed, mixedUnchanged: alphaMixed === alphaTablet}));
+  assert.match(stale, /^beta: the Farseed lines shown were removed\. Another key under phone-b is still on this server/, 'the status names the key left under the label');
+  assert.deepEqual(betaLeft, [enrolled], 'only the line shown was removed; the key enrolled since is untouched');
+  assert.equal(alphaAfter, alphaNow, 'the second revocation left alpha untouched');
+  assert.match(mixed, /^alpha: A key line on this server has a Farseed tag that names another key, so nothing was removed/, mixed);
+  assert.equal(alphaMixed, alphaTablet, 'a refused revocation left the key file byte-identical');
   for (const server of [alpha, beta]) {
     assert.deepEqual(tags(server.machine).map(([label]) => label), [labelA]);
     assert.equal(untagged(server.machine), server.untagged, 'the lines written by hand are byte-identical');
@@ -337,7 +374,7 @@ await withBundleLab('m12-devices-offline', async lab => {
   assert.deepEqual([refused.alpha, refused.beta], ['unreachable', 'unreachable'], JSON.stringify(refused));
   assert.deepEqual(other.issues, [], 'no console, CSP, browser or uncaught page errors on B');
   await other.close();
-  pass('A revoked B at once on alpha, and on beta again once it was back, with nothing queued and alpha untouched by the second revocation; B is refused on both, and untagged lines are byte-identical');
+  pass('A revoked B at once on alpha, and on beta again once it was back, with nothing queued and alpha untouched by the second revocation; a key enrolled on beta since the listing stayed and was named; a set of shown keys that one line refused left the file byte-identical; B is refused on both, and untagged lines are byte-identical');
 
   const final = await lab.finish();
   assert.equal(final.model_requests, beta.requests * 2 + lab.keyTests(), 'every model request belongs to the two installs or the key test');

@@ -52,9 +52,11 @@ def fingerprint(key):
 
 
 # Options that change neither the sign-in nor the commands a step runs. A step sends `exec`
-# without a terminal, so `no-pty` leaves it working.
+# without a terminal, forwarding or `~/.ssh/rc`, so `no-pty` and `restrict`, which turns those off,
+# leave it working.
 HARMLESS = {b'agent-forwarding', b'no-agent-forwarding', b'port-forwarding', b'no-port-forwarding',
-            b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty', b'no-pty'}
+            b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty', b'no-pty',
+            b'restrict'}
 
 
 def blob(text):
@@ -93,16 +95,18 @@ def change(before):
             return entry + b'\n' + before
         return before + entry + b'\n'
 
-    # `remove` selects the lines tagged with the label and, given a fingerprint, only those whose
-    # key, read from the line itself, has it. A tag can lie: the edit is refused if it would
-    # remove the session's own key (a classified line holds the canonical encoding, so keys
-    # compare as bytes) or a line whose tag names another key, or leave no line that lets the
-    # session's key sign in.
+    # `remove` selects the lines tagged with the label and, given fingerprints (separated by
+    # commas), only those whose key, read from the line itself, has one of them. Every selected
+    # line is checked before anything is written, and the file is replaced once or not at all. A
+    # tag can lie: the edit is refused if it would remove the session's own key (a classified line
+    # holds the canonical encoding, so keys compare as bytes) or a line whose tag names another
+    # key, or leave no line that lets the session's key sign in.
     if operation != 'remove' or not label or not active_key:
         sys.exit(3)
+    wanted = set(value.encode().split(b','))
 
     def selected(match):
-        return match[2] == label.encode() and (not value or fingerprint(match[1]) == value.encode())
+        return match[2] == label.encode() and (not value or fingerprint(match[1]) in wanted)
 
     kept = []
     for line in lines:

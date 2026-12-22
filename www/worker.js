@@ -690,8 +690,9 @@ onmessage = async ({ data: envelope }) => {
     const result = JSON.parse(await poc_devices(JSON.stringify(request.ask)));
     if (retirementRequested || generation !== publication_generation()) return;
     postMessage({devices: {...result.devices, kind: request.ask.kind, request: request.request, generation: generation.toString()}});
-    // What changed the vault is reported to the page as a whole.
-    if (['repair', 'rotate', 'adopt', 'revoke', 'authorize'].includes(request.ask.kind)) {
+    // What changed the vault is reported to the page as a whole, as is a key list read that
+    // settled a removal an earlier version saved.
+    if (['repair', 'rotate', 'adopt', 'revoke', 'authorize'].includes(request.ask.kind) || result.devices?.settled === true) {
       await reportStore(await open(), generation);
     }
     return;

@@ -99,8 +99,10 @@ pub enum Access {
     /// Revokes a label. `keep` records the active key in the stored plan; the script protects
     /// the key the session actually signs in with.
     Revoke { label: String, keep: PublicKey },
-    /// Removes the lines tagged with `label` whose key, read from the line itself, has this
-    /// fingerprint: a rotation's old key, or its new key when the rotation is given up.
+    /// Removes the lines tagged with `label` whose key, read from the line itself, has one of
+    /// these fingerprints, separated by commas, in one edit: a rotation's old key, its new key
+    /// when the rotation is given up, or the keys a revocation was approved for. The field keeps
+    /// 1.0.0's shape, so a vault that journaled it still opens there.
     Remove {
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,9 +232,11 @@ impl Access {
         match self {
             Access::Read => Ok(()),
             Access::Remove {
-                fingerprint: Some(fingerprint),
+                fingerprint: Some(fingerprints),
                 ..
-            } if !valid_fingerprint(fingerprint) => Err("not a key fingerprint".into()),
+            } if !fingerprints.split(',').all(valid_fingerprint) => {
+                Err("not a key fingerprint".into())
+            }
             Access::Add { label, .. }
             | Access::Remove { label, .. }
             | Access::Revoke { label, .. }

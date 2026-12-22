@@ -167,7 +167,6 @@ async fn settle(record: Record) -> Result<(), String> {
     let mut writer = local.lock().await;
     let store = writer.store().ok_or(LOCKED)?;
     match &record {
-        Record::RevokePending { .. } | Record::RevokeDone { .. } => store.revocation(record).await,
         Record::RotateSwitch { machine }
         | Record::RotateEnd { machine }
         | Record::RotateAbandon { machine } => {
@@ -176,6 +175,15 @@ async fn settle(record: Record) -> Result<(), String> {
         }
         _ => Err("not a device step".into()),
     }
+}
+
+/// Settles each removal that 1.0.0 left waiting on `machine` and whose label has no tagged line
+/// in `listing`, read from that server just now. Nothing is sent. Returns whether any was settled.
+async fn settle_read(machine: &str, listing: &Listing) -> Result<bool, String> {
+    let local = local();
+    let mut writer = local.lock().await;
+    let store = writer.store().ok_or(LOCKED)?;
+    store.revocations_settle(machine, listing).await
 }
 
 /// Rotates this device's key on `machine`, or carries on with a rotation already under way.
@@ -295,10 +303,10 @@ fn context(known: &str, problem: Problem) -> Stop {
 }
 
 /// Removes, on `machine` only, `label`'s lines whose keys have the fingerprints the page showed
-/// there. Each removal selects by the key on the line under the edit lock, so a key the page never
-/// showed under that label, and every other server, stay untouched. Refused for this device's
-/// own label, and where it would remove the key this device uses. Nothing waits for a server that
-/// does not answer.
+/// there, in one edit that changes all of them or none. It selects by the key on the line under
+/// the edit lock, so a key the page never showed under that label, and every other server, stay
+/// untouched; such keys are counted in the result. Refused for this device's own label, and where
+/// it would remove the key this device uses. Nothing waits for a server that does not answer.
 async fn revoke(label: &str, machine: &str, shown: &[String]) -> Result<Value, String> {
     if !super::valid_label(label) {
         return Err("This is not a device label.".into());
@@ -319,19 +327,18 @@ async fn revoke(label: &str, machine: &str, shown: &[String]) -> Result<Value, S
         }
     }
     let (own, this) = ours(machine).await?;
-    let mut ended = Ok(None);
-    for fingerprint in &shown {
-        let step = Access::Remove {
-            label: label.into(),
-            fingerprint: Some((*fingerprint).clone()),
-        };
-        ended = access(machine, step, false).await.map(Some);
-        if ended.is_err() {
-            break;
-        }
-    }
-    let result = match ended {
-        Ok(Some(listing)) => {
+    let step = Access::Remove {
+        label: label.into(),
+        fingerprint: Some(
+            shown
+                .iter()
+                .map(|fp| fp.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+    };
+    let result = match access(machine, step, false).await {
+        Ok(listing) => {
             let left: Vec<_> = listing
                 .labelled(label)
                 .filter(|line| shown.contains(&line.fingerprint))
@@ -341,18 +348,12 @@ async fn revoke(label: &str, machine: &str, shown: &[String]) -> Result<Value, S
             } else if !left.is_empty() {
                 json!({"machine": machine, "refused": "The lines did not read back as removed."})
             } else {
-                if listing.labelled(label).next().is_none() {
-                    // Settles a removal that 1.0.0 left waiting here, if any.
-                    settle(Record::RevokeDone {
-                        machine: machine.into(),
-                        label: label.into(),
-                    })
-                    .await?;
-                }
-                json!({"machine": machine, "removed": true, "keys": keys_view(machine, &listing, &this, &own)})
+                // Keys under the label that the page did not show, such as one added since, stay.
+                let others = listing.labelled(label).count();
+                settle_read(machine, &listing).await?;
+                json!({"machine": machine, "removed": true, "others_left": others, "keys": keys_view(machine, &listing, &this, &own)})
             }
         }
-        Ok(None) => return Err(NOT_SHOWN.into()),
         Err(Problem::Unreachable) => json!({"machine": machine, "refused": UNREACHABLE}),
         Err(problem) => refused(machine, problem).await?,
     };
@@ -448,7 +449,16 @@ pub async fn poc_devices(ask: String) -> String {
             Ask::Keys { machine } => {
                 let (label, this) = ours(&machine).await?;
                 match access(&machine, Access::Read, false).await {
-                    Ok(listing) => Ok(json!({"keys": keys_view(&machine, &listing, &this, &label)})),
+                    Ok(listing) => {
+                        // A removal that cannot be recorded now stays shown, and the next read
+                        // tries again: the list itself is still what the server holds.
+                        let mut reply = json!({"keys": keys_view(&machine, &listing, &this, &label)});
+                        if settle_read(&machine, &listing).await.unwrap_or(false) {
+                            // The page reads the vault again to drop the settled removal.
+                            reply["settled"] = true.into();
+                        }
+                        Ok(reply)
+                    }
                     Err(Problem::HostKey { presented }) => {
                         Ok(json!({"machine": machine, "host_key": presented, "error": Problem::HostKey { presented: String::new() }.text()}))
                     }

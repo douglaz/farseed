@@ -327,6 +327,37 @@ fn a_revocation_never_waits_and_one_from_1_0_only_settles() {
 }
 
 #[test]
+fn a_read_that_shows_no_line_under_a_label_settles_its_removal_from_1_0() {
+    let mut store = paired();
+    for label in ["laptop", "phone"] {
+        let pending = serde_json::from_value(
+            serde_json::json!({"kind": "revoke_pending", "machine": "machine-a", "label": label}),
+        )
+        .unwrap();
+        block_on(store.commit(&Event::Devices(pending))).unwrap();
+    }
+    let mut store = reopen(&store).unwrap();
+    // The server lists a line under `phone` only: `laptop` is settled, `phone` still shows.
+    let phone = PublicKey::from_bytes(&[5; 32]);
+    let listing = crate::poc::devices::parse(
+        format!(
+            "farseed-access untagged 0 {}\nfarseed-access tagged {} # farseed:phone:{}\nfarseed-access end 1\n",
+            clean().untagged_sha256,
+            phone.as_str(),
+            phone.fingerprint()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert!(block_on(store.revocations_settle("machine-a", &listing)).unwrap());
+    assert!(!block_on(store.revocations_settle("machine-a", &listing)).unwrap());
+    let mut store = reopen(&store).unwrap();
+    assert_eq!(store.revocations_view()["machine-a"], ["phone"]);
+    assert!(block_on(store.revocations_settle("machine-a", &clean())).unwrap());
+    assert!(reopen(&store).unwrap().revocations_view().is_empty());
+}
+
+#[test]
 fn a_second_vault_saves_another_list_under_its_own_keys_and_asks_for_access() {
     let first = paired();
     let list = first.server_list().unwrap()["code"]

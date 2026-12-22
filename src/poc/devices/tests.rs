@@ -456,10 +456,6 @@ fn a_mistagged_old_key_is_never_reported_as_removed() {
     let step = retire("phone", &old);
     let output = edit(&dir, &step, &new);
     let left = std::fs::read_to_string(&file).unwrap();
-    assert!(
-        !(output.status.success() && left.contains(old.as_str())),
-        "the removal succeeded but the old key is still on the server: {output:?}"
-    );
     // The whole edit is refused, and a listing shows the old key by the key on its line.
     assert_eq!(output.status.code(), Some(6), "{output:?}");
     assert_eq!(
@@ -552,7 +548,7 @@ fn an_edit_whose_output_is_lost_after_the_rename_reports_an_uncertain_outcome() 
         std::fs::read_to_string(&file).unwrap(),
         format!("{line}{OTHER}")
     );
-    // Such an ending is uncertain, and a fresh read settles it.
+    // Such an ending stays uncertain: a read afterwards only shows what the file holds then.
     let add = Access::Add {
         label: "phone".into(),
         key: key(3),
@@ -875,9 +871,11 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("ssh-ed25519   {blob}"),
         format!(" \tssh-ed25519 {blob}"),
         format!("no-agent-forwarding,NO-X11-FORWARDING\tssh-ed25519 \t{blob} laptop"),
-        // A step sends `exec` without a terminal.
+        // A step sends `exec` without a terminal, forwarding or `~/.ssh/rc`.
         format!("no-pty ssh-ed25519 {blob}"),
         format!("no-port-forwarding,no-pty ssh-ed25519 {blob} laptop"),
+        format!("restrict ssh-ed25519 {blob}"),
+        format!("restrict,no-pty ssh-ed25519 {blob} laptop"),
     ] {
         assert_eq!(attempt(&line), (Some(0), false), "{line}");
     }
@@ -892,6 +890,9 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("cert-authority ssh-ed25519 {blob}"),
         format!("no-agent-forwarding,expiry-time=\"20200101\" ssh-ed25519 {blob}"),
         format!("no-pty,from=\"192.0.2.9\" ssh-ed25519 {blob}"),
+        format!("restrict,from=\"192.0.2.9\" ssh-ed25519 {blob}"),
+        format!("restrict,command=\"echo\" ssh-ed25519 {blob}"),
+        format!("restrict,expiry-time=\"20200101\" ssh-ed25519 {blob}"),
     ] {
         assert_eq!(attempt(&line), (Some(8), true), "{line}");
     }
@@ -915,10 +916,14 @@ fn an_edit_confirms_only_the_file_it_renamed() {
     );
     let revoke = ["remove", "phone", "", signer.as_str(), MARK, "64"];
     // Right after the rename, a writer that takes no lock (1.0.0's pairing) puts the revoked key
-    // back with a file of its own, or removes the file.
+    // back with a file of its own, or into the renamed file itself, or removes the file.
     for (writer, left) in [
         (
             "(ssh / 'other').write_text(ORIGINAL)\n        os.rename(ssh / 'other', ssh / 'authorized_keys')",
+            Some(original.as_str()),
+        ),
+        (
+            "with open(ssh / 'authorized_keys', 'r+') as same:\n            same.write(ORIGINAL)",
             Some(original.as_str()),
         ),
         ("os.unlink(ssh / 'authorized_keys')", None),
@@ -934,5 +939,55 @@ fn an_edit_confirms_only_the_file_it_renamed() {
         assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), left);
         assert!(staging_files(&dir).is_empty());
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_keys_shown_under_a_label_go_in_one_edit_or_none() {
+    let dir = home("revoke-set");
+    let file = dir.join(".ssh/authorized_keys");
+    let signer = key(1);
+    let shown = |keys: &[PublicKey]| Access::Remove {
+        label: "phone".into(),
+        fingerprint: Some(
+            keys.iter()
+                .map(PublicKey::fingerprint)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+    };
+    let laptop = entry("laptop", &signer, &signer);
+    // The second key's other line has a tag naming another key, or the second key is the one this
+    // session signs in with: the first key's line stays too, byte for byte.
+    for (second, extra, status) in [
+        (key(6), entry("phone", &key(6), &key(7)), 6),
+        (signer.clone(), entry("phone", &signer, &signer), 4),
+    ] {
+        let original = format!(
+            "{laptop}{}{}{extra}{OTHER}",
+            entry("phone", &key(5), &key(5)),
+            entry("phone", &second, &second)
+        );
+        std::fs::write(&file, &original).unwrap();
+        let inode = std::fs::metadata(&file).unwrap().ino();
+        let output = edit(&dir, &shown(&[key(5), second]), &signer);
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), inode);
+        assert!(staging_files(&dir).is_empty());
+    }
+    // Otherwise every key shown goes in the same edit.
+    let original = format!(
+        "{laptop}{}{}{OTHER}",
+        entry("phone", &key(5), &key(5)),
+        entry("phone", &key(6), &key(6))
+    );
+    std::fs::write(&file, &original).unwrap();
+    let listing = run(&dir, &shown(&[key(5), key(6)]));
+    assert_eq!(listing.labelled("phone").count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{laptop}{OTHER}")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

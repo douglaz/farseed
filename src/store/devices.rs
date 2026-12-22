@@ -224,6 +224,26 @@ impl<S: Storage> Store<S> {
         self.apply_devices(&record)
     }
 
+    /// Settles each removal that 1.0.0 left waiting on `machine` whose label has no tagged line in
+    /// `listing`, a key list read from that server just now: 1.0.0 would find nothing to remove.
+    /// Returns whether any was settled.
+    pub async fn revocations_settle(
+        &mut self,
+        machine: &str,
+        listing: &Listing,
+    ) -> Result<bool, String> {
+        let mut settled = false;
+        for label in self.pending_revocations(machine) {
+            if listing.labelled(&label).next().is_none() {
+                let machine = machine.into();
+                self.revocation(Record::RevokeDone { machine, label })
+                    .await?;
+                settled = true;
+            }
+        }
+        Ok(settled)
+    }
+
     /// Saves the servers another vault's list names, each under a new key of this vault's own,
     /// after the operator compared their fingerprints. A name already saved here is skipped.
     /// Returns the names saved.
