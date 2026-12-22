@@ -84,6 +84,16 @@ Shown for: relay `destination`.
 
 Lab fault: destination not allowed.
 
+## This relay cannot check the server’s address.
+
+The address is excluded or the relay cannot confirm that it is safe to connect. Reachability is unknown.
+
+**Next step:** Try again. Check the public address with your provider. Use an independent relay for the relay host itself. If the operator has refreshed the address list, try again.
+
+Details: The relay blocked the address before dialing. A private address, a relay address or a missing or stale address list can cause this refusal.
+
+Shown for: relay `address`.
+
 ## Your server is not answering through the relay.
 
 The server is off, its SSH service is stopped, or, for a server at home, its farseed-relay agent is not running.

@@ -3,6 +3,11 @@
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {diagnose} from '../www/ui/diagnostics.js';
+
+const blocked = diagnose({refused: {refused: 'relay', reason: 'address', close_code: 1008}});
+assert.equal(blocked.id, 'relay-address');
+assert.match(blocked.cause, /Reachability is unknown/);
 
 const html = readFileSync(new URL('../www/index.html', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../www/boot.js', import.meta.url), 'utf8');

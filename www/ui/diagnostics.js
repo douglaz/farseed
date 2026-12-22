@@ -70,6 +70,15 @@ export const table = [
     faults: ['destination not allowed'],
   },
   {
+    id: 'relay-address',
+    title: 'This relay cannot check the server’s address.',
+    cause: 'The address is excluded or the relay cannot confirm that it is safe to connect. Reachability is unknown.',
+    next: {label: 'Try again', action: 'retry', doc: 'Check the public address with your provider. Use an independent relay for the relay host itself. If the operator has refreshed the address list, try again.'},
+    details: 'The relay blocked the address before dialing. A private address, a relay address or a missing or stale address list can cause this refusal.',
+    sources: {relay: ['address']},
+    faults: [],
+  },
+  {
     id: 'server-offline',
     title: 'Your server is not answering through the relay.',
     cause: 'The server is off, its SSH service is stopped, or, for a server at home, its farseed-relay agent is not running.',
@@ -284,7 +293,7 @@ export const refusalVariants = {
   Failed: 'by failure', Transport: 'by failure',
 };
 // Every relay refusal word (relay/src/auth.rs) and close code the relay sends.
-export const relayReasons = {auth: 'clock', pass: 'relay-key', destination: 'relay-destination', pace: 'paced', dial: 'server-offline'};
+export const relayReasons = {auth: 'clock', pass: 'relay-key', destination: 'relay-destination', address: 'relay-address', pace: 'paced', dial: 'server-offline'};
 export const closeCodes = {1002: 'relay-protocol', 1008: 'by relay reason, else relay-protocol', 1011: 'server-offline'};
 
 const entryById = Object.fromEntries(table.map(entry => [entry.id, entry]));

@@ -68,6 +68,7 @@ limit stated, including checks accepted for local verification with a prerequisi
 | twr-7cv7b | P1 | Closed: licence confirmed | The project owner confirmed that the pinned specification is offered under MIT or Apache-2.0. See [LICENSE-SPEC.md](../LICENSE-SPEC.md) for both texts. |
 | twr-b37r6 | P1 | Closed: not affected | No secret reaches the code `RUSTSEC-2026-0387` fixed in `crypto-bigint`. Checked in the source and in the built relay binaries and web module (`SECURITY.md`, “Dependencies”). |
 | twr-xtpg4 | P1 | Closed: private reporting enabled | Use the repository's private vulnerability reporting form. See [SECURITY.md](../SECURITY.md#reporting-a-problem) for what to include. |
+| twr-86ofq | P1 | Accepted for local verification only | The paid relay preview can use an explicitly chosen operator. Publication of the project default is blocked until the specification pins the publisher key and discovery endpoints and the app verifies signed announcements under CHN-19. |
 
 The one open P0, `twr-t1rrv`, is in a provider path Farseed cannot reach.
 
