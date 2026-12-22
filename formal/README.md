@@ -17,16 +17,17 @@ rules. The bounded proofs compile source excerpts from the product.
   position, coverage must equal the union and a marker starts exactly where
   no interval connects a covered byte to its predecessor. Slicing and loop
   unwinding checks stay enabled. Sorting is a precondition here.
-* The final scan takes **any** output of zero to twelve bytes and two arbitrary
+* The final scan takes any candidate of zero to twelve bytes and two arbitrary
   values of lengths two and one. This includes a marker with both neighboring
   bytes, matches inside it and crossings at either edge. The check inspects
-  each possible output position independently of the matcher.
+  every returned byte independently of the matcher and requires the same length.
 * Concrete cases run collection, sorting, replacement and rescan together,
-  including overlap, empty holdings, adjacent markers and a value spanning
-  the entire marker. Controls merge touching intervals and skip the rescan.
+  including overlap, adjacent markers and a value spanning the entire marker.
+  The combined symbolic proof was retired for cost. Controls merge touching
+  intervals, skip the rescan and append an unchecked byte.
 * Both implementations read the same generated corpus. A refusal must match
   a refusal and a success must match byte for byte. The control substitutes
-  a leaking success for a refusal.
+  a success for a refusal.
 
 ## STA-23
 
@@ -37,7 +38,8 @@ the slot even on reply loss. A pending read invalidates previous evidence.
 Amounts use the maximum observed decimal precision, at least hundredths.
 Late charges and cleanup remain possible. Only reported spend is visible.
 
-The cases exercise offline journal and transport fixtures. They do not
-establish completeness of event capture, durable recovery of every ending,
-or enforcement at an external issuer. The separate workflow exercises the
-controls without extending the quick gate.
+The release gate supplies no STA-23 trace stream. Replay covers seven offline
+journal and transport fixtures, with controls for missing and empty traces.
+Capture completeness, durable recovery of endings and issuer enforcement are
+outside this coverage. The separate workflow reports failures independently
+of the quick gate.

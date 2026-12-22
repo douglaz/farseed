@@ -118,6 +118,11 @@ class Workflow(unittest.TestCase):
             for script in re.findall(r'\bscripts/[\w.-]+', step.get('run', '')):
                 self.assertTrue((ROOT / script).is_file(), script)
 
+    def test_confinement_workflow_reports_failures(self):
+        workflow = (ROOT / '.github/workflows/confinement.yml').read_text()
+        self.assertNotIn('continue-on-error', workflow)
+        self.assertIn({'run': 'python3 formal/check.py'}, steps(workflow)['confinement'])
+
 
 if __name__ == '__main__':
     unittest.main()

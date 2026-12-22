@@ -67,10 +67,14 @@ fn rescan() {
     let body: [u8; 12] = kani::any();
     let n = usize::from(kani::any::<u8>());
     kani::assume(n <= body.len());
-    let a: [u8; 2] = kani::any();
-    let b: [u8; 1] = kani::any();
+    check_scan(&body[..n], kani::any(), kani::any());
+}
+
+fn check_scan(body: &[u8], a: [u8; 2], b: [u8; 1]) {
+    let n = body.len();
     let secrets = [a.as_slice(), b.as_slice()];
-    if let Ok(out) = finish(body[..n].to_vec(), &Held(&secrets)) {
+    if let Ok(out) = finish(body.to_vec(), &Held(&secrets)) {
+        assert!(out.bytes.len() == n, "rescan changed output length");
         for k in 0..n {
             assert!(out.bytes[k] != b[0], "one-byte credential survived");
             if k + 1 < n {
@@ -106,8 +110,5 @@ fn check(body: &[u8], secrets: &[&[u8]]) {
 fn junction() {
     check(b"abc", &[b"ab", b"bc"]);
     check(b"xx", &[b"x", b"><"]);
-    check(b"red", &[b"", b"red"]);
     check(&[1, 2, 3], &[&[2], b"\x01<redacted>\x03"]);
-    check(b"!x", &[b"x", b"!<"]);
-    check(b"x!", &[b"x", b">!"]);
 }

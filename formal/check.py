@@ -1,4 +1,4 @@
-"""SEC-5 and STA-23 comparisons on the offline release fixtures."""
+"""SEC-5 and STA-23 comparisons on offline fixtures."""
 import json
 import os
 from pathlib import Path
@@ -83,6 +83,10 @@ def traces(oracle, work):
     missing = {"mint", "answer", "end", "charge", "command", "body", "cleanup"} - seen
     if missing:
         raise RuntimeError(f"missing events {missing}")
+    path = work / "control.trace"
+    reject(oracle, path.name, "trace", path)
+    path.touch()
+    reject(oracle, "malformed event", "trace", path)
     start = "begin\nopen a\nread a 1\nanswer a 1 true\n"
     mint = "mint a 10 0.10\n"
     for events, reason in [
@@ -93,7 +97,6 @@ def traces(oracle, work):
         (mint + "charge a 0.09\ncharge a 0.010000000000000001", "overspend"),
         (mint + "charge a 0.10\nbody a", "release after end"),
     ]:
-        path = work / "control.trace"
         path.write_text(start + events)
         reject(oracle, reason, "trace", path)
 
