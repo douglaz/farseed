@@ -57,6 +57,10 @@ impl<S: Storage> Store<S> {
     /// the worker no longer has the key until it is entered again, while recovery already reads
     /// command output; the kept copy protects that output. Requests use only the entered key.
     pub async fn hold_operator_key(&mut self, key: &[u8]) -> Result<(), String> {
+        let credential = text_credential(key)?;
+        if self.poc.keys().any(|task| task.contains(credential)) {
+            return Err("inference key conflicts with existing task references".into());
+        }
         if self
             .inference
             .operator_keys
@@ -66,7 +70,7 @@ impl<S: Storage> Store<S> {
             return Ok(());
         }
         let event = Event::OperatorKey {
-            credential: text_credential(key)?.into(),
+            credential: credential.into(),
         };
         let number = self.commit(&event).await?;
         self.apply_inference(number, &event)

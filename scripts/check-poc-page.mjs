@@ -682,7 +682,7 @@ try{
  const hold=async point=>{await message({fixture:{hold:point}});await wait(`fixtureEvents.some(e=>e.fixture_ack?.hold===${JSON.stringify(point)})`);};
  const point=async name=>wait(`fixtureEvents.some(e=>e.fixture_point===${JSON.stringify(name)})`);
  const release=async name=>message({fixture:{release:name}});
- const configure=async key=>{await invoke((key,endpoint)=>{for(const [id,value]of [['endpoint',endpoint],['model','model-a'],['key',key]])document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-inference-form').requestSubmit();},key,inferenceEndpoint);};
+ const configure=async (key,model='model-a')=>{await invoke((key,endpoint,model)=>{for(const [id,value]of [['endpoint',endpoint],['model',model],['key',key]])document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-inference-form').requestSubmit();},key,inferenceEndpoint,model);};
  const check=(ok,label)=>{if(!ok)throw Error(label);console.log(JSON.stringify({case:name,check:label}));};
  if(creditCase){
   const proof = name === 'credit-key-history' ? creditKeyHistoryProof : creditProof;
@@ -938,10 +938,15 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
     check([beforeResume,afterResume].every(r=>r.store_error?.includes('Stop task')&&r.store_error?.includes('holds remain')&&!r.poc_configuration.key_set),'mismatch configuration refusal gives actionable Abandon guidance');
     check(paused.pause_reason.includes('Stop task')&&paused.pause_reason.includes('holds remain'),'mismatch pause explains local escape and retained remote effects');
   }else{
+  // Recovery may apply the retained key and wake the next turn immediately.
+  await message({fixture:{commands:[]}});
+  // Keep the key ineligible for the admitted session once recovery releases the barrier.
+  let blockedConfiguration;
   if(['reload-key','reload-progress'].includes(name)){
     await point('poc_progress_publication');
-    const before=await evaluate('fixtureReports.length');await configure(normal);await wait(`fixtureReports.length>${before}`);
-    const report=await evaluate('fixtureReports.at(-1)');
+    blockedConfiguration=await evaluate('fixtureReports.length');
+    await configure(normal,'fixture-other-model');
+    const report=await wait(`fixtureReports.slice(${blockedConfiguration}).find(r=>r.store_error?.includes('command response pending'))`);
     console.log(JSON.stringify({configuration:report.store_error,key_set:report.poc_configuration?.key_set}));
     check(report.store_error?.includes('command response pending')&&!report.poc_configuration.key_set,'configuration gives explicit recovery before registering any credential');
     check(await evaluate(`document.querySelector('#tau-poc-key').value===''`),'refused recovery configuration clears input');
@@ -953,11 +958,17 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
       if((await control({inspect:true})).execs.some(e=>e.startsWith('# tau-web job read '+original.job)))break;
       await new Promise(resolve=>setTimeout(resolve,100));
     }
-    const before=await evaluate('fixtureReports.length');await configure(normal);await wait(`fixtureReports.length>${before}`);
-    check(await evaluate(`fixtureReports.at(-1).store_error==='inference configuration refused: command response pending; retry after it completes'&&!fixtureReports.at(-1).poc_configuration.key_set`),'keyless production collection reserves inventory without inference');
+    blockedConfiguration=await evaluate('fixtureReports.length');
+    await configure(normal,'fixture-other-model');
+    const busy=await wait(`fixtureReports.slice(${blockedConfiguration}).find(r=>r.store_error==='inference configuration refused: command response pending; retry after it completes')`);
+    check(!busy.poc_configuration.key_set,'keyless production collection reserves inventory without inference');
     await control({release:true});
   }
   await wait('fixtureReports.at(-1)?.tasks?.[0]?.pending===null && fixtureEvents.filter(e=>e.command_result&&e.command_result.job!==fixtureReports.at(-1).tasks[0].completed[0][2].content.job).length===1');
+  if(blockedConfiguration!==undefined){
+    const refused=await wait(`fixtureReports.slice(${blockedConfiguration}).find(r=>r.store_error==='restore the admitted inference model for this session')`);
+    check(!refused.poc_configuration.key_set,'recovery does not apply a key for a different inference model');
+  }
   const recovered=await evaluate('fixtureReports.at(-1).tasks[0]');
   const released=await evaluate('fixtureEvents.filter(e=>e.command_result&&e.command_result.job!==fixtureReports.at(-1).tasks[0].completed[0][2].content.job).map(e=>e.command_result)');
   console.log(JSON.stringify({recovered,releases:released.length,fixture:await control({inspect:true})}));
@@ -969,9 +980,9 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   const seen=await control({inspect:true});
   check(seen.launches.length===2&&seen.launches[1].job===original.job,'recovery never repeats original execution');
   check(seen.execs.filter(e=>e.startsWith('# tau-web job read '+original.job)).length===(collecting?1:0),'only unresolved remote job uses collection');
-  await message({fixture:{done:true}});
-  const before=await evaluate('fixtureReports.length');await configure(normal);await wait(`fixtureReports.length>${before}`);
-  check(await evaluate('!fixtureReports.at(-1).store_error&&fixtureReports.at(-1).poc_configuration.key_set'),'configuration accepted after original result recovery');
+  const before=await evaluate('fixtureReports.length');await configure(normal);
+  const configured=await wait(`fixtureReports.slice(${before}).find(r=>!r.store_error&&r.poc_configuration?.key_set)`);
+  check(configured.poc_configuration.key_set,'configuration accepted after original result recovery');
   if(name==='reload-key'){
     const history=recovered.completed;
     await wait("fixtureReports.at(-1)?.tasks?.[0]?.status==='paused' && fixtureReports.at(-1)?.tasks?.[0]?.verdict==='Handed over with findings'");
@@ -979,7 +990,10 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
     console.log(JSON.stringify({afterConfiguredResume:{error:report.store_error,status:report.tasks[0].status,pause:report.tasks[0].pause_reason,completed:report.tasks[0].completed.length}}));
     check(!report.store_error&&report.tasks[0].status==='paused'&&report.tasks[0].verdict==='Handed over with findings','configured inference continues from retained history to a measured finding');
     check(JSON.stringify(report.tasks[0].completed.slice(0,history.length))===JSON.stringify(history),'configured inference preserves original history');
-    check((await control({inspect:true})).launches.length===3,'configured continuation adds only the harness listener read');
+    const continued=await control({inspect:true});
+    check(continued.launches.length===3&&continued.launches[1].job===original.job
+      &&continued.launches[2].command.split('\n').filter(line=>line.startsWith('sh -c ')).join('\n')===`sh -c 'ss -H -n -l -t -u' > "$twr_dir/stdout"`,
+      'configured continuation adds only the harness listener read');
     const before=await evaluate('fixtureEvents.filter(e=>e.fixture_action_complete).length');
     await invoke(()=>[...document.querySelectorAll('[data-task] button')].find(b=>b.textContent==='Stop task').click());
     await wait(`fixtureEvents.filter(e=>e.fixture_action_complete).length>${before}`);
@@ -1057,8 +1071,9 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   console.log(JSON.stringify({configuration:report.store_error,key_set:report.poc_configuration?.key_set,pending:report.tasks[0].pending,fixture:await control({inspect:true})}));
   check(!report.store_error&&report.poc_configuration.key_set===true,'missing inference prerequisite has no command reservation and accepts configuration');
   check(await evaluate(`document.querySelector('#tau-poc-key').value==='' && document.querySelector('#tau-poc-key-status').textContent==='Key set.'`),'page clears the new key and reports actual custody');
-  await wait(`fixtureReports.at(-1)?.tasks?.[0]?.status==='paused' && fixtureReports.at(-1).tasks[0].completed.length===4`);
-  check(await evaluate('fixtureReports.at(-1).tasks[0].completed.length===4'),'key resupply continues the approved task successfully');
+  const continued=await wait(`fixtureReports.at(-1)?.tasks?.find(task=>task.status==='paused'&&task.verdict==='Handed over with findings')`);
+  check(continued.completed.map(row=>row[1].name).join(',')==='exec,propose_declaration,exec,done,exec'
+    && continued.completed[4][0].startsWith('$verify-batch'),'key resupply continues through the approved command and final checks');
  }else if(name==='resolver'){
   await wait("fixtureEvents.some(e=>e.fixture_action==='requirements')");
   const report=await evaluate('fixtureReports.at(-1)');
@@ -1100,9 +1115,11 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   }
   console.log(JSON.stringify({resumeReport:await evaluate('fixtureReports.at(-1)'),seen}));
   check(seen.execs.some(exec=>exec.startsWith('# tau-web job read '+originalJob)),'Resume collects the original pending job');
-  const busyBefore=await evaluate('fixtureReports.length');await configure(normal);
+  const busyBefore=await evaluate('fixtureReports.length');
+  await configure(normal);
+  check(await evaluate("document.querySelector('#tau-poc-key').value===''"),'page clears the submitted key while collection waits');
   const busy=await wait(`fixtureReports.slice(${busyBefore}).find(r=>r.store_error==='inference configuration refused: command response pending; retry after it completes')`);
-  check(!busy.poc_configuration.key_set && await evaluate(`document.querySelector('#tau-poc-key').value==='' && document.querySelector('#tau-poc-key-status').textContent==='Key unset.'`),'page configuration stays truthful and clears input while collection waits');
+  check(!busy.poc_configuration.key_set && await evaluate(`document.querySelector('#tau-poc-key-status').textContent==='Key retained in worker memory. Waiting for task recovery before applying it automatically.'`),'the retained key stays out of inference configuration until collection finishes');
   await control({release:true});
   await wait('fixtureReports.at(-1)?.tasks?.[0]?.pending===null && fixtureReports.at(-1)?.tasks?.[0]?.completed?.length===3');
   await new Promise(resolve=>setTimeout(resolve,info.relay_spacing_ms+50));
@@ -1136,7 +1153,10 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
     check(seen.contacts===beforeSetup.contacts&&seen.execs.length===beforeSetup.execs.length,'oversized launch refuses before any relay contact');
   } else {
     check(task.completed.length>0,'accepted command reaches bounded relay: '+task.pause_reason);
-    check(seen.launches.length===3&&seen.launches[1].command===command&&seen.launches[2].command==='ss -H -n -l -t -u','boundary command launched exactly once');
+    const verification=seen.launches[2]?.command;
+    check(seen.launches.length===3&&seen.launches[0].command===beforeSetup.launches[0].command
+      &&seen.launches[1].command===command&&verification.split('\n').filter(line=>line.startsWith('sh -c ')).join('\n')===`sh -c 'ss -H -n -l -t -u' > "$twr_dir/stdout"`
+      &&task.completed.at(-1)[0].startsWith('$verify-batch'),'boundary command launches once and only the listener check follows it');
     check(seen.binary_sizes.length>0&&Math.max(...seen.binary_sizes)<=65536&&seen.wire_errors.length===0,'every message and frame remains within 65536 bytes');
   }
  }

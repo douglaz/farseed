@@ -64,6 +64,17 @@ pub(super) fn create_task(s: &mut Store<MemoryStorage>) -> Task {
     let session = s.sessions[0].identity.clone();
     block_on(s.poc_create(&session)).unwrap()
 }
+#[test]
+fn operator_key_cannot_turn_an_existing_task_reference_into_held_data() {
+    let mut store = ready();
+    let task = create_task(&mut store);
+    let before = store.storage.files();
+    let error = block_on(store.hold_operator_key(task.id.as_bytes())).unwrap_err();
+    assert!(error.contains("task references"));
+    assert_eq!(store.storage.files(), before);
+    assert_eq!(store.poc.get(&task.id).unwrap().id, task.id);
+}
+
 fn reopen(s: &Store<MemoryStorage>) -> Store<MemoryStorage> {
     block_on(unlock(
         MemoryStorage::with_files(s.storage.files()),
