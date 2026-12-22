@@ -27,12 +27,14 @@ what an earlier 1.x build wrote.
 
 - Revoke on the Devices screen acts on its own server only, and removes the keys shown there under
   that label in one edit: all of them, or none if any line is refused. A key added under the label
-  since, or the device's lines on another server, are left alone, and the result says when other
-  keys under the label are still there: revoke it on each server from that server's row.
+  since, or the device's lines on another server, are left alone. The result is checked against the
+  key each line holds, not its tag, and names every key still under the label: revoke it on each
+  server from that server's row.
 - Revoking a device on a server that does not answer no longer waits for it: nothing is removed
   there, and the page says so. Revoke it again once the server answers. A removal that 1.0.0 saved
-  for later no longer runs by itself; the Devices list shows it until a read of that server finds
-  no line under the label, which settles it without sending an edit.
+  for later no longer runs by itself; the Devices list shows it, also for a server removed from the
+  list, until a read of that server finds no line under the label, which settles it without
+  sending an edit.
 - Revoking a device is refused, with nothing removed, when the only line that lets this device in
   has an option such as `from=`, `command=` or `expiry-time=` ("no eligible signer entry was
   found"). Options that leave a step working, such as `no-pty` or `restrict`, still count.

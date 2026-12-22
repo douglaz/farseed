@@ -43,8 +43,10 @@ Going back to 1.0.0 resumes every device-key removal that 1.0.0 saved for a serv
 answer and that is still pending. Such a removal names only a label, so 1.0.0 removes every Farseed
 line under that label on that server, including a device enrolled there under the same name
 since. Later builds never run it: the Devices list shows it until a read of that server finds no
-line under the label, which settles it. Before going back, tap **Show devices** and check that no
-such removal is listed.
+line under the label, which settles it. A server removed from the list keeps its saved removals in
+the vault, so Devices also lists such a server while one waits, and **Show devices** reads it
+without changing anything there. Before going back, tap **Show devices** and check that no such
+removal is listed under any server.
 
 M14 reads format 4 from M13 and appends format 5 records when it next saves to the journal. M13
 refuses a format 5 record with “unknown journal version” and “Data was left unchanged”. Reopen
