@@ -10,7 +10,7 @@ BROWSER = ('CHROME="$(command -v google-chrome)"', 'TMPDIR="${RUNNER_TEMP:-${TMP
 
 
 def steps(text):
-    """Each job's steps as {'name', 'if', 'uses', 'run'}, in this workflow's plain layout."""
+    """Read the step fields used by these workflows in their plain layout."""
     jobs, job, step, block = {}, None, None, False
     for line in text[text.index('\njobs:\n') + 7:].splitlines():
         indent = len(line) - len(line.lstrip())
@@ -28,7 +28,7 @@ def steps(text):
             step['run'] += line[10:] + '\n'
             continue
         block = False
-        field = re.match(r'(?:      - |        )(name|if|uses|run): (.*)$', line)
+        field = re.match(r'(?:      - |        )(name|if|uses|run|working-directory): (.*)$', line)
         if field:
             block = field[1] == 'run' and field[2] == '|'
             step[field[1]] = '' if block else re.sub(r' # .*$', '', field[2])
@@ -122,7 +122,16 @@ class Workflow(unittest.TestCase):
     def test_confinement_workflow_reports_failures(self):
         workflow = (ROOT / '.github/workflows/confinement.yml').read_text()
         self.assertNotIn('continue-on-error', workflow)
-        self.assertIn({'run': 'python3 formal/check.py'}, steps(workflow)['confinement'])
+        checks = steps(workflow)['confinement']
+        self.assertTrue(checks[1].get('uses', '').startswith('cachix/install-nix-action@'))
+        self.assertEqual([(step.get('if'), step['run']) for step in checks
+                          if step.get('working-directory') == 'spec'], [
+            (None, 'nix develop --command bash tools/check-all.sh'),
+            (None, 'nix develop --command python3 -m unittest discover -s tools/tests -v'),
+            (None, 'nix develop --command bash tools/check-controls.sh'),
+        ])
+        self.assertEqual(checks[-1]['run'], 'python3 formal/check.py')
+        self.assertNotIn('if', checks[-1])
 
 
 if __name__ == '__main__':

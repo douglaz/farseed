@@ -43,6 +43,9 @@ class SpecTree(unittest.TestCase):
         pin = re.search(r"^commit ([0-9a-f]{40})$", (ROOT / "spec-tree.sha256").read_text(), re.M)[1]
         statement = (ROOT / "LICENSE-SPEC.md").read_text()
         self.assertIn(f"`{pin}`", statement)
+        for path in ("spec/LICENSE-MIT", "spec/LICENSE-APACHE"):
+            self.assertIn(f"[`{path}`]({path})", statement)
+            self.assertTrue((ROOT / path).is_file(), path)
         for text in re.findall(r"`(licenses/[^`]+)`", statement):
             self.assertTrue((ROOT / text).is_file(), text)
 
