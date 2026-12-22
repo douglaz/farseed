@@ -188,28 +188,50 @@ if (process.argv.length > 2) {
       page.receivePass(requests.at(-1).id, {status: 'active', remaining: 1, expires: Date.now() / 1000 + 60});
       submit();
       assert.equal(approvals[0].approval.relay, expectedUrl);
-    } else if (scenario === 'handover-capacity') {
+    } else if (scenario === 'handover-capacity' || scenario === 'handover-retry') {
       page.showPass();
       const active = {status: 'active', remaining: 1, expires: Date.now() / 1000 + 60};
-      page.receivePass(requests.at(-1).id, active);
+      const initialStatus = requests.at(-1);
+      page.receivePass(initialStatus.id, active);
       assert.equal(page.hasRelayCoverage(expectedUrl), true);
-      const saved = {...purchase, relay: expectedUrl};
+      const saved = report.procurement = {...purchase, relay: expectedUrl};
       page.recordHandover(saved);
-      const record = requests.at(-1);
+      let record = requests.at(-1);
       assert.equal(record.request.op, 'record');
       submit();
       assert.equal(approvals.length, 0, 'no order while the last slot is being registered');
       assert.equal(page.hasRelayCoverage(expectedUrl), false, 'registration invalidates the previous status');
       assert.equal(requests.at(-1), record, 'wait for registration before refreshing capacity');
+      if (scenario === 'handover-retry') {
+        for (const status of ['unavailable', 'refused']) {
+          page.receivePass(record.id, {status});
+          const retry = timer;
+          $('pass-retry').click();
+          const latest = requests.at(-1);
+          page.receivePass((latest.request.op === 'status' ? latest : initialStatus).id, active);
+          submit();
+          assert.equal(approvals.length, 0, 'a free slot cannot authorize an order while registration is queued');
+          assert.equal(requests.at(-1), record, 'hold capacity requests until registration is confirmed');
+          retry();
+          assert.notEqual(requests.at(-1).id, record.id);
+          record = requests.at(-1);
+          assert.equal(record.request.op, 'record');
+        }
+      }
       page.receivePass(record.id, {status: 'recorded'});
       const status = requests.at(-1);
       assert.equal(status.request.op, 'status');
       assert.equal(status.request.url, expectedUrl);
       submit();
       assert.equal(approvals.length, 0, 'no order until fresh capacity arrives');
-      page.receivePass(status.id, {...active, remaining: 0});
+      page.receivePass(status.id, {...active, remaining: scenario === 'handover-retry' ? 1 : 0});
       submit();
-      assert.equal(approvals.length, 0, 'no order after consuming the last slot');
+      if (scenario === 'handover-retry') {
+        assert.equal(approvals.length, 1, 'confirmation and fresh free capacity allow an order');
+        assert.equal(approvals[0].approval.relay, expectedUrl);
+      } else {
+        assert.equal(approvals.length, 0, 'no order after consuming the last slot');
+      }
       assert.equal($('pass-mode').value, 'publisher');
     } else if (scenario === 'handover') {
       $('pass-mode').value = 'manual';

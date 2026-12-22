@@ -3704,15 +3704,16 @@ function receivePass(id, value) {
   if (id === pendingHandover?.id) {
     clearTimeout(handoverTimer);
     const {machine, relay} = pendingHandover;
-    pendingHandover = undefined;
     if (value.status === 'recorded') {
+      pendingHandover = undefined;
       recordedHandover = machine;
       $('pass-progress').textContent = 'The relay recorded this server. You can start setup.';
+      if (passUrl() === relay) sendPass('status');
     } else {
+      pendingHandover.id = null;
       $('pass-progress').textContent = 'Waiting for relay access. A private or excluded address cannot be reached.';
       handoverTimer = setTimeout(() => recordHandover(renderedReport?.procurement), 10000);
     }
-    if (passUrl() === relay) sendPass('status');
     return;
   }
   if (id !== passState.id || passUrl() !== passState.url || !paidPass()) return;
@@ -3760,7 +3761,7 @@ function hasRelayCoverage(savedRelay) {
 function recordHandover(purchase) {
   if (!worker || document.hidden || purchase?.phase !== 'handed_off' || purchase.target?.profile !== 'paid-v2') return;
   const {machine, relay} = purchase;
-  if (!relay || recordedHandover === machine || pendingHandover) return;
+  if (!relay || recordedHandover === machine || pendingHandover?.id) return;
   clearTimeout(handoverTimer);
   const id = ++passSequence;
   pendingHandover = {id, machine, relay};
