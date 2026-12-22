@@ -195,15 +195,7 @@ async fn settle_read(machine: &str, listing: &Listing) -> (bool, Option<String>)
         return (false, None);
     };
     let (settled, failed) = store.revocations_settle(machine, listing).await;
-    let note = (!failed.is_empty()).then(|| {
-        let (labels, one) = (failed.join(", "), failed.len() == 1);
-        format!(
-            "This read found no line under {labels}, but the vault could not record that, so {} still listed. Show devices again to clear {}.",
-            if one { "it is" } else { "they are" },
-            if one { "it" } else { "them" },
-        )
-    });
-    (settled, note)
+    (settled, store.unsettled_note(&failed))
 }
 
 /// Rotates this device's key on `machine`, or carries on with a rotation already under way.

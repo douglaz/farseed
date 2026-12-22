@@ -53,10 +53,53 @@ def fingerprint(key):
 
 # Options that change neither the sign-in nor the commands a step runs. A step sends `exec`
 # without a terminal, forwarding or `~/.ssh/rc`, so `no-pty` and `restrict`, which turns those off,
-# leave it working.
+# leave it working, as do `permitopen` and `permitlisten` with a value sshd accepts.
 HARMLESS = {b'agent-forwarding', b'no-agent-forwarding', b'port-forwarding', b'no-port-forwarding',
             b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty', b'no-pty',
             b'restrict'}
+# sshd's options field ends at the first space or tab outside double quotes, where a backslash
+# before a quote escapes it.
+FIELD = re.compile(rb'(?:\\"|\\(?!")|[^ \t"\\]|"(?:\\"|\\(?!")|[^"\\])*")*')
+PERMIT = re.compile(rb'(permitopen|permitlisten)="((?:\\"|\\(?!")|[^"\\])*)"', re.I)
+
+
+def permitted(value, listen):
+    """Whether sshd accepts `value`, with its escaped quotes undone, for `permitopen`
+    (`host:port`) or `permitlisten` (`[host:]port`): the grammar sshd(8) documents, checked as
+    sshd checks it. The host is bracketed or runs to the first colon, under 1025 bytes; the port is
+    `*` or 1 to 65535. A form sshd(8) leaves out (`host/port`, a service name, a signed port) is
+    not counted, which can only refuse an edit."""
+    if listen and b':' not in value:
+        value = b'*:' + value
+    match = re.fullmatch(rb'(\[[^\]\0]*\]|(?!\[)[^:/\0]*):(\*|[0-9]+)', value)
+    return bool(match) and len(match[1]) < 1025 and (
+        match[2] == b'*' or 0 < int(match[2]) < 65536)
+
+
+def compatible(field):
+    """Whether every option in `field` is in HARMLESS or a `permitopen` or `permitlisten` that
+    sshd accepts, at most 4096 of each. Option names are read without regard to case, separated
+    by single commas."""
+    position, counts = 0, {b'permitopen': 0, b'permitlisten': 0}
+    while True:
+        permit = PERMIT.match(field, position)
+        if permit:
+            name = permit[1].lower()
+            counts[name] += 1
+            if counts[name] > 4096 or not permitted(
+                    permit[2].replace(b'\\"', b'"'), name == b'permitlisten'):
+                return False
+            position = permit.end()
+        else:
+            flag = re.compile(rb'[^,]*').match(field, position)
+            if flag[0].lower() not in HARMLESS:
+                return False
+            position = flag.end()
+        if position == len(field):
+            return True
+        if field[position:position + 1] != b',':
+            return False
+        position += 1
 
 
 def blob(text):
@@ -73,16 +116,15 @@ def signs_in(line):
     """Whether `line` lets the session's key sign in and run a step, read as sshd reads it: a key
     at the start, or one after an options field. A comment never counts, nor does an option that
     can refuse the sign-in or change what runs (a source address, a forced command, an expiry, a
-    certificate authority). A quote in the options field belongs to such an option's value, so
-    ending the field at the first space or tab never counts a line sshd would not."""
+    certificate authority)."""
     text = line.lstrip(b' \t')
     if text.startswith(b'#'):
         return False
-    key, options = blob(text), []
+    key, harmless = blob(text), True
     if key is None:
-        field, rest = re.match(rb'([^ \t]*)[ \t]*(.*)', text, re.S).groups()
-        options, key = field.lower().split(b','), blob(rest)
-    return key is not None and key == blob(active_key.encode()) and HARMLESS.issuperset(options)
+        field = FIELD.match(text)[0]
+        harmless, key = compatible(field), blob(text[len(field):].lstrip(b' \t'))
+    return key is not None and key == blob(active_key.encode()) and harmless
 
 
 def change(before):
@@ -158,8 +200,11 @@ def locked(edit):
             time.sleep(0.1)
 
 
-def read(name):
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=lock)
+def read(name, follow=False):
+    """`name`'s bytes and status. A link is followed only when `follow` is set, and what is
+    opened must be a regular file."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | (0 if follow else os.O_NOFOLLOW)
+    fd = os.open(name, flags, dir_fd=lock)
     with os.fdopen(fd, 'rb') as file:
         status = os.fstat(file.fileno())
         if not stat.S_ISREG(status.st_mode):
@@ -167,13 +212,16 @@ def read(name):
         return file.read(), status
 
 
-def current():
-    """The file's bytes and status, opened without following a link. A missing file is empty."""
+def current(follow=False):
+    """The file's bytes and status. A missing file is empty. An edit never follows a link; a
+    listing follows one to a regular file, as sshd and 1.0.0 do, and refuses a link to nothing."""
     if lock is None:
         return b'', None
     try:
-        return read(NAME)
+        return read(NAME, follow)
     except FileNotFoundError:
+        if follow and NAME in os.listdir(lock):
+            raise OSError('authorized_keys is a link to nothing')
         return b'', None
 
 
@@ -259,7 +307,7 @@ edit = operation != 'read'
 changed = False
 try:
     lock = locked(edit)
-    before, original = current()
+    before, original = current(follow=not edit)
     data = change(before) if edit else before
     listing(data)
     if data != before:

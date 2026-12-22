@@ -250,6 +250,25 @@ impl<S: Storage> Store<S> {
         (settled, failed)
     }
 
+    /// The note for the removals in `failed`, which a read found settled but this vault could
+    /// not record. After a failed write no append follows in this worker, and a read needs one,
+    /// so the vault must be locked and unlocked before Show devices can clear them.
+    pub fn unsettled_note(&self, failed: &[String]) -> Option<String> {
+        let (labels, one) = (failed.join(", "), failed.len() == 1);
+        let retry = if self.failed.is_some() {
+            "Lock the vault and unlock it again, then show devices"
+        } else {
+            "Show devices again"
+        };
+        (!failed.is_empty()).then(|| {
+            format!(
+                "This read found no line under {labels}, but the vault could not record that, so {} still listed. {retry} to clear {}.",
+                if one { "it is" } else { "they are" },
+                if one { "it" } else { "them" },
+            )
+        })
+    }
+
     /// Saves the servers another vault's list names, each under a new key of this vault's own,
     /// after the operator compared their fingerprints. A name already saved here is skipped.
     /// Returns the names saved.

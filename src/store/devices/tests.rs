@@ -395,11 +395,26 @@ fn a_removal_that_cannot_be_recorded_leaves_the_others_settled_and_is_named() {
     // The first append lands and the second fails at its first operation.
     let mut store = reopen(&seeded).unwrap();
     store.storage.fault(Fault::Fail(one + 1));
+    let failed = vec!["phone".to_string()];
     assert_eq!(
         block_on(store.revocations_settle("machine-a", &clean())),
-        (true, vec!["phone".to_string()])
+        (true, failed.clone())
     );
     assert_eq!(store.revocations_view()["machine-a"], ["phone"]);
+    // The failed write stops every later append in this worker, a read's included: the note
+    // says to reopen the vault first, unlike one for a vault that can still write.
+    assert_eq!(
+        store.unsettled_note(&failed).unwrap(),
+        "This read found no line under phone, but the vault could not record that, so it is still listed. Lock the vault and unlock it again, then show devices to clear it."
+    );
+    assert!(
+        reopen(&seeded)
+            .unwrap()
+            .unsettled_note(&failed)
+            .unwrap()
+            .ends_with("so it is still listed. Show devices again to clear it.")
+    );
+    assert_eq!(store.unsettled_note(&[]), None);
     assert_eq!(
         reopen(&store).unwrap().revocations_view()["machine-a"],
         ["phone"]
@@ -453,4 +468,62 @@ fn a_second_vault_saves_another_list_under_its_own_keys_and_asks_for_access() {
     );
     assert!(second.access_request("Laptop!").is_err());
     assert!(block_on(second.adopt_servers("farseed-servers-v1:edited")).is_err());
+}
+
+#[test]
+fn a_read_through_a_linked_key_file_settles_a_removal_from_1_0() {
+    use crate::poc::devices::Access;
+    let mut store = paired();
+    for label in ["laptop", "phone"] {
+        let pending = serde_json::from_value(
+            serde_json::json!({"kind": "revoke_pending", "machine": "machine-a", "label": label}),
+        )
+        .unwrap();
+        block_on(store.commit(&Event::Devices(pending))).unwrap();
+    }
+    let mut store = reopen(&store).unwrap();
+    // The server's `authorized_keys` is a link to a regular file elsewhere, which holds a line
+    // under `phone` and none under `laptop`.
+    let dir = std::env::temp_dir().join(format!("farseed-linked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+    let (signer, phone) = (
+        PublicKey::from_bytes(&[1; 32]),
+        PublicKey::from_bytes(&[5; 32]),
+    );
+    let target = dir.join("keys");
+    let held = format!(
+        "{}\n{} # farseed:phone:{}\n",
+        signer.as_str(),
+        phone.as_str(),
+        phone.fingerprint()
+    );
+    std::fs::write(&target, &held).unwrap();
+    std::os::unix::fs::symlink(&target, dir.join(".ssh/authorized_keys")).unwrap();
+    let step = |access: &Access| {
+        std::process::Command::new("sh")
+            .args(["-c", &access.command_as(&signer).unwrap()])
+            .env("HOME", &dir)
+            .output()
+            .unwrap()
+    };
+    let read = step(&Access::Read);
+    assert!(read.status.success(), "{read:?}");
+    let listing = crate::poc::devices::parse(&read.stdout).unwrap();
+    assert_eq!(
+        block_on(store.revocations_settle("machine-a", &listing)),
+        (true, Vec::new())
+    );
+    assert_eq!(
+        reopen(&store).unwrap().revocations_view()["machine-a"],
+        ["phone"]
+    );
+    // An edit still refuses the link and leaves its target as it was.
+    let revoke = Access::Revoke {
+        label: "phone".into(),
+        keep: signer.clone(),
+    };
+    assert_eq!(step(&revoke).status.code(), Some(3));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), held);
+    let _ = std::fs::remove_dir_all(&dir);
 }

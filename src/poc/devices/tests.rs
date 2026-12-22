@@ -872,6 +872,12 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("no-port-forwarding,no-pty ssh-ed25519 {blob} laptop"),
         format!("restrict ssh-ed25519 {blob}"),
         format!("restrict,no-pty ssh-ed25519 {blob} laptop"),
+        // Forwarding limits, in the grammar sshd(8) documents, never touch `exec`.
+        format!("permitopen=\"host:22\" ssh-ed25519 {blob}"),
+        format!("PERMITOPEN=\"192.0.2.1:*\",permitopen=\"[2001:db8::1]:443\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"a host:22\"\tssh-ed25519 {blob} laptop"),
+        format!("permitlisten=\"8080\" ssh-ed25519 {blob}"),
+        format!("restrict,permitlisten=\"localhost:8080\",permitopen=\":22\" ssh-ed25519 {blob}"),
     ] {
         assert_eq!(attempt(&line), (Some(0), false), "{line}");
     }
@@ -889,6 +895,20 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("restrict,from=\"192.0.2.9\" ssh-ed25519 {blob}"),
         format!("restrict,command=\"echo\" ssh-ed25519 {blob}"),
         format!("restrict,expiry-time=\"20200101\" ssh-ed25519 {blob}"),
+        // sshd refuses the whole line for a malformed forwarding limit: no port, port 0 or above
+        // 65535, text after a bracketed host, no quotes, an unterminated quote, text after the
+        // value. A form sshd(8) leaves out (a service name, `host/port`) is not counted either.
+        format!("permitopen=\"host\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:0\" ssh-ed25519 {blob}"),
+        format!("restrict,permitopen=\"host:65536\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"[::1]x:22\" ssh-ed25519 {blob}"),
+        format!("permitopen=host:22 ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:22 ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:22\"x ssh-ed25519 {blob}"),
+        format!("permitlisten=\"0\" ssh-ed25519 {blob}"),
+        format!("permitlisten=\"localhost:\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:ssh\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host/22\" ssh-ed25519 {blob}"),
     ] {
         assert_eq!(attempt(&line), (Some(8), true), "{line}");
     }
