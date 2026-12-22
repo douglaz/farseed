@@ -15,6 +15,7 @@ const DEADLINE_MS: i32 = 60_000;
 const LOCKED: &str = "Unlock before changing device keys.";
 
 const UNREACHABLE: &str = "The server did not answer, so nothing was removed there and nothing waits for it. When it answers, show devices and revoke the keys shown there again.";
+const NOT_SHOWN: &str = "Show this server's devices, then revoke a key shown there.";
 
 /// Why a rotation stopped, and the key list read once after an edit whose outcome is uncertain.
 struct Stop(String, Option<Listing>);
@@ -244,10 +245,15 @@ async fn rotate(machine: &str) -> Result<Value, Stop> {
     }
     // Switched: every tagged line holding the old key goes, signed in with the new key.
     let removed = retire(machine, &old, removed).await.map_err(|problem| {
-        context(
-            "The new key signed in, and this device now uses it. The old key's lines were not all removed.",
-            problem,
-        )
+        let switched = "The new key signed in, and this device now uses it.";
+        match problem {
+            // The removal may have landed: only the listing read afterwards is known.
+            Problem::Uncertain(_) => context(switched, problem),
+            problem => context(
+                &format!("{switched} The old key's lines were not all removed."),
+                problem,
+            ),
+        }
     })?;
     // Checked by the keys on the lines, not their tags.
     if removed.holds(&old) || !removed.has(&new_fingerprint) {
@@ -288,48 +294,69 @@ fn context(known: &str, problem: Problem) -> Stop {
     Stop(format!("{known} {why}"), observed)
 }
 
-/// Removes `label`'s lines from every saved server it can reach. Refused for this device's own
-/// label, and on any server where it would remove the key this device uses. Nothing waits for a
-/// server that does not answer.
-async fn revoke(label: &str) -> Result<Value, String> {
+/// Removes, on `machine` only, `label`'s lines whose keys have the fingerprints the page showed
+/// there. Each removal selects by the key on the line under the edit lock, so a key the page never
+/// showed under that label, and every other server, stay untouched. Refused for this device's
+/// own label, and where it would remove the key this device uses. Nothing waits for a server that
+/// does not answer.
+async fn revoke(label: &str, machine: &str, shown: &[String]) -> Result<Value, String> {
     if !super::valid_label(label) {
         return Err("This is not a device label.".into());
     }
-    let machines: Vec<String> = {
+    let shown: BTreeSet<&String> = shown.iter().collect();
+    if shown.is_empty() || !shown.iter().all(|fp| super::valid_fingerprint(fp)) {
+        return Err(NOT_SHOWN.into());
+    }
+    {
         let local = local();
         let mut writer = local.lock().await;
         let store = writer.store().ok_or(LOCKED)?;
         if store.device_label()? == label {
             return Err("This is this device's own key. Revoke it from another device.".into());
         }
-        store.saved_machines()
-    };
-    let mut results = Vec::new();
-    for machine in machines {
-        let (own, this) = ours(&machine).await?;
-        let step = Access::Revoke {
-            label: label.into(),
-            keep: this.clone(),
-        };
-        let result = match access(&machine, step, false).await {
-            Ok(listing) if listing.labelled(label).next().is_none() => {
-                // Settles a removal that 1.0.0 left waiting here, if any.
-                settle(Record::RevokeDone {
-                    machine: machine.clone(),
-                    label: label.into(),
-                })
-                .await?;
-                json!({"machine": machine, "removed": true, "keys": keys_view(&machine, &listing, &this, &own)})
-            }
-            Ok(_) => {
-                json!({"machine": machine, "refused": "The lines did not read back as removed."})
-            }
-            Err(Problem::Unreachable) => json!({"machine": machine, "refused": UNREACHABLE}),
-            Err(problem) => refused(&machine, problem).await?,
-        };
-        results.push(result);
+        if !store.saved_machines().iter().any(|saved| saved == machine) {
+            return Err(NOT_SHOWN.into());
+        }
     }
-    Ok(json!({"revoked": label, "servers": results}))
+    let (own, this) = ours(machine).await?;
+    let mut ended = Ok(None);
+    for fingerprint in &shown {
+        let step = Access::Remove {
+            label: label.into(),
+            fingerprint: Some((*fingerprint).clone()),
+        };
+        ended = access(machine, step, false).await.map(Some);
+        if ended.is_err() {
+            break;
+        }
+    }
+    let result = match ended {
+        Ok(Some(listing)) => {
+            let left: Vec<_> = listing
+                .labelled(label)
+                .filter(|line| shown.contains(&line.fingerprint))
+                .collect();
+            if left.iter().any(|line| !line.matches) {
+                json!({"machine": machine, "refused": "A line shown under this label has a Farseed tag that names another key, so that line was left as it is. Fix or remove it by hand."})
+            } else if !left.is_empty() {
+                json!({"machine": machine, "refused": "The lines did not read back as removed."})
+            } else {
+                if listing.labelled(label).next().is_none() {
+                    // Settles a removal that 1.0.0 left waiting here, if any.
+                    settle(Record::RevokeDone {
+                        machine: machine.into(),
+                        label: label.into(),
+                    })
+                    .await?;
+                }
+                json!({"machine": machine, "removed": true, "keys": keys_view(machine, &listing, &this, &own)})
+            }
+        }
+        Ok(None) => return Err(NOT_SHOWN.into()),
+        Err(Problem::Unreachable) => json!({"machine": machine, "refused": UNREACHABLE}),
+        Err(problem) => refused(machine, problem).await?,
+    };
+    Ok(json!({"revoked": label, "servers": [result]}))
 }
 
 /// A server's result for an edit that did not establish its change. An uncertain one comes with
@@ -389,8 +416,11 @@ enum Ask {
     Authorize {
         code: String,
     },
+    /// One server's lines under `label` with the fingerprints the page showed there.
     Revoke {
         label: String,
+        machine: String,
+        fingerprints: Vec<String>,
     },
     /// The servers in another vault's list, before saving them.
     Preview {
@@ -471,7 +501,11 @@ pub async fn poc_devices(ask: String) -> String {
                     "farseed-relay check-config --config /etc/farseed-relay/relay.toml".into();
                 Ok(reply)
             }
-            Ask::Revoke { label } => revoke(&label).await,
+            Ask::Revoke {
+                label,
+                machine,
+                fingerprints,
+            } => revoke(&label, &machine, &fingerprints).await,
             Ask::Preview { list } => {
                 let local = local();
                 let mut writer = local.lock().await;

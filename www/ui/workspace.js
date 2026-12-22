@@ -1440,7 +1440,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           revoke.disabled = devicesBusy();
           revoke.addEventListener('click', () => {
             if (devicesBusy()) return;
-            askDevices({kind: 'revoke', label: line.label});
+            // Only this server, and only the keys shown here under the label.
+            const fingerprints = view.tagged.filter(shown => shown.label === line.label).map(shown => shown.fingerprint);
+            askDevices({kind: 'revoke', label: line.label, machine: name, fingerprints});
             render();
           });
           row.append(' ', revoke);

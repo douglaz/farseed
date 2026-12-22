@@ -186,7 +186,8 @@ pub enum Problem {
     ActiveKey,
     /// A line the edit selected names another key in its tag. Nothing was changed.
     Mismatched,
-    /// The edit would leave no line with the key the session signs in with. Nothing was changed.
+    /// The edit would leave no line that lets the session's key sign in and run a step. Nothing
+    /// was changed.
     SignerMissing,
     /// An edit may have changed the file without confirming it. It is never sent again; the
     /// listing read once afterwards, if any, is only what the file held then.
@@ -202,8 +203,8 @@ impl Problem {
             Problem::Unreachable => "The server did not answer. Check that it is on, then try again.".into(),
             Problem::ActiveKey => "This device signs in with that key. It was kept.".into(),
             Problem::Mismatched => "A key line on this server has a Farseed tag that names another key, so nothing was removed. Fix or remove that line by hand.".into(),
-            Problem::SignerMissing => "The key this device signs in with is no longer in this server's key list, so nothing was removed.".into(),
-            Problem::Uncertain(Some(_)) => "The server may have changed its key list, but did not confirm it, so the change was not sent again. The list shown was read afterwards. Check it before you try again.".into(),
+            Problem::SignerMissing => "No eligible signer entry was found: after this removal, no line in this server's key list would let the key this device signs in with run a step (a line with from=, command=, an expiry or a similar option does not count), so nothing was removed.".into(),
+            Problem::Uncertain(Some(_)) => "The server may have changed its key list, but did not confirm it, so the change was not sent again. The list shown is only what the server held when it was read afterwards. Check it before you try again.".into(),
             Problem::Uncertain(None) => "The server may have changed its key list, but did not confirm it, so the change was not sent again. Show its devices before you try again.".into(),
             Problem::Refused(why) => why.clone(),
         }

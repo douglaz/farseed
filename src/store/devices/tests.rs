@@ -306,8 +306,6 @@ fn a_revocation_never_waits_and_one_from_1_0_only_settles() {
     // Nothing is queued: 1.0.0 would remove every line under the label on its own.
     let records = store.next;
     assert!(block_on(store.revocation(pending.clone())).is_err());
-    let own = record("revoke_pending", &store.device_label().unwrap());
-    assert!(block_on(store.revocation(own)).is_err());
     // Removed at once: nothing waited, so nothing is written.
     block_on(store.revocation(done.clone())).unwrap();
     assert_eq!(store.next, records);

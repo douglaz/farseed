@@ -350,20 +350,26 @@ fn editor(
     args: &[&str],
     stdout: std::process::Stdio,
 ) -> std::process::Output {
+    editor_command(home, hook, args)
+        .stdout(stdout)
+        .output()
+        .unwrap()
+}
+
+fn editor_command(home: &Path, hook: &str, args: &[&str]) -> Command {
     let harness = format!(
         "import errno\nimport runpy\nimport sys\nfrom pathlib import Path\n{hook}\nscript, *args = sys.argv[1:]\nsys.argv = [script, *args]\nrunpy.run_path(script, run_name='__main__')\n"
     );
-    Command::new("python3")
+    let mut command = Command::new("python3");
+    command
         .args(["-c", &harness])
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/poc/devices/authorized_keys.py"
         ))
         .args(args)
-        .env("HOME", home)
-        .stdout(stdout)
-        .output()
-        .unwrap()
+        .env("HOME", home);
+    command
 }
 
 /// A rotation's cleanup step: `label`'s lines holding `key`, selected by the key on the line.
@@ -610,6 +616,32 @@ fn hold_lock(home: &Path) -> std::fs::File {
     directory
 }
 
+/// Polls `done` until it holds, for at most 20 seconds.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Whether a process is blocked waiting for the lock on `home`'s `~/.ssh`.
+fn lock_waiter(home: &Path) -> bool {
+    let inode = std::fs::metadata(home.join(".ssh"))
+        .unwrap()
+        .ino()
+        .to_string();
+    std::fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .any(|line| {
+            line.contains("->")
+                && line
+                    .split_whitespace()
+                    .any(|field| field.rsplit(':').next() == Some(&inode))
+        })
+}
+
 /// Commits `text` as the editor does: a staged file renamed over the original.
 fn replace(home: &Path, text: &str) {
     let staged = home.join(".ssh/.farseed-test");
@@ -659,7 +691,7 @@ fn pairing_waits_for_a_device_key_edit_and_keeps_what_it_wrote() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    wait_until("pairing never waited for the lock", || lock_waiter(&dir));
     // The edit holding the lock commits a rotation's new line, then lets go.
     let rotated = format!("{}{OTHER}", entry("laptop", &key(4), &key(4)));
     replace(&dir, &rotated);
@@ -728,13 +760,16 @@ fn a_read_waits_for_an_edit_that_holds_the_lock() {
     let dir = home("read-lock");
     std::fs::write(dir.join(".ssh/authorized_keys"), OTHER).unwrap();
     let lock = hold_lock(&dir);
-    let read = Command::new("sh")
-        .args(["-c", &Access::Read.command().unwrap()])
-        .env("HOME", &dir)
+    // The editor tries the lock again only once its first try was refused; that second try
+    // leaves a mark.
+    let hook = "tries = []\ndef mark(event, args):\n    if event == 'fcntl.flock':\n        tries.append(args)\n        if len(tries) == 2:\n            (Path.home() / 'refused').touch()\nsys.addaudithook(mark)";
+    let read = editor_command(&dir, hook, &["read", "", "", "", MARK, "64"])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    wait_until("the read never waited for the lock", || {
+        dir.join("refused").exists()
+    });
     replace(
         &dir,
         &format!("{}{OTHER}", entry("phone", &key(4), &key(4))),
@@ -840,6 +875,9 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("ssh-ed25519   {blob}"),
         format!(" \tssh-ed25519 {blob}"),
         format!("no-agent-forwarding,NO-X11-FORWARDING\tssh-ed25519 \t{blob} laptop"),
+        // A step sends `exec` without a terminal.
+        format!("no-pty ssh-ed25519 {blob}"),
+        format!("no-port-forwarding,no-pty ssh-ed25519 {blob} laptop"),
     ] {
         assert_eq!(attempt(&line), (Some(0), false), "{line}");
     }
@@ -853,8 +891,48 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("command=\"echo a b\" ssh-ed25519 {blob}"),
         format!("cert-authority ssh-ed25519 {blob}"),
         format!("no-agent-forwarding,expiry-time=\"20200101\" ssh-ed25519 {blob}"),
+        format!("no-pty,from=\"192.0.2.9\" ssh-ed25519 {blob}"),
     ] {
         assert_eq!(attempt(&line), (Some(8), true), "{line}");
+    }
+    assert!(
+        Problem::SignerMissing
+            .text()
+            .starts_with("No eligible signer entry was found")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_edit_confirms_only_the_file_it_renamed() {
+    let dir = home("after-rename");
+    let file = dir.join(".ssh/authorized_keys");
+    let signer = key(1);
+    let original = format!(
+        "{}{}{OTHER}",
+        entry("laptop", &signer, &signer),
+        entry("phone", &key(5), &key(5))
+    );
+    let revoke = ["remove", "phone", "", signer.as_str(), MARK, "64"];
+    // Right after the rename, a writer that takes no lock (1.0.0's pairing) puts the revoked key
+    // back with a file of its own, or removes the file.
+    for (writer, left) in [
+        (
+            "(ssh / 'other').write_text(ORIGINAL)\n        os.rename(ssh / 'other', ssh / 'authorized_keys')",
+            Some(original.as_str()),
+        ),
+        ("os.unlink(ssh / 'authorized_keys')", None),
+    ] {
+        std::fs::write(&file, &original).unwrap();
+        let hook = format!(
+            "import os\nORIGINAL = {original:?}\nstate = []\ndef swap(event, args):\n    if event == 'os.rename' and not state:\n        state.append('renamed')\n    elif event == 'open' and state == ['renamed'] and str(args[0]) == 'authorized_keys':\n        state.append('replaced')\n        ssh = Path.home() / '.ssh'\n        {writer}\nsys.addaudithook(swap)"
+        );
+        let output = editor(&dir, &hook, &revoke, std::process::Stdio::piped());
+        // Uncertain, never a listing that reads as removed.
+        assert_eq!(output.status.code(), Some(7), "{writer}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), left);
+        assert!(staging_files(&dir).is_empty());
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -4,11 +4,13 @@
 // freezes mid-command: a tap made offline is held and sent once, the page's own timer drops the
 // silent link, and the command runs once with no extra model request. A server's host key changes
 // and is re-paired side by side from a fresh code. A rotates its key on a server. B asks for access,
-// A adds it on both servers and revokes it: on the one that is down, nothing waits, and A revokes
-// it there again once it is back. Lines in authorized_keys
+// A adds it on both servers and revokes it server by server: on the one that is down, nothing waits,
+// and A revokes it there again once it is back, which leaves the other server untouched, even a key
+// added there since under the same label. Lines in authorized_keys
 // without a Farseed tag stay byte-identical. Scripted model, 0 sat, no internet, loopback only.
 // Usage: node scripts/check-m12-devices-offline.mjs (web shell).
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {checkTeardowns, delivered, docker, pass, relayBinary, relaySession, run, teardownCase, withBundleLab} from './bundle-lab.mjs';
 
 const servers = {alpha: {target: 'alpha-lab:22'}, beta: {target: 'beta-lab:22'}};
@@ -282,7 +284,8 @@ await withBundleLab('m12-devices-offline', async lab => {
   assert.deepEqual([reached.alpha, reached.beta], ['ok', 'ok'], JSON.stringify(reached));
   pass('B asked for access with a code, A added it on both servers with one tagged line each, and B reads both');
 
-  // A sees both devices; its own key has no Revoke. B is revoked while beta's connector is down.
+  // A sees both devices; its own key has no Revoke. B is revoked on each server from that server's
+  // row, while beta's connector is down.
   await page.tap('#m12-devices-check');
   await wait(`['alpha', 'beta'].every(name => document.querySelectorAll('[data-device-server="' + name + '"] [data-device-label]').length === 2)`,
     'A did not list the devices', 120000);
@@ -293,25 +296,39 @@ await withBundleLab('m12-devices-offline', async lab => {
   // Every server's read has to end first: the enrollment address the lab never serves takes longest.
   await wait(`!document.querySelector('[data-revoke="${deviceB}"]').disabled`, 'Revoke stayed disabled', 120000);
   await relay.stopAgent();
-  await page.tap(`[data-revoke="${deviceB}"]`);
-  await page.wait("/alpha: removed/.test(document.querySelector('#m12-devices-status').textContent)", 300000).catch(async () => {
-    throw Error(`B was not revoked: ${await page.evaluate("document.querySelector('#m12-devices-status').textContent")}`);
+  const revokeOn = name => `[data-device-server="${name}"] [data-revoke="${deviceB}"]`;
+  const revokeStatus = "document.querySelector('#m12-devices-status').textContent";
+  await page.tap(revokeOn('alpha'));
+  await page.wait(`/alpha: removed/.test(${revokeStatus})`, 300000).catch(async () => {
+    throw Error(`B was not revoked: ${await page.evaluate(revokeStatus)}`);
   });
-  assert.match(await page.evaluate("document.querySelector('#m12-devices-status').textContent"), /beta: The server did not answer, so nothing was removed there and nothing waits for it\./);
   assert.deepEqual(tags(alpha.machine).map(([label]) => label), [labelA], 'B left alpha at once');
+  assert.ok(tags(beta.machine).some(([label]) => label === deviceB), 'the revocation on alpha left beta alone');
+  await wait(`!document.querySelector('${revokeOn('beta')}').disabled`, 'Revoke on beta stayed disabled', 120000);
+  await page.tap(revokeOn('beta'));
+  await page.wait(`/beta: The server did not answer, so nothing was removed there and nothing waits for it\\./.test(${revokeStatus})`, 300000).catch(async () => {
+    throw Error(`beta did not say it was not reached: ${await page.evaluate(revokeStatus)}`);
+  });
+  await wait("!document.querySelector('#m12-devices-check').disabled", 'the revocation on beta did not end', 120000);
   assert.ok(tags(beta.machine).some(([label]) => label === deviceB), 'beta was not reached');
   assert.equal((await page.report()).revocations?.beta, undefined, 'nothing waits for beta');
+  // Meanwhile B is added on alpha again, with a new key under the same label.
+  const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]);
+  const readded = `ssh-ed25519 ${blob.toString('base64')} # farseed:${deviceB}:SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`;
+  alpha.machine.inside(['sh', '-c', 'printf "%s\\n" "$1" >>"$2"', 'sh', readded, keysFile]);
+  const alphaNow = alpha.machine.inside(['cat', keysFile]);
   await guard('home');
   await relay.startAgent(beta.route);
-  // Once beta answers, A lists its devices again and revokes B there.
+  // Once beta answers, A lists its devices again and revokes B there: alpha is left untouched.
   await page.tap('#m12-devices-check');
-  const betaRevoke = `[data-device-server="beta"] [data-revoke="${deviceB}"]`;
-  await wait(`document.querySelectorAll('[data-device-server="beta"] [data-device-label]').length === 2 && document.querySelector('${betaRevoke}') && !document.querySelector('${betaRevoke}').disabled`,
+  await wait(`document.querySelectorAll('[data-device-server="beta"] [data-device-label]').length === 2 && document.querySelector('${revokeOn('beta')}') && !document.querySelector('${revokeOn('beta')}').disabled`,
     'A did not list beta again', 120000);
-  await page.tap(betaRevoke);
-  await page.wait("/beta: removed/.test(document.querySelector('#m12-devices-status').textContent)", 300000).catch(async () => {
-    throw Error(`B was not revoked on beta: ${await page.evaluate("document.querySelector('#m12-devices-status').textContent")}`);
+  await page.tap(revokeOn('beta'));
+  await page.wait(`/beta: removed/.test(${revokeStatus})`, 300000).catch(async () => {
+    throw Error(`B was not revoked on beta: ${await page.evaluate(revokeStatus)}`);
   });
+  assert.equal(alpha.machine.inside(['cat', keysFile]), alphaNow, 'the second revocation left alpha untouched');
+  alpha.machine.inside(['sh', '-c', 'grep -vxF -e "$1" "$2" >"$2.new"; cat "$2.new" >"$2"; rm "$2.new"', 'sh', readded, keysFile]);
   for (const server of [alpha, beta]) {
     assert.deepEqual(tags(server.machine).map(([label]) => label), [labelA]);
     assert.equal(untagged(server.machine), server.untagged, 'the lines written by hand are byte-identical');
@@ -320,7 +337,7 @@ await withBundleLab('m12-devices-offline', async lab => {
   assert.deepEqual([refused.alpha, refused.beta], ['unreachable', 'unreachable'], JSON.stringify(refused));
   assert.deepEqual(other.issues, [], 'no console, CSP, browser or uncaught page errors on B');
   await other.close();
-  pass('A revoked B at once on alpha, and on beta again once it was back, with nothing queued; B is refused on both, and untagged lines are byte-identical');
+  pass('A revoked B at once on alpha, and on beta again once it was back, with nothing queued and alpha untouched by the second revocation; B is refused on both, and untagged lines are byte-identical');
 
   const final = await lab.finish();
   assert.equal(final.model_requests, beta.requests * 2 + lab.keyTests(), 'every model request belongs to the two installs or the key test');

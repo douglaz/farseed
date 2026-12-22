@@ -3,11 +3,11 @@
 # pair-machine.sh takes too, and names files only inside that locked directory.
 #
 # Exit status: 0 the file is listed, ending with its count of tagged lines, and after an edit
-# the file and its directory are synced; 3 refused, and the file was not replaced; 4 the edit
-# would remove the key this session signs in with; 5 too many tagged lines; 6 a line the edit
-# selected names another key in its tag; 7 the file may have been replaced, but that was not
-# confirmed; 8 the edit would leave no line with the key this session signs in with. Any other
-# status after an edit is just as uncertain as 7.
+# the file at the name was read back as the one written, then it and its directory synced; 3
+# refused, and the file was not replaced; 4 the edit would remove the key this session signs in
+# with; 5 too many tagged lines; 6 a line the edit selected names another key in its tag; 7 the
+# file may have been replaced, but that was not confirmed; 8 the edit would leave no line with the
+# key this session signs in with. Any other status after an edit is just as uncertain as 7.
 import base64
 import fcntl
 import hashlib
@@ -51,9 +51,10 @@ def fingerprint(key):
     return b'SHA256:' + base64.b64encode(digest).rstrip(b'=')
 
 
-# Options that change neither the sign-in nor the commands a step runs.
+# Options that change neither the sign-in nor the commands a step runs. A step sends `exec`
+# without a terminal, so `no-pty` leaves it working.
 HARMLESS = {b'agent-forwarding', b'no-agent-forwarding', b'port-forwarding', b'no-port-forwarding',
-            b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty'}
+            b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty', b'no-pty'}
 
 
 def blob(text):
@@ -190,17 +191,25 @@ def discard(temp):
         note('could not remove', temp, repr(error))
 
 
-def sync():
-    """Makes the file's bytes and its directory entry durable."""
+def sync(staged=None, data=None):
+    """Makes the file's bytes and its directory entry durable. After a rename, `staged` is the
+    renamed file's status: a writer outside the lock can replace or remove the file at the name, so
+    it is reopened through the locked directory and must be that file, holding `data`."""
     try:
         fd = os.open(NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=lock)
     except FileNotFoundError:
-        pass
-    else:
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        if staged:
+            raise OSError('authorized_keys was gone after the rename')
+        os.fsync(lock)
+        return
+    with os.fdopen(fd, 'rb') as file:
+        if staged:
+            status = os.fstat(file.fileno())
+            if (status.st_dev, status.st_ino) != (staged.st_dev, staged.st_ino):
+                raise OSError('authorized_keys was replaced after the rename')
+            if file.read() != data:
+                raise OSError('authorized_keys changed after the rename')
+        os.fsync(file.fileno())
     os.fsync(lock)
 
 
@@ -230,10 +239,11 @@ def commit(data, before, original):
     except BaseException:
         discard(temp)
         raise
-    # The rename is the commit point: from here on, any failure leaves the outcome uncertain.
+    # The rename is the commit point: from here on, any failure leaves the outcome uncertain,
+    # including a file at the name that is not the one renamed, or not with its bytes.
     try:
         os.rename(temp, NAME, src_dir_fd=lock, dst_dir_fd=lock)
-        sync()
+        sync(staged, data)
     except BaseException as error:
         note('the edit may have been applied:', repr(error))
         discard(temp)
@@ -252,8 +262,8 @@ try:
         commit(data, before, original)
         changed = True
     elif edit:
-        # Nothing to change, as when an edit runs again to confirm an uncertain one: what the
-        # file holds now is made durable before it is listed.
+        # Nothing to change, as when the line to add is already there or no line is selected:
+        # what the file holds now is made durable before it is listed.
         sync()
 except Exception as error:
     note('nothing was changed:', repr(error))
