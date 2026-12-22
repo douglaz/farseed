@@ -1,8 +1,9 @@
 //! Device keys on a server: the closed steps that read, add and remove this vault's tagged lines
 //! in the login's `~/.ssh/authorized_keys`. A Farseed line ends with `# farseed:<label>:<fp>`,
 //! where `fp` is the key's own SHA-256 fingerprint. Only such lines are ever added or removed;
-//! every other line is kept byte for byte. Each edit verifies the staged file before replacing
-//! the original.
+//! every other line is kept byte for byte. Lines are removed by the key they hold, never by their
+//! tag alone. Each edit verifies the staged file, with the original's owner and mode, before
+//! replacing the original.
 //! No step makes a model request or spends credit.
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
@@ -14,6 +15,8 @@ use std::collections::BTreeMap;
 const MARK: &str = "farseed-access";
 /// How many tagged lines a listing reports.
 pub const MAX_TAGGED: usize = 64;
+/// Why a recorded `Access::Remove` never runs again.
+const TAG_REMOVAL: &str = "This removal selects lines by their tag. Rotate again.";
 /// How many sign-ins from the SSH journal a listing reports.
 const MAX_SIGNINS: usize = 256;
 
@@ -95,7 +98,11 @@ pub enum Access {
     Add { label: String, key: PublicKey },
     /// Revokes a label. `keep` records the active key in the stored plan.
     Revoke { label: String, keep: PublicKey },
-    /// Removes a rotation's old or abandoned line.
+    /// Removes every tagged line that holds `key`, whatever its tag says: a rotation's old key,
+    /// or its new key when the rotation is given up.
+    Retire { key: PublicKey },
+    /// Selected lines by the fingerprint in their tag, which can name another key. Recorded
+    /// plans still read, but it never runs again: `Retire` replaces it.
     Remove {
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +117,9 @@ pub struct Tagged {
     pub fingerprint: String,
     /// Whether the key on the line is the one its tag names.
     pub matches: bool,
+    /// The key on the line, when it is a canonical Ed25519 key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<PublicKey>,
 }
 
 /// What a step read back from the server.
@@ -132,21 +142,38 @@ impl Listing {
     pub fn labelled(&self, label: &str) -> impl Iterator<Item = &Tagged> {
         self.tagged.iter().filter(move |line| line.label == label)
     }
+    /// The tagged lines that hold `key` itself, whatever their tags say.
+    pub fn holding<'a>(&'a self, key: &'a PublicKey) -> impl Iterator<Item = &'a Tagged> {
+        self.tagged
+            .iter()
+            .filter(move |line| line.key.as_ref() == Some(key))
+    }
+    pub fn holds(&self, key: &PublicKey) -> bool {
+        self.holding(key).next().is_some()
+    }
+}
+
+/// What a step's exit status establishes about the file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ending {
+    Listed(Listing),
+    /// Nothing was changed, for this reason.
+    Refused(String),
+    /// The edit would remove the key the session signs in with. Nothing was changed.
+    ActiveKey,
+    /// A line the edit selected names another key in its tag. Nothing was changed.
+    Mismatched,
+    /// An edit that may have replaced the file without confirming it. Only a fresh read says
+    /// what the file holds.
+    Uncertain,
 }
 
 impl Access {
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Access::Read => Ok(()),
-            Access::Remove {
-                fingerprint: Some(fingerprint),
-                ..
-            } if !valid_fingerprint(fingerprint) => Err("not a key fingerprint".into()),
-            Access::Add { label, .. }
-            | Access::Remove { label, .. }
-            | Access::Revoke { label, .. }
-                if valid_label(label) =>
-            {
+            Access::Read | Access::Retire { .. } => Ok(()),
+            Access::Remove { .. } => Err(TAG_REMOVAL.into()),
+            Access::Add { label, .. } | Access::Revoke { label, .. } if valid_label(label) => {
                 Ok(())
             }
             _ => Err("a device label is 1 to 32 lowercase letters, digits or dashes".into()),
@@ -157,9 +184,48 @@ impl Access {
         !matches!(self, Access::Read)
     }
 
-    /// The step's script, run as the login user. Removals protect the key held by the SSH session.
-    pub fn command(&self, signing_key: &PublicKey) -> Result<String, String> {
+    /// Reads a finished step: its exit status, whether its output was cut short, and the output.
+    pub fn ending(&self, status: Option<u32>, truncated: bool, output: &[u8]) -> Ending {
+        let changes = self.changes();
+        match (status, truncated) {
+            (Some(0), false) => match parse(output) {
+                Ok(listing) => Ending::Listed(listing),
+                Err(_) if changes => Ending::Uncertain,
+                Err(why) => Ending::Refused(why),
+            },
+            (Some(3), false) if changes => Ending::Refused(
+                "The server's key file could not be changed safely, so it was left as it was."
+                    .into(),
+            ),
+            (Some(4), false) if changes => Ending::ActiveKey,
+            (Some(5), false) => {
+                Ending::Refused("This server has too many tagged keys to verify safely.".into())
+            }
+            (Some(6), false) if changes => Ending::Mismatched,
+            _ if changes => Ending::Uncertain,
+            _ => Ending::Refused("The server did not confirm its key list.".into()),
+        }
+    }
+
+    /// The script of a read or an add. A removal needs the signing key: see [`Access::command_as`].
+    pub fn command(&self) -> Result<String, String> {
+        self.script(None)
+    }
+
+    /// The step's script for a session that signs in with `signing_key`, which no removal takes
+    /// away.
+    pub fn command_as(&self, signing_key: &PublicKey) -> Result<String, String> {
+        self.script(Some(signing_key))
+    }
+
+    /// Run as the login user.
+    fn script(&self, signing_key: Option<&PublicKey>) -> Result<String, String> {
         self.validate()?;
+        let signing = || {
+            signing_key
+                .map(PublicKey::as_str)
+                .ok_or("a removal needs the key the session signs in with")
+        };
         let (operation, label, value, keep) = match self {
             Access::Read => ("read", "", String::new(), ""),
             Access::Add { label, key } => (
@@ -168,18 +234,9 @@ impl Access {
                 format!("{} # farseed:{label}:{}", key.as_str(), key.fingerprint()),
                 "",
             ),
-            Access::Remove { label, fingerprint } => (
-                "remove",
-                label.as_str(),
-                fingerprint.clone().unwrap_or_default(),
-                signing_key.as_str(),
-            ),
-            Access::Revoke { label, .. } => (
-                "remove",
-                label.as_str(),
-                String::new(),
-                signing_key.as_str(),
-            ),
+            Access::Retire { key } => ("retire", "", key.as_str().to_string(), signing()?),
+            Access::Revoke { label, .. } => ("revoke", label.as_str(), String::new(), signing()?),
+            Access::Remove { .. } => return Err(TAG_REMOVAL.into()),
         };
         // All interpolated arguments were validated above or constructed from a typed public key.
         Ok(format!(
@@ -219,12 +276,14 @@ pub fn parse(output: &[u8]) -> Result<Listing, String> {
             if !valid_label(label) || !valid_fingerprint(fingerprint) {
                 return Err("a tagged line is malformed".into());
             }
-            let matches = PublicKey::try_from(key.trim().to_string())
-                .is_ok_and(|key| key.fingerprint() == fingerprint);
+            let key = PublicKey::try_from(key.trim().to_string()).ok();
             tagged.push(Tagged {
                 label: label.into(),
                 fingerprint: fingerprint.into(),
-                matches,
+                matches: key
+                    .as_ref()
+                    .is_some_and(|key| key.fingerprint() == fingerprint),
+                key,
             });
         } else if let Some(entry) = rest.strip_prefix("signin ") {
             // Oldest first, so the last line for a key is its last sign-in.

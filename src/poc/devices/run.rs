@@ -1,6 +1,6 @@
 //! The device-key steps for the page, each in a closed session on one pinned connection: list a
 //! server's keys, re-pair it, rotate this device's key on it, and add or revoke another device.
-use super::{Access, Listing, PublicKey, parse};
+use super::{Access, Ending, Listing, PublicKey};
 use crate::harness::Refusal;
 use crate::poc::health::FixedJournal;
 use crate::poc::targets::TargetRecord;
@@ -19,8 +19,12 @@ pub(crate) enum Problem {
     HostKey { presented: String },
     /// The relay or the server did not answer: a revocation can wait for it.
     Unreachable,
-    /// The edit would remove the actual SSH key used by this step.
+    /// The edit would remove the actual SSH key used by this step. Nothing was changed.
     ActiveKey,
+    /// A line the edit selected names another key in its tag. Nothing was changed.
+    Mismatched,
+    /// An edit may have changed the file, and a fresh read could not say what it holds.
+    Uncertain,
     /// Anything else, said plainly.
     Refused(String),
 }
@@ -31,13 +35,28 @@ impl Problem {
             Problem::HostKey { .. } => "This server answered with a different host key than the saved one, so nothing was sent. If you reinstalled it, re-pair it.".into(),
             Problem::Unreachable => "The server did not answer. Check that it is on, then try again.".into(),
             Problem::ActiveKey => "This device signs in with that key. It was kept.".into(),
+            Problem::Mismatched => "A key line on this server has a Farseed tag that names another key, so nothing was removed. Fix or remove that line by hand.".into(),
+            Problem::Uncertain => "The server may have changed its key list, but did not confirm it and could not be read back. Check its keys before trying again.".into(),
             Problem::Refused(why) => why.clone(),
         }
     }
 }
 
-/// Runs one key step on `machine` and reads back what the file holds afterwards.
+/// Runs one key step on `machine` and reads back what the file holds afterwards. An edit whose
+/// outcome is uncertain is reconciled with a fresh read, whose listing the caller checks.
 async fn access(machine: &str, step: Access, rotating: bool) -> Result<Listing, Problem> {
+    match run(machine, step, rotating).await {
+        Err(Problem::Uncertain) => run(machine, Access::Read, false)
+            .await
+            .map_err(|_| Problem::Uncertain),
+        done => done,
+    }
+}
+
+/// Runs one key step on `machine` once.
+async fn run(machine: &str, step: Access, rotating: bool) -> Result<Listing, Problem> {
+    let sent = step.clone();
+    let changes = sent.changes();
     let continuation = crate::lifecycle::owner()
         .continuation()
         .map_err(Problem::Refused)?;
@@ -82,21 +101,40 @@ async fn access(machine: &str, step: Access, rotating: bool) -> Result<Listing, 
     let current = store.check_probe_session(&session).is_ok() && continuation.check().is_ok();
     store.probe_close(&session.identity);
     if !current {
-        return Err(Problem::Unreachable);
+        return Err(if changes {
+            Problem::Uncertain
+        } else {
+            Problem::Unreachable
+        });
     }
     match outcome {
-        Ok((bytes, Some(0), false)) => parse(&bytes).map_err(Problem::Refused),
-        Ok((_, Some(4), false)) => Err(Problem::ActiveKey),
-        Ok((_, Some(5), false)) => Err(Problem::Refused(
-            "This server has too many tagged keys to verify safely.".into(),
-        )),
-        Ok(_) => Err(Problem::Refused(
-            "The server did not confirm its key list.".into(),
-        )),
+        Ok((bytes, status, truncated)) => match sent.ending(status, truncated, &bytes) {
+            Ending::Listed(listing) => Ok(listing),
+            Ending::Refused(why) => Err(Problem::Refused(why)),
+            Ending::ActiveKey => Err(Problem::ActiveKey),
+            Ending::Mismatched => Err(Problem::Mismatched),
+            Ending::Uncertain => Err(Problem::Uncertain),
+        },
         Err(Refusal::HostKey { presented, .. }) => Err(Problem::HostKey { presented }),
         Err(Refusal::Failed(why)) if why.starts_with("authentication") => Err(Problem::Refused(
             "The server refused this device's key.".into(),
         )),
+        // Refused before the command could be sent.
+        Err(
+            Refusal::SignatureLowering(_)
+            | Refusal::NoPin
+            | Refusal::NoEntry(_)
+            | Refusal::Unbound(_)
+            | Refusal::Provenance
+            | Refusal::NoCredentials
+            | Refusal::Relay { .. }
+            | Refusal::Disposition(_)
+            | Refusal::Barrier(_)
+            | Refusal::Held(_)
+            | Refusal::LaunchTooLong { .. },
+        ) => Err(Problem::Unreachable),
+        // The command may have been sent.
+        Err(_) if changes => Err(Problem::Uncertain),
         Err(_) => Err(Problem::Unreachable),
     }
 }
@@ -167,27 +205,18 @@ async fn rotate(machine: &str) -> Result<Value, String> {
         }
     };
     let (own_label, (old, new, switched)) = begun;
-    let old_fingerprint = old.fingerprint();
     let new_fingerprint = new.fingerprint();
     // Another device can install this key under the name used in its access request.
     // Keep that name so the other device's approval to revoke it still applies.
     let before = access(machine, Access::Read, false)
         .await
         .map_err(|problem| problem.text())?;
-    let old_labels = before
-        .tagged
-        .iter()
-        .filter(|line| line.matches && line.fingerprint == old_fingerprint)
-        .map(|line| line.label.clone())
-        .collect::<std::collections::BTreeSet<_>>();
     let label = before
         .tagged
         .iter()
         .find(|line| line.matches && line.fingerprint == new_fingerprint)
-        .map(|line| &line.label)
-        .or_else(|| old_labels.first())
-        .unwrap_or(&own_label)
-        .clone();
+        .or_else(|| before.holding(&old).min_by(|a, b| a.label.cmp(&b.label)))
+        .map_or(own_label.clone(), |line| line.label.clone());
     let mut removed = before;
     if !switched {
         // The new line is sent with the key that works today, and read back.
@@ -211,24 +240,18 @@ async fn rotate(machine: &str) -> Result<Value, String> {
         match access(machine, Access::Read, true).await {
             Ok(listing) if listing.has(&new_fingerprint) => removed = listing,
             Ok(_) | Err(Problem::Refused(_)) => {
-                // The new key was not verified. Clean up its line while signed in with the old key.
-                let cleanup = access(
-                    machine,
-                    Access::Remove {
-                        label: label.clone(),
-                        fingerprint: Some(new_fingerprint.clone()),
-                    },
-                    false,
-                )
-                .await
-                .map_err(|problem| match problem {
-                    Problem::ActiveKey => {
-                        "The old key signed in. Cleanup stopped because it would remove that key."
-                            .into()
-                    }
-                    _ => problem.text(),
-                })?;
-                if cleanup.has(&new_fingerprint) {
+                // The new key was not verified. Clean up its lines while signed in with the old key.
+                let cleanup = access(machine, Access::Retire { key: new.clone() }, false)
+                    .await
+                    .map_err(|problem| match problem {
+                        Problem::ActiveKey => {
+                            "The old key signed in. Cleanup stopped because it would remove that key."
+                                .into()
+                        }
+                        Problem::Mismatched => "The new key could not be verified, and the old key signed in. A line holding the new key has a tag that names another key, so nothing was removed. Fix or remove that line by hand, then rotate again.".into(),
+                        _ => problem.text(),
+                    })?;
+                if cleanup.holds(&new) {
                     return Err(
                         "The old key signed in, and the new key's entry is still on the server. Rotate again to finish.".into(),
                     );
@@ -248,25 +271,21 @@ async fn rotate(machine: &str) -> Result<Value, String> {
         })
         .await?;
     }
-    // Switched: the old tagged lines are removed, signed in with the new key.
-    for old_label in old_labels {
-        removed = access(
-            machine,
-            Access::Remove {
-                label: old_label,
-                fingerprint: Some(old_fingerprint.clone()),
-            },
-            false,
-        )
-        .await
-        .map_err(|problem| match problem {
-            Problem::ActiveKey => {
-                "The new key signed in. Cleanup stopped because it would remove that key.".into()
-            }
-            _ => problem.text(),
-        })?;
+    // Switched: every tagged line holding the old key is removed, signed in with the new key.
+    if removed.holds(&old) {
+        removed = access(machine, Access::Retire { key: old.clone() }, false)
+            .await
+            .map_err(|problem| match problem {
+                Problem::ActiveKey => {
+                    "The new key signed in. Cleanup stopped because it would remove that key."
+                        .into()
+                }
+                Problem::Mismatched => "The new key signed in, but the old key is still on the server: a line holding it has a tag that names another key, so nothing was removed. Fix or remove that line by hand, then rotate again.".into(),
+                _ => problem.text(),
+            })?;
     }
-    if removed.has(&old_fingerprint) || !removed.has(&new_fingerprint) {
+    // Checked by the keys on the lines, not their tags.
+    if removed.holds(&old) || !removed.has(&new_fingerprint) {
         return Err("The key list could not be verified. Rotate again to finish.".into());
     }
     settle(Record::RotateEnd {
@@ -316,6 +335,12 @@ async fn revoke(label: &str) -> Result<Value, String> {
                 json!({"machine": machine, "refused": "The lines did not read back as removed."})
             }
             Err(Problem::Unreachable) => pending(&machine, label).await?,
+            // The lines may be gone: the revocation waits, and its next run reads them back.
+            Err(Problem::Uncertain) => {
+                let mut waiting = pending(&machine, label).await?;
+                waiting["uncertain"] = true.into();
+                waiting
+            }
             Err(problem) => json!({"machine": machine, "refused": problem.text()}),
         };
         results.push(result);

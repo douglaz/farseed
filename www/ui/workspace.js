@@ -1315,7 +1315,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     } else if (asked.kind === 'rotate') {
       accessNotes.set(name, data.error ? ['warn', data.error] : ['ok', data.untagged_left
         ? `The key was rotated. Its new fingerprint is ${data.fingerprint}. Lines without a Farseed tag were left as they were; remove the old key ${data.old_fingerprint} by hand if it is one of them.`
-        : `The key was rotated. Its new fingerprint is ${data.fingerprint}, and the old key was removed.`]);
+        : `The key was rotated. Its new fingerprint is ${data.fingerprint}. No Farseed key line holds the old key any more.`]);
       if (data.keys) deviceViews.set(name, data.keys);
     } else if (asked.kind === 'repair') {
       if (data.error) accessNotes.set(name, ['warn', data.error]);
@@ -1337,7 +1337,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           (typeof data.relay_note === 'string' ? ` ${data.relay_note}` : '');
     } else if (asked.kind === 'revoke') {
       id('m12-devices-status').textContent = data.error ? data.error
-        : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? 'removed' : server.pending ? 'waiting until it is reachable' : server.refused}`).join(' · ');
+        : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? 'removed' : server.uncertain ? 'may have been removed; checking again when it is reachable' : server.pending ? 'waiting until it is reachable' : server.refused}`).join(' · ');
       for (const server of data.servers ?? []) {
         if (server.keys) deviceViews.set(server.machine, server.keys);
         if (server.pending) {

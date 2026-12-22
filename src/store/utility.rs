@@ -461,7 +461,7 @@ impl<S: Storage> Store<S> {
                     .ok_or("client key unavailable")?;
                 let public = crate::poc::devices::PublicKey::from_bytes(&signing.public_key());
                 Ok(crate::jobs::fixed_read(
-                    &step.command(&public)?,
+                    &step.command_as(&public)?,
                     crate::jobs::Elevation::None,
                 ))
             }
