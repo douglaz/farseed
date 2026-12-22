@@ -76,17 +76,19 @@ class PinWatch(unittest.TestCase):
                         'edition="2024"\n[build-dependencies]\ntoml="1"\n')
                     (repository / 'src').mkdir()
                     (repository / 'src/lib.rs').write_text('')
-                    for name in ('src/poc', 'templates/control-center'):
+                    for name in ('src/poc', 'templates/control-center',
+                                 'crates/tau-web-lean/src/generated'):
                         (repository / name).mkdir(parents=True)
                     for name in ('build.rs', 'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'Cargo.lock',
                                  'src/poc/template_blocks.rs',
-                                 'templates/control-center/playbook.md'):
+                                 'templates/control-center/playbook.md',
+                                 'crates/tau-web-lean/src/generated/allocation.rs'):
                         shutil.copyfile(ROOT / name, repository / name)
                     clone_spec(repository)
                     different_pin = git(repository / 'spec', 'commit-tree', 'HEAD^{tree}',
                                         '-p', pin, '-m', 'Different specification pin')
                     git(repository, 'add', 'Cargo.toml', 'Cargo.lock', 'src', 'build.rs',
-                        'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'templates', 'spec')
+                        'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'templates', 'crates', 'spec')
                     git(repository, 'commit', '-m', 'Pin watch fixture')
                     original = git(repository, 'rev-parse', 'HEAD')
                     git(repository, 'update-index', '--cacheinfo', f'160000,{different_pin},spec')
@@ -121,6 +123,14 @@ class PinWatch(unittest.TestCase):
                     build(0)
                     self.assertEqual({path: path.stat().st_mtime_ns for path in generated}, timestamps,
                                      'unchanged repository must retain the warm build')
+                    if mode == 'ordinary':
+                        gen_file = root / 'crates/tau-web-lean/src/generated/allocation.rs'
+                        orig_gen = gen_file.read_text()
+                        gen_file.write_text(orig_gen.replace('ALLOCATION_SOURCE_SHA256: &str = "',
+                                                             'ALLOCATION_SOURCE_SHA256: &str = "0', 1))
+                        self.assertIn('run `scripts/regenerate-lean-allocation.sh`', build(101))
+                        gen_file.write_text(orig_gen)
+                        build(0)
 
 
 class RustFlags(unittest.TestCase):

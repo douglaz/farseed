@@ -1,8 +1,8 @@
 [workspace]
-members = ["tracer", "relay"]
+members = ["tracer", "relay", "crates/tau-web-lean"]
 # The tracer (fixtures, browser driver and the served build's checks) and the self-hostable relay
 # are linted and unit-tested by the same `cargo clippy`/`cargo test` as the harness.
-default-members = [".", "tracer", "relay"]
+default-members = [".", "tracer", "relay", "crates/tau-web-lean"]
 
 [package]
 name = "tau-web"
@@ -53,6 +53,7 @@ aes-gcm = { version = "0.11", default-features = false, features = ["aes", "allo
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 zeroize = "1"
+tau-web-lean = { path = "crates/tau-web-lean" }
 
 # ADR-0024's configuration, as it compiled. `scripts/check-adr-0024.sh` refuses what it keeps
 # out: tokio `net` and `rt-multi-thread`, and any russh crypto backend but `ring`.

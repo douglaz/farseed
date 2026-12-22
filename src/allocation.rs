@@ -15,8 +15,9 @@
 //! is an ordinary event here; `store::restore` journals one for a vault restored from its twelve
 //! words and exported server list, after [`Metadata::check_import`] passes.
 
-use crate::seed::{MAX_INDEX, VERSION};
+use crate::seed::VERSION;
 use serde::{Deserialize, Serialize};
+use tau_web_lean::allocation as lean;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod comparison;
@@ -79,14 +80,6 @@ impl NextUnused {
             Family::Machines => self.machines,
             Family::Passes => self.passes,
             Family::Handoffs => self.handoffs,
-        }
-    }
-
-    fn get_mut(&mut self, family: Family) -> &mut u32 {
-        match family {
-            Family::Machines => &mut self.machines,
-            Family::Passes => &mut self.passes,
-            Family::Handoffs => &mut self.handoffs,
         }
     }
 }
@@ -272,7 +265,7 @@ impl Metadata {
             return Err(ImportRefusal::UnknownVersion(version));
         }
         for family in Family::ALL {
-            if self.next_unused.get(family) > MAX_INDEX + 1 {
+            if self.next_unused.get(family) > lean::index_limit() {
                 return Err(ImportRefusal::Counter(family));
             }
         }
@@ -344,22 +337,32 @@ impl Metadata {
     /// The identity a reservation of `family` would take now, changing nothing: the caller
     /// journals `Event::Reserve` with it, then applies it.
     pub fn issue(&self, family: Family) -> Result<Identity, Refusal> {
+        let table = SeedTable::from_metadata(self);
+        let journal = encode_journal(self, &table);
+        if lean::admits(lean::current_params(), &journal, family.to_lean()) {
+            let id = lean::fresh(&journal, family.to_lean());
+            assert!(
+                id.index < lean::index_limit(),
+                "admitted identity index must stay below indexLimit"
+            );
+            return Ok(Identity {
+                seed: table.resolve(id.epoch),
+                derivation_version: id.version,
+                family: Family::from_lean(id.family),
+                index: id.index,
+            });
+        }
         if self.restored_from_import {
-            return Err(Refusal::Restored);
+            Err(Refusal::Restored)
+        } else if self.seed_backup.is_none() {
+            Err(Refusal::BackupMissing)
+        } else {
+            assert!(
+                self.next_unused.get(family) >= lean::index_limit(),
+                "Lean admits refused without restored, backup missing, or exhausted counter"
+            );
+            Err(Refusal::Exhausted(family))
         }
-        if self.seed_backup.is_none() {
-            return Err(Refusal::BackupMissing);
-        }
-        let index = self.next_unused.get(family);
-        if index > MAX_INDEX {
-            return Err(Refusal::Exhausted(family));
-        }
-        Ok(Identity {
-            seed: self.seed.clone(),
-            derivation_version: self.derivation_version,
-            family,
-            index,
-        })
     }
 
     /// Applies `event` wholly, or refuses it and changes nothing.
@@ -369,7 +372,17 @@ impl Metadata {
                 if *seed != self.seed {
                     return Err(Refusal::WrongSeed);
                 }
-                self.seed_backup = Some(*completion);
+                let table = SeedTable::from_metadata(self);
+                let world = encode_world(self, &table, None);
+                let next = lean::step(
+                    lean::current_params(),
+                    &world,
+                    &lean::Event::Ceremony {
+                        completion: completion.to_lean(),
+                        appended: true,
+                    },
+                );
+                *self = decode_journal(&next.journal, &table, self.paid_pass.clone());
             }
             Event::PurchasePass(pass) => {
                 if pass.identity.family != Family::Passes
@@ -392,18 +405,39 @@ impl Metadata {
                 if *identity != self.issue(identity.family)? {
                     return Err(Refusal::NotNext(identity.clone()));
                 }
-                *self.next_unused.get_mut(identity.family) = identity.index + 1;
-                self.entries.push(Entry {
-                    identity: identity.clone(),
-                    status: Status::Reserved,
-                });
+                let table = SeedTable::from_metadata(self);
+                let world = encode_world(self, &table, None);
+                let next = lean::step(
+                    lean::current_params(),
+                    &world,
+                    &lean::Event::Allocate(identity.family.to_lean()),
+                );
+                *self = decode_journal(&next.journal, &table, self.paid_pass.clone());
             }
-            Event::Created(identity) => {
-                self.observe(identity, Status::Reserved, Status::Created)?
-            }
-            Event::Failed(identity) => self.observe(identity, Status::Reserved, Status::Failed)?,
-            Event::Destroyed(identity) => {
-                self.observe(identity, Status::Created, Status::Destroyed)?
+            Event::Created(identity) | Event::Failed(identity) | Event::Destroyed(identity) => {
+                let table = SeedTable::from_metadata(self);
+                let Some(epoch) = table.lookup(&identity.seed) else {
+                    return Err(Refusal::Inapplicable(identity.clone()));
+                };
+                let lean_id = lean::Identity {
+                    epoch,
+                    version: identity.derivation_version,
+                    family: identity.family.to_lean(),
+                    index: identity.index,
+                };
+                let lean_event = match event {
+                    Event::Created(_) => lean::Event::Created(lean_id),
+                    Event::Failed(_) => lean::Event::Failed(lean_id),
+                    Event::Destroyed(_) => lean::Event::Destroy(lean_id),
+                    _ => unreachable!(),
+                };
+                let world = encode_world(self, &table, None);
+                let before = world.journal.entries.clone();
+                let next = lean::step(lean::current_params(), &world, &lean_event);
+                if next.journal.entries == before {
+                    return Err(Refusal::Inapplicable(identity.clone()));
+                }
+                *self = decode_journal(&next.journal, &table, self.paid_pass.clone());
             }
             Event::Restore(export) => {
                 let mut versions = std::iter::once(export.derivation_version)
@@ -411,36 +445,208 @@ impl Metadata {
                 if let Some(version) = versions.find(|v| *v != VERSION) {
                     return Err(Refusal::UnknownVersion(version));
                 }
-                *self = Metadata {
-                    restored_from_import: true,
-                    ..export.clone()
-                };
+                let mut table = SeedTable::from_metadata(self);
+                table.extend_from_metadata(export);
+                let world = encode_world(self, &table, Some(encode_journal(export, &table)));
+                let next = lean::step(lean::current_params(), &world, &lean::Event::Restore);
+                *self = decode_journal(&next.journal, &table, export.paid_pass.clone());
             }
             Event::Replace { seed } => {
                 if *seed == self.seed || self.entries.iter().any(|e| e.identity.seed == *seed) {
                     return Err(Refusal::NotFresh);
                 }
-                // The fresh seed has derived nothing, so each family starts at 0 under it; the
-                // old entries are retained (`STA-22b`), under the old seed's identifier.
-                self.seed = seed.clone();
-                self.paid_pass = None;
-                self.next_unused = NextUnused::default();
-                self.restored_from_import = false;
-                self.seed_backup = None;
+                let mut table = SeedTable::from_metadata(self);
+                let next_seed = table.len_u32();
+                let assigned = table.intern(seed);
+                debug_assert_eq!(assigned, next_seed);
+                let world = lean::World {
+                    journal: encode_journal(self, &table),
+                    sheet: None,
+                    next_seed,
+                    issued: Vec::new(),
+                };
+                let next = lean::step(lean::current_params(), &world, &lean::Event::Replace);
+                *self = decode_journal(&next.journal, &table, None);
             }
         }
         Ok(())
     }
+}
 
-    /// Moves the entry with exactly this identity from `from` to `to`.
-    fn observe(&mut self, identity: &Identity, from: Status, to: Status) -> Result<(), Refusal> {
-        match self.entries.iter_mut().find(|e| e.identity == *identity) {
-            Some(entry) if entry.status == from => {
-                entry.status = to;
-                Ok(())
-            }
-            _ => Err(Refusal::Inapplicable(identity.clone())),
+impl Family {
+    fn to_lean(self) -> lean::Family {
+        match self {
+            Family::Machines => lean::Family::Machine,
+            Family::Passes => lean::Family::Pass,
+            Family::Handoffs => lean::Family::Handoff,
         }
+    }
+
+    fn from_lean(family: lean::Family) -> Self {
+        match family {
+            lean::Family::Machine => Family::Machines,
+            lean::Family::Pass => Family::Passes,
+            lean::Family::Handoff => Family::Handoffs,
+        }
+    }
+}
+
+impl Status {
+    fn to_lean(self) -> lean::Status {
+        match self {
+            Status::Reserved => lean::Status::Reserved,
+            Status::Created => lean::Status::Created,
+            Status::Failed => lean::Status::Failed,
+            Status::Destroyed => lean::Status::Destroyed,
+        }
+    }
+
+    fn from_lean(status: lean::Status) -> Self {
+        match status {
+            lean::Status::Reserved => Status::Reserved,
+            lean::Status::Created => Status::Created,
+            lean::Status::Failed => Status::Failed,
+            lean::Status::Destroyed => Status::Destroyed,
+        }
+    }
+}
+
+impl Completion {
+    fn to_lean(self) -> lean::Completion {
+        match self {
+            Completion::FullReentry => lean::Completion::FullReentry,
+            Completion::Skipped => lean::Completion::Skipped,
+        }
+    }
+
+    fn from_lean(completion: lean::Completion) -> Self {
+        match completion {
+            lean::Completion::FullReentry => Completion::FullReentry,
+            lean::Completion::Skipped => Completion::Skipped,
+        }
+    }
+}
+
+/// Deterministic per-call bijection between opaque seed identifiers and Lean `epoch : Nat`.
+struct SeedTable<'a>(Vec<&'a str>);
+
+impl<'a> SeedTable<'a> {
+    fn from_metadata(meta: &'a Metadata) -> Self {
+        let mut table = Self(Vec::new());
+        table.extend_from_metadata(meta);
+        table
+    }
+
+    fn extend_from_metadata(&mut self, meta: &'a Metadata) {
+        for entry in &meta.entries {
+            self.intern(&entry.identity.seed);
+        }
+        self.intern(&meta.seed);
+    }
+
+    fn intern(&mut self, seed: &'a str) -> u32 {
+        if let Some(epoch) = self.lookup(seed) {
+            return epoch;
+        }
+        assert!(
+            self.0.len() < u32::MAX as usize,
+            "seed table cardinality exceeds u32::MAX"
+        );
+        let epoch = self.0.len() as u32;
+        self.0.push(seed);
+        epoch
+    }
+
+    fn lookup(&self, seed: &str) -> Option<u32> {
+        self.0.iter().position(|s| *s == seed).map(|i| i as u32)
+    }
+
+    fn resolve(&self, epoch: u32) -> String {
+        self.0[epoch as usize].to_string()
+    }
+
+    fn len_u32(&self) -> u32 {
+        u32::try_from(self.0.len()).expect("seed table cardinality exceeds u32::MAX")
+    }
+}
+
+fn encode_journal(meta: &Metadata, table: &SeedTable<'_>) -> lean::Journal {
+    lean::Journal {
+        epoch: table
+            .lookup(&meta.seed)
+            .expect("metadata seed present in SeedTable"),
+        version: meta.derivation_version,
+        next: lean::Next {
+            machine: meta.next_unused.machines,
+            pass: meta.next_unused.passes,
+            handoff: meta.next_unused.handoffs,
+        },
+        // `Metadata::entries` is oldest-first; `Allocation.lean` keeps newest-first.
+        entries: meta
+            .entries
+            .iter()
+            .rev()
+            .map(|e| lean::Entry {
+                id: lean::Identity {
+                    epoch: table
+                        .lookup(&e.identity.seed)
+                        .expect("entry seed present in SeedTable"),
+                    version: e.identity.derivation_version,
+                    family: e.identity.family.to_lean(),
+                    index: e.identity.index,
+                },
+                status: e.status.to_lean(),
+            })
+            .collect(),
+        restored: meta.restored_from_import,
+        ceremony: meta.seed_backup.map(Completion::to_lean),
+    }
+}
+
+fn encode_world(
+    meta: &Metadata,
+    table: &SeedTable<'_>,
+    sheet: Option<lean::Journal>,
+) -> lean::World {
+    lean::World {
+        journal: encode_journal(meta, table),
+        sheet,
+        next_seed: table.len_u32(),
+        issued: Vec::new(),
+    }
+}
+
+fn decode_journal(
+    journal: &lean::Journal,
+    table: &SeedTable<'_>,
+    paid_pass: Option<Box<PaidPass>>,
+) -> Metadata {
+    Metadata {
+        paid_pass,
+        seed: table.resolve(journal.epoch),
+        derivation_version: journal.version,
+        next_unused: NextUnused {
+            machines: journal.next.machine,
+            passes: journal.next.pass,
+            handoffs: journal.next.handoff,
+        },
+        // Restore oldest-first ordering for OPFS/JSON serialization compatibility.
+        entries: journal
+            .entries
+            .iter()
+            .rev()
+            .map(|e| Entry {
+                identity: Identity {
+                    seed: table.resolve(e.id.epoch),
+                    derivation_version: e.id.version,
+                    family: Family::from_lean(e.id.family),
+                    index: e.id.index,
+                },
+                status: Status::from_lean(e.status),
+            })
+            .collect(),
+        restored_from_import: journal.restored,
+        seed_backup: journal.ceremony.map(Completion::from_lean),
     }
 }
 
@@ -449,7 +655,7 @@ impl Metadata {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests {
     use super::*;
-    use crate::seed::Seed;
+    use crate::seed::{MAX_INDEX, Seed};
 
     fn recorded(seed: String) -> Metadata {
         let mut core = Metadata::new(seed.clone());

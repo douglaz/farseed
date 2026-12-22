@@ -60,13 +60,13 @@ impl TryFrom<u32> for Role {
     type Error = DeriveError;
 
     fn try_from(role: u32) -> Result<Self, DeriveError> {
-        Ok(match role {
-            0 => Role::SshClient,
-            1 => Role::AttestSender,
-            2 => Role::AttestRecipient,
-            3 => Role::Relay,
-            4 => Role::PostHarness,
-            _ => return Err(DeriveError::UnknownRole(role)),
+        let row = tau_web_lean::allocation::role_row(role).ok_or(DeriveError::UnknownRole(role))?;
+        Ok(match row.credential {
+            tau_web_lean::allocation::Credential::SshClient => Role::SshClient,
+            tau_web_lean::allocation::Credential::AttestSender => Role::AttestSender,
+            tau_web_lean::allocation::Credential::AttestRecipient => Role::AttestRecipient,
+            tau_web_lean::allocation::Credential::Relay => Role::Relay,
+            tau_web_lean::allocation::Credential::PostHarness => Role::PostHarness,
         })
     }
 }
@@ -830,6 +830,18 @@ mod tests {
             assert_eq!(Role::try_from(role), Err(DeriveError::UnknownRole(role)));
         }
         assert_eq!(Role::try_from(4), Ok(Role::PostHarness));
+        assert_eq!(tau_web_lean::allocation::role_count(), 5);
+        assert_eq!(tau_web_lean::allocation::index_limit(), MAX_INDEX + 1);
+        for role in 0..=15 {
+            assert_eq!(
+                Role::try_from(role).is_ok(),
+                role < tau_web_lean::allocation::role_count()
+            );
+            assert_eq!(
+                Role::try_from(role).is_ok(),
+                tau_web_lean::allocation::role_row(role).is_some()
+            );
+        }
     }
 
     #[test]

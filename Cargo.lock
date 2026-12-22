@@ -1236,10 +1236,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "leanfran-runtime"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62b5ce2a54b71f34e0f98052eadc5ca9c0e7f882f86b5b64a307597985f60e8a"
+dependencies = [
+ "libc",
+ "libm",
+ "num-bigint 0.5.1",
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.190"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78"
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "litemap"
@@ -2246,6 +2265,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "syn 2.0.119",
+ "tau-web-lean",
  "tokio",
  "toml",
  "url",
@@ -2254,6 +2274,13 @@ dependencies = [
  "web-sys",
  "ws_stream_wasm",
  "zeroize",
+]
+
+[[package]]
+name = "tau-web-lean"
+version = "0.1.0"
+dependencies = [
+ "leanfran-runtime",
 ]
 
 [[package]]

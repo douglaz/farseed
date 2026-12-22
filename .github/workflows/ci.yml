@@ -122,6 +122,10 @@ jobs:
         run: scripts/check-adr-0024.sh
       - name: the served build (ARC-32)
         run: scripts/build-web.sh served
+      - name: the served WASM stays within its gzip size budget and adds no imports
+        run: node scripts/check-wasm-budget.mjs
+      - name: allocation 2^31 boundary checks execute in compiled wasm32
+        run: node scripts/check-wasm-allocation-boundary.mjs
       - name: no test key, pin source, journal or test switch in the served build
         run: cargo run --locked -p tracer -- check-absence dist/served
       - name: the served page's policy is ARC-33's

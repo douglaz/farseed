@@ -24,6 +24,8 @@ HEADER = ("# The pinned spec/ commit and the SHA-256 of each of its files a sour
 LEFT_OUT = (".beads/*", ".github/*", ".gitignore", "AGENTS.md", "TASKS.md", "flake.lock", "flake.nix", "lean-01.md",
             "prototypes/*", "tools/*", "docs/agents/*", "docs/archive/*", "docs/findings/*", "docs/review/*",
             "docs/design/*.json", "docs/design/*.py", "docs/design/20??-*")
+# Formal modules whose extracted Rust is hash-checked by build.rs stay in the archive.
+KEPT = ("tools/formal/TauWeb/Allocation.lean",)
 
 
 def git(*arguments, cwd=ROOT):
@@ -43,7 +45,7 @@ def expected():
     names = sorted(name for name in git("ls-tree", "-r", "--name-only", "HEAD", cwd=spec).splitlines() if name)
     lines = [HEADER, f"commit {pin}\n"]
     for name in names:
-        if any(fnmatch.fnmatchcase(name, pattern) for pattern in LEFT_OUT):
+        if name not in KEPT and any(fnmatch.fnmatchcase(name, pattern) for pattern in LEFT_OUT):
             continue
         lines.append(f"{hashlib.sha256((spec / name).read_bytes()).hexdigest()}  {name}\n")
     return "".join(lines)

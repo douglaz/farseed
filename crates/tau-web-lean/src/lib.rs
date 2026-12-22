@@ -1,0 +1,25 @@
+//! Safe Rust facades over offline-extracted formal specification modules.
+//!
+//! All generated code and `unsafe` calls to `leanfran-runtime` stay inside this crate so
+//! downstream crates remain free of `unsafe` code and require neither Lean nor Lake to build.
+
+#![no_std]
+
+extern crate alloc;
+// `leanfran` 0.27.0 emits `thread_local!` for closed constant caches in generated modules.
+// Keep `std` confined to the private `generated` module; `allocation` uses `core` + `alloc` only.
+extern crate std;
+
+#[allow(warnings, clippy::all)]
+#[rustfmt::skip]
+mod generated {
+    pub(crate) mod allocation {
+        use std::thread_local;
+        include!("generated/allocation.rs");
+    }
+}
+
+/// SHA-256 hex digest of `spec/tools/formal/TauWeb/Allocation.lean` at extraction time.
+pub const ALLOCATION_SOURCE_SHA256: &str = generated::allocation::ALLOCATION_SOURCE_SHA256;
+
+pub mod allocation;

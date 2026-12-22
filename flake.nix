@@ -43,6 +43,7 @@
           ./Cargo.lock
           ./build.rs
           ./src
+          ./crates
           ./relay
           ./tracer
         ];
