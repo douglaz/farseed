@@ -303,3 +303,45 @@ button.choice { width: 100%; min-height: 48px; margin: 6px 0 0; text-align: star
 .chat-actions button { min-height: 44px; margin: 0; }
 .proposal { border-color: var(--accent); }
 button.featured { border-color: var(--accent); background: var(--accent-soft); }
+
+/* Guided Standard AI Bundle setup and One-tap rollback cards (phone-first >= 48px targets). */
+.guided-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.guided-header h2 { margin: 0; }
+.guided-picks { display: grid; gap: 8px; margin: 10px 0; }
+.guided-pick {
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  padding: 10px 12px;
+  text-align: start;
+  display: grid;
+  gap: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+}
+.guided-pick[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.guided-pick strong { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 1rem; }
+.guided-role { font-size: .875rem; font-weight: 400; color: var(--ink); }
+.guided-summary {
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 6px;
+  font-size: .9rem;
+  color: var(--ink);
+}
+.guided-summary p { margin: 0; }
+.guided-steps { margin: 4px 0 0; padding-inline-start: 20px; display: grid; gap: 4px; }
+.guided-start { width: 100%; min-height: 48px; margin: 8px 0 0; border-color: var(--accent); font-weight: 700; text-align: center; }
+.rollback-card { border-color: var(--warn); background: var(--card); }
+.rollback-card[data-tone="err"] { border-color: var(--err); }
+.rollback-card p { margin: 8px 0; }
+.rollback-scope { margin: 8px 0; padding-inline-start: 20px; display: grid; gap: 4px; font-size: .9rem; }
+.rollback-trigger { width: 100%; min-height: 48px; margin: 8px 0 0; border-color: var(--warn); color: var(--ink); font-weight: 700; text-align: center; }
+.rollback-card[data-tone="err"] .rollback-trigger { border-color: var(--err); }
+#m11-approve .quick-actions button { min-height: 48px; }

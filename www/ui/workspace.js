@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {latestBackup, newSnapshot, provenTools, restoreTools, toolStates, validBackupStamp} from './recipes.js';
+import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedStepStates, latestBackup, newSnapshot, provenTools, restorePointScope, restoreTools, rollbackAssessment, taskDecisiveFailure, toolStates, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -132,13 +132,13 @@ function stepResult(outcome) {
   }
   if (outcome.kind === 'restored') {
     const verdict = outcome.verdict?.kind;
+    const failed = (outcome.checks ?? []).filter(check => check.required && !check.passed).map(check => check.command);
     const stillFailing = (outcome.checks ?? []).filter(check => !check.passed).map(check => check.command);
-    if (verdict === 'verified' && stillFailing.length) {
+    if (failed.length === 0 && verdict === 'verified' && stillFailing.length) {
       return ['Rolled back · verified', 'ok', `The saved files and services are back as they were when this point was saved. These checks already failed then and still fail: ${stillFailing.join(', ')}.`];
     }
-    if (verdict === 'verified') return ['Rolled back · verified', 'ok', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'];
-    if (verdict === 'partial') return ['Rolled back · verified', 'ok', 'Everything is back and checked, except a tool version that npm could not reinstall.'];
-    const failed = (outcome.checks ?? []).filter(check => check.required && !check.passed).map(check => check.command);
+    if (failed.length === 0 && verdict === 'verified') return ['Rolled back · verified', 'ok', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'];
+    if (failed.length === 0 && verdict === 'partial') return ['Rolled back · verified', 'ok', 'Everything is back and checked, except a tool version that npm could not reinstall.'];
     return ['Rollback incomplete', 'err', `${failed.length ? `These checks failed: ${failed.join(', ')}. ` : ''}${outcome.verdict?.reverted
       ? 'The server was put back as it was before the rollback.' : 'The server could not be put back as it was. Use Fix a problem.'}`];
   }
@@ -334,8 +334,45 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const points = new Map();
   const pointRequests = new Map();
   const pointResults = new Map();
+  const guidedSelections = new Map();
+  const boundRestorePoints = new Map();
+  const rollbackFailures = new Map();
   const approveDialog = id('m11-approve');
   let approval;
+
+  // Guided Standard AI Bundle card and One-tap rollback cards (created in JS so index.html stays untouched).
+  const rollbackCard = document.createElement('section');
+  rollbackCard.id = 'rollback-card';
+  rollbackCard.className = 'step rollback-card';
+  rollbackCard.setAttribute('aria-label', 'One-tap rollback');
+  rollbackCard.hidden = true;
+
+  const guidedCard = document.createElement('section');
+  guidedCard.id = 'guided-bundle';
+  guidedCard.className = 'step guided-bundle';
+  guidedCard.setAttribute('aria-label', 'Guided Standard AI Bundle');
+  guidedCard.hidden = true;
+  id('m11-health').before(rollbackCard, guidedCard);
+
+  const workRollbackCard = document.createElement('section');
+  workRollbackCard.id = 'work-rollback-card';
+  workRollbackCard.className = 'step rollback-card';
+  workRollbackCard.setAttribute('aria-label', 'One-tap rollback');
+  workRollbackCard.hidden = true;
+  id('m7-connection-help').after(workRollbackCard);
+
+  const readyRollbackCard = document.createElement('section');
+  readyRollbackCard.id = 'ready-rollback-card';
+  readyRollbackCard.className = 'step rollback-card';
+  readyRollbackCard.setAttribute('aria-label', 'One-tap rollback');
+  readyRollbackCard.hidden = true;
+  id('m4-verified-tools').after(readyRollbackCard);
+
+  const restoreProgressRow = document.createElement('li');
+  restoreProgressRow.dataset.guidedStep = 'restore-point';
+  restoreProgressRow.append('Pre-change restore point ', Object.assign(document.createElement('span'), {className: 'pill'}));
+  restoreProgressRow.hidden = true;
+  id('m2-progress').children[0].after(restoreProgressRow);
   // Device keys: requests in flight, each server's last key listing or message, the re-pair
   // being compared, an access request under review and this device's own access request.
   const deviceRequests = new Map();
@@ -355,7 +392,18 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let installAfterAi;
 
   const selectTools = () => tools.filter(tool => checkboxes.some(box => box.value === tool.id && box.checked));
-  const draftGoal = () => draft && draft.machine === machine ? goalText(draft.action, draft.tools, draft.extra) : undefined;
+  const getGuided = name => {
+    const key = name ?? '';
+    if (!guidedSelections.has(key)) guidedSelections.set(key, {ids: [...defaultGuidedBundleIds], touched: false, notice: ''});
+    return guidedSelections.get(key);
+  };
+  const draftGoal = () => {
+    if (!draft || draft.machine !== machine) return undefined;
+    if (draft.guided) {
+      return guidedBundleGoal(draft.action, draft.tools.map(tool => tool.id), draft.extra, {restorePoint: draft.restorePoint});
+    }
+    return goalText(draft.action, draft.tools, draft.extra);
+  };
   const requestFor = name => draft?.machine === name && draft.action === 'request' && !work(name).session ? draft.extra : undefined;
   const funded = () => report.credit?.can_start || report.poc_configuration?.key_set;
   const waiting = () => waitingStates.includes(report.lifecycle_state);
@@ -565,6 +613,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     startAttempt = undefined;
     if (needsInitialGoal()) {
       path = rented(machine) ? 'rent' : 'pair';
+      if (guidedSelections.get(machine)?.touched) {
+        beginGuidedBundle('bundle');
+        return;
+      }
       // A new server's first goal is the Standard AI Bundle, with every tool.
       setGoal('bundle');
       if (path === 'pair') {
@@ -1007,6 +1059,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         points.clear();
         pointRequests.clear();
         pointResults.clear();
+        guidedSelections.clear();
+        boundRestorePoints.clear();
+        rollbackFailures.clear();
+        for (const card of [rollbackCard, guidedCard, workRollbackCard, readyRollbackCard]) {
+          card.hidden = true;
+          card.replaceChildren();
+          delete card.dataset.shown;
+        }
         closeApproval();
         deviceRequests.clear();
         deviceViews.clear();
@@ -1569,13 +1629,45 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     approval = undefined;
     if (approveDialog.open) approveDialog.close();
   }
-  function beginWork(action) {
-    setGoal(action);
+  function beginWork(action, {guided, restorePoint} = {}) {
+    if (guided) {
+      startAttempt = undefined;
+      draft = {
+        action: guided.action,
+        machine,
+        tools: guidedBundleSelection(guided.ids),
+        extra: guided.extra ?? '',
+        guided: true,
+        restorePoint: restorePoint ?? boundRestorePoints.get(machine),
+      };
+    } else {
+      setGoal(action);
+      if (restorePoint) draft = {...draft, restorePoint};
+    }
     prepareWork();
+  }
+  function beginGuidedBundle(action) {
+    if (!ready || !target(machine) || work(machine).session) return;
+    const selection = getGuided(machine);
+    const selectedIds = guidedBundleSelection(selection.ids).map(item => item.id);
+    const restoreIds = [...new Set([...provenIds(machine), ...selectedIds])];
+    if (openApproval({
+      kind: 'snapshot',
+      restoreIds,
+      then: action,
+      mandatoryRestore: true,
+      guided: {action, ids: selectedIds, extra: ''},
+    })) return;
+    selection.notice = 'Wait for the current restore point check before starting guided setup.';
+    pointResults.set(machine, ['', 'warn', 'Wait for the current restore point check, then try again.']);
+    render();
   }
   function beginProtectedWork(action) {
     if (!provenIds(machine).length) return beginWork(action);
-    if (openApproval({kind: 'snapshot', then: action})) return;
+    const restoreIds = action === 'manage'
+      ? [...new Set([...provenIds(machine), ...selectTools().map(tool => tool.id)])]
+      : provenIds(machine);
+    if (openApproval({kind: 'snapshot', restoreIds, then: action})) return;
     pointResults.set(machine, ['', 'warn', 'Wait for the current restore point check, then try again.']);
     render();
   }
@@ -1591,7 +1683,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   function openApproval(next) {
     if (!ready || !readable(machine) || pointsBusy(machine) || points.get(machine)?.unsettled) return false;
-    const want = next.kind === 'snapshot' ? {kind: 'snapshot', tools: restoreTools(provenIds(machine))}
+    const snapshotIds = next.restoreIds?.length ? next.restoreIds : provenIds(machine);
+    const want = next.kind === 'snapshot' ? {kind: 'snapshot', tools: restoreTools(snapshotIds)}
       : next.kind === 'restore' ? {kind: 'restore', name: next.name, tools: restoreTools(tools.map(tool => tool.id))} : {kind: 'prune'};
     approval = {...next, machine, state: 'preview'};
     approval.request = askPoints(machine, {kind: 'preview', want}, 'preview');
@@ -1600,6 +1693,18 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     return true;
   }
   const failApproval = text => { approval = {...approval, state: 'failed', error: text}; };
+  function latestSavedPoint(name, outcome, restoreIds) {
+    const viewPoints = (points.get(name)?.points ?? []).filter(point => point?.verified);
+    const byName = outcome?.name ? viewPoints.find(point => point.name === outcome.name) : undefined;
+    if (byName) return byName;
+    const newest = [...viewPoints.filter(point => !point.before_rollback)]
+      .sort((a, b) => String(b.created_utc ?? b.name ?? '').localeCompare(String(a.created_utc ?? a.name ?? '')))[0];
+    if (newest) return newest;
+    if (outcome?.name) {
+      return {name: outcome.name, created_utc: outcome.created_utc ?? '', tools: restoreIds ?? provenIds(name), verified: true};
+    }
+    return undefined;
+  }
   function settlePoints(name, data) {
     const running = approval?.state === 'running' && approval.run === data.request ? approval : undefined;
     // A step that keeps failing is asked about less and less often, up to four minutes apart.
@@ -1609,14 +1714,26 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (data.outcome.kind !== 'listed') pointResults.set(name, result);
       // A fresh list replaces a passing notice, never a step's own result.
       else if (pointResults.get(name)?.[0] === '') pointResults.delete(name);
-      // A rollback changed what runs on the server: its health is read again.
-      if (data.outcome.kind === 'restored') checkHealth([name]);
+      const restoreFailed = data.outcome.kind === 'restored' && result[1] === 'err';
+      if (data.outcome.kind === 'restored') {
+        if (restoreFailed) rollbackFailures.set(name, {point: running?.name ?? data.outcome.point, reason: result[2]});
+        else rollbackFailures.delete(name);
+        // A rollback changed what runs on the server: its health is read again.
+        checkHealth([name]);
+      }
+      let savedPoint;
+      if (data.outcome.kind === 'saved' && data.outcome.verified) {
+        savedPoint = latestSavedPoint(name, data.outcome, running?.restoreIds);
+        if (savedPoint && running?.then) boundRestorePoints.set(name, savedPoint);
+      }
       if (!running) return;
       const good = data.outcome.kind === 'pruned' || (data.outcome.kind === 'saved' && data.outcome.verified) ||
-        (data.outcome.kind === 'restored' && data.outcome.verdict?.kind !== 'incomplete');
+        (data.outcome.kind === 'restored' && !restoreFailed);
       if (!good) return failApproval(result[2]);
       closeApproval();
-      if (running.then && machine === name && readable(name)) beginWork(running.then);
+      if (running.then && machine === name && readable(name)) {
+        beginWork(running.then, {guided: running.guided, restorePoint: savedPoint});
+      }
       return;
     }
     const said = typeof data.error === 'string' && data.error.length < 240 ? data.error : undefined;
@@ -1625,7 +1742,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       : data.settled === 'unknown' ? 'The step’s result is unknown. The server’s restore points are being read again.'
       : typeof data.error === 'string' && data.error.length < 240 ? data.error : 'No answer yet. This page checks again in a moment.';
     if (running) failApproval(text);
-    pointResults.set(name, ['', 'warn', text]);
+    if (running?.kind === 'restore') {
+      rollbackFailures.set(name, {point: running.name, reason: text});
+      pointResults.set(name, ['Rollback failed', 'err', text]);
+    } else {
+      pointResults.set(name, ['', 'warn', text]);
+    }
   }
   function receivePoints(data) {
     const asked = pointRequests.get(data.request);
@@ -1689,7 +1811,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     render();
   });
   id('m11-approve-skip').addEventListener('click', () => {
-    if (!approval || approval.state === 'running') return;
+    if (!approval || approval.state === 'running' || approval.mandatoryRestore) return;
     const {then, machine: name} = approval;
     closeApproval();
     if (then && ready && machine === name && readable(name)) beginWork(then);
@@ -1709,12 +1831,20 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     return healthStatus(savedStatus(name), healthView(name));
   }
 
+  function hasRollbackProblem(name) {
+    const saved = points.get(name);
+    return Boolean(rollbackFailures.get(name) || saved?.interrupted || saved?.rollback?.verdict?.kind === 'incomplete');
+  }
+
   function savedStatus(name) {
     const {session, task} = work(name);
     const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
     if (purchaseOpen() && (purchase().machine === name || !name)) return ['Purchase in progress', 'warn'];
     if (session && task?.status === 'paused' && !verdict) return ['Paused', 'warn'];
     if (session && !verdict) return ['Working', 'rec'];
+    if (hasRollbackProblem(name) || states(name).some(tool => tool.how === 'failed') || taskDecisiveFailure(task, checksPassed)) {
+      return ['Needs attention', 'warn'];
+    }
     if (verdict?.startsWith('Delivered (') && !snapshotFinding(task)) return ['Healthy', 'ok'];
     if (verdict) return ['Needs attention', 'warn'];
     if (target(name)?.restored) return ['Restored · not yet checked', 'warn'];
@@ -1870,6 +2000,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       button.hidden = !maintenance || (button === health && needsRepair) || (initial && button !== repair);
       button.disabled = !maintenance;
     }
+    renderRollbackSlot(rollbackCard, server, session, outcome);
+    renderGuidedBundle(server, session, initial);
     renderHealth(server, session);
     renderPoints(server, session, initial);
     renderAccess(server, session, initial);
@@ -1892,6 +2024,168 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     if (initial || session) return resume;
     if (maintenance) return needsRepair ? repair : health;
+  }
+
+  function renderGuidedBundle(server, session, initial) {
+    const visibleCard = Boolean(server && !session && !server.restored);
+    guidedCard.hidden = !visibleCard;
+    if (!visibleCard) return;
+    const selection = getGuided(machine);
+    const mode = initial ? 'bundle' : 'manage';
+    const options = guidedBundleOptions(selection.ids);
+    const summary = guidedBundleSummary(selection.ids, {action: mode, restorePoint: boundRestorePoints.get(machine)});
+    const busy = pointsBusy(machine) || Boolean(points.get(machine)?.unsettled) || !readable(machine);
+    const shown = JSON.stringify([machine, mode, selection.ids, selection.notice, summary.restorePointSummary, busy]);
+    if (guidedCard.dataset.shown === shown) return;
+    guidedCard.dataset.shown = shown;
+    guidedCard.replaceChildren();
+
+    const header = appendText(guidedCard, 'div', '');
+    header.className = 'guided-header';
+    appendText(header, 'h2', 'Guided Standard AI Bundle');
+    pill(appendText(header, 'span', ''), initial ? 'Zero-to-Hermes' : 'Add or upgrade', initial ? 'ok' : 'rec');
+    appendText(guidedCard, 'p', 'Hermes is selected by default. Tap any optional tool to include it.').className = 'hint';
+
+    const picks = appendText(guidedCard, 'div', '');
+    picks.className = 'guided-picks';
+    picks.setAttribute('role', 'group');
+    picks.setAttribute('aria-label', 'Standard AI Bundle tools');
+    for (const option of options) {
+      const button = appendText(picks, 'button', '');
+      button.type = 'button';
+      button.className = 'guided-pick';
+      button.dataset.guidedTool = option.id;
+      button.setAttribute('aria-pressed', String(option.selected));
+      const top = appendText(button, 'strong', '');
+      appendText(top, 'span', option.name);
+      const badge = option.defaultSelected && option.selected ? 'Default' : option.selected ? 'Selected' : 'Optional';
+      pill(appendText(top, 'span', ''), badge, option.selected ? 'ok' : '');
+      const role = appendText(button, 'span', option.role);
+      role.className = 'guided-role';
+      button.addEventListener('click', () => {
+        const current = getGuided(machine);
+        const set = new Set(current.ids);
+        if (set.has(option.id)) {
+          if (set.size <= 1) {
+            current.notice = 'Keep at least one tool selected.';
+            render();
+            return;
+          }
+          set.delete(option.id);
+        } else {
+          set.add(option.id);
+        }
+        current.ids = guidedBundleSelection([...set]).map(item => item.id);
+        current.touched = true;
+        current.notice = '';
+        render();
+      });
+    }
+
+    const box = appendText(guidedCard, 'div', '');
+    box.id = 'guided-summary';
+    box.className = 'guided-summary';
+    appendText(box, 'p', summary.installSummary).dataset.guidedInstall = '';
+    appendText(box, 'p', summary.restorePointSummary).dataset.guidedRestore = '';
+    appendText(box, 'p', summary.approvalSummary).dataset.guidedApproval = '';
+    const steps = appendText(box, 'ol', '');
+    steps.className = 'guided-steps';
+    for (const line of summary.steps) appendText(steps, 'li', line);
+
+    if (selection.notice) {
+      const note = appendText(guidedCard, 'p', selection.notice);
+      note.id = 'guided-notice';
+      note.className = 'step-error';
+      note.setAttribute('role', 'status');
+    }
+
+    const startButton = appendText(guidedCard, 'button', initial ? 'Start guided setup' : 'Start guided upgrade');
+    startButton.id = 'guided-start';
+    startButton.type = 'button';
+    startButton.className = 'choice guided-start';
+    startButton.disabled = busy;
+    startButton.addEventListener('click', () => beginGuidedBundle(mode));
+  }
+
+  function renderRollbackSlot(slot, server, session, task) {
+    const saved = server ? points.get(machine) : undefined;
+    const assessment = server ? rollbackAssessment({
+      task,
+      session,
+      health: healthView(machine),
+      pointsView: saved,
+      toolStatesList: states(machine),
+      boundPointName: boundRestorePoints.get(machine)?.name,
+      rollbackFailure: rollbackFailures.get(machine),
+      checksPassed,
+    }) : {show: false};
+    slot.hidden = !assessment.show;
+    if (!assessment.show) {
+      if (slot.dataset.shown) {
+        delete slot.dataset.shown;
+        slot.replaceChildren();
+      }
+      return;
+    }
+    const busy = pointsBusy(machine);
+    const stop = busy || Boolean(session) || !readable(machine) || Boolean(saved?.unsettled);
+    const shown = JSON.stringify([machine, assessment, busy, stop, session?.identity ?? null]);
+    if (slot.dataset.shown === shown) return;
+    slot.dataset.shown = shown;
+    slot.dataset.tone = assessment.tone;
+    slot.dataset.rollbackState = assessment.failedRollback ? 'failed' : assessment.interrupted ? 'interrupted' : 'ready';
+    slot.replaceChildren();
+
+    const header = appendText(slot, 'div', '');
+    header.className = 'guided-header';
+    appendText(header, 'h2', 'One-tap rollback');
+    pill(appendText(header, 'span', ''), busy ? 'Rolling back…' : assessment.statusLabel, busy ? 'rec' : assessment.tone);
+    appendText(slot, 'p', assessment.reason).dataset.rollbackReason = '';
+    if (assessment.failureMessage) {
+      const err = appendText(slot, 'p', assessment.failureMessage);
+      err.className = 'step-error';
+      err.dataset.rollbackFailure = '';
+      err.setAttribute('role', 'alert');
+    }
+    if (assessment.point) {
+      const when = pointWhen(assessment.point.created_utc);
+      const label = assessment.boundToRun ? 'Pre-change restore point' : assessment.point.before_rollback ? 'Safety restore point' : 'Verified restore point';
+      const pointLine = appendText(slot, 'p', `${label} · ${when} (${assessment.point.name})`);
+      pointLine.dataset.rollbackPoint = assessment.point.name;
+      pointLine.dataset.rollbackWhen = when;
+      if (assessment.scope) {
+        const list = appendText(slot, 'ul', '');
+        list.className = 'rollback-scope';
+        list.dataset.rollbackScope = '';
+        appendText(list, 'li', `Tools: ${assessment.scope.tools.join(', ') || 'Saved server state'}`);
+        if (assessment.scope.settings.length) appendText(list, 'li', `Settings restored: ${assessment.scope.settings.join(', ')}`);
+        appendText(list, 'li', `Services restored: ${assessment.scope.services.length ? assessment.scope.services.join(', ') : 'CLI binaries and settings only'}`);
+      }
+      if (assessment.needsSessionEnd && session) {
+        const note = appendText(slot, 'p', 'End the open work session first, then tap Roll back.');
+        note.className = 'hint';
+        note.dataset.rollbackSessionNote = '';
+        const end = appendText(slot, 'button', 'End session to roll back');
+        end.type = 'button';
+        end.className = 'choice';
+        end.dataset.rollbackEndSession = session.identity;
+        end.addEventListener('click', () => {
+          end.disabled = true;
+          endSession(session.identity);
+        });
+      }
+      const actionLabel = assessment.interrupted
+        ? 'Finish interrupted rollback'
+        : assessment.failedRollback
+          ? `Retry rollback to ${when}`
+          : `Roll back to ${when}`;
+      const trigger = appendText(slot, 'button', actionLabel);
+      trigger.type = 'button';
+      trigger.className = 'choice rollback-trigger';
+      trigger.dataset.guidedRollback = assessment.point.name;
+      trigger.disabled = stop;
+      trigger.addEventListener('click', () => openApproval({kind: 'restore', name: assessment.point.name, fromRollbackCard: true}));
+    }
   }
 
   function renderHealth(server, session) {
@@ -1999,12 +2293,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
 
   function renderApproval() {
-    if (approval && approval.state !== 'running' && (!ready || approval.machine !== machine || view !== 'machine-detail')) approval = undefined;
+    if (approval && approval.state !== 'running' && (!ready || approval.machine !== machine || !['machine-detail', 'installing', 'ready'].includes(view))) approval = undefined;
     if (!approval) {
       if (approveDialog.open) approveDialog.close();
       return;
     }
-    const {kind, state, then, undo} = approval;
+    const {kind, state, then, undo, mandatoryRestore} = approval;
     id('m11-approve-title').textContent = kind === 'snapshot' ? (then ? 'Save a restore point first' : 'Save a restore point')
       : kind === 'restore' ? (undo ? 'Undo the rollback' : 'Roll back this server') : 'Delete old restore points';
     const lines = id('m11-approve-lines');
@@ -2015,7 +2309,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       for (const line of approval.lines ?? []) appendText(lines, 'li', line);
     }
     id('m11-approve-state').textContent = state === 'preview' ? 'Preparing the step…'
-      : state === 'ready' ? `${then ? 'If the next change goes wrong, one tap brings this state back. ' : ''}Free: no AI request and no sats.`
+      : state === 'ready' ? `${mandatoryRestore ? 'A pre-change restore point is saved first so one tap brings this state back if anything fails. ' : then ? 'If the next change goes wrong, one tap brings this state back. ' : ''}Free: no AI request and no sats.`
       : state === 'running' ? (kind === 'snapshot' ? 'Saving on the server…' : kind === 'restore' ? 'Rolling back on the server. This can take a minute…' : 'Deleting on the server…')
       : approval.error ?? '';
     const yes = id('m11-approve-yes');
@@ -2024,7 +2318,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     yes.hidden = state === 'failed';
     yes.disabled = state !== 'ready';
     const skip = id('m11-approve-skip');
-    skip.hidden = !then;
+    skip.hidden = !then || Boolean(mandatoryRestore);
     skip.disabled = state === 'running';
     const no = id('m11-approve-no');
     no.textContent = state === 'failed' ? 'Close' : 'Cancel';
@@ -2132,7 +2426,29 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     // A reopened session has no draft: its saved goal names the action.
     const action = goalAction(session?.goal?.text) ?? (draft?.machine === machine ? draft?.action : undefined) ?? goalAction(latest?.goal);
     const finding = snapshotFinding(latest, action);
-    const passed = latest?.verdict?.startsWith('Delivered (') && !finding;
+    const server = target(machine);
+    const problem = session && !latest?.verdict ? connectionProblem(latest?.pause_reason, server, pairKeys?.relay_pubkey) : undefined;
+    // The relay entry to copy names this phone's relay key, which the worker reads once per unlock.
+    if (['relay-key', 'relay-destination'].includes(problem?.id) && !pairKeys && !keysRequest) askPairingKeys();
+    const savedPoint = boundRestorePoints.get(machine) ?? (draft && draft.machine === machine ? draft.restorePoint : undefined)
+      ?? (points.get(machine)?.points ?? []).find(point => point?.verified && !point.before_rollback);
+    const stepInfo = guidedStepStates({
+      connected: known(machine).health?.state === 'read',
+      hasTarget: Boolean(server),
+      problem,
+      restorePoint: savedPoint,
+      restoreSaving: Boolean(approval && approval.machine === machine && approval.kind === 'snapshot' && approval.state === 'running'),
+      restoreSkipped: !savedPoint && Boolean(draft && draft.machine === machine && !draft.guided && ['manage', 'repair'].includes(action)),
+      task: latest,
+      session,
+      action,
+      health: server ? healthView(machine) : {kind: 'none'},
+      checksPassed,
+      finding,
+    });
+    const passed = stepInfo.passed;
+    const failedDecisive = taskDecisiveFailure(latest, checksPassed);
+    const degradedNow = ['bundle', 'manage', 'repair'].includes(action) && server && healthView(machine).kind === 'attention';
     id('installing-title').textContent = ({
       repair: 'Diagnose & repair', health: 'Check server health', manage: 'Manage tools',
       backup: 'Back up settings', restore: 'Restore settings',
@@ -2146,27 +2462,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m2-plan-goal').hidden = !goal || (!session && requestFor(machine) !== undefined);
     id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
     const rows = id('m2-progress').children;
-    rows[1].firstChild.textContent = ({repair: 'Repair ', backup: 'Back up ', restore: 'Restore '})[action] ?? 'Install ';
-    const problem = session && !latest?.verdict ? connectionProblem(latest?.pause_reason, target(machine), pairKeys?.relay_pubkey) : undefined;
-    // The relay entry to copy names this phone's relay key, which the worker reads once per unlock.
-    if (['relay-key', 'relay-destination'].includes(problem?.id) && !pairKeys && !keysRequest) askPairingKeys();
-    const statuses = [
-      // Green only once the server has answered this phone.
-      problem ? [problem.pill, problem.tone]
-        : known(machine).health?.state === 'read' ? ['Connected', 'ok'] : target(machine) ? ['Saved', ''] : ['Waiting', 'warn'],
-      latest?.verdict || latest?.status === 'verifying' ? ['Finished', 'ok']
-        : latest?.status === 'paused' ? ['Paused', 'warn'] : latest && session ? ['In progress', 'rec'] : ['To do', ''],
-      passed ? ['Passed', 'ok'] : latest?.verdict ? ['Review findings', 'warn']
-        : latest?.status === 'verifying' ? ['Checking', 'rec'] : ['To do', ''],
-    ];
-    statuses.forEach((status, index) => pill(rows[index].lastElementChild, ...status));
+    restoreProgressRow.hidden = !stepInfo.showRestore;
+    rows[2].firstChild.textContent = ({repair: 'Repair ', manage: 'Upgrade ', backup: 'Back up ', restore: 'Restore '})[action] ?? 'Install ';
+    pill(rows[0].lastElementChild, ...stepInfo.connect);
+    pill(rows[1].lastElementChild, ...stepInfo.restorePoint);
+    pill(rows[2].lastElementChild, ...stepInfo.apply);
+    pill(rows[3].lastElementChild, ...stepInfo.verify);
     renderConnectionHelp(problem);
-    id('ready-title').textContent = finding ? `Review ${machine}’s settings checks` : ({
-      health: `${machine} passed its health check`, backup: `${machine} settings are backed up`, restore: `${machine} settings are restored`,
-    })[action] ?? `${machine} is ready!`;
+    renderRollbackSlot(workRollbackCard, view === 'installing' ? server : undefined, session, latest);
+    const issue = finding
+      ?? (failedDecisive ? 'Verification checks failed for one or more tools.' : degradedNow ? 'One or more services are not running.' : undefined);
+    id('ready-title').textContent = finding ? `Review ${machine}’s settings checks`
+      : issue ? `Review ${machine}’s verification checks`
+      : ({
+        health: `${machine} passed its health check`, backup: `${machine} settings are backed up`, restore: `${machine} settings are restored`,
+      })[action] ?? `${machine} is ready!`;
     // A passed verification in plain words; the verifier's own verdict stays in the fold.
     const plain = passed ? (['health', 'backup', 'restore', 'repair'].includes(action) ? 'Checked and responding' : 'Installed and responding') : undefined;
-    pill(id('m4-verdict'), finding ?? plain ?? latest?.verdict ?? '', finding ? 'warn' : 'ok');
+    pill(id('m4-verdict'), issue ?? plain ?? latest?.verdict ?? '', issue || !passed ? 'warn' : 'ok');
     id('m13-verdict-fold').hidden = !plain;
     id('m13-verdict-details').textContent = plain ? latest.verdict : '';
     const verified = id('m4-verified-tools');
@@ -2174,6 +2487,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       verified.replaceChildren();
       for (const tool of provenTools(latest ? [latest] : [], checksPassed)) pill(appendText(verified, 'li', ''), tool.name, 'ok');
     }
+    renderRollbackSlot(readyRollbackCard, view === 'ready' ? server : undefined, session, latest);
     const controls = id('m2-task-controls');
     const parent = view === 'machine-detail' ? id('m4-dashboard-logs') : id('m4-work-slot');
     if (controls.parentElement !== parent) parent.append(controls);
@@ -2343,7 +2657,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     if (screen === 'machine-detail' && navigator.onLine && document.visibilityState === 'visible' && readable(machine) && due(machine)) autoCheck([machine]);
     // What the vault already knows of this server's restore points: nothing is sent to it.
-    if (screen === 'machine-detail' && ready && target(machine) && !points.has(machine) &&
+    if (['machine-detail', 'installing', 'ready'].includes(screen) && ready && target(machine) && !points.has(machine) &&
         ![...pointRequests.values()].some(item => item.machine === machine)) askPoints(machine, {kind: 'view'});
     renderApproval();
     if (screen === 'home') renderDevices();

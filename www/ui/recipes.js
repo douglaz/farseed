@@ -258,3 +258,201 @@ export function toolStates(tasks, checksPassed, known = {}) {
 
 export const provenTools = (tasks, checksPassed, known) =>
   toolStates(tasks, checksPassed, known).filter(({how}) => how === 'service' || how === 'cli');
+
+// Guided Standard AI Bundle defaults and step-structured setup/rollback helpers, derived directly
+// from `recipes` above so there is a single source of truth for tool metadata, paths and checks.
+export const defaultGuidedBundleIds = recipes
+  .filter(item => item.role === 'default mobile assistant')
+  .map(item => item.id);
+
+export function guidedBundleSelection(selectedIds = defaultGuidedBundleIds) {
+  const raw = Array.isArray(selectedIds)
+    ? selectedIds.map(item => typeof item === 'string' ? item : item?.id).filter(Boolean)
+    : [];
+  const chosen = recipes.filter(item => raw.includes(item.id));
+  return chosen.length ? chosen : recipes.filter(item => defaultGuidedBundleIds.includes(item.id));
+}
+
+export function guidedBundleOptions(selectedIds = defaultGuidedBundleIds) {
+  const active = new Set(guidedBundleSelection(selectedIds).map(item => item.id));
+  return recipes.map(item => ({
+    id: item.id,
+    name: item.name,
+    role: item.role,
+    defaultSelected: defaultGuidedBundleIds.includes(item.id),
+    selected: active.has(item.id),
+    service: item.service ?? null,
+    checks: [...item.checks],
+    advisory: [...(item.advisory ?? [])],
+    preserve: [...item.preserve],
+    settings: [...item.settings],
+  }));
+}
+
+function formatRestoreStamp(text) {
+  const match = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)/.exec(text ?? '');
+  return match ? `${match[1]} ${match[2]} UTC` : 'unknown time';
+}
+
+export function restorePointScope(toolIds) {
+  const spec = restoreTools(Array.isArray(toolIds) ? toolIds : []);
+  const chosen = recipes.filter(item => spec.some(entry => entry.id === item.id));
+  const names = chosen.map(item => item.name);
+  const settings = [...new Set(chosen.flatMap(item => item.preserve?.length ? item.preserve : item.settings ?? []))];
+  const services = chosen.map(item => item.service).filter(Boolean);
+  return {
+    tools: names,
+    settings,
+    services,
+    summary: [
+      names.length ? `Tools: ${names.join(', ')}` : 'Tools: saved server state',
+      settings.length ? `Settings: ${settings.join(', ')}` : null,
+      services.length ? `Services: ${services.join(', ')}` : 'Services: CLI tools and settings only',
+    ].filter(Boolean).join(' · '),
+  };
+}
+
+export function guidedBundleSummary(selectedIds = defaultGuidedBundleIds, {action = 'bundle', restorePoint} = {}) {
+  const chosen = guidedBundleSelection(selectedIds);
+  const ids = chosen.map(item => item.id);
+  const names = chosen.map(item => item.name);
+  const restoreSpec = restoreTools(ids);
+  const scope = restorePointScope(ids);
+  const hermes = chosen.find(item => item.id === 'hermes');
+  const extras = chosen.filter(item => item.id !== 'hermes').map(item => item.name);
+  const headline = hermes
+    ? [`${hermes.name} (${hermes.role})`, extras.length ? extras.join(', ') : null].filter(Boolean).join(' + ')
+    : names.join(', ');
+  const serviceList = scope.services.length ? ` and verify ${scope.services.join(', ')}` : '';
+  const installSummary = action === 'manage'
+    ? `Checks versions and applies approved updates for ${names.join(', ')}${serviceList}.`
+    : `Installs and configures ${names.join(', ')}${serviceList}.`;
+  const restorePointSummary = restorePoint?.name
+    ? `Pre-change restore point ${restorePoint.name} (${formatRestoreStamp(restorePoint.created_utc)}) is saved on this server before changes begin. Covers ${scope.settings.join(', ')}${scope.services.length ? ` and ${scope.services.join(', ')}` : ''}.`
+    : `Saves a verified pre-change restore point on this server first (preserving ${scope.settings.join(', ')}${scope.services.length ? ` and ${scope.services.join(', ')}` : ''}), leaving SSH, network and firewall settings untouched.`;
+  const approvalSummary = 'Sign-in, API keys, credentials, subscriptions and paid actions stay strictly operator-approved and are never read, printed or copied automatically.';
+  const steps = [
+    'Save a verified pre-change restore point before modifying settings or units.',
+    action === 'manage'
+      ? `Review and upgrade ${names.join(', ')} using official sources.`
+      : `Install and configure ${names.join(', ')} using official sources.`,
+    `Run each tool’s read-only checks${serviceList}.`,
+  ];
+  return {
+    ids,
+    tools: chosen,
+    headline,
+    installSummary,
+    restorePointSummary,
+    approvalSummary,
+    steps,
+    restoreSpec,
+    scope,
+  };
+}
+
+export function guidedBundleGoal(action = 'bundle', selectedIds = defaultGuidedBundleIds, extra = '', {restorePoint} = {}) {
+  const mode = action === 'manage' ? 'manage' : 'bundle';
+  const chosen = guidedBundleSelection(selectedIds);
+  const names = chosen.map(item => item.name).join(', ');
+  const scope = restorePointScope(chosen.map(item => item.id));
+  const preferred = chosen.some(item => item.id === 'hermes') ? ' Configure Hermes as the default mobile assistant.' : '';
+  const opening = mode === 'manage'
+    ? `Review these tools already on this machine: ${names}.`
+    : `Install and configure these selected tools on this machine: ${names}.`;
+  const rpName = typeof restorePoint === 'string' ? restorePoint : restorePoint?.name;
+  const rpWhen = typeof restorePoint === 'object' && restorePoint?.created_utc ? ` (${formatRestoreStamp(restorePoint.created_utc)})` : '';
+  const step1 = rpName
+    ? `Step 1 (Pre-change restore point): Verified restore point ${rpName}${rpWhen} was saved on this server before this change; keep it untouched. Preserve ${scope.settings.join(', ')}${scope.services.length ? ` and service units (${scope.services.join(', ')})` : ''}.`
+    : `Step 1 (Pre-change restore point): Before installing, upgrading or editing any existing configuration or unit file, create a pre-change restore point preserving ${scope.settings.join(', ')}${scope.services.length ? ` and service units (${scope.services.join(', ')})` : ''}.`;
+  const step2 = mode === 'manage'
+    ? `Step 2 (Review and upgrade): Check current versions and health first, then propose any needed install, upgrade or configuration changes for operator approval before applying them. Preserve existing data and configuration. ${recipeApprovals}`
+    : `Step 2 (Install and configure): Use the official installation instructions for each selected tool. Preserve existing data and configuration. ${recipeApprovals}`;
+  const step3 = 'Step 3 (Verify checks and services): Run each selected tool’s read-only checks as its own command and verify every service unit is active. Advisory checks inform the report and never withdraw proof of a working install. If one tool fails, finish the others, then report each tool as working, rolled back, failed or not started with the reason.';
+  const trimmed = typeof extra === 'string' ? extra.trim() : '';
+  return `${opening}${preferred}\n${step1}\n${step2}\n${step3}\n\n${recipeGuidance(mode, chosen)}${trimmed ? `\n\nAdditional instructions: ${trimmed}` : ''}`;
+}
+
+export function taskDecisiveFailure(task, checksPassed) {
+  if (!task?.verdict) return false;
+  return recipes.some(item => {
+    const running = serviceRunning(task, item);
+    if (running === false) return true;
+    if (item.service && running === undefined && (checkResult(task, `systemctl is-active ${item.service}`)?.exit_status ?? 0) !== 0) {
+      return true;
+    }
+    const configChecks = item.checks.slice(1).filter(check => !item.advisory?.includes(check));
+    return configChecks.some(check => (checkResult(task, check)?.exit_status ?? 0) !== 0);
+  });
+}
+
+export function guidedStepStates({connected, hasTarget, problem, restorePoint, restoreSaving, restoreSkipped, task, session, action, health, checksPassed, finding}) {
+  const connectStep = problem ? [problem.pill, problem.tone]
+    : connected ? ['Connected', 'ok']
+    : hasTarget ? ['Saved', '']
+    : ['Waiting', 'warn'];
+  const showRestore = ['bundle', 'manage', 'repair'].includes(action);
+  const restoreStep = restoreSaving ? ['Saving…', 'rec']
+    : restorePoint?.verified ? ['Saved · verified', 'ok']
+    : restoreSkipped ? ['Skipped', 'warn']
+    : ['Required', 'warn'];
+  const applyStep = task?.verdict || task?.status === 'verifying' ? ['Finished', 'ok']
+    : task?.status === 'paused' ? ['Paused', 'warn']
+    : task && session ? ['In progress', 'rec']
+    : ['To do', ''];
+  const failedDecisive = taskDecisiveFailure(task, checksPassed);
+  const degradedNow = showRestore && health?.kind === 'attention';
+  const passed = Boolean(task?.verdict?.startsWith('Delivered (') && (!checksPassed || checksPassed(task)) && !finding && !failedDecisive && !degradedNow);
+  const verifyStep = passed ? ['Passed', 'ok']
+    : task?.verdict || degradedNow ? ['Review findings', 'warn']
+    : task?.status === 'verifying' ? ['Checking', 'rec']
+    : ['To do', ''];
+  return {connect: connectStep, restorePoint: restoreStep, showRestore, apply: applyStep, verify: verifyStep, passed};
+}
+
+export function rollbackAssessment({task, session, health, pointsView, toolStatesList, boundPointName, rollbackFailure, checksPassed}) {
+  const verified = (pointsView?.points ?? []).filter(point => point?.verified);
+  const newestOf = list => [...list].sort((a, b) => String(b.created_utc ?? b.name ?? '').localeCompare(String(a.created_utc ?? a.name ?? '')))[0];
+  const interruptedName = pointsView?.interrupted?.point;
+  const boundPoint = boundPointName ? verified.find(point => point.name === boundPointName) : undefined;
+  const point = (interruptedName ? verified.find(item => item.name === interruptedName) : undefined)
+    ?? boundPoint
+    ?? newestOf(verified.filter(item => !item.before_rollback))
+    ?? newestOf(verified);
+  const incompleteRollback = pointsView?.rollback?.verdict?.kind === 'incomplete';
+  const failedRollback = Boolean(rollbackFailure || pointsView?.interrupted || incompleteRollback);
+  const taskFailed = Boolean(task?.verdict && (!task.verdict.startsWith('Delivered (') || (checksPassed && !checksPassed(task)) || taskDecisiveFailure(task, checksPassed)));
+  const taskStalled = Boolean(task && !task.verdict && task.status === 'paused');
+  const failedTools = (toolStatesList ?? []).filter(tool => tool.how === 'failed');
+  const degradedHealth = health?.kind === 'attention';
+  const degraded = failedRollback || taskFailed || taskStalled || failedTools.length > 0 || degradedHealth;
+  if (!degraded || (!point && !failedRollback)) return {show: false};
+  const reason = pointsView?.interrupted
+    ? 'A rollback was interrupted before finishing. Finish rolling back to restore a known state.'
+    : rollbackFailure?.reason
+      ? 'The last rollback did not complete cleanly. The server is not verified healthy.'
+      : incompleteRollback
+        ? 'The last rollback finished incomplete. Checks did not pass after restoring.'
+        : taskFailed
+          ? 'The latest bundle setup or upgrade finished with failed checks.'
+          : taskStalled
+            ? 'The bundle setup or upgrade paused before completing.'
+            : degradedHealth && health?.problems?.length
+              ? `Server health is degraded: ${health.problems.join('; ')}.`
+              : failedTools.length
+                ? `Verification failed for ${failedTools.map(tool => tool.name).join(', ')}.`
+                : 'Server health checks require attention.';
+  return {
+    show: true,
+    tone: failedRollback ? 'err' : 'warn',
+    statusLabel: pointsView?.interrupted ? 'Rollback interrupted' : failedRollback ? 'Rollback failed' : 'Action recommended',
+    reason,
+    failureMessage: rollbackFailure?.reason ?? (incompleteRollback ? 'Previous rollback failed verification; do not treat this server as healthy.' : undefined),
+    point,
+    boundToRun: Boolean(point && boundPoint && point.name === boundPoint.name),
+    scope: point ? restorePointScope(point.tools) : null,
+    failedRollback,
+    interrupted: Boolean(pointsView?.interrupted),
+    needsSessionEnd: Boolean(session),
+  };
+}
