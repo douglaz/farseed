@@ -33,6 +33,7 @@ required-features = ["history-bench"]
 # and no RNG of its own: the auxiliary randomness comes from getrandom 0.4 below.
 k256 = { version = "0.13", default-features = false, features = ["schnorr"] }
 serde_json = "1"
+url = "2.5"
 hex = "0.4"
 # The seed and its child keys (`STA-22a`, `src/seed.rs`): one digest family, the one russh and
 # ssh-key already lock (sha2 0.11, which also hashes the relay AUTH's id, hmac 0.13 and pbkdf2

@@ -83,9 +83,12 @@ fn host(value: &str) -> bool {
         })
 }
 
-/// A deliberately narrow WSS URL grammar: DNS/IPv4 authority, optional numeric port and path.
-/// It excludes user information, query, fragment, escapes and dot segments.
+/// A WIR-14 origin or a legacy WSS relay base with an optional path.
 pub fn valid_relay(value: &str) -> bool {
+    valid_legacy_relay(value) || paid_origin(value)
+}
+
+fn valid_legacy_relay(value: &str) -> bool {
     let Some(rest) = value.strip_prefix("wss://") else {
         return false;
     };
@@ -114,22 +117,10 @@ pub fn valid_relay(value: &str) -> bool {
 }
 
 pub(crate) fn paid_origin(url: &str) -> bool {
-    if !valid_relay(url)
-        || url[6..].matches('/').count() != 1
-        || url.ends_with(":443/")
-        || url != url.to_ascii_lowercase()
-    {
-        return false;
-    }
-    let authority = url[6..].trim_end_matches('/');
-    let name = match authority.split_once(':') {
-        Some((_, p)) if p.starts_with('0') => return false,
-        Some((name, _)) => name,
-        None => authority,
-    };
-    let last = name.rsplit('.').next().unwrap_or_default();
-    name.parse::<std::net::Ipv4Addr>().is_ok()
-        || (!last.bytes().all(|b| b.is_ascii_digit()) && !last.starts_with("0x"))
+    url::Url::parse(url).is_ok_and(|parsed| {
+        parsed.scheme() == "wss"
+            && url.strip_suffix('/') == Some(parsed.origin().ascii_serialization().as_str())
+    })
 }
 
 impl TargetRecord {
@@ -298,6 +289,35 @@ mod tests {
     }
 
     #[test]
+    fn paid_origin_uses_canonical_wss_serialization_for_contact() {
+        for origin in ["wss://[2001:db8::1]:8443/", "wss://relay.invalid./"] {
+            assert!(paid_origin(origin), "{origin}");
+            let record = TargetRecord {
+                relay: origin.into(),
+                profile: "paid-v2".into(),
+                ..target()
+            };
+            assert_eq!(
+                record.relay_url().unwrap(),
+                format!("{origin}v2/tcp/192.0.2.1/22")
+            );
+        }
+        for origin in [
+            "wss://[2001:0db8::1]:8443/",
+            "wss://relay.invalid:443/",
+            "wss://relay.invalid:08443/",
+            "wss://user@relay.invalid/",
+            "wss://relay.invalid",
+            "wss://relay.invalid/../",
+            "wss://relay.invalid/?",
+            "wss://relay.invalid/#",
+            "wss://0x7f000001/",
+        ] {
+            assert!(!paid_origin(origin), "{origin}");
+        }
+    }
+
+    #[test]
     fn poc_target_validation_pin_source_and_profile_admission() {
         let record = target();
         assert_eq!(
@@ -314,7 +334,6 @@ mod tests {
             "wss://relay.invalid/#x",
             "wss://relay.invalid/../",
             "wss://relay.invalid/%2f/",
-            "wss://relay.invalid:0/",
             "wss://relay.invalid:65536/",
             "wss://relay.invalid\\evil/",
         ] {

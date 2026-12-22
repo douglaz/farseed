@@ -19,6 +19,10 @@ def check(manifest):
 
 
 class SpecTree(unittest.TestCase):
+    def test_pin_contains_the_fixed_publisher_locator_amendment(self):
+        channel = (ROOT / "spec/02-channel.md").read_text()
+        self.assertTrue("**Fixed publisher locator.**" in channel, "CHN-19 amendment is missing")
+
     def test_committed_manifest_matches_the_pin(self):
         result = check(ROOT / "spec-tree.sha256")
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -1,7 +1,7 @@
 # Licence of the specification in `spec/`
 
 The specification in `spec/`, from <https://github.com/douglaz/farseed-spec> at commit
-`9086166b0ee62387da6440da059f5b89f01a0d8d`, is offered under the same terms as Farseed: MIT or
+`f316d0025015b601d6f7f7fbdebfc3e139e3ab7a`, is offered under the same terms as Farseed: MIT or
 Apache-2.0, at your option.
 
 That commit carries no licence file of its own. The specification's repository added both texts

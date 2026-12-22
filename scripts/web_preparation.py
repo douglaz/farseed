@@ -4,7 +4,6 @@ import contextlib
 import ctypes
 import fcntl
 import hashlib
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -124,18 +123,24 @@ def copy_assets(source, stage):
 
 
 LOCATOR = "bundle/relay-locator.toml"
+WSS_ORIGIN = """
+const value = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const url = URL.canParse(value) ? new URL(value) : null;
+process.exitCode = url?.protocol === 'wss:' && value === url.origin + '/' ? 0 : 1;
+"""
 
 
 def publisher_relay(path, manifest):
     """Read the optional fixed publisher locator (CHN-19 amendment)."""
+    entries = manifest.read_text().splitlines()
     try:
         source = path.read_bytes()
     except FileNotFoundError:
-        if path.is_symlink():
+        if path.is_symlink() or any(line.endswith(f"  {LOCATOR}") for line in entries):
             raise ValueError(f"{LOCATOR}: locator file is missing")
         return None
     entry = f"{hashlib.sha256(source).hexdigest()}  {LOCATOR}"
-    if entry not in manifest.read_text().splitlines():
+    if entry not in entries:
         raise ValueError(f"{LOCATOR}: locator must match the pinned specification manifest")
     try:
         locator = tomllib.loads(source.decode("utf-8"))
@@ -144,17 +149,13 @@ def publisher_relay(path, manifest):
     if set(locator) != {"url", "operator"} or not all(isinstance(value, str) for value in locator.values()):
         raise ValueError(f"{LOCATOR}: expected exactly two strings, url and operator")
     url, operator = locator["url"], locator["operator"]
-    # The paid-pass protocol binds the exact origin, including its trailing slash.
-    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-    origin = re.fullmatch(rf"wss://({label}(?:\.{label})*)(?::([1-9][0-9]{{0,4}}))?/", url)
-    if not origin or len(origin[1]) > 253 or (origin[2] and (int(origin[2]) > 65535 or origin[2] == "443")):
+    # WIR-14 binds the exact WHATWG origin, including its trailing slash.
+    origin = subprocess.run(
+        ["node", "-e", WSS_ORIGIN], input=json.dumps(url), text=True,
+        check=False, capture_output=True,
+    )
+    if origin.returncode:
         raise ValueError(f"{LOCATOR}: url must be a canonical wss:// origin ending in /")
-    host = origin[1]
-    if re.match(r"(?:[0-9]+$|0x)", host.rsplit(".", 1)[-1]):
-        try:
-            ipaddress.IPv4Address(host)
-        except ValueError:
-            raise ValueError(f"{LOCATOR}: url uses a noncanonical numeric host") from None
     if not operator.strip() or len(operator.encode()) > 120 or re.search(r"[\x00-\x1f\x7f-\x9f]", operator):
         raise ValueError(f"{LOCATOR}: operator must be a nonempty name of at most 120 UTF-8 bytes without controls")
     return locator

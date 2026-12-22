@@ -178,8 +178,9 @@ class Preparation(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
-        for name in ('scripts', 'www', 'bin'):
+        for name in ('scripts', 'www', 'bin', 'spec'):
             (self.root / name).mkdir()
+        (self.root / 'spec-tree.sha256').write_text('')
         for name in ('web_preparation.py', 'build-web.sh'):
             shutil.copyfile(ROOT / 'scripts' / name, self.root / 'scripts' / name)
         (self.root / 'Cargo.lock').write_text('name = "wasm-bindgen"\nversion = "0.2.127"\n')
@@ -351,8 +352,20 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         out, _ = self.finish(self.start())
         self.assertIn('Publisher relay locator: included', out)
         subprocess.run([*check, url, operator], check=True)
+        for scenario in ('saved-direct', 'manual-renewal', 'deployment-key', 'handover'):
+            with self.subTest(scenario=scenario):
+                subprocess.run([*check, url, operator, scenario], check=True)
         configured = built.read_bytes()
         self.assertEqual(gzip.decompress(built.with_suffix('.js.gz').read_bytes()), configured)
+
+        for canonical in ('wss://[2001:db8::1]:8443/', 'wss://publisher.example./'):
+            with self.subTest(canonical=canonical):
+                pin(canonical, operator)
+                out, _ = self.finish(self.start())
+                self.assertIn('Publisher relay locator: included', out)
+                self.assertIn(json.dumps(canonical).encode(), built.read_bytes())
+        pin(url, operator)
+        self.finish(self.start())
 
         for bad_url, bad_operator, extra in [
             ('ws://publisher.example/', operator, ''),
@@ -361,7 +374,6 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
             ('wss://publisher.example@elsewhere.example/', operator, ''),
             ('wss://publisher.example/?q=1', operator, ''),
             ('wss://publisher.example/#relay', operator, ''),
-            ('wss://publisher.example:0/', operator, ''),
             ('wss://publisher.example:443/', operator, ''),
             ('wss://publisher.example:65536/', operator, ''),
             ('wss://0x7f000001/', operator, ''),
@@ -379,6 +391,14 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
         locator.write_text(f'url = "wss://other.example/"\noperator = "{operator}"\n')
         _, err = self.finish(self.start(), expected=1)
         self.assertIn('must match the pinned specification manifest', err)
+
+    def test_publisher_relay_manifest_distinguishes_missing_from_unlisted(self):
+        manifest = self.root / 'spec-tree.sha256'
+        locator = self.root / 'spec' / preparation.LOCATOR
+        self.assertIsNone(preparation.publisher_relay(locator, manifest))
+        manifest.write_text(f'{"0" * 64}  {preparation.LOCATOR}\n')
+        with self.assertRaisesRegex(ValueError, 'locator file is missing'):
+            preparation.publisher_relay(locator, manifest)
 
     def test_checksums_list_every_published_file(self):
         self.finish(self.start())
