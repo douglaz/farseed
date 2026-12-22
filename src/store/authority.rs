@@ -157,6 +157,8 @@ impl<S: Storage> Store<S> {
                 if let Some(id) = self.session_revocation(session) {
                     crate::harness::inference::schedule_revocation(id);
                 }
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                super::inference::tests::confinement::ending(session);
                 live.ended.set(true);
                 live.given.borrow_mut().clear();
                 self.invalidate_session_history();

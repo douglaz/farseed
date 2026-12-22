@@ -3,6 +3,8 @@ use crate::inference::{self, Candidate, Transport};
 use std::future::Future;
 use std::task::{Context, Waker};
 
+pub(crate) mod confinement;
+
 pub(crate) struct Fixed;
 impl Kdf for Fixed {
     async fn derive(&self, _: LocalPassphrase, _: &Salt) -> Result<WrappingKey, String> {
@@ -183,6 +185,7 @@ pub(crate) struct Fake {
 }
 impl Transport for Fake {
     async fn exchange(&mut self, r: &Request) -> Option<Response> {
+        confinement::sent(r);
         let body = serde_json::from_str(&r.body).unwrap_or(Value::Null);
         self.seen.push((
             r.path.into(),

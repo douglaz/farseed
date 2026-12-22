@@ -1,0 +1,10 @@
+name = "confinement"
+defaultTargets = ["oracle"]
+
+[[lean_lib]]
+name = "TauWeb"
+roots = ["TauWeb.Req", "TauWeb.Confinement"]
+
+[[lean_exe]]
+name = "oracle"
+root = "Main"

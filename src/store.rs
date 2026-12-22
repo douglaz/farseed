@@ -2851,6 +2851,8 @@ impl<S: Storage> Store<S> {
         if matches!(event, Event::End(_)) {
             crate::testonly::session_point("poc_end_committed").await;
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        inference::tests::confinement::committed(self, event);
         self.next = number + 1;
         self.previous = Address(Sha256::digest(&bytes).into());
         #[cfg(target_arch = "wasm32")]
