@@ -43,8 +43,8 @@ export const parsePairingCode = code => readPairingCode(code).fields;
 // its SHA-256, which the page shows. The command checks the download before running it.
 // A change to scripts/pair-machine.sh needs a new pin: commit the script, then point both here.
 export const pairScriptPin = {
-  commit: '8c9d3a5008613cb4791a4a0ed15360e9b5b07664',
-  sha256: '456d33245ccfcb5591b3b808fa6fd5e195a3e6b69bfdafb1c7ec2f19949cf0db',
+  commit: 'fd19cbf1ed50bc60866465d2fb6129020172d4ac',
+  sha256: '8947e0e468f35361ac88fddc58305b2459da76525b5d730e0b1e2e3a64751626',
 };
 const pairScriptUrl = `https://raw.githubusercontent.com/douglaz/farseed/${pairScriptPin.commit}/scripts/pair-machine.sh`;
 const pairScript = `(dir=$(mktemp -d) && trap 'rm -f -- "$dir/farseed-pair.sh"; rmdir -- "$dir"' 0 && cd "$dir" && curl -q -fsSL ${pairScriptUrl} -o farseed-pair.sh && echo '${pairScriptPin.sha256}  farseed-pair.sh' | sha256sum -c - && sh farseed-pair.sh`;
