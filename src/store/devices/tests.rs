@@ -149,6 +149,16 @@ fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore()
     let session = block_on(store.probe_open("machine-a", vec![Read::Vitals])).unwrap();
     assert_eq!(signs_with(&store, &session), new);
     store.probe_close(&session);
+    let retire = Access::Remove {
+        label: label.clone(),
+        fingerprint: Some(old.fingerprint()),
+    };
+    let session = block_on(store.access_open("machine-a", retire.clone(), false)).unwrap();
+    let live = store.live_probe_session(&session).unwrap();
+    let expected =
+        crate::jobs::fixed_read(&retire.command(&new).unwrap(), crate::jobs::Elevation::None);
+    assert_eq!(store.probe_command(&live, 0).unwrap(), expected);
+    store.probe_close(&session);
     assert!(
         block_on(store.rotate_settle(
             "machine-a",

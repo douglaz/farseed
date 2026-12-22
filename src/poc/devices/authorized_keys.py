@@ -9,7 +9,7 @@ import re
 import sys
 import tempfile
 
-operation, label, value, keep, mark, limit = sys.argv[1:]
+operation, label, value, active_key, mark, limit = sys.argv[1:]
 directory = Path.home() / '.ssh'
 path = directory / 'authorized_keys'
 tag = re.compile(
@@ -48,11 +48,14 @@ def change(before):
             return entry + b'\n' + before
         return before + entry + b'\n'
 
+    if not active_key:
+        sys.exit(3)
     kept = []
     for line in lines:
         match = classify(line)
         if match and match[2] == label.encode() and (not value or match[3] == value.encode()):
-            if keep and match[1] == keep.encode():
+            # A classified line uses the canonical public key encoding. Its tag can lie.
+            if match[1] == active_key.encode():
                 sys.exit(4)
         else:
             kept.append(line)
@@ -79,17 +82,22 @@ else:
     data = change(before)
     listing(data)
     if data != before:
-        with tempfile.NamedTemporaryFile(dir=directory, prefix='.farseed-', delete=False) as out:
-            temp = Path(out.name)
+        out = tempfile.NamedTemporaryFile(dir=directory, prefix='.farseed-', delete=False)
+        temp = Path(out.name)
         try:
-            temp.write_bytes(data)
+            with out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            # Verify the very file that will be renamed. The rename is the commit point.
+            if temp.read_bytes() != data:
+                sys.exit(3)
             if path.is_symlink() or read() != before:
                 sys.exit(3)
             temp.replace(path)
-            if read() != data:
-                sys.exit(3)
-        finally:
+        except BaseException:
             temp.unlink(missing_ok=True)
+            raise
 
 tagged, untagged = listing(data)
 print(mark, 'untagged', len(untagged), hashlib.sha256(b''.join(untagged)).hexdigest())

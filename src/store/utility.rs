@@ -455,10 +455,16 @@ impl<S: Storage> Store<S> {
             )),
             (Plan::Collect { job }, 0) => Ok(crate::jobs::collect_fixed(job, elevation)),
             // `authorized_keys` is the login's own file: no elevation.
-            (Plan::Access { step, .. }, 0) => Ok(crate::jobs::fixed_read(
-                &step.command()?,
-                crate::jobs::Elevation::None,
-            )),
+            (Plan::Access { step, .. }, 0) => {
+                let signing = session
+                    .client_key(machine)
+                    .ok_or("client key unavailable")?;
+                let public = crate::poc::devices::PublicKey::from_bytes(&signing.public_key());
+                Ok(crate::jobs::fixed_read(
+                    &step.command(&public)?,
+                    crate::jobs::Elevation::None,
+                ))
+            }
             _ => Err("the plan has no such read".into()),
         }
     }

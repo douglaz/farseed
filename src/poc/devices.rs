@@ -1,7 +1,8 @@
 //! Device keys on a server: the closed steps that read, add and remove this vault's tagged lines
 //! in the login's `~/.ssh/authorized_keys`. A Farseed line ends with `# farseed:<label>:<fp>`,
 //! where `fp` is the key's own SHA-256 fingerprint. Only such lines are ever added or removed;
-//! every other line is kept byte for byte, and each step reads the file back before it ends.
+//! every other line is kept byte for byte. Each edit verifies the staged file before replacing
+//! the original.
 //! No step makes a model request or spends credit.
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
@@ -92,7 +93,7 @@ pub enum Access {
     Read,
     /// Adds `key` tagged with `label`, unless that exact line is already there.
     Add { label: String, key: PublicKey },
-    /// Revokes a label while protecting the active SSH key in the same file edit.
+    /// Revokes a label. `keep` records the active key in the stored plan.
     Revoke { label: String, keep: PublicKey },
     /// Removes a rotation's old or abandoned line.
     Remove {
@@ -156,9 +157,8 @@ impl Access {
         !matches!(self, Access::Read)
     }
 
-    /// The step's script, run as the login user. It edits through a temporary file in `~/.ssh`
-    /// and a rename, then lists the file.
-    pub fn command(&self) -> Result<String, String> {
+    /// The step's script, run as the login user. Removals protect the key held by the SSH session.
+    pub fn command(&self, signing_key: &PublicKey) -> Result<String, String> {
         self.validate()?;
         let (operation, label, value, keep) = match self {
             Access::Read => ("read", "", String::new(), ""),
@@ -172,11 +172,14 @@ impl Access {
                 "remove",
                 label.as_str(),
                 fingerprint.clone().unwrap_or_default(),
-                "",
+                signing_key.as_str(),
             ),
-            Access::Revoke { label, keep } => {
-                ("remove", label.as_str(), String::new(), keep.as_str())
-            }
+            Access::Revoke { label, .. } => (
+                "remove",
+                label.as_str(),
+                String::new(),
+                signing_key.as_str(),
+            ),
         };
         // All interpolated arguments were validated above or constructed from a typed public key.
         Ok(format!(

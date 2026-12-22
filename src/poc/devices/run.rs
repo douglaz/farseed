@@ -19,6 +19,8 @@ pub(crate) enum Problem {
     HostKey { presented: String },
     /// The relay or the server did not answer: a revocation can wait for it.
     Unreachable,
+    /// The edit would remove the actual SSH key used by this step.
+    ActiveKey,
     /// Anything else, said plainly.
     Refused(String),
 }
@@ -28,6 +30,7 @@ impl Problem {
         match self {
             Problem::HostKey { .. } => "This server answered with a different host key than the saved one, so nothing was sent. If you reinstalled it, re-pair it.".into(),
             Problem::Unreachable => "The server did not answer. Check that it is on, then try again.".into(),
+            Problem::ActiveKey => "This device signs in with that key. It was kept.".into(),
             Problem::Refused(why) => why.clone(),
         }
     }
@@ -83,14 +86,12 @@ async fn access(machine: &str, step: Access, rotating: bool) -> Result<Listing, 
     }
     match outcome {
         Ok((bytes, Some(0), false)) => parse(&bytes).map_err(Problem::Refused),
-        Ok((_, Some(4), false)) => Err(Problem::Refused(
-            "This device signs in with that key. It is not removed.".into(),
-        )),
+        Ok((_, Some(4), false)) => Err(Problem::ActiveKey),
         Ok((_, Some(5), false)) => Err(Problem::Refused(
             "This server has too many tagged keys to verify safely.".into(),
         )),
         Ok(_) => Err(Problem::Refused(
-            "The server could not change its key list. Nothing else was changed.".into(),
+            "The server did not confirm its key list.".into(),
         )),
         Err(Refusal::HostKey { presented, .. }) => Err(Problem::HostKey { presented }),
         Err(Refusal::Failed(why)) if why.starts_with("authentication") => Err(Problem::Refused(
@@ -200,29 +201,36 @@ async fn rotate(machine: &str) -> Result<Value, String> {
         )
         .await
         .map_err(|problem| problem.text())?;
-        if !added.has(&new.fingerprint()) {
+        if !added.has(&new_fingerprint) {
             return Err(
-                "The new key's line did not read back. The old key is still in use.".into(),
+                "The new key's line could not be verified. This device signed in with the old key."
+                    .into(),
             );
         }
         // The proof: the new key signs in on its own.
         match access(machine, Access::Read, true).await {
             Ok(listing) if listing.has(&new_fingerprint) => removed = listing,
             Ok(_) | Err(Problem::Refused(_)) => {
-                // Signing in with the new key failed: only its own line goes, with the old key.
+                // The new key was not verified. Clean up its line while signed in with the old key.
                 let cleanup = access(
                     machine,
                     Access::Remove {
                         label: label.clone(),
-                        fingerprint: Some(new.fingerprint()),
+                        fingerprint: Some(new_fingerprint.clone()),
                     },
                     false,
                 )
                 .await
-                .map_err(|problem| problem.text())?;
+                .map_err(|problem| match problem {
+                    Problem::ActiveKey => {
+                        "The old key signed in. Cleanup stopped because it would remove that key."
+                            .into()
+                    }
+                    _ => problem.text(),
+                })?;
                 if cleanup.has(&new_fingerprint) {
                     return Err(
-                        "The new key is still on the server. Rotate again to finish.".into(),
+                        "The old key signed in, and the new key's entry is still on the server. Rotate again to finish.".into(),
                     );
                 }
                 settle(Record::RotateAbandon {
@@ -230,7 +238,7 @@ async fn rotate(machine: &str) -> Result<Value, String> {
                 })
                 .await?;
                 return Err(
-                    "The new key could not sign in, so the old key is still in use.".into(),
+                    "The new key could not be verified. This device signed in with the old key during cleanup.".into(),
                 );
             }
             Err(problem) => return Err(problem.text()),
@@ -251,7 +259,12 @@ async fn rotate(machine: &str) -> Result<Value, String> {
             false,
         )
         .await
-        .map_err(|problem| problem.text())?;
+        .map_err(|problem| match problem {
+            Problem::ActiveKey => {
+                "The new key signed in. Cleanup stopped because it would remove that key.".into()
+            }
+            _ => problem.text(),
+        })?;
     }
     if removed.has(&old_fingerprint) || !removed.has(&new_fingerprint) {
         return Err("The key list could not be verified. Rotate again to finish.".into());

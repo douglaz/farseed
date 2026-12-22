@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -10,7 +11,7 @@ fn key(byte: u8) -> PublicKey {
 fn run(home: &Path, step: &Access) -> Listing {
     let output = Command::new("sh")
         .arg("-c")
-        .arg(step.command().unwrap())
+        .arg(step.command(&key(1)).unwrap())
         .env("HOME", home)
         .output()
         .unwrap();
@@ -69,7 +70,7 @@ fn only_a_plain_label_is_ever_written_into_a_script() {
                 label: bad.into(),
                 fingerprint: None
             }
-            .command()
+            .command(&key(1))
             .is_err()
         );
         assert!(
@@ -77,7 +78,7 @@ fn only_a_plain_label_is_ever_written_into_a_script() {
                 label: bad.into(),
                 key: key(1)
             }
-            .command()
+            .command(&key(1))
             .is_err()
         );
     }
@@ -223,7 +224,7 @@ fn a_key_shows_its_last_sign_in_when_the_ssh_journal_can_be_read() {
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let output = Command::new("sh")
         .arg("-c")
-        .arg(Access::Read.command().unwrap())
+        .arg(Access::Read.command(&key(1)).unwrap())
         .env("HOME", &home)
         .env("PATH", path)
         .output()
@@ -252,18 +253,103 @@ fn revocation_checks_every_line_before_removing_the_active_key() {
     let current = format!("{} # farseed:phone:{}\n", own.as_str(), own.fingerprint());
     let step = Access::Revoke {
         label: "phone".into(),
-        keep: own,
+        keep: own.clone(),
     };
     for count in [1, MAX_TAGGED] {
         let original = format!("{}{current}{OTHER}", other.repeat(count));
         std::fs::write(&file, &original).unwrap();
         let exit = Command::new("sh")
-            .args(["-c", &step.command().unwrap()])
+            .args(["-c", &step.command(&own).unwrap()])
             .env("HOME", &dir)
             .status()
             .unwrap();
         assert_eq!(exit.code(), Some(4));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rotation_removal_refuses_to_remove_the_active_key_with_a_mismatched_tag() {
+    let dir = home("rotation-mismatched-tag");
+    let file = dir.join(".ssh/authorized_keys");
+    let active = key(1);
+    let abandoned = key(2);
+    let tag = format!(" # farseed:phone:{}", abandoned.fingerprint());
+    let original = format!(
+        "{}{tag}\n{}{tag}\n{OTHER}",
+        active.as_str(),
+        abandoned.as_str()
+    );
+    std::fs::write(&file, &original).unwrap();
+    let step = Access::Remove {
+        label: "phone".into(),
+        fingerprint: Some(abandoned.fingerprint()),
+    };
+    let output = Command::new("sh")
+        .args(["-c", &step.command(&active).unwrap()])
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    assert_eq!(output.status.code(), Some(4));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rotation_readback_failure_leaves_the_original_file_in_place() {
+    let dir = home("rotation-readback");
+    let file = dir.join(".ssh/authorized_keys");
+    let active = key(1);
+    let abandoned = key(2);
+    let entry =
+        |key: &PublicKey| format!("{} # farseed:phone:{}\n", key.as_str(), key.fingerprint());
+    let original = format!("{}{}{OTHER}", entry(&active), entry(&abandoned));
+    std::fs::write(&file, &original).unwrap();
+    let inode = std::fs::metadata(&file).unwrap().ino();
+    // Inject an I/O error on the candidate readback. All other operations use the real file.
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import errno
+from pathlib import Path
+import runpy
+import sys
+
+script, *args = sys.argv[1:]
+target = Path.home() / '.ssh' / 'authorized_keys'
+original = target.stat()
+
+def fail_readback(event, args):
+    if event != 'open' or args[1] != 'r':
+        return
+    path = Path(args[0])
+    if path.parent == target.parent and (path.name.startswith('.farseed-') or
+            path == target and path.stat().st_ino != original.st_ino):
+        raise OSError(errno.EIO, 'injected readback failure')
+
+sys.addaudithook(fail_readback)
+sys.argv = [script, *args]
+runpy.run_path(script, run_name='__main__')
+"#,
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/poc/devices/authorized_keys.py"
+            ),
+            "remove",
+            "phone",
+            &abandoned.fingerprint(),
+            active.as_str(),
+            MARK,
+            "64",
+        ])
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("injected readback failure"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    assert_eq!(std::fs::metadata(&file).unwrap().ino(), inode);
     let _ = std::fs::remove_dir_all(&dir);
 }
