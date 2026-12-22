@@ -10,7 +10,7 @@ import {pairCommand, parsePairingCode} from '../www/ui/pairing.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
+import {lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink, writeFile} from 'node:fs/promises';
 import {request} from 'node:https';
 import {createServer} from 'node:http';
 import {createConnection} from 'node:net';
@@ -669,18 +669,24 @@ async function pairingCode() {
   await symlink('../login-keys', keyFile);
   const authorize = line => pair(['--host', 'h', '--host-key', path, '--authorize', line], {HOME: login});
   assert.match(authorize(tagged + '\n').stderr, /exactly one tagged key line/);
+  // Pairing shares the device-key lock and edits only a regular file: a linked key file is refused untouched.
+  const viaLink = authorize(tagged);
+  assert.equal(viaLink.status, 2, viaLink.stderr);
+  assert.match(viaLink.stderr, /must be a readable file, not a link/);
+  await assert.rejects(readFile(linked), 'a refused link target is not created');
+  assert.ok((await lstat(keyFile)).isSymbolicLink(), 'the refused link remains in place');
+  await unlink(keyFile);
   const missing = authorize(tagged);
   assert.equal(missing.status, 0, missing.stderr);
-  assert.equal(await readFile(linked, 'utf8'), tagged + '\n', 'a missing symlink target receives exactly the tagged line');
+  assert.equal(await readFile(keyFile, 'utf8'), tagged + '\n', 'a missing key file receives exactly the tagged line');
   const prior = Buffer.from('# existing\r\n# last line without a newline');
-  await writeFile(linked, prior);
-  const priorMode = (await stat(linked)).mode;
+  await writeFile(keyFile, prior);
+  const priorMode = (await stat(keyFile)).mode;
   for (let attempt = 0; attempt < 2; attempt++) {
     const added = authorize(tagged);
     assert.equal(added.status, 0, added.stderr);
-    assert.deepEqual(await readFile(linked), Buffer.concat([Buffer.from(tagged + '\n'), prior]));
-    assert.equal((await stat(linked)).mode, priorMode, 'the key file keeps its mode');
-    assert.ok((await lstat(keyFile)).isSymbolicLink(), 'the key file link remains in place');
+    assert.deepEqual(await readFile(keyFile), Buffer.concat([Buffer.from(tagged + '\n'), prior]));
+    assert.equal((await stat(keyFile)).mode, priorMode, 'the key file keeps its mode');
   }
   // Behind NAT: --target names the machine on its relay, and the connector's matching flags follow on stderr.
   const behindNat = (...args) => pair(['--user', 'operator', '--host-key', path, ...args], {SSH_CONNECTION: '192.0.2.1 50000 192.0.2.2 2022'});
