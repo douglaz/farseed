@@ -25,7 +25,7 @@ const $ = name => {
   return elements.get(name);
 };
 const context = {document: {addEventListener() {}, createElement: () => ({append() {}})}, $, el: () => ({}),
-  worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}};
+  worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}, renderedReport: undefined};
 function passControls(code) {
   const declaration = code.match(/^const publisherRelay = .+;$/m)?.[0];
   assert.ok(declaration, 'expected the compiled publisher relay declaration');
@@ -139,6 +139,20 @@ if (process.argv.length > 2) {
   const render = built.slice(built.indexOf('const renderProvider ='), built.indexOf("$('provider-key-form').addEventListener"));
   vm.runInContext(passControls(built) + render + '\nthis.renderProvider = renderProvider;\n' + approval, page);
   const submit = () => $('provider-approval-form').submit({preventDefault() {}});
+  const active = {status: 'active', remaining: 1, expires: Date.now() / 1000 + 60};
+  // TRU-A2: the project route names its operator and the limits of a compiled address.
+  const projectDisclosed = when => {
+    assert.equal($('pass-mode').value, 'publisher', when + ' keeps the project route');
+    assert.equal($('provider-relay-field').hidden, true, when);
+    const notice = $('pass-operator').textContent;
+    assert.ok(notice.startsWith(expectedOperator + ' at ' + expectedUrl), when + ': ' + notice);
+    assert.match(notice, /This build includes this address\. It provides no signed continuity or withdrawal\./, when);
+    assert.match(notice, /older builds lose access to the project relay until replaced/, when);
+  };
+  const orderHeld = (held, when) => {
+    assert.equal($('pass-hold').hidden, !held, when);
+    assert.equal($('provider-order').disabled, held, when);
+  };
   $('pass-mode').value = 'publisher';
   if (scenario) {
     assert.ok(expectedUrl);
@@ -233,6 +247,53 @@ if (process.argv.length > 2) {
         assert.equal(approvals.length, 0, 'no order after consuming the last slot');
       }
       assert.equal($('pass-mode').value, 'publisher');
+    } else if (scenario === 'project-renewal') {
+      report.provider_configuration = {paid_relay: expectedUrl};
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'direct');
+      $('pass-mode').value = 'publisher';
+      $('pass-mode').change();
+      report.procurement = {phase: 'terms_changed', origin: 'https://provider.example/', machine: 'saved',
+        relay: expectedUrl, class_answer: 'no', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      projectDisclosed('terms reapproval');
+      assert.equal($('pass-mode').disabled, true);
+      const status = requests.at(-1);
+      assert.equal(status.request.url, expectedUrl);
+      page.receivePass(status.id, active);
+      page.renderProvider(report, true);
+      projectDisclosed('a later report');
+      submit();
+      assert.equal(approvals[0].approval.relay, expectedUrl);
+    } else if (scenario === 'project-handover' || scenario === 'handover-hold') {
+      // project-handover: the purchase saves its pass after unlock. handover-hold: a report carries no saved pass.
+      report.provider_configuration = scenario === 'project-handover' ? {paid_relay: null} : undefined;
+      report.provider_selection_reviewed = true;
+      report.procurement = {origin: 'https://provider.example/', selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      assert.equal($('pass-mode').value, 'publisher');
+      page.receivePass(requests.at(-1).id, active);
+      if (scenario === 'project-handover') report.provider_configuration = {paid_relay: expectedUrl};
+      report.procurement = {...purchase, relay: expectedUrl, origin: 'https://provider.example/',
+        selection: {offer: {}, image: {}, charge: {}}};
+      page.renderProvider(report, true);
+      const record = requests.at(-1);
+      assert.equal(record.request.op, 'record');
+      page.renderProvider(report, true);
+      projectDisclosed('a report during registration');
+      orderHeld(true, 'the order waits for registration');
+      page.receivePass(record.id, {status: 'recorded'});
+      const status = requests.at(-1);
+      assert.equal(status.request.op, 'status');
+      orderHeld(true, 'the order waits for fresh capacity');
+      page.renderProvider(report, true);
+      projectDisclosed('a report after registration');
+      submit();
+      assert.equal(approvals.length, 0);
+      page.receivePass(status.id, active);
+      orderHeld(false, 'fresh capacity releases the order');
+      submit();
+      assert.equal(approvals[0].approval.relay, expectedUrl);
     } else if (scenario === 'handover') {
       $('pass-mode').value = 'manual';
       $('provider-relay').value = expectedUrl;

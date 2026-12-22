@@ -3673,13 +3673,26 @@ let passTimer;
 let recordedHandover;
 let pendingHandover;
 let handoverTimer;
-let relayModeChosen = false;
+let relayRouteSet = false;
 let relayDraft;
+let capacityHold;
+let orderBlocked = true;
 let passState = {};
 const passMode = () => $('pass-mode').value;
 const projectPass = () => passMode() === 'publisher' && publisherRelay !== null;
 const paidPass = () => projectPass() || passMode() === 'direct';
 const passUrl = () => projectPass() ? publisherRelay.url : $('provider-relay').value;
+// A relay that is registering a handed-off server, or has not yet reported capacity since, takes no order.
+function approvalHeld() {
+  const purchase = renderedReport?.procurement;
+  const relay = purchase?.phase === 'terms_changed' ? purchase.relay : passUrl();
+  return Boolean(relay) && (pendingHandover?.relay === relay || paidPass() && capacityHold === relay);
+}
+function showApprovalHold() {
+  const held = approvalHeld();
+  $('pass-hold').hidden = !held;
+  $('provider-order').disabled = orderBlocked || held;
+}
 function clearPass() {
   clearTimeout(passTimer);
   passSequence++;
@@ -3707,6 +3720,7 @@ function receivePass(id, value) {
     if (value.status === 'recorded') {
       pendingHandover = undefined;
       recordedHandover = machine;
+      capacityHold = relay;
       $('pass-progress').textContent = 'The relay recorded this server. You can start setup.';
       if (passUrl() === relay) sendPass('status');
     } else {
@@ -3714,10 +3728,13 @@ function receivePass(id, value) {
       $('pass-progress').textContent = 'Waiting for relay access. A private or excluded address cannot be reached.';
       handoverTimer = setTimeout(() => recordHandover(renderedReport?.procurement), 10000);
     }
+    showApprovalHold();
     return;
   }
   if (id !== passState.id || passUrl() !== passState.url || !paidPass()) return;
   clearTimeout(passTimer);
+  if (capacityHold === passState.url) capacityHold = undefined;
+  showApprovalHold();
   let {status, terms, invoice} = value;
   const operatorMismatch = projectPass() && ['none', 'pending'].includes(status) && terms?.operator !== publisherRelay.operator;
   if (operatorMismatch) {
@@ -3769,12 +3786,14 @@ function recordHandover(purchase) {
   $('pass-progress').textContent = 'Recording the provider address with the relay…';
   worker.postMessage({relay_pass: {id, request: {url: relay, op: 'record', machine}}});
   handoverTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
+  showApprovalHold();
 }
 function showPass(quotePublisher = true) {
   $('pass-box').hidden = !paidPass();
   $('pass-missing').hidden = passMode() !== 'publisher' || projectPass();
   $('provider-relay-field').hidden = $('provider-relay').readOnly = projectPass();
   $('provider-relay-guidance').hidden = passMode() !== 'manual';
+  showApprovalHold();
   if (paidPass()) {
     const operator = projectPass() ? publisherRelay.operator + ' at ' : 'Relay operator at ';
     const locatorNotice = projectPass()
@@ -3785,7 +3804,7 @@ function showPass(quotePublisher = true) {
   }
 }
 $('pass-mode').addEventListener('change', () => {
-  relayModeChosen = true;
+  relayRouteSet = true;
   clearPass();
   if (passMode() !== 'publisher') el('m2-purchase-technical').open = true;
   showPass();
@@ -3886,12 +3905,21 @@ const renderProvider = (store, enabled) => {
     $('provider-approve-access').checked = false;
     providerReviewToken = reviewToken;
   }
+  // A saved paid pass sets the route once per unlock. Later reports keep the route in use.
+  if (store.state === 'unlocked' && !relayRouteSet && store.provider_configuration && 'paid_relay' in store.provider_configuration) {
+    relayRouteSet = true;
+    if (saved) {
+      $('pass-mode').value = 'direct';
+      $('provider-relay').value = saved;
+    }
+  }
   if (renewal) {
     if (!relayDraft) {
       relayDraft = {mode: passMode(), url: $('provider-relay').value};
       clearPass();
     }
-    $('pass-mode').value = saved === purchase.relay ? 'direct' : 'manual';
+    const project = relayDraft.mode === 'publisher' && publisherRelay !== null && purchase.relay === publisherRelay.url;
+    $('pass-mode').value = project ? 'publisher' : saved === purchase.relay ? 'direct' : 'manual';
     $('provider-machine').value = purchase.machine;
     $('provider-relay').value = purchase.relay;
     $('provider-class').value = purchase.class_answer;
@@ -4127,11 +4155,12 @@ const renderProvider = (store, enabled) => {
   history.replaceChildren();
   renderPurchaseHistory(history, store);
   const canReview = !purchase.phase || ['approved', 'registered', 'terms_changed', 'handed_off'].includes(purchase.phase);
-  $('provider-approval-form').querySelector('button[type="submit"]').textContent = purchase.phase === 'terms_changed' ? 'Approve the new terms' : 'Order server';
+  $('provider-order').textContent = purchase.phase === 'terms_changed' ? 'Approve the new terms' : 'Order server';
   const chargeNote = entered ? 'With an account this page made for you, nothing is charged until you pay its first invoice yourself, in your wallet.' : 'Nothing is charged until you pay its first invoice yourself, in your wallet.';
   $('provider-approval-note').textContent = purchase.phase === 'terms_changed' ? `This records the new terms only. Then press Create the server to order the machine. ${chargeNote}` : `Approving orders this machine from the provider now. ${chargeNote}`;
   for (const control of $('provider-selection-form').elements) control.disabled = !enabled || !canReview;
-  for (const control of $('provider-approval-form').elements) control.disabled = !enabled || (Boolean(purchase.phase) && !renewal && purchase.phase !== 'handed_off') || providerSelectionDirty || !purchase.selection;
+  orderBlocked = !enabled || (Boolean(purchase.phase) && !renewal && purchase.phase !== 'handed_off') || providerSelectionDirty || !purchase.selection;
+  for (const control of $('provider-approval-form').elements) control.disabled = orderBlocked;
   if (renewal) {
     for (const name of ['provider-machine', 'provider-relay', 'provider-class']) $(name).disabled = true;
   }
@@ -4148,11 +4177,6 @@ const renderProvider = (store, enabled) => {
   $('provider-invoice').disabled = !enabled || !canInvoice;
   if (store.state === 'unlocked') {
     if (!renewal && deployed && !saved) $('pass-mode').value = 'manual';
-    else if (!renewal && saved && !relayModeChosen && !passState.url) {
-      $('pass-mode').value = 'direct';
-      $('provider-relay').value = saved;
-      relayModeChosen = true;
-    }
     recordHandover(purchase);
     showPass(Boolean(purchase.selection || saved));
   }
@@ -4165,6 +4189,7 @@ $('provider-catalogue').addEventListener('click', () => providerRequest({action:
 $('provider-selection-form').addEventListener('input', () => {
   updateProviderResources();
   providerSelectionDirty = true; $('provider-approve-charge').checked = false;
+  orderBlocked = true;
   for (const control of $('provider-approval-form').elements) control.disabled = true;
 });
 $('provider-selection-form').addEventListener('submit', event => {
@@ -4180,7 +4205,7 @@ $('provider-approval-form').addEventListener('submit', event => {
   event.preventDefault(); if (providerSelectionDirty) return;
   const purchase = renderedReport?.procurement;
   const renewalRelay = purchase?.phase === 'terms_changed' ? purchase.relay : undefined;
-  if (pendingHandover && pendingHandover.relay === (renewalRelay ?? passUrl())) return;
+  if (approvalHeld()) return;
   if (passMode() === 'publisher' && !projectPass()) {
     $('pass-missing').hidden = false;
     return;
@@ -4823,9 +4848,10 @@ const lock = () => {
   clearPass();
   clearTimeout(handoverTimer);
   pendingHandover = undefined;
+  capacityHold = undefined;
   recordedHandover = undefined;
   relayDraft = undefined;
-  relayModeChosen = false;
+  relayRouteSet = false;
   $('pass-progress').textContent = $('pass-operator').textContent = '';
   $('pass-mode').value = deploymentUsesRelayKey || (deploymentRelay && !publisherRelay) ? 'manual' : 'publisher';
   const previous = worker;
