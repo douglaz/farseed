@@ -5,13 +5,79 @@ use std::{io::Read, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::{
     TlsConnector,
-    rustls::{ClientConfig, pki_types::ServerName},
+    rustls::{
+        CertificateError, ClientConfig, DigitallySignedStruct, Error, SignatureScheme,
+        client::{
+            Resumption,
+            danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+            verify_server_name,
+        },
+        crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature},
+        pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject},
+        server::ParsedCertificate,
+    },
 };
 
 pub trait Invoices: Send + Sync {
     async fn issue(&self, sats: u64) -> Result<(String, String), ()>;
     async fn settlement(&self, hash: &str, sats: u64) -> Result<Option<u64>, ()>;
 }
+// LND's default self-signed server certificate has CA:TRUE. Trust the
+// configured certificate as a peer pin, with name, time and handshake checks.
+#[derive(Debug)]
+struct PinnedLnd {
+    certificate: CertificateDer<'static>,
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for PinnedLnd {
+    fn verify_server_cert(
+        &self,
+        certificate: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        _: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        if certificate != &self.certificate {
+            return Err(CertificateError::UnknownIssuer.into());
+        }
+        let (_, parsed) = x509_parser::parse_x509_certificate(certificate.as_ref())
+            .map_err(|_| CertificateError::BadEncoding)?;
+        let now = i64::try_from(now.as_secs())
+            .ok()
+            .and_then(|t| x509_parser::time::ASN1Time::from_timestamp(t).ok())
+            .ok_or(CertificateError::BadEncoding)?;
+        if !parsed.validity().is_valid_at(now) {
+            return Err(CertificateError::Expired.into());
+        }
+        verify_server_name(&ParsedCertificate::try_from(certificate)?, name)?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls12_signature(message, certificate, signature, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls13_signature(message, certificate, signature, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
 pub struct Lnd {
     connector: TlsConnector,
     host: String,
@@ -29,15 +95,21 @@ impl Lnd {
         {
             return Err("invalid invoice configuration".into());
         }
-        let roots = crate::net::roots(Some(&c.certificate_file))
-            .map_err(|_| "invoice trust anchor unavailable")?;
-        let tls = ClientConfig::builder_with_provider(Arc::new(
-            tokio_rustls::rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| "invoice TLS unavailable")?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let certificate = CertificateDer::from_pem_file(&c.certificate_file)
+            .map_err(|_| "invoice certificate unavailable")?;
+        ParsedCertificate::try_from(&certificate).map_err(|_| "invalid invoice certificate")?;
+        let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+        let peer = Arc::new(PinnedLnd {
+            certificate,
+            algorithms: provider.signature_verification_algorithms,
+        });
+        let mut tls = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "invoice TLS unavailable")?
+            .dangerous()
+            .with_custom_certificate_verifier(peer)
+            .with_no_client_auth();
+        tls.resumption = Resumption::disabled();
         Ok(Self {
             connector: TlsConnector::from(Arc::new(tls)),
             host: c.lnd_host.clone(),
@@ -105,7 +177,14 @@ fn hash_of(v: &Value) -> Result<String, ()> {
 }
 impl Invoices for Lnd {
     async fn issue(&self, sats: u64) -> Result<(String, String), ()> {
-        let v=self.request("POST","/v1/invoices",json!({"value":sats.to_string(),"expiry":timing().invoice_lifetime.as_secs().to_string(),"memo":"Farseed relay pass"}).to_string()).await?;
+        let body = json!({
+            "value": sats.to_string(),
+            "expiry": timing().invoice_lifetime.as_secs().to_string(),
+            "memo": "Farseed relay pass",
+        });
+        let v = self
+            .request("POST", "/v1/invoices", body.to_string())
+            .await?;
         let invoice = v["payment_request"]
             .as_str()
             .filter(|s| {
@@ -147,5 +226,81 @@ impl Invoices for Lnd {
             Some("CANCELED") => Ok(Some(0)),
             _ => Err(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[tokio::test]
+    #[ignore = "requires a disposable regtest LND and a funded regtest wallet"]
+    async fn regtest_rest_invoice_lifecycle() {
+        let dir = PathBuf::from(std::env::var_os("FARSEED_REGTEST_LND_DIR").unwrap());
+        let mut settings = Settings {
+            operator: "Lab operator".into(),
+            price_sat: 100,
+            length_secs: 3600,
+            state_dir: dir.clone(),
+            inventory_file: dir.join("inventory"),
+            lnd_host: "127.0.0.1".into(),
+            lnd_port: std::env::var("FARSEED_REGTEST_LND_PORT")
+                .unwrap()
+                .parse()
+                .unwrap(),
+            certificate_file: dir.join("certificate.pem"),
+            macaroon_file: dir.join("receipt.pem"),
+        };
+        let lnd = Lnd::open(&settings).expect("load certificate and invoice macaroon");
+        let (hash, invoice) = lnd
+            .issue(100)
+            .await
+            .expect("create invoice through LND REST");
+        assert!(invoice.starts_with("lnbcrt"), "regtest only");
+        assert_eq!(lnd.settlement(&hash, 100).await, Ok(None));
+        assert!(lnd.settlement(&hash, 101).await.is_err());
+        assert!(lnd.settlement(&"00".repeat(32), 100).await.is_err());
+
+        let mut wallet = Command::new(dir.join("pay"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the regtest wallet");
+        wallet
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(invoice.as_bytes())
+            .unwrap();
+        assert!(
+            wallet.wait().unwrap().success(),
+            "pay the original regtest invoice"
+        );
+        assert!(matches!(lnd.settlement(&hash, 100).await, Ok(Some(at)) if at > 0));
+
+        let short = lnd
+            .request(
+                "POST",
+                "/v1/invoices",
+                json!({"value":"100","expiry":"1","memo":"Expiry check"}).to_string(),
+            )
+            .await
+            .expect("issue a short-lived invoice");
+        assert!(
+            short["payment_request"]
+                .as_str()
+                .unwrap()
+                .starts_with("lnbcrt")
+        );
+        let short_hash = hash_of(&short).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(lnd.settlement(&short_hash, 100).await, Ok(Some(0)));
+
+        settings.macaroon_file = dir.join("refused.pem");
+        let refused = Lnd::open(&settings).expect("load restricted macaroon");
+        assert!(refused.issue(100).await.is_err());
+        assert!(refused.settlement(&hash, 100).await.is_err());
     }
 }

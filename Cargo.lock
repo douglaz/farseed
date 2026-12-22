@@ -747,6 +747,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "toml",
+ "x509-parser",
 ]
 
 [[package]]

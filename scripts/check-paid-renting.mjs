@@ -48,6 +48,10 @@ context.receivePass(quote.id, pending);
 assert.ok(!$('pass-wallet').href);
 context.receivePass(messages[1].id, pending);
 assert.equal($('pass-wallet').href, 'lightning:lnbc1fixture');
+$('pass-mode').value = 'manual';
+assert.equal(context.hasRelayCoverage(url), false);
+assert.equal(context.hasRelayCoverage('wss://different.example/'), true);
+$('pass-mode').value = 'direct';
 context.clearPass();
 assert.ok(!$('pass-wallet').href);
 const purchase = {machine: 'new-server', target: {profile: 'paid-v2', relay: url}};
@@ -62,7 +66,6 @@ assert.ok(!('host' in messages[2].request));
 context.receivePass(messages[2].id, {status: 'recorded'});
 context.recordHandover(purchase);
 assert.equal(messages.length, 3);
-console.log('Paid renting controls passed');
 
 // A durable allocation changes the set of secrets the page must be checked
 // against. Even a lost invoice response needs a publication with the new stamp.
@@ -72,7 +75,7 @@ const events = [];
 const run = vm.runInNewContext('(async data => {' + branch + '})', {
   URL, AbortSignal, retirementRequested: false, pageVisible: true,
   publication_generation: () => 7n, lockWait: new AbortController(),
-  relay_pass_request: async () => { events.push('reserve'); return 'signed'; },
+  relay_pass_request: async () => { events.push('reserve'); return JSON.stringify({body: 'signed', terms}); },
   open: async () => 'updated',
   reportStore: async (report, generation) => events.push(report + generation),
   fetch: async () => { events.push('network'); throw Error(); },
@@ -80,3 +83,18 @@ const run = vm.runInNewContext('(async data => {' + branch + '})', {
 });
 await run({relay_pass: messages[1]});
 assert.deepEqual(events, ['reserve', 'updated7', 'network', 'unavailable']);
+
+// The wallet link uses the same terms the holder approved.
+const outcomes = [];
+const runReply = vm.runInNewContext('(async data => {' + branch + '})', {
+  URL, AbortSignal, TextDecoder, retirementRequested: false, pageVisible: true,
+  publication_generation: () => 7n, lockWait: new AbortController(),
+  relay_pass_request: async () => JSON.stringify({body: 'signed', terms}), open: async () => ({}), reportStore: async () => {},
+  fetch: async () => ({status: 402, body: {getReader: () => ({read: async () => ({done: true})})}}),
+  relay_pass_reply: () => JSON.stringify({...pending, terms: {...terms, operator: 'Different operator'}}),
+  postMessage: data => outcomes.push(data.relay_pass.value.status),
+});
+await runReply({relay_pass: messages[1]});
+await runReply({relay_pass: {id: quote.id, request: {url, op: 'status'}}});
+assert.deepEqual(outcomes, ['unavailable', 'unavailable']);
+console.log('Paid renting controls passed');

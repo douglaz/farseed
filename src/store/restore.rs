@@ -176,6 +176,10 @@ fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
         let id = &pass.identity;
         if Some(id) != relay_identity.as_ref()
             || !crate::poc::targets::paid_origin(&pass.relay_locator.url)
+            || pass
+                .approved_terms
+                .as_ref()
+                .is_some_and(|terms| !terms.valid())
             || hex::encode(
                 seed.relay_key(id.derivation_version, id.index)
                     .map_err(|_| INCONSISTENT)?

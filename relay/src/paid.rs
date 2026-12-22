@@ -36,6 +36,10 @@ pub struct Settings {
 }
 impl Settings {
     pub fn check(&self) -> Result<(), String> {
+        self.invoice_client().map(drop)
+    }
+
+    fn invoice_client(&self) -> Result<Lnd, String> {
         if self.operator.trim().is_empty()
             || self.operator.len() > 120
             || self.operator.chars().any(char::is_control)
@@ -46,8 +50,7 @@ impl Settings {
         {
             return Err("invalid price or pass length".into());
         }
-        Lnd::open(self)?;
-        Ok(())
+        Lnd::open(self)
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -66,15 +69,29 @@ struct Pass {
     revoked: bool,
     hosts: BTreeSet<String>,
     pending: Option<Invoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bound_invoice: Option<String>,
+}
+impl Pass {
+    fn invoice_hash(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .map(|invoice| invoice.hash.as_str())
+            .or(self.bound_invoice.as_deref())
+    }
 }
 type Book = HashMap<String, Pass>;
 struct State {
     book: Book,
+    durable: bool,
     pace: Pace,
     changes: watch::Sender<()>,
 }
 impl State {
     fn allowed(&self, key: &str, host: &str, now: u64) -> Result<u64, Refusal> {
+        if !self.durable {
+            return Err(Refusal::Pass);
+        }
         let p = self
             .book
             .get(key)
@@ -91,12 +108,11 @@ pub struct Paid<B = Lnd> {
     invoices: B,
     state: Mutex<State>,
     purchases: tokio::sync::Mutex<()>,
-    _lock: File,
+    directory: File,
 }
 impl Paid {
     pub fn open(config: &Settings) -> Result<Self, String> {
-        config.check()?;
-        Self::load(config, Lnd::open(config)?)
+        Self::load(config, config.invoice_client()?)
             .map_err(|_| "pass storage unavailable, invalid or already in use".into())
     }
 }
@@ -113,10 +129,13 @@ impl<B: Invoices> Paid<B> {
         } else {
             HashMap::new()
         };
+        let mut invoices_seen = BTreeSet::new();
         for (key, p) in &book {
             if crate::config::public_key(key).is_err()
                 || p.hosts.len() > timing().max_destinations
                 || p.hosts.iter().any(|h| !policy::canonical(h))
+                || p.invoice_hash()
+                    .is_some_and(|hash| !invoices_seen.insert(hash))
             {
                 return Err(());
             }
@@ -126,14 +145,16 @@ impl<B: Invoices> Paid<B> {
             invoices,
             state: Mutex::new(State {
                 book,
+                durable: true,
                 pace: Pace::new(restart),
                 changes: watch::channel(()).0,
             }),
             purchases: tokio::sync::Mutex::new(()),
-            _lock: lock,
+            directory: lock,
         };
         if !restart {
-            paid.save(&Book::new())?
+            paid.save(&Book::new())?;
+            paid.directory.sync_all().map_err(|_| ())?;
         }
         Ok(paid)
     }
@@ -159,13 +180,25 @@ impl<B: Invoices> Paid<B> {
         edit: impl FnOnce(Option<Pass>) -> Result<Pass, ()>,
     ) -> Result<Pass, ()> {
         let mut state = self.state.lock().unwrap();
+        if !state.durable {
+            return Err(());
+        }
         let mut next = state.book.clone();
         let pass = edit(next.remove(key))?;
+        if let Some(hash) = pass.invoice_hash()
+            && next
+                .values()
+                .any(|other| other.invoice_hash() == Some(hash))
+        {
+            return Err(());
+        }
         next.insert(key.into(), pass.clone());
         self.save(&next)?;
         state.book = next;
+        let durable = self.directory.sync_all().map_err(|_| ());
+        state.durable = durable.is_ok();
         state.changes.send_replace(());
-        self._lock.sync_all().map_err(|_| ())?;
+        durable?;
         Ok(pass)
     }
     pub async fn reconcile(&self) {
@@ -194,7 +227,13 @@ impl<B: Invoices> Paid<B> {
     }
     async fn purchase(&self, key: &str, buy: bool) -> Result<(u16, Value), ()> {
         let _guard = self.purchases.lock().await;
-        let existing = self.state.lock().unwrap().book.get(key).cloned();
+        let existing = {
+            let state = self.state.lock().unwrap();
+            if !state.durable {
+                return Err(());
+            }
+            state.book.get(key).cloned()
+        };
         let mut p = if let Some(p) = existing {
             p
         } else {
@@ -220,6 +259,7 @@ impl<B: Invoices> Paid<B> {
                     hosts: BTreeSet::new(),
                     expires: 0,
                     revoked: false,
+                    bound_invoice: None,
                     pending: Some(Invoice {
                         operator: self.config.operator.clone(),
                         hash,
@@ -232,6 +272,9 @@ impl<B: Invoices> Paid<B> {
         };
         if let Some(i) = &p.pending {
             let Some(at) = self.invoices.settlement(&i.hash, i.sats).await? else {
+                if p.revoked {
+                    return Ok((200, json!({"status":"revoked"})));
+                }
                 return Ok((
                     402,
                     json!({"status":"pending","id":i.hash,"invoice":i.invoice,"terms":{"operator":i.operator,"price_sat":i.sats,"length_secs":i.length,"max_destinations":timing().max_destinations}}),
@@ -240,6 +283,7 @@ impl<B: Invoices> Paid<B> {
             p = self.update(key, |p| {
                 let mut p = p.ok_or(())?;
                 p.pending = None;
+                p.bound_invoice = Some(i.hash.clone());
                 p.expires = if at == 0 {
                     0
                 } else {
@@ -278,7 +322,7 @@ impl<B: Invoices> Paid<B> {
             }
             [_, op] if op == "revoke" => {
                 self.update(&key, |p| {
-                    let mut p = p.ok_or(())?;
+                    let mut p = p.filter(|p| p.pending.is_none()).ok_or(())?;
                     p.revoked = true;
                     Ok(p)
                 })?;
@@ -311,6 +355,9 @@ impl<B: Invoices> Paid<B> {
     }
     pub async fn http(&self, stream: &mut Box<dyn Io>, url: &str, head: &[u8]) {
         let result = async {
+            if head.starts_with(b"GET /pass HTTP/1.1\r\n") {
+                return Ok((200, json!({"status":"none","terms":self.terms()})));
+            }
             let offset = head.windows(4).position(|w| w == b"\r\n\r\n").ok_or(())? + 4;
             let headers = std::str::from_utf8(&head[..offset]).map_err(|_| ())?;
             let mut lengths = headers

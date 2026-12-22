@@ -3665,6 +3665,7 @@ const renderPurchaseHistory = (parent, store) => {
 // The page chooses and displays terms. Only the worker can sign a pass action.
 let passSequence = 0;
 let passTimer;
+let recordedHandover;
 let passState = {};
 const passMode = () => $('pass-mode').value;
 const passUrl = () => $('provider-relay').value;
@@ -3715,6 +3716,7 @@ function receivePass(id, value) {
   } else if (status === 'recorded') {
     output.textContent = 'The relay recorded this server. You can start setup.';
     $('pass-progress').textContent = output.textContent;
+    recordedHandover = passState.machine;
   } else if (status === 'unavailable') {
     output.textContent = 'The relay did not confirm this step. Check its address and retry before paying again.';
     if (op === 'record') {
@@ -3726,9 +3728,15 @@ function receivePass(id, value) {
     output.textContent = 'This pass is full, expired or revoked. Do not pay an old invoice.';
   }
 }
+function hasRelayCoverage(savedRelay) {
+  if (passMode() === 'manual' && passUrl() !== savedRelay) return true;
+  if (passMode() === 'publisher') return false;
+  return passState.url === passUrl() && passState.status === 'active'
+    && !passState.busy && passState.expires * 1000 > Date.now();
+}
 function recordHandover(purchase) {
   if (purchase?.phase !== 'handed_off' || purchase.target?.profile !== 'paid-v2' || passState.busy) return;
-  if (passState.status === 'recorded' && passState.machine === purchase.machine) return;
+  if (recordedHandover === purchase.machine) return;
   $('provider-relay').value = purchase.target.relay;
   $('pass-mode').value = 'direct';
   passState.machine = purchase.machine;
@@ -4131,8 +4139,9 @@ $('provider-approval-form').addEventListener('submit', event => {
     $('pass-missing').hidden = false;
     return;
   }
-  if (passMode() === 'direct' && (passState.url !== passUrl() || passState.status !== 'active'
-      || passState.expires * 1000 <= Date.now())) {
+  if (!hasRelayCoverage(renderedReport?.provider_configuration?.paid_relay)) {
+    $('pass-mode').value = 'direct';
+    showPass();
     if (!passState.busy) sendPass('status');
     return;
   }
@@ -4766,6 +4775,7 @@ el('m10-reload').addEventListener('click', () => location.reload());
 const RETIRE_EXPLANATION_MS = 5000;
 const lock = () => {
   clearPass();
+  recordedHandover = undefined;
   $('pass-progress').textContent = $('pass-operator').textContent = '';
   $('pass-mode').value = deploymentRelay ? 'manual' : 'publisher';
   const previous = worker;

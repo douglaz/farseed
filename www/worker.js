@@ -515,7 +515,7 @@ onmessage = async ({ data: envelope }) => {
       if (!current() || !Number.isSafeInteger(id)) return;
       const origin = new URL(request.url);
       if (origin.protocol !== 'wss:' || origin.origin + '/' !== request.url) throw Error();
-      const body = await relay_pass_request(JSON.stringify(request));
+      const {body, terms} = JSON.parse(await relay_pass_request(JSON.stringify(request)));
       // Reserving a pass changes the holdings stamp even if the network fails.
       if (request.op === 'buy' && current()) await reportStore(await open(), generation, '', 'machine');
       if (!current()) return;
@@ -530,8 +530,8 @@ onmessage = async ({ data: envelope }) => {
         const {done, value} = await reader.read();
         if (done) {
           const result = JSON.parse(relay_pass_reply(response.status, text + decoder.decode()));
-          if (request.op === 'buy' && result.invoice && ['price_sat', 'length_secs', 'max_destinations']
-            .some(k => request.terms[k] !== result.terms[k])) throw Error();
+          if (result.invoice && (!terms || Object.keys(terms).some(k => terms[k] !== result.terms[k])))
+            throw Error();
           reply(result);
           return;
         }

@@ -1551,16 +1551,25 @@ impl<S: Storage> Store<S> {
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(crate) async fn reserve_paid_pass(&mut self, url: &str) -> Result<(), String> {
+    pub(crate) async fn reserve_paid_pass(
+        &mut self,
+        url: &str,
+        terms: &allocation::PaidTerms,
+    ) -> Result<(), String> {
+        if !terms.valid() {
+            return Err("Invalid relay terms.".into());
+        }
         if self.deployment_relay.is_some() || !crate::poc::targets::paid_origin(url) {
             return Err("A paid relay needs its own key and a secure origin.".into());
         }
         if let Some(pass) = &self.allocation().paid_pass {
-            return if pass.relay_locator.url == url {
-                Ok(())
-            } else {
-                Err("This pass belongs to another relay.".into())
-            };
+            if pass.relay_locator.url != url {
+                return Err("This pass belongs to another relay.".into());
+            }
+            if pass.approved_terms.as_ref() != Some(terms) {
+                return Err("The saved purchase has different relay terms.".into());
+            }
+            return Ok(());
         }
         let identity = self
             .allocation()
@@ -1578,6 +1587,7 @@ impl<S: Storage> Store<S> {
                 identity,
                 relay_locator: allocation::DirectLocator { url: url.into() },
                 public_key,
+                approved_terms: Some(terms.clone()),
             },
         )))
         .await
@@ -5085,14 +5095,25 @@ mod tests {
         let phrase = "a dedicated test phrase";
         let (storage, mut s) = store(phrase, 0);
         let url = "wss://relay.example/";
-        assert!(block_on(s.reserve_paid_pass(url)).is_err());
+        let terms = allocation::PaidTerms {
+            operator: "Example operator".into(),
+            price_sat: 100,
+            length_secs: 3600,
+            max_destinations: 4,
+        };
+        assert!(block_on(s.reserve_paid_pass(url, &terms)).is_err());
         block_on(s.seed_backup(allocation::Completion::Skipped)).unwrap();
-        block_on(s.reserve_paid_pass(url)).unwrap();
+        block_on(s.reserve_paid_pass(url, &terms)).unwrap();
         let pk = s.relay_key().unwrap().public_key();
         drop(s);
         let mut s = block_on(unlock(storage, &kdf(), pass(phrase))).unwrap();
-        block_on(s.reserve_paid_pass(url)).unwrap();
-        assert!(block_on(s.reserve_paid_pass("wss://other.example/")).is_err());
+        block_on(s.reserve_paid_pass(url, &terms)).unwrap();
+        assert!(block_on(s.reserve_paid_pass("wss://other.example/", &terms)).is_err());
+        let different = allocation::PaidTerms {
+            price_sat: 200,
+            ..terms.clone()
+        };
+        assert!(block_on(s.reserve_paid_pass(url, &different)).is_err());
         assert_eq!(s.allocation().next_unused().passes, 1);
         assert_eq!(s.relay_key().unwrap().public_key(), pk);
         assert_eq!(

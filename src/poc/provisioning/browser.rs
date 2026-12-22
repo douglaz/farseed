@@ -17,7 +17,7 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
     struct Request {
         url: String,
         op: String,
-        terms: Option<Terms>,
+        terms: Option<crate::allocation::PaidTerms>,
         machine: Option<String>,
     }
     let request: Request = serde_json::from_str(&input).map_err(|_| "Invalid relay action.")?;
@@ -37,11 +37,10 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
     let tag = match request.op.as_str() {
         "buy" => {
             let terms = request.terms.ok_or("Review the relay terms first.")?;
-            terms.check()?;
-            store.reserve_paid_pass(&url).await?;
+            store.reserve_paid_pass(&url, &terms).await?;
             json!(["pass", "buy", json!(terms).to_string()])
         }
-        "status" if store.allocation().paid_pass.is_none() => return Ok(String::new()),
+        "status" if store.allocation().paid_pass.is_none() => return Ok("{}".into()),
         "status" => json!(["pass", "status"]),
         "revoke" => json!(["pass", "revoke"]),
         "record" => {
@@ -77,31 +76,7 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
     if event["pubkey"] != pass.public_key {
         return Err("Unexpected relay identity.".into());
     }
-    Ok(event.to_string())
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Terms {
-    operator: String,
-    price_sat: u64,
-    length_secs: u32,
-    max_destinations: u32,
-}
-impl Terms {
-    fn check(&self) -> Result<(), JsValue> {
-        if self.operator.trim().is_empty()
-            || self.operator.len() > 120
-            || self.operator.chars().any(char::is_control)
-            || self.price_sat == 0
-            || self.price_sat > 2_100_000_000_000_000
-            || self.length_secs == 0
-            || self.max_destinations == 0
-        {
-            return Err("Invalid relay terms.".into());
-        }
-        Ok(())
-    }
+    Ok(json!({"body":event.to_string(),"terms":pass.approved_terms}).to_string())
 }
 
 #[wasm_bindgen]
@@ -111,8 +86,11 @@ pub fn relay_pass_reply(status: u16, input: String) -> Result<String, JsValue> {
     let state = v["status"].as_str().ok_or(bad)?;
     let result = match (status, state) {
         (200, "none") | (402, "pending") => {
-            let terms: Terms = serde_json::from_value(v["terms"].clone()).map_err(|_| bad)?;
-            terms.check()?;
+            let terms: crate::allocation::PaidTerms =
+                serde_json::from_value(v["terms"].clone()).map_err(|_| bad)?;
+            if !terms.valid() {
+                return Err(bad.into());
+            }
             if status == 402 {
                 let payment = json!({"id":v["id"],"data":{"lightning":v["invoice"]}});
                 let invoice = lnvps::lightning_invoice_terms(&payment).ok_or(bad)?;

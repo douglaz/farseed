@@ -38,7 +38,9 @@ one full pacing window. A crash or storage loss can interrupt service.
 
 Mount a browser-trusted full certificate chain, its owner-only private key, the LND
 REST server certificate and a binary, owner-only macaroon limited to creating and
-looking up invoices. Give the node a dedicated HTTPS endpoint. Keep credentials
+looking up invoices. The file must contain the exact LND REST certificate. If
+LND rotates it, replace the configured pin before restarting the relay. Give
+the node a dedicated HTTPS endpoint. Keep credentials
 out of environment variables, images, shell arguments and logs. Set the public operator name, the price in
 whole sats and the duration in seconds before offering a pass.
 
@@ -67,6 +69,6 @@ The three tags are the exact relay origin, challenge `pass-control-v1` and a
 `pass` tag with operation `status`, `buy`, `record` or `revoke`. Buy adds
 the compact terms JSON in lexical field order. Record adds the canonical host.
 Operations are idempotent for one key. A pending purchase returns HTTP 402.
-Only settlement reported by the configured node starts the clock. Revocation
-is permanent and terminates active sessions. The control exchange never takes
+Only settlement reported by the configured node starts the clock. A pending
+invoice cannot be revoked as a pass. Revocation is permanent and terminates active sessions. The control exchange never takes
 a wallet preimage or a bearer token.

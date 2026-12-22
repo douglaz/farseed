@@ -47,11 +47,28 @@ async fn purchase_refusals_and_revocation() {
     assert_eq!(quote["terms"]["operator"], "Example operator");
     assert_eq!(quote["terms"], relay.terms());
     assert_eq!(allowed(HOST), Err(Refusal::Pass));
+    assert!(
+        relay
+            .action(URL, sign(vec!["pass", "revoke"]))
+            .await
+            .is_err()
+    );
+    assert_eq!(relay.action(URL, buy.clone()).await.unwrap().1, quote);
     let record = sign(vec!["pass", "record", HOST]);
     assert!(relay.action(URL, record.clone()).await.is_err());
     relay.invoices.0.store(true, Ordering::Relaxed);
     assert_eq!(relay.action(URL, buy).await.unwrap().1["status"], "active");
     assert_eq!(allowed(HOST), Err(Refusal::Destination));
+    let second = auth::Secret::generate();
+    assert!(
+        relay
+            .action(
+                URL,
+                second.auth(URL, "pass-control-v1", vec!["pass", "buy", &terms])
+            )
+            .await
+            .is_err()
+    );
     let mut invalid = record.clone();
     invalid["sig"] = Value::Null;
     assert!(relay.action(URL, invalid.clone()).await.is_err());
@@ -74,17 +91,42 @@ async fn purchase_refusals_and_revocation() {
         relay.state.lock().unwrap().allowed(&pk, HOST, expires),
         Err(Refusal::Pass)
     );
-    assert_eq!(allowed("8.8.4.4"), Err(Refusal::Destination));
-    let stop = relay.terminated(&pk, HOST);
-    tokio::pin!(stop);
-    tokio::select! {_=&mut stop=>panic!("live pass stopped"),_=tokio::task::yield_now()=>{}}
-    relay
-        .action(URL, sign(vec!["pass", "revoke"]))
-        .await
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(1), stop)
-        .await
-        .unwrap();
+    {
+        let stop = relay.terminated(&pk, HOST);
+        tokio::pin!(stop);
+        tokio::select! {_=&mut stop=>panic!("live pass stopped"),_=tokio::task::yield_now()=>{}}
+        relay
+            .action(URL, sign(vec!["pass", "revoke"]))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), stop)
+            .await
+            .unwrap();
+    }
     assert_eq!(allowed(HOST), Err(Refusal::Pass));
+    assert!(relay.action(URL, record.clone()).await.is_err());
+    drop(relay);
+    // An interrupted replacement is not authoritative. Reopen the last commit.
+    std::fs::write(dir.join("passes.new"), "{").unwrap();
+    let relay = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
+    assert_eq!(
+        relay
+            .action(URL, sign(vec!["pass", "status"]))
+            .await
+            .unwrap()
+            .1["status"],
+        "revoked"
+    );
     assert!(relay.action(URL, record).await.is_err());
+    assert_eq!(
+        relay
+            .state
+            .lock()
+            .unwrap()
+            .pace
+            .start(HOST, tokio::time::Instant::now()),
+        Err(Refusal::Pace)
+    );
+    drop(relay);
+    std::fs::remove_dir_all(dir).unwrap();
 }

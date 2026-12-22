@@ -13,5 +13,6 @@ state_dir = "state"
 inventory_file = "inventory.json"
 lnd_host = "invoices.example.org"
 lnd_port = 443
+# Exact certificate presented by the REST endpoint. Update the pin on rotation.
 certificate_file = "lnd.pem"
 macaroon_file = "invoices.macaroon"

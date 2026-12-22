@@ -116,7 +116,30 @@ pub struct PaidPass {
     pub identity: Identity,
     pub relay_locator: DirectLocator,
     pub public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_terms: Option<PaidTerms>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaidTerms {
+    pub operator: String,
+    pub price_sat: u64,
+    pub length_secs: u32,
+    pub max_destinations: u32,
+}
+
+impl PaidTerms {
+    pub(crate) fn valid(&self) -> bool {
+        !self.operator.trim().is_empty()
+            && self.operator.len() <= 120
+            && !self.operator.chars().any(char::is_control)
+            && (1..=2_100_000_000_000_000).contains(&self.price_sat)
+            && self.length_secs != 0
+            && self.max_destinations != 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectLocator {

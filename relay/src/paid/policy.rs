@@ -66,7 +66,8 @@ fn in_range(ip: IpAddr, range: &str) -> Option<bool> {
         (IpAddr::V6(n), IpAddr::V6(i)) if (1..=128).contains(&bits) => {
             Some((u128::from(n) ^ u128::from(i)) >> (128 - bits) == 0)
         }
-        (IpAddr::V6(_), IpAddr::V4(_)) | (IpAddr::V4(_), IpAddr::V6(_)) => Some(false),
+        (IpAddr::V6(_), IpAddr::V4(_)) if (1..=128).contains(&bits) => Some(false),
+        (IpAddr::V4(_), IpAddr::V6(_)) if (1..=32).contains(&bits) => Some(false),
         _ => None,
     }
 }
@@ -123,7 +124,7 @@ impl Inventory {
             && !self.own.is_empty()
             && !self.environment.is_empty()
             && public(ip)
-            && !self.own.contains(&ip)
+            && !self.own.iter().any(|own| own.to_canonical() == ip)
             && self
                 .environment
                 .iter()
@@ -244,14 +245,20 @@ mod tests {
             assert!(!canonical(name), "{name}")
         }
         assert!(!inv.permits(allowed, 10));
+        inv.environment.push("2001:db8::/129".into());
+        assert!(!inv.permits(allowed, 9));
+        inv.environment.pop();
+        let mapped = std::net::Ipv4Addr::new(8, 8, 8, 8).to_ipv6_mapped();
+        inv.own.push(mapped.into());
+        assert!(!inv.permits(allowed, 9));
         inv.own.clear();
         assert!(!inv.permits(allowed, 9));
     }
     #[test]
     fn window_and_spacing() {
         let mut p = Pace::new(true);
+        assert_eq!(p.start("a", Instant::now()), Err(Refusal::Pace));
         let t = p.ready;
-        assert_eq!(p.start("a", t - Duration::from_secs(1)), Err(Refusal::Pace));
         for i in 0..timing().window_cap {
             let now = t + timing().min_spacing * i as u32;
             p.start("a", now).unwrap();
