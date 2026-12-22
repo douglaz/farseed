@@ -1017,6 +1017,53 @@ const scenarios = {
     check(document.body.dataset.screen === 'installing' && q('#m2-plan-approvals').textContent === 'machine-b', 'open work on a removed server is shown');
   },
 
+  // A server removed from the list keeps a removal an earlier version saved for it: Devices lists
+  // it, Show devices reads it with no Revoke there, and the vault's next report clears it.
+  hiddenDevices({q, send, base, expect, check, tap, message, posted, visible, pin}) {
+    const report = {...base(), revocations: {'machine-b': ['old-phone']}, poc_targets: [
+      {machine: 'machine-a', host: '192.0.2.1', port: 22, user: 'farseed', pin: pin('A')},
+      {machine: 'machine-b', host: '192.0.2.2', port: 22, user: 'farseed', pin: pin('B')}]};
+    localStorage.setItem('farseed-servers', JSON.stringify({vault: 'A'.repeat(22), removed: ['machine-b']}));
+    send(report);
+    expect('home', 'one server removed from the list');
+    check(!q('[data-machine-name="machine-b"]'), 'machine-b is not listed on Home');
+    tap('#m4-vault-options summary');
+    expect('home', 'vault settings');
+    const server = name => q(`[data-device-server="${name}"]`);
+    check(visible(server('machine-b')) && server('machine-b').textContent.includes('Removed from your list')
+      && server('machine-b').textContent.includes('old-phone: a removal an earlier version saved for later')
+      && server('machine-b').textContent.includes('put this server back in your list'), 'Devices lists the removed server with its saved removal');
+    // Each read is answered as the worker answers: a health read of a listed server first, which
+    // releases a key read held behind it, then each server's key list, read just now.
+    const answer = (settled, unsettled) => {
+      for (const asked of posted().map(item => (item?.request ?? item)?.server_health).filter(item => item && !item.unit)) {
+        message({server_health: {request: asked.request, generation: '1', machine: asked.machine, health: {checked_utc: Math.floor(Date.now() / 1000),
+          state: 'read', load1: 0, cores: 2, mem_total: 2048, mem_available: 1024, disk_total: 1000, disk_available: 500, uptime_secs: 7200, units: [], failed_units: []}}});
+      }
+      const asks = posted().map(item => (item?.request ?? item)?.devices).filter(item => item?.ask?.kind === 'keys');
+      for (const {ask, request} of asks) {
+        message({devices: {kind: 'keys', request, generation: '1', settled, keys: {machine: ask.machine, untagged: 1, untagged_sha256: 'e'.repeat(64),
+          tagged: [{label: 'phone-b', fingerprint: pin('C'), matches: true, this_device: false, last_signin: null}],
+          this_label: 'device-abcdef', this_fingerprint: pin('D'), unsettled: ask.machine === 'machine-b' ? unsettled : null}}});
+      }
+      posted().splice(0);
+      return asks.map(({ask}) => ask.machine).sort().join();
+    };
+    tap('#m12-devices-check');
+    check(answer(false, 'This read found no line under old-phone, but the vault could not record that, so it is still listed. Show devices again to clear it.')
+      === 'machine-a,machine-b', 'Show devices reads the removed server too');
+    expect('home', 'keys read, the removal not recorded');
+    check(server('machine-b').textContent.includes('the vault could not record that') && server('machine-b').textContent.includes('old-phone: a removal'),
+      'a removal the vault could not record stays listed, with the reason');
+    check(server('machine-b').querySelector('[data-device-label="phone-b"]') && !server('machine-b').querySelector('[data-revoke]')
+      && server('machine-a').querySelector('[data-revoke="phone-b"]'), 'the removed server is read only');
+    tap('#m12-devices-check');
+    check(answer(true, null) === 'machine-a,machine-b', 'Show devices reads both again');
+    send({...report, revocations: undefined});
+    expect('home', 'the removal settled');
+    check(!server('machine-b') && visible(server('machine-a')), 'once settled, the removed server leaves Devices');
+  },
+
   // The storage warning, the recovery phrase shown again, App Lock and unlock, with no dead end.
   async recovery({typedEntry, q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, settled, pin}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')], seed_backup_completion: 'skipped',

@@ -1298,10 +1298,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // An edit the server did not confirm is never sent again; the key list read afterwards is shown.
   const unconfirmed = done => `may have been ${done}, but the server did not confirm it, so it was not sent again. Check its devices before you try again`;
   const devicesBusy = name => [...deviceRequests.values()].some(item => !name || item.machine === name || signsIn(item.kind) && !item.machine);
-  // A revocation removes only the Farseed lines shown; keys under the label it did not show stay.
-  const revoked = (label, others) => Number.isInteger(others) && others > 0
-    ? `the Farseed lines shown were removed. ${others === 1 ? 'Another key' : `${others} other keys`} under ${label} ${others === 1 ? 'is' : 'are'} still on this server and ${others === 1 ? 'was' : 'were'} left as ${others === 1 ? 'it was' : 'they were'}; show devices to review ${others === 1 ? 'it' : 'them'}`
-    : 'removed the Farseed lines shown';
+  // A revocation removes only the Farseed lines shown; keys under the label it did not show stay,
+  // each named by the key the line holds.
+  const revoked = (label, left) => {
+    if (!Array.isArray(left) || !left.length) return 'removed the Farseed lines shown';
+    const one = left.length === 1;
+    const named = left.map(line => line.matches ? line.fingerprint : `${line.key ?? 'a key that is not Ed25519'}, whose tag names ${line.fingerprint}`).join('; ');
+    return `the Farseed lines shown were removed. ${one ? 'Another key' : `${left.length} other keys`} under ${label} ${one ? 'is' : 'are'} still on this server and ${one ? 'was' : 'were'} left as ${one ? 'it was' : 'they were'}: ${named}`;
+  };
+  // A server removed from the list stays in the vault, with any removal 1.0.0 saved for it. While
+  // one waits, Devices lists that server and Show devices reads it, but nothing is revoked there.
+  const devicesListed = name => !removed(name) || Boolean(report.revocations?.[name]?.length);
   const said = (data, fallback) => typeof data.error === 'string' && data.error.length < 300 ? data.error : fallback;
   function receiveDevices(data) {
     const asked = deviceRequests.get(data.request);
@@ -1337,7 +1344,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       for (const server of data.servers ?? []) if (server.keys) deviceViews.set(server.machine, server.keys);
     } else if (asked.kind === 'revoke') {
       id('m12-devices-status').textContent = data.error ? data.error
-        : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? revoked(data.revoked, server.others_left) : server.uncertain ? unconfirmed('removed') : server.refused}`).join(' · ');
+        : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? revoked(data.revoked, server.left) : server.uncertain ? unconfirmed('removed') : server.refused}`).join(' · ');
       for (const server of data.servers ?? []) if (server.keys) deviceViews.set(server.machine, server.keys);
     } else if (asked.kind === 'preview') {
       requestList = data.preview ? {servers: data.preview, list: asked.list} : {error: said(data, 'This server list could not be read.')};
@@ -1422,8 +1429,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const label = Object.values(Object.fromEntries(deviceViews)).find(view => view?.this_label)?.this_label;
     id('m12-devices-this').textContent = label ? `This device is named ${label} on your servers.` : 'Show devices to see which devices can sign in to each server.';
     id('m12-devices-check').disabled = !ready || devicesBusy() || !targets().length;
-    const rows = targets().filter(server => !removed(server.machine)).map(server => {
+    const rows = targets().filter(server => devicesListed(server.machine)).map(server => {
       const name = server.machine;
+      const hidden = removed(name);
       const section = document.createElement('section');
       section.className = 'device-server';
       section.dataset.deviceServer = name;
@@ -1431,12 +1439,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const view = deviceViews.get(name);
       const items = document.createElement('ul');
       items.className = 'tool-status';
+      if (hidden) appendText(items, 'li', 'Removed from your list. It is shown here until the removal below is cleared; Show devices reads it and changes nothing.');
       if (view?.error) appendText(items, 'li', view.error);
       for (const line of view?.tagged ?? []) {
         const signin = typeof line.last_signin === 'string' && /^[0-9T:+-]{1,32}$/.test(line.last_signin) ? line.last_signin : 'Not available';
         const row = appendText(items, 'li', `${line.label}${line.this_device ? ' · This device' : ''} · ${line.fingerprint}${line.matches ? '' : ' · key does not match its tag'} · Last sign-in: ${signin}`);
         row.dataset.deviceLabel = line.label;
-        if (!line.this_device && line.label !== view.this_label) {
+        if (!hidden && !line.this_device && line.label !== view.this_label) {
           const revoke = document.createElement('button');
           revoke.type = 'button';
           revoke.textContent = `Revoke ${line.label}`;
@@ -1444,8 +1453,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           revoke.disabled = devicesBusy();
           revoke.addEventListener('click', () => {
             if (devicesBusy()) return;
-            // Only this server, and only the keys shown here under the label.
-            const fingerprints = view.tagged.filter(shown => shown.label === line.label).map(shown => shown.fingerprint);
+            // Only this server, and only the keys shown here under the label, named by the key each
+            // line holds: the identity the edit selects by and the result is confirmed by.
+            const fingerprints = view.tagged.filter(shown => shown.label === line.label && shown.key).map(shown => shown.key);
             askDevices({kind: 'revoke', label: line.label, machine: name, fingerprints});
             render();
           });
@@ -1453,9 +1463,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         }
       }
       if (view && !view.error) appendText(items, 'li', `${view.untagged} other line${view.untagged === 1 ? '' : 's'} in authorized_keys, left untouched`);
+      if (typeof view?.unsettled === 'string') appendText(items, 'li', view.unsettled);
       // Saved by 1.0.0 for a server that did not answer. It names no keys, so it never runs; a
       // read of the server that shows no line under the label settles it.
-      for (const pending of report.revocations?.[name] ?? []) appendText(items, 'li', `${pending}: a removal an earlier version saved for later. It never runs by itself. Revoke the ${pending} keys shown on this server from their rows; once Show devices finds none here, this entry is cleared.`);
+      for (const pending of report.revocations?.[name] ?? []) appendText(items, 'li', `${pending}: a removal an earlier version saved for later. It never runs by itself. ${hidden
+        ? `To revoke the ${pending} keys here, put this server back in your list from Vault settings`
+        : `Revoke the ${pending} keys shown on this server from their rows`}; once Show devices finds none here, this entry is cleared.`);
       const sessions = (report.sessions ?? []).filter(session => session.bound_set?.includes(name));
       for (const session of sessions.slice(-3)) {
         const state = ['ended', 'running'].includes(session.session_state) ? session.session_state : 'waiting';
@@ -1498,7 +1511,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   id('m12-devices-check').addEventListener('click', () => {
     if (!ready || devicesBusy()) return;
-    for (const server of targets()) if (!removed(server.machine)) askDevices({kind: 'keys', machine: server.machine}, server.machine);
+    for (const server of targets()) if (devicesListed(server.machine)) askDevices({kind: 'keys', machine: server.machine}, server.machine);
     render();
   });
   id('m12-add-check').addEventListener('click', () => {

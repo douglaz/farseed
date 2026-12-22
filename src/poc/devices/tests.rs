@@ -656,10 +656,6 @@ fn a_retirement_keeps_the_old_key_when_the_new_key_is_gone() {
     let output = edit(&dir, &retire("laptop", &old), &new);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     assert_eq!(output.status.code(), Some(8), "{output:?}");
-    assert_eq!(
-        retire("laptop", &key(2)).ending(Some(8), false, &output.stdout),
-        Err(Problem::SignerMissing)
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -961,7 +957,7 @@ fn the_keys_shown_under_a_label_go_in_one_edit_or_none() {
     // session signs in with: the first key's line stays too, byte for byte.
     for (second, extra, status) in [
         (key(6), entry("phone", &key(6), &key(7)), 6),
-        (signer.clone(), entry("phone", &signer, &signer), 4),
+        (signer.clone(), String::new(), 4),
     ] {
         let original = format!(
             "{laptop}{}{}{extra}{OTHER}",

@@ -1,6 +1,7 @@
 use super::*;
 use crate::jobs::Elevation;
 use crate::poc::completion::Read;
+use crate::store::Fault;
 use crate::store::poc_targets::Enrollment;
 
 struct Fixed;
@@ -349,12 +350,60 @@ fn a_read_that_shows_no_line_under_a_label_settles_its_removal_from_1_0() {
         .as_bytes(),
     )
     .unwrap();
-    assert!(block_on(store.revocations_settle("machine-a", &listing)).unwrap());
-    assert!(!block_on(store.revocations_settle("machine-a", &listing)).unwrap());
+    let none: [String; 0] = [];
+    assert_eq!(
+        block_on(store.revocations_settle("machine-a", &listing)),
+        (true, none.to_vec())
+    );
+    assert_eq!(
+        block_on(store.revocations_settle("machine-a", &listing)),
+        (false, none.to_vec())
+    );
     let mut store = reopen(&store).unwrap();
     assert_eq!(store.revocations_view()["machine-a"], ["phone"]);
-    assert!(block_on(store.revocations_settle("machine-a", &clean())).unwrap());
+    assert!(block_on(store.revocations_settle("machine-a", &clean())).0);
     assert!(reopen(&store).unwrap().revocations_view().is_empty());
+}
+
+#[test]
+fn a_removal_that_cannot_be_recorded_leaves_the_others_settled_and_is_named() {
+    let mut seeded = paired();
+    for label in ["laptop", "phone"] {
+        let pending = serde_json::from_value(
+            serde_json::json!({"kind": "revoke_pending", "machine": "machine-a", "label": label}),
+        )
+        .unwrap();
+        block_on(seeded.commit(&Event::Devices(pending))).unwrap();
+    }
+    // The storage operations one recorded settlement takes, counted on a copy whose read still
+    // shows a line under `phone`.
+    let phone = PublicKey::from_bytes(&[5; 32]);
+    let listing = crate::poc::devices::parse(
+        format!(
+            "farseed-access untagged 0 {}\nfarseed-access tagged {} # farseed:phone:{}\nfarseed-access end 1\n",
+            clean().untagged_sha256,
+            phone.as_str(),
+            phone.fingerprint()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut measured = reopen(&seeded).unwrap();
+    measured.storage.fault(Fault::Fail(usize::MAX));
+    assert!(block_on(measured.revocations_settle("machine-a", &listing)).0);
+    let one = measured.storage.memory().log.len();
+    // The first append lands and the second fails at its first operation.
+    let mut store = reopen(&seeded).unwrap();
+    store.storage.fault(Fault::Fail(one + 1));
+    assert_eq!(
+        block_on(store.revocations_settle("machine-a", &clean())),
+        (true, vec!["phone".to_string()])
+    );
+    assert_eq!(store.revocations_view()["machine-a"], ["phone"]);
+    assert_eq!(
+        reopen(&store).unwrap().revocations_view()["machine-a"],
+        ["phone"]
+    );
 }
 
 #[test]

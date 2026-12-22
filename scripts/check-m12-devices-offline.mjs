@@ -7,7 +7,8 @@
 // A adds it on both servers and revokes it server by server: on the one that is down, nothing waits,
 // and A revokes it there again once it is back, which leaves the other server untouched, even a key
 // added there since under the same label, and on its own server a key enrolled since the listing.
-// The keys shown under a label go in one edit or not at all. Lines in authorized_keys
+// The keys shown under a label go in one edit or not at all, and every line left under it is
+// named by the key it holds. Lines in authorized_keys
 // without a Farseed tag stay byte-identical. Scripted model, 0 sat, no internet, loopback only.
 // Usage: node scripts/check-m12-devices-offline.mjs (web shell).
 import assert from 'node:assert/strict';
@@ -320,6 +321,8 @@ await withBundleLab('m12-devices-offline', async lab => {
   const keyLine = (label, fill, tagFill = fill) => `ssh-ed25519 ${keyBlob(fill).toString('base64')} # farseed:${label}:${fingerprint(tagFill)}`;
   const append = (server, ...lines) => server.machine.inside(['sh', '-c', 'file=$1; shift; printf "%s\\n" "$@" >>"$file"', 'sh', keysFile, ...lines]);
   const dropLabel = (server, label) => server.machine.inside(['sh', '-c', 'grep -v " # farseed:$1:" "$2" >"$2.new"; cat "$2.new" >"$2"; rm "$2.new"', 'sh', label, keysFile]);
+  // The rows shown under `label` in a server's device list.
+  const shownRows = (name, label) => page.evaluate(`[...document.querySelectorAll('[data-device-server="${name}"] [data-device-label="${label}"]')].map(row => row.textContent)`);
   // Taps a Revoke button and returns the status line once that revocation has ended.
   async function revokeAndRead(selector) {
     const before = await page.evaluate(revokeStatus);
@@ -343,26 +346,42 @@ await withBundleLab('m12-devices-offline', async lab => {
   append(beta, enrolled);
   const stale = await revokeAndRead(revokeOn('beta'));
   const betaLeft = beta.machine.inside(['cat', keysFile]).split('\n').filter(line => tagOf(line)?.[0] === deviceB);
+  const betaRows = await shownRows('beta', deviceB);
   const alphaAfter = alpha.machine.inside(['cat', keysFile]);
   dropLabel(alpha, deviceB);
   dropLabel(beta, deviceB);
   // The keys shown under one label on a server go in one edit or not at all. Under `tablet` on
   // alpha, two keys have a line each, and the later key in the order the old build removed them one
-  // by one has a second line whose tag names a third key, which refuses the edit.
+  // by one has a second line whose tag names a third key, which refuses the edit. Under `watch`,
+  // after the listing, a line holding another key is added with the tag of the key shown: the shown
+  // key's line goes, and that line stays and is named by the key it holds.
   const [first, second] = [9, 10].sort((a, b) => fingerprint(a) < fingerprint(b) ? -1 : 1);
-  append(alpha, keyLine('tablet', first), keyLine('tablet', second), keyLine('tablet', second, 11));
+  const mistagged = keyLine('watch', 13, 12);
+  append(alpha, keyLine('tablet', first), keyLine('tablet', second), keyLine('tablet', second, 11), keyLine('watch', 12));
   const alphaTablet = alpha.machine.inside(['cat', keysFile]);
   const revokeTablet = '[data-device-server="alpha"] [data-revoke="tablet"]';
   await page.tap('#m12-devices-check');
-  await wait(`document.querySelectorAll('[data-device-server="alpha"] [data-device-label="tablet"]').length === 3 && !document.querySelector('${revokeTablet}').disabled`,
-    'A did not list the tablet keys on alpha', 120000);
+  await wait(`document.querySelectorAll('[data-device-server="alpha"] [data-device-label="tablet"]').length === 3 &&
+    document.querySelectorAll('[data-device-server="alpha"] [data-device-label="watch"]').length === 1 && !document.querySelector('${revokeTablet}').disabled`,
+    'A did not list the tablet and watch keys on alpha', 120000);
   const mixed = await revokeAndRead(revokeTablet);
   const alphaMixed = alpha.machine.inside(['cat', keysFile]);
+  append(alpha, mistagged);
+  const watch = await revokeAndRead('[data-device-server="alpha"] [data-revoke="watch"]');
+  const watchLeft = alpha.machine.inside(['cat', keysFile]).split('\n').filter(line => tagOf(line)?.[0] === 'watch');
+  const watchRows = await shownRows('alpha', 'watch');
   dropLabel(alpha, 'tablet');
-  // Both are checked only here, so one run shows each.
-  console.log(JSON.stringify({stale, betaLeft: betaLeft.length, mixed, mixedUnchanged: alphaMixed === alphaTablet}));
-  assert.match(stale, /^beta: the Farseed lines shown were removed\. Another key under phone-b is still on this server/, 'the status names the key left under the label');
+  dropLabel(alpha, 'watch');
+  // All are checked only here, so one run shows each.
+  console.log(JSON.stringify({stale, betaLeft: betaLeft.length, betaRows, mixed, mixedUnchanged: alphaMixed === alphaTablet, watch, watchLeft: watchLeft.length, watchRows}));
+  assert.equal(stale, `beta: the Farseed lines shown were removed. Another key under phone-b is still on this server and was left as it was: ${fingerprint(8)}`,
+    'the status names the key left under the label');
   assert.deepEqual(betaLeft, [enrolled], 'only the line shown was removed; the key enrolled since is untouched');
+  assert.deepEqual(betaRows.map(row => row.includes(fingerprint(8))), [true], 'the list read after the revocation replaced the rows shown');
+  assert.equal(watch, `alpha: the Farseed lines shown were removed. Another key under watch is still on this server and was left as it was: ${fingerprint(13)}, whose tag names ${fingerprint(12)}`,
+    'a remaining line whose tag names the removed key does not turn the removal into a refusal');
+  assert.deepEqual(watchLeft, [mistagged], 'only the line holding the key shown was removed');
+  assert.deepEqual(watchRows.map(row => row.includes(`${fingerprint(12)} · key does not match its tag`)), [true], 'the remaining line replaced the rows shown');
   assert.equal(alphaAfter, alphaNow, 'the second revocation left alpha untouched');
   assert.match(mixed, /^alpha: A key line on this server has a Farseed tag that names another key, so nothing was removed/, mixed);
   assert.equal(alphaMixed, alphaTablet, 'a refused revocation left the key file byte-identical');
@@ -374,7 +393,7 @@ await withBundleLab('m12-devices-offline', async lab => {
   assert.deepEqual([refused.alpha, refused.beta], ['unreachable', 'unreachable'], JSON.stringify(refused));
   assert.deepEqual(other.issues, [], 'no console, CSP, browser or uncaught page errors on B');
   await other.close();
-  pass('A revoked B at once on alpha, and on beta again once it was back, with nothing queued and alpha untouched by the second revocation; a key enrolled on beta since the listing stayed and was named; a set of shown keys that one line refused left the file byte-identical; B is refused on both, and untagged lines are byte-identical');
+  pass('A revoked B at once on alpha, and on beta again once it was back, with nothing queued and alpha untouched by the second revocation; a key enrolled on beta since the listing stayed and was named; a set of shown keys that one line refused left the file byte-identical; a line left under a revoked label with the removed key’s tag was named, not taken for a refusal; B is refused on both, and untagged lines are byte-identical');
 
   const final = await lab.finish();
   assert.equal(final.model_requests, beta.requests * 2 + lab.keyTests(), 'every model request belongs to the two installs or the key test');
