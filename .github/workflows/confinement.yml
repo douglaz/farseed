@@ -18,6 +18,16 @@ jobs:
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - name: Check the pinned specification and its emitted witnesses
+        working-directory: spec
+        run: nix develop --command bash tools/check-all.sh
+      - name: Exercise the specification tools
+        working-directory: spec
+        run: nix develop --command python3 -m unittest discover -s tools/tests -v
+      - name: Exercise the pinned specification's gate controls
+        working-directory: spec
+        run: nix develop --command bash tools/check-controls.sh
       - name: Prepare pinned dependencies
         run: |
           cd formal
@@ -28,11 +38,5 @@ jobs:
           tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Check the pinned specification and its emitted witnesses
-        working-directory: spec
-        run: bash tools/check-all.sh
-      - name: Exercise the pinned specification's gate controls
-        working-directory: spec
-        run: bash tools/check-controls.sh
       - name: Compare the application with the confinement oracle
         run: python3 formal/check.py
