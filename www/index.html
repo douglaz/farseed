@@ -233,7 +233,7 @@
 <div data-on="rent-server" class="requires-store" hidden>
 <div class="step compact-line"><div><h2>Standard AI Bundle</h2><p id="m4-bundle-summary"></p></div>
 <button id="m4-edit-bundle" type="button">Edit</button></div>
-<p id="m10-rent-preview" class="hint">Preview: renting from this page is new and still being proven. It is paid in real bitcoin, and a paid server cannot be refunded here.</p>
+<p id="m10-rent-preview" class="hint">Preview: renting from this page is new. It is paid in real bitcoin, and a paid server cannot be refunded here.</p>
 <p id="m10-purchase-closed" class="hint" role="status"></p>
 <button id="tau-provider-catalogue" type="button" hidden disabled>Load server offers</button>
 <div id="m10-offers-retry" role="status"></div>
@@ -301,13 +301,13 @@
 </div>
 <div id="m4-purchase-controls" data-on="rent-pay">
 <section id="tau-provider-email" hidden aria-label="Verify your email with the machine provider">
-<p>The machine provider requires a verified email address before it creates a machine. Your address goes to the provider only; Farseed uses it for nothing else. It is kept encrypted in this browser so the page can check that the provider verified the address you entered.</p>
+<p>Confirm your email address with the machine provider before it creates a machine. Your address goes to the provider only; Farseed uses it for nothing else. It is kept encrypted in this browser so the page can check whether the provider accepted the address you entered.</p>
 <form id="tau-provider-email-form">
 <label>Your email address <input id="tau-provider-email-address" type="email" maxlength="254" required autocomplete="email" autocorrect="off" spellcheck="false" autocapitalize="none"></label>
 <div class="sticky-cta"><button class="primary" type="submit">Send verification link</button></div>
 </form>
 <div id="tau-provider-email-wait" hidden>
-<p>Open the link the provider sent to the address you entered. It is valid for about 24 hours. The page checks every 20 seconds while visible and continues your approved purchase when that exact address is verified.</p>
+<p>Open the link the provider sent to the address you entered. It is valid for about 24 hours. The page checks every 20 seconds while visible and continues your approved purchase when the provider confirms that exact address.</p>
 <p>If the link expired, open the original link first so the provider can clear it, then request a new link below. Sending again while a token still exists does not send another link. If the original link is unavailable or clearing fails, seek help from the provider; automatic resend is unavailable. To use a different address, enter it above yourself.</p>
 <button id="tau-provider-email-reissue" type="button">Request a new link for the saved address</button>
 </div>
@@ -377,7 +377,7 @@
 <p><label>Your relay address <input id="m7-pair-relay" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="wss://relay.example.org/"></label></p>
 <p><label>Server name on the relay <input id="m7-pair-target" autocomplete="off" autocapitalize="off" spellcheck="false" value="home-lab:22"></label></p>
 </div>
-<p class="subtitle">Run this on your server from a trusted console or a verified SSH connection.</p>
+<p class="subtitle">Run this on your server from a trusted console or an SSH connection whose host key you checked.</p>
 <pre id="m2-pair-command"></pre>
 <button id="m2-copy-pair-command" type="button">Copy pairing command</button>
 <p id="m2-pair-copy-status" role="status"></p>
@@ -461,7 +461,7 @@
 <section id="ai-credit" data-step="credit" data-on="ai-credit ai-own">
 <h1 id="ai-credit-title" tabindex="-1" data-on="ai-credit">Add AI credit</h1>
 <h1 id="ai-own-title" tabindex="-1" data-on="ai-own">Use your own AI</h1>
-<p id="m10-credit-preview" class="hint" data-on="ai-credit">Preview: built-in AI credit is new and still being proven. Start with a small amount; it stays in this browser only.</p>
+<p id="m10-credit-preview" class="hint" data-on="ai-credit">Preview: built-in credit is new. Start with a small amount; it stays in this browser only.</p>
 <p id="tau-credit-status" class="step-status" role="status" data-on="ai-credit">No inference credit yet.</p>
 <p id="tau-step-credit-error" class="step-error" role="status"></p>
 <div id="tau-step-credit-action"></div>
@@ -529,7 +529,7 @@
 <h1 id="ready-title" tabindex="-1"></h1>
 <p id="m4-verdict" class="pill" data-tone="ok"></p>
 <details id="m13-verdict-fold" hidden><summary>Technical details</summary><p id="m13-verdict-details"></p></details>
-<ul id="m4-verified-tools" class="chips" aria-label="Verified tools"></ul>
+<ul id="m4-verified-tools" class="chips" aria-label="Tools found on this server"></ul>
 <div class="sticky-cta"><button class="primary" id="m4-open-server" type="button">Open server</button></div>
 </section>
 <section id="m2-dashboard" data-on="machine-detail">

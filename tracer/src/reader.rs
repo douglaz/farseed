@@ -979,7 +979,7 @@ pub fn setup_events_at(caller: &'static str, mnemonic: &str, machines: &[&str]) 
     let entries: Vec<_> = machines.iter().enumerate().map(|(index, machine)| json!({
         "entry":{"machine":machine,"vendor":"Fixture vendor","product":"Fixture machine","region":"Fixture region","cost":{"amount":1000,"unit":"sat","period":"month"}},
         "identity":{"seed":seed,"derivation_version":1,"family":"machines","index":index},
-        "access":{"model":"maintained","profile":"ad-hoc","revision":3}
+        "access":{"model":"maintained","profile":"ad-hoc","revision":4}
     })).collect();
     vec![
         json!({"allocation":{"seed_backup":{"seed":seed,"completion":"skipped"}}}),
@@ -2536,7 +2536,7 @@ mod tests {
     #[test]
     fn recorded_access_revision_is_preserved_and_unsupported_shapes_are_refused() {
         let mnemonic = bip39::Mnemonic::from_entropy(&[7; 16]).unwrap().to_string();
-        for revision in [4u32, u32::MAX] {
+        for revision in [3u32, u32::MAX] {
             let mut events = vec![json!({"seed":{"mnemonic":mnemonic}})];
             events.extend(setup_events(&mnemonic, &["fixture", "fixture-other"]));
             events[2]["setup"]["approval"]["entries"][0]["access"]["revision"] = revision.into();

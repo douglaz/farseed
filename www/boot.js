@@ -1173,7 +1173,7 @@ const purchaseStatus = purchase => ({
   registration_uncertain: 'Waiting to confirm that the provider saved the access key. The page will check before continuing.',
   registered: 'Access key saved; preparing the machine order.',
   create_uncertain: purchase.confirmation_message,
-  email_verification: 'Waiting for your email to be verified by the machine provider.',
+  email_verification: 'Waiting for the machine provider to confirm your email address.',
   initial_invoice: 'Machine ordered. Review the price for the first period.',
   invoice_uncertain: purchase.confirmation_message,
   payment_readiness: purchase.payment?.is_paid ? 'Payment received; the provider is starting the machine.'

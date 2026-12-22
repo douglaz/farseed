@@ -407,8 +407,9 @@ mod tests {
             assert!(declaration(&d, false).is_ok(), "schema: {inbound}");
             let mut events = vec![json!({"seed":{"mnemonic":words}})];
             events.extend(crate::reader::setup_events(words, &["fixture"]));
+            let access = events[2]["setup"]["approval"]["entries"][0]["access"].clone();
             events.push(json!({"setup":{"class":{"machine":"fixture","answer":"no","class":"single_purpose"}}}));
-            events.push(json!({"setup":{"requirements":{"session":"fixture-approval","candidate":1,"access":{"model":"maintained","profile":"ad-hoc","revision":3},"proposal":{"kind":"declaration","machine":"fixture","declaration":d}}}}));
+            events.push(json!({"setup":{"requirements":{"session":"fixture-approval","candidate":1,"access":access,"proposal":{"kind":"declaration","machine":"fixture","declaration":d}}}}));
             let files = crate::reader::build_at(
                 "file.declaration_reader.build.001",
                 "reader fixture passphrase",

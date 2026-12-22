@@ -304,28 +304,13 @@ async fn collision_controls(
     Ok(baseline.expect("four controls"))
 }
 
-// CNF-44 (DEFERRED): the machine provider's email-verification sentences say "verified" about the
-// provider's own email check (www/index.html, the #tau-provider-email section, and the
-// email_verification purchase status in www/boot.js). They make no reserved claim about tau-web's
-// work, so these exact sentences, and only these, are left out of the check until a later build
-// rewords them; the exemption ends with that rewording. Any other use of a reserved word, in
-// these elements or anywhere else, still fails, and so does the planted "proven" self-test.
-const CNF44_PROVIDER_EMAIL_SENTENCES: [&str; 4] = [
-    "The machine provider requires a verified email address before it creates a machine.",
-    "It is kept encrypted in this browser so the page can check that the provider verified the address you entered.",
-    "The page checks every 20 seconds while visible and continues your approved purchase when that exact address is verified.",
-    "Waiting for your email to be verified by the machine provider.",
-];
-
 // Remove only the mnemonic list. Hidden interface text elsewhere must still be checked.
 async fn language_clear(run: &Run<'_>, tab: &Tab) -> Result<bool, String> {
-    Ok(run.browser.evaluate(&tab.session, &format!(r#"(() => {{
+    Ok(run.browser.evaluate(&tab.session, r#"(() => {
         const body=document.body.cloneNode(true);
         body.querySelector('#tau-seed-backup-words')?.remove();
-        let text=body.textContent;
-        for(const sentence of {}) text=text.split(sentence).join(' ');
-        return !(/verified|no anomalies found|proven|formally verified|machine-checked/i).test(text);
-    }})()"#, json!(CNF44_PROVIDER_EMAIL_SENTENCES))).await? == true)
+        return !(/verified|no anomalies found|proven|formally verified|machine-checked/i).test(body.textContent);
+    })()"#).await? == true)
 }
 
 async fn language(run: &Run<'_>, tab: &Tab, case: &mut Case) -> Result<(), String> {

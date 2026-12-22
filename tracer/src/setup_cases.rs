@@ -384,7 +384,7 @@ pub(super) async fn run(
             && values[4]["setup"]["class"]
                 == json!({"machine":"fixture-other","answer":"no","class":"single_purpose"})
             && state["setup"].as_array().unwrap().iter().all(|m| {
-                m["access"] == json!({"model":"maintained","profile":"ad-hoc","revision":3})
+                m["access"] == json!({"model":"maintained","profile":"ad-hoc","revision":4})
             }),
     );
     let before = run.dump_at("file.setup_cases.dump.012", tab).await?;

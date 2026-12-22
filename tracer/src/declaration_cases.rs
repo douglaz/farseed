@@ -462,7 +462,7 @@ pub(super) async fn run(
         "exact approved declaration and original maintained contract are visible",
         state["setup"][0]["declaration"] == d
             && state["setup"][0]["access"]
-                == json!({"model":"maintained","profile":"ad-hoc","revision":3}),
+                == json!({"model":"maintained","profile":"ad-hoc","revision":4}),
     );
     let approved = store_files(&run.dump_at("file.declaration_cases.dump.004", tab).await?);
     let read = reader::read_at("reader.call.declaration.approved", &approved, PASSPHRASE)?;

@@ -28,7 +28,7 @@ pub(crate) fn synthetic_approval() -> Value {
 }
 fn base(words: &str, machines: &[&str], classes: bool) -> Option<Vec<Value>> {
     let seed = seed_id(words)?;
-    let entries:Vec<_>=machines.iter().enumerate().map(|(index,machine)|json!({"entry":{"machine":machine,"vendor":"Fixture vendor","product":"Fixture machine","region":"Fixture region","cost":{"amount":1000,"unit":"sat","period":"month"}},"identity":{"seed":seed,"derivation_version":1,"family":"machines","index":index},"access":{"model":"maintained","profile":"ad-hoc","revision":3}})).collect();
+    let entries:Vec<_>=machines.iter().enumerate().map(|(index,machine)|json!({"entry":{"machine":machine,"vendor":"Fixture vendor","product":"Fixture machine","region":"Fixture region","cost":{"amount":1000,"unit":"sat","period":"month"}},"identity":{"seed":seed,"derivation_version":1,"family":"machines","index":index},"access":{"model":"maintained","profile":"ad-hoc","revision":4}})).collect();
     let mut events = vec![
         json!({"seed":{"mnemonic":words}}),
         json!({"allocation":{"seed_backup":{"seed":seed,"completion":"skipped"}}}),

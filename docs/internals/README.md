@@ -34,7 +34,7 @@ records the contracts reviewed at `9086166`.
 The ad-hoc profile is revision 4. It distinguishes the conservative default from an explicit
 answer to the signed class question. The existing setup path still records an explicit answer.
 Previously recorded profile revisions replay as written. New rental approvals record the profile
-revision; approvals predating that field keep revision 3 during replay and handoff. The
+revision. Approvals predating that field keep revision 3 during replay and handoff. The
 [same-session recovery](../same-session-resume.md) guide describes the implemented paths.
 
 The confinement workflow checks the current specification's Lean proofs, emitted witnesses,
