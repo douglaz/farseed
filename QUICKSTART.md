@@ -62,7 +62,8 @@ behind home Wi-Fi or NAT, choose **Behind home Wi-Fi / NAT** instead and follow
 2. Tap **Copy pairing command** and run it on your server, from a trusted console, as the login
    Farseed should use. It is a POSIX `sh` script, which also needs `flock` (util-linux), fetched at a
    pinned commit and checked by SHA-256 before it runs; it adds one tagged line to `authorized_keys`
-   and changes nothing else.
+   and changes nothing else. `authorized_keys` must be a regular file: the script refuses a
+   symbolic link or anything else.
 3. Paste the code it prints into **Paste pairing code**. When the command added this phone's key,
    the app moves on by itself to **Confirm your server**; otherwise check what it read and tap
    **Continue**.

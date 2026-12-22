@@ -39,6 +39,13 @@ pick it up on their next load; the vault opens as before. Going back to an older
 only if the newer one has not written a record in a newer journal format; if it has, the older app
 refuses the vault unchanged, and the newer app opens it again.
 
+Going back to 1.0.0 resumes every device-key removal that 1.0.0 saved for a server that did not
+answer and that is still pending. Such a removal names only a label, so 1.0.0 removes every Farseed
+line under that label on that server, including a device enrolled there under the same name
+since. Later builds never run it: the Devices list shows it until a read of that server finds no
+line under the label, which settles it. Before going back, tap **Show devices** and check that no
+such removal is listed.
+
 M14 reads format 4 from M13 and appends format 5 records when it next saves to the journal. M13
 refuses a format 5 record with “unknown journal version” and “Data was left unchanged”. Reopen
 the vault with M14 to continue.

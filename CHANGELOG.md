@@ -7,29 +7,35 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
-- Rotating a device key can no longer lock you out of a server. A rotation removes lines by the
-  key they hold, never by their tag. No edit removes the key it signed in with, a line whose tag
-  names another key, or the last line that lets that key sign in, read the way `sshd` reads it. A
-  rotation reserves no new key while a line holding the current one has a tag naming another key.
-- Device-key steps and `pair-machine.sh --authorize` take the same lock on `~/.ssh`, so pairing
-  can no longer undo a rotation. Edits keep the file's owner, group and mode, verified before the
-  file is replaced. After the replacement, the file is read again through the locked directory and
-  must be the one written, with its bytes, before it and its directory are synced; otherwise the
-  edit is reported as unconfirmed, never as done.
+- Rotating a device key no longer deletes a key line because of a mismatched tag: 1.0.0 removed
+  the line whose tag named the abandoned key, even when it held the key this device signs in with.
+  A rotation removes lines by the key they hold, never by their tag. No edit removes the key it
+  signed in with, a line whose tag names another key, or the last line that lets that key sign in,
+  read the way `sshd` reads it, with the limits stated for `twr-oqhad` and `twr-ujwk0` in
+  `docs/release-notes-1.0.md`. A rotation reserves no new key while a line holding the current one
+  has a tag naming another key.
+- Device-key steps and the pairing script this release pins take the same lock on `~/.ssh`, so
+  such a pairing can no longer undo a rotation. The pairing script that 1.0.0 pinned takes no
+  lock, so a pairing run with it still can. Edits keep the file's owner, group and mode, verified
+  before the file is replaced. After the replacement, the file is read again through the locked
+  directory and must be the one written, with its bytes, before it and its directory are synced;
+  otherwise the edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
 
 ### Changed
 
-- Revoke on the Devices screen acts on its own server only, and removes only the keys shown there
-  under that label. A key added under the label since, or the device's lines on another server,
-  are left alone: revoke it on each server from that server's row.
+- Revoke on the Devices screen acts on its own server only, and removes the keys shown there under
+  that label in one edit: all of them, or none if any line is refused. A key added under the label
+  since, or the device's lines on another server, are left alone, and the result says when other
+  keys under the label are still there: revoke it on each server from that server's row.
 - Revoking a device on a server that does not answer no longer waits for it: nothing is removed
   there, and the page says so. Revoke it again once the server answers. A removal that 1.0.0 saved
-  for later no longer runs by itself; the Devices list shows it until a revocation there succeeds.
+  for later no longer runs by itself; the Devices list shows it until a read of that server finds
+  no line under the label, which settles it without sending an edit.
 - Revoking a device is refused, with nothing removed, when the only line that lets this device in
   has an option such as `from=`, `command=` or `expiry-time=` ("no eligible signer entry was
-  found"). Options that leave a step working, such as `no-pty`, still count.
+  found"). Options that leave a step working, such as `no-pty` or `restrict`, still count.
 
 ### Upgrading
 
@@ -39,11 +45,15 @@ what an earlier 1.x build wrote.
   shapes 1.0.0 reads. This is not a guarantee that 1.0.0 opens every vault this build saved: a
   paid pass bought in this build is journaled as `PurchasePass`, which `main` already writes in
   format 5 and 1.0.0 cannot read (`twr-7wmca`).
+- Going back to 1.0.0 resumes any removal 1.0.0 saved for later that is still pending, and it
+  removes every Farseed line under that label on that server, including a device enrolled there
+  under the same name since. See `docs/upgrade.md`.
 - Rust API: `Tagged` gains `key`, so struct literals need it. `Store::rotate_begin` takes the
-  server's key list. `Access::Remove` selects by the key on the line, and `Store::revocation` no
-  longer records a `RevokePending`. A removal's script comes from `Access::command_as`, with the
-  key the session signs in with; `command()` refuses removals. `Problem`, `once` and
-  `Access::ending` are new.
+  server's key list. `Access::Remove` selects by the key on the line, and its `fingerprint` may
+  name several keys separated by commas. `Store::revocation` no longer records a `RevokePending`.
+  A removal's script comes from `Access::command_as`, with the key the session signs in with;
+  `command()` refuses removals. `Problem`, `once`, `Access::ending` and
+  `Store::revocations_settle` are new.
 
 ## 1.0.0
 
