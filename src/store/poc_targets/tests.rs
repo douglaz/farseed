@@ -43,7 +43,7 @@ fn enrollment() -> Enrollment {
             ),
         },
         approve_existing: true,
-        class_answer: ClassAnswer::No,
+        class_answer: Some(ClassAnswer::No),
         approve_maintained_access: true,
         key_index: None,
     }
@@ -230,7 +230,7 @@ fn poc_targets_refuse_duplicate_names_and_preserve_replayed_binding() {
         "SHA256:{}",
         base64::engine::general_purpose::STANDARD_NO_PAD.encode([4; 32])
     );
-    replacement.class_answer = ClassAnswer::Yes;
+    replacement.class_answer = Some(ClassAnswer::Yes);
     assert!(block_on(store.poc_enroll(replacement)).is_err());
     assert_eq!(store.storage.files(), before);
     let first = block_on(store.poc_bind("machine-a")).unwrap();
@@ -260,7 +260,7 @@ fn poc_targets_multi_machine_reentry_preserves_authority_and_history() {
         "SHA256:{}",
         base64::engine::general_purpose::STANDARD_NO_PAD.encode([4; 32])
     );
-    second.class_answer = ClassAnswer::NotSure;
+    second.class_answer = Some(ClassAnswer::NotSure);
     let second_approval = store.records().end;
     block_on(store.poc_enroll(second)).unwrap();
     let other = begin(&mut store, "machine-b", "Manage tools");
@@ -1257,4 +1257,60 @@ fn completion_target_proposal_approval_rejection_and_goal_only_start() {
             .iter()
             .all(|t| t["function"]["name"] != "propose_declaration")
     );
+}
+
+#[test]
+fn poc_targets_pairing_journals_the_harness_default_class_without_a_question() {
+    let message = |answer: Option<&str>| -> Enrollment {
+        let mut message = json!({
+            "target": enrollment().target,
+            "approve_existing": true, "approve_maintained_access": true,
+        });
+        if let Some(answer) = answer {
+            message["class_answer"] = answer.into();
+        }
+        serde_json::from_value(message).unwrap()
+    };
+    let opens_in_1_0 = |store: &Store<MemoryStorage>| {
+        journal::as_reader_of(journal::JOURNAL_VERSION, || reopen(store).map(|_| ()))
+    };
+    // `ARC-36a`: the page sends no class answer; the enrollment journals the conservative class.
+    // An explicit answer, as an earlier build's page sent, keeps its record and its provenance.
+    for (answer, class, provenance, key) in [
+        (None, "multi_tenant", "harness_default", KeyClass::Ask),
+        (
+            Some("no"),
+            "single_purpose",
+            "operator_answer",
+            KeyClass::Allowed,
+        ),
+        (
+            Some("yes"),
+            "multi_tenant",
+            "operator_answer",
+            KeyClass::Refused,
+        ),
+        (
+            Some("not_sure"),
+            "multi_tenant",
+            "operator_answer",
+            KeyClass::Refused,
+        ),
+    ] {
+        let mut store = ready();
+        block_on(store.poc_enroll(message(answer))).unwrap();
+        for store in [&store, &reopen(&store).unwrap()] {
+            let row = &store.dispatch.setup_view()[0];
+            assert_eq!(row["answer"], json!(answer), "{row}");
+            assert_eq!(row["class"], class, "{row}");
+            assert_eq!(row["class_provenance"], provenance, "{row}");
+            assert_eq!(store.dispatch.check_binding("machine-a"), Ok(()));
+            assert_eq!(store.ai_key_class("machine-a"), key);
+        }
+        // Only the default is a record that 1.0.0 cannot read.
+        match answer {
+            None => assert!(opens_in_1_0(&store).unwrap_err().contains(journal::NEWER)),
+            Some(_) => opens_in_1_0(&store).unwrap(),
+        }
+    }
 }

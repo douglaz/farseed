@@ -90,8 +90,8 @@ behind home Wi-Fi or NAT, choose **Behind home Wi-Fi / NAT** instead and follow
    `relay.toml`, run `docker compose run --rm relay-check && docker compose restart relay`.
 5. Tap **Continue** to come back to **Confirm your server**. Open **Technical details** and check
    that the Ed25519 fingerprint matches what the script printed. Keep or change the suggested
-   name, say whether strangers will use it, tick the two approvals and tap **Connect server**. It
-   signs in once to check the server, saves it, and its live health card appears.
+   name, tick the two approvals and tap **Connect server**. It signs in once to check the server,
+   saves it, and its live health card appears.
 
 If anything fails, the page names the problem in plain words; every case is in
 `docs/troubleshooting.md`. `sh pair-machine.sh --check` on the server checks its side without

@@ -4943,7 +4943,7 @@ const clearPocInputs = () => {
     if (field.type === 'checkbox') field.checked = false;
     else if (!defaultsInputs.includes(field.id.slice(4))) field.value = field.id === 'tau-poc-port' ? field.defaultValue : '';
   }
-  $('poc-elevation').value = $('poc-class').value = '';
+  $('poc-elevation').value = '';
   $('poc-public-keys').replaceChildren();
 };
 const payReadiness = purchase => purchase.payment?.is_paid && !purchase.target;

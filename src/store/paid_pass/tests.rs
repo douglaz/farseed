@@ -65,7 +65,7 @@ fn enroll(store: &mut Store<MemoryStorage>, target: TargetRecord) {
     block_on(store.poc_enroll(poc_targets::Enrollment {
         target,
         approve_existing: true,
-        class_answer: ClassAnswer::No,
+        class_answer: Some(ClassAnswer::No),
         approve_maintained_access: true,
         key_index: None,
     }))

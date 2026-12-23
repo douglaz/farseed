@@ -970,7 +970,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (health?.state === 'read' && Number.isInteger(data.key_index)) {
       if (pairingForm.reportValidity() && enrollGuard(trial.target.machine, trial.target.relay)) {
         trial = {...trial, status: 'passed', health};
-        post?.({poc_enroll: {target: trial.target, approve_existing: tau('poc-approve-existing').checked, class_answer: tau('poc-class').value,
+        post?.({poc_enroll: {target: trial.target, approve_existing: tau('poc-approve-existing').checked,
           approve_maintained_access: tau('poc-approve-access').checked, key_index: data.key_index}});
       } else trial = undefined;
     } else if (data.error === 'Machine name already in use. Choose a new name.') {
@@ -1078,32 +1078,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       event.preventDefault();
       if (![pairRelay, pairTarget].includes(event.target)) id('m4-pair-next').click();
     }
-  });
-  const syncAudiences = ['poc'].map(prefix => {
-    const select = tau(prefix + '-class');
-    const form = prefix === 'poc' ? pairingForm : tau('provider-approval-form');
-    const radios = [...document.querySelectorAll(`[name="${prefix}-audience"]`)];
-    const sync = () => radios.forEach(radio => {
-      radio.checked = radio.value === (select.value === 'yes' ? 'not_sure' : select.value);
-      radio.disabled = select.disabled;
-    });
-    select.addEventListener('input', sync);
-    select.addEventListener('change', sync);
-    // The worker and fixture drivers still use the select's three canonical answers.
-    for (const radio of radios) radio.addEventListener('change', () => { select.value = radio.value; });
-    form.addEventListener('submit', sync);
-    form.addEventListener('click', event => {
-      if (event.target.matches('button[type="submit"]')) sync();
-    }, true);
-    select.addEventListener('invalid', event => {
-      event.preventDefault();
-      select.closest('fieldset').querySelector('[role="status"]').textContent = 'Choose who will use this server.';
-      radios[0].focus();
-    });
-    for (const radio of radios) radio.addEventListener('change', () => {
-      select.closest('fieldset').querySelector('[role="status"]').textContent = '';
-    });
-    return sync;
   });
   document.addEventListener('invalid', event => {
     for (let fold = event.target.closest('details'); fold; fold = fold.parentElement.closest('details')) fold.open = true;
@@ -2957,7 +2931,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     meter.hidden = !step;
     meter.max = steps.length;
     meter.value = step;
-    for (const syncAudience of syncAudiences) syncAudience();
     renderServers();
     renderBundle();
     const dashboardAction = screen === 'machine-detail' ? renderDashboard() : undefined;

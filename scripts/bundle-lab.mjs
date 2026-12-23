@@ -424,7 +424,6 @@ function createLab(scratch, children, ownLabel, checkActive) {
     }
     await page.screen('pair-confirm');
     await page.invoke(name => { document.querySelector('#tau-poc-machine').value = name; }, machine);
-    await page.tap('[name=poc-audience][value=no]');
     await page.tap('#tau-poc-approve-existing');
     await page.tap('#tau-poc-approve-access');
   }

@@ -2028,7 +2028,7 @@ fn poc_targets_existing_machine_coexists_with_purchase_without_name_collision() 
     block_on(s.poc_enroll(super::super::poc_targets::Enrollment {
         target: target.clone(),
         approve_existing: true,
-        class_answer: ClassAnswer::No,
+        class_answer: Some(ClassAnswer::No),
         approve_maintained_access: true,
         key_index: None,
     }))
@@ -2056,7 +2056,7 @@ fn poc_targets_existing_machine_coexists_with_purchase_without_name_collision() 
     block_on(loaded.poc_enroll(super::super::poc_targets::Enrollment {
         target: another.clone(),
         approve_existing: true,
-        class_answer: ClassAnswer::No,
+        class_answer: Some(ClassAnswer::No),
         approve_maintained_access: true,
         key_index: None,
     }))

@@ -71,7 +71,7 @@ pub(crate) fn template_request_fixture() -> (
                 ),
             },
             approve_existing: true,
-            class_answer: crate::dispatch::ClassAnswer::No,
+            class_answer: Some(crate::dispatch::ClassAnswer::No),
             approve_maintained_access: true,
             key_index: None,
         }),

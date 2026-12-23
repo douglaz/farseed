@@ -80,7 +80,6 @@ async function browserCheck() {
     assert.deepEqual(observed, {...expected, elevation: 'sudo -n'}, 'the code fills the connection and the access it found');
     await page.screen('pair-confirm');
     await page.invoke(name => { document.querySelector('#tau-poc-machine').value = name; }, machine);
-    await page.tap('[name=poc-audience][value=no]');
     await page.tap('#tau-poc-approve-existing');
     await page.tap('#tau-poc-approve-access');
     await page.tap('#m13-connect');

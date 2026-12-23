@@ -57,7 +57,10 @@ struct KeyCardClass {
 pub struct Enrollment {
     pub target: TargetRecord,
     pub approve_existing: bool,
-    pub class_answer: ClassAnswer,
+    /// An explicit answer, such as one another vault's list carries. Pairing asks no class
+    /// question, so its enrollment has none and the harness default is journaled (`ARC-36a`).
+    #[serde(default)]
+    pub class_answer: Option<ClassAnswer>,
     pub approve_maintained_access: bool,
     /// The key index the pairing command authorized: the save is refused when it would take
     /// another one, so a server is never saved with a key it does not hold.
@@ -586,7 +589,7 @@ impl<S: Storage> Store<S> {
             enrollment.target,
             machine_identity,
             relay_identity,
-            Some(enrollment.class_answer),
+            enrollment.class_answer,
         )
         .await
     }
@@ -1210,7 +1213,7 @@ pub(crate) async fn test_poc_job_evidence(
         .poc_enroll(Enrollment {
             target: target.clone(),
             approve_existing: true,
-            class_answer: ClassAnswer::No,
+            class_answer: Some(ClassAnswer::No),
             approve_maintained_access: true,
             key_index: None,
         })

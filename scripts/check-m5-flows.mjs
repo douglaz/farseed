@@ -444,7 +444,11 @@ const scenarios = {
     q('#tau-poc-elevation').value = 'sudo -n';
     tap('#m4-pair-next');
     expect('pair-confirm', 'confirm the machine');
-    tap('[name=poc-audience][value=no]');
+    // ARC-36a: pairing asks no class question; the conservative default is stated.
+    check(!q('#tau-poc-target-form [name=poc-audience], #tau-poc-class') && !q('#tau-poc-target-form').textContent.includes('Will strangers use this server?'),
+      'pairing asks no class question');
+    check(visible(q('#tau-poc-class-default')) && q('#tau-poc-class-default').textContent.includes('possibly serving people you do not know'),
+      'the conservative default is stated before the server is saved');
     tap('#tau-poc-approve-existing');
     tap('#tau-poc-approve-access');
     const saves = () => posted().filter(item => item?.poc_enroll || item?.request?.poc_enroll).length;
@@ -491,6 +495,7 @@ const scenarios = {
     message({pair_trial: {...passed.pair_trial, request: tested().request}});
     const enrollment = posted().map(item => item?.poc_enroll ?? item?.request?.poc_enroll).filter(Boolean).at(-1);
     check(enrollment?.target?.machine === 'paired-a' && enrollment.key_index === 4, `a passed test saves the server with the tested key: ${JSON.stringify(enrollment)}`);
+    check(!Object.hasOwn(enrollment, 'class_answer'), `the enrollment names no class answer: ${JSON.stringify(enrollment)}`);
     send({...report, poc_targets: [{...machine, machine: 'paired-a', relay: 'wss://default.example/'}]});
     expect('machine-detail', 'the server page after pairing');
     check(q('#m4-step').textContent === 'Step 3 of 3', 'step 3 of 3 on the server page');

@@ -803,7 +803,7 @@ fn paired_report(count: usize, open: Option<&str>) -> (Local<MemoryStorage, Fixe
                 ),
             },
             approve_existing: true,
-            class_answer: ClassAnswer::No,
+            class_answer: Some(ClassAnswer::No),
             approve_maintained_access: true,
             key_index: None,
         }))

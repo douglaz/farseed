@@ -31,7 +31,7 @@ fn paired() -> Store<MemoryStorage> {
             ),
         },
         approve_existing: true,
-        class_answer: crate::dispatch::ClassAnswer::No,
+        class_answer: Some(crate::dispatch::ClassAnswer::No),
         approve_maintained_access: true,
         key_index: None,
     }))

@@ -160,7 +160,6 @@ await withBundleLab('m13-onboarding', async lab => {
   }, alphaCode);
   await guard('pair-confirm');
   assert.equal(await page.evaluate("document.querySelector('#tau-poc-machine').value"), 'alpha-lab', 'the name comes from the server');
-  await tap('[name=poc-audience][value=no]');
   await tap('#tau-poc-approve-existing');
   await tap('#tau-poc-approve-access');
   const connecting = performance.now();
@@ -174,6 +173,8 @@ await withBundleLab('m13-onboarding', async lab => {
   const screens = await page.evaluate('[...window.m13Screens]');
   assert.ok(!screens.some(name => ['rent-server', 'rent-confirm', 'rent-pay', 'ai-credit', 'ai-own'].includes(name)), screens.join());
   const report = await page.report();
+  assert.deepEqual(report.setup.map(row => [row.entry.machine, row.answer, row.class, row.class_provenance]),
+    [['alpha-lab', null, 'multi_tenant', 'harness_default']], 'pairing asked no class question and journaled the default (ARC-36a)');
   assert.equal(report.credit ?? null, null, 'no credit was asked for');
   assert.equal(report.procurement ?? null, null, 'no invoice was made');
   assert.ok(taps <= 12, `${taps} taps and pastes`);
@@ -288,7 +289,6 @@ await withBundleLab('m13-onboarding', async lab => {
   await page.tap('#m4-pair-next');
   await guard('pair-confirm');
   assert.equal(await page.evaluate("document.querySelector('#tau-poc-machine').value"), 'beta-lab');
-  await page.tap('[name=poc-audience][value=no]');
   await page.tap('#tau-poc-approve-existing');
   await page.tap('#tau-poc-approve-access');
   const connect = async (id, what) => {

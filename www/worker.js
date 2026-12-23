@@ -820,9 +820,10 @@ onmessage = async ({ data: envelope }) => {
     } finally { delete data.provider_request.email; }
   }
   else if (data.poc_enroll !== undefined) {
-    if ((exactMembers(data.poc_enroll, ['target', 'approve_existing', 'class_answer', 'approve_maintained_access']) ||
-         (exactMembers(data.poc_enroll, ['target', 'approve_existing', 'class_answer', 'approve_maintained_access', 'key_index']) &&
-          Number.isInteger(data.poc_enroll.key_index))) &&
+    // Pairing asks no class question (`ARC-36a`), so an enrollment names an answer only when it has one.
+    const optional = ['class_answer', 'key_index'].filter(name => Object.hasOwn(data.poc_enroll ?? {}, name));
+    if (exactMembers(data.poc_enroll, ['target', 'approve_existing', 'approve_maintained_access', ...optional]) &&
+        (!optional.includes('key_index') || Number.isInteger(data.poc_enroll.key_index)) &&
         exactMembers(data.poc_enroll.target, ['machine', 'relay', 'profile', 'host', 'port', 'user', 'elevation', 'pin'])) {
       report = await poc_enroll(JSON.stringify(data.poc_enroll));
     } else {

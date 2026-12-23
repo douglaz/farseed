@@ -43,7 +43,6 @@
     "tau-poc-user": "input",
     "tau-poc-elevation": "select",
     "tau-poc-pin": "input",
-    "tau-poc-class": "select",
     "tau-poc-approve-existing": "input",
     "tau-poc-approve-access": "input"
   },
@@ -88,7 +87,6 @@
     "tau-poc-user": "tau-poc-target-form",
     "tau-poc-elevation": "tau-poc-target-form",
     "tau-poc-pin": "tau-poc-target-form",
-    "tau-poc-class": "tau-poc-target-form",
     "tau-poc-approve-existing": "tau-poc-target-form",
     "tau-poc-approve-access": "tau-poc-target-form"
   },

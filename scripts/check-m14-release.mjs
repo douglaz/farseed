@@ -172,7 +172,6 @@ async function pairingSmoke(lab, machine, relayUrl, letIn, label) {
     field.dispatchEvent(new Event('input', {bubbles: true}));
   }, code);
   await lab.guard('pair-confirm');
-  await page.tap('[name=poc-audience][value=no]');
   await page.tap('#tau-poc-approve-existing');
   await page.tap('#tau-poc-approve-access');
   await page.tap('#m13-connect');

@@ -314,7 +314,7 @@ impl<S: Storage> Store<S> {
             self.poc_enroll(super::poc_targets::Enrollment {
                 target: server.target(),
                 approve_existing: true,
-                class_answer: server.audience,
+                class_answer: Some(server.audience),
                 approve_maintained_access: true,
                 key_index: None,
             })

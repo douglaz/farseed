@@ -26,7 +26,7 @@ fn enrollment(machine: &str, host: &str) -> poc_targets::Enrollment {
             ),
         },
         approve_existing: true,
-        class_answer: ClassAnswer::No,
+        class_answer: Some(ClassAnswer::No),
         approve_maintained_access: true,
         key_index: None,
     }

@@ -426,15 +426,7 @@
 <p id="m4-pair-confirm-error" class="step-error" role="status"></p>
 <p><label>Machine name <input id="tau-poc-machine" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="m10-pair-name-hint"></label></p>
 <p id="m10-pair-name-hint" class="hint">Letters, digits, - and _, up to 64 characters. For example: home-lab.</p>
-<fieldset class="audience"><legend>Will strangers use this server?</legend>
-<div class="segments">
-<label><input type="radio" name="poc-audience" value="no">No — just me</label>
-<label><input type="radio" name="poc-audience" value="not_sure">Yes or not sure</label>
-</div>
-<label class="sr-only">Server audience <select id="tau-poc-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label>
-<small>If strangers may use it, Farseed keeps your paid keys off it.</small>
-<p class="step-error" role="status"></p>
-</fieldset>
+<p id="tau-poc-class-default" class="hint">This server starts as possibly serving people you do not know, so it holds no spendable keys and is bound on its own. Farseed asks about this only if a later request needs something else.</p>
 <p><label><input id="tau-poc-approve-existing" type="checkbox" required>I want Farseed to manage this server.</label></p>
 <p><label><input id="tau-poc-approve-access" type="checkbox" required>I allow Farseed to sign in to this server whenever its work needs it.</label></p>
 <p class="hint">Connect server signs in once to check the server before it is saved.</p>

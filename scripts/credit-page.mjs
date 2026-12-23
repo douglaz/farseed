@@ -283,10 +283,10 @@ export async function creditProof(c) {
   check(true,'optional relay scalar validation preserves valid public defaults and refuses other extra fields');return;
  }
  if(name==='credit-defaults-urls'){
-  const fields=['provider-origin','provider-relay','poc-relay','poc-endpoint','poc-model','credit-amount','poc-class'];
+  const fields=['provider-origin','provider-relay','poc-relay','poc-endpoint','poc-model','credit-amount'];
   const read=()=>evaluate(`Object.fromEntries(${JSON.stringify(fields)}.map(k=>[k,document.querySelector('#tau-'+k).value]))`);
   const base={provider_origin:'https://provider.example',relay_url:'wss://relay.example/',chat_endpoint:'https://credit.example/v1/chat/completions',model:'example-model',topup_sat:1200};
-  const fallback={'provider-origin':'','provider-relay':'','poc-relay':'','poc-endpoint':'','poc-model':'','credit-amount':'1000','poc-class':''};
+  const fallback={'provider-origin':'','provider-relay':'','poc-relay':'','poc-endpoint':'','poc-model':'','credit-amount':'1000'};
   const invalid={
    provider_origin:[undefined,'https:provider.example','https:/provider.example','https:///provider.example','https:////provider.example','https://provider.example/extra/..','https://provider.example//','https://provider.example:','https://provider.example:65536','https://-provider.example','https://provider..example','https://127.1','https://provider.example/path'],
    relay_url:['wss:relay.example/','wss:/relay.example/','wss:///relay.example/','wss://relay.example/../','wss://relay.example/a/./','wss://relay.example','wss://relay.example:0/','wss://relay.example:65536/','wss://relay.example:/','wss://relay..example/','wss://relay.example/a!b/'],
@@ -302,7 +302,7 @@ export async function creditProof(c) {
   }
   for(const override of [{},{provider_origin:'https://provider.example:8443/',relay_url:'wss://relay.example:8443/route_v1/sub-path/',chat_endpoint:"https://credit.example:8443/v1/chat_completions~!$&'()*+,;=:"},{provider_origin:'https://[::1]:8443/',relay_url:'wss://127.0.0.1/v1/',chat_endpoint:'https://127.0.0.1:8443/v1/chat/completions'}]){
    await reload(override);const expected={...base,...override};
-   assert.deepEqual(await read(),{'provider-origin':expected.provider_origin,'provider-relay':expected.relay_url,'poc-relay':expected.relay_url,'poc-endpoint':expected.chat_endpoint,'poc-model':expected.model,'credit-amount':String(expected.topup_sat),'poc-class':''});
+   assert.deepEqual(await read(),{'provider-origin':expected.provider_origin,'provider-relay':expected.relay_url,'poc-relay':expected.relay_url,'poc-endpoint':expected.chat_endpoint,'poc-model':expected.model,'credit-amount':String(expected.topup_sat)});
    assert.match(await evaluate("document.querySelector('#tau-defaults-status').textContent"),/loaded/);
   }
   check(true,'the actual defaults loader refuses repaired URL spellings atomically and accepts supported paths');return;
@@ -310,11 +310,10 @@ export async function creditProof(c) {
  if(name.startsWith('credit-defaults')){
   await wait("!document.querySelector('#tau-defaults-status').textContent.includes('Reading')");
   if(name==='credit-defaults-directory')assert.deepEqual(state.defaultsPaths,['/nested/poc-defaults.json']);
-  const values=await evaluate("Object.fromEntries(['provider-origin','provider-relay','poc-relay','poc-endpoint','poc-model','credit-amount','poc-class'].map(k=>[k,document.querySelector('#tau-'+k).value]))");
+  const values=await evaluate("Object.fromEntries(['provider-origin','provider-relay','poc-relay','poc-endpoint','poc-model','credit-amount'].map(k=>[k,document.querySelector('#tau-'+k).value]))");
   if(name==='credit-defaults'||name==='credit-defaults-directory'){
    assert.equal(values['provider-origin'],'https://provider.example');assert.equal(values['provider-relay'],'wss://relay.example/');assert.equal(values['poc-endpoint'],'https://credit.example/v1/chat/completions');assert.equal(values['poc-model'],'example-model');assert.equal(values['credit-amount'],'1200');
   }else{assert.equal(values['provider-origin'],'');assert.equal(values['provider-relay'],'');assert.equal(values['poc-endpoint'],'');assert.equal(values['poc-model'],'');assert.equal(values['credit-amount'],'1000');}
-  assert.equal(values['poc-class'],'');
   const expected = ['credit-defaults', 'credit-defaults-directory'].includes(name) ? /loaded/ : /^poc-defaults\.json: (File missing|topup_sat)/;
   assert.match(await evaluate("document.querySelector('#tau-defaults-status').textContent"), expected);
   return;

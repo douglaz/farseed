@@ -35,7 +35,7 @@ fn paired(machines: &[&str]) -> Store<MemoryStorage> {
         block_on(store.poc_enroll(Enrollment {
             target: target(machine),
             approve_existing: true,
-            class_answer: crate::dispatch::ClassAnswer::No,
+            class_answer: Some(crate::dispatch::ClassAnswer::No),
             approve_maintained_access: true,
             key_index: None,
         }))
@@ -614,7 +614,7 @@ fn a_connection_test_journals_nothing_and_signs_in_with_the_next_saved_key() {
     block_on(store.poc_enroll(Enrollment {
         target: target("machine-b"),
         approve_existing: true,
-        class_answer: crate::dispatch::ClassAnswer::No,
+        class_answer: Some(crate::dispatch::ClassAnswer::No),
         approve_maintained_access: true,
         key_index: Some(index),
     }))
@@ -658,7 +658,7 @@ fn a_save_with_a_moved_key_index_is_refused() {
     let refused = block_on(store.poc_enroll(Enrollment {
         target: target("machine-a"),
         approve_existing: true,
-        class_answer: crate::dispatch::ClassAnswer::No,
+        class_answer: Some(crate::dispatch::ClassAnswer::No),
         approve_maintained_access: true,
         key_index: Some(index + 1),
     }));
@@ -670,7 +670,7 @@ fn a_save_with_a_moved_key_index_is_refused() {
     block_on(store.poc_enroll(Enrollment {
         target: target("machine-a"),
         approve_existing: true,
-        class_answer: crate::dispatch::ClassAnswer::No,
+        class_answer: Some(crate::dispatch::ClassAnswer::No),
         approve_maintained_access: true,
         key_index: Some(index),
     }))

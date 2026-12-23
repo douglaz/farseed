@@ -37,7 +37,7 @@ fn paired() -> Store<MemoryStorage> {
     block_on(store.poc_enroll(Enrollment {
         target: target("192.0.2.1", 3),
         approve_existing: true,
-        class_answer: crate::dispatch::ClassAnswer::No,
+        class_answer: Some(crate::dispatch::ClassAnswer::No),
         approve_maintained_access: true,
         key_index: None,
     }))

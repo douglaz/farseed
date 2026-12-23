@@ -32,8 +32,8 @@ Each capability has its own conformance rows. The [earlier uptake inventory](../
 records the contracts reviewed at `9086166`.
 
 The ad-hoc profile is revision 4. It distinguishes the conservative default from an explicit
-answer to the signed class question. Setup and rental approvals journal the multi-tenant default
-with harness-default provenance and ask no question (`ARC-36a`).
+answer to the signed class question. Setup and rental approvals and pairing an existing server
+journal the multi-tenant default with harness-default provenance and ask no question (`ARC-36a`).
 Previously recorded profile revisions replay as written. New rental approvals record the profile
 revision. Approvals predating that field keep revision 3 during replay and handoff. The
 [same-session recovery](../same-session-resume.md) guide describes the implemented paths.
@@ -1963,8 +1963,10 @@ reports failure replays as approved, with both indices consumed.
 The approval itself journals each machine's class as `multi_tenant` with harness-default
 provenance (`class_default` on the approval record, `class_provenance: "harness_default"` in the
 report), so binding needs no answer and no question is shown (`ARC-36a`). A default is not an
-answer: the report's `answer` stays null. A rental approval with no `class_answer` does the same,
-and the page sends none.
+answer: the report's `answer` stays null. A rental approval or a pairing enrollment with no
+`class_answer` does the same, and the page sends none. An enrollment that names an answer, as
+earlier builds sent, still replays as the operator's. Servers taken from another vault's list keep
+the class the list names, which carries no provenance, so they count as answered.
 
 An application inference key that spends the balance needs a less restrictive class. Before a
 machine's first binding, the Start row asks for one in two cases: the operator chooses the
