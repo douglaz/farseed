@@ -145,7 +145,7 @@ Your 12 recovery words back up the keys for your servers. They do not say which 
 
 On a new phone, or after **Forgot passphrase?** and **Start over on this phone**, choose **Restore from recovery phrase** on the first screen. Enter the 12 words, paste the server list and choose a new passphrase. Capitals and extra spaces in the words do not matter. A phrase and a list from different vaults, or a list that was edited, are refused and nothing is saved. The restored servers show **Restored · not yet checked** until you run a health check on them.
 
-A restore brings back the servers on the list and nothing else. AI credit, the provider account and past tasks stay only in the original browser, and a restored vault cannot add a new server yet. A recovery phrase with no server list restores nothing.
+A restore brings back the servers on the list and nothing else. AI credit, the provider account and past tasks stay only in the original browser, and a restored vault cannot add a new server yet. A server you rented through Farseed comes back listed but is not contacted until its provider confirms its host keys, which needs the account that rented it ([details](provisioning.md)). A recovery phrase with no server list restores nothing.
 
 A wrong passphrase on the unlock screen says so and lets you try again; nothing is erased. The passphrase cannot be reset: **Forgot passphrase?** explains this and erases the local vault only after a second press on **Erase local vault**.
 

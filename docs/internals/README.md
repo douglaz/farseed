@@ -1903,11 +1903,18 @@ machine (role 1 of the seed). `src/store/pins.rs` keeps the knowledge:
   dispatched reset is recorded as its confirmation and ends the probe without an error (`STA-20b`). No pin or a
   different key ends it (`SEC-11`), and nothing pins a key because it was presented (`CHN-R4`).
 
-Two readings of the model are ours. It has no source for a key the operator read on the server, so a
-pairing code, an adopted server list and a re-pair count as the harness's own read there
-(`ready_to_reset`); a re-pair to another key also counts as the operator saying the server was
-reinstalled. And a rental whose published set is incomplete is held to its Ed25519 key
-([provisioning](../provisioning.md)).
+Every step runs under the current rules, all 15 guards on. One reading of the model is ours: it has no
+source for a key the operator read on the server, so a pairing code, an adopted server list and a
+re-pair count as the harness's own read there (`ready_to_reset`). `Route` records which it was. A re-pair
+withdraws the operator's earlier record and opens no installation, since only a dispatched reinstall
+does; a key such a reinstall retired is refused. So the operator may still re-pair to an earlier key of
+the same installation.
+
+A purchase's machine is pinned only by its provider's complete set (`published`). Every accepted reading
+of the machine, live or replayed, goes to the model as `published`, which keeps a changed set as a
+contradiction. `Book::hold` names why a saved server may not be contacted. `Book::history` and
+`Book::restored` carry the pins, their installations and readings through the server list, and a
+restored rental waits for `Event::Verify` (`STA-16`).
 
 `Store::observe_host_pin` takes an introduction whose seal is already opened and authenticated, and
 compares its author with the planted sender. Opening seals, and the rescue flow that would report

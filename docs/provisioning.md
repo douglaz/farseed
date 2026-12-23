@@ -103,8 +103,7 @@ machine identity, validated allocated IPv4 with CIDR removed, port 22, user `arc
 `sudo -n`, relay, class and access approvals. Target/pin conflicts refuse replacement.
 The pin is retrieved from the provider's hypervisor scan, not attested. It trusts the provider
 and anyone able to answer on the machine's address inside that provider's network at scan time.
-This bounded flow selects one supported published key; full family/history qualification under
-CHN-R7 is deferred, alongside vendor-account recovery and renewal-policy mutation.
+Vendor-account recovery and renewal-policy mutation are deferred.
 
 Enroll the displayed relay public key separately with the relay operator. Provider SSH-key
 registration does not enroll a relay pass. Configure inference, enter the goal and Start session
@@ -278,8 +277,11 @@ invalidates continuations. Late results cannot revive ended authority. Unknown s
 
 Build `dist/tracer` and the native `tracer` fixture first. With a Chrome executable on `CHROME`
 and OpenSSL on PATH, run `node scripts/check-provisioning.mjs fixed` (or use
-`nix shell nixpkgs#openssl -c node scripts/check-provisioning.mjs fixed`). Other scenario names are
-listed at the top of that script. Native protocol/state tests use `cargo test --locked provisioning`.
+`nix shell nixpkgs#openssl -c node scripts/check-provisioning.mjs fixed`). The
+`restored-rental` scenario buys a server, restores the vault from its words and server list, and
+checks that nothing contacts the server until the provider confirms its keys. Other scenario names are
+listed at the top of that script; those that enter an existing account no longer run, because the page
+does not take one. Native protocol/state tests use `cargo test --locked provisioning`.
 
 The browser checks serve the ordinary page and dedicated worker over loopback HTTPS, keeping
 the page CSP unchanged and applying it to the worker response too. A second HTTPS port serves
@@ -349,8 +351,19 @@ A fresh served store has no fixture setup offer. Tests retain the offer; already
 machine, session, goal and End controls remain visible.
 
 
-A rental whose provider published one valid Ed25519, RSA and ECDSA key each is held to that whole set
-(CHN-R7): the server may answer with any of the three. The saved server still names its Ed25519 key,
-and purchase still needs one. When a family is missing, repeated or does not match its
-fingerprint, the server is held to the Ed25519 key alone. That is a named departure from CHN-R7, which
-admits no incomplete set, with no specification-conformance claim.
+A rental is held to the whole set of host keys its provider published (CHN-R7): one valid Ed25519, RSA
+and ECDSA key each. Until the provider publishes all three, or when one is missing, repeated, malformed
+or does not match its fingerprint, the purchase waits and nothing contacts the server. The browser's
+SSH client offers Ed25519 and ECDSA P-256 only: it does not verify RSA signatures, so the RSA key is
+recorded and compared but never used to connect. The saved server still names its Ed25519 key.
+
+Every reading of the machine is compared with the earlier ones, before and after the handover, and a
+key not published before is recorded for good. Before the handover, a set that lacks an earlier key, or
+replaces one, is never accepted. Afterwards the server keeps answering to its saved keys only: a new
+key is refused, and the record of it also stops a later Restore of the rental from being confirmed.
+
+A rental brought back by Restore is not contacted until its provider confirms exactly its saved keys
+(STA-16). **Check host keys with the provider**, on the server's page, asks. The provider answers only
+the account that rented the server, and that account is not in the server list, so today the check
+succeeds only if the provider has moved the rental to the restored vault's account. Otherwise the
+rental stays listed and disconnected; to keep using it, pair it in a new vault.

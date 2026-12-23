@@ -14,7 +14,7 @@ it knows refuses it with a plain message and changes nothing.
 | Vault envelope | `envelope.json` in the browser's private storage | version 1: purpose `local`, PBKDF2-SHA256 with 600,000 iterations, AES-256-GCM wrapped data key | A later envelope version is refused before the passphrase is tried. |
 | Vault journal | numbered records beside the envelope, each AES-256-GCM sealed and chained to the one before | journal format 5 written, and format 6 for the records 1.0.0 cannot read; formats 2, 4, 5 and 6 read | A record in a later format stops the unlock with "This vault was saved by a newer version of Farseed" and "Data was left unchanged". A change an earlier 1.x build cannot read raises the format. Only a record 1.0.0 cannot read is written as format 6, so a vault that holds none stays readable by 1.0.0 (the list is below). |
 | Pairing code | pasted or scanned when you pair a server | `farseed-pair-v1:` and `farseed-pair-v2:` | Both stay accepted for all of 1.x. |
-| Server list export | `farseed-servers-v1:` text | v1 | Restore checks it against the vault's seed and refuses another vault's list. |
+| Server list export | `farseed-servers-v1:` text | v1 | Restore checks it against the vault's seed and refuses another vault's list. After 1.0.0, a server's entry may carry `host_pins`; lists without it stay accepted, and 1.0.0 refuses a list that has it ([below](#pinned-host-keys)). |
 | Device access request | `farseed-access-v1:` text | v1 | Read by the device that authorizes the new one. |
 | Restore point | `farseed-restore-point-v1` manifests on each server | v1 | Every 1.x build lists, restores and prunes v1 points. |
 | Diagnostic code | `farseed-diag-v1:` text from `pair-machine.sh --check` | v1, 14 fixed fields | Carries no secret; older codes stay readable. |
@@ -62,15 +62,33 @@ private storage `scripts/check-format-refusal.mjs`).
 
 A server's pinned host key needs no record of its own: the record that saves the server, pairs it
 again, hands over a rental or reinstalls it carries the pin, and each unlock works out the pins from
-those records. So pairing, re-pairing, Restore and recovery write what they wrote before, and a vault from any
-earlier 1.x build opens with the pins it had.
+those records. So pairing and re-pairing write what they wrote before, and a vault from any
+earlier 1.x build opens. A rental that an earlier build handed over without a complete published set
+of host keys stays listed but is not contacted until its provider publishes one.
 
 A `host_pin` record, in format 6, holds an observation those records cannot: a reset and the keys read
 before and after it, keys a server introduced itself with, keys its provider published, a reinstall,
 or a check after Restore. It is written before it is used and only when it changes what is known, so a
 refused key, or a connection to a key already pinned, writes nothing. The one connection that writes
-is the first to answer with the key a reset was expected to produce, which confirms the reset. No
-flow in the page records these observations yet, so using this build does not by itself write one.
+is the first to answer with the key a reset was expected to produce, which confirms the reset. In the
+page, a rental writes one when its provider publishes a key it had not published before, and a restored
+rental writes one when its provider answers about its keys. A `host_pin` record marked with an earlier
+format is refused.
+
+The exported server list carries each server's `host_pins`: how each host key was learned, every key
+published, which installation each belongs to, and so which keys a reinstall retired. A rental's
+entry also names its provider and machine number. Restore brings all of it back, in a format 6 record:
+
+- A key retired by a reinstall stays refused.
+- A rental is not contacted until its provider confirms its saved keys
+  ([provisioning](provisioning.md)).
+- A server you paired yourself is contacted on its saved key, as before.
+
+A list exported before `host_pins` existed says nothing about where a key came from. Restore accepts it
+and connects only to the exact key it names, recorded as one of unknown origin. It cannot tell that
+such a server was a rental or had been reinstalled, so nothing is held back; export a fresh list to
+carry the history. A list whose `host_pins` do not agree with themselves or with the saved key is
+refused whole, and nothing is saved.
 
 M14 reads format 4 from M13 and appends format 5 records when it next saves to the journal. M13
 refuses a format 5 record with “unknown journal version” and “Data was left unchanged”. Reopen

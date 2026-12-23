@@ -31,8 +31,14 @@ what an earlier 1.x build wrote.
 
 ### Changed
 
-- A rented server whose provider published a complete set of host keys may answer with any key of that
-  set, not only its Ed25519 key. A server paired by hand is still held to the one key you confirmed.
+- A rented server is held to the complete set of host keys its provider published, one each of Ed25519,
+  RSA and ECDSA, and may answer with its Ed25519 or its ECDSA P-256 key. Until the provider publishes the
+  whole set nothing contacts the server, and a key published later is recorded and never accepted in
+  its place. A server paired by hand is still held to the one key you confirmed.
+- A rented server brought back by Restore is not contacted until its provider confirms its host keys.
+  Only the account that rented it can ask, and the server list does not carry that account, so such a
+  server normally stays disconnected in the restored vault: pair it in a new vault to keep using it.
+- A rented server can be paired again only on the keys its provider published.
 - Revoke on the Devices screen acts on its own server only, and removes the keys shown there under
   that label in one edit: all of them, or none if any line is refused. A key added under the label
   since, or the device's lines on another server, are left alone. The result is checked against the
@@ -63,6 +69,8 @@ what an earlier 1.x build wrote.
   records. This build reads formats 2, 4, 5 and 6 and writes every other record as format 5. Once
   a vault holds a format 6 record, 1.0.0 refuses it unchanged with "This vault was saved by a newer
   version of Farseed". See `docs/upgrade.md`.
+- An exported server list now records how each host key was learned and which keys a reinstall retired,
+  and Restore keeps them. Older lists stay accepted. 1.0.0 refuses a list exported by this version.
 - Going back to 1.0.0 resumes any removal 1.0.0 saved for later that is still pending, and it
   removes every Farseed line under that label on that server, including a device enrolled there
   under the same name since. See `docs/upgrade.md`.
