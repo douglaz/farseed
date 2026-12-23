@@ -21,13 +21,20 @@ mod generated {
         use std::thread_local;
         include!("generated/dispatch.rs");
     }
+    pub(crate) mod pins {
+        use std::thread_local;
+        include!("generated/pins.rs");
+    }
 }
 
 /// SHA-256 hex digest of `spec/tools/formal/TauWeb/Allocation.lean` at extraction time.
 pub const ALLOCATION_SOURCE_SHA256: &str = generated::allocation::ALLOCATION_SOURCE_SHA256;
 /// SHA-256 hex digest of `spec/tools/formal/TauWeb/Dispatch.lean` at extraction time.
 pub const DISPATCH_SOURCE_SHA256: &str = generated::dispatch::DISPATCH_SOURCE_SHA256;
+/// SHA-256 hex digest of `spec/tools/formal/TauWeb/Pins.lean` at extraction time.
+pub const PINS_SOURCE_SHA256: &str = generated::pins::PINS_SOURCE_SHA256;
 
 pub mod allocation;
 pub mod dispatch;
 mod object;
+pub mod pins;

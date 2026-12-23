@@ -83,7 +83,8 @@ class PinWatch(unittest.TestCase):
                                  'src/poc/template_blocks.rs',
                                  'templates/control-center/playbook.md',
                                  'crates/tau-web-lean/src/generated/allocation.rs',
-                                 'crates/tau-web-lean/src/generated/dispatch.rs'):
+                                 'crates/tau-web-lean/src/generated/dispatch.rs',
+                                 'crates/tau-web-lean/src/generated/pins.rs'):
                         shutil.copyfile(ROOT / name, repository / name)
                     clone_spec(repository)
                     different_pin = git(repository / 'spec', 'commit-tree', 'HEAD^{tree}',
@@ -125,7 +126,7 @@ class PinWatch(unittest.TestCase):
                     self.assertEqual({path: path.stat().st_mtime_ns for path in generated}, timestamps,
                                      'unchanged repository must retain the warm build')
                     if mode == 'ordinary':
-                        for module in ('allocation', 'dispatch'):
+                        for module in ('allocation', 'dispatch', 'pins'):
                             generated = root / f'crates/tau-web-lean/src/generated/{module}.rs'
                             recorded = generated.read_text()
                             constant = f'{module.upper()}_SOURCE_SHA256: &str = "'

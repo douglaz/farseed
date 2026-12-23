@@ -14,3 +14,7 @@ crate-type = ["cdylib"]
 [[example]]
 name = "wasm_dispatch"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "wasm_pins"
+crate-type = ["cdylib"]

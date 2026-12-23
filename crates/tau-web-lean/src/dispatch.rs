@@ -9,28 +9,10 @@ use alloc::vec::Vec;
 use leanfran_runtime::{self as rt, Obj};
 
 use crate::generated::dispatch as raw;
-use crate::object::{OwnedObj, USIZE_BYTES, ctor, dec_list, dec_option, enc_list, enc_option};
-
-macro_rules! lean_enum {
-    ($($(#[$doc:meta])* $name:ident { $($variant:ident),+ $(,)? })+) => {$(
-        $(#[$doc])*
-        #[repr(u8)]
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum $name { $($variant),+ }
-
-        impl $name {
-            /// Every value, in Lean constructor order.
-            pub const ALL: &[Self] = &[$(Self::$variant),+];
-
-            fn dec(tag: usize) -> Self {
-                match Self::ALL.get(tag) {
-                    Some(value) => *value,
-                    None => panic!(concat!("invalid Lean ", stringify!($name), " tag: {}"), tag),
-                }
-            }
-        }
-    )+};
-}
+use crate::object::{
+    OwnedObj, byte, ctor, dec_list, dec_nat, dec_nats, dec_option, enc_list, enc_nat, enc_nats,
+    enc_option, field, flag, lean_enum,
+};
 
 lean_enum! {
     Kind { Create, Reset, Reinstall, Destroy, Activate, RegisterKey, Exec, DeliveryReboot, Read, Inference }
@@ -308,57 +290,12 @@ pub enum Event {
     Replay,
 }
 
-/// Encodes every `u64` exactly. `lean_uint64_to_nat` narrows through `usize`, which would drop
-/// the high half on `wasm32`, so a value past `usize` takes the big-number constructor.
-unsafe fn enc_nat(v: u64) -> OwnedObj {
-    unsafe {
-        OwnedObj::new(match usize::try_from(v) {
-            Ok(small) => rt::nat::lean_usize_to_nat(small),
-            Err(_) => rt::nat::lean_big_uint64_to_nat(v),
-        })
-    }
-}
-
-/// Decodes a borrowed Lean `Nat` into `u64`, panicking fail-closed if it exceeds `u64::MAX`.
-unsafe fn dec_nat(o: Obj) -> u64 {
-    unsafe {
-        if rt::lean_is_scalar(o) {
-            return rt::lean_unbox(o) as u64;
-        }
-        let fits = rt::lean_nat_dec_le(o, enc_nat(u64::MAX).get());
-        assert_eq!(fits, 1, "Lean Nat exceeds u64::MAX");
-        rt::lean_uint64_of_nat(o)
-    }
-}
-
 unsafe fn enc_opt_nat(v: Option<u64>) -> OwnedObj {
     unsafe { enc_option(v.map(|n| enc_nat(n))) }
 }
 
 unsafe fn dec_opt_nat(o: Obj) -> Option<u64> {
     unsafe { dec_option(o).map(|n| dec_nat(n)) }
-}
-
-unsafe fn enc_nats(v: &[u64]) -> OwnedObj {
-    unsafe { enc_list(v, |n| enc_nat(*n)) }
-}
-
-unsafe fn dec_nats(o: Obj) -> Vec<u64> {
-    unsafe { dec_list(o, |n| dec_nat(n)) }
-}
-
-/// The borrowed object field `i`.
-unsafe fn field(o: Obj, i: u32) -> Obj {
-    unsafe { rt::lean_ctor_get(o, i) }
-}
-
-/// The scalar field at byte `at` after `objs` object fields.
-unsafe fn byte(o: Obj, objs: u32, at: u32) -> u8 {
-    unsafe { rt::lean_ctor_get_uint8(o, objs * USIZE_BYTES + at) }
-}
-
-unsafe fn flag(o: Obj, objs: u32, at: u32) -> bool {
-    unsafe { byte(o, objs, at) != 0 }
 }
 
 unsafe fn enc_target(t: Target) -> OwnedObj {

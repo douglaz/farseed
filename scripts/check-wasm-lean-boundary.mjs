@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Build and execute the zero-import wasm32 probes of the extracted Lean modules in Node.js:
 // 2^31 - 1 and 2^31 allocation indices across all three families, and the recorded native
-// dispatch oracle, whose traces cross 2^31 call ids and hold up to 48 dispositions.
+// dispatch and pins oracles, whose ordinals cross 2^31 and 2^32 and reach the largest u64.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,12 +37,13 @@ const code = allocation.exports.check_allocation_boundaries();
 if (code !== 0) fail(`wasm32 check_allocation_boundaries returned error code ${code}`);
 console.log(`PASS: wasm32 allocation boundary check passed (0 imports, ${allocation.size} B raw)`);
 
-const dispatch = load('wasm_dispatch');
-const compared = dispatch.exports.check_dispatch_oracle(1);
-if (compared < 1000) {
-  const { memory, failure, failure_length } = dispatch.exports;
-  const why = new Uint8Array(memory.buffer, failure(), failure_length());
-  fail(`wasm32 dispatch oracle: ${compared} traces matched: ${new TextDecoder().decode(why)}`);
+for (const module of ['dispatch', 'pins']) {
+  const { exports, size } = load(`wasm_${module}`);
+  const compared = exports[`check_${module}_oracle`](1);
+  if (compared < 1000) {
+    const why = new Uint8Array(exports.memory.buffer, exports.failure(), exports.failure_length());
+    fail(`wasm32 ${module} oracle: ${compared} traces matched: ${new TextDecoder().decode(why)}`);
+  }
+  if (exports.mutated_oracle_is_refused() !== 1) fail(`a mutated ${module} oracle passed`);
+  console.log(`PASS: wasm32 ${module} matched ${compared} native Lean traces (0 imports, ${size} B raw)`);
 }
-if (dispatch.exports.mutated_oracle_is_refused() !== 1) fail('a mutated dispatch oracle passed');
-console.log(`PASS: wasm32 dispatch matched ${compared} native Lean traces (0 imports, ${dispatch.size} B raw)`);

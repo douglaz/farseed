@@ -185,7 +185,7 @@ fn main() {
     control_center_template();
     let (pin, tree) = pinned_tree();
     println!("cargo::rerun-if-changed=spec");
-    for module in ["Allocation", "Dispatch"] {
+    for module in ["Allocation", "Dispatch", "Pins"] {
         verify_lean_source(module);
     }
 

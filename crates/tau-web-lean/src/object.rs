@@ -7,6 +7,29 @@ use alloc::vec::Vec;
 use core::mem::size_of;
 use leanfran_runtime::{self as rt, Obj};
 
+/// Field-less enums in Lean constructor order, decoded by checked tag.
+macro_rules! lean_enum {
+    ($($(#[$doc:meta])* $name:ident { $($variant:ident),+ $(,)? })+) => {$(
+        $(#[$doc])*
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            /// Every value, in Lean constructor order.
+            pub const ALL: &[Self] = &[$(Self::$variant),+];
+
+            pub(crate) fn dec(tag: usize) -> Self {
+                match Self::ALL.get(tag) {
+                    Some(value) => *value,
+                    None => panic!(concat!("invalid Lean ", stringify!($name), " tag: {}"), tag),
+                }
+            }
+        }
+    )+};
+}
+pub(crate) use lean_enum;
+
 pub(crate) const USIZE_BYTES: u32 = size_of::<usize>() as u32;
 
 /// One owned Lean reference, released on drop — including while a decode panic unwinds.
@@ -96,6 +119,51 @@ pub(crate) unsafe fn dec_option(o: Obj) -> Option<Obj> {
             t => panic!("invalid Lean Option tag: {t}"),
         }
     }
+}
+
+/// Encodes every `u64` exactly. `lean_uint64_to_nat` narrows through `usize`, which would drop
+/// the high half on `wasm32`, so a value past `usize` takes the big-number constructor.
+pub(crate) unsafe fn enc_nat(v: u64) -> OwnedObj {
+    unsafe {
+        OwnedObj::new(match usize::try_from(v) {
+            Ok(small) => rt::nat::lean_usize_to_nat(small),
+            Err(_) => rt::nat::lean_big_uint64_to_nat(v),
+        })
+    }
+}
+
+/// Decodes a borrowed Lean `Nat` into `u64`, panicking fail-closed if it exceeds `u64::MAX`.
+pub(crate) unsafe fn dec_nat(o: Obj) -> u64 {
+    unsafe {
+        if rt::lean_is_scalar(o) {
+            return rt::lean_unbox(o) as u64;
+        }
+        let fits = rt::lean_nat_dec_le(o, enc_nat(u64::MAX).get());
+        assert_eq!(fits, 1, "Lean Nat exceeds u64::MAX");
+        rt::lean_uint64_of_nat(o)
+    }
+}
+
+pub(crate) unsafe fn enc_nats(v: &[u64]) -> OwnedObj {
+    unsafe { enc_list(v, |n| enc_nat(*n)) }
+}
+
+pub(crate) unsafe fn dec_nats(o: Obj) -> Vec<u64> {
+    unsafe { dec_list(o, |n| dec_nat(n)) }
+}
+
+/// The borrowed object field `i`.
+pub(crate) unsafe fn field(o: Obj, i: u32) -> Obj {
+    unsafe { rt::lean_ctor_get(o, i) }
+}
+
+/// The scalar field at byte `at` after `objs` object fields.
+pub(crate) unsafe fn byte(o: Obj, objs: u32, at: u32) -> u8 {
+    unsafe { rt::lean_ctor_get_uint8(o, objs * USIZE_BYTES + at) }
+}
+
+pub(crate) unsafe fn flag(o: Obj, objs: u32, at: u32) -> bool {
+    unsafe { byte(o, objs, at) != 0 }
 }
 
 /// Counts live and released guards, so tests can show an unwinding call leaks nothing.
