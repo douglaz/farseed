@@ -55,7 +55,8 @@ chose by default, a machine order's create record and the proof that it failed b
 and server deletion records. A later build reads formats 2, 4 and 5 as before and writes format 6
 only for those records. Once your vault holds one, 1.0.0 refuses the vault with "This vault was
 saved by a newer version of Farseed" and "Data was left unchanged"; reopen it with the later build
-to continue (`a_format_5_reader_refuses_a_format_6_record_unchanged`).
+to continue (`a_format_5_reader_refuses_a_format_6_record_unchanged`, and in a real browser's
+private storage `scripts/check-format-refusal.mjs`).
 
 M14 reads format 4 from M13 and appends format 5 records when it next saves to the journal. M13
 refuses a format 5 record with “unknown journal version” and “Data was left unchanged”. Reopen

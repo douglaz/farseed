@@ -148,6 +148,9 @@ jobs:
           else
             CHROME="$chrome" scripts/tracer.sh targeted TAU_TRACER_HOLD_CASE=drop
           fi
+      # The tracer step above built dist/tracer, whose reader this check limits to format 5.
+      - name: a format 5 reader refuses a format 6 vault in the browser's own storage, unchanged
+        run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-format-refusal.mjs
       - name: original-session interruption and stale-work proofs
         run: |
           for case in credit-key-history task-history session-history purchase-history command-history resume-lock resume-reload resume-loss resume-stale-fetch resume-freeze resume-approval resume-append resume-end resume-configuration; do

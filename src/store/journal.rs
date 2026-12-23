@@ -69,7 +69,7 @@ pub(super) fn versioned(event: &Event) -> Journal<&Event> {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(any(all(test, not(target_arch = "wasm32")), feature = "tracer"))]
 thread_local! {
     static READER_NEWEST: std::cell::Cell<u64> = const { std::cell::Cell::new(NEWEST_JOURNAL_VERSION) };
 }
@@ -83,12 +83,20 @@ pub(super) fn as_reader_of<T>(newest: u64, f: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Makes this worker of the tracer build a reader of journal versions up to `newest`, so a browser
+/// check can open its real files as 1.0.0 does.
+#[cfg(all(feature = "tracer", target_arch = "wasm32"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn test_journal_reader(newest: u32) {
+    READER_NEWEST.with(|cell| cell.set(newest.into()));
+}
+
 fn newest_readable() -> u64 {
-    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[cfg(any(all(test, not(target_arch = "wasm32")), feature = "tracer"))]
     {
         READER_NEWEST.with(std::cell::Cell::get)
     }
-    #[cfg(not(all(test, not(target_arch = "wasm32"))))]
+    #[cfg(not(any(all(test, not(target_arch = "wasm32")), feature = "tracer")))]
     {
         NEWEST_JOURNAL_VERSION
     }

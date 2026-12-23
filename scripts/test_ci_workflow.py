@@ -87,7 +87,8 @@ class Workflow(unittest.TestCase):
         for command in ('scripts/check-adr-0024.sh', 'cargo run --locked -p tracer -- check-absence dist/served',
                         'cargo run --locked -p tracer -- check-csp dist/served'):
             self.find('web', command)
-        for command in ('node scripts/check-served-network.mjs', 'node scripts/check-provisioning.mjs fixed',
+        for command in ('node scripts/check-served-network.mjs', 'node scripts/check-format-refusal.mjs',
+                        'node scripts/check-provisioning.mjs fixed',
                         'node scripts/check-task-card.mjs', 'node scripts/check-m5-flows.mjs', 'node scripts/check-serve-options.mjs',
                         'node scripts/check-m2-ui.mjs', 'scripts/dev-lab.sh smoke', 'node scripts/check-m5-bundle.mjs',
                         'node scripts/check-m6-distros.mjs', 'node scripts/check-m7-relay-ops.mjs',
@@ -101,7 +102,9 @@ class Workflow(unittest.TestCase):
 
     def test_checks_run_after_what_they_need(self):
         order = [self.find('web', command) for command in (
-            'scripts/build-web.sh served', 'node scripts/check-serve-options.mjs',
+            'scripts/build-web.sh served', 'scripts/tracer.sh targeted TAU_TRACER_HOLD_CASE=drop',
+            'node scripts/check-format-refusal.mjs',
+            'node scripts/check-serve-options.mjs',
             "python3 -B -m unittest discover -s scripts -p 'test_*.py'", 'cargo build --locked -p farseed-relay',
             'scripts/dev-lab.sh smoke', 'node scripts/check-m5-bundle.mjs', 'node scripts/check-m6-distros.mjs',
             'node scripts/check-m7-relay-ops.mjs', 'node scripts/check-m8-day2-fleet.mjs',
