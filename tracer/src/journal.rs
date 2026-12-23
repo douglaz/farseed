@@ -1,4 +1,4 @@
-//! Independent closed format-2, format-4 and format-5 decoding, including duplicate object members.
+//! Independent closed format-2, format-4, format-5 and format-6 decoding, including duplicate object members.
 use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Number, Value};
@@ -114,6 +114,8 @@ mod tests {
             br#"{"journal_version":4,"event":{"end":{"session":"a","session":"b","reason":"explicit"}}}"#,
             br#"{"journal_version":4.0,"event":{}}"#,
             br#"{"journal_version":5,"event":{},"extra":true}"#,
+            br#"{"journal_version":6,"event":{},"extra":true}"#,
+            br#"{"journal_version":6,"journal_version":6,"event":{}}"#,
         ] {
             assert!(event(bytes).is_err());
         }

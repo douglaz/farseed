@@ -203,7 +203,7 @@ fn cnf17_each_held_credential_is_absent_from_journal_and_model_context() {
     // Cover all listed identities, including failed/destroyed tombstones and reserved entries.
     for family in [Family::Passes, Family::Handoffs] {
         let identity = block_on(store.allocate(family)).unwrap();
-        block_on(store.observe(allocation::Event::Failed(identity))).unwrap();
+        block_on(store.fail_unsent(identity)).unwrap();
         let identity = block_on(store.allocate(family)).unwrap();
         block_on(store.observe(allocation::Event::Created(identity.clone()))).unwrap();
         block_on(store.observe(allocation::Event::Destroyed(identity))).unwrap();

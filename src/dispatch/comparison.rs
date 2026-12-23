@@ -3,16 +3,16 @@ use super::*;
 use crate::credential::{LocalPassphrase, WrappingKey};
 use crate::harness::{AppendRefusal, Entry, Journal};
 use crate::store::{self, Event, Fault, Kdf, MemoryStorage, OperationError, Salt, Store, block_on};
-use crate::witness_fixture;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
-const FILE: &str = "docs/design/dispatch-witnesses-v8.json";
+const FILE: &str = "spec/docs/design/dispatch-witnesses-v10.json";
 const GUARDS: &[&str] = &[
     "approvalResetRequiresRescue",
     "approvedReinstallBoundary",
     "commandHold",
+    "deletionContact",
     "destructiveStops",
     "dispositionBindsContinuation",
     "dispositionOwnResource",
@@ -23,6 +23,7 @@ const GUARDS: &[&str] = &[
     "lapse",
     "newestActivationRead",
     "orderAssociation",
+    "pendingCleared",
     "reach",
     "rebootBootChange",
     "reinstallWithdrawalEffective",
@@ -103,7 +104,62 @@ const PAIRS: &[(&str, &str, &str)] = &[
         "replaced_continuation_dispatched_without_guard",
         "reach",
     ),
+    (
+        "deleted_command_refused",
+        "deleted_command_admitted",
+        "deletionContact",
+    ),
+    (
+        "deleted_collection_refused",
+        "deleted_collection_admitted",
+        "deletionContact",
+    ),
+    (
+        "reused_connection_refused",
+        "reused_connection_admitted",
+        "deletionContact",
+    ),
+    (
+        "opening_command_refused",
+        "opening_command_admitted",
+        "deletionContact",
+    ),
+    (
+        "opening_collection_refused",
+        "opening_collection_admitted",
+        "deletionContact",
+    ),
+    (
+        "deleted_index_refused",
+        "deleted_index_admitted",
+        "deletionContact",
+    ),
+    (
+        "missing_contact_refused",
+        "missing_contact_admitted",
+        "deletionContact",
+    ),
+    (
+        "deletion_append_refused",
+        "deletion_append_admitted",
+        "durableBeforeApply",
+    ),
+    (
+        "replayed_connection_refused",
+        "replayed_connection_admitted",
+        "pendingCleared",
+    ),
+    (
+        "closed_connection_refused",
+        "closed_connection_admitted",
+        "pendingCleared",
+    ),
 ];
+
+fn pinned() -> Vec<u8> {
+    let path = format!("{}/{FILE}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
 
 fn name(short: &str) -> String {
     format!("TauWeb.Dispatch.{short}")
@@ -159,7 +215,7 @@ struct WApproval {
     session: u64,
     facts: u64,
 }
-// Journal compatibility defaults must not allow absent schema-8 witness fields.
+// Journal compatibility defaults must not allow absent schema-10 witness fields.
 fn required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -239,8 +295,24 @@ struct WExclusion {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct WContact {
+    target: WTarget,
+    vendor: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WWaiting {
+    call: u64,
+    connection: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Knowledge {
     associations: Vec<WAssociation>,
+    contact_mappings: Vec<WContact>,
+    deleted_machines: Vec<u64>,
+    session_ends: Vec<u64>,
+    waiting_connections: Vec<WWaiting>,
     quarantined: Vec<WQuarantined>,
     identity_exclusions: Vec<WExclusion>,
     calls: Vec<WCall>,
@@ -277,6 +349,30 @@ impl Knowledge {
             if !v.is_empty() {
                 return Err(format!("{key}: stage1 must retain its initial empty value"));
             }
+        }
+        if !self.session_ends.is_empty() {
+            return Err("session_ends: stage1 must retain its initial empty value".into());
+        }
+        for m in &self.contact_mappings {
+            if !matches!(m.target, WTarget::Entry(_) | WTarget::AllocationIndex(_)) {
+                return Err("contact mapping target must be an entry or allocation index".into());
+            }
+        }
+        let unique = |keys: Vec<String>| keys.iter().collect::<BTreeSet<_>>().len() == keys.len();
+        if !unique(
+            self.contact_mappings
+                .iter()
+                .map(|m| json!(m.target).to_string())
+                .collect(),
+        ) || !unique(self.deleted_machines.iter().map(u64::to_string).collect())
+            || !unique(
+                self.waiting_connections
+                    .iter()
+                    .map(|w| w.call.to_string())
+                    .collect(),
+            )
+        {
+            return Err("duplicate contact, deletion or waiting key".into());
         }
         for c in &self.calls {
             if !["unresolved", "terminal", "no_effect"].contains(&c.state.as_str()) {
@@ -369,6 +465,33 @@ enum Witnessed {
         facts: u64,
         #[serde(deserialize_with = "required_option")]
         approved: Option<WApproval>,
+        #[serde(deserialize_with = "required_option")]
+        read_route: Option<ReadRoute>,
+        #[serde(deserialize_with = "required_option")]
+        connection: Option<u64>,
+        appended: bool,
+    },
+    Deletion {
+        provenance: String,
+        vendor: u64,
+        appended: bool,
+    },
+    AwaitConnection {
+        provenance: String,
+        request: WRequest,
+    },
+    ConnectionReady {
+        provenance: String,
+        call: u64,
+        appended: bool,
+    },
+    CloseConnection {
+        provenance: String,
+        connection: u64,
+    },
+    EndSession {
+        provenance: String,
+        session: u64,
         appended: bool,
     },
     Receive {
@@ -406,6 +529,23 @@ enum Witnessed {
     Replay {
         provenance: String,
     },
+}
+/// A model request as `await_connection` carries it: the request event without its kind,
+/// provenance or append outcome, which belong to the later `connection_ready`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WRequest {
+    call: u64,
+    target: WTarget,
+    operation: Operation,
+    session: u64,
+    facts: u64,
+    #[serde(deserialize_with = "required_option")]
+    approved: Option<WApproval>,
+    #[serde(deserialize_with = "required_option")]
+    read_route: Option<ReadRoute>,
+    #[serde(deserialize_with = "required_option")]
+    connection: Option<u64>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -468,9 +608,20 @@ fn bucket(trace: &Trace) -> Result<usize, String> {
     {
         return Ok(1);
     }
-    for step in &trace.steps {
+    // A request waiting for its connection is routed as the request it carries.
+    let event = |step: &Value| -> Result<(Value, String), String> {
         let e = &step["event"];
-        match e["kind"].as_str().ok_or("event has no kind")? {
+        let kind = e["kind"].as_str().ok_or("event has no kind")?;
+        Ok(if kind == "await_connection" {
+            (e["request"].clone(), "request".into())
+        } else {
+            (e.clone(), kind.into())
+        })
+    };
+    for step in &trace.steps {
+        let (e, kind) = event(step)?;
+        let e = &e;
+        match kind.as_str() {
             "reset_prereqs" | "approve_reinstall" | "withdraw_reinstall" => return Ok(1),
             kind @ ("request" | "read") => {
                 if [json!("activate"), json!("register_key")].contains(&e["operation"]) {
@@ -497,10 +648,14 @@ fn bucket(trace: &Trace) -> Result<usize, String> {
             .ok_or("start calls is not an array")?
             .iter()
             .any(|c| c["operation"] == "delivery_reboot")
-        || trace.steps.iter().any(|s| {
-            s["event"]["kind"] == "collect_reboot"
-                || (s["event"]["kind"] == "request" && s["event"]["operation"] == "delivery_reboot")
-        })
+        || trace.steps.iter().try_fold(false, |found, s| {
+            let (e, kind) = event(s)?;
+            Ok::<_, String>(
+                found
+                    || kind == "collect_reboot"
+                    || (kind == "request" && e["operation"] == "delivery_reboot"),
+            )
+        })?
     {
         return Ok(2);
     }
@@ -568,6 +723,11 @@ struct Driver {
     // The fixture setup shell itself is not an abstract journal occurrence.
     record_ordinals: BTreeMap<(u64, usize), u64>,
     next_ordinal: u64,
+    // Requests waiting for a connection are caller state: replay and a closed connection drop them.
+    waiting: Vec<WRequest>,
+    // A failed append stops the writer until the worker restarts; the next event runs on a
+    // reopened store, as the abstract journal continues.
+    restart: bool,
 }
 impl Driver {
     fn new(start: &Value) -> Result<Self, String> {
@@ -581,6 +741,8 @@ impl Driver {
             indices: BTreeMap::new(),
             record_ordinals: BTreeMap::new(),
             next_ordinal: 0,
+            waiting: Vec::new(),
+            restart: false,
         };
         block_on(
             driver
@@ -609,23 +771,37 @@ impl Driver {
         }
         driver.indices.insert(2, approval.entries[0].identity.index);
         driver.indices.insert(0, approval.entries[1].identity.index);
-        let extra = block_on(driver.store.allocate(crate::allocation::Family::Machines))?;
-        driver.indices.insert(1, extra.index);
-        if driver.indices.values().collect::<BTreeSet<_>>().len() != driver.indices.len() {
-            return Err("allocation map is not injective".into());
-        }
         // Extra mappings use the same committed association primitive as later order ids.
-        for target in [WTarget::AllocationIndex(1), WTarget::VendorMachineId(10)] {
+        for expected in knowledge.associations.iter().skip(approval.entries.len()) {
+            if let WTarget::AllocationIndex(n) = expected.target
+                && !driver.indices.contains_key(&n)
+            {
+                let extra = block_on(driver.store.allocate(crate::allocation::Family::Machines))?;
+                driver.indices.insert(n, extra.index);
+            }
             let association = Association {
-                target: driver.to_target(&target)?,
-                entry: "entry-1".into(),
+                target: driver.to_target(&expected.target)?,
+                entry: format!("entry-{}", expected.entry),
             };
             let number = driver.store.records().end;
             block_on(driver.store.associate(association))?;
             driver.recorded(number);
         }
+        if driver.indices.values().collect::<BTreeSet<_>>().len() != driver.indices.len() {
+            return Err("allocation map is not injective".into());
+        }
         if knowledge.associations.len() != driver.next_ordinal as usize {
             return Err("unsupported starting associations".into());
+        }
+        // Each admitted contact mapping is one durable occurrence, after the associations.
+        for m in &knowledge.contact_mappings {
+            let mapping = ContactMapping {
+                target: driver.to_target(&m.target)?,
+                vendor: format!("vendor-{}", m.vendor),
+            };
+            let number = driver.store.records().end;
+            block_on(driver.store.admit_contact_mapping(mapping))?;
+            driver.recorded(number);
         }
         for c in &knowledge.calls {
             if c.state != "unresolved" {
@@ -637,6 +813,7 @@ impl Driver {
                 c.session,
                 c.approved.facts,
                 Some(&c.approved),
+                None,
             )?;
             let resource = to_resource(&c.resource)?;
             if driver.store.dispatch().resolve(&request.target) != Some(resource) {
@@ -688,12 +865,17 @@ impl Driver {
             .get(&(number, 0))
             .expect("durable witness record bijection")
     }
-    fn replay(&mut self) -> Result<(), String> {
+    fn reopen(&mut self) -> Result<(), String> {
         self.store = block_on(store::unlock(
             MemoryStorage::with_files(self.store.storage().files()),
             &FixtureKdf,
             pass(),
         ))?;
+        Ok(())
+    }
+    fn replay(&mut self) -> Result<(), String> {
+        self.reopen()?;
+        self.waiting.clear();
         Ok(())
     }
     fn to_target(&self, value: &WTarget) -> Result<Target, String> {
@@ -746,6 +928,7 @@ impl Driver {
         session: u64,
         fact: u64,
         approved: Option<&WApproval>,
+        read_route: Option<ReadRoute>,
     ) -> Result<Request, String> {
         let target = self.to_target(target)?;
         let resource = self
@@ -759,6 +942,7 @@ impl Driver {
             operation,
             session: format!("session-{session}"),
             requester: Requester::Session,
+            read_route,
             facts: facts(fact),
             approved: approved.map(|a| OperationApproval {
                 receipt_binding: a.receipt_binding.clone(),
@@ -833,6 +1017,30 @@ impl Driver {
                 .map(|a| WAssociation {
                     target: self.witness_target(&a.target),
                     entry: ordinal(&a.entry, "entry-"),
+                })
+                .collect(),
+            contact_mappings: d
+                .contact_mappings
+                .iter()
+                .map(|m| WContact {
+                    target: self.witness_target(&m.target),
+                    vendor: ordinal(&m.vendor, "vendor-"),
+                })
+                .collect(),
+            deleted_machines: d
+                .deleted_machines
+                .iter()
+                .map(|v| ordinal(v, "vendor-"))
+                .collect(),
+            session_ends: vec![],
+            waiting_connections: self
+                .waiting
+                .iter()
+                .map(|r| WWaiting {
+                    call: r.call,
+                    connection: r
+                        .connection
+                        .expect("a waiting request names its connection"),
                 })
                 .collect(),
             calls: ids
@@ -1002,6 +1210,9 @@ impl Driver {
             RequestRefusal::Continuation { in_force } => {
                 json!({"reason":"continuation","in_force":in_force.continuation})
             }
+            RequestRefusal::Deleted => json!({"reason":"deleted"}),
+            RequestRefusal::Unmapped => json!({"reason":"unmapped"}),
+            RequestRefusal::Facts => json!({"reason":"facts"}),
             other => return Err(format!("outside stage1 refusal vocabulary: {other:?}")),
         };
         Ok(json!({"dispatch":"refused","refusal":refusal}))
@@ -1014,6 +1225,7 @@ impl Driver {
             DispatchRefusal::TypedBarrier { calls } => RequestRefusal::Barrier {
                 calls: calls.iter().map(|i| i.call).collect(),
             },
+            DispatchRefusal::Contact(refusal) => refusal,
             other @ (DispatchRefusal::NoEntry { .. } | DispatchRefusal::Provenance) => {
                 panic!("unexpected command refusal: {other:?}")
             }
@@ -1022,7 +1234,114 @@ impl Driver {
         self.request_refusal(refusal)
             .expect("box-plane refusal vocabulary")
     }
+    fn request_step(&mut self, request: WRequest, appended: bool) -> Result<Value, String> {
+        let WRequest {
+            call,
+            target,
+            operation,
+            session,
+            facts,
+            approved,
+            read_route,
+            connection: _,
+        } = request;
+        let result = if operation == Operation::Exec {
+            let target = self.to_target(&target)?;
+            let resource = self
+                .store
+                .dispatch()
+                .resolve(&target)
+                .ok_or("command target is unmapped")?;
+            let Resource::Entry(machine) = resource else {
+                return Err("exec names no entry".into());
+            };
+            let approved = approved.as_ref().ok_or("command has no scope admission")?;
+            if approved.session != session {
+                return Err("command admission session differs from its provenance".into());
+            }
+            let entry = Entry {
+                machine: machine.clone(),
+                command: b"true".to_vec(),
+                provenance: Some(CommandProvenance {
+                    target,
+                    session: Some(format!("session-{session}")),
+                    requester: Requester::Session,
+                }),
+            };
+            let approval = Approval::HarnessPin {
+                machine,
+                fingerprint: format!("SHA256:comparison-fact-{}", approved.facts),
+            };
+            // These are the pre-contact check and atomic append run_command uses.
+            match block_on(self.store.check(&entry.machine)) {
+                Err(AppendRefusal::Policy(refusal)) => {
+                    return Ok(self.command_refusal(refusal));
+                }
+                Err(e) => return Err(e.to_string()),
+                Ok(()) => {}
+            }
+            if !appended {
+                self.store.storage().fault(Fault::Fail(3));
+            }
+            match block_on(self.store.append(&entry, &approval)) {
+                Ok(number) => Ok(number),
+                Err(AppendRefusal::Policy(refusal)) => {
+                    return Ok(self.command_refusal(refusal));
+                }
+                Err(AppendRefusal::Storage(e)) => Err(e),
+                Err(AppendRefusal::SignatureLowering(_)) => {
+                    Err("unexpected signature lowering".into())
+                }
+            }
+        } else {
+            let request = self.request(
+                &target,
+                operation,
+                session,
+                facts,
+                approved.as_ref(),
+                read_route,
+            )?;
+            if operation == Operation::Inference {
+                let number = self.transient();
+                match self.store.dispatch().prepare(number, &request) {
+                    Err(refusal) => return self.request_refusal(refusal),
+                    Ok(intent) => {
+                        if !appended {
+                            return Err("stage1 inference append is unsupported".into());
+                        }
+                        self.store.dispatch_mut().operation_intent(number, intent)?;
+                        Ok(number)
+                    }
+                }
+            } else {
+                if !appended {
+                    self.store.storage().fault(Fault::Fail(3));
+                }
+                match block_on(self.store.operation(&request)) {
+                    Ok(intent) => Ok(intent.call),
+                    Err(OperationError::Policy(refusal)) => {
+                        return self.request_refusal(refusal);
+                    }
+                    Err(OperationError::Storage(e)) => Err(e),
+                }
+            }
+        };
+        let number = result?;
+        self.recorded(number);
+        self.calls.insert(call, number);
+        Ok(json!({"dispatch":"dispatched"}))
+    }
     fn step(&mut self, event: Witnessed) -> Result<Value, String> {
+        if std::mem::take(&mut self.restart) {
+            self.reopen()?;
+        }
+        let failed = serde_json::to_value(&event).map_err(|e| e.to_string())?["appended"] == false;
+        let outcome = self.event(event);
+        self.restart = failed;
+        outcome
+    }
+    fn event(&mut self, event: Witnessed) -> Result<Value, String> {
         match event {
             Witnessed::Request {
                 provenance,
@@ -1032,92 +1351,94 @@ impl Driver {
                 session,
                 facts,
                 approved,
+                read_route,
+                connection,
                 appended,
             } => {
                 if provenance != "model request" {
                     return Err(format!("unknown request provenance {provenance}"));
                 }
-                let result = if operation == Operation::Exec {
-                    let target = self.to_target(&target)?;
-                    let resource = self
-                        .store
-                        .dispatch()
-                        .resolve(&target)
-                        .ok_or("command target is unmapped")?;
-                    let Resource::Entry(machine) = resource else {
-                        return Err("exec names no entry".into());
-                    };
-                    let approved = approved.as_ref().ok_or("command has no scope admission")?;
-                    if approved.session != session {
-                        return Err("command admission session differs from its provenance".into());
-                    }
-                    let entry = Entry {
-                        machine: machine.clone(),
-                        command: b"true".to_vec(),
-                        provenance: Some(CommandProvenance {
-                            target,
-                            session: Some(format!("session-{session}")),
-                            requester: Requester::Session,
-                        }),
-                    };
-                    let approval = Approval::HarnessPin {
-                        machine,
-                        fingerprint: format!("SHA256:comparison-fact-{}", approved.facts),
-                    };
-                    // These are the pre-contact check and atomic append run_command uses.
-                    match block_on(self.store.check(&entry.machine)) {
-                        Err(AppendRefusal::Policy(refusal)) => {
-                            return Ok(self.command_refusal(refusal));
-                        }
-                        Err(e) => return Err(e.to_string()),
-                        Ok(()) => {}
-                    }
-                    if !appended {
-                        self.store.storage().fault(Fault::Fail(3));
-                    }
-                    match block_on(self.store.append(&entry, &approval)) {
-                        Ok(number) => Ok(number),
-                        Err(AppendRefusal::Policy(refusal)) => {
-                            return Ok(self.command_refusal(refusal));
-                        }
-                        Err(AppendRefusal::Storage(e)) => Err(e),
-                        Err(AppendRefusal::SignatureLowering(_)) => {
-                            Err("unexpected signature lowering".into())
-                        }
-                    }
-                } else {
-                    let request =
-                        self.request(&target, operation, session, facts, approved.as_ref())?;
-                    if operation == Operation::Inference {
-                        let number = self.transient();
-                        match self.store.dispatch().prepare(number, &request) {
-                            Err(refusal) => return self.request_refusal(refusal),
-                            Ok(intent) => {
-                                if !appended {
-                                    return Err("stage1 inference append is unsupported".into());
-                                }
-                                self.store.dispatch_mut().operation_intent(number, intent)?;
-                                Ok(number)
-                            }
-                        }
-                    } else {
-                        if !appended {
-                            self.store.storage().fault(Fault::Fail(3));
-                        }
-                        match block_on(self.store.operation(&request)) {
-                            Ok(intent) => Ok(intent.call),
-                            Err(OperationError::Policy(refusal)) => {
-                                return self.request_refusal(refusal);
-                            }
-                            Err(OperationError::Storage(e)) => Err(e),
-                        }
-                    }
+                let request = WRequest {
+                    call,
+                    target,
+                    operation,
+                    session,
+                    facts,
+                    approved,
+                    read_route,
+                    connection,
                 };
-                let number = result?;
-                self.recorded(number);
-                self.calls.insert(call, number);
-                Ok(json!({"dispatch":"dispatched"}))
+                self.request_step(request, appended)
             }
+            Witnessed::Deletion {
+                provenance,
+                vendor,
+                appended,
+            } => {
+                if provenance != "adapter observation" {
+                    return Err(format!("unknown deletion provenance {provenance}"));
+                }
+                let vendor = format!("vendor-{vendor}");
+                if self.store.dispatch().check_deletion(&vendor)? {
+                    return Ok(json!({}));
+                }
+                let number = self.store.records().end;
+                if !appended {
+                    self.store.storage().fault(Fault::Fail(3));
+                }
+                match block_on(self.store.machine_deleted(vendor)) {
+                    Ok(()) if appended => self.recorded(number),
+                    Err(e) if !appended && e.contains("made to fail") => {}
+                    Err(e) => return Err(e),
+                    Ok(()) => return Err("deletion append unexpectedly succeeded".into()),
+                }
+                Ok(json!({}))
+            }
+            Witnessed::AwaitConnection {
+                provenance,
+                request,
+            } => {
+                if provenance != "model request" {
+                    return Err(format!("unknown request provenance {provenance}"));
+                }
+                if request.connection.is_none() {
+                    return Err("a waiting request names no connection".into());
+                }
+                if self.waiting.iter().any(|r| r.call == request.call) {
+                    return Err("call already waiting".into());
+                }
+                self.waiting.push(request);
+                Ok(json!({}))
+            }
+            Witnessed::ConnectionReady {
+                provenance,
+                call,
+                appended,
+            } => {
+                if provenance != "adapter observation" {
+                    return Err(format!("unknown connection provenance {provenance}"));
+                }
+                // The final checks run when the connection opens; nothing waits after replay
+                // or close.
+                match self.waiting.iter().position(|r| r.call == call) {
+                    Some(i) => {
+                        let request = self.waiting.remove(i);
+                        self.request_step(request, appended)
+                    }
+                    None => Ok(json!({})),
+                }
+            }
+            Witnessed::CloseConnection {
+                provenance,
+                connection,
+            } => {
+                if provenance != "local writer decision" {
+                    return Err(format!("unknown close provenance {provenance}"));
+                }
+                self.waiting.retain(|r| r.connection != Some(connection));
+                Ok(json!({}))
+            }
+            Witnessed::EndSession { .. } => Err("end_session is outside stage1".into()),
             Witnessed::Dispose {
                 provenance,
                 resource,
@@ -1451,13 +1772,37 @@ fn validate_trace(trace: &Trace) -> Result<(), String> {
                         return Err(format!("unknown replay provenance {provenance}"));
                     }
                 }
+                Witnessed::Deletion { provenance, .. }
+                | Witnessed::ConnectionReady { provenance, .. } => {
+                    if provenance != "adapter observation" {
+                        return Err(format!("unknown observation provenance {provenance}"));
+                    }
+                }
+                Witnessed::AwaitConnection {
+                    provenance,
+                    request,
+                } => {
+                    to_target(&request.target)?;
+                    if provenance != "model request" || request.connection.is_none() {
+                        return Err("unknown waiting request".into());
+                    }
+                }
+                Witnessed::CloseConnection { provenance, .. } => {
+                    if provenance != "local writer decision" {
+                        return Err(format!("unknown close provenance {provenance}"));
+                    }
+                }
+                Witnessed::EndSession { .. } => return Err("end_session is outside stage1".into()),
             }
             validate_knowledge(&step["knowledge"])?;
             let mut outcome = step.clone();
             let object = outcome.as_object_mut().ok_or("step is not an object")?;
             object.remove("event");
             object.remove("knowledge");
-            validate_outcome(&step["event"], &outcome)
+            let prior = index
+                .checked_sub(1)
+                .map_or(&trace.start, |i| &trace.steps[i]["knowledge"]);
+            validate_outcome(&step["event"], &outcome, prior)
         };
         validate().map_err(|e| format!("{label}, step {}: {e}", index + 1))?;
     }
@@ -1517,7 +1862,10 @@ fn run_trace(trace: &Trace) -> Result<Option<(usize, String)>, String> {
         let mut expected = step.clone();
         expected.as_object_mut().unwrap().remove("event");
         expected.as_object_mut().unwrap().remove("knowledge");
-        validate_outcome(&step["event"], &expected).map_err(fail)?;
+        let prior = index
+            .checked_sub(1)
+            .map_or(&trace.start, |i| &trace.steps[i]["knowledge"]);
+        validate_outcome(&step["event"], &expected, prior).map_err(fail)?;
         if expected != outcome && difference.is_none() {
             difference = Some((
                 step_number,
@@ -1535,9 +1883,16 @@ fn run_trace(trace: &Trace) -> Result<Option<(usize, String)>, String> {
     }
     Ok(difference)
 }
-fn validate_outcome(event: &Value, value: &Value) -> Result<(), String> {
+/// `prior` is the knowledge before the event: a ready connection dispatches only a request
+/// still waiting on it.
+fn validate_outcome(event: &Value, value: &Value, prior: &Value) -> Result<(), String> {
+    let waited = prior["waiting_connections"]
+        .as_array()
+        .is_some_and(|w| w.iter().any(|x| x["call"] == event["call"]));
     let keys: &[&str] = match event["kind"].as_str().ok_or("missing event kind")? {
-        "request" => match value["dispatch"].as_str() {
+        // Nothing was waiting: replay or a closed connection already dropped the request.
+        "connection_ready" if !waited => &[],
+        "request" | "connection_ready" => match value["dispatch"].as_str() {
             Some("dispatched") => &["dispatch"],
             Some("refused") => &["dispatch", "refusal"],
             _ => return Err("missing or invalid dispatch outcome".into()),
@@ -1546,7 +1901,8 @@ fn validate_outcome(event: &Value, value: &Value) -> Result<(), String> {
         "dispose" => &["disposition"],
         "reset_prereqs" => &["offer"],
         "withdraw_reinstall" => &["withdrawal"],
-        "replay" | "associate" | "associate_evidence" | "approve_reinstall" => &[],
+        "replay" | "associate" | "associate_evidence" | "approve_reinstall" | "deletion"
+        | "await_connection" | "close_connection" | "end_session" => &[],
         _ => return Err("unknown outcome event".into()),
     };
     members(value, keys)?;
@@ -1581,7 +1937,9 @@ fn validate_outcome(event: &Value, value: &Value) -> Result<(), String> {
                         return Err("identity exclusion record order".into());
                     }
                 }
-                Some("binding" | "approval_activation") => members(v, &["reason"])?,
+                Some("binding" | "approval_activation" | "deleted" | "unmapped" | "facts") => {
+                    members(v, &["reason"])?
+                }
                 Some("withdrawn_approval") => {
                     members(v, &["reason", "approved", "call", "resource"])?;
                     if v["call"].as_u64().is_none() {
@@ -1650,7 +2008,9 @@ fn check(bytes: &[u8]) -> Result<String, String> {
             "enumeration",
         ],
     )?;
-    if root["schema"] != 8 || root["module"] != "dispatch" || root["namespace"] != "TauWeb.Dispatch"
+    if root["schema"] != 10
+        || root["module"] != "dispatch"
+        || root["namespace"] != "TauWeb.Dispatch"
     {
         return Err(format!("{FILE}: unknown header"));
     }
@@ -1838,16 +2198,16 @@ fn check(bytes: &[u8]) -> Result<String, String> {
             ));
         }
     }
-    if counts != [[52, 54, 12], [286, 184, 0]] {
+    if counts != [[78, 54, 15], [286, 184, 0]] {
         return Err(format!(
-            "routing: expected [[52,54,12],[286,184,0]], actual {counts:?}"
+            "routing: expected [[78,54,15],[286,184,0]], actual {counts:?}"
         ));
     }
     if hold != [4, 28] {
         return Err(format!("commandHold: expected [4,28], actual {hold:?}"));
     }
     let mut record = format!(
-        "dispatch companion comparison: passed\n  rule: ADR-0032, How the implementation is compared; ticket partition is an implementation reading\n  file: {FILE}\n  schema 8, module dispatch, namespace TauWeb.Dispatch, bound: 3 events over an alphabet of 8, distinct request call ids\n  stage1: 52 witnesses / 286 enumerated traces (twr-ggw.8)\n  dedicated: 54 witnesses / 184 enumerated traces (twr-i6k.3)\n  reboot: 12 witnesses / 0 enumerated traces (twr-i6k.11)\n  total: 118 witnesses / 470 enumerated traces\n  compared: start, every outcome and projection member at every stage1 step; keyed sets compared by key\n  commandHold: 4 named / 28 enumerated refusals\n"
+        "dispatch companion comparison: passed\n  rule: ADR-0032, How the implementation is compared; ticket partition is an implementation reading\n  file: {FILE}\n  schema 10, module dispatch, namespace TauWeb.Dispatch, bound: 3 events over an alphabet of 8, distinct request call ids\n  stage1: 78 witnesses / 286 enumerated traces (twr-ggw.8)\n  dedicated: 54 witnesses / 184 enumerated traces (twr-i6k.3)\n  reboot: 15 witnesses / 0 enumerated traces (twr-i6k.11)\n  total: 147 witnesses / 470 enumerated traces\n  compared: start, every outcome and projection member at every stage1 step; keyed sets compared by key\n  commandHold: 4 named / 28 enumerated refusals\n"
     );
     for (refused, (admitted, step)) in pair_records {
         record.push_str(&format!(
@@ -1855,8 +2215,8 @@ fn check(bytes: &[u8]) -> Result<String, String> {
         ));
     }
     record.push_str(&format!(
-        "  witness revision: {}\n  compiled specification: {}\n  implementation revision: the commit the test ran at\n",
-        witness_fixture::REVISION, crate::SPEC_COMMIT
+        "  spec commit: {}\n  implementation revision: the commit the test ran at\n",
+        crate::SPEC_COMMIT
     ));
     Ok(record)
 }
@@ -1866,13 +2226,13 @@ fn check_file(path: &Path) -> Result<String, String> {
 }
 #[test]
 fn the_dispatch_core_passes_the_companion_comparison() {
-    let record = check(&witness_fixture::read(FILE)).unwrap_or_else(|e| panic!("{FILE}: {e}"));
+    let record = check(&pinned()).unwrap_or_else(|e| panic!("{FILE}: {e}"));
     assert!(!record.contains("uncommitted"));
     println!("{record}");
 }
 #[test]
 fn every_stage1_projection_and_outcome_rejects_unknown_vocabulary() {
-    let bytes = witness_fixture::read(FILE);
+    let bytes = pinned();
     let original: Value = serde_json::from_slice(&bytes).unwrap();
     for (short, pointer, bad) in [
         (
@@ -1895,6 +2255,31 @@ fn every_stage1_projection_and_outcome_rejects_unknown_vocabulary() {
             "/steps/0/refusal",
             json!({"reason":"binding"}),
         ),
+        (
+            "deleted_command_refused",
+            "/steps/1/refusal",
+            json!({"reason":"deleted","calls":[]}),
+        ),
+        (
+            "missing_contact_refused",
+            "/steps/0/knowledge/contact_mappings/0/target",
+            json!({"vendor_machine_id":20}),
+        ),
+        (
+            "deleted_command_refused",
+            "/steps/0/knowledge/deleted_machines",
+            json!([10, 10]),
+        ),
+        (
+            "opening_command_refused",
+            "/steps/0/knowledge/waiting_connections/0/connection",
+            json!(null),
+        ),
+        (
+            "opening_command_refused",
+            "/steps/2/refusal",
+            json!({"reason":"unrecognised"}),
+        ),
     ] {
         let mut document = original.clone();
         let label = name(short);
@@ -1909,13 +2294,13 @@ fn every_stage1_projection_and_outcome_rejects_unknown_vocabulary() {
                     .contains(&json!(label))
             })
             .unwrap();
-        // The refusal is absent on this admitted step, so insert at its parent.
-        if pointer.ends_with("/refusal") {
+        // A refusal absent on an admitted step is inserted at its parent.
+        if let Some(value) = trace.pointer_mut(pointer) {
+            *value = bad;
+        } else if pointer == "/steps/0/refusal" {
             trace["steps"][0]["refusal"] = bad;
         } else {
-            *trace
-                .pointer_mut(pointer)
-                .unwrap_or_else(|| panic!("{label}: missing {pointer}")) = bad;
+            panic!("{label}: missing {pointer}");
         }
         let why = check(&serde_json::to_vec(&document).unwrap()).unwrap_err();
         assert!(
@@ -1927,7 +2312,7 @@ fn every_stage1_projection_and_outcome_rejects_unknown_vocabulary() {
 
 #[test]
 fn comparison_breaks_are_red_and_name_the_trace() {
-    let bytes = witness_fixture::read(FILE);
+    let bytes = pinned();
     let mut original: Value = serde_json::from_slice(&bytes).unwrap();
     let witnesses = original["witnesses"].as_array_mut().unwrap();
     let first = witnesses
@@ -1982,8 +2367,8 @@ fn comparison_breaks_are_red_and_name_the_trace() {
 }
 
 #[test]
-fn schema8_requires_all_binding_and_receipt_fields_and_rejects_unknown_vocabulary() {
-    let root: Value = serde_json::from_slice(&witness_fixture::read(FILE)).unwrap();
+fn schema10_requires_all_binding_and_receipt_fields_and_rejects_unknown_vocabulary() {
+    let root: Value = serde_json::from_slice(&pinned()).unwrap();
     let witness = root["witnesses"]
         .as_array()
         .unwrap()
@@ -2073,7 +2458,7 @@ fn schema8_requires_all_binding_and_receipt_fields_and_rejects_unknown_vocabular
 }
 
 // The routed owners do not execute production behavior here. Their complete wire
-// vocabulary is nevertheless checked, so routing cannot conceal a schema-8 omission.
+// vocabulary is nevertheless checked, so routing cannot conceal a schema-10 omission.
 fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
     fn array<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
         v[key]
@@ -2118,7 +2503,9 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
             &[
                 "associations",
                 "calls",
+                "contact_mappings",
                 "current_installations",
+                "deleted_machines",
                 "dispatched",
                 "dispositions",
                 "durable",
@@ -2130,10 +2517,21 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
                 "reinstall_approvals",
                 "reinstall_withdrawals",
                 "reset_offer",
+                "session_ends",
                 "standing",
                 "unresolved",
+                "waiting_connections",
             ],
         )?;
+        for m in array(v, "contact_mappings")? {
+            let m: WContact = parse(m)?;
+            to_target(&m.target)?;
+        }
+        nums(&v["deleted_machines"])?;
+        nums(&v["session_ends"])?;
+        for w in array(v, "waiting_connections")? {
+            let _: WWaiting = parse(w)?;
+        }
         for a in array(v, "associations")? {
             let a: WAssociation = parse(a)?;
             to_target(&a.target)?;
@@ -2246,7 +2644,7 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
         }
     }
     knowledge(&trace.start)?;
-    for step in &trace.steps {
+    for (index, step) in trace.steps.iter().enumerate() {
         let e = &step["event"];
         let kind = e["kind"].as_str().ok_or("missing event kind")?;
         match kind {
@@ -2262,6 +2660,8 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
                         "session",
                         "facts",
                         "approved",
+                        "read_route",
+                        "connection",
                         "appended",
                     ]
                 } else {
@@ -2291,6 +2691,12 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
                     to_target(&parse::<WTarget>(&e["target"])?)?;
                     if !e["approved"].is_null() {
                         let _: WApproval = parse(&e["approved"])?;
+                    }
+                    if !e["read_route"].is_null() {
+                        let _: ReadRoute = parse(&e["read_route"])?;
+                    }
+                    if !e["connection"].is_null() {
+                        uint(&e["connection"])?;
                     }
                 } else {
                     if e["provenance"] != "adapter observation"
@@ -2382,6 +2788,18 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
                         "disposition"
                     }
                     Witnessed::Replay { .. } => "replay",
+                    Witnessed::Deletion { .. } | Witnessed::ConnectionReady { .. } => {
+                        "adapter observation"
+                    }
+                    Witnessed::AwaitConnection { request, .. } => {
+                        to_target(&request.target)?;
+                        if request.connection.is_none() {
+                            return Err("waiting request names no connection".into());
+                        }
+                        "model request"
+                    }
+                    Witnessed::CloseConnection { .. } => "local writer decision",
+                    Witnessed::EndSession { .. } => "operator act",
                     _ => return Err("unhandled routed event".into()),
                 };
                 if e["provenance"] != expected {
@@ -2389,7 +2807,15 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
                 }
             }
         }
-        if kind != "replay" && kind != "associate" && !e["appended"].is_boolean() {
+        if ![
+            "replay",
+            "associate",
+            "await_connection",
+            "close_connection",
+        ]
+        .contains(&kind)
+            && !e["appended"].is_boolean()
+        {
             return Err("append outcome".into());
         }
         knowledge(&step["knowledge"])?;
@@ -2397,7 +2823,10 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
         let o = outcome.as_object_mut().ok_or("step object")?;
         o.remove("event");
         o.remove("knowledge");
-        validate_outcome(&step["event"], &outcome)?;
+        let prior = index
+            .checked_sub(1)
+            .map_or(&trace.start, |i| &trace.steps[i]["knowledge"]);
+        validate_outcome(&step["event"], &outcome, prior)?;
     }
     Ok(())
 }
@@ -2406,6 +2835,7 @@ fn validate_routed_trace(trace: &Trace) -> Result<(), String> {
 // the companion's expected outcomes. Setup supplies the first two associations.
 fn ordinal_start() -> Value {
     json!({
+        "contact_mappings":[],"deleted_machines":[],"session_ends":[],"waiting_connections":[],
         "associations":[{"entry":2,"target":{"allocation_index":2}},
             {"entry":1,"target":{"allocation_index":0}},
             {"entry":1,"target":{"allocation_index":1}},
@@ -2421,7 +2851,7 @@ fn ordinal_request(call: u64, entry: u64) -> Witnessed {
     parse(&json!({"kind":"request","provenance":"model request","call":call,
         "target":{"entry":entry},"operation":"create","session":2,"facts":7,
         "approved":{"session":2,"facts":7,"receipt_binding":{"operation":"order","account":41,"signed_request":73}},
-        "appended":true})).unwrap()
+        "read_route":null,"connection":null,"appended":true})).unwrap()
 }
 fn assert_risk_ordinal(driver: &mut Driver, ordinal: u64) {
     let actual_risk = driver.store.records().end;
@@ -2544,7 +2974,7 @@ fn driver_counts_authenticated_start_calls_and_dispositions_before_later_risks()
 
 #[test]
 fn parser_contract_requires_exact_event_outcomes_in_every_route() {
-    let document: Value = serde_json::from_slice(&witness_fixture::read(FILE)).unwrap();
+    let document: Value = serde_json::from_slice(&pinned()).unwrap();
     let mut routes = BTreeSet::new();
     let mut kinds = BTreeSet::new();
     for group in ["witnesses", "enumeration"] {
@@ -2609,6 +3039,11 @@ fn parser_contract_requires_exact_event_outcomes_in_every_route() {
         "associate",
         "associate_evidence",
         "approve_reinstall",
+        "deletion",
+        "await_connection",
+        "connection_ready",
+        "close_connection",
+        "end_session",
     ] {
         assert!(kinds.contains(kind), "missing parser control for {kind}");
     }

@@ -211,6 +211,12 @@ pub struct Purchase {
 }
 
 impl Purchase {
+    /// Whether this approval has a member 1.0 does not: its profile revision or a harness-default
+    /// class.
+    pub(super) fn needs_newer_journal(&self) -> bool {
+        self.profile_revision.is_some()
+    }
+
     pub(super) fn access(&self) -> Access {
         Access {
             revision: self

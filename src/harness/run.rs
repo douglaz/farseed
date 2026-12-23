@@ -246,6 +246,10 @@ fn append_refusal(refusal: AppendRefusal) -> Refusal {
         AppendRefusal::Storage(why) => Refusal::Journal(why),
         AppendRefusal::Policy(DispatchRefusal::Disposition(record)) => Refusal::Disposition(record),
         AppendRefusal::Policy(DispatchRefusal::TypedBarrier { calls }) => Refusal::Barrier(calls),
+        AppendRefusal::Policy(DispatchRefusal::Contact(why)) => Refusal::Journal(match why {
+            crate::dispatch::RequestRefusal::Deleted => "the provider deleted this machine".into(),
+            _ => "no exact machine mapping for this target".into(),
+        }),
         AppendRefusal::Policy(DispatchRefusal::Held(_)) => {
             unreachable!("hold collects before reporting")
         }

@@ -190,6 +190,8 @@ pub struct Request {
     pub receipt_binding: Option<ReceiptBinding>,
     pub target: Target,
     pub operation: Operation,
+    /// A read's adapter route; `None` reads as a machine read, the conservative default.
+    pub read_route: Option<ReadRoute>,
     pub session: String,
     pub requester: Requester,
     pub facts: Facts,
@@ -261,12 +263,24 @@ pub enum RequestRefusal {
     Modes,
     BoundSet,
     Unmapped,
-    IdentityExclusion { records: Vec<u64> },
+    IdentityExclusion {
+        records: Vec<u64>,
+    },
     Facts,
-    InstallationFacts { why: String },
-    UnsupportedOperation { operation: Operation },
-    Barrier { calls: Vec<u64> },
-    Continuation { in_force: DestructiveDisposition },
+    InstallationFacts {
+        why: String,
+    },
+    UnsupportedOperation {
+        operation: Operation,
+    },
+    Barrier {
+        calls: Vec<u64>,
+    },
+    Continuation {
+        in_force: DestructiveDisposition,
+    },
+    /// Machine traffic to a machine the journal records as deleted.
+    Deleted,
 }
 
 impl Dispatch {
@@ -485,6 +499,9 @@ impl Dispatch {
             || (request.operation == Operation::Inference) != (resource == Resource::Inference)
         {
             return Err(RequestRefusal::Facts);
+        }
+        if Self::machine_traffic(request.operation, request.read_route) {
+            self.check_contact(&request.target)?;
         }
         self.check_operation(&resource, request.operation, request.requester)?;
         Ok(resource)

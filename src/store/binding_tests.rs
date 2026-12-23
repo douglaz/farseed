@@ -332,7 +332,7 @@ fn set_binding_status(store: &mut Store<MemoryStorage>, status: allocation::Stat
             block_on(store.observe(allocation::Event::Created(identity))).unwrap();
         }
         allocation::Status::Failed => {
-            block_on(store.observe(allocation::Event::Failed(identity))).unwrap();
+            block_on(store.fail_unsent(identity)).unwrap();
         }
         allocation::Status::Destroyed => {
             block_on(store.observe(allocation::Event::Created(identity.clone()))).unwrap();

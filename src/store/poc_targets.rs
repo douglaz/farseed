@@ -103,6 +103,12 @@ impl Record {
         self.target = target;
     }
 
+    /// Whether 1.0 cannot read this record: it has no harness-default class, and it admits a
+    /// `restored` target under its own profile revision alone.
+    pub(super) fn needs_newer_journal(&self, restored: bool) -> bool {
+        restored && self.access.revision > crate::dispatch::LEGACY_AD_HOC_REVISION
+    }
+
     pub(super) fn uses_relay_identity(&self, identity: &Identity) -> bool {
         &self.relay_identity == identity
     }

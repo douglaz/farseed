@@ -65,6 +65,7 @@ fn request(operation: Operation, session: &str, modes: Vec<Mode>) -> Request {
         operation,
         session: session.into(),
         requester: Requester::Session,
+        read_route: None,
         facts: facts.clone(),
         approved: Some(OperationApproval {
             receipt_binding: None,

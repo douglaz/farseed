@@ -7254,7 +7254,7 @@ fn provisioning_approval_replay_preserves_late_relay_reservation_refusal() {
     selected.charge.amount *= 2;
     selected.offer["cost_plan"]["amount"] = selected.charge.amount.into();
 
-    block_on(store.observe(allocation::Event::Failed(relay.clone()))).unwrap();
+    block_on(store.fail_unsent(relay.clone())).unwrap();
     commit(&mut store, Record::TermsChanged(selected.clone())).unwrap();
     let record = Record::Reapproved {
         selected,

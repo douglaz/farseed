@@ -2287,6 +2287,7 @@ mod tests {
             operation: approved.operation,
             session: session.clone(),
             requester: approved.requester,
+            read_route: None,
             facts,
             approved: Some(approved),
         }))

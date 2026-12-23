@@ -1,21 +1,32 @@
 //! The companion comparison (ADR-0032, "How the implementation is compared"; `CNF-3`): the
-//! allocation witness file, read at run time from its specification revision and never compiled in
+//! allocation witness file, read at run time from the pinned tree and never compiled in
 //! (ADR-0031), drives the production core, [`Metadata`], through every trace. After each step the
-//! outcome members and the `journal` projection (`spec/docs/design/witness-file-v1.md`) are
-//! compared with what the core says and holds. Anything the reader does not know fails, and every
-//! failure names its trace — a witness by its declarations, an enumerated trace by its index —
-//! and its step.
+//! outcome members and the `journal` projection (`spec/docs/design/witness-file-v1.md`,
+//! "Allocation schema 3") are compared with what the core says and holds. Anything the reader
+//! does not know fails, and every failure names its trace — a witness by its declarations, an
+//! enumerated trace by its index — and its step.
+//!
+//! The driver holds what the schema puts outside the journal: the pending senders a
+//! `begin_create` registers and a replay drops, and the already admitted `mappings`, which the
+//! allocation core never changes (they live in the setup records). Every create intent, send
+//! fence and failure proof goes through [`Metadata::apply`].
 
 use super::*;
 use crate::seed::Seed;
-use crate::witness_fixture;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-const FILE: &str = "docs/design/allocation-witnesses-v2.json";
+/// The file, under the pinned tree.
+const FILE: &str = "spec/docs/design/allocation-witnesses-v3.json";
 
 /// The module's guard parameters, sorted (witness-file-v1.md).
-const GUARDS: [&str; 2] = ["backupRecorded", "restoredAllocatesNone"];
+const GUARDS: [&str; 5] = [
+    "backupRecorded",
+    "failureDurable",
+    "restoredAllocatesNone",
+    "senderFence",
+    "unsentFailure",
+];
 
 /// The header's members, sorted: they are compared sorted, whatever order the map keeps.
 const HEADER: [&str; 6] = [
@@ -71,6 +82,12 @@ struct Step {
     identity: Option<Projected>,
     #[serde(default)]
     recorded: Option<bool>,
+    #[serde(default)]
+    terminalized: Option<bool>,
+    #[serde(default)]
+    pending: Option<Vec<Projected>>,
+    #[serde(default)]
+    sent: Option<bool>,
     journal: Journal,
 }
 
@@ -101,6 +118,8 @@ enum Witnessed {
     Failed {
         provenance: Provenance,
         identity: Projected,
+        checked_sequence: u64,
+        append: Append,
     },
     Destroyed {
         provenance: Provenance,
@@ -114,6 +133,27 @@ enum Witnessed {
     },
     Replace {
         provenance: Provenance,
+    },
+    BeginCreate {
+        provenance: Provenance,
+        identity: Projected,
+    },
+    CreateIntent {
+        provenance: Provenance,
+        identity: Projected,
+        appended: bool,
+    },
+    SendCreate {
+        provenance: Provenance,
+        identity: Projected,
+        appended: bool,
+    },
+    Replay {
+        provenance: Provenance,
+    },
+    Inconclusive {
+        provenance: Provenance,
+        reason: u8,
     },
 }
 
@@ -137,6 +177,12 @@ enum Provenance {
     ImportOrRestore,
     #[serde(rename = "storage outcome of an append")]
     StorageOutcome,
+    #[serde(rename = "local writer decision")]
+    LocalWriterDecision,
+    #[serde(rename = "replay")]
+    Replay,
+    #[serde(rename = "disposition")]
+    Disposition,
 }
 
 impl Witnessed {
@@ -147,13 +193,31 @@ impl Witnessed {
             Witnessed::SeedBackup { provenance, .. } => ("seed_backup", *provenance, OperatorAct),
             Witnessed::Allocate { provenance, .. } => ("allocate", *provenance, ModelRequest),
             Witnessed::Created { provenance, .. } => ("created", *provenance, AdapterObservation),
-            Witnessed::Failed { provenance, .. } => ("failed", *provenance, AdapterObservation),
+            Witnessed::Failed { provenance, .. } => ("failed", *provenance, LocalWriterDecision),
             Witnessed::Destroyed { provenance, .. } => {
                 ("destroyed", *provenance, AdapterObservation)
             }
             Witnessed::ExportSheet { provenance } => ("export_sheet", *provenance, OperatorAct),
             Witnessed::Restore { provenance } => ("restore", *provenance, ImportOrRestore),
             Witnessed::Replace { provenance } => ("replace", *provenance, OperatorAct),
+            Witnessed::BeginCreate { provenance, .. } => {
+                ("begin_create", *provenance, ModelRequest)
+            }
+            Witnessed::CreateIntent { provenance, .. } => {
+                ("create_intent", *provenance, LocalWriterDecision)
+            }
+            Witnessed::SendCreate { provenance, .. } => ("send_create", *provenance, ModelRequest),
+            Witnessed::Replay { provenance } => ("replay", *provenance, Replay),
+            // Error, loss and empty listing are observations; a disposition is the last reason.
+            Witnessed::Inconclusive { provenance, reason } => (
+                "inconclusive",
+                *provenance,
+                if *reason == 3 {
+                    Disposition
+                } else {
+                    AdapterObservation
+                },
+            ),
         }
     }
 }
@@ -178,6 +242,35 @@ struct ProjectedEntry {
     status: Status,
 }
 
+/// A failure proof in the projection.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectedFailure {
+    identity: Projected,
+    checked_sequence: u64,
+}
+
+/// An admitted mapping: opaque entry and machine ordinals, carried through unchanged.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mapping {
+    identity: Projected,
+    entry: u64,
+    #[serde(deserialize_with = "present")]
+    predecessor: Option<Projected>,
+    #[serde(deserialize_with = "present")]
+    machine: Option<u64>,
+}
+
+/// A member the schema writes as `null` when empty must still be there.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
 /// The `journal` projection.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,6 +281,10 @@ struct Journal {
     entries: Vec<ProjectedEntry>,
     restored_from_import: bool,
     seed_backup: Backup,
+    sequence: u64,
+    create_intents: Vec<Projected>,
+    failures: Vec<ProjectedFailure>,
+    mappings: Vec<Mapping>,
 }
 
 /// The projection represents absence as a string, rather than an absent member.
@@ -247,8 +344,25 @@ impl Seeds {
         })
     }
 
-    fn journal(&self, core: &Metadata) -> Result<Journal, String> {
+    fn journal(&self, core: &Metadata, mappings: &[Mapping]) -> Result<Journal, String> {
         Ok(Journal {
+            sequence: core.sequence(),
+            create_intents: core
+                .create_intents()
+                .iter()
+                .map(|i| self.project(i))
+                .collect::<Result<_, String>>()?,
+            failures: core
+                .failures()
+                .iter()
+                .map(|f| {
+                    Ok(ProjectedFailure {
+                        identity: self.project(&f.identity)?,
+                        checked_sequence: f.checked_sequence,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            mappings: mappings.to_vec(),
             seed: self.ordinal(&core.seed)?,
             derivation_version: core.derivation_version,
             next_unused: core.next_unused,
@@ -275,9 +389,22 @@ impl Seeds {
         })
     }
 
-    /// The core in the state `start` projects.
-    fn build(&mut self, start: &Journal) -> Metadata {
-        Metadata {
+    /// The core in the state `start` projects, whose sequence must be the one the core derives.
+    fn build(&mut self, start: &Journal) -> Result<Metadata, String> {
+        let core = Metadata {
+            create_intents: start
+                .create_intents
+                .iter()
+                .map(|p| self.identity(p))
+                .collect(),
+            failures: start
+                .failures
+                .iter()
+                .map(|f| FailureProof {
+                    identity: self.identity(&f.identity),
+                    checked_sequence: f.checked_sequence,
+                })
+                .collect(),
             paid_pass: None,
             seed: self.id(start.seed),
             derivation_version: start.derivation_version,
@@ -297,7 +424,15 @@ impl Seeds {
                 .collect(),
             restored_from_import: start.restored_from_import,
             seed_backup: start.seed_backup.completion(),
+        };
+        if core.sequence() != start.sequence {
+            return Err(format!(
+                "start sequence {} is not the {} its history makes",
+                start.sequence,
+                core.sequence()
+            ));
         }
+        Ok(core)
     }
 }
 
@@ -308,10 +443,32 @@ fn outcome(identity: &Option<Projected>) -> String {
     }
 }
 
+/// The core as the store reloads it: from its own persisted JSON form.
+fn reload(core: &Metadata) -> Result<Metadata, String> {
+    let bytes = serde_json::to_vec(core).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+/// The outcome members each event kind carries on its step (witness-file-v1.md's event table).
+fn outcome_members(event: &Witnessed) -> &'static [&'static str] {
+    match event {
+        Witnessed::SeedBackup { .. } => &["recorded"],
+        Witnessed::Allocate { .. } => &["allocation"],
+        Witnessed::Failed { .. } => &["terminalized"],
+        Witnessed::BeginCreate { .. } | Witnessed::Replay { .. } => &["pending"],
+        Witnessed::SendCreate { .. } => &["pending", "sent"],
+        _ => &[],
+    }
+}
+
 /// Drives the core through `trace`. A step the reader cannot read is an error; each step where
 /// the core differs from the file is one entry of the result, with its step number.
 fn drive(label: &str, trace: &Trace, seeds: &mut Seeds) -> Result<Vec<(usize, String)>, String> {
-    let mut core = seeds.build(&trace.start);
+    let mut core = seeds
+        .build(&trace.start)
+        .and_then(|core| reload(&core))
+        .map_err(|e| format!("{label}, start: {e}"))?;
+    let mappings = trace.start.mappings.clone();
     // A Replace takes the next ordinal after every one the trace has named.
     let mut fresh = trace
         .start
@@ -323,6 +480,8 @@ fn drive(label: &str, trace: &Trace, seeds: &mut Seeds) -> Result<Vec<(usize, St
         .unwrap_or_default()
         + 1;
     let mut exported: Option<Metadata> = None;
+    // The senders `begin_create` registered: caller state, never journaled.
+    let mut pending: Vec<Projected> = Vec::new();
     let mut differences = Vec::new();
     for (n, step) in (1..).zip(&trace.steps) {
         let at = format!("{label}, step {n}");
@@ -336,107 +495,173 @@ fn drive(label: &str, trace: &Trace, seeds: &mut Seeds) -> Result<Vec<(usize, St
             ));
         }
         let at = format!("{at} ({kind})");
-        if let Witnessed::SeedBackup {
-            completion, append, ..
-        } = &event
-        {
-            if step.allocation.is_some() || step.identity.is_some() {
-                return Err(format!("{at}: an allocation outcome on seed_backup"));
-            }
-            if append.provenance != Provenance::StorageOutcome {
-                return Err(format!(
-                    "{at}: append with provenance {:?}, not storage outcome of an append",
-                    append.provenance
-                ));
-            }
-            let expected = step
-                .recorded
-                .ok_or_else(|| format!("{at}: missing recorded outcome"))?;
-            let actual = append.durable
-                && core
-                    .apply(&Event::SeedBackup {
-                        seed: core.seed().into(),
-                        completion: *completion,
-                    })
-                    .is_ok();
-            if actual != expected {
-                differences.push((
-                    n,
-                    format!("{at}: recorded: expected {expected}, actual {actual}"),
-                ));
-            }
-        } else if step.recorded.is_some() {
+        let present: Vec<&str> = [
+            (
+                "allocation",
+                step.allocation.is_some() || step.identity.is_some(),
+            ),
+            ("recorded", step.recorded.is_some()),
+            ("terminalized", step.terminalized.is_some()),
+            ("pending", step.pending.is_some()),
+            ("sent", step.sent.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(member, there)| there.then_some(member))
+        .collect();
+        if present != outcome_members(&event) {
             return Err(format!(
-                "{at}: a recorded outcome on an event that has none"
+                "{at}: outcome members {present:?}, not {:?}",
+                outcome_members(&event)
             ));
         }
-        if let Witnessed::Allocate { family, .. } = &event {
-            let expected = match (step.allocation, step.identity) {
-                (Some(Outcome::Admitted), Some(identity)) => Some(identity),
-                (Some(Outcome::Refused), None) => None,
-                (allocation, identity) => {
-                    return Err(format!(
-                        "{at}: an outcome of {allocation:?} with identity {identity:?}"
-                    ));
-                }
-            };
-            let issued = core.issue(*family).and_then(|identity| {
-                core.apply(&Event::Reserve(identity.clone()))?;
-                Ok(identity)
-            });
-            let actual = match issued {
-                Ok(identity) => match seeds.project(&identity) {
-                    Ok(p) => Some(p),
-                    Err(e) => return Err(format!("{at}: {e}")),
-                },
-                Err(_) => None,
-            };
-            if actual != expected {
+        let mut differ = |what: &str, expected: String, actual: String| {
+            if expected != actual {
                 differences.push((
                     n,
-                    format!(
-                        "{at}: allocation: expected {}, actual {}",
-                        outcome(&expected),
-                        outcome(&actual)
-                    ),
+                    format!("{at}: {what}: expected {expected}, actual {actual}"),
                 ));
             }
-        } else if !matches!(event, Witnessed::SeedBackup { .. }) {
-            if step.allocation.is_some() || step.identity.is_some() {
-                return Err(format!("{at}: an outcome member on an event that has none"));
+        };
+        match &event {
+            Witnessed::SeedBackup {
+                completion, append, ..
+            } => {
+                if append.provenance != Provenance::StorageOutcome {
+                    return Err(format!(
+                        "{at}: append with provenance {:?}, not storage outcome of an append",
+                        append.provenance
+                    ));
+                }
+                let actual = append.durable
+                    && core
+                        .apply(&Event::SeedBackup {
+                            seed: core.seed().into(),
+                            completion: *completion,
+                        })
+                        .is_ok();
+                differ(
+                    "recorded",
+                    format!("{:?}", step.recorded),
+                    format!("{:?}", Some(actual)),
+                );
+            }
+            Witnessed::Allocate { family, .. } => {
+                let expected = match (step.allocation, step.identity.clone()) {
+                    (Some(Outcome::Admitted), Some(identity)) => Some(identity),
+                    (Some(Outcome::Refused), None) => None,
+                    (allocation, identity) => {
+                        return Err(format!(
+                            "{at}: an outcome of {allocation:?} with identity {identity:?}"
+                        ));
+                    }
+                };
+                let issued = core.issue(*family).and_then(|identity| {
+                    core.apply(&Event::Reserve(identity.clone()))?;
+                    Ok(identity)
+                });
+                let actual = match issued {
+                    Ok(identity) => {
+                        Some(seeds.project(&identity).map_err(|e| format!("{at}: {e}"))?)
+                    }
+                    Err(_) => None,
+                };
+                differ("allocation", outcome(&expected), outcome(&actual));
+            }
+            Witnessed::Failed {
+                identity,
+                checked_sequence,
+                append,
+                ..
+            } => {
+                if append.provenance != Provenance::StorageOutcome {
+                    return Err(format!(
+                        "{at}: append with provenance {:?}, not storage outcome of an append",
+                        append.provenance
+                    ));
+                }
+                // The writer checks its proof; only a durable append applies it.
+                let proof = Event::FailUnsent(FailureProof {
+                    identity: seeds.identity(identity),
+                    checked_sequence: *checked_sequence,
+                });
+                let actual = append.durable && core.apply(&proof).is_ok();
+                differ(
+                    "terminalized",
+                    format!("{:?}", step.terminalized),
+                    format!("{:?}", Some(actual)),
+                );
+            }
+            Witnessed::BeginCreate { identity, .. } => {
+                if !pending.contains(identity) {
+                    pending.push(identity.clone());
+                }
+            }
+            Witnessed::CreateIntent {
+                identity, appended, ..
+            } => {
+                if *appended {
+                    // A fenced intent changes nothing; only the journal after it is compared.
+                    drop(core.apply(&Event::CreateIntent(seeds.identity(identity))));
+                }
+            }
+            Witnessed::SendCreate {
+                identity, appended, ..
+            } => {
+                // The writer's final fence and the handoff, serialized: approval is the intent's
+                // durable append, and only then does the create go out.
+                let sent = *appended
+                    && core
+                        .apply(&Event::CreateIntent(seeds.identity(identity)))
+                        .is_ok();
+                if sent {
+                    pending.retain(|p| p != identity);
+                }
+                differ(
+                    "sent",
+                    format!("{:?}", step.sent),
+                    format!("{:?}", Some(sent)),
+                );
+            }
+            Witnessed::Replay { .. } => pending.clear(),
+            Witnessed::Inconclusive { reason, .. } => {
+                if *reason > 3 {
+                    return Err(format!("{at}: unknown reason {reason}"));
+                }
             }
             // A refused observation changes nothing, which is what the file expects of an
             // observation the journal cannot apply; only the journal after it is compared.
-            let applied = match &event {
-                Witnessed::Created { identity, .. } => {
-                    core.apply(&Event::Created(seeds.identity(identity)))
+            Witnessed::Created { identity, .. } => {
+                drop(core.apply(&Event::Created(seeds.identity(identity))));
+            }
+            Witnessed::Destroyed { identity, .. } => {
+                drop(core.apply(&Event::Destroyed(seeds.identity(identity))));
+            }
+            Witnessed::ExportSheet { .. } => exported = Some(core.export()),
+            // With no sheet exported, there is nothing to restore.
+            Witnessed::Restore { .. } => {
+                if let Some(export) = &exported {
+                    drop(core.apply(&Event::Restore(export.clone())));
                 }
-                Witnessed::Failed { identity, .. } => {
-                    core.apply(&Event::Failed(seeds.identity(identity)))
-                }
-                Witnessed::Destroyed { identity, .. } => {
-                    core.apply(&Event::Destroyed(seeds.identity(identity)))
-                }
-                Witnessed::ExportSheet { .. } => {
-                    exported = Some(core.export());
-                    Ok(())
-                }
-                // With no sheet exported, there is nothing to restore.
-                Witnessed::Restore { .. } => match &exported {
-                    Some(export) => core.apply(&Event::Restore(export.clone())),
-                    None => Ok(()),
-                },
-                Witnessed::Replace { .. } => {
-                    fresh += 1;
-                    core.apply(&Event::Replace {
-                        seed: seeds.id(fresh - 1),
-                    })
-                }
-                Witnessed::Allocate { .. } | Witnessed::SeedBackup { .. } => unreachable!(),
-            };
-            drop(applied);
+            }
+            Witnessed::Replace { .. } => {
+                fresh += 1;
+                drop(core.apply(&Event::Replace {
+                    seed: seeds.id(fresh - 1),
+                }));
+            }
         }
-        let actual = seeds.journal(&core).map_err(|e| format!("{at}: {e}"))?;
+        if step.pending.is_some() {
+            differ(
+                "pending",
+                format!("{:?}", step.pending),
+                format!("{:?}", Some(&pending)),
+            );
+        }
+        // The next step, and this projection, start from the persisted form.
+        core = reload(&core).map_err(|e| format!("{at}: {e}"))?;
+        let actual = seeds
+            .journal(&core, &mappings)
+            .map_err(|e| format!("{at}: {e}"))?;
         if actual != step.journal {
             differences.push((
                 n,
@@ -474,8 +699,8 @@ fn compare(bytes: &[u8]) -> Result<Record, String> {
             "the header's members are {members:?}, not {HEADER:?}"
         ));
     }
-    if file["schema"] != 2 {
-        return Err(format!("schema {}, not 2", file["schema"]));
+    if file["schema"] != 3 {
+        return Err(format!("schema {}, not 3", file["schema"]));
     }
     if file["module"] != "allocation" {
         return Err(format!("module {}, not \"allocation\"", file["module"]));
@@ -510,6 +735,10 @@ fn compare(bytes: &[u8]) -> Result<Record, String> {
         entries: Vec::new(),
         restored_from_import: false,
         seed_backup: Backup::None,
+        sequence: 0,
+        create_intents: Vec::new(),
+        failures: Vec::new(),
+        mappings: Vec::new(),
     };
     let mut failures = Vec::new();
     let mut seeds = Seeds::default();
@@ -669,15 +898,20 @@ fn compare_file(path: &str) -> Result<Record, String> {
         .map_err(|e| format!("{path}: {e}"))
 }
 
-/// The test record: the file, its bound, what was compared, both pairs, and the spec commit. The
+fn pinned_path() -> String {
+    format!("{}/{FILE}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The test record: the file, its bound, what was compared, every pair, and the spec commit. The
 /// implementation revision is the commit the test ran at.
 #[test]
 fn the_allocation_core_passes_the_companion_comparison() {
-    let record = compare(&witness_fixture::read(FILE)).unwrap_or_else(|e| panic!("{FILE}: {e}"));
+    let path = pinned_path();
+    let record = compare_file(&path).unwrap_or_else(|e| panic!("{e}"));
     println!("allocation companion comparison: passed");
-    println!("  file: {FILE}");
+    println!("  file: {path}");
     println!(
-        "  schema 2, module allocation, bound: {} events over an alphabet of {}",
+        "  schema 3, module allocation, bound: {} events over an alphabet of {}",
         record.events, record.alphabet
     );
     println!(
@@ -687,16 +921,15 @@ fn the_allocation_core_passes_the_companion_comparison() {
     for (refused, admitted, step) in &record.pairs {
         println!("  pair: {refused} matched; {admitted} differed at step {step}");
     }
-    println!("  witness revision: {}", witness_fixture::REVISION);
-    println!("  compiled specification: {}", crate::SPEC_COMMIT);
+    println!("  spec commit: {}", crate::SPEC_COMMIT);
 }
 
-/// `CNF-3`'s three breaks, made in memory from the historical fixture: each must fail, naming the trace.
+/// `CNF-3`'s three breaks, made in memory from the pinned file: each must fail, naming the trace.
 mod breaks {
     use super::*;
 
     fn fixture() -> Value {
-        serde_json::from_slice(&witness_fixture::read(FILE)).unwrap()
+        serde_json::from_slice(&std::fs::read(pinned_path()).unwrap()).unwrap()
     }
 
     fn failure(file: &Value) -> String {
@@ -865,13 +1098,17 @@ mod breaks {
 
         let witnesses = file["witnesses"].as_array_mut().unwrap();
         witnesses.retain(|w| w["pair"]["side"] != "admitted");
+        let refused = witnesses
+            .iter()
+            .filter(|w| w["pair"]["side"] == "refused")
+            .count();
         let e = failure(&file);
-        for guard in GUARDS {
-            assert!(
-                e.contains(&format!("no admitted side without {guard}")),
-                "{e}"
-            );
-        }
+        // Each refused side names its missing pair, and each guard lacks its control.
+        assert!(
+            e.starts_with(&format!("{} failures", refused + GUARDS.len())),
+            "{e}"
+        );
+        assert!(e.contains("no admitted side without backupRecorded"), "{e}");
     }
 
     /// Each guard needs its own pair: dropping the ceremony gate's pair, or running its admitted
@@ -899,6 +1136,60 @@ mod breaks {
         admitted["assumptions"]["restoredAllocatesNone"] = false.into();
         let e = failure(&file);
         assert!(e.contains("no admitted side without backupRecorded"), "{e}");
+    }
+
+    /// Schema 3's local proof: a flipped `terminalized`, a flipped `sent`, an inconclusive reason
+    /// outside the vocabulary and an adapter-observed Failed each fail, naming the trace.
+    #[test]
+    fn schema_3_breaks_name_the_trace() {
+        let find = |file: &mut Value, name: &str| -> usize {
+            file["witnesses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|w| w["declarations"][0] == name)
+                .unwrap()
+        };
+        let mut file = fixture();
+        let w = find(&mut file, "TauWeb.Allocation.unsent_failure_durable");
+        assert_eq!(file["witnesses"][w]["steps"][2]["terminalized"], true);
+        file["witnesses"][w]["steps"][2]["terminalized"] = false.into();
+        let e = failure(&file);
+        assert!(
+            e.contains("TauWeb.Allocation.unsent_failure_durable, step 3 (failed): terminalized"),
+            "{e}"
+        );
+
+        let mut file = fixture();
+        let w = find(&mut file, "TauWeb.Allocation.replay_sender_no_resend");
+        assert_eq!(file["witnesses"][w]["steps"][3]["sent"], true);
+        file["witnesses"][w]["steps"][3]["sent"] = false.into();
+        let e = failure(&file);
+        assert!(
+            e.contains("TauWeb.Allocation.replay_sender_no_resend, step 4 (send_create): sent"),
+            "{e}"
+        );
+
+        let mut file = fixture();
+        let w = find(
+            &mut file,
+            "TauWeb.Allocation.inconclusive_never_proves_unsent",
+        );
+        file["witnesses"][w]["steps"][3]["event"]["reason"] = 4.into();
+        let e = failure(&file);
+        assert!(
+            e.contains("TauWeb.Allocation.inconclusive_never_proves_unsent, step 4 (inconclusive): unknown reason 4"),
+            "{e}"
+        );
+
+        let mut file = fixture();
+        let w = find(&mut file, "TauWeb.Allocation.unsent_failure_durable");
+        file["witnesses"][w]["steps"][2]["event"]["provenance"] = "adapter observation".into();
+        let e = failure(&file);
+        assert!(
+            e.contains("TauWeb.Allocation.unsent_failure_durable, step 3: failed with provenance AdapterObservation"),
+            "{e}"
+        );
     }
 
     #[test]

@@ -400,6 +400,7 @@ fn reinstall_request(a: &Approval) -> Request {
         operation: approved.operation,
         session: a.session.clone(),
         requester: approved.requester,
+        read_route: None,
         facts: a.facts.clone(),
         approved: Some(approved),
     }

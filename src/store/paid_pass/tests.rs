@@ -728,8 +728,6 @@ fn a_same_origin_renewal_of_a_pass_with_unknown_provenance_stays_direct() {
 fn renewal_records_need_journal_format_6_and_a_format_5_reader_refuses_them_unchanged() {
     let url = "wss://relay-a.example/";
     let mut store = ready();
-    block_on(store.reserve_paid_pass(url, &terms("Operator A", 1000, 4))).unwrap();
-    enroll_paid_server(&mut store, "srv-1", url, "203.0.113.25");
     let open_as = |files: &std::collections::BTreeMap<String, Vec<u8>>, newest: u64| {
         let storage = MemoryStorage::with_files(files.clone());
         let opened = journal::as_reader_of(newest, || {
@@ -738,10 +736,19 @@ fn renewal_records_need_journal_format_6_and_a_format_5_reader_refuses_them_unch
         assert_eq!(&storage.files(), files, "opening never writes");
         opened
     };
-    // Nothing from this change written yet: a 1.0.0 reader still opens the vault.
+    // No paid pass yet: a 1.0.0 reader still opens the vault.
     let base = store.storage.files();
     open_as(&base, journal::JOURNAL_VERSION).unwrap();
 
+    // The purchase itself is the first record 1.0.0 cannot read (`docs/upgrade.md`).
+    block_on(store.reserve_paid_pass(url, &terms("Operator A", 1000, 4))).unwrap();
+    enroll_paid_server(&mut store, "srv-1", url, "203.0.113.25");
+    let purchased = store.storage.files();
+    assert!(
+        open_as(&purchased, journal::JOURNAL_VERSION)
+            .unwrap_err()
+            .contains(journal::NEWER)
+    );
     stage(&mut store, url, &terms("Operator A", 1000, 4)).unwrap();
     let event = Event::PaidPass(Record::new(Kind::InvoiceLapsed, &active_identity(&store)));
     assert_eq!(journal::versioned(&event).journal_version, 6);

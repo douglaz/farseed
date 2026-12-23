@@ -336,6 +336,7 @@ impl<S: Storage> Store<S> {
             operation: *operation,
             session: session.into(),
             requester: Requester::Session,
+            read_route: None,
             facts: Facts {
                 arguments: arguments.clone(),
                 cost_bound: 0,

@@ -121,6 +121,7 @@ pub(crate) fn request(operation: Operation) -> Request {
         operation,
         session: "session-1".into(),
         requester: Requester::Session,
+        read_route: None,
         facts,
         approved: Some(approved),
     }

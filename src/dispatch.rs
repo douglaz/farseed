@@ -5,8 +5,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
+mod contact;
 mod setup;
 mod typed;
+pub use contact::*;
 pub use setup::*;
 pub use typed::*;
 mod evidence;
@@ -214,11 +216,17 @@ pub struct CommandHold {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DispatchRefusal {
-    NoEntry { machine: String },
+    NoEntry {
+        machine: String,
+    },
     Provenance,
     Held(CommandHold),
     Disposition(DestructiveDisposition),
-    TypedBarrier { calls: Vec<OperationIntent> },
+    TypedBarrier {
+        calls: Vec<OperationIntent>,
+    },
+    /// The deletion-contact check refused the command's target: `Deleted` or `Unmapped`.
+    Contact(RequestRefusal),
 }
 
 /// All projections come from committed records applied in journal order.
@@ -247,6 +255,9 @@ pub struct Dispatch {
     pub receipts: Vec<ReceiptRecord>,
     pub current_installations: BTreeMap<String, u64>,
     pub inference_standing: Option<DispositionRecord>,
+    /// Admitted alias-to-machine facts and deleted vendor machines, oldest first (`contact`).
+    pub contact_mappings: Vec<ContactMapping>,
+    pub deleted_machines: Vec<String>,
     // Append-only indexes, maintained only by intent and terminal application
     // in live operation and replay. They never replace call state or authority.
     command_jobs: std::rc::Rc<std::collections::BTreeSet<String>>,

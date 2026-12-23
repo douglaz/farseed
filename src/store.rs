@@ -380,6 +380,12 @@ pub(crate) enum Event {
     Devices(devices::Record),
     /// Staged renewal and domain rollover of a paid relay pass.
     PaidPass(paid_pass::Record),
+    /// An already admitted alias-to-machine fact the deletion-contact check reads.
+    ContactMapping(crate::dispatch::ContactMapping),
+    /// An already admitted deletion of a vendor machine: machine traffic to it is refused.
+    MachineDeleted {
+        vendor: String,
+    },
 }
 
 impl Drop for Event {
@@ -887,14 +893,33 @@ impl<S: Storage> Store<S> {
         self.seed_backup(allocation::Completion::FullReentry).await
     }
 
-    /// Journals an adapter's observation of an identity: created, failed or destroyed. One the
-    /// metadata cannot apply is refused and never journaled.
+    /// Journals an adapter's observation of an identity: created or destroyed. One the metadata
+    /// cannot apply is refused and never journaled. An adapter cannot observe Failed: that takes
+    /// the writer's own proof, [`Store::fail_unsent`] (`STA-22b`).
     pub async fn observe(&mut self, observation: allocation::Event) -> Result<(), String> {
-        use allocation::Event::{Created, Destroyed, Failed};
-        if !matches!(observation, Created(_) | Failed(_) | Destroyed(_)) {
-            return Err("only created, failed and destroyed are observations".into());
+        use allocation::Event::{Created, Destroyed};
+        if !matches!(observation, Created(_) | Destroyed(_)) {
+            return Err("only created and destroyed are observations".into());
         }
         self.record(observation).await
+    }
+
+    /// Journals an approved create for a reserved allocation before its handoff (`STA-22b`):
+    /// refused once the allocation is no longer reserved or its create is already possibly sent.
+    pub async fn create_intent(&mut self, identity: Identity) -> Result<(), String> {
+        self.record(allocation::Event::CreateIntent(identity)).await
+    }
+
+    /// The sole writer's Failed (`STA-22b`): checks that this reserved allocation's create was
+    /// never possibly sent against the current allocation history, and appends that proof
+    /// before applying Failed. Refused, journaling nothing, when the proof does not hold.
+    pub async fn fail_unsent(&mut self, identity: Identity) -> Result<(), String> {
+        let checked_sequence = self.allocation().sequence();
+        self.record(allocation::Event::FailUnsent(allocation::FailureProof {
+            identity,
+            checked_sequence,
+        }))
+        .await
     }
 
     /// Appends `event` if the core applies it, then applies it once committed.
@@ -1810,6 +1835,34 @@ impl<S: Storage> Store<S> {
         self.append_association(evidence).await
     }
 
+    /// Journals an already admitted alias-to-machine fact for the deletion-contact check. One
+    /// already admitted appends nothing; a conflicting one is refused.
+    pub async fn admit_contact_mapping(
+        &mut self,
+        mapping: crate::dispatch::ContactMapping,
+    ) -> Result<(), String> {
+        if self.dispatch.check_contact_mapping(&mapping)? {
+            return Ok(());
+        }
+        self.commit(&Event::ContactMapping(mapping.clone())).await?;
+        self.dispatch.contact_mapping(mapping);
+        Ok(())
+    }
+
+    /// Journals an already admitted deletion of a vendor machine, applied only once durable.
+    /// It settles no call; a repeated deletion appends nothing.
+    pub async fn machine_deleted(&mut self, vendor: String) -> Result<(), String> {
+        if self.dispatch.check_deletion(&vendor)? {
+            return Ok(());
+        }
+        self.commit(&Event::MachineDeleted {
+            vendor: vendor.clone(),
+        })
+        .await?;
+        self.dispatch.deletion(vendor);
+        Ok(())
+    }
+
     /// Consume genuine input and complete omission before the first append await.
     pub fn association_evidence(
         &mut self,
@@ -2393,6 +2446,30 @@ impl<S: Storage> Store<S> {
                         .receive_stored(number, receipt.clone())
                         .map_err(|e| format!("record {number}: {e}; replay stopped"))?;
                 }
+                (_, Event::ContactMapping(mapping)) => {
+                    if self
+                        .dispatch
+                        .check_contact_mapping(mapping)
+                        .map_err(|e| format!("record {number}: {e}; replay stopped"))?
+                    {
+                        return Err(format!(
+                            "record {number}: a repeated contact mapping; replay stopped"
+                        ));
+                    }
+                    self.dispatch.contact_mapping(mapping.clone());
+                }
+                (_, Event::MachineDeleted { vendor }) => {
+                    if self
+                        .dispatch
+                        .check_deletion(vendor)
+                        .map_err(|e| format!("record {number}: {e}; replay stopped"))?
+                    {
+                        return Err(format!(
+                            "record {number}: a repeated deletion; replay stopped"
+                        ));
+                    }
+                    self.dispatch.deletion(vendor.clone());
+                }
                 (_, Event::Association(association)) => {
                     (|| {
                         if let crate::dispatch::StoredAssociation::Legacy(raw) = association {
@@ -2927,6 +3004,14 @@ impl<S: Storage> Journal for Store<S> {
                 crate::dispatch::DispatchRefusal::Provenance,
             ));
         }
+        // The final send decision: a command never reaches a machine recorded as deleted.
+        let target = entry.provenance.as_ref().map_or_else(
+            || crate::dispatch::Target::Entry(entry.machine.clone()),
+            |p| p.target.clone(),
+        );
+        self.dispatch
+            .check_contact(&target)
+            .map_err(|r| AppendRefusal::Policy(crate::dispatch::DispatchRefusal::Contact(r)))?;
         let intent = Intent {
             call: self.next,
             machine: entry.machine.clone(),
@@ -6196,7 +6281,7 @@ mod tests {
         let created = block_on(store.allocate(Family::Machines)).unwrap();
         block_on(store.observe(allocation::Event::Created(created.clone()))).unwrap();
         let failed = block_on(store.allocate(Family::Machines)).unwrap();
-        block_on(store.observe(allocation::Event::Failed(failed.clone()))).unwrap();
+        block_on(store.fail_unsent(failed.clone())).unwrap();
         let files = storage.files();
         let metadata = store.allocation().clone();
         for observation in [
@@ -6345,7 +6430,7 @@ mod tests {
         let (storage, mut store) = store(PASS, 0);
         block_on(store.seed_backup(allocation::Completion::FullReentry)).unwrap();
         let failed = block_on(store.allocate(Family::Machines)).unwrap();
-        block_on(store.observe(allocation::Event::Failed(failed.clone()))).unwrap();
+        block_on(store.fail_unsent(failed.clone())).unwrap();
         let destroyed = block_on(store.allocate(Family::Machines)).unwrap();
         block_on(store.observe(allocation::Event::Created(destroyed.clone()))).unwrap();
         block_on(store.observe(allocation::Event::Destroyed(destroyed.clone()))).unwrap();

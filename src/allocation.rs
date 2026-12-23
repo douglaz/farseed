@@ -12,6 +12,13 @@
 //! Each transition is `TauWeb.Allocation`'s own, extracted into `tau-web-lean`; a call passes it
 //! only the fields the transition reads, so replay stays linear in the journal.
 //!
+//! A new Failed record is the writer's local proof that the allocation's create was never sent
+//! (`STA-22b`, "Failed requires local proof"): the allocation is reserved under the current,
+//! non-imported seed, no create intent for it is recorded, and the proof names the allocation
+//! history's current sequence. A create intent is refused once the allocation is no longer
+//! reserved, which fences a pending sender against terminalization. Earlier builds journaled
+//! Failed as an adapter observation; replay still applies those records, and nothing writes them.
+//!
 //! An imported seed keeps the listed identities and refuses every allocation, in every family,
 //! until a Replace (`STA-22b`). A generated seed needs its `STA-23` ceremony record first. Restore
 //! is an ordinary event here; `store::restore` journals one for a vault restored from its twelve
@@ -88,8 +95,10 @@ impl NextUnused {
 
 /// `STA-22b`'s allocation metadata: the seed identifier, the derivation version, the next unused
 /// index of each family, the allocated entries oldest first, the seed-backup ceremony record,
-/// and whether the seed was imported with no Replace since. It changes only through [`apply`],
-/// and its export is itself.
+/// whether the seed was imported with no Replace since, and the local create history: recorded
+/// create intents and admitted failure proofs. It changes only through [`apply`]. Its export
+/// leaves out the local create history, which is local journal evidence and never proves
+/// anything in another journal (credential format v1, "Allocation failure record").
 ///
 /// [`apply`]: Metadata::apply
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +112,19 @@ pub struct Metadata {
     entries: Vec<Entry>,
     restored_from_import: bool,
     seed_backup: Option<Completion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    create_intents: Vec<Identity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failures: Vec<FailureProof>,
+}
+
+/// The writer's proof that an allocation's create was never sent (`STA-22b`): the allocation and
+/// the allocation history's sequence the writer checked it against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailureProof {
+    pub identity: Identity,
+    pub checked_sequence: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,8 +185,16 @@ pub enum Event {
     PurchasePass(Box<PaidPass>),
     /// The adapter's observations of a reserved or created identity.
     Created(Identity),
+    /// An adapter's failure observation as earlier builds journaled it. Replay applies it; new
+    /// failures are [`Event::FailUnsent`].
     Failed(Identity),
     Destroyed(Identity),
+    /// An approved create for a reserved allocation, appended before its handoff: from here on
+    /// the create is possibly sent.
+    CreateIntent(Identity),
+    /// The writer's local proof that the allocation's create was never sent, appended before
+    /// the allocation becomes Failed.
+    FailUnsent(FailureProof),
     /// Imported metadata, including its ceremony record (`STA-22b`, `STA-17`'s Restore).
     Restore(Metadata),
     /// A freshly generated seed, by its identifier (`STA-17`'s Replace).
@@ -195,6 +225,12 @@ pub enum Refusal {
     /// A Replace to the current seed or one an entry already names: it would issue a recorded
     /// identity again.
     NotFresh,
+    /// A create intent for an allocation that is not reserved, or whose create is already
+    /// possibly sent: the sender fence.
+    Fenced(Identity),
+    /// A failure proof that does not hold: the allocation is not reserved under the current,
+    /// non-imported seed, a create for it is possibly sent, or the checked sequence is stale.
+    Unproven(Identity),
 }
 
 impl std::fmt::Display for Refusal {
@@ -218,6 +254,16 @@ impl std::fmt::Display for Refusal {
                 identity.family, identity.index
             ),
             Refusal::NotFresh => write!(f, "a Replace needs a freshly generated seed"),
+            Refusal::Fenced(identity) => write!(
+                f,
+                "{:?} {} is not reserved with no create sent",
+                identity.family, identity.index
+            ),
+            Refusal::Unproven(identity) => write!(
+                f,
+                "{:?} {} has no local proof that its create was never sent",
+                identity.family, identity.index
+            ),
         }
     }
 }
@@ -298,6 +344,8 @@ impl Metadata {
             paid_pass: None,
             restored_from_import: false,
             seed_backup: None,
+            create_intents: Vec::new(),
+            failures: Vec::new(),
         }
     }
 
@@ -330,10 +378,35 @@ impl Metadata {
         self.seed_backup
     }
 
-    /// The export: the whole metadata (`STA-22b`), as the server list carries it. The recovery
-    /// sheet's export time and journal sequence are twr-ggw.27's.
+    /// Whether this metadata has members the 1.0 journal format does not (`docs/upgrade.md`).
+    pub(crate) fn needs_newer_journal(&self) -> bool {
+        self.paid_pass.is_some() || !self.create_intents.is_empty() || !self.failures.is_empty()
+    }
+
+    /// The allocations whose create is possibly sent, oldest first.
+    pub fn create_intents(&self) -> &[Identity] {
+        &self.create_intents
+    }
+
+    /// The admitted failure proofs, oldest first.
+    pub fn failures(&self) -> &[FailureProof] {
+        &self.failures
+    }
+
+    /// The allocation history's sequence: one per reservation, create intent and admitted
+    /// failure proof. A failure proof names the sequence it was checked against.
+    pub fn sequence(&self) -> u64 {
+        (self.entries.len() + self.create_intents.len() + self.failures.len()) as u64
+    }
+
+    /// The export (`STA-22b`), as the server list carries it: the metadata without its local
+    /// create history. The recovery sheet's export time and journal sequence are twr-ggw.27's.
     pub fn export(&self) -> Metadata {
-        self.clone()
+        Metadata {
+            create_intents: Vec::new(),
+            failures: Vec::new(),
+            ..self.clone()
+        }
     }
 
     /// The identity a reservation of `family` would take now, changing nothing: the caller
@@ -348,12 +421,7 @@ impl Metadata {
                 id.index < lean::index_limit(),
                 "admitted identity index must stay below indexLimit"
             );
-            return Ok(Identity {
-                seed: table.resolve(id.epoch),
-                derivation_version: id.version,
-                family: Family::from_lean(id.family),
-                index: id.index,
-            });
+            return Ok(table.decode(&id));
         }
         if self.restored_from_import {
             Err(Refusal::Restored)
@@ -420,41 +488,55 @@ impl Metadata {
                 self.entries.push(added);
             }
             Event::Created(identity) | Event::Failed(identity) | Event::Destroyed(identity) => {
-                // The oldest entry with this identity is the one observed; `mark` runs on it
-                // alone, and only its status is written back.
-                let Some(at) = self.entries.iter().position(|e| e.identity == *identity) else {
+                let Some(at) = self.oldest(identity) else {
                     return Err(Refusal::Inapplicable(identity.clone()));
                 };
-                let mut table = SeedTable(vec![self.seed.as_str()]);
-                let epoch = table.intern(&identity.seed);
-                let lean_id = lean::Identity {
-                    epoch,
-                    version: identity.derivation_version,
-                    family: identity.family.to_lean(),
-                    index: identity.index,
-                };
-                let lean_event = match event {
-                    Event::Created(_) => lean::Event::Created(lean_id),
-                    Event::Failed(_) => lean::Event::Failed {
-                        id: lean_id,
-                        checked_sequence: 0,
-                        appended: true,
-                    },
-                    Event::Destroyed(_) => lean::Event::Destroy(lean_id),
-                    _ => unreachable!(),
-                };
-                let world = encode_world(self, &table, &self.entries[at..=at], None);
-                // An adapter's Failed observation carries no local proof (`unsentFailure`).
+                // An earlier build's Failed is an adapter observation with no local proof.
                 let params = lean::Params {
                     unsent_failure: !matches!(event, Event::Failed(_)),
                     ..lean::current_params()
                 };
-                let next = lean::step(params, &world, &lean_event);
-                let status = Status::from_lean(next.journal.entries[0].status);
+                let next = self.step_entry(at, params, |id| match event {
+                    Event::Created(_) => lean::Event::Created(id),
+                    Event::Destroyed(_) => lean::Event::Destroy(id),
+                    _ => lean::Event::Failed {
+                        id,
+                        checked_sequence: 0,
+                        appended: true,
+                    },
+                });
+                let status = Status::from_lean(next.entries[0].status);
                 if status == self.entries[at].status {
                     return Err(Refusal::Inapplicable(identity.clone()));
                 }
                 self.entries[at].status = status;
+            }
+            Event::CreateIntent(identity) => {
+                let admitted = self.oldest(identity).is_some_and(|at| {
+                    let event = |id| lean::Event::CreateIntent { id, appended: true };
+                    let next = self.step_entry(at, lean::current_params(), event);
+                    next.sequence != self.lean_sequence()
+                });
+                if !admitted {
+                    return Err(Refusal::Fenced(identity.clone()));
+                }
+                self.create_intents.push(identity.clone());
+            }
+            Event::FailUnsent(proof) => {
+                let unproven = || Refusal::Unproven(proof.identity.clone());
+                let at = self.oldest(&proof.identity).ok_or_else(unproven)?;
+                let checked_sequence =
+                    u32::try_from(proof.checked_sequence).map_err(|_| unproven())?;
+                let next = self.step_entry(at, lean::current_params(), |id| lean::Event::Failed {
+                    id,
+                    checked_sequence,
+                    appended: true,
+                });
+                if next.failures.is_empty() {
+                    return Err(unproven());
+                }
+                self.entries[at].status = Status::from_lean(next.entries[0].status);
+                self.failures.push(proof.clone());
             }
             Event::Restore(export) => {
                 let mut versions = std::iter::once(export.derivation_version)
@@ -462,9 +544,11 @@ impl Metadata {
                 if let Some(version) = versions.find(|v| *v != VERSION) {
                     return Err(Refusal::UnknownVersion(version));
                 }
+                // Local create history never crosses journals.
+                let export = export.export();
                 let mut table = SeedTable::from_metadata(self);
-                table.extend_from_metadata(export);
-                let sheet = encode_journal(export, &table, &export.entries);
+                table.extend_from_metadata(&export);
+                let sheet = encode_history(&export, &table);
                 let world = encode_world(self, &table, &self.entries, Some(sheet));
                 let next = lean::step(lean::current_params(), &world, &lean::Event::Restore);
                 *self = decode_journal(&next.journal, &table, export.paid_pass.clone());
@@ -478,7 +562,7 @@ impl Metadata {
                 let assigned = table.intern(seed);
                 debug_assert_eq!(assigned, next_seed);
                 let world = lean::World {
-                    journal: encode_journal(self, &table, &self.entries),
+                    journal: encode_history(self, &table),
                     sheet: None,
                     next_seed,
                     issued: Vec::new(),
@@ -490,6 +574,35 @@ impl Metadata {
             }
         }
         Ok(())
+    }
+
+    /// The oldest entry with this identity: the one every observation, create intent and failure
+    /// proof reads and moves.
+    fn oldest(&self, identity: &Identity) -> Option<usize> {
+        self.entries.iter().position(|e| e.identity == *identity)
+    }
+
+    fn lean_sequence(&self) -> u32 {
+        u32::try_from(self.sequence()).expect("the allocation history exceeds u32::MAX")
+    }
+
+    /// Runs one transition on the entry at `at` alone. `mark` and the unsent-create guards read
+    /// that entry, its own create intent, the sequence and the restriction, and nothing else.
+    fn step_entry(
+        &self,
+        at: usize,
+        params: lean::Params,
+        event: impl FnOnce(lean::Identity) -> lean::Event,
+    ) -> lean::Journal {
+        let identity = &self.entries[at].identity;
+        let mut table = SeedTable(vec![self.seed.as_str()]);
+        table.intern(&identity.seed);
+        let mut world = encode_world(self, &table, &self.entries[at..=at], None);
+        let id = world.journal.entries[0].id;
+        if self.create_intents.contains(identity) {
+            world.journal.create_intents.push(id);
+        }
+        lean::step(params, &world, &event(id)).journal
     }
 }
 
@@ -561,6 +674,10 @@ impl<'a> SeedTable<'a> {
         for entry in &meta.entries {
             self.intern(&entry.identity.seed);
         }
+        let failed = meta.failures.iter().map(|f| &f.identity);
+        for identity in meta.create_intents.iter().chain(failed) {
+            self.intern(&identity.seed);
+        }
         self.intern(&meta.seed);
     }
 
@@ -581,8 +698,26 @@ impl<'a> SeedTable<'a> {
         self.0.iter().position(|s| *s == seed).map(|i| i as u32)
     }
 
-    fn resolve(&self, epoch: u32) -> String {
-        self.0[epoch as usize].to_string()
+    fn epoch(&self, seed: &str) -> u32 {
+        self.lookup(seed).expect("seed present in SeedTable")
+    }
+
+    fn encode(&self, identity: &Identity) -> lean::Identity {
+        lean::Identity {
+            epoch: self.epoch(&identity.seed),
+            version: identity.derivation_version,
+            family: identity.family.to_lean(),
+            index: identity.index,
+        }
+    }
+
+    fn decode(&self, id: &lean::Identity) -> Identity {
+        Identity {
+            seed: self.0[id.epoch as usize].to_string(),
+            derivation_version: id.version,
+            family: Family::from_lean(id.family),
+            index: id.index,
+        }
     }
 
     fn len_u32(&self) -> u32 {
@@ -592,9 +727,8 @@ impl<'a> SeedTable<'a> {
 
 /// `meta`'s journal with `entries` (oldest first) as its history.
 fn encode_journal(meta: &Metadata, table: &SeedTable<'_>, entries: &[Entry]) -> lean::Journal {
-    let epoch = |seed: &str| table.lookup(seed).expect("seed present in SeedTable");
     lean::Journal {
-        epoch: epoch(&meta.seed),
+        epoch: table.epoch(&meta.seed),
         version: meta.derivation_version,
         next: lean::Next {
             machine: meta.next_unused.machines,
@@ -606,21 +740,33 @@ fn encode_journal(meta: &Metadata, table: &SeedTable<'_>, entries: &[Entry]) -> 
             .iter()
             .rev()
             .map(|e| lean::Entry {
-                id: lean::Identity {
-                    epoch: epoch(&e.identity.seed),
-                    version: e.identity.derivation_version,
-                    family: e.identity.family.to_lean(),
-                    index: e.identity.index,
-                },
+                id: table.encode(&e.identity),
                 status: e.status.to_lean(),
             })
             .collect(),
         restored: meta.restored_from_import,
         ceremony: meta.seed_backup.map(Completion::to_lean),
         create_intents: Vec::new(),
+        // Entry, predecessor and machine associations live in the setup records, not here.
         mappings: Vec::new(),
-        sequence: 0,
+        sequence: meta.lean_sequence(),
         failures: Vec::new(),
+    }
+}
+
+/// `meta`'s whole journal, its local create history included.
+fn encode_history(meta: &Metadata, table: &SeedTable<'_>) -> lean::Journal {
+    let failure = |f: &FailureProof| lean::Failure {
+        id: table.encode(&f.identity),
+        checked_sequence: u32::try_from(f.checked_sequence)
+            .expect("an admitted proof names a sequence of this history"),
+    };
+    lean::Journal {
+        create_intents: (meta.create_intents.iter().rev())
+            .map(|i| table.encode(i))
+            .collect(),
+        failures: meta.failures.iter().rev().map(failure).collect(),
+        ..encode_journal(meta, table, &meta.entries)
     }
 }
 
@@ -650,12 +796,7 @@ fn decode_next(next: lean::Next) -> NextUnused {
 
 fn decode_entry(e: &lean::Entry, table: &SeedTable<'_>) -> Entry {
     Entry {
-        identity: Identity {
-            seed: table.resolve(e.id.epoch),
-            derivation_version: e.id.version,
-            family: Family::from_lean(e.id.family),
-            index: e.id.index,
-        },
+        identity: table.decode(&e.id),
         status: Status::from_lean(e.status),
     }
 }
@@ -667,7 +808,7 @@ fn decode_journal(
 ) -> Metadata {
     Metadata {
         paid_pass,
-        seed: table.resolve(journal.epoch),
+        seed: table.0[journal.epoch as usize].to_string(),
         derivation_version: journal.version,
         next_unused: decode_next(journal.next),
         // Restore oldest-first ordering for OPFS/JSON serialization compatibility.
@@ -676,6 +817,15 @@ fn decode_journal(
             .collect(),
         restored_from_import: journal.restored,
         seed_backup: journal.ceremony.map(Completion::from_lean),
+        create_intents: (journal.create_intents.iter().rev())
+            .map(|id| table.decode(id))
+            .collect(),
+        failures: (journal.failures.iter().rev())
+            .map(|f| FailureProof {
+                identity: table.decode(&f.id),
+                checked_sequence: f.checked_sequence.into(),
+            })
+            .collect(),
     }
 }
 
@@ -963,6 +1113,85 @@ pub(crate) mod tests {
         };
         assert!(core.apply(&Event::Created(never)).is_err());
         assert_eq!(core, failed);
+    }
+
+    fn proof(identity: &Identity, checked_sequence: u64) -> Event {
+        Event::FailUnsent(FailureProof {
+            identity: identity.clone(),
+            checked_sequence,
+        })
+    }
+
+    /// `STA-22b`: Failed needs the writer's proof against the current sequence, from a reserved
+    /// allocation under the current, non-imported seed whose create was never possibly sent, and
+    /// the create intent is fenced once the allocation is Failed.
+    #[test]
+    fn failed_needs_local_proof_and_fences_a_later_create() {
+        let mut core = recorded("s".into());
+        let first = reserve(&mut core, Family::Machines).unwrap();
+        let second = reserve(&mut core, Family::Machines).unwrap();
+        assert_eq!(core.sequence(), 2);
+        let before = core.clone();
+        // A stale sequence, an identity never reserved and another seed's prove nothing.
+        for event in [
+            proof(&first, 1),
+            proof(
+                &Identity {
+                    index: 7,
+                    ..first.clone()
+                },
+                2,
+            ),
+            proof(
+                &Identity {
+                    seed: "other".into(),
+                    ..first.clone()
+                },
+                2,
+            ),
+        ] {
+            assert!(matches!(core.apply(&event), Err(Refusal::Unproven(_))));
+            assert_eq!(core, before);
+        }
+        // A possibly sent create is never proved unsent.
+        core.apply(&Event::CreateIntent(second.clone())).unwrap();
+        assert_eq!(core.create_intents(), std::slice::from_ref(&second));
+        assert_eq!(
+            core.apply(&Event::CreateIntent(second.clone())),
+            Err(Refusal::Fenced(second.clone()))
+        );
+        assert!(core.apply(&proof(&second, 3)).is_err());
+        // The proof admits Failed, keeps the index consumed and fences a later create.
+        core.apply(&proof(&first, 3)).unwrap();
+        assert_eq!(status(&core, &first), Some(Status::Failed));
+        assert_eq!(core.sequence(), 4);
+        assert_eq!(
+            core.failures(),
+            [FailureProof {
+                identity: first.clone(),
+                checked_sequence: 3
+            }]
+        );
+        assert_eq!(
+            core.apply(&Event::CreateIntent(first.clone())),
+            Err(Refusal::Fenced(first.clone()))
+        );
+        assert_eq!(reserve(&mut core, Family::Machines).unwrap().index, 2);
+        // The export leaves the local history out, and Restore never brings it back.
+        let export = core.export();
+        assert!(export.create_intents().is_empty() && export.failures().is_empty());
+        let mut restored = Metadata::new("s".into());
+        restored.apply(&Event::Restore(core.clone())).unwrap();
+        assert!(restored.create_intents().is_empty() && restored.failures().is_empty());
+        // An imported seed proves nothing, even for an allocation it lists as reserved.
+        let mut imported = recorded("t".into());
+        let held = reserve(&mut imported, Family::Machines).unwrap();
+        let mut copy = Metadata::new("t".into());
+        copy.apply(&Event::Restore(imported.export())).unwrap();
+        assert!(copy.apply(&proof(&held, copy.sequence())).is_err());
+        // After a Replace, the old seed's allocation proves nothing either.
+        copy.apply(&Event::Replace { seed: "u".into() }).unwrap();
+        assert!(copy.apply(&proof(&held, copy.sequence())).is_err());
     }
 
     /// `STA-22b`: a failed or destroyed allocation keeps its index for ever.

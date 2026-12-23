@@ -743,22 +743,30 @@ CNF-112's adapter owners; they do not complete either feature. See the
 [uptake inventory](docs/spec-9086166-uptake.md) for exact contracts, unchanged inputs and owners.
 
 **The dispatch companion comparison** follows ADR-0032's comparison rule. It reads
-`docs/design/dispatch-witnesses-v8.json` from specification revision `9086166` at run time.
+`spec/docs/design/dispatch-witnesses-v10.json` from the pinned specification at run time.
 Its partition is an **implementation reading**: rescue content first, then reboot content in start or steps, then
 stage1. Empty reboot results and installation entries alone never route a trace; pairs stay
-whole. The header requires schema 8, namespace `TauWeb.Dispatch`, 3 events over 8 distinct
+whole. A request waiting for its connection routes as the request it carries. The header requires schema 10, namespace `TauWeb.Dispatch`, 3 events over 8 distinct
 alphabet events, and all 470 traces filtered to distinct request call ids, exactly once and
 starting at `bound.start`. A truncated enumeration fails.
 
-It runs stage1 only: 52 witnesses and 286 enumerated traces. The dedicated bucket, 54/184,
-belongs to twr-i6k.3; reboot, 12/0, belongs to twr-i6k.11. Together they cover 118/470. Each start
+It runs stage1 only: 78 witnesses and 286 enumerated traces. The dedicated bucket, 54/184,
+belongs to twr-i6k.3; reboot, 15/0, belongs to twr-i6k.11. Together they cover 147/470. Each start
 journals a seed-backup completion, one batch approval with one index per entry, explicit fixture
 class/declaration prerequisites, its calls and
 dispositions, including the invalid historical disposition. Abstract durable journal ordinals
 map explicitly to production record numbers, including starting records and successful reads.
 Setup association constituents count individually; fixture seed/setup shells and approval
 scaffolding do not. Failed appends, refusals and admitted-map duplicates advance no ordinal. Extra index and vendor-id mappings
-are committed as association events and recover from files alone.
+are committed as association events and recover from files alone. Each start contact mapping
+is then admitted through `Store::admit_contact_mapping` and counts as one durable occurrence
+after the associations. A deletion journals through `Store::machine_deleted`; machine traffic
+(a command, or a read routed to the machine) to a deleted vendor id, or to a vendor-backed
+entry's alias with no exact mapping, is refused by the production request check and the command
+append. A read routed to vendor evidence is not machine traffic. Requests waiting for a
+connection are caller state held by the driver: `connection_ready` runs the production final
+check and append, and replay or a closed connection drops them. After a failed append the next
+event runs on a reopened store, as a worker restart would.
 Every outcome and projection member is compared at every step. Oldest-first
 members stay lists; resource/entry members are keyed sets. Unmoved members must stay empty.
 Inference and dispositions on its resource run in the core without store records. This
@@ -781,8 +789,9 @@ own request cache.
 
 Production assumptions are `resourceKey: entry`, `reach: disposed`, `lapse: continuation` and
 all boolean guards true. Every unpaired trace and refused side matches, and each admitted side
-changes exactly its named guard and differs somewhere. All fourteen stage1 guard pairs are required, with both separate orderAssociation admitted traces
-run and checked. Bindings, receipt presence/withholding, quarantine and identity exclusions are compared; schema-8 nullable
+changes exactly its named guard and differs somewhere. All twenty-four stage1 guard pairs are required, with both separate orderAssociation admitted traces
+run and checked. Bindings, receipt presence/withholding, quarantine, identity exclusions, contact
+mappings, deleted machines and waiting connections are compared; schema-10 nullable
 fields must actually be present. Journal compatibility defaults do not loosen witness shapes.
 Required event-specific outcomes and closed refusal shapes are validated on all three routes,
 including admitted controls. Dedicated/reboot behavior is not executed here. Unknown, absent
@@ -802,12 +811,12 @@ commit the test ran at:
 ```text
 dispatch companion comparison: passed
   rule: ADR-0032, How the implementation is compared; ticket partition is an implementation reading
-  file: spec/docs/design/dispatch-witnesses-v8.json
-  schema 8, module dispatch, namespace TauWeb.Dispatch, bound: 3 events over an alphabet of 8, distinct request call ids
-  stage1: 52 witnesses / 286 enumerated traces (twr-ggw.8)
+  file: spec/docs/design/dispatch-witnesses-v10.json
+  schema 10, module dispatch, namespace TauWeb.Dispatch, bound: 3 events over an alphabet of 8, distinct request call ids
+  stage1: 78 witnesses / 286 enumerated traces (twr-ggw.8)
   dedicated: 54 witnesses / 184 enumerated traces (twr-i6k.3)
-  reboot: 12 witnesses / 0 enumerated traces (twr-i6k.11)
-  total: 118 witnesses / 470 enumerated traces
+  reboot: 15 witnesses / 0 enumerated traces (twr-i6k.11)
+  total: 147 witnesses / 470 enumerated traces
   compared: start, every outcome and projection member at every stage1 step; keyed sets compared by key
   commandHold: 4 named / 28 enumerated refusals
   pair: TauWeb.Dispatch.excluded_order_refused refused matched; TauWeb.Dispatch.excluded_order_sent_without_guard admitted differed at step 4
@@ -825,7 +834,17 @@ dispatch companion comparison: passed
   pair: TauWeb.Dispatch.read_and_inference_never_restricted refused matched; TauWeb.Dispatch.read_and_inference_restricted_without_guard admitted differed at step 5
   pair: TauWeb.Dispatch.disposition_names_own_unresolved_calls refused matched; TauWeb.Dispatch.disposition_ends_call_elsewhere_without_guard admitted differed at step 3
   pair: TauWeb.Dispatch.replacement_in_force refused matched; TauWeb.Dispatch.replaced_continuation_dispatched_without_guard admitted differed at step 5
-  spec commit: 9086166b0ee62387da6440da059f5b89f01a0d8d
+  pair: TauWeb.Dispatch.deleted_command_refused refused matched; TauWeb.Dispatch.deleted_command_admitted admitted differed at step 2
+  pair: TauWeb.Dispatch.deleted_collection_refused refused matched; TauWeb.Dispatch.deleted_collection_admitted admitted differed at step 2
+  pair: TauWeb.Dispatch.reused_connection_refused refused matched; TauWeb.Dispatch.reused_connection_admitted admitted differed at step 3
+  pair: TauWeb.Dispatch.opening_command_refused refused matched; TauWeb.Dispatch.opening_command_admitted admitted differed at step 3
+  pair: TauWeb.Dispatch.opening_collection_refused refused matched; TauWeb.Dispatch.opening_collection_admitted admitted differed at step 3
+  pair: TauWeb.Dispatch.deletion_append_refused refused matched; TauWeb.Dispatch.deletion_append_admitted admitted differed at step 1
+  pair: TauWeb.Dispatch.replayed_connection_refused refused matched; TauWeb.Dispatch.replayed_connection_admitted admitted differed at step 2
+  pair: TauWeb.Dispatch.closed_connection_refused refused matched; TauWeb.Dispatch.closed_connection_admitted admitted differed at step 2
+  pair: TauWeb.Dispatch.deleted_index_refused refused matched; TauWeb.Dispatch.deleted_index_admitted admitted differed at step 2
+  pair: TauWeb.Dispatch.missing_contact_refused refused matched; TauWeb.Dispatch.missing_contact_admitted admitted differed at step 1
+  spec commit: 2f17fd0f83a267433f06c2009db9225b46a7ef8f
   implementation revision: the commit the test ran at
 ```
 
@@ -1754,50 +1773,67 @@ failed append, a move that lands then fails, and a worker killed after the commi
 destroyed indices never reissued across a reopen; the journaled restore; and seed-backup ceremony persistence and failed appends across a reopen.
 
 **The companion comparison** (spec ADR-0032, "How the implementation is compared").
-The host test in `src/allocation/comparison.rs` reads `docs/design/allocation-witnesses-v2.json`
-from specification revision `9086166` at run time. A missing file fails the test.
+The host test in `src/allocation/comparison.rs` reads `spec/docs/design/allocation-witnesses-v3.json`
+from the pinned specification at run time. A missing file fails the test.
 
-- **The header.** Schema 2, module `allocation`, non-empty `witnesses` and `enumeration`, and an
-  enumeration of Σ|alphabet|^k traces for k = 0…`bound.events`, each starting from the initial
-  journal: seed ordinal 0, derivation version 1, every
+- **The header.** Schema 3, module `allocation`, non-empty `witnesses` and `enumeration`, and an
+  enumeration of exactly every trace of at most `bound.events` events over `bound.alphabet`,
+  each once: Σ|alphabet|^k traces for k = 0…events, every event from the alphabet, no sequence
+  twice, each starting from the initial journal: seed ordinal 0, derivation version 1, every
   family's `next_unused` 0, no entries, `seed_backup: "none"` and `restored_from_import` false. A named witness starts
   where the file says. A truncated file fails.
-- **Every trace**, all 8 witnesses and all 4681 enumerated traces, drives the production core from
-  the trace's `start`, loaded through the core's persisted JSON form, so the seed table and event
-  translation run as they do in the store. Seed ordinal `n` is the seed identifier `seed-n`;
+- **Every trace**, all 33 witnesses and all 4681 enumerated traces, drives the production core from
+  the trace's `start`, loaded through the core's persisted JSON form and reloaded from it after
+  every step, so the seed table and event translation run as they do in the store. Seed ordinals map
+  to seed identifiers the driver generates, in order;
   `export_sheet` keeps the core's export, and `restore` passes the latest one, or with none
   restores nothing. After each step it compares the outcome (`allocation`, and `identity` when
-  admitted), `recorded` for `seed_backup`, and the `journal` projection of the core's persisted
-  JSON, then reloads the core from that JSON for the next step. A seed-backup event takes its
-  completion and nested append outcome; a non-durable append applies nothing.
-- **Both pairs.** The guards are exactly `restoredAllocatesNone` and `backupRecorded`.
-  Unpaired traces and refused sides run with both true and must match every step. Each admitted
-  side runs with exactly one false and must differ somewhere, and each guard needs its own such
-  side. The production core has neither switch. Both the `backup_missing` and `stale_sheet` pairs
-  are recorded as negative controls.
-- **Anything unknown fails**: an event kind, provenance, family, status, outcome, assumption, or
-  a trace, step or event member. Every failure names its trace — a witness by its declarations,
-  an enumerated trace as `enumeration[i]` — and its step, with the expected and actual values.
+  admitted), `recorded` for `seed_backup`, and the `journal` projection with what the core says
+  and holds, including `sequence`, `create_intents` and `failures`. A seed-backup event takes its
+  completion and nested append outcome; a non-durable append applies nothing. `failed` is the
+  local writer's decision and applies `FailUnsent` only when durable; `create_intent` applies
+  `CreateIntent`; senders that may already have sent are driver state, as are the projection's
+  `mappings`, which the driver carries through unchanged.
+- **All ten pairs.** The guards are exactly `backupRecorded`, `failureDurable`,
+  `restoredAllocatesNone`, `senderFence` and `unsentFailure`. Unpaired traces and refused sides
+  run with all true and must match every step. Each admitted side runs with exactly one false and
+  must differ somewhere, and each guard needs its own such side. The production core has no
+  switch. Every pair is recorded as a negative control.
+- **Anything unknown fails**: an event kind, provenance, family, status, outcome, assumption or
+  member. Every failure names its trace — a witness by its declarations, an enumerated trace as
+  `enumeration[i]` — and its step, with the expected and actual values.
 - **Its own negative controls.** Unit tests build `CNF-3`'s three breaks in memory from the
-  pinned file. The first flips one outcome. The second supplies empty bytes, an absent file or an
-  empty `witnesses` or `enumeration`. The third uses an unknown event kind and an unknown outcome.
-  Another test breaks a guard by dropping the ceremony gate's admitted side, or by running that
-  side without the other guard. Each must fail naming the trace.
+  pinned file — an outcome flipped; empty bytes and an absent file; an unknown event kind and an
+  unknown outcome — plus a truncated enumeration, an unknown member, a pair without its admitted
+  side, no admitted sides, a guard without its own pair (dropped, or its admitted side run
+  without the other guard), an unknown completion, a flipped `recorded`, `terminalized` or `sent`
+  outcome, an unknown inconclusive reason, an adapter-observed failure, and an enumerated trace
+  starting elsewhere than the initial journal, both the empty trace and one with steps, and each
+  must fail naming the trace.
 
 The core was written from the requirement text before the comparison existed, and the
-comparison raised no disagreement with it. Its record, printed on success
+comparison raised no disagreement with it; at schema 3 the failure rule (`STA-22b`) was added to
+the core from the requirement before the comparison was run. Its record, printed on success
 (`cargo test --locked allocation::comparison -- --nocapture`), names the file, its bound, what
 was compared, both pairs and the spec commit; the implementation revision is the commit the test
 ran at:
 
 ```
 allocation companion comparison: passed
-  file: <checkout>/spec/docs/design/allocation-witnesses-v2.json
-  schema 2, module allocation, bound: 4 events over an alphabet of 8
-  compared: 8 witnesses and 4681 enumerated traces, every step
+  file: <checkout>/spec/docs/design/allocation-witnesses-v3.json
+  schema 3, module allocation, bound: 4 events over an alphabet of 8
+  compared: 33 witnesses and 4681 enumerated traces, every step
   pair: TauWeb.Allocation.backup_missing_refused matched; TauWeb.Allocation.backup_missing_admitted differed at step 2
+  pair: TauWeb.Allocation.failure_append_refused matched; TauWeb.Allocation.failure_append_admitted differed at step 3
+  pair: TauWeb.Allocation.imported_failure_refused matched; TauWeb.Allocation.imported_failure_admitted differed at step 6
+  pair: TauWeb.Allocation.nonreserved_failure_refused matched; TauWeb.Allocation.nonreserved_failure_admitted differed at step 4
+  pair: TauWeb.Allocation.old_epoch_failure_refused matched; TauWeb.Allocation.old_epoch_failure_admitted differed at step 7
+  pair: TauWeb.Allocation.possibly_sent_failure_refused matched; TauWeb.Allocation.possibly_sent_failure_admitted differed at step 5
+  pair: TauWeb.Allocation.stale_sequence_refused matched; TauWeb.Allocation.stale_sequence_admitted differed at step 4
   pair: TauWeb.Allocation.stale_sheet_refused matched; TauWeb.Allocation.stale_sheet_admitted differed at step 8
-  spec commit: d029ebd9f632696bb027a22559d774d165685947
+  pair: TauWeb.Allocation.terminal_intent_refused matched; TauWeb.Allocation.terminal_intent_admitted differed at step 4
+  pair: TauWeb.Allocation.terminal_sender_refused matched; TauWeb.Allocation.terminal_sender_admitted differed at step 5
+  spec commit: 2f17fd0f83a267433f06c2009db9225b46a7ef8f
 ```
 
 A pass is evidence about harness knowledge alone: never about external state, about whether an

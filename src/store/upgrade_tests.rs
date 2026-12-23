@@ -156,6 +156,40 @@ fn golden_vault_newer_format_is_refused_unchanged_with_a_plain_message() {
     assert_eq!(storage.files(), later, "nothing was written");
 }
 
+/// The 1.0.0 contract read from the other side: a build that reads up to format 5 still opens the
+/// golden vault after this build appends records 1.0.0 knows, meets the first format 6 record,
+/// refuses it as newer and writes nothing.
+#[test]
+fn a_format_5_reader_refuses_a_format_6_record_unchanged() {
+    let format_5 = |files: &std::collections::BTreeMap<String, Vec<u8>>| {
+        let storage = MemoryStorage::with_files(files.clone());
+        let opened = journal::as_reader_of(5, || {
+            block_on(unlock(storage.clone(), &Pbkdf2, passphrase())).map(|s| s.next)
+        });
+        assert_eq!(&storage.files(), files, "the storage is byte-identical");
+        opened
+    };
+    let mut store = open(golden_files(GOLDEN)).unwrap();
+    block_on(store.hold_operator_key(b"format-5-operator-key-fixture")).unwrap();
+    let identity = block_on(store.allocate(Family::Machines)).unwrap();
+    assert_eq!(
+        format_5(&store.storage.files()),
+        Ok(store.next),
+        "records 1.0.0 knows keep the vault readable by it"
+    );
+
+    block_on(store.fail_unsent(identity)).unwrap();
+    let files = store.storage.files();
+    assert_eq!(
+        open(files.clone()).map(|s| s.next),
+        Ok(store.next),
+        "this build opens what it wrote"
+    );
+    let refusal = format_5(&files).expect_err("a format 5 reader refuses format 6");
+    assert!(refusal.contains(journal::NEWER), "{refusal}");
+    assert!(refusal.contains("Data was left unchanged"), "{refusal}");
+}
+
 /// Writes the golden vault: `FARSEED_GOLDEN_VAULT_OUT=DIR cargo test --lib write_golden_vault --
 /// --ignored`. Run once by the 1.0 release candidate; later builds only read the result.
 #[test]

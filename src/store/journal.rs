@@ -12,24 +12,43 @@ pub(super) struct Journal<E> {
 /// (`docs/upgrade.md`): version 4 plus the operator key record.
 pub(super) const JOURNAL_VERSION: u64 = 5;
 
-/// The newest journal version this build writes and reads. 6 adds the relay pass renewal records
-/// and the unpaid-order stop, which 1.0 cannot decode. Only those records are written as 6, so a
-/// vault that never uses them stays readable by 1.0, and 1.0 refuses one that does, unchanged.
+/// The newest journal version this build writes and reads. 6 adds the records 1.0 cannot read
+/// ([`version_of`]). Only those records are written as 6, so a vault that never uses them stays
+/// readable by 1.0, and 1.0 refuses one that does, unchanged.
 pub(super) const NEWEST_JOURNAL_VERSION: u64 = 6;
 
 /// A vault from a later format is refused before anything is written (`docs/upgrade.md`).
 pub(crate) const NEWER: &str = "This vault was saved by a newer version of Farseed, so this \
 version did not open it. Open it with that version or a later one.";
 
-/// The oldest journal version that can carry `event`.
+/// The oldest journal version that can carry `event`. 1.0 has no record or member for a relay pass
+/// purchase or renewal, an unpaid-order stop, a rental approval's profile revision, a class held by
+/// the harness default, the allocation's create intent and failure proof, a contact mapping or a
+/// deletion; and it refuses a restored target under a later profile revision than its own.
 fn version_of(event: &Event) -> u64 {
-    match event {
-        Event::PaidPass(_)
-        | Event::Procurement(provisioning::Record::PurchaseStopped(provisioning::Stopped {
-            stage: provisioning::StopStage::UnpaidOrder,
-            ..
-        })) => NEWEST_JOURNAL_VERSION,
-        _ => JOURNAL_VERSION,
+    let later = match event {
+        Event::PaidPass(_) | Event::ContactMapping(_) | Event::MachineDeleted { .. } => true,
+        Event::Procurement(provisioning::Record::Approved(purchase)) => {
+            purchase.needs_newer_journal()
+        }
+        Event::Procurement(provisioning::Record::PurchaseStopped(stopped)) => {
+            stopped.stage == provisioning::StopStage::UnpaidOrder
+        }
+        Event::Allocation(event) => match event {
+            allocation::Event::PurchasePass(_)
+            | allocation::Event::CreateIntent(_)
+            | allocation::Event::FailUnsent(_) => true,
+            allocation::Event::Restore(metadata) => metadata.needs_newer_journal(),
+            _ => false,
+        },
+        Event::PocTarget(target) => target.needs_newer_journal(false),
+        Event::PocRestoredTarget(target) => target.needs_newer_journal(true),
+        _ => false,
+    };
+    if later {
+        NEWEST_JOURNAL_VERSION
+    } else {
+        JOURNAL_VERSION
     }
 }
 

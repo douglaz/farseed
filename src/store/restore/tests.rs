@@ -314,7 +314,7 @@ fn wrong_words_and_foreign_or_edited_lists_are_refused_before_anything_is_writte
 fn a_retired_server_is_listed_and_not_restored() {
     let (mut store, words, _) = original();
     let retired = store.poc_targets["office"].listed().1.clone();
-    block_on(store.observe(allocation::Event::Failed(retired))).unwrap();
+    block_on(store.fail_unsent(retired)).unwrap();
     let list = store.server_list().unwrap();
     assert_eq!(list["servers"][1]["state"], "retired");
     let restored = block_on(restore(
@@ -333,7 +333,7 @@ fn a_retired_server_is_listed_and_not_restored() {
     );
     // A list whose every server is retired would restore a vault that reaches nothing.
     let last = store.poc_targets["home-lab"].listed().1.clone();
-    block_on(store.observe(allocation::Event::Failed(last))).unwrap();
+    block_on(store.fail_unsent(last)).unwrap();
     let words = Zeroizing::new(store.seed().unwrap().phrase().as_bytes().to_vec());
     let storage = MemoryStorage::default();
     let code = store.server_list().unwrap()["code"]
