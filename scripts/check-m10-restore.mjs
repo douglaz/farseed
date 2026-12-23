@@ -192,7 +192,7 @@ await withBundleLab('m10-restore', async lab => {
   assert.deepEqual(await page.evaluate("[document.querySelector('#tau-passphrase').type, document.querySelector('[data-reveal=\"tau-passphrase\"]').textContent]"), ['text', 'Hide']);
   await guard('vault-unlock');
   await page.tap('#tau-unlock');
-  await wait("document.querySelector('#tau-step-store-error').textContent === 'That passphrase is not right. Try again.'", 'The wrong passphrase was not named');
+  await wait("document.querySelector('#tau-step-store-error').textContent === 'The vault did not open. The passphrase may be wrong, or the saved vault was changed. Try again.'", 'The refused passphrase was not explained');
   await wait("reports.at(-1)?.store_state === 'locked'", 'The vault did not come back locked');
   await guard('vault-unlock');
   assert.deepEqual(await page.evaluate(`[document.querySelector('#tau-passphrase').type, document.querySelector('#tau-passphrase').checkVisibility(),
@@ -310,7 +310,7 @@ await withBundleLab('m10-restore', async lab => {
   // 10. The restored vault is an ordinary vault: its new passphrase, a lock and a reload.
   await lock();
   await unlockWith(labPassphrase);
-  await wait("document.querySelector('#tau-step-store-error').textContent === 'That passphrase is not right. Try again.'", 'The old passphrase was not refused');
+  await wait("document.querySelector('#tau-step-store-error').textContent === 'The vault did not open. The passphrase may be wrong, or the saved vault was changed. Try again.'", 'The old passphrase was not refused');
   await wait("reports.at(-1)?.store_state === 'locked'", 'The vault did not come back locked');
   await unlockWith(restoredPassphrase);
   await guard('home');

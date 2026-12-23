@@ -2467,7 +2467,10 @@ async fn run_cases(
         // retires it and a fresh one shows the vault locked, for another attempt; a store refused
         // for what it holds offers none.
         let (state, offer) = if tag {
-            ("locked", "the page offers Unlock again, and never Create")
+            (
+                "locked",
+                "the page offers Unlock again, never Create, and claims no certainty about the cause",
+            )
         } else {
             ("refused", "the page offers neither Create nor Unlock")
         };
@@ -2479,9 +2482,11 @@ async fn run_cases(
                 && view["unlock"] == tag
                 && view["lock"] == false
                 && (!tag
-                    || view["text"]
-                        .as_str()
-                        .is_some_and(|t| t.contains("Try again."))),
+                    || view["text"].as_str().is_some_and(|t| {
+                        t.contains(
+                        "The passphrase may be wrong, or the saved vault was changed. Try again.",
+                    )
+                    })),
         );
         if tag {
             let refused = worker.clone();

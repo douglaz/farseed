@@ -5457,12 +5457,13 @@ const start = ({quiet = false} = {}) => {
       const received = marks ? unlockNow() : null;
       const { store_state: state, store_error: error, store_reason: reason, ...rest } = data.store;
       if (state === 'refused' && reason === WRONG_PASSPHRASE) {
+        // A wrong passphrase and a changed envelope fail the same way, so the notice names both.
         // `STA-23` keeps the refused worker closed. A fresh worker reopens the same vault locked:
         // nothing is erased, the page is not reloaded and the passphrase field stays in use.
         const again = current.redisplayAttempt === true;
         worker = undefined;
         current.terminate();
-        unlockNotice = 'That passphrase is not right. Try again.';
+        unlockNotice = 'The vault did not open. The passphrase may be wrong, or the saved vault was changed. Try again.';
         start({quiet: true});
         redisplay = again;
         recovering = {pending: null, timer: null};

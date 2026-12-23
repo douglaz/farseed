@@ -1238,7 +1238,7 @@ const scenarios = {
     check(workers.length === before + 1, 'a fresh worker replaced the refused one');
     check(visible(field) && visible(q('#tau-unlock')) && !q('#tau-unlock').disabled && !q('#tau-store').inert && q('#tau-loading').hidden &&
       document.activeElement === field, 'the passphrase field and Unlock stay in use');
-    check(q('#tau-step-store-error').textContent === 'That passphrase is not right. Try again.', 'the wrong passphrase is named inline');
+    check(q('#tau-step-store-error').textContent === 'The vault did not open. The passphrase may be wrong, or the saved vault was changed. Try again.', 'the refused passphrase is explained inline');
     check(!visible(q('#m10-reload')) && !posted().some(sent => sent.request?.erase_vault), 'nothing asks for a reload and nothing is erased');
     field.value = 'the right passphrase';
     tap('#tau-unlock');
