@@ -166,6 +166,26 @@
         '';
       };
 
+      # Nix normalizes mtimes. Supply tags for the exact bytes of each representation.
+      servedWithEtags = pkgs.runCommand "farseed-served-with-etags"
+        { nativeBuildInputs = [ pkgs.python3 ]; }
+        ''
+          mkdir -p "$out/srv/farseed"
+          cp -R ${servedBundle}/srv/farseed/. "$out/srv/farseed/"
+          chmod -R u+w "$out"
+          python3 - "$out/srv/farseed" <<'PYTHON'
+          from hashlib import sha256
+          from pathlib import Path
+          import sys
+
+          paths = list(Path(sys.argv[1]).rglob("*"))
+          for path in paths:
+              if path.is_file():
+                  digest = sha256(path.read_bytes()).hexdigest()
+                  path.with_name(path.name + ".etag").write_text(f'"{digest}"')
+          PYTHON
+        '';
+
       checkTools = with pkgs; [
         git
         python3
@@ -220,7 +240,7 @@
           name = "farseed-web";
           tag = relayVersion;
           created = "1970-01-01T00:00:01Z";
-          contents = [ servedBundle pkgs.caddy ];
+          contents = [ servedWithEtags pkgs.caddy ];
           config = {
             User = "65532:65532";
             Env = [ "HOME=/nonexistent" ];

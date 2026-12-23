@@ -16,5 +16,7 @@ http://:8080 {
 	header @manifest Content-Type "application/manifest+json"
 	file_server {
 		precompressed br gzip
+		etag_file_extensions .etag
+		hide *.etag
 	}
 }
