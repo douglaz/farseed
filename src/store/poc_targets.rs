@@ -127,6 +127,10 @@ impl Record {
         self.target = target;
     }
 
+    pub(super) fn swap_target(&mut self, target: &mut TargetRecord) {
+        std::mem::swap(&mut self.target, target);
+    }
+
     /// Names one of the fingerprints the server is held to: the saved one while it is among them.
     pub(super) fn hold_to(&mut self, keys: &[String]) {
         if !keys.contains(&self.target.pin)

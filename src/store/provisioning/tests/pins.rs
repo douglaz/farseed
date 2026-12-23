@@ -175,6 +175,57 @@ fn an_earlier_builds_handoff_after_a_key_of_the_whole_set_changed_is_never_conta
     }
 }
 
+/// An earlier build went on to buy another server after such a handoff. The vault opens with both,
+/// goes on buying, and never contacts the first, whichever of its keys changed.
+#[test]
+fn a_later_purchase_opens_beside_a_rental_that_is_never_contacted() {
+    let whole = json!(fixtures::publications(false));
+    for at in 0..3 {
+        let (store, mut api) = earlier_rental(&[whole.clone(), changed(at)]);
+        // What the earlier build recorded when the next server was approved.
+        let mut earlier = reopen(&store);
+        let mut approved = purchase_events(&earlier)
+            .into_iter()
+            .find_map(|event| match &event {
+                Event::Procurement(Record::Approved(approved)) => Some(approved.clone()),
+                _ => None,
+            })
+            .unwrap();
+        approved.machine = "machine-b".into();
+        approved.identity = earlier.allocation().issue(Family::Machines).unwrap();
+        saved_by_earlier_build(&mut earlier, Record::Approved(approved));
+        assert!(unlocks(&earlier), "family {at}");
+        let first = store.poc_target(MACHINE).unwrap().clone();
+        let bought = store.procurement.as_ref().unwrap().target.clone();
+        assert_eq!(bought.as_ref(), Some(&first), "as it was handed over");
+        // And one approved now.
+        let mut now = reopen(&store);
+        let choice = Choice {
+            offer_id: 1,
+            image_id: 3,
+            resources: None,
+        };
+        block_on(now.procurement_select(&mut api, choice)).unwrap();
+        let approval = Approval {
+            origin: now.procurement_origin().into(),
+            machine: "machine-b".into(),
+            relay: "wss://relay.invalid/".into(),
+            class_answer: Some(ClassAnswer::No),
+            approve_charge: true,
+            approve_maintained_access: true,
+        };
+        block_on(now.procurement_approve(&mut api, approval)).unwrap();
+        for vault in [reopen(&earlier), reopen(&now), now] {
+            assert_eq!(vault.procurement.as_ref().unwrap().machine, "machine-b");
+            assert_eq!(vault.poc_target(MACHINE), Some(&first));
+            assert!(held(&vault) && !admits(&vault), "family {at}");
+            let (mut again, _) = restored(&vault);
+            assert!(held(&again) && !admits(&again), "family {at}");
+            assert!(block_on(again.poc_bind(MACHINE)).is_err());
+        }
+    }
+}
+
 /// `CHN-R7`: one status is one record. Wherever the worker stops, a reopened vault knows all that
 /// a refused status showed, or nothing of it and asks again.
 #[test]

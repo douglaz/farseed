@@ -762,3 +762,61 @@ fn renewal_records_need_journal_format_6_and_a_format_5_reader_refuses_them_unch
     assert!(refusal.contains("Data was left unchanged"), "{refusal}");
     open_as(&files, journal::NEWEST_JOURNAL_VERSION).unwrap();
 }
+
+/// An earlier build let a server it had reinstalled be paired again, and registered it for the next
+/// pass where that left it. Such a vault opens; the re-pair and the registration are history, and the
+/// server is still reached, and registered from here, where it was.
+#[test]
+fn a_registration_an_earlier_build_made_after_a_repair_opens_and_moves_nothing() {
+    let (old, new) = ("wss://relay-a.example/", "wss://relay-b.example/");
+    for activated in [false, true] {
+        let mut store = ready();
+        block_on(store.reserve_paid_pass(old, &terms("Operator A", 1000, 4))).unwrap();
+        enroll_paid_server(&mut store, "srv-1", old, "203.0.113.10");
+        let saved = store.poc_target("srv-1").unwrap().clone();
+        let reinstall = crate::pins::Event::Reinstall {
+            machine: "srv-1".into(),
+        };
+        block_on(store.observe_host_pin(reinstall)).unwrap();
+        let left = TargetRecord {
+            host: "203.0.113.20".into(),
+            pin: format!("SHA256:{}E", "B".repeat(42)),
+            ..saved.clone()
+        };
+        let repair = crate::store::devices::Record::Repair {
+            machine: "srv-1".into(),
+            previous: saved.pin.clone(),
+            target: left.clone(),
+        };
+        block_on(store.commit(&Event::Devices(repair))).unwrap();
+        let mut store = reopen(&store);
+        stage(&mut store, new, &terms("Operator B", 1200, 4)).unwrap();
+        let id = store.pending_paid_pass().unwrap().pass.identity.clone();
+        let registered = Record {
+            target: Some(left),
+            ..Record::new(Kind::HostRecorded, &id)
+        };
+        block_on(store.commit(&Event::PaidPass(registered))).unwrap();
+        if activated {
+            let activate = Record::new(Kind::Activate, &id);
+            block_on(store.commit(&Event::PaidPass(activate))).unwrap();
+        }
+        let mut store = reopen(&store);
+        if !activated {
+            // Its registration there is not one of the address it is reached at.
+            assert!(store.pending_paid_pass_recorded().is_empty());
+            assert!(activate(&mut store, new).is_err());
+            record(&mut store, new, "srv-1").unwrap();
+            activate(&mut store, new).unwrap();
+        }
+        for store in [&store, &reopen(&store)] {
+            let moved = TargetRecord {
+                relay: new.into(),
+                ..saved.clone()
+            };
+            assert_eq!(store.poc_target("srv-1"), Some(&moved));
+            assert_eq!(store.paid_pass_cutover_recorded("srv-1"), !activated);
+            assert!(crate::poc::targets::resolve(store, "srv-1").is_err());
+        }
+    }
+}

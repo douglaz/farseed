@@ -53,9 +53,12 @@ impl<S: Storage> Store<S> {
 
     /// Takes `book`, whose last change was `machine`'s. A saved server names one fingerprint of the
     /// set the model holds it to: where the model came to hold another set, its first key, Ed25519,
-    /// becomes the saved one, for the next contact and the next server list alike.
+    /// becomes the saved one, for the next contact and the next server list alike. A pin that is
+    /// withheld is nobody's next contact: the server keeps the name its purchase handed over, which
+    /// later purchase and relay records are checked against.
     pub(super) fn hold_to(&mut self, machine: &str, book: Book) {
-        if let Some(keys) = book.model_pin(machine)
+        if !book.unverified(machine)
+            && let Some(keys) = book.model_pin(machine)
             && let Some(saved) = self.poc_targets.get_mut(machine)
         {
             saved.hold_to(&keys);

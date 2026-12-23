@@ -265,6 +265,12 @@ impl<S: Storage> Store<S> {
                 let active = self
                     .check_bindable_identity(identity, "listed server")
                     .is_ok();
+                // The list names a key of the set it carries. A withheld one may lack the saved key.
+                let mut pin = &target.pin;
+                let held_to = self.pins.model_pin(&target.machine).unwrap_or_default();
+                if !held_to.contains(pin) {
+                    pin = held_to.first().unwrap_or(pin);
+                }
                 Server {
                     machine: target.machine.clone(),
                     relay: target.relay.clone(),
@@ -273,7 +279,7 @@ impl<S: Storage> Store<S> {
                     port: target.port,
                     user: target.user.clone(),
                     elevation: target.elevation,
-                    pin: target.pin.clone(),
+                    pin: pin.clone(),
                     allocation_index: identity.index,
                     audience,
                     state: if active {

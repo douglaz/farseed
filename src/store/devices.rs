@@ -45,6 +45,9 @@ pub(super) struct State {
     /// A server's client key once a rotation switched it; absent, the enrolled machine identity.
     active: BTreeMap<String, Identity>,
     revocations: BTreeSet<(String, String)>,
+    /// Where an earlier build's re-pair left a server no pairing code changes any more. That build's
+    /// later relay records name it, and nothing is ever sent there.
+    repaired: Vec<TargetRecord>,
 }
 
 /// A re-pair of a rental to a key its provider did not publish for it.
@@ -92,6 +95,17 @@ impl<S: Storage> Store<S> {
             return Err(BUSY.into());
         }
         Ok(())
+    }
+
+    /// Exchanges the targets those servers have with the ones an earlier build left them, to read
+    /// that build's records. Every call is followed by another that undoes it.
+    #[inline(never)]
+    pub(super) fn swap_repaired(&mut self) {
+        for left in &mut self.devices.repaired {
+            if let Some(saved) = self.poc_targets.get_mut(&left.machine) {
+                saved.swap_target(left);
+            }
+        }
     }
 
     /// Why no pairing code changes `machine`, neither its key nor its address: its provider rented it
@@ -496,7 +510,15 @@ impl<S: Storage> Store<S> {
 
     fn apply_devices(&mut self, record: &Record) -> Result<(), String> {
         match record {
-            Record::Repair { machine, .. } if self.never_paired_again(machine).is_some() => (),
+            Record::Repair {
+                machine, target, ..
+            } if self.never_paired_again(machine).is_some() => {
+                let mut left = self.devices.repaired.iter_mut();
+                match left.find(|left| left.machine == *machine) {
+                    Some(left) => *left = target.clone(),
+                    None => self.devices.repaired.push(target.clone()),
+                }
+            }
             Record::Repair {
                 machine, target, ..
             } => {

@@ -227,21 +227,30 @@ fn a_contradicted_reading_never_releases_an_unpublished_or_restored_rental() {
     }
 }
 
-/// The check compares the machine with what was ordered here, as every other reading of it is: one
-/// that no longer fits releases nothing, and what it showed is kept.
+/// The check compares the machine with what was ordered, where that is known, and with the address
+/// the saved server is reached at: one that no longer fits releases nothing, and what it showed is
+/// kept.
 #[test]
 fn a_machine_that_no_longer_fits_its_order_or_address_is_not_released() {
     let whole = json!(fixtures::publications(false));
     let edits: [(&str, Value); 3] = [
         ("/template/cpu", json!(77)),
         ("/image/id", json!(4242)),
-        ("/ip_assignments/0/ip", json!("192.0.2.77")),
+        ("/ip_assignments/0/ip", json!("192.0.2.77/24")),
     ];
     for (at, (path, value)) in edits.iter().enumerate() {
-        let ([store, _], mut api) = unpublished(&[json!([whole[0]])]);
+        let (vaults, mut api) = unpublished(&[json!([whole[0]])]);
         let good = api.machines[0].clone();
-        for shown in [&whole, &changed(at)] {
-            let mut vault = reopen(&store);
+        let moved = path.contains("ip_assignments");
+        // A restored vault has no order to compare with, and knows the address as well.
+        let vaults = &vaults[..if moved { 2 } else { 1 }];
+        let shown = [whole.clone(), changed(at)];
+        for (store, shown) in vaults
+            .iter()
+            .flat_map(|store| shown.each_ref().map(|shown| (store, shown)))
+        {
+            let mut vault = reopen(store);
+            vault.provider_origin = FIXTURE_ORIGIN.into();
             api.machines[0] = good.clone();
             api.machines[0]["host_ssh_keys"] = shown.clone();
             *api.machines[0].pointer_mut(path).unwrap() = value.clone();
@@ -253,10 +262,41 @@ fn a_machine_that_no_longer_fits_its_order_or_address_is_not_released() {
             api.machines[0] = good.clone();
             api.machines[0]["host_ssh_keys"] = whole.clone();
             let mut vault = reopen(&vault);
+            vault.provider_origin = FIXTURE_ORIGIN.into();
             let released = check(&mut vault, &mut api).is_ok();
             assert_eq!(released, *shown == whole, "{path}");
             assert_eq!(hold(&vault).is_none(), released);
         }
+    }
+}
+
+/// `STA-16`: the exact saved set at another address does not confirm a restored rental, whose saved
+/// address is where it would be contacted.
+#[test]
+fn a_restored_rental_at_another_address_is_not_confirmed() {
+    let (store, mut api) = rented();
+    let good = api.machines[0].clone();
+    for addresses in [
+        json!([{"ip": "192.0.2.77/24"}]),
+        json!([{"ip": "192.0.2.10/24"}, {"ip": "192.0.2.77/24"}]),
+        json!([]),
+    ] {
+        let mut vault = restored(&store).0;
+        let records = vault.next;
+        api.machines[0]["ip_assignments"] = addresses;
+        assert_eq!(check(&mut vault, &mut api).unwrap_err(), REFUSED);
+        assert_eq!(hold(&vault), Some(Hold::Unverified));
+        assert_eq!(vault.next, records, "it showed no other key");
+        api.machines[0]["host_ssh_keys"] = changed(2);
+        assert_eq!(check(&mut vault, &mut api).unwrap_err(), REFUSED);
+        assert_eq!(vault.next, records + 1);
+        for vault in [&vault, &reopen(&vault)] {
+            assert_eq!(hold(vault), Some(Hold::Contradicted));
+        }
+        let mut vault = restored(&store).0;
+        api.machines[0] = good.clone();
+        check(&mut vault, &mut api).unwrap();
+        assert_eq!(hold(&vault), None);
     }
 }
 

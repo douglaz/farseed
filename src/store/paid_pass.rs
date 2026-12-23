@@ -527,11 +527,18 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn replay_paid_pass(&mut self, record: &Record) -> Result<(), String> {
-        let next = self.validate_paid_pass(record)?;
-        self.apply_paid_pass(next);
+        let mut next = self.validate_paid_pass(record);
+        if next.is_err() {
+            // An earlier build wrote it for a server it had paired again to another address or key.
+            self.swap_repaired();
+            next = self.validate_paid_pass(record);
+            self.swap_repaired();
+        }
+        self.apply_paid_pass(next?);
         Ok(())
     }
 
+    #[inline(never)]
     fn validate_paid_pass(&self, record: &Record) -> Result<NextPaidPass, String> {
         let mut allocation = self.allocation().clone();
         let mut state = self.paid_pass.clone();
@@ -707,15 +714,19 @@ impl<S: Storage> Store<S> {
         ) else {
             return;
         };
-        for record in self.poc_targets.values_mut() {
-            let target = record.listed().0;
-            let moves = target.profile == "paid-v2" && target.relay == old.relay_locator.url;
-            if moves || record.uses_relay_identity(&old.identity) {
-                record.migrate_relay(
-                    moves.then(|| new.relay_locator.url.clone()),
-                    new.identity.clone(),
-                );
+        // The targets as they are, and as an earlier build left them.
+        for _ in 0..2 {
+            for record in self.poc_targets.values_mut() {
+                let target = record.listed().0;
+                let moves = target.profile == "paid-v2" && target.relay == old.relay_locator.url;
+                if moves || record.uses_relay_identity(&old.identity) {
+                    record.migrate_relay(
+                        moves.then(|| new.relay_locator.url.clone()),
+                        new.identity.clone(),
+                    );
+                }
             }
+            self.swap_repaired();
         }
     }
 }

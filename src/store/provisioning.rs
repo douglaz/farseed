@@ -358,16 +358,13 @@ fn handoff_host(p: &Purchase, vm: &Value) -> Result<String, String> {
         }
     })
 }
-/// Whether a later status is still of the machine as it was ordered, at the address it was handed
-/// over on.
+/// Whether a later status is still of the machine as it was ordered, with the addresses it was
+/// ordered with.
 fn still_as_bought(p: &Purchase, vm: &Value) -> bool {
     let key = p.ssh_key.as_ref().and_then(|key| id(key).ok());
     key.is_some_and(|key| {
         observation_matches(p, vm, key) || !p.sole_unnamed && earlier_rule_order_matches(p, vm, key)
-    }) && p
-        .target
-        .as_ref()
-        .is_none_or(|target| handoff_host(p, vm).as_ref() == Ok(&target.host))
+    }) && handoff_host(p, vm).is_ok()
 }
 /// Which address rules a procurement projection applies to a custom order's machine.
 #[derive(Clone, Copy)]
@@ -2696,10 +2693,15 @@ impl<S: Storage> Store<S> {
             return Err(REFUSED.into());
         }
         let published = vendor.published_keys(&vm);
-        // A machine that no longer is what was ordered releases nothing. What it showed is kept.
-        let fits = match bought {
-            Some(p) if !still_as_bought(p, &vm) => Err(REFUSED.into()),
-            _ => vendor.validate_vm(&vm),
+        // A machine that no longer is what was ordered, or is not where the saved server is reached,
+        // releases nothing. What it showed is kept. A restored vault has only the address to compare.
+        let reached = &self.poc_target(&machine).ok_or(REFUSED)?.host;
+        let fits = if vendor.allocated_ipv4(&vm).as_ref() != Ok(reached)
+            || bought.is_some_and(|p| !still_as_bought(p, &vm))
+        {
+            Err(REFUSED.into())
+        } else {
+            vendor.validate_vm(&vm)
         };
         let keys = published.reading(fits.is_ok());
         self.observe_published(machine.clone(), keys).await?;
