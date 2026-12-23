@@ -1,8 +1,10 @@
-// Verification and negative controls for Guided Standard AI Bundle setup, mandatory pre-change
-// restore points, and the truthful One-tap rollback action card.
-// Runs completely offline (Node + real headless Chrome against the actual HTML/CSS/boot.js/UI
-// modules in dark 390x844 and light 360x644 viewports, zero Rust/Cargo build, zero network).
-// Usage: node scripts/check-guided-bundle-rollback.mjs
+// Checks the guided Standard AI Bundle setup, its mandatory pre-change restore point and the
+// one-tap rollback card three ways: the recipe helpers on their own, the real page in headless
+// Chrome (dark 390x844, light 360x644) driven with synthetic worker replies, and mutations that
+// remove one guard each and must make a control fail. Offline: no build and no network.
+// Usage: node scripts/check-guided-bundle-rollback.mjs [--each]
+//   --each runs every page control on its own and reports each result. The page is read from the
+//   current directory, so the controls can be pointed at another checkout of it.
 import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -11,623 +13,645 @@ import {pathToFileURL} from 'node:url';
 import {launchBrowser, pageSources, writePage} from './offline-page.mjs';
 import {assertMobileLayout, screenProblems} from './serve-browser.mjs';
 
+const recipesUrl = new URL('../www/ui/recipes.js', import.meta.url);
+const live = await import(recipesUrl);
+const {goalText} = await import(new URL('../www/ui/goals.js', import.meta.url));
+
 const delivered = 'Delivered (service and TCP checks only)';
-const checksPassed = task => Boolean(task?.verdict?.startsWith('Delivered ('));
+const point = {name: '20261222T230005Z-a1b2c3d4', created_utc: '2026-12-22T23:00:05Z', tools: ['hermes', 'claude-code', 'codex'],
+  bytes: 40960, verified: true, before_rollback: false};
+const newer = {name: '20261223T010000Z-0badf00d', created_utc: '2026-12-23T01:00:00Z', tools: ['hermes'], bytes: 4096,
+  verified: true, before_rollback: false};
+const safety = {name: '20261223T020000Z-5afe5afe', created_utc: '2026-12-23T02:00:00Z', tools: point.tools, bytes: 40960,
+  verified: true, before_rollback: true};
+const fixtures = {
+  point, newer, safety, delivered,
+  guidedGoal: live.guidedBundleGoal('bundle', ['hermes', 'claude-code', 'codex'], '', {restorePoint: point}),
+  manageGoal: live.guidedBundleGoal('manage', ['hermes', 'codex'], '', {restorePoint: point}),
+  manualGoal: goalText('bundle', [{id: 'hermes', name: 'Hermes'}], ''),
+};
 
 // ---------------------------------------------------------------------------------------------
-// Phase 1: Pure recipe, guided-bundle, advisory-check, and rollback-assessment controls.
+// The recipe helpers on their own.
 // ---------------------------------------------------------------------------------------------
-async function runRecipeControls(mod) {
-  const {
-    recipes,
-    restoreTools,
-    toolStates,
-    defaultGuidedBundleIds,
-    guidedBundleOptions,
-    guidedBundleSelection,
-    guidedBundleSummary,
-    guidedBundleGoal,
-    guidedStepStates,
-    restorePointScope,
-    rollbackAssessment,
-    taskDecisiveFailure,
-  } = mod;
+function recipeControls(mod) {
+  const {recipes, restoreTools, defaultGuidedBundleIds, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary,
+    guidedBundleGoal, guidedGoalPoint, guidedGoalTools, guidedStepStates, restorePointScope, restoreStamp, rollbackScopeText,
+    rollbackAssessment, taskVerification} = mod;
+  const checksPassed = task => Boolean(task?.verdict?.startsWith('Delivered (')) && Array.isArray(task.read_plan) &&
+    task.read_plan.length > 0 && task.read_plan.length === task.verification?.length &&
+    task.verification.every(item => item.observation?.value === true);
 
-  assert.ok(Array.isArray(defaultGuidedBundleIds), 'defaultGuidedBundleIds must be exported');
-  const expectedDefault = recipes.filter(item => item.role === 'default mobile assistant').map(item => item.id);
-  assert.deepEqual(defaultGuidedBundleIds, ['hermes'], 'Hermes is the sole default guided bundle pick');
-  assert.deepEqual(defaultGuidedBundleIds, expectedDefault, 'defaultGuidedBundleIds reads directly from recipes');
-
-  // Option list reads every tool and metadata field directly from recipes.
-  const defaultOpts = guidedBundleOptions();
-  assert.deepEqual(defaultOpts.map(item => item.id), recipes.map(item => item.id));
+  assert.deepEqual(defaultGuidedBundleIds, ['hermes'], 'the default mobile assistant is the only default pick');
+  assert.deepEqual(defaultGuidedBundleIds, recipes.filter(item => item.role === 'default mobile assistant').map(item => item.id));
+  const options = guidedBundleOptions();
+  assert.deepEqual(options.map(item => item.id), recipes.map(item => item.id));
   for (const recipe of recipes) {
-    const opt = defaultOpts.find(item => item.id === recipe.id);
-    assert.equal(opt.name, recipe.name);
-    assert.equal(opt.role, recipe.role);
-    assert.equal(opt.selected, recipe.id === 'hermes');
-    assert.equal(opt.defaultSelected, recipe.id === 'hermes');
-    assert.equal(opt.service, recipe.service ?? null);
-    assert.deepEqual(opt.checks, recipe.checks);
-    assert.deepEqual(opt.advisory, recipe.advisory ?? []);
-    assert.deepEqual(opt.preserve, recipe.preserve);
-    assert.deepEqual(opt.settings, recipe.settings);
+    const option = options.find(item => item.id === recipe.id);
+    assert.equal(option.selected, recipe.id === 'hermes');
+    assert.deepEqual(option.checks, recipe.checks);
+    assert.deepEqual(option.preserve, recipe.preserve);
   }
-
-  // Multi-tool selection preserves recipe order and falls back to default on empty input.
   assert.deepEqual(guidedBundleSelection(['codex', 'hermes', 'claude-code']).map(item => item.id), ['hermes', 'claude-code', 'codex']);
   assert.deepEqual(guidedBundleSelection([]).map(item => item.id), ['hermes']);
 
-  // Plain-English summary reflects selected tools, pre-change restore point, and operator-approval boundary.
+  // The plan, the snapshot's credential scope and what a rollback does not reverse.
   const summary = guidedBundleSummary(['hermes', 'claude-code', 'codex']);
-  assert.match(summary.headline, /Hermes \(default mobile assistant\) \+ Claude Code, Codex/);
-  assert.match(summary.installSummary, /Hermes, Claude Code, Codex/);
-  assert.match(summary.installSummary, /hermes\.service/);
-  assert.match(summary.restorePointSummary, /pre-change restore point/i);
-  assert.ok(summary.restorePointSummary.includes('~/.hermes/config.yaml') && summary.restorePointSummary.includes('~/.claude/') && summary.restorePointSummary.includes('~/.codex/config.toml'));
-  assert.match(summary.approvalSummary, /sign-in, API keys, credentials.*operator-approved/i);
-  assert.match(summary.approvalSummary, /never read, printed or copied/i);
-  assert.equal(summary.steps.length, 3);
+  assert.match(summary.installSummary, /Hermes, Claude Code, Codex and verify hermes\.service/);
+  assert.match(summary.restorePointSummary, /verified restore point/);
+  assert.match(summary.restorePointSummary, /does not uninstall an npm tool that was new/);
+  assert.match(summary.snapshotDisclosure, /~\/\.hermes\/\.env/);
+  assert.match(summary.snapshotDisclosure, /sign-in tokens, API keys and \.env files/);
+  assert.match(summary.approvalSummary, /separate approval/);
+  assert.doesNotMatch(summary.approvalSummary, /never read, printed or copied automatically/);
   assert.deepEqual(summary.restoreSpec, restoreTools(['hermes', 'claude-code', 'codex']));
+  assert.deepEqual(guidedBundleSummary(['codex'], {proven: ['hermes']}).scope.ids, ['hermes', 'codex'], 'the snapshot also covers proven tools');
+  const scope = rollbackScopeText(restorePointScope(['hermes', 'codex']));
+  assert.match(scope.leaves, /not installed when the point was saved stays installed \(Codex\)/);
+  assert.ok(scope.restores.some(line => line.includes('@openai/codex')));
+  assert.match(scope.verifiedMeans, /not a complete reversal/);
+  assert.equal(restoreStamp('2026-12-22T23:00:05Z'), '2026-12-22 23:00:05 UTC');
+  assert.equal(restoreStamp('2026-12-22T23:00'), undefined);
 
-  // Deterministic step-structured goal prompt.
-  const boundPoint = {name: '20261222T230000Z-a1b2c3d4', created_utc: '2026-12-22T23:00:00Z', tools: ['hermes', 'claude-code'], verified: true};
-  const goalA = guidedBundleGoal('bundle', ['claude-code', 'hermes'], 'Keep port 8080.', {restorePoint: boundPoint});
-  const goalB = guidedBundleGoal('bundle', ['hermes', 'claude-code'], 'Keep port 8080.', {restorePoint: boundPoint});
-  assert.equal(goalA, goalB, 'guidedBundleGoal is deterministic regardless of input order');
-  assert.ok(goalA.startsWith('Install and configure these selected tools on this machine: Hermes, Claude Code. Configure Hermes as the default mobile assistant.'));
-  const step1Pos = goalA.indexOf('Step 1 (Pre-change restore point):');
-  const step2Pos = goalA.indexOf('Step 2 (Install and configure):');
-  const step3Pos = goalA.indexOf('Step 3 (Verify checks and services):');
-  assert.ok(step1Pos > 0 && step2Pos > step1Pos && step3Pos > step2Pos, 'steps appear in strict order 1 -> 2 -> 3');
-  assert.ok(goalA.includes(boundPoint.name) && goalA.includes('2026-12-22 23:00 UTC'), 'goal names bound pre-change restore point');
-  assert.ok(goalA.includes('Ask the operator before any sign-in, API key or credential entry'), 'goal preserves operator approval boundary');
-  assert.ok(goalA.includes('claude doctor (advisory only)'), 'goal marks advisory checks accurately');
-  assert.ok(goalA.includes('systemctl is-active hermes.service'), 'goal verifies service units');
-  assert.ok(goalA.includes('Recipes (official sources):'));
-  assert.ok(goalA.endsWith('\n\nAdditional instructions: Keep port 8080.'));
-  // Unselected recipes must not leak into the goal.
-  const openclaw = recipes.find(item => item.id === 'openclaw');
-  assert.ok(!goalA.includes(openclaw.install) && !goalA.includes(openclaw.service), 'unselected recipe commands are excluded');
+  // The goal: fixed step order, the bound point by name and time, only the selected recipes.
+  const goal = guidedBundleGoal('bundle', ['claude-code', 'hermes'], 'Keep port 8080.', {restorePoint: point});
+  assert.equal(goal, guidedBundleGoal('bundle', ['hermes', 'claude-code'], 'Keep port 8080.', {restorePoint: point}));
+  const order = ['Step 1 (Pre-change restore point):', 'Step 2 (Install and configure):', 'Step 3 (Verify checks and services):']
+    .map(text => goal.indexOf(text));
+  assert.ok(order[0] > 0 && order[1] > order[0] && order[2] > order[1], 'steps 1, 2, 3 in order');
+  assert.ok(goal.includes(`Verified restore point ${point.name} (2026-12-22 23:00:05 UTC)`));
+  assert.ok(goal.includes('claude doctor (advisory only)') && goal.includes('systemctl is-active hermes.service'));
+  assert.ok(!goal.includes(recipes.find(item => item.id === 'openclaw').install), 'unselected recipes stay out');
+  assert.ok(goal.endsWith('\n\nAdditional instructions: Keep port 8080.'));
+  assert.equal(guidedGoalPoint(goal), point.name);
+  assert.deepEqual(guidedGoalTools(goal), ['hermes', 'claude-code']);
+  assert.equal(guidedGoalPoint(fixtures.manualGoal), undefined, 'a manual goal binds no point');
 
-  const upgradeGoal = guidedBundleGoal('manage', ['hermes', 'openclaw']);
-  assert.ok(upgradeGoal.startsWith('Review these tools already on this machine: Hermes, OpenClaw.'));
-  assert.ok(upgradeGoal.includes('Step 1 (Pre-change restore point):') && upgradeGoal.includes('Step 2 (Review and upgrade):'));
-  assert.ok(upgradeGoal.includes(openclaw.upgrade));
+  // Verification: every non-advisory check of each selected tool, its version check included.
+  let serial = 0;
+  const exec = (command, exit_status, stdout = '') => [`call-${++serial}`, {name: 'exec', arguments: {machine: 'box-a', command}},
+    {content: {exit_status, stdout}}];
+  const running = {read_plan: [{kind: 'running', service: {name: 'hermes'}}],
+    verification: [{command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value: true}}]};
+  const guided = completed => ({machine: 'box-a', verdict: delivered, goal: fixtures.guidedGoal, ...running, completed});
+  const passing = [exec('hermes --version', 0, 'hermes 1.4.0'), exec('hermes config check', 0, 'ok'),
+    exec('claude --version', 0, '2.1.0'), exec('claude doctor', 1, 'advisory warning'), exec('codex --version', 0, 'codex-cli 0.46.0')];
+  assert.equal(taskVerification(guided(passing), checksPassed).kind, 'passed', 'an advisory failure keeps the proof');
+  const badVersion = taskVerification(guided([...passing.slice(0, 4), exec('codex --version', 127, '')]), checksPassed);
+  assert.equal(badVersion.kind, 'failed');
+  assert.deepEqual(badVersion.failedChecks, ['codex --version']);
+  const silent = taskVerification(guided(passing.slice(0, 2)), checksPassed);
+  assert.equal(silent.kind, 'unconfirmed', 'a selected tool without results is not passed');
+  assert.ok(silent.missingChecks.includes('claude --version') && silent.missingChecks.includes('codex --version'));
+  const manual = {machine: 'box-a', verdict: delivered, goal: fixtures.manualGoal, ...running, completed: passing.slice(0, 2)};
+  assert.equal(taskVerification(manual, checksPassed).kind, 'passed', 'a manual run is judged on the tools it shows');
+  const summaryTask = {summary: true, id: 't', machine: 'box-a', status: 'complete', goal: fixtures.manualGoal, verdict: delivered};
+  assert.equal(taskVerification(summaryTask, checksPassed).kind, 'unavailable', 'a summary is not a failed check');
 
-  // Advisory check failure must NOT withdraw proof; decisive check or service failure MUST.
-  const makeExec = (command, exit_status, stdout = '') => [
-    'call-' + command,
-    {name: 'exec', arguments: {machine: 'box-a', command}},
-    {content: {exit_status, stdout}},
-  ];
-  const advisoryOnlyTask = {
-    machine: 'box-a',
-    verdict: delivered,
-    read_plan: [{kind: 'running', service: {name: 'hermes'}}],
-    verification: [{command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value: true}}],
-    completed: [
-      makeExec('hermes --version', 0, 'hermes 1.4.0'),
-      makeExec('hermes config check', 0, 'ok'),
-      makeExec('claude --version', 0, '2.1.0 (Claude Code)'),
-      makeExec('claude doctor', 1, 'advisory warning'),
-    ],
-  };
-  const statesAdvisory = toolStates([advisoryOnlyTask], checksPassed);
-  assert.equal(statesAdvisory.find(item => item.id === 'hermes').how, 'service');
-  assert.equal(statesAdvisory.find(item => item.id === 'claude-code').how, 'cli', 'advisory check failure never withdraws proof');
-  assert.equal(taskDecisiveFailure(advisoryOnlyTask, checksPassed), false);
-  const stepOk = guidedStepStates({
-    connected: true, hasTarget: true, restorePoint: boundPoint, task: advisoryOnlyTask, action: 'bundle', health: {kind: 'ok'}, checksPassed,
-  });
-  assert.equal(stepOk.passed, true);
-  assert.deepEqual(stepOk.restorePoint, ['Saved · verified', 'ok']);
-  assert.deepEqual(stepOk.verify, ['Passed', 'ok']);
+  const steps = task => guidedStepStates({connected: true, hasTarget: true, showRestore: true, restore: {point: {name: point.name}},
+    task, health: {kind: 'ok'}, checksPassed});
+  assert.deepEqual(steps(guided(passing)).verify, ['Passed', 'ok']);
+  assert.deepEqual(steps(guided(passing)).restorePoint, ['Saved · verified', 'ok']);
+  assert.deepEqual(steps(guided([...passing.slice(0, 4), exec('codex --version', 1)])).verify, ['Review findings', 'warn']);
+  assert.deepEqual(steps({...summaryTask, goal: fixtures.guidedGoal}).verify, ['Checks not recorded', 'warn']);
 
-  // Decisive config check failure withdraws proof and fails verification.
-  const failedConfigTask = {
-    ...advisoryOnlyTask,
-    completed: [
-      makeExec('hermes --version', 0, 'hermes 1.4.0'),
-      makeExec('hermes config check', 1, 'invalid yaml'),
-    ],
-  };
-  assert.equal(taskDecisiveFailure(failedConfigTask, checksPassed), true);
-  const stepBad = guidedStepStates({
-    connected: true, hasTarget: true, restorePoint: boundPoint, task: failedConfigTask, action: 'bundle', health: {kind: 'ok'}, checksPassed,
-  });
-  assert.equal(stepBad.passed, false);
-  assert.deepEqual(stepBad.verify, ['Review findings', 'warn']);
-
-  // Service down observation withdraws proof and fails verification.
-  const serviceDownTask = {
-    ...advisoryOnlyTask,
-    verification: [{command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value: false}}],
-  };
-  assert.equal(taskDecisiveFailure(serviceDownTask, checksPassed), true);
-
-  // Rollback assessment: hidden when healthy, surfaced with exact pre-change restore point when degraded/failed.
-  const pointsView = {points: [boundPoint]};
-  assert.equal(rollbackAssessment({
-    task: advisoryOnlyTask, health: {kind: 'ok'}, pointsView, toolStatesList: statesAdvisory, boundPointName: boundPoint.name, checksPassed,
-  }).show, false, 'healthy run hides rollback card');
-
-  const degradedAssess = rollbackAssessment({
-    task: failedConfigTask, health: {kind: 'attention', problems: ['Hermes is not running']},
-    pointsView, toolStatesList: statesAdvisory, boundPointName: boundPoint.name, checksPassed,
-  });
-  assert.equal(degradedAssess.show, true);
-  assert.equal(degradedAssess.boundToRun, true);
-  assert.equal(degradedAssess.point.name, boundPoint.name);
-  assert.deepEqual(degradedAssess.scope.services, ['hermes.service']);
-  assert.ok(degradedAssess.scope.settings.includes('~/.hermes/config.yaml') && degradedAssess.scope.settings.includes('~/.claude/'));
-  assert.deepEqual(restorePointScope(['hermes', 'openclaw']).services, ['hermes.service', 'openclaw.service']);
-
-  const failedRollbackAssess = rollbackAssessment({
-    task: advisoryOnlyTask, health: {kind: 'ok'}, pointsView, toolStatesList: statesAdvisory,
-    boundPointName: boundPoint.name, rollbackFailure: {point: boundPoint.name, reason: 'These checks failed: hermes config check.'}, checksPassed,
-  });
-  assert.equal(failedRollbackAssess.show, true);
-  assert.equal(failedRollbackAssess.tone, 'err');
-  assert.equal(failedRollbackAssess.failedRollback, true);
-  assert.match(failedRollbackAssess.failureMessage, /hermes config check/);
+  // The card: only the run's own recorded point, never another one, and the latest rollback first.
+  const failed = guided([exec('hermes --version', 0, 'hermes 1.4.0'), exec('hermes config check', 1, 'broken')]);
+  const view = {known: true, points: [newer, point]};
+  assert.equal(rollbackAssessment({task: guided(passing), pointsView: view, health: {kind: 'ok'}, checksPassed}).show, false);
+  const recommend = rollbackAssessment({task: failed, pointsView: view, health: {kind: 'ok'}, checksPassed});
+  assert.equal(recommend.state, 'recommend');
+  assert.equal(recommend.action?.name, point.name, 'the run’s bound point, not the newest one');
+  assert.equal(recommend.stamp, '2026-12-22 23:00:05 UTC');
+  assert.match(recommend.reason, /^The Standard AI Bundle setup finished, but these checks failed: hermes config check\./);
+  const missing = rollbackAssessment({task: failed, pointsView: {known: true, points: [newer]}, health: {kind: 'ok'}, checksPassed});
+  assert.equal(missing.action, undefined, 'no shortcut without the bound point');
+  assert.match(missing.unavailable, /not on this server/);
+  const pending = rollbackAssessment({task: failed, pointsView: view, outcome: {state: 'pending', point: point.name}, checksPassed});
+  assert.deepEqual([pending.statusLabel, pending.action], ['Rolling back…', undefined]);
+  assert.match(pending.reason, /reads the result by itself/);
+  const verified = rollbackAssessment({task: failed, pointsView: view, outcome: {state: 'verified', point: point.name}, checksPassed});
+  assert.deepEqual([verified.statusLabel, verified.action], ['Rolled back · verified', undefined], 'a verified rollback answers the failed run');
+  const refused = rollbackAssessment({task: failed, pointsView: view, outcome: {state: 'refused', point: point.name, text: 'No.'}, checksPassed});
+  assert.deepEqual([refused.statusLabel, refused.action?.name, refused.detail], ['Rollback refused', point.name, 'No.']);
+  const interrupted = rollbackAssessment({task: guided(passing), pointsView: {...view, interrupted: {point: point.name}}, checksPassed});
+  assert.equal(interrupted.action?.label, 'Finish interrupted rollback');
+  assert.equal(rollbackAssessment({task: {...summaryTask, verdict: 'Handed over with findings'}, pointsView: view, checksPassed}).show, false,
+    'a manual run is never offered another run’s point');
+  const upgrade = {...failed, goal: fixtures.manageGoal};
+  assert.match(rollbackAssessment({task: upgrade, pointsView: view, checksPassed}).reason, /^The tool upgrade finished/);
 }
 
 // ---------------------------------------------------------------------------------------------
-// Phase 2: Real-DOM headless Chrome flow (dark 390x844 + light 360x644).
+// The real page. Each control runs on a fresh page with a stand-in worker.
 // ---------------------------------------------------------------------------------------------
-function browserScenario() {
+function pageKit(fixtures) {
   const q = selector => document.querySelector(selector);
   const qa = selector => [...document.querySelectorAll(selector)];
   const visible = node => Boolean(node?.checkVisibility());
   const screen = () => document.body.dataset.screen;
-  const check = (ok, message) => { if (!ok) throw Error(message); };
-  const delivered = 'Delivered (service and TCP checks only)';
-
-  const guard = label => {
-    const current = assertMobileLayout();
-    check(document.documentElement.scrollWidth <= innerWidth, `${label}: horizontal overflow on ${current}`);
-    const problems = screenProblems();
-    check(!problems.length, `${label}: ${problems.join('; ')}`);
-    const primaries = qa('button.primary').filter(visible);
-    check(primaries.length <= 1, `${label}: ${primaries.length} visible primary buttons`);
-  };
-  const touchTarget = (node, label) => {
-    check(visible(node), `${label}: not visible`);
-    const height = node.getBoundingClientRect().height;
-    check(height >= 48, `${label}: touch target height ${height.toFixed(1)}px < 48px`);
-  };
+  const check = (ok, text) => { if (!ok) throw Error(text); };
   const message = data => workers.at(-1).onmessage({data});
+  const posted = () => window.postedToWorker.map(item => item?.request ?? item);
+  const asks = kind => posted().map(item => item?.restore_points).filter(item => item?.ask?.kind === kind);
+  const ask = kind => asks(kind).at(-1);
+  const answer = (asked, body) => message({restore_points: {generation: '1', request: asked.request, ...body}});
   const send = report => {
     if (report.state === 'unlocked') message({fleet_vault: report.vault ?? 'A'.repeat(22)});
     const {state, vault, ...rest} = structuredClone(report);
     message({store: {store_state: state, ...rest}});
   };
-  const posted = () => window.postedToWorker;
-  const unwrap = item => item?.request ?? item;
-  const base = () => ({
+  const base = (extra = {}) => ({
     holdings_stamp: 1, state: 'unlocked', lifecycle_state: 'running', lifecycle_generation: '1', vault: 'A'.repeat(22),
     seed_backup_stage: 'inactive', seed_backup_owed: false, seed_backup_completion: 'completed',
-    poc_configuration: {key_set: true, endpoint: 'https://ai.example/v1', model: 'm'},
+    poc_configuration: {key_set: true, configuration: {endpoint: 'https://ai.example/v1/chat/completions', model: 'm'}},
     credit: {account: true, can_start: true, balance: 1.0},
     poc_targets: [{machine: 'box-a', host: 'box-a.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)}],
-    sessions: [], tasks: [], setup: [],
+    sessions: [], tasks: [], setup: [], ...extra,
   });
-  const exec = (command, exit_status, stdout = '') => [
-    'call-' + Math.random().toString(36).slice(2, 8),
-    {name: 'exec', arguments: {machine: 'box-a', command}},
-    {content: {exit_status, stdout, stderr: '', job: 'job-' + Math.random().toString(36).slice(2, 8)}},
-  ];
-  const taskBase = {
-    requests: 2, steps: 4, limits: {requests: 100, steps: 200},
-    template: null, block_origins: {}, cycle_timings: [], findings: [],
+  // Every health read the page asked for is answered once.
+  const answered = new Set();
+  const health = (active = true) => {
+    for (const item of posted().map(entry => entry?.server_health).filter(Boolean)) {
+      if (item.unit || answered.has(item.request)) continue;
+      answered.add(item.request);
+      message({server_health: {generation: '1', request: item.request, health: {
+        checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 15, cores: 2, mem_total: 4096, mem_available: 2048,
+        disk_total: 1000, disk_available: 700, uptime_secs: 7200, units: [{unit: 'hermes', active, enabled: true}],
+        failed_units: active ? [] : ['hermes.service']}}});
+    }
   };
-  const point = {
-    name: '20261222T230000Z-a1b2c3d4',
-    created_utc: '2026-12-22T23:00:00Z',
-    tools: ['hermes', 'claude-code', 'codex'],
-    bytes: 40960,
-    verified: true,
-    before_rollback: false,
+  let serial = 0;
+  const exec = (command, exit_status, stdout = '') => [`call-${++serial}`, {name: 'exec', arguments: {machine: 'box-a', command}},
+    {content: {exit_status, stdout, stderr: '', job: `job-${serial}`}}];
+  const service = value => ({read_plan: [{kind: 'running', service: {name: 'hermes'}}],
+    verification: [{command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value}}]});
+  const task = (id, fields) => ({requests: 2, steps: 4, limits: {requests: 100, steps: 200}, template: null, block_origins: {},
+    cycle_timings: [], findings: [], id, machine: 'box-a', start_session: `s-${id}`, status: 'complete', ...fields});
+  const passing = () => [exec('hermes --version', 0, 'hermes 1.4.0'), exec('hermes config check', 0, 'ok'),
+    exec('claude --version', 0, '2.1.0 (Claude Code)'), exec('claude doctor', 1, 'advisory warning'), exec('codex --version', 0, 'codex-cli 0.46.0')];
+  const failedRun = id => task(id, {verdict: 'Handed over with findings', goal: fixtures.guidedGoal, ...service(true),
+    completed: [exec('hermes --version', 0, 'hermes 1.4.0'), exec('hermes config check', 1, 'broken config')]});
+  const points = (list, more = {}) => ({known: true, points: list, more: 0, free_kib: 900000, leftover: 0, interrupted: null,
+    rollback: null, unsettled: null, relist: false, ...more});
+  const openServer = (report, view, expected = 'machine-detail') => {
+    send(report);
+    if (screen() === 'ai-chat') q('#v1-chat-typed').click();
+    else if (screen() === 'ai-gate') q('#v1-typed').click();
+    else if (screen() !== 'home') toHome();
+    check(screen() === 'home', `expected home, got ${screen()}`);
+    q('[data-machine-name="box-a"]').click();
+    check(screen() === expected, `expected ${expected}, got ${screen()}`);
+    health();
+    const viewAsk = ask('view');
+    if (viewAsk) answer(viewAsk, {view});
   };
-  const healthyReading = {
-    checked_utc: Math.floor(Date.now() / 1000),
-    state: 'read', load1: 15, cores: 2, mem_total: 4096, mem_available: 2048,
-    disk_total: 1000, disk_available: 700, uptime_secs: 7200,
-    units: [{unit: 'hermes', active: true, enabled: true}], failed_units: [],
+  const toHome = () => {
+    for (let tries = 0; screen() !== 'home' && tries < 4; tries++) q('#m4-back').click();
+    check(screen() === 'home', `expected home, got ${screen()}`);
   };
-  const degradedReading = {
-    ...healthyReading,
-    units: [{unit: 'hermes', active: false, enabled: true}],
-    failed_units: ['hermes.service'],
+  const card = () => ['#rollback-card', '#work-rollback-card', '#ready-rollback-card'].map(q).find(visible);
+  const cardPill = () => card()?.querySelector('.guided-header .pill')?.textContent;
+  const trigger = () => card()?.querySelector('[data-guided-rollback]');
+  const startButton = () => qa('[data-work-machine="box-a"] [data-m2-start]').find(visible);
+  // What Start sent: the credit start or the own-key bind, each with its goal.
+  const startRequest = () => posted().map(item => item?.credit_request?.action === 'start' ? item.credit_request : item?.poc_bind)
+    .filter(Boolean).at(-1);
+  const verifyPill = () => q('#m2-progress').children[3].lastElementChild.textContent;
+  // The page's one-second timer, after `ms` more of the clock.
+  const tick = ms => {
+    window.clockSkew += ms;
+    for (const run of window.intervals) run();
   };
-  const lastRestoreReq = () => posted().map(item => unwrap(item)?.restore_points).filter(Boolean).at(-1);
-  const respondHealth = reading => {
-    const req = posted().map(item => unwrap(item)?.server_health).filter(Boolean).at(-1);
-    if (req) message({server_health: {generation: '1', request: req.request, health: reading}});
+  const guard = label => {
+    const current = assertMobileLayout();
+    check(document.documentElement.scrollWidth <= innerWidth, `${label}: horizontal overflow on ${current}`);
+    const problems = screenProblems();
+    check(!problems.length, `${label}: ${problems.join('; ')}`);
   };
-
-  message({harness_ready: 'guided-controls'});
-  send(base());
-  // Open machine-a directly from home/chat.
-  if (screen() === 'ai-chat') q('#v1-chat-typed').click();
-  else if (screen() === 'ai-gate') q('#v1-typed').click();
-  check(screen() === 'home', `expected home, got ${screen()}`);
-  q('[data-machine-name="box-a"]').click();
-  check(screen() === 'machine-detail', `expected machine-detail, got ${screen()}`);
-  respondHealth(healthyReading);
-  // Answer initial view request for restore points (empty initially).
-  const initialPointsReq = lastRestoreReq();
-  if (initialPointsReq) message({restore_points: {generation: '1', request: initialPointsReq.request, view: {points: []}}});
-  guard('initial machine-detail with guided bundle');
-
-  // 1. Default Hermes pre-selected, others optional, all >= 48px touch targets.
-  check(visible(q('#guided-bundle')), 'guided bundle card is visible');
-  const picks = qa('[data-guided-tool]');
-  check(picks.length === 5, `expected 5 recipe picks, got ${picks.length}`);
-  for (const btn of picks) {
-    touchTarget(btn, `guided pick ${btn.dataset.guidedTool}`);
-    const expected = btn.dataset.guidedTool === 'hermes' ? 'true' : 'false';
-    check(btn.getAttribute('aria-pressed') === expected, `default aria-pressed for ${btn.dataset.guidedTool} was ${btn.getAttribute('aria-pressed')}`);
-  }
-  touchTarget(q('#guided-start'), 'Start guided setup button');
-
-  // Attempting to unselect the last remaining tool keeps Hermes selected and warns.
-  q('[data-guided-tool="hermes"]').click();
-  check(q('[data-guided-tool="hermes"]').getAttribute('aria-pressed') === 'true', 'cannot unselect last tool');
-  check(q('#guided-notice')?.textContent.includes('Keep at least one tool selected'), 'notice shown for empty selection');
-
-  // Add Claude Code and Codex via one-tap toggles.
-  q('[data-guided-tool="claude-code"]').click();
-  q('[data-guided-tool="codex"]').click();
-  guard('guided bundle after multi-tool selection');
-  const summaryText = q('#guided-summary').textContent;
-  check(summaryText.includes('Hermes, Claude Code, Codex'), `summary lists chosen tools: ${summaryText}`);
-  check(summaryText.includes('pre-change restore point') && summaryText.includes('~/.hermes/config.yaml'), 'summary describes pre-change restore point');
-  check(summaryText.includes('operator-approved') && summaryText.includes('never read, printed or copied'), 'summary states operator-approval boundary');
-
-  // 2. Start guided setup -> mandatory pre-change M11 restore point approval (skip hidden!).
-  q('#guided-start').click();
-  check(q('#m11-approve').open, 'mandatory restore-point dialog opened');
-  check(!visible(q('#m11-approve-skip')), 'skip button is hidden for mandatory pre-change restore point');
-  const previewReq = lastRestoreReq();
-  check(previewReq?.ask?.kind === 'preview' && previewReq.ask.want?.kind === 'snapshot', 'preview snapshot request posted');
-  check(JSON.stringify(previewReq.ask.want.tools.map(t => t.id)) === JSON.stringify(['hermes', 'claude-code', 'codex']),
-    `snapshot covers selected tools: ${JSON.stringify(previewReq.ask.want.tools.map(t => t.id))}`);
-
-  // Preview ready -> confirm save.
-  message({
-    restore_points: {
-      generation: '1',
-      request: previewReq.request,
-      approval: ['Save ~/.hermes/, ~/.claude/, ~/.codex/ and hermes.service before changes.'],
-      step: {kind: 'snapshot', id: 'step-snap-1'},
-    },
-  });
-  touchTarget(q('#m11-approve-yes'), 'Save and continue button');
-  guard('mandatory restore point approval dialog');
-  q('#m11-approve-yes').click();
-  const runSnapReq = lastRestoreReq();
-  check(runSnapReq?.ask?.kind === 'run' && runSnapReq.ask.step?.id === 'step-snap-1', 'snapshot run posted');
-
-  // Verified restore point returned -> transitions to installing with 4-step progress and guided goal.
-  message({
-    restore_points: {
-      generation: '1',
-      request: runSnapReq.request,
-      settled: 'done',
-      outcome: {kind: 'saved', verified: true, name: point.name, created_utc: point.created_utc, bytes: point.bytes, files: 12},
-      view: {points: [point]},
-    },
-  });
-  check(!q('#m11-approve').open && screen() === 'installing', `transitioned to installing after verified snapshot (got ${screen()})`);
-  guard('installing screen with bound pre-change restore point');
-  const rpPill = q('#m2-progress [data-guided-step="restore-point"] .pill');
-  check(visible(rpPill) && rpPill.textContent === 'Saved · verified', `expected Saved · verified pill, got ${rpPill?.textContent}`);
-  const goalTextShown = q('#m2-goal-text').textContent;
-  check(goalTextShown.includes('Step 1 (Pre-change restore point):') && goalTextShown.includes(point.name), 'guided goal binds exact restore point');
-  check(goalTextShown.includes('Step 2 (Install and configure):') && goalTextShown.includes('Ask the operator before any sign-in'), 'guided goal includes operator approval boundary');
-  check(goalTextShown.includes('Step 3 (Verify checks and services):') && goalTextShown.includes('claude doctor (advisory only)'), 'guided goal includes checks and advisory rule');
-
-  // 3. Stalled/paused bundle run surfaces One-tap rollback card on installing, requiring session end first.
-  const liveSession = {identity: 'sess-1', session_state: 'active', bound_set: ['box-a'], goal: {text: goalTextShown}};
-  const pausedTask = {
-    ...taskBase,
-    id: 'task-1', machine: 'box-a', start_session: 'sess-1', status: 'paused',
-    goal: goalTextShown, pause_reason: 'Waiting on operator approval', completed: [], verification: [],
+  const touch = (node, label) => {
+    check(visible(node), `${label}: not visible`);
+    const height = node.getBoundingClientRect().height;
+    check(height >= 48, `${label}: touch target ${height.toFixed(1)}px < 48px`);
   };
-  send({...base(), sessions: [liveSession], tasks: [pausedTask]});
-  guard('installing screen paused with one-tap rollback card');
-  check(visible(q('#work-rollback-card')), 'rollback card appears on paused bundle run');
-  check(q('#work-rollback-card [data-rollback-point]').textContent.includes(point.name), 'rollback card shows exact restore point name');
-  check(q('#work-rollback-card [data-rollback-scope]').textContent.includes('hermes.service'), 'rollback card lists restored service unit');
-  check(q('#work-rollback-card [data-guided-rollback]').disabled, 'rollback trigger disabled while session is still open');
-
-  // 4. Failed bundle run + degraded health on machine-detail -> prominent One-tap rollback card.
-  const failedTask = {
-    ...taskBase,
-    id: 'task-1', machine: 'box-a', start_session: 'sess-1', status: 'complete',
-    verdict: 'Handed over with findings', goal: goalTextShown,
-    read_plan: [{kind: 'running', service: {name: 'hermes'}}],
-    verification: [{command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value: false}}],
-    completed: [
-      exec('hermes --version', 0, 'hermes 1.4.0'),
-      exec('hermes config check', 1, 'broken config'),
-    ],
+  // A new server's install up to its saved point: consent, Save, the step named `name`, and a
+  // saved reply naming `replyName`.
+  const saveGuided = ({name = fixtures.point.name, replyName = name, listed = [fixtures.point]} = {}) => {
+    const consent = q('[data-guided-consent]');
+    if (!consent.checked) consent.click();
+    q('#guided-save').click();
+    const preview = ask('preview');
+    check(preview?.ask?.want?.kind === 'snapshot', 'Save asks for a snapshot step');
+    answer(preview, {approval: ['Saves a restore point on this server.'], step: {kind: 'snapshot', name, tools: preview.ask.want.tools}});
+    check(q('#m11-approve').open && !visible(q('#m11-approve-skip')), 'the mandatory snapshot cannot be skipped');
+    const before = asks('run').length;
+    q('#m11-approve-yes').click();
+    health();
+    check(asks('run').length === before + 1, 'the snapshot runs after its confirmation');
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: replyName, bytes: 4096, files: 3},
+      view: points(listed)});
   };
-  send({...base(), sessions: [], tasks: [failedTask]});
-  q('#m4-back').click();
-  check(screen() === 'machine-detail', 'returned to machine-detail');
-  respondHealth(degradedReading);
-  guard('machine-detail degraded with one-tap rollback card');
-  check(q('#m2-machine-live').textContent === 'Needs attention', 'degraded server never claims Healthy');
-  check(visible(q('#rollback-card')), 'one-tap rollback card visible on machine-detail');
-  check(q('#rollback-card [data-rollback-point]').textContent.includes('2026-12-22 23:00 UTC')
-    && q('#rollback-card [data-rollback-point]').textContent.includes(point.name), 'exact pre-change timestamp & name shown');
-  const scopeText = q('#rollback-card [data-rollback-scope]').textContent;
-  check(scopeText.includes('~/.hermes/config.yaml') && scopeText.includes('hermes.service'), `exact settings & unit shown: ${scopeText}`);
-  const rollbackBtn = q(`#rollback-card [data-guided-rollback="${point.name}"]`);
-  touchTarget(rollbackBtn, 'One-tap rollback trigger button');
-
-  // Verify NO restore command has been sent prior to explicit tap.
-  const restoreRunsBefore = posted().filter(item => unwrap(item)?.restore_points?.ask?.kind === 'run' && unwrap(item).restore_points.ask.step?.kind === 'restore');
-  check(restoreRunsBefore.length === 0, 'rollback never runs before explicit tap');
-
-  // 5. Explicit tap -> rollback FAILS -> UI stays truthful, never hides failure, never claims Healthy.
-  rollbackBtn.click();
-  const rbPreview1 = lastRestoreReq();
-  check(rbPreview1?.ask?.kind === 'preview' && rbPreview1.ask.want?.kind === 'restore' && rbPreview1.ask.want.name === point.name,
-    'rollback preview requests exact pre-change restore point');
-  message({
-    restore_points: {
-      generation: '1',
-      request: rbPreview1.request,
-      approval: [`Restore ${point.name} (Hermes, Claude Code, Codex) and restart hermes.service.`],
-      step: {kind: 'restore', id: 'step-rb-fail'},
-    },
-  });
-  touchTarget(q('#m11-approve-yes'), 'Roll back now confirmation button');
-  q('#m11-approve-yes').click();
-  const rbRun1 = lastRestoreReq();
-  check(rbRun1?.ask?.kind === 'run' && rbRun1.ask.step?.id === 'step-rb-fail', 'rollback run posted on explicit confirmation');
-  message({
-    restore_points: {
-      generation: '1',
-      request: rbRun1.request,
-      settled: 'done',
-      outcome: {
-        kind: 'restored',
-        verdict: {kind: 'incomplete', reverted: false},
-        checks: [{command: 'hermes config check', required: true, passed: false}],
-      },
-      view: {points: [point], rollback: {safety: '20261222T230500Z-deadbeef', verdict: {kind: 'incomplete'}}},
-    },
-  });
-  check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes('hermes config check'),
-    'failed rollback shows exact failing check in dialog');
-  q('#m11-approve-no').click();
-  guard('machine-detail after failed rollback');
-  check(q('#m2-machine-live').textContent === 'Needs attention', 'server stays Needs attention after failed rollback');
-  check(visible(q('#rollback-card')) && q('#rollback-card').dataset.tone === 'err', 'rollback card stays visible in error state');
-  check(q('#rollback-card [data-rollback-failure]').textContent.includes('hermes config check'), 'failed rollback reason stays visible');
-  check(!q('#m11-points-state').textContent.includes('Rolled back · verified'), 'never claims verified on failed rollback');
-
-  // A routine refresh/listed response MUST NOT hide the failed rollback state.
-  respondHealth(degradedReading);
-  q('#m11-points-refresh').click();
-  const listReq = lastRestoreReq();
-  message({
-    restore_points: {
-      generation: '1',
-      request: listReq.request,
-      settled: 'done',
-      outcome: {kind: 'listed'},
-      view: {points: [point], rollback: {safety: '20261222T230500Z-deadbeef', verdict: {kind: 'incomplete'}}},
-    },
-  });
-  check(visible(q('#rollback-card')) && q('#rollback-card').dataset.tone === 'err',
-    'routine list refresh never hides a failed rollback');
-  check(q('#m2-machine-live').textContent === 'Needs attention',
-    'routine list refresh never turns failed rollback back to Healthy');
-  // 6. Retry rollback -> verified completion -> clears rollback failure and reports Rolled back · verified.
-  q(`#rollback-card [data-guided-rollback="${point.name}"]`).click();
-  const rbPreview2 = lastRestoreReq();
-  message({
-    restore_points: {
-      generation: '1',
-      request: rbPreview2.request,
-      approval: [`Restore ${point.name} and verify checks.`],
-      step: {kind: 'restore', id: 'step-rb-ok'},
-    },
-  });
-  q('#m11-approve-yes').click();
-  const rbRun2 = lastRestoreReq();
-  const safety = {name: '20261222T230600Z-55667788', created_utc: '2026-12-22T23:06:00Z', tools: point.tools, bytes: 40960, verified: true, before_rollback: true};
-  message({
-    restore_points: {
-      generation: '1',
-      request: rbRun2.request,
-      settled: 'done',
-      outcome: {
-        kind: 'restored',
-        verdict: {kind: 'verified'},
-        checks: [{command: 'hermes config check', required: true, passed: true}],
-      },
-      view: {points: [safety, point], rollback: {safety: safety.name, verdict: {kind: 'verified'}}},
-    },
-  });
-  check(!q('#m11-approve').open, 'verified rollback closes approval dialog');
-  check(q('#m11-points-state .pill').textContent === 'Rolled back · verified', 'verified rollback shows Rolled back · verified');
-  // Now send a passing task + healthy reading -> server returns to Healthy and rollback card hides.
-  const goodTask = {
-    ...taskBase,
-    id: 'task-2', machine: 'box-a', start_session: 'sess-2', status: 'complete',
-    verdict: delivered, goal: goalTextShown,
-    read_plan: [{kind: 'running', service: {name: 'hermes'}}],
-    verification: [{command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value: true}}],
-    completed: [
-      exec('hermes --version', 0, 'hermes 1.4.0'),
-      exec('hermes config check', 0, 'ok'),
-      exec('claude --version', 0, '2.1.0 (Claude Code)'),
-      exec('claude doctor', 1, 'advisory warning'),
-      exec('codex --version', 0, 'codex-cli 0.46.0'),
-    ],
+  // A rollback from the visible card, confirmed; returns its run ask.
+  const rollBack = expected => {
+    const button = trigger();
+    check(visible(button) && !button.disabled, `rollback trigger ready (card says ${cardPill()})`);
+    check(button.dataset.guidedRollback === expected, `rollback targets ${expected}, not ${button.dataset.guidedRollback}`);
+    const before = asks('run').length;
+    button.click();
+    const preview = ask('preview');
+    check(preview?.ask?.want?.kind === 'restore' && preview.ask.want.name === expected, 'the preview names the same point');
+    answer(preview, {approval: [`Restore ${expected}.`], step: {kind: 'restore', name: expected}});
+    q('#m11-approve-yes').click();
+    health();
+    check(asks('run').length === before + 1, 'the rollback runs after its confirmation');
+    return ask('run');
   };
-  send({...base(), sessions: [], tasks: [goodTask]});
-  respondHealth(healthyReading);
-  guard('machine-detail healthy after verified rollback');
-  check(q('#m2-machine-live').textContent === 'Healthy', 'healthy state returns only after verified checks and active service');
-  check(!visible(q('#rollback-card')), 'rollback card hides once server is verified healthy');
-
-  // 7. Degraded ready screen never claims Ready / Installed and responding, and surfaces One-tap rollback.
-  const degradedReadyTask = {
-    ...taskBase,
-    id: 'task-3', machine: 'box-a', start_session: 'sess-3', status: 'complete',
-    verdict: delivered, goal: goalTextShown,
-    read_plan: [{kind: 'running', service: {name: 'hermes'}}],
-    verification: [{command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value: true}}],
-    completed: [
-      exec('hermes --version', 0, 'hermes 1.4.0'),
-      exec('hermes config check', 1, 'config check failed'),
-    ],
-  };
-  send({...base(), sessions: [{identity: 'sess-3', session_state: 'active', bound_set: ['box-a'], goal: {text: goalTextShown}}], tasks: [degradedReadyTask]});
-  q('#m2-continue').click();
-  check(screen() === 'ready', `expected ready screen, got ${screen()}`);
-  guard('ready screen with decisive config check failure');
-  check(!q('#ready-title').textContent.includes('is ready!'), `ready screen must not claim ready on failed check: ${q('#ready-title').textContent}`);
-  check(q('#m4-verdict').dataset.tone === 'warn', 'verdict badge must be warn when decisive check failed');
-  check(visible(q('#ready-rollback-card')), 'ready screen surfaces one-tap rollback card on decisive failure');
-
-  return {theme: document.documentElement.dataset.theme ?? 'dark'};
+  const restored = (name, verdict, extra = {}) => ({kind: 'restored', name, safety: fixtures.safety.name,
+    verdict: verdict === 'incomplete' ? {kind: verdict, reverted: true} : {kind: verdict},
+    checks: [{tool: 'hermes', command: 'hermes config check', passed: verdict !== 'incomplete', required: true}],
+    units: [], npm: [], ...extra});
+  return {q, qa, visible, screen, check, message, posted, asks, ask, answer, send, base, health, exec, service, task, passing,
+    failedRun, points, openServer, toHome, card, cardPill, trigger, startButton, startRequest, verifyPill, tick, guard, touch, saveGuided,
+    rollBack, restored};
 }
 
-async function runBrowserControls(sourcesOverride) {
-  let directory, browser;
+const pageControls = {
+  // Both Standard AI Bundle entry points open the guided picker and its mandatory restore point.
+  'standard-install-guided'(kit) {
+    const {q, qa, visible, screen, check, send, base, openServer, toHome, startButton, points} = kit;
+    openServer(base(), points([]));
+    check(q('#m2-continue').textContent === 'Install the Standard AI Bundle', 'a new server offers the install');
+    q('#m2-continue').click();
+    check(screen() === 'installing', `the install opens the work screen, got ${screen()}`);
+    check(visible(q('#guided-gate')), 'an untouched pick still opens the guided restore point step');
+    const picked = qa('#guided-gate [data-guided-tool][aria-pressed="true"]').map(node => node.dataset.guidedTool);
+    check(picked.join() === 'hermes', `the default pick is the mobile assistant alone: ${picked}`);
+    check(!startButton(), 'Start stays hidden before the restore point is saved');
+    check(q('#guided-save').disabled, 'Save waits for consent');
+    // A rental handed off by its provider takes the same path.
+    toHome();
+    const rented = {machine: 'rented-a', host: '192.0.2.10', port: 22, user: 'arch', pin: 'SHA256:' + 'B'.repeat(43)};
+    const invoice = {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, payment: {id: 8, vm_id: 7, is_paid: false,
+      expires: new Date(Date.now() + 900000).toISOString(), amount: 100000, tax: 0, processing_fee: 0, currency: 'BTC',
+      data: {lightning: 'lnbc1000synthetic'}}};
+    send(base({procurement: invoice}));
+    q('[data-machine-name="rented-a"]').click();
+    check(screen() === 'rent-pay', `the order waits for payment, got ${screen()}`);
+    send(base({procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [...base().poc_targets, rented]}));
+    check(screen() === 'installing', `the handoff opens the work screen, got ${screen()}`);
+    check(visible(q('#guided-gate')), 'the rental’s install saves a restore point first');
+    check(!qa('[data-work-machine="rented-a"] [data-m2-start]').some(visible), 'the rental’s Start waits for the restore point');
+  },
+
+  // The run is bound to the very point that was approved, by name, also after a lock.
+  'point-binding'(kit) {
+    const {q, check, send, base, openServer, saveGuided, startButton, startRequest, points, card, trigger, rollBack, answer, restored,
+      task, service, toHome} = kit;
+    const {point, newer} = fixtures;
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    saveGuided({name: point.name, replyName: newer.name, listed: [newer, point]});
+    check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes('different restore point'),
+      'a saved reply for another point stops the setup');
+    check(!startButton(), 'Start stays hidden after a reply for another point');
+    q('#m11-approve-no').click();
+    saveGuided({name: point.name, listed: [newer, point]});
+    const start = startButton();
+    check(start && !start.disabled, `Start appears once the approved point is saved (dialog ${q('#m11-approve').open}, gate ${
+      kit.visible(q('#guided-gate'))}, buttons ${kit.qa('[data-m2-start]').map(node => `${node.checkVisibility()}/${node.disabled}`)})`);
+    start.click();
+    const started = startRequest();
+    check(started?.machine === 'box-a' && started.goal.includes(`Verified restore point ${point.name} (2026-12-22 23:00:05 UTC)`),
+      `Start's goal names the approved point: ${String(started?.goal).slice(0, 300)}`);
+    // Locked and opened again: the saved goal still names its point, never the newer one.
+    send({...base(), state: 'locked'});
+    const live = {identity: 's-run', session_state: 'active', bound_set: ['box-a'], goal: {text: started.goal}};
+    const paused = task('run', {status: 'paused', goal: started.goal, pause_reason: 'Waiting', completed: [], verification: []});
+    openServer(base({sessions: [live], tasks: [paused]}), points([newer, point]), 'installing');
+    check(card()?.querySelector('[data-rollback-point]')?.dataset.rollbackPoint === point.name, 'the reopened run keeps its point');
+    check(trigger()?.disabled, 'rollback waits for the open work to end');
+    // Ended with failed checks: rollback and its retry use the recorded point.
+    toHome();
+    const failed = task('run', {verdict: 'Handed over with findings', goal: started.goal, ...service(true),
+      completed: [kit.exec('hermes --version', 0, 'hermes 1.4.0'), kit.exec('hermes config check', 1, 'broken')]});
+    openServer(base({sessions: [{...live, session_state: 'ended'}], tasks: [failed]}), points([newer, point]));
+    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'incomplete'), view: points([newer, point])});
+    q('#m11-approve-no').click();
+    check(trigger()?.dataset.guidedRollback === point.name, 'the retry targets the recorded point');
+    // Without that point on the server there is no shortcut to another one.
+    q('#m11-points-refresh').click();
+    kit.health();
+    answer(kit.ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([newer])});
+    check(!trigger() && card()?.querySelector('[data-rollback-unavailable]'), 'no shortcut without the recorded point');
+  },
+
+  // Every non-advisory check of each selected tool decides Passed and the ready title.
+  'every-check'(kit) {
+    const {q, screen, check, send, base, openServer, task, service, exec, passing, verifyPill, points} = kit;
+    const live = {identity: 's-v', session_state: 'active', bound_set: ['box-a'], goal: {text: fixtures.guidedGoal}};
+    const run = completed => task('v', {start_session: 's-v', verdict: fixtures.delivered, goal: fixtures.guidedGoal, ...service(true), completed});
+    openServer(base({sessions: [live], tasks: [run([...passing().slice(0, 4), exec('codex --version', 127, '')])]}), points([fixtures.point]));
+    q('#m2-continue').click();
+    check(screen() === 'ready', `expected the result screen, got ${screen()}`);
+    check(!q('#ready-title').textContent.includes('is ready!') && verifyPill() !== 'Passed',
+      `a failed version check is not Passed: ${q('#ready-title').textContent} / ${verifyPill()}`);
+    send(base({sessions: [live], tasks: [run(passing().slice(0, 2))]}));
+    check(!q('#ready-title').textContent.includes('is ready!') && verifyPill() !== 'Passed', 'selected tools without results are not Passed');
+    send(base({sessions: [live], tasks: [run(passing())]}));
+    check(q('#ready-title').textContent === 'box-a is ready!' && verifyPill() === 'Passed', `an advisory failure keeps Passed: ${verifyPill()}`);
+  },
+
+  // A rollback still running stays pending on every screen that offers it, and its result is
+  // collected from the work screen.
+  'rollback-recovery'(kit) {
+    const {q, check, base, openServer, failedRun, points, rollBack, answer, cardPill, tick, health, ask, restored, screen} = kit;
+    const {point, safety} = fixtures;
+    openServer(base({tasks: [failedRun('r')]}), points([point]));
+    answer(rollBack(point.name), {settled: 'running', view: points([point], {unsettled: `Restore ${point.name}.`})});
+    check(cardPill() === 'Rolling back…', `a running rollback is pending, not failed: ${cardPill()}`);
+    check(!q('#m11-approve').open, 'the card carries the running rollback');
+    q('#m2-continue').click();
+    check(['installing', 'ready'].includes(screen()), `expected the work screen, got ${screen()}`);
+    check(cardPill() === 'Rolling back…', `the work screen shows it pending: ${cardPill()}`);
+    tick(31000);
+    health();
+    const recover = ask('recover');
+    check(recover, 'the work screen reads the open step back');
+    answer(recover, {settled: 'done', outcome: restored(point.name, 'verified'),
+      view: points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}}})});
+    check(cardPill() === 'Rolled back · verified', `the collected result replaces pending: ${cardPill()}`);
+  },
+
+  // The card keeps the outcome of its own rollback: verified answers the failed run; refused and
+  // unreadable results stay stated.
+  'rollback-outcome'(kit) {
+    const {q, check, send, base, openServer, failedRun, points, rollBack, answer, cardPill, trigger, restored, card, ask} = kit;
+    const {point, safety} = fixtures;
+    openServer(base({tasks: [failedRun('o1')]}), points([point]));
+    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified'),
+      view: points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}}})});
+    check(cardPill() === 'Rolled back · verified' && !trigger(), `a verified rollback is not recommended again: ${cardPill()}`);
+    check(q('#m2-machine-live').textContent !== 'Needs attention', 'a verified rollback answers the failed run');
+    send(base({tasks: [failedRun('o2')]}));
+    answer(rollBack(point.name), {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}}, view: points([point])});
+    q('#m11-approve-no').click();
+    check(cardPill() === 'Rollback refused', `a refusal stays on the card: ${cardPill()}`);
+    check(card().querySelector('[data-rollback-failure]')?.textContent.includes('no longer on the server'), 'the refusal says why');
+    q('#m11-points-refresh').click();
+    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([point])});
+    check(cardPill() === 'Rollback refused' && trigger()?.dataset.guidedRollback === point.name, 'a list refresh keeps the refusal');
+    answer(rollBack(point.name), {settled: 'done', outcome: {kind: 'failed', why: 'garbled'}, view: points([point])});
+    q('#m11-approve-no').click();
+    check(cardPill() === 'Rollback result unknown', `an unreadable result is stated: ${cardPill()}`);
+  },
+
+  // A delivered summary without its checks is not a failure, and other work keeps its own words.
+  'historical-evidence'(kit) {
+    const {q, check, send, base, openServer, task, points, card, failedRun, verifyPill, screen} = kit;
+    const summary = goal => ({summary: true, id: 'h1', revision: 1, start_session: 's-h1', machine: 'box-a', status: 'complete', goal,
+      pause_reason: null, verdict: fixtures.delivered, delivered_urls: []});
+    openServer(base({tasks: [summary(fixtures.manualGoal)]}), points([fixtures.point]));
+    check(!card(), 'a delivered summary is not offered a rollback');
+    check(q('#m2-machine-live').textContent !== 'Needs attention', `a delivered summary is not a failure: ${q('#m2-machine-live').textContent}`);
+    send(base({tasks: [summary(fixtures.guidedGoal)]}));
+    check(!card(), 'a guided summary is not offered a rollback either');
+    q('#m2-continue').click();
+    check(['installing', 'ready'].includes(screen()) && verifyPill() === 'Checks not recorded', `missing evidence is named: ${verifyPill()}`);
+    q('#m4-back').click();
+    send(base({tasks: [{...failedRun('h2'), goal: fixtures.manageGoal}]}));
+    check(card()?.querySelector('[data-rollback-reason]')?.textContent.startsWith('The tool upgrade finished'), 'an upgrade is called an upgrade');
+  },
+
+  // The snapshot's credential scope is told before it is saved, and saving needs consent to it.
+  'snapshot-consent'(kit) {
+    const {q, check, base, openServer, points, ask, answer, health, touch} = kit;
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    const disclosure = q('#guided-gate [data-guided-disclosure]')?.textContent ?? '';
+    check(disclosure.includes('~/.hermes/.env') && disclosure.includes('API keys'), `the credential scope is told: ${disclosure}`);
+    check(!q('#guided-gate').textContent.includes('never read, printed or copied automatically'), 'no promise the snapshot breaks');
+    const save = q('#guided-save');
+    touch(save, 'Save restore point');
+    check(save.disabled, 'Save waits for consent');
+    q('[data-guided-consent]').click();
+    check(!q('#guided-save').disabled, 'consent enables Save');
+    q('#guided-gate [data-guided-tool="claude-code"]').click();
+    check(!q('[data-guided-consent]').checked && q('#guided-save').disabled, 'a changed pick asks for consent again');
+    q('[data-guided-consent]').click();
+    q('#guided-save').click();
+    const preview = ask('preview');
+    check(preview.ask.want.tools.map(tool => tool.id).join() === 'hermes,claude-code', 'the snapshot covers the picks');
+    answer(preview, {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: fixtures.point.name, tools: preview.ask.want.tools}});
+    check(q('#m11-approve-state').textContent.includes('API keys'), 'the confirmation repeats the credential scope');
+    health();
+  },
+
+  // A manual Manage tools saves only what the server is proven to run.
+  async 'manual-scope'(kit) {
+    const {q, check, base, openServer, task, service, passing, points, ask} = kit;
+    const proven = task('m', {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing().slice(0, 2)});
+    openServer(base({tasks: [proven]}), points([]));
+    q('[data-maintenance="bundle"]').click();
+    q('#m2-customize button[value="apply"]').click();
+    // The dialog's close event comes as its own task.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const preview = ask('preview');
+    const ids = preview?.ask?.want?.tools?.map(tool => tool.id).join();
+    check(ids === 'hermes', `manual Manage tools keeps the proven-tool scope: ${ids}`);
+  },
+
+  // The card says what a rollback restores and what it leaves installed.
+  'rollback-scope'(kit) {
+    const {check, base, openServer, failedRun, points, card} = kit;
+    openServer(base({tasks: [failedRun('s')]}), points([fixtures.point]));
+    const leaves = card()?.querySelector('[data-rollback-leaves]')?.textContent ?? '';
+    check(leaves.includes('stays installed (Codex)'), `a new npm tool is not claimed reversed: ${leaves}`);
+    check(!card().textContent.includes('CLI binaries'), 'no promise to restore binaries the point never saved');
+  },
+
+  // The card names the point with its full UTC time.
+  'full-timestamp'(kit) {
+    const {check, base, openServer, failedRun, points, card} = kit;
+    openServer(base({tasks: [failedRun('t')]}), points([fixtures.point]));
+    const line = card()?.querySelector('[data-rollback-point]')?.textContent ?? '';
+    check(line.includes('2026-12-22 23:00:05 UTC') && line.includes(fixtures.point.name), `full time and name: ${line}`);
+  },
+
+  // The whole path with the real Start and End controls, then a rollback that answers running,
+  // then partial.
+  'start-end-flow'(kit) {
+    const {q, qa, check, send, base, openServer, saveGuided, startButton, startRequest, posted, guard, touch, card, cardPill, trigger, task,
+      rollBack, answer, points, tick, health, ask, restored} = kit;
+    const {point} = fixtures;
+    openServer(base(), points([]));
+    guard('new server');
+    q('#m2-continue').click();
+    guard('guided restore point step');
+    for (const pick of qa('#guided-gate [data-guided-tool]')) touch(pick, `pick ${pick.dataset.guidedTool}`);
+    q('#guided-gate [data-guided-tool="codex"]').click();
+    saveGuided({name: point.name});
+    check(q('#m2-progress [data-guided-step="restore-point"] .pill')?.textContent === 'Saved · verified', 'the progress shows the saved point');
+    const start = startButton();
+    check(start && !start.disabled, 'Start appears once the point is saved');
+    guard('saved point, Start shown');
+    start.click();
+    const started = startRequest();
+    const at = ['Step 1 (Pre-change restore point):', 'Step 2 (Install and configure):', 'Step 3 (Verify checks and services):']
+      .map(text => started?.goal?.indexOf(text) ?? -1);
+    check(started?.machine === 'box-a' && at[0] > 0 && at[1] > at[0] && at[2] > at[1] &&
+      started.goal.includes(`Verified restore point ${point.name}`) && started.goal.includes('Hermes, Codex'),
+      `Start posts the guided goal: ${String(started?.goal).slice(0, 300)}`);
+    const live = {identity: 's-flow', session_state: 'active', bound_set: ['box-a'], goal: {text: started.goal}};
+    const paused = task('flow', {start_session: 's-flow', status: 'paused', goal: started.goal, pause_reason: 'Waiting', completed: [], verification: []});
+    send(base({sessions: [live], tasks: [paused]}));
+    check(card() && trigger()?.disabled, 'a paused run offers its rollback once the work ends');
+    const end = card().querySelector('[data-rollback-end-session]');
+    touch(end, 'End to roll back');
+    guard('paused run');
+    end.click();
+    const ended = posted().map(item => item?.task).filter(Boolean).at(-1);
+    check(ended?.action === 'end-session' && ended.session === 's-flow', `End posts its request: ${JSON.stringify(ended)}`);
+    send(base({sessions: [{...live, session_state: 'ended'}], tasks: [paused]}));
+    health();
+    answer(rollBack(point.name), {settled: 'running', view: points([point], {unsettled: `Restore ${point.name}.`})});
+    check(cardPill() === 'Rolling back…', `running stays pending: ${cardPill()}`);
+    tick(31000);
+    health();
+    answer(ask('recover'), {settled: 'done', outcome: restored(point.name, 'partial',
+      {npm: [{package: '@openai/codex', version: '0.46.0', installed: false}]}), view: points([fixtures.safety, point],
+      {rollback: {name: point.name, safety: fixtures.safety.name, verdict: {kind: 'partial'}}})});
+    check(cardPill() === 'Rolled back · partial' && card().textContent.includes('@openai/codex@0.46.0'), `partial is stated: ${cardPill()}`);
+    guard('partial rollback');
+  },
+};
+
+// Controls run in both themes; the rest in dark only.
+const bothThemes = new Set(['standard-install-guided', 'start-end-flow']);
+
+async function runPageControls({names = Object.keys(pageControls), sources, each = false} = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'guided-bundle-'));
+  let browser;
+  const failures = [];
   try {
-    directory = await mkdtemp(join(tmpdir(), 'guided-bundle-'));
     browser = await launchBrowser(directory);
-    const sources = sourcesOverride ?? await pageSources();
-    const url = await writePage(directory, sources);
-    const sizes = {dark: [390, 844], light: [360, 644]};
-    for (const theme of ['dark', 'light']) {
-      const script = `window.pageIssues = [];
+    const page = sources ?? await pageSources();
+    const url = await writePage(directory, page);
+    const table = `{${Object.entries(pageControls).map(([name, run]) => `${JSON.stringify(name)}: ${run.toString().replace(/^(async )?'[^']+'/, '$1function')}`).join(',\n')}}`;
+    for (const name of names) {
+      for (const theme of bothThemes.has(name) ? ['dark', 'light'] : ['dark']) {
+        const [width, height] = theme === 'dark' ? [390, 844] : [360, 644];
+        const script = `window.pageIssues = [];
 window.postedToWorker = [];
-addEventListener('securitypolicyviolation', event => pageIssues.push('CSP: ' + event.violatedDirective));
-addEventListener('error', event => pageIssues.push('error: ' + event.message));
-addEventListener('unhandledrejection', event => pageIssues.push('rejection: ' + event.reason));
+window.clockSkew = 0;
+window.intervals = [];
+{ const now = Date.now.bind(Date); Date.now = () => now() + window.clockSkew;
+  const every = window.setInterval.bind(window); window.setInterval = (run, ms, ...rest) => { intervals.push(run); return every(run, ms, ...rest); }; }
+Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'});
 try { ${theme === 'light' ? "localStorage.setItem('farseed-theme', 'light')" : "localStorage.removeItem('farseed-theme')"}; localStorage.removeItem('farseed-servers'); } catch {}
 window.workers = [];
 globalThis.Worker = class { constructor() { workers.push(this); this.heard = []; } postMessage(message) {
   postedToWorker.push(message);
-  if (message.request?.page_aggregate) {
-    this.onmessage({data: {page_aggregate: {request: message.request.page_aggregate.request, clean: true}}});
-  }
+  if (message.request?.page_aggregate) this.onmessage({data: {page_aggregate: {request: message.request.page_aggregate.request, clean: true}}});
 } terminate() {} addEventListener(type, heard) { this.heard.push(heard); } };
 Object.defineProperty(navigator, 'storage', {configurable: true, value: {persisted: async () => true, persist: async () => true}});
 globalThis.fetch = async () => ({ok: false});
 addEventListener('DOMContentLoaded', () => {
-${sources.ui}
-${sources.boot}
+${page.ui}
+${page.boot}
 ${assertMobileLayout.toString()}
 ${screenProblems.toString()}
-const runScenario = ${browserScenario.toString()};
-globalThis.runGuidedFlow = () => runScenario();
+const fixtures = ${JSON.stringify(fixtures)};
+const pageKit = ${pageKit.toString()};
+const controls = ${table};
+globalThis.runControl = async name => {
+  await controls[name](pageKit(fixtures));
+  return {theme: document.documentElement.dataset.theme ?? 'dark'};
+};
 });`;
-      const [width, height] = sizes[theme];
-      const page = await browser.open({url, script, width, height});
-      try {
-        const result = await page.afterLoad('runGuidedFlow()');
-        if (result?.error) throw Error(`${theme}: ${result.error}`);
-        if (page.issues.length) throw Error(`${theme}: ${page.issues.join('; ')}`);
-        assert.equal(result.theme, theme);
-        console.log(`PASS ${theme} guided-bundle-rollback (${width}x${height})`);
-      } finally {
-        await page.close();
+        const tab = await browser.open({url, script, width, height});
+        try {
+          const result = await tab.afterLoad(`runControl(${JSON.stringify(name)})`);
+          if (result?.error) throw Error(result.error.split('\n')[0]);
+          if (tab.issues.length) throw Error(tab.issues.join('; '));
+          assert.equal(result.theme, theme);
+          console.log(`PASS ${name} (${theme} ${width}x${height})`);
+        } catch (error) {
+          if (!each) throw Error(`${name} (${theme}): ${error.message}`);
+          failures.push(name);
+          console.log(`FAIL ${name} (${theme} ${width}x${height}): ${error.message}`);
+        } finally {
+          await tab.close();
+        }
       }
     }
   } finally {
     if (browser) await browser.close();
-    if (directory) await rm(directory, {recursive: true, force: true, maxRetries: 5});
+    await rm(directory, {recursive: true, force: true, maxRetries: 5});
   }
+  return failures;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Phase 3: Targeted negative controls (removing each guard MUST make its control fail).
+// Mutations: each removes one guard and must make its control fail.
 // ---------------------------------------------------------------------------------------------
-async function runNegativeControls() {
-  const tmpDir = await mkdtemp(join(tmpdir(), 'guided-neg-'));
+const recipeMutations = {
+  'default-pick': ["item.role === 'default mobile assistant'", "item.id === 'openclaw'"],
+  'advisory-exception': ['for (const check of item.checks.filter(check => !item.advisory?.includes(check)))', 'for (const check of item.checks)'],
+  'version-check': ['for (const check of item.checks.filter(', 'for (const check of item.checks.slice(1).filter('],
+  'step-order': ['${step1}\\n${step2}\\n${step3}', '${step2}\\n${step1}\\n${step3}'],
+  'bound-point': ['const point = name ? verified.find(item => item.name === name) : undefined;', 'const point = verified[0];'],
+  'pending-outcome': ["if (outcome?.state === 'pending') {", 'if (false) {'],
+  'outcome-first': ['} else if (outcome?.state && rollbackLabels[outcome.state]) {', '} else if (false) {'],
+  'unavailable-evidence': [": !commands || reads === 'unavailable' ? 'unavailable'", ": !commands || reads === 'unavailable' ? 'failed'"],
+  'credential-scope': ['including any sign-in tokens, API keys and .env files kept there', 'as they are'],
+  'npm-leaves': ['an npm tool that was not installed when the point was saved stays installed', 'nothing'],
+  'full-stamp': ['/^(\\d{4}-\\d\\d-\\d\\d)T(\\d\\d:\\d\\d:\\d\\d)Z$/', '/^(\\d{4}-\\d\\d-\\d\\d)T(\\d\\d:\\d\\d)/'],
+};
+const pageMutations = {
+  'start-gate': ['standard-install-guided', " || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')))", ''],
+  'rental-guided': ['standard-install-guided', 'guidedDraft(machine, \'bundle\', selectTools(), custom.value.trim())',
+    "{action: 'bundle', machine, tools: selectTools(), extra: custom.value.trim()}"],
+  'approved-name': ['point-binding', '(!running.step?.name || data.outcome.name !== running.step.name)', 'false'],
+  'tick-screens': ['rollback-recovery', "!['machine-detail', 'installing', 'ready'].includes(view)", "view !== 'machine-detail'"],
+  'manual-scope': ['manual-scope', "openApproval({kind: 'snapshot', then: action})",
+    "openApproval({kind: 'snapshot', restoreIds: [...provenIds(machine), ...selectTools().map(tool => tool.id)], then: action})"],
+  'consent-gate': ['snapshot-consent', 'save.disabled = busy || !draft.consent;', 'save.disabled = busy;'],
+};
+
+async function runMutations() {
+  const directory = await mkdtemp(join(tmpdir(), 'guided-mutations-'));
   try {
-    const recipesSrc = await readFile('www/ui/recipes.js', 'utf8');
-    const mutations = [
-      {
-        name: 'default-hermes-guard',
-        mutate: src => src.replace("item.role === 'default mobile assistant'", "item.id === 'openclaw'"),
-      },
-      {
-        name: 'advisory-check-guard',
-        mutate: src => src.replaceAll('!item.advisory?.includes(check)', 'true'),
-      },
-      {
-        name: 'step-order-guard',
-        mutate: src => src.replace('${step1}\\n${step2}\\n${step3}', '${step2}\\n${step1}\\n${step3}'),
-      },
-      {
-        name: 'rollback-visibility-guard',
-        mutate: src => src.replace('if (!degraded || (!point && !failedRollback)) return {show: false};', 'return {show: false};'),
-      },
-    ];
-    for (const {name, mutate} of mutations) {
-      const broken = mutate(recipesSrc);
-      assert.notEqual(broken, recipesSrc, `negative control ${name} mutation must change source`);
-      const file = join(tmpDir, `${name}.mjs`);
+    const source = await readFile(recipesUrl, 'utf8');
+    for (const [name, [from, to]] of Object.entries(recipeMutations)) {
+      const broken = source.replace(from, to);
+      assert.notEqual(broken, source, `mutation ${name} must change the source`);
+      const file = join(directory, `${name}.mjs`);
       await writeFile(file, broken);
-      const brokenMod = await import(pathToFileURL(file).href);
-      let failed = false;
-      try {
-        await runRecipeControls(brokenMod);
-      } catch {
-        failed = true;
-      }
-      assert.ok(failed, `negative control ${name}: removing guard MUST fail controls`);
-      console.log(`PASS negative-control ${name} (rejected as expected)`);
+      const mod = await import(pathToFileURL(file).href);
+      assert.throws(() => recipeControls(mod), `mutation ${name} must fail the recipe controls`);
+      console.log(`PASS mutation ${name} (rejected)`);
     }
-
-    // Browser-level negative control: allowing skip on mandatory pre-change restore point MUST fail.
     const sources = await pageSources();
-    const brokenUi = sources.ui.replace('skip.hidden = !then || Boolean(mandatoryRestore);', 'skip.hidden = !then;');
-    assert.notEqual(brokenUi, sources.ui, 'mandatory-restore-skip mutation must change source');
-    let browserFailed = false;
-    try {
-      await runBrowserControls({...sources, ui: brokenUi});
-    } catch (error) {
-      browserFailed = /skip button is hidden/.test(String(error));
+    for (const [name, [control, from, to]] of Object.entries(pageMutations)) {
+      const ui = sources.ui.replace(from, to);
+      assert.notEqual(ui, sources.ui, `mutation ${name} must change the page`);
+      await assert.rejects(runPageControls({names: [control], sources: {...sources, ui}}), `mutation ${name} must fail ${control}`);
+      console.log(`PASS mutation ${name} (rejected by ${control})`);
     }
-    assert.ok(browserFailed, 'negative control mandatory-restore-skip: removing guard MUST fail browser control');
-    console.log('PASS negative-control mandatory-restore-skip (rejected as expected)');
-
-    // Browser-level negative control: reporting incomplete rollback as verified MUST fail.
-    const brokenTruthUi = sources.ui.replace(
-      "if (failed.length === 0 && verdict === 'verified')",
-      "if (verdict === 'verified' || verdict === 'incomplete')",
-    );
-    assert.notEqual(brokenTruthUi, sources.ui, 'rollback-truthfulness mutation must change source');
-    let truthFailed = false;
-    try {
-      await runBrowserControls({...sources, ui: brokenTruthUi});
-    } catch {
-      truthFailed = true;
-    }
-    assert.ok(truthFailed, 'negative control rollback-truthfulness: removing guard MUST fail browser control');
-    console.log('PASS negative-control rollback-truthfulness (rejected as expected)');
   } finally {
-    await rm(tmpDir, {recursive: true, force: true, maxRetries: 5});
+    await rm(directory, {recursive: true, force: true, maxRetries: 5});
   }
 }
 
-const liveRecipes = await import('../www/ui/recipes.js');
-await runRecipeControls(liveRecipes);
-console.log('PASS recipe guided-bundle, advisory-check & rollback-assessment controls');
-await runBrowserControls();
-await runNegativeControls();
-console.log('check-guided-bundle-rollback: all positive and negative controls passed');
+if (process.argv.includes('--each')) {
+  const failures = await runPageControls({each: true});
+  console.log(failures.length ? `check-guided-bundle-rollback: ${failures.length} page control(s) failed: ${[...new Set(failures)].join(', ')}`
+    : 'check-guided-bundle-rollback: every page control passed');
+  process.exitCode = failures.length ? 1 : 0;
+} else {
+  recipeControls(live);
+  console.log('PASS recipe controls');
+  await runPageControls();
+  await runMutations();
+  console.log('check-guided-bundle-rollback: all controls and mutations passed');
+}

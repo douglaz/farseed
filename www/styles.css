@@ -337,6 +337,8 @@ button.featured { border-color: var(--accent); background: var(--accent-soft); }
 }
 .guided-summary p { margin: 0; }
 .guided-steps { margin: 4px 0 0; padding-inline-start: 20px; display: grid; gap: 4px; }
+.guided-consent { display: flex; align-items: center; gap: 12px; min-height: 48px; margin: 8px 0; color: var(--ink); font-size: .9rem; }
+.guided-consent input { flex: none; width: 24px; height: 24px; margin: 0; }
 .guided-start { width: 100%; min-height: 48px; margin: 8px 0 0; border-color: var(--accent); font-weight: 700; text-align: center; }
 .rollback-card { border-color: var(--warn); background: var(--card); }
 .rollback-card[data-tone="err"] { border-color: var(--err); }

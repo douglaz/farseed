@@ -749,7 +749,7 @@ const scenarios = {
   },
 
   // Two machines: each detail page shows its own work and tools, and Start names the selected one.
-  multiMachine({typedEntry, q, send, base, expect, check, tap, bundleTask, posted}) {
+  multiMachine({typedEntry, q, send, base, expect, check, tap, bundleTask, posted, message}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
       poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)},
         {machine: 'machine-b', host: 'b.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'B'.repeat(43)}]};
@@ -769,11 +769,21 @@ const scenarios = {
     tap('#m2-continue');
     expect('installing', 'machine-b setup');
     check(q('#m2-plan-approvals').textContent === 'machine-b', 'setup names machine-b');
+    // A new server's install saves its restore point, with consent to its scope, before Start appears.
+    tap('[data-guided-consent]');
+    tap('#guided-save');
+    const asks = kind => posted().map(item => (item?.request ?? item)?.restore_points).filter(item => item?.ask?.kind === kind);
+    const point = '20261222T230000Z-a1b2c3d4';
+    message({restore_points: {generation: report.lifecycle_generation, request: asks('preview').at(-1).request,
+      approval: ['Saves a restore point on this server.'], step: {kind: 'snapshot', name: point, tools: []}}});
+    tap('#m11-approve-yes');
+    message({restore_points: {generation: report.lifecycle_generation, request: asks('run').at(-1).request, settled: 'done',
+      outcome: {kind: 'saved', verified: true, name: point, bytes: 4096, files: 3}}});
     tap('[data-work-machine="machine-b"] [data-m2-start]');
     const last = posted().at(-1);
     const started = last?.request?.credit_request;
     check(started?.action === 'start' && started.machine === 'machine-b' && started.goal.startsWith('Install and configure these selected tools')
-      && started.goal.includes('Recipes (official sources):'), `Start names machine-b with the recipe goal: ${JSON.stringify(last).slice(0, 200)}`);
+      && started.goal.includes('Recipes (official sources):') && started.goal.includes(`Verified restore point ${point}`), `Start names machine-b with the recipe goal: ${JSON.stringify(last).slice(0, 200)}`);
     tap('#m4-back');
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'back to machine-a');
