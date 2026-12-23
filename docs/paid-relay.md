@@ -63,8 +63,13 @@ re-pair that server first.
 
 ## Build with a fixed publisher relay
 
-Under `CHN-19`, the web build reads the optional `bundle/relay-locator.toml` from its pinned
-specification. The `2f17fd0` bundle has no production locator. The file contains two strings.
+`CHN-19` requires a conforming build to select exactly one publisher-default mode: a fixed
+publisher locator or publisher-signed relay discovery. In fixed mode, `bundle/relay-locator.toml`
+at the pinned specification is required. The `2f17fd0` bundle has neither file, so a build from
+it selects no publisher default and is not a conforming publisher-default build. The loader still
+builds it for local verification only, reporting the production locator absent (`twr-86ofq` in
+`docs/release-notes-1.0.md`). When the file is present, the build reads it. The file contains two
+strings.
 For example, replace these illustrative values with the publisher's chosen endpoint and
 the exact operator name served in the relay's paid terms.
 

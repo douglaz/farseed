@@ -263,7 +263,9 @@ def main():
     try:
         root = Path(__file__).resolve().parent.parent
         with preparation_lock(root, inherited=True) as lock:
-            # CHN-19 makes the production locator optional in the pinned bundle.
+            # CHN-19 requires a conforming publisher-default build to select one mode and, in
+            # fixed mode, this locator file. Its absence at the pin builds for local
+            # verification only, reporting the production locator absent (twr-86ofq).
             locator = publisher_relay(root / "spec" / LOCATOR, root / "spec-tree.sha256")
             build(root, variant, lock, locator)
         code = 0
