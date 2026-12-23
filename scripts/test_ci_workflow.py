@@ -58,7 +58,8 @@ class Workflow(unittest.TestCase):
         for command in ('cargo fmt --check', 'cargo clippy --locked --all-targets -- -D warnings',
                         'cargo clippy --locked -p farseed-relay --all-targets -- -D warnings'):
             self.find('build', command)
-        for command in ('cargo test --locked poc', 'cargo test --locked -p farseed-relay'):
+        for command in ('cargo test --locked poc', 'cargo test --locked --lib allocation',
+                        'cargo test --locked -p tau-web-lean', 'cargo test --locked -p farseed-relay'):
             self.find('build', command, "${{ github.event_name != 'workflow_dispatch' }}")
         self.find('build', 'cargo test --locked', "${{ github.event_name == 'workflow_dispatch' }}")
 

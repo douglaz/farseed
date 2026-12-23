@@ -45,6 +45,12 @@ jobs:
       - name: the PoC's narrow tests (runs build.rs, so the pin and bundle gates run here)
         if: ${{ github.event_name != 'workflow_dispatch' }}
         run: cargo test --locked poc
+      - name: the allocation core and its companion comparison (ADR-0032)
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        run: cargo test --locked --lib allocation
+      - name: the extracted allocation transitions against the recorded Lean oracle
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        run: cargo test --locked -p tau-web-lean
       - name: Paid pass recovery and admission
         run: cargo test --locked --lib paid
       - name: the self-hostable relay's tests (WIR-5 to WIR-10, CHN-8, the reverse connector)

@@ -1677,7 +1677,10 @@ since the reason reaches the page.
 `src/allocation.rs` is spec `STA-22b`'s allocation metadata and the one core every allocation
 event goes through, in the local store and in the companion comparison alike. It is pure and
 synchronous, built on every target, and holds no seed and no key: a seed is known by its
-identifier.
+identifier. Each transition and admission rule is `TauWeb.Allocation`'s own, extracted into
+`crates/tau-web-lean`. A call hands the transition only the fields it reads: no history for a
+reservation, a ceremony record or an admission check, and the one observed entry for an
+observation. Replay therefore stays linear in the journal.
 
 - **The metadata.** The seed identifier, the derivation version (1), the next unused index of
   each family — machines, passes, handoffs — and the allocated entries, oldest first. Each entry
@@ -1694,9 +1697,10 @@ identifier.
   (credential format v1, "Seed and child keys").
 - **Observations.** `created` moves a reserved entry to created, `failed` a reserved one to
   failed, `destroyed` a created one to destroyed. Failed and destroyed are `STA-22b`'s
-  tombstones: never revived, and their index never issued again. An observation the metadata
-  cannot apply — `created` for an identity never reserved, already created or tombstoned,
-  `destroyed` for one never created — is refused and changes nothing.
+  tombstones: never revived, and their index never issued again. An observation reads and moves
+  the oldest entry with its identity alone, even in a deserialized journal that lists one twice.
+  An observation the metadata cannot apply — `created` for an identity never reserved, already
+  created or tombstoned, `destroyed` for one never created — is refused and changes nothing.
 - **Export** is the whole metadata. The sheet's export time and journal sequence are twr-ggw.27's.
 - **Restore** is an event that takes an export. The listed identities come back, and every
   allocation, in every family, is refused until a Replace, with or without a seed-backup ceremony record:
@@ -1766,33 +1770,31 @@ from the pinned tree at run time with `std::fs`. It is never compiled in (ADR-00
 file is a red test.
 
 - **The header.** Schema 2, module `allocation`, non-empty `witnesses` and `enumeration`, and an
-  enumeration of exactly every trace of at most `bound.events` events over `bound.alphabet`,
-  each once: Σ|alphabet|^k traces for k = 0…events, every event from the alphabet, no sequence
-  twice, each starting from the initial journal: seed ordinal 0, derivation version 1, every
+  enumeration of Σ|alphabet|^k traces for k = 0…`bound.events`, each starting from the initial
+  journal: seed ordinal 0, derivation version 1, every
   family's `next_unused` 0, no entries, `seed_backup: "none"` and `restored_from_import` false. A named witness starts
   where the file says. A truncated file fails.
 - **Every trace**, all 8 witnesses and all 4681 enumerated traces, drives the production core from
-  the trace's `start`. Seed ordinals map to seed identifiers the driver generates, in order;
+  the trace's `start`, loaded through the core's persisted JSON form, so the seed table and event
+  translation run as they do in the store. Seed ordinal `n` is the seed identifier `seed-n`;
   `export_sheet` keeps the core's export, and `restore` passes the latest one, or with none
   restores nothing. After each step it compares the outcome (`allocation`, and `identity` when
-  admitted), `recorded` for `seed_backup`, and the `journal` projection with what the core says
-  and holds. A seed-backup event takes its completion and nested append outcome; a non-durable
-  append applies nothing.
+  admitted), `recorded` for `seed_backup`, and the `journal` projection of the core's persisted
+  JSON, then reloads the core from that JSON for the next step. A seed-backup event takes its
+  completion and nested append outcome; a non-durable append applies nothing.
 - **Both pairs.** The guards are exactly `restoredAllocatesNone` and `backupRecorded`.
   Unpaired traces and refused sides run with both true and must match every step. Each admitted
   side runs with exactly one false and must differ somewhere, and each guard needs its own such
   side. The production core has neither switch. Both the `backup_missing` and `stale_sheet` pairs
   are recorded as negative controls.
-- **Anything unknown fails**: an event kind, provenance, family, status, outcome, assumption or
-  member. Every failure names its trace — a witness by its declarations, an enumerated trace as
-  `enumeration[i]` — and its step, with the expected and actual values.
+- **Anything unknown fails**: an event kind, provenance, family, status, outcome, assumption, or
+  a trace, step or event member. Every failure names its trace — a witness by its declarations,
+  an enumerated trace as `enumeration[i]` — and its step, with the expected and actual values.
 - **Its own negative controls.** Unit tests build `CNF-3`'s three breaks in memory from the
-  pinned file — an outcome flipped; empty bytes and an absent file; an unknown event kind and an
-  unknown outcome — plus a truncated enumeration, an unknown member, a pair without its admitted
-  side, no admitted sides, a guard without its own pair (dropped, or its admitted side run
-  without the other guard), an unknown completion, a flipped `recorded` outcome, and an enumerated
-  trace starting elsewhere than the initial journal, both the empty
-  trace and one with steps, and each must fail naming the trace.
+  pinned file. The first flips one outcome. The second supplies empty bytes, an absent file or an
+  empty `witnesses` or `enumeration`. The third uses an unknown event kind and an unknown outcome.
+  Another test breaks a guard by dropping the ceremony gate's admitted side, or by running that
+  side without the other guard. Each must fail naming the trace.
 
 The core was written from the requirement text before the comparison existed, and the
 comparison raised no disagreement with it. Its record, printed on success
@@ -1812,6 +1814,13 @@ allocation companion comparison: passed
 
 A pass is evidence about harness knowledge alone: never about external state, about whether an
 effect ran before its append returned, or about concurrency (ADR-0032, "Evidence").
+
+**The extraction's own parity** (`cargo test --locked -p tau-web-lean`, needing neither Lean nor
+Lake). It checks the extracted transitions field by field against the native Lean oracle's
+recorded output, `crates/tau-web-lean/tests/allocation-oracle.txt`, at the `2^31 − 1` and `2^31`
+boundaries and over seeded traces. Its negative controls break each guard and mutate the oracle.
+It also checks that a decode refusing mid-call still releases every owned Lean object.
+`scripts/run-lean-allocation-oracle.sh` regenerates the oracle from the pinned module.
 
 ### The setup's machine entries
 

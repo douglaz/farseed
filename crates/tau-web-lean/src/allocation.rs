@@ -1,7 +1,9 @@
 //! Safe facade over the offline-extracted `TauWeb.Allocation` formal module.
 //!
 //! Uses `core` + `alloc` only and encodes/decodes all `Nat` fields through `leanfran_runtime::nat`
-//! so values at and above `2^31` behave identically on 64-bit hosts and 32-bit `wasm32`.
+//! so values at and above `2^31` behave identically on 64-bit targets and 32-bit `wasm32`.
+//! Every owned Lean object sits in an [`OwnedObj`] guard, so a fail-closed decode panic still
+//! releases it while unwinding.
 
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -167,23 +169,56 @@ fn dec_completion(t: usize) -> Completion {
     }
 }
 
-unsafe fn ctor(tag: u32, objs: &[Obj], bytes: &[u8]) -> Obj {
-    unsafe {
-        let o = rt::lean_alloc_ctor(tag, objs.len() as u32, bytes.len() as u32);
-        for (i, &field) in objs.iter().enumerate() {
-            rt::lean_ctor_set(o, i as u32, field);
-        }
-        let base = objs.len() as u32 * USIZE_BYTES;
-        for (i, &b) in bytes.iter().enumerate() {
-            rt::lean_ctor_set_uint8(o, base + i as u32, b);
-        }
+/// One owned Lean reference, released on drop — including while a decode panic unwinds.
+struct OwnedObj(Obj);
+
+impl OwnedObj {
+    fn new(o: Obj) -> Self {
+        #[cfg(test)]
+        tests::count(1, 0);
+        Self(o)
+    }
+
+    fn get(&self) -> Obj {
+        self.0
+    }
+
+    /// Hands the reference to a callee that consumes it.
+    fn into_raw(self) -> Obj {
+        #[cfg(test)]
+        tests::count(-1, 0);
+        let o = self.0;
+        core::mem::forget(self);
         o
     }
 }
 
+impl Drop for OwnedObj {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        tests::count(-1, 1);
+        // SAFETY: the guard holds exactly one reference.
+        unsafe { rt::lean_dec(self.0) }
+    }
+}
+
+unsafe fn ctor<const N: usize>(tag: u32, objs: [OwnedObj; N], bytes: &[u8]) -> OwnedObj {
+    unsafe {
+        let o = rt::lean_alloc_ctor(tag, N as u32, bytes.len() as u32);
+        for (i, field) in objs.into_iter().enumerate() {
+            rt::lean_ctor_set(o, i as u32, field.into_raw());
+        }
+        let base = N as u32 * USIZE_BYTES;
+        for (i, &b) in bytes.iter().enumerate() {
+            rt::lean_ctor_set_uint8(o, base + i as u32, b);
+        }
+        OwnedObj::new(o)
+    }
+}
+
 /// Encodes `u32` via `lean_usize_to_nat` so values `>= 2^31` allocate an `MpzObject` on `wasm32`.
-unsafe fn enc_nat(v: u32) -> Obj {
-    unsafe { rt::nat::lean_usize_to_nat(v as usize) }
+unsafe fn enc_nat(v: u32) -> OwnedObj {
+    unsafe { OwnedObj::new(rt::nat::lean_usize_to_nat(v as usize)) }
 }
 
 /// Decodes a borrowed Lean `Nat` into `u32`, panicking fail-closed if it exceeds `u32::MAX`.
@@ -192,19 +227,17 @@ unsafe fn dec_nat(o: Obj) -> u32 {
         if rt::lean_is_scalar(o) {
             return u32::try_from(rt::lean_unbox(o)).expect("Lean Nat exceeds u32::MAX");
         }
-        let max = rt::nat::lean_usize_to_nat(u32::MAX as usize);
-        let fits = rt::lean_nat_dec_le(o, max);
-        rt::lean_dec(max);
+        let fits = rt::lean_nat_dec_le(o, enc_nat(u32::MAX).get());
         assert_eq!(fits, 1, "Lean Nat exceeds u32::MAX");
         rt::lean_uint32_of_nat(o)
     }
 }
 
-unsafe fn enc_id(id: Identity) -> Obj {
+unsafe fn enc_id(id: Identity) -> OwnedObj {
     unsafe {
         ctor(
             0,
-            &[enc_nat(id.epoch), enc_nat(id.version), enc_nat(id.index)],
+            [enc_nat(id.epoch), enc_nat(id.version), enc_nat(id.index)],
             &[id.family as u8],
         )
     }
@@ -221,11 +254,11 @@ unsafe fn dec_id(o: Obj) -> Identity {
     }
 }
 
-unsafe fn enc_list<T>(items: &[T], mut f: impl FnMut(&T) -> Obj) -> Obj {
+unsafe fn enc_list<T>(items: &[T], mut f: impl FnMut(&T) -> OwnedObj) -> OwnedObj {
     unsafe {
-        let mut list = rt::lean_box(0);
+        let mut list = OwnedObj::new(rt::lean_box(0));
         for item in items.iter().rev() {
-            list = ctor(1, &[f(item), list], &[]);
+            list = ctor(1, [f(item), list], &[]);
         }
         list
     }
@@ -243,25 +276,38 @@ unsafe fn dec_list<T>(mut list: Obj, mut f: impl FnMut(Obj) -> T) -> Vec<T> {
     }
 }
 
-unsafe fn enc_journal(j: &Journal) -> Obj {
+unsafe fn enc_params(p: Params) -> OwnedObj {
+    unsafe {
+        ctor(
+            0,
+            [],
+            &[
+                u8::from(p.restored_allocates_none),
+                u8::from(p.backup_recorded),
+            ],
+        )
+    }
+}
+
+unsafe fn enc_journal(j: &Journal) -> OwnedObj {
     unsafe {
         let next = ctor(
             0,
-            &[
+            [
                 enc_nat(j.next.machine),
                 enc_nat(j.next.pass),
                 enc_nat(j.next.handoff),
             ],
             &[],
         );
-        let entries = enc_list(&j.entries, |e| ctor(0, &[enc_id(e.id)], &[e.status as u8]));
+        let entries = enc_list(&j.entries, |e| ctor(0, [enc_id(e.id)], &[e.status as u8]));
         let cer = match j.ceremony {
-            None => rt::lean_box(0),
-            Some(c) => ctor(1, &[rt::lean_box(c as usize)], &[]),
+            None => OwnedObj::new(rt::lean_box(0)),
+            Some(c) => ctor(1, [OwnedObj::new(rt::lean_box(c as usize))], &[]),
         };
         ctor(
             0,
-            &[enc_nat(j.epoch), enc_nat(j.version), next, entries, cer],
+            [enc_nat(j.epoch), enc_nat(j.version), next, entries, cer],
             &[u8::from(j.restored)],
         )
     }
@@ -293,15 +339,15 @@ unsafe fn dec_journal(o: Obj) -> Journal {
     }
 }
 
-unsafe fn enc_world(w: &World) -> Obj {
+unsafe fn enc_world(w: &World) -> OwnedObj {
     unsafe {
         let sheet = match &w.sheet {
-            None => rt::lean_box(0),
-            Some(s) => ctor(1, &[enc_journal(s)], &[]),
+            None => OwnedObj::new(rt::lean_box(0)),
+            Some(s) => ctor(1, [enc_journal(s)], &[]),
         };
         ctor(
             0,
-            &[
+            [
                 enc_journal(&w.journal),
                 sheet,
                 enc_nat(w.next_seed),
@@ -328,44 +374,41 @@ unsafe fn dec_world(o: Obj) -> World {
     }
 }
 
-unsafe fn enc_event(ev: &Event) -> Obj {
+unsafe fn enc_event(ev: &Event) -> OwnedObj {
     unsafe {
         match *ev {
             Event::Ceremony {
                 completion,
                 appended,
-            } => ctor(0, &[], &[completion as u8, u8::from(appended)]),
-            Event::Allocate(f) => ctor(1, &[], &[f as u8]),
-            Event::Created(id) => ctor(2, &[enc_id(id)], &[]),
-            Event::Failed(id) => ctor(3, &[enc_id(id)], &[]),
-            Event::Destroy(id) => ctor(4, &[enc_id(id)], &[]),
-            Event::ExportSheet => rt::lean_box(5),
-            Event::Restore => rt::lean_box(6),
-            Event::Replace => rt::lean_box(7),
+            } => ctor(0, [], &[completion as u8, u8::from(appended)]),
+            Event::Allocate(f) => ctor(1, [], &[f as u8]),
+            Event::Created(id) => ctor(2, [enc_id(id)], &[]),
+            Event::Failed(id) => ctor(3, [enc_id(id)], &[]),
+            Event::Destroy(id) => ctor(4, [enc_id(id)], &[]),
+            Event::ExportSheet => OwnedObj::new(rt::lean_box(5)),
+            Event::Restore => OwnedObj::new(rt::lean_box(6)),
+            Event::Replace => OwnedObj::new(rt::lean_box(7)),
         }
     }
 }
 
 pub fn role_count() -> u32 {
-    // SAFETY: returns a persistent Lean `Nat`.
+    // SAFETY: returns an owned (persistent) Lean `Nat`.
     unsafe {
-        let r = raw::l_TauWeb_Allocation_count();
-        let out = dec_nat(r);
-        rt::lean_dec(r);
-        out
+        let r = OwnedObj::new(raw::l_TauWeb_Allocation_count());
+        dec_nat(r.get())
     }
 }
 
 pub fn role_row(role: u32) -> Option<RoleRow> {
-    // SAFETY: borrows `role_obj` and returns a persistent `Option Row`.
+    // SAFETY: borrows `role` and returns an owned (persistent) `Option Row`.
     unsafe {
-        let role_obj = enc_nat(role);
-        let r = raw::l_TauWeb_Allocation_row(role_obj);
-        rt::lean_dec(role_obj);
-        let out = match rt::lean_obj_tag(r) {
+        let role = enc_nat(role);
+        let r = OwnedObj::new(raw::l_TauWeb_Allocation_row(role.get()));
+        match rt::lean_obj_tag(r.get()) {
             0 => None,
             1 => {
-                let row = rt::lean_ctor_get(r, 0);
+                let row = rt::lean_ctor_get(r.get(), 0);
                 Some(RoleRow {
                     family: dec_family(rt::lean_ctor_get_uint8(row, 0)),
                     credential: dec_cred(rt::lean_ctor_get_uint8(row, 1)),
@@ -373,62 +416,44 @@ pub fn role_row(role: u32) -> Option<RoleRow> {
                 })
             }
             t => panic!("invalid Lean Option Row tag: {t}"),
-        };
-        rt::lean_dec(r);
-        out
+        }
     }
 }
 
 pub fn index_limit() -> u32 {
-    // SAFETY: returns a persistent Lean `Nat` (`2^31`).
-    unsafe {
-        let r = raw::l_TauWeb_Allocation_indexLimit();
-        let out = dec_nat(r);
-        rt::lean_dec(r);
-        assert_eq!(out, 1u32 << 31, "TauWeb.Allocation.indexLimit must be 2^31");
-        out
-    }
+    // SAFETY: returns an owned (persistent) Lean `Nat` (`2^31`).
+    let out = unsafe {
+        let r = OwnedObj::new(raw::l_TauWeb_Allocation_indexLimit());
+        dec_nat(r.get())
+    };
+    assert_eq!(out, 1u32 << 31, "TauWeb.Allocation.indexLimit must be 2^31");
+    out
 }
 
 pub fn current_params() -> Params {
-    // SAFETY: returns a persistent Lean `Params`.
+    // SAFETY: returns an owned (persistent) Lean `Params`.
     unsafe {
-        let r = raw::l_TauWeb_Allocation_current();
-        let out = Params {
-            restored_allocates_none: rt::lean_ctor_get_uint8(r, 0) != 0,
-            backup_recorded: rt::lean_ctor_get_uint8(r, 1) != 0,
-        };
-        rt::lean_dec(r);
-        out
+        let r = OwnedObj::new(raw::l_TauWeb_Allocation_current());
+        Params {
+            restored_allocates_none: rt::lean_ctor_get_uint8(r.get(), 0) != 0,
+            backup_recorded: rt::lean_ctor_get_uint8(r.get(), 1) != 0,
+        }
     }
 }
 
 pub fn init_world() -> World {
-    // SAFETY: returns a persistent Lean `World`.
+    // SAFETY: returns an owned (persistent) Lean `World`.
     unsafe {
-        let r = raw::l_TauWeb_Allocation_init();
-        let out = dec_world(r);
-        rt::lean_dec(r);
-        out
+        let r = OwnedObj::new(raw::l_TauWeb_Allocation_init());
+        dec_world(r.get())
     }
 }
 
 pub fn admits(params: Params, journal: &Journal, family: Family) -> bool {
     // SAFETY: `l_TauWeb_Allocation_admits` borrows both `p` and `j`.
     unsafe {
-        let p = ctor(
-            0,
-            &[],
-            &[
-                u8::from(params.restored_allocates_none),
-                u8::from(params.backup_recorded),
-            ],
-        );
-        let j = enc_journal(journal);
-        let ok = raw::l_TauWeb_Allocation_admits(p, j, family as u8);
-        rt::lean_dec(p);
-        rt::lean_dec(j);
-        ok != 0
+        let (p, j) = (enc_params(params), enc_journal(journal));
+        raw::l_TauWeb_Allocation_admits(p.get(), j.get(), family as u8) != 0
     }
 }
 
@@ -436,32 +461,66 @@ pub fn fresh(journal: &Journal, family: Family) -> Identity {
     // SAFETY: borrows `j` and returns an owned `Identity`.
     unsafe {
         let j = enc_journal(journal);
-        let r = raw::l_TauWeb_Allocation_Journal_fresh(j, family as u8);
-        rt::lean_dec(j);
-        let out = dec_id(r);
-        rt::lean_dec(r);
-        out
+        let r = OwnedObj::new(raw::l_TauWeb_Allocation_Journal_fresh(
+            j.get(),
+            family as u8,
+        ));
+        dec_id(r.get())
     }
 }
 
 pub fn step(params: Params, world: &World, event: &Event) -> World {
-    // SAFETY: borrows `p` and `e`, consumes `w`, and returns an owned `World`.
+    // SAFETY: borrows `p` and `e`, consumes `w` (transferred out of its guard at the call), and
+    // returns an owned `World`.
     unsafe {
-        let p = ctor(
-            0,
-            &[],
-            &[
-                u8::from(params.restored_allocates_none),
-                u8::from(params.backup_recorded),
-            ],
+        let (p, e, w) = (enc_params(params), enc_event(event), enc_world(world));
+        let r = OwnedObj::new(raw::l_TauWeb_Allocation_step(
+            p.get(),
+            w.into_raw(),
+            e.get(),
+        ));
+        dec_world(r.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+
+    std::thread_local! {
+        /// Guards alive on this thread, and guards that released their reference.
+        static GUARDS: Cell<(isize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    pub(super) fn count(live: isize, released: usize) {
+        GUARDS.with(|g| {
+            let (l, r) = g.get();
+            g.set((l + live, r + released));
+        });
+    }
+
+    /// Runs `f` on a fresh count; returns whether it panicked and how many guards released.
+    fn released(f: impl FnOnce() + std::panic::UnwindSafe) -> (bool, usize) {
+        GUARDS.with(|g| g.set((0, 0)));
+        let panicked = std::panic::catch_unwind(f).is_err();
+        let (live, released) = GUARDS.with(Cell::get);
+        assert_eq!(live, 0, "an owned Lean object outlived its call");
+        (panicked, released)
+    }
+
+    #[test]
+    fn a_decode_panic_still_releases_the_owned_result() {
+        let params = current_params();
+        let mut world = init_world();
+        let normal = released(|| drop(step(params, &world, &Event::Replace)));
+        // Params, event and result; `step` consumes the world.
+        assert_eq!(normal, (false, 3));
+        world.next_seed = u32::MAX;
+        // Lean returns `nextSeed = 2^32`, which `dec_nat` refuses mid-decode.
+        assert_eq!(
+            released(|| drop(step(params, &world, &Event::Replace))),
+            (true, 3)
         );
-        let w = enc_world(world);
-        let e = enc_event(event);
-        let r = raw::l_TauWeb_Allocation_step(p, w, e);
-        rt::lean_dec(p);
-        rt::lean_dec(e);
-        let out = dec_world(r);
-        rt::lean_dec(r);
-        out
     }
 }

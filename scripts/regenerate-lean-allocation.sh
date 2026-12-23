@@ -82,7 +82,8 @@ mkdir -p "$(dirname "$OUTPUT")"
   printf "// Extracted offline from spec/tools/formal/TauWeb/Allocation.lean.\n"
   printf "// Regenerate with scripts/regenerate-lean-allocation.sh; do not edit by hand.\n"
   printf "pub(crate) const ALLOCATION_SOURCE_SHA256: &str = \"%s\";\n\n" "$SOURCE_SHA256"
-  cat "$WORK/allocation.raw.rs"
+  # Exactly one trailing newline, so `git diff --check` stays clean.
+  printf '%s\n' "$(cat "$WORK/allocation.raw.rs")"
 } > "$OUTPUT"
 
 echo "wrote $OUTPUT (source sha256: $SOURCE_SHA256)"

@@ -9,6 +9,8 @@
 //! by its identifier alone. The local store (`src/store.rs`) journals each event before it is
 //! applied (`STA-3`) and replays the journal through this core; the companion comparison
 //! (`comparison`, a host test) drives the same core with the allocation witness file's traces.
+//! Each transition is `TauWeb.Allocation`'s own, extracted into `tau-web-lean`; a call passes it
+//! only the fields the transition reads, so replay stays linear in the journal.
 //!
 //! An imported seed keeps the listed identities and refuses every allocation, in every family,
 //! until a Replace (`STA-22b`). A generated seed needs its `STA-23` ceremony record first. Restore
@@ -18,6 +20,9 @@
 use crate::seed::VERSION;
 use serde::{Deserialize, Serialize};
 use tau_web_lean::allocation as lean;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod comparison;
 
 /// A role family, each with its own counter. Roles 0–2 share the machine index; role 3 takes
 /// a pass index and role 4 a handoff index (`STA-22`, credential format v1's role table).
@@ -334,8 +339,9 @@ impl Metadata {
     /// The identity a reservation of `family` would take now, changing nothing: the caller
     /// journals `Event::Reserve` with it, then applies it.
     pub fn issue(&self, family: Family) -> Result<Identity, Refusal> {
-        let table = SeedTable::from_metadata(self);
-        let journal = encode_journal(self, &table);
+        // `admits` and `Journal.fresh` read the counters, the record and the restriction alone.
+        let table = SeedTable(vec![self.seed.as_str()]);
+        let journal = encode_journal(self, &table, &[]);
         if lean::admits(lean::current_params(), &journal, family.to_lean()) {
             let id = lean::fresh(&journal, family.to_lean());
             assert!(
@@ -369,17 +375,15 @@ impl Metadata {
                 if *seed != self.seed {
                     return Err(Refusal::WrongSeed);
                 }
-                let table = SeedTable::from_metadata(self);
-                let world = encode_world(self, &table, None);
-                let next = lean::step(
-                    lean::current_params(),
-                    &world,
-                    &lean::Event::Ceremony {
-                        completion: completion.to_lean(),
-                        appended: true,
-                    },
-                );
-                *self = decode_journal(&next.journal, &table, self.paid_pass.clone());
+                // `ceremony` writes the record alone.
+                let table = SeedTable(vec![self.seed.as_str()]);
+                let world = encode_world(self, &table, &[], None);
+                let event = lean::Event::Ceremony {
+                    completion: completion.to_lean(),
+                    appended: true,
+                };
+                let next = lean::step(lean::current_params(), &world, &event).journal;
+                self.seed_backup = next.ceremony.map(Completion::from_lean);
             }
             Event::PurchasePass(pass) => {
                 if pass.identity.family != Family::Passes
@@ -402,20 +406,27 @@ impl Metadata {
                 if *identity != self.issue(identity.family)? {
                     return Err(Refusal::NotNext(identity.clone()));
                 }
-                let table = SeedTable::from_metadata(self);
-                let world = encode_world(self, &table, None);
-                let next = lean::step(
-                    lean::current_params(),
-                    &world,
-                    &lean::Event::Allocate(identity.family.to_lean()),
-                );
-                *self = decode_journal(&next.journal, &table, self.paid_pass.clone());
+                // `allocate` prepends one entry and moves one counter, whatever the history:
+                // run it on none and append what it adds.
+                let table = SeedTable(vec![self.seed.as_str()]);
+                let world = encode_world(self, &table, &[], None);
+                let event = lean::Event::Allocate(identity.family.to_lean());
+                let next = lean::step(lean::current_params(), &world, &event).journal;
+                let [added] = next.entries.as_slice() else {
+                    panic!("an admitted Allocate adds exactly one entry");
+                };
+                let added = decode_entry(added, &table);
+                self.next_unused = decode_next(next.next);
+                self.entries.push(added);
             }
             Event::Created(identity) | Event::Failed(identity) | Event::Destroyed(identity) => {
-                let table = SeedTable::from_metadata(self);
-                let Some(epoch) = table.lookup(&identity.seed) else {
+                // The oldest entry with this identity is the one observed; `mark` runs on it
+                // alone, and only its status is written back.
+                let Some(at) = self.entries.iter().position(|e| e.identity == *identity) else {
                     return Err(Refusal::Inapplicable(identity.clone()));
                 };
+                let mut table = SeedTable(vec![self.seed.as_str()]);
+                let epoch = table.intern(&identity.seed);
                 let lean_id = lean::Identity {
                     epoch,
                     version: identity.derivation_version,
@@ -428,13 +439,13 @@ impl Metadata {
                     Event::Destroyed(_) => lean::Event::Destroy(lean_id),
                     _ => unreachable!(),
                 };
-                let world = encode_world(self, &table, None);
-                let before = world.journal.entries.clone();
+                let world = encode_world(self, &table, &self.entries[at..=at], None);
                 let next = lean::step(lean::current_params(), &world, &lean_event);
-                if next.journal.entries == before {
+                let status = Status::from_lean(next.journal.entries[0].status);
+                if status == self.entries[at].status {
                     return Err(Refusal::Inapplicable(identity.clone()));
                 }
-                *self = decode_journal(&next.journal, &table, self.paid_pass.clone());
+                self.entries[at].status = status;
             }
             Event::Restore(export) => {
                 let mut versions = std::iter::once(export.derivation_version)
@@ -444,7 +455,8 @@ impl Metadata {
                 }
                 let mut table = SeedTable::from_metadata(self);
                 table.extend_from_metadata(export);
-                let world = encode_world(self, &table, Some(encode_journal(export, &table)));
+                let sheet = encode_journal(export, &table, &export.entries);
+                let world = encode_world(self, &table, &self.entries, Some(sheet));
                 let next = lean::step(lean::current_params(), &world, &lean::Event::Restore);
                 *self = decode_journal(&next.journal, &table, export.paid_pass.clone());
             }
@@ -457,7 +469,7 @@ impl Metadata {
                 let assigned = table.intern(seed);
                 debug_assert_eq!(assigned, next_seed);
                 let world = lean::World {
-                    journal: encode_journal(self, &table),
+                    journal: encode_journal(self, &table, &self.entries),
                     sheet: None,
                     next_seed,
                     issued: Vec::new(),
@@ -567,11 +579,11 @@ impl<'a> SeedTable<'a> {
     }
 }
 
-fn encode_journal(meta: &Metadata, table: &SeedTable<'_>) -> lean::Journal {
+/// `meta`'s journal with `entries` (oldest first) as its history.
+fn encode_journal(meta: &Metadata, table: &SeedTable<'_>, entries: &[Entry]) -> lean::Journal {
+    let epoch = |seed: &str| table.lookup(seed).expect("seed present in SeedTable");
     lean::Journal {
-        epoch: table
-            .lookup(&meta.seed)
-            .expect("metadata seed present in SeedTable"),
+        epoch: epoch(&meta.seed),
         version: meta.derivation_version,
         next: lean::Next {
             machine: meta.next_unused.machines,
@@ -579,15 +591,12 @@ fn encode_journal(meta: &Metadata, table: &SeedTable<'_>) -> lean::Journal {
             handoff: meta.next_unused.handoffs,
         },
         // `Metadata::entries` is oldest-first; `Allocation.lean` keeps newest-first.
-        entries: meta
-            .entries
+        entries: entries
             .iter()
             .rev()
             .map(|e| lean::Entry {
                 id: lean::Identity {
-                    epoch: table
-                        .lookup(&e.identity.seed)
-                        .expect("entry seed present in SeedTable"),
+                    epoch: epoch(&e.identity.seed),
                     version: e.identity.derivation_version,
                     family: e.identity.family.to_lean(),
                     index: e.identity.index,
@@ -603,13 +612,34 @@ fn encode_journal(meta: &Metadata, table: &SeedTable<'_>) -> lean::Journal {
 fn encode_world(
     meta: &Metadata,
     table: &SeedTable<'_>,
+    entries: &[Entry],
     sheet: Option<lean::Journal>,
 ) -> lean::World {
     lean::World {
-        journal: encode_journal(meta, table),
+        journal: encode_journal(meta, table, entries),
         sheet,
         next_seed: table.len_u32(),
         issued: Vec::new(),
+    }
+}
+
+fn decode_next(next: lean::Next) -> NextUnused {
+    NextUnused {
+        machines: next.machine,
+        passes: next.pass,
+        handoffs: next.handoff,
+    }
+}
+
+fn decode_entry(e: &lean::Entry, table: &SeedTable<'_>) -> Entry {
+    Entry {
+        identity: Identity {
+            seed: table.resolve(e.id.epoch),
+            derivation_version: e.id.version,
+            family: Family::from_lean(e.id.family),
+            index: e.id.index,
+        },
+        status: Status::from_lean(e.status),
     }
 }
 
@@ -622,25 +652,10 @@ fn decode_journal(
         paid_pass,
         seed: table.resolve(journal.epoch),
         derivation_version: journal.version,
-        next_unused: NextUnused {
-            machines: journal.next.machine,
-            passes: journal.next.pass,
-            handoffs: journal.next.handoff,
-        },
+        next_unused: decode_next(journal.next),
         // Restore oldest-first ordering for OPFS/JSON serialization compatibility.
-        entries: journal
-            .entries
-            .iter()
-            .rev()
-            .map(|e| Entry {
-                identity: Identity {
-                    seed: table.resolve(e.id.epoch),
-                    derivation_version: e.id.version,
-                    family: Family::from_lean(e.id.family),
-                    index: e.id.index,
-                },
-                status: Status::from_lean(e.status),
-            })
+        entries: (journal.entries.iter().rev())
+            .map(|e| decode_entry(e, table))
             .collect(),
         restored_from_import: journal.restored,
         seed_backup: journal.ceremony.map(Completion::from_lean),
@@ -648,7 +663,8 @@ fn decode_journal(
 }
 
 /// The core's own tests: `STA-22b`'s counters, tombstones, exhaustion and restriction. The store's
-/// journaling of it is tested in `src/store.rs`, and native Lean parity in `tau-web-lean`.
+/// journaling of it is tested in `src/store.rs`, the companion comparison in `comparison`, and
+/// native Lean parity in `tau-web-lean`.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests {
     use super::*;
@@ -944,6 +960,27 @@ pub(crate) mod tests {
         let next = reserve(&mut core, Family::Machines).unwrap();
         assert_eq!((failed.index, destroyed.index, next.index), (0, 1, 2));
         assert_eq!(core.issue(Family::Machines).unwrap().index, 3);
+    }
+
+    /// A deserialized or replayed journal can hold one identity twice; an observation reads and
+    /// moves the oldest entry alone.
+    #[test]
+    fn an_observation_of_a_duplicated_identity_moves_the_oldest_entry_alone() {
+        let mut core = recorded("s".into());
+        let id = reserve(&mut core, Family::Machines).unwrap();
+        core.apply(&Event::Created(id.clone())).unwrap();
+        core.entries.push(Entry {
+            identity: id.clone(),
+            status: Status::Reserved,
+        });
+        let before = core.clone();
+        for event in [Event::Created(id.clone()), Event::Failed(id.clone())] {
+            assert_eq!(core.apply(&event), Err(Refusal::Inapplicable(id.clone())));
+            assert_eq!(core, before);
+        }
+        core.apply(&Event::Destroyed(id.clone())).unwrap();
+        let statuses: Vec<_> = core.entries().iter().map(|e| e.status).collect();
+        assert_eq!(statuses, [Status::Destroyed, Status::Reserved]);
     }
 
     #[test]

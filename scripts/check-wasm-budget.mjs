@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Verify dist/served/pkg/tau_web_bg.wasm stays within the gzipped size budget and introduces
-// zero WebAssembly imports outside the allowed wasm-bindgen namespace.
+// Verify dist/served/pkg/tau_web_bg.wasm stays within the gzipped size budget and imports nothing
+// the recorded pre-extraction artifact did not: every (module, name, kind) tuple, counted.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,15 +19,23 @@ const gzipBytes = execFileSync('gzip', ['-n', '-9', '-c', wasmPath], { maxBuffer
 const gzipDelta = gzipBytes - budget.baseline_gzip_bytes;
 const rawDelta = rawBytes - budget.baseline_raw_bytes;
 
-const module = new WebAssembly.Module(wasmBytes);
-const imports = WebAssembly.Module.imports(module);
-const allowed = new Set(budget.allowed_import_modules);
-const disallowed = imports.filter((imp) => !allowed.has(imp.module));
+const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasmBytes));
+const key = (module, name, kind) => JSON.stringify([module, name, kind]);
+const allowed = new Map();
+for (const [module, name, kind] of budget.baseline_imports) {
+  allowed.set(key(module, name, kind), (allowed.get(key(module, name, kind)) ?? 0) + 1);
+}
+const added = [];
+for (const { module, name, kind } of imports) {
+  const left = allowed.get(key(module, name, kind)) ?? 0;
+  if (left === 0) added.push(`${module}.${name} (${kind})`);
+  else allowed.set(key(module, name, kind), left - 1);
+}
 
 console.log(
   `WASM budget check (${path.relative(root, wasmPath)}): raw=${rawBytes} B (${rawDelta >= 0 ? '+' : ''}${rawDelta} B), ` +
     `gzip=${gzipBytes} B (${gzipDelta >= 0 ? '+' : ''}${gzipDelta} B, limit <= +${budget.max_gzip_delta_bytes} B), ` +
-    `imports=${imports.length} (disallowed=${disallowed.length})`
+    `imports=${imports.length} (baseline ${budget.baseline_imports.length}, added=${added.length})`
 );
 
 if (gzipDelta > budget.max_gzip_delta_bytes) {
@@ -38,10 +46,9 @@ if (gzipDelta > budget.max_gzip_delta_bytes) {
   process.exit(1);
 }
 
-if (disallowed.length > 0) {
-  const names = disallowed.map((i) => `${i.module}.${i.name} (${i.kind})`).join(', ');
-  console.error(`FAIL: disallowed WASM imports outside ${JSON.stringify([...allowed])}: ${names}`);
+if (added.length > 0) {
+  console.error(`FAIL: WASM imports absent from the baseline at ${budget.baseline_commit}: ${added.join(', ')}`);
   process.exit(1);
 }
 
-console.log('PASS: WASM gzip size budget and zero-new-import checks passed');
+console.log('PASS: WASM gzip size budget and baseline import checks passed');

@@ -133,6 +133,47 @@ class PinWatch(unittest.TestCase):
                         build(0)
 
 
+class WasmImportGuard(unittest.TestCase):
+    """`check-wasm-budget.mjs` refuses any import tuple the baseline artifact did not have."""
+
+    @staticmethod
+    def module(*imports):
+        def leb(n):
+            out = bytearray()
+            while True:
+                byte, n = n & 0x7f, n >> 7
+                out.append(byte | (0x80 if n else 0))
+                if not n:
+                    return bytes(out)
+
+        def name(text):
+            return leb(len(text.encode())) + text.encode()
+
+        types = b'\x01\x60\x00\x00'  # one function type, no parameters and no results
+        body = leb(len(imports)) + b''.join(name(m) + name(n) + b'\x00\x00' for m, n in imports)
+        return b'\x00asm\x01\x00\x00\x00\x01' + leb(len(types)) + types + b'\x02' + leb(len(body)) + body
+
+    def check(self, *imports):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'synthetic.wasm'
+            path.write_bytes(self.module(*imports))
+            return subprocess.run(['node', 'scripts/check-wasm-budget.mjs', str(path)], cwd=ROOT,
+                                  capture_output=True, text=True)
+
+    def test_an_import_beyond_the_baseline_fails_even_in_the_bindgen_namespace(self):
+        budget = json.loads((ROOT / 'scripts/wasm-size-budget.json').read_text())
+        module, name, kind = budget['baseline_imports'][0]
+        self.assertEqual((module, kind), ('./tau_web_bg.js', 'function'))
+        passing = self.check((module, name))
+        self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
+        for imports in ([(module, name), (module, name)], [(module, name), (module, '__wbg_extra_0123456789abcdef')]):
+            with self.subTest(imports=imports):
+                result = self.check(*imports)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f'absent from the baseline at {budget["baseline_commit"]}: '
+                              f'{imports[-1][0]}.{imports[-1][1]} (function)', result.stderr)
+
+
 class RustFlags(unittest.TestCase):
     """Real Cargo, with each place it reads flags from."""
 

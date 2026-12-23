@@ -2324,4 +2324,3 @@ return x_22;
 _ => rt::lean_internal_panic_unreachable(),
 } }
 }
-
