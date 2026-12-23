@@ -23,27 +23,45 @@ async fn refuse(ws: &mut Ws, r: Refusal) {
     )
     .await;
 }
-async fn bridge(ws: &mut Ws, mut tcp: TcpStream) -> u16 {
+async fn bridge(ws: &mut Ws, mut tcp: TcpStream, session: &mut limits::Session<'_>) -> u16 {
     let mut buf = [0; 16384];
+    let mut deadline = Instant::now() + timing().session_idle;
     loop {
-        tokio::select! {
-            read=tcp.read(&mut buf)=>match read{
-                Ok(0)=>return 1000,
-                Err(_)=>return 1011,
-                Ok(n)=>if ws.send(Message::binary(buf[..n].to_vec())).await.is_err(){return 1011}
-            },
-            msg=ws.next()=>match msg{
-                Some(Ok(Message::Binary(data)))=>if tcp.write_all(&data).await.is_err(){return 1011},
-                Some(Ok(Message::Text(_)))=>return 1002,
-                Some(Ok(Message::Close(_)))=>{let _=ws.flush().await;return 1000},
-                Some(Ok(_))=>{},
-                _=>return 1011
+        let transfer = async {
+            tokio::select! {
+                read = tcp.read(&mut buf) => {
+                    let n = read.map_err(|_| 1011u16)?;
+                    if n == 0 { return Err(1000); }
+                    session.transfer(n).await;
+                    ws.send(Message::binary(buf[..n].to_vec())).await.map_err(|_| 1011u16)?;
+                    Ok(true)
+                },
+                frame = ws.next() => match frame {
+                    Some(Ok(Message::Binary(data))) if !data.is_empty() => {
+                        session.transfer(data.len()).await;
+                        tcp.write_all(&data).await.map_err(|_| 1011u16)?;
+                        Ok(true)
+                    },
+                    Some(Ok(Message::Text(_))) => Err(1002),
+                    Some(Ok(Message::Close(_))) => Err(1000),
+                    Some(Ok(_)) => Ok(false),
+                    _ => Err(1011),
+                }
             }
+        };
+        match tokio::time::timeout_at(deadline, transfer).await {
+            Ok(Ok(true)) => deadline = Instant::now() + timing().session_idle,
+            Ok(Ok(false)) => {}
+            Ok(Err(code)) => return code,
+            Err(_) => return 1000,
         }
     }
 }
 impl<B: Invoices> Paid<B> {
     async fn dial(&self, key: &str, host: &str, port: u16) -> Result<TcpStream, Refusal> {
+        if !self.config.allowed_ports.contains(&port) {
+            return Err(Refusal::Port);
+        }
         let answers = policy::resolve(host, port).await?;
         let mut dial = None;
         std::future::poll_fn(|cx| {
@@ -117,6 +135,9 @@ impl<B: Invoices> Paid<B> {
         if let Err(r) = admitted {
             return refuse(&mut ws, r).await;
         }
+        let Ok(mut session) = self.limits.session(&key) else {
+            return refuse(&mut ws, Refusal::Pace).await;
+        };
         let stop = self.terminated(&key, host);
         let deadline = sleep(timing().dial_timeout);
         let dial = self.dial(&key, host, number);
@@ -142,7 +163,7 @@ impl<B: Invoices> Paid<B> {
         drop(permit);
         let (code, reason) = tokio::select! {biased;
             _=&mut stop=>(1008,"pass"),
-            code=bridge(&mut ws,tcp)=>(code,"")
+            code=bridge(&mut ws,tcp,&mut session)=>(code,"")
         };
         end(&mut ws, code, reason).await
     }

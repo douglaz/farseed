@@ -1,4 +1,6 @@
 //! Separate HTTPS control plane and /v2/ listener profile for paid relays.
+pub(crate) mod ingress;
+mod limits;
 mod lnd;
 mod policy;
 mod tunnel;
@@ -14,6 +16,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs::File,
     io::Write,
+    net::IpAddr,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -21,12 +24,19 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
+pub(crate) fn handshake_timeout() -> std::time::Duration {
+    timing().handshake_timeout
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub operator: String,
     pub price_sat: u64,
     pub sales_enabled: bool,
+    pub allowed_ports: BTreeSet<u16>,
+    #[serde(default)]
+    pub proxy_front_networks: Vec<policy::Cidr>,
     pub length_secs: u64,
     pub state_dir: PathBuf,
     pub inventory_file: PathBuf,
@@ -53,6 +63,11 @@ impl Settings {
         {
             return Err("invalid price or pass length".into());
         }
+        if self.allowed_ports.is_empty() || self.allowed_ports.contains(&0) {
+            return Err("allowed_ports must list nonzero TCP ports".into());
+        }
+        policy::Inventory::load(&self.inventory_file)
+            .map_err(|_| "invalid or incomplete destination inventory")?;
         Lnd::open(self)
     }
 }
@@ -120,6 +135,7 @@ pub struct Paid<B = Lnd> {
     state: Mutex<State>,
     purchases: tokio::sync::Mutex<()>,
     node: watch::Sender<NodeState>,
+    limits: limits::Limits,
     directory: File,
 }
 impl Paid {
@@ -163,6 +179,7 @@ impl<B: Invoices> Paid<B> {
             }),
             purchases: tokio::sync::Mutex::new(()),
             node: watch::channel(NodeState::Checking).0,
+            limits: limits::Limits::new(),
             directory: lock,
         };
         if !restart {
@@ -276,6 +293,7 @@ impl<B: Invoices> Paid<B> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            self.limits.prune();
             if self.reconcile_once().await.is_err() && self.wrong_node() {
                 return;
             }
@@ -323,10 +341,27 @@ impl<B: Invoices> Paid<B> {
             .transpose()
     }
 
+    pub(crate) async fn visitor(
+        &self,
+        tcp: &mut tokio::net::TcpStream,
+        peer: std::net::SocketAddr,
+    ) -> Option<IpAddr> {
+        let visitor = ingress::visitor(tcp, peer, &self.config.proxy_front_networks).await?;
+        self.limits.visitor(visitor).then_some(visitor)
+    }
+
+    pub(crate) fn slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.limits.total.clone().try_acquire_owned().ok()
+    }
+
+    pub(crate) fn handshake_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.limits.handshakes.clone().try_acquire_owned().ok()
+    }
+
     pub(crate) fn terms(&self) -> Value {
         json!({"operator":self.config.operator,"price_sat":self.config.price_sat,"length_secs":self.config.length_secs,"max_destinations":timing().max_destinations})
     }
-    async fn purchase(&self, key: &str, buy: bool) -> Result<(u16, Value), ()> {
+    async fn purchase(&self, key: &str, buy: bool, visitor: IpAddr) -> Result<(u16, Value), ()> {
         if buy && !self.config.sales_enabled {
             return Ok(self.offer());
         }
@@ -367,6 +402,12 @@ impl<B: Invoices> Paid<B> {
                         >= timing().max_pending
                     {
                         return Err(());
+                    }
+                    if !self.limits.purchase(visitor) {
+                        return Ok((
+                            200,
+                            json!({"status":"unavailable","reason":"purchase-limit"}),
+                        ));
                     }
                     let sats = self.config.price_sat;
                     let (hash, invoice) = self.invoice_result(self.invoices.issue(sats).await)?;
@@ -413,7 +454,7 @@ impl<B: Invoices> Paid<B> {
             json!({"status":status,"expires":p.expires,"remaining":timing().max_destinations-p.hosts.len()}),
         ))
     }
-    async fn action(&self, url: &str, event: Value) -> Result<(u16, Value), ()> {
+    async fn action(&self, url: &str, event: Value, visitor: IpAddr) -> Result<(u16, Value), ()> {
         let key = auth::verify(
             &event,
             url,
@@ -425,9 +466,9 @@ impl<B: Invoices> Paid<B> {
         crate::config::public_key(&key).map_err(|_| ())?;
         let tag = auth::purpose_tag(&event, "pass").ok_or(())?;
         match tag.as_slice() {
-            [_, op] if op == "status" => self.purchase(&key, false).await,
+            [_, op] if op == "status" => self.purchase(&key, false, visitor).await,
             [_, op, terms] if op == "buy" && terms == &self.terms().to_string() => {
-                self.purchase(&key, true).await
+                self.purchase(&key, true, visitor).await
             }
             [_, op] if op == "revoke" => {
                 self.update(&key, |p| {
@@ -462,7 +503,7 @@ impl<B: Invoices> Paid<B> {
             _ => Err(()),
         }
     }
-    pub async fn http(&self, stream: &mut Box<dyn Io>, url: &str, head: &[u8]) {
+    pub async fn http(&self, stream: &mut Box<dyn Io>, url: &str, head: &[u8], visitor: IpAddr) {
         let result = async {
             if head.starts_with(b"GET /pass HTTP/1.1\r\n") {
                 return Ok(self.offer());
@@ -487,7 +528,7 @@ impl<B: Invoices> Paid<B> {
             let have = body.len();
             body.resize(len, 0);
             stream.read_exact(&mut body[have..]).await.map_err(|_| ())?;
-            self.action(url, serde_json::from_slice(&body).map_err(|_| ())?)
+            self.action(url, serde_json::from_slice(&body).map_err(|_| ())?, visitor)
                 .await
         }
         .await;

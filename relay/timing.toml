@@ -11,7 +11,7 @@ window = "15m"             # per destination, the pacing window (DST-3)
 window_cap = 200           # per destination, dials allowed per window (DST-3)
 # max_destinations         # per pass, recorded destinations allowed: undecided (F5, PAS-8)
 
-auth_timeout = "30s"      # placeholder; challenge to complete AUTH, /v2/ only (WIR-13)
+auth_timeout = "5s"      # placeholder; challenge to complete AUTH, /v2/ only (WIR-13)
 dial_timeout = "15s"      # placeholder; accepted AUTH through OK, /v2/ only (WIR-13)
 
 # F5 local limit. One purchase covers a small group of machines.
@@ -19,3 +19,19 @@ max_destinations = 4
 invoice_lifetime = "15m"
 max_pending = 256
 settlement_poll = "10s"
+
+# Paid cluster admission and pacing (per listener unless marked otherwise).
+total_connections = 128
+unauthenticated_connections = 32
+sessions_per_pass = 8
+visitor_connections = 240
+visitor_window = "60s"
+visitor_purchases = 30
+purchase_window = "10m"
+visitor_entries = 8192
+paced_destinations = 16384
+proxy_timeout = "2s"
+handshake_timeout = "5s"
+session_idle = "120s"
+session_bytes_per_second = 524288
+total_bytes_per_second = 8388608

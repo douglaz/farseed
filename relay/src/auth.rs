@@ -34,6 +34,8 @@ pub enum Refusal {
     /// The key holds its share of sessions, or the destination is paced.
     Pace,
     Address,
+    Port,
+    Family,
     /// The destination could not be reached.
     Dial,
 }
@@ -46,6 +48,8 @@ impl Refusal {
             Refusal::Destination => "destination",
             Refusal::Pace => "pace",
             Refusal::Address => "address",
+            Refusal::Port => "port-policy",
+            Refusal::Family => "ipv6-unavailable",
             Refusal::Dial => "dial",
         }
     }

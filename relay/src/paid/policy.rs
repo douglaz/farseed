@@ -26,6 +26,25 @@ pub struct Timing {
     pub max_pending: usize,
     #[serde(deserialize_with = "duration")]
     pub settlement_poll: Duration,
+    pub total_connections: usize,
+    pub unauthenticated_connections: usize,
+    pub sessions_per_pass: usize,
+    pub visitor_connections: usize,
+    #[serde(deserialize_with = "duration")]
+    pub visitor_window: Duration,
+    pub visitor_purchases: usize,
+    #[serde(deserialize_with = "duration")]
+    pub purchase_window: Duration,
+    pub visitor_entries: usize,
+    pub paced_destinations: usize,
+    #[serde(deserialize_with = "duration")]
+    pub proxy_timeout: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub handshake_timeout: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub session_idle: Duration,
+    pub session_bytes_per_second: usize,
+    pub total_bytes_per_second: usize,
 }
 fn duration<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     let s = String::deserialize(d)?;
@@ -51,25 +70,51 @@ pub fn timing() -> &'static Timing {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Inventory {
-    valid_until: u64,
+pub(super) struct Inventory {
+    pub valid_until: u64,
     own: Vec<IpAddr>,
-    environment: Vec<String>,
+    environment: Vec<Cidr>,
 }
-fn in_range(ip: IpAddr, range: &str) -> Option<bool> {
-    let (network, bits) = range.split_once('/')?;
-    let bits = bits.parse::<u32>().ok()?;
-    match (network.parse().ok()?, ip) {
-        (IpAddr::V4(n), IpAddr::V4(i)) if (1..=32).contains(&bits) => {
-            Some((u32::from(n) ^ u32::from(i)) >> (32 - bits) == 0)
-        }
-        (IpAddr::V6(n), IpAddr::V6(i)) if (1..=128).contains(&bits) => {
-            Some((u128::from(n) ^ u128::from(i)) >> (128 - bits) == 0)
-        }
-        (IpAddr::V6(_), IpAddr::V4(_)) if (1..=128).contains(&bits) => Some(false),
-        (IpAddr::V4(_), IpAddr::V6(_)) if (1..=32).contains(&bits) => Some(false),
-        _ => None,
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Cidr {
+    network: IpAddr,
+    bits: u32,
+}
+
+impl TryFrom<String> for Cidr {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value).ok_or("invalid IP prefix")
     }
+}
+
+impl Cidr {
+    pub fn parse(range: &str) -> Option<Self> {
+        let (network, bits) = range.split_once('/')?;
+        let network: IpAddr = network.parse().ok()?;
+        let bits = bits.parse::<u32>().ok()?;
+        let max = if network.is_ipv4() { 32 } else { 128 };
+        (network.to_canonical() == network && (1..=max).contains(&bits))
+            .then_some(Self { network, bits })
+    }
+
+    pub fn contains(self, ip: IpAddr) -> bool {
+        match (self.network, ip) {
+            (IpAddr::V4(n), IpAddr::V4(i)) => {
+                (u32::from(n) ^ u32::from(i)) >> (32 - self.bits) == 0
+            }
+            (IpAddr::V6(n), IpAddr::V6(i)) => {
+                (u128::from(n) ^ u128::from(i)) >> (128 - self.bits) == 0
+            }
+            _ => false,
+        }
+    }
+}
+fn in_range(ip: IpAddr, range: &str) -> bool {
+    Cidr::parse(range).is_some_and(|cidr| cidr.contains(ip))
 }
 
 // IANA special-purpose registries, 2025-10. Deny special allocations conservatively.
@@ -93,7 +138,7 @@ fn public(ip: IpAddr) -> bool {
             "203.0.113.0/24",
             "224.0.0.0/3",
         ],
-        IpAddr::V6(_) if in_range(ip, "2000::/3") == Some(true) => &[
+        IpAddr::V6(_) if in_range(ip, "2000::/3") => &[
             "2001::/23",
             "2001:db8::/32",
             "2002::/16",
@@ -102,7 +147,7 @@ fn public(ip: IpAddr) -> bool {
         ],
         _ => return false,
     };
-    blocked.iter().all(|net| in_range(ip, net) == Some(false))
+    blocked.iter().all(|net| !in_range(ip, net))
 }
 
 pub fn canonical(host: &str) -> bool {
@@ -119,27 +164,39 @@ pub fn canonical(host: &str) -> bool {
 }
 
 impl Inventory {
+    pub fn load(path: &Path) -> Result<Self, Refusal> {
+        let inv: Self = std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .ok_or(Refusal::Address)?;
+        if inv.own.is_empty() || inv.environment.is_empty() {
+            return Err(Refusal::Address);
+        }
+        Ok(inv)
+    }
+
     fn permits(&self, ip: IpAddr, now: u64) -> bool {
         self.valid_until > now
             && !self.own.is_empty()
-            && !self.environment.is_empty()
             && public(ip)
             && !self.own.iter().any(|own| own.to_canonical() == ip)
-            && self
-                .environment
-                .iter()
-                .all(|r| in_range(ip, r) == Some(false))
+            && self.environment.iter().all(|range| !range.contains(ip))
+    }
+
+    fn ipv4(&self, answers: &[SocketAddr], now: u64) -> Result<SocketAddr, Refusal> {
+        if answers.is_empty() || answers.iter().any(|a| !self.permits(a.ip(), now)) {
+            return Err(Refusal::Address);
+        }
+        answers
+            .iter()
+            .find(|a| a.is_ipv4())
+            .copied()
+            .ok_or(Refusal::Family)
     }
 }
+
 pub fn admit(path: &Path, answers: &[SocketAddr]) -> Result<SocketAddr, Refusal> {
-    let inv: Inventory = std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or(Refusal::Address)?;
-    if answers.iter().any(|a| !inv.permits(a.ip(), auth::now())) {
-        return Err(Refusal::Address);
-    }
-    answers.first().copied().ok_or(Refusal::Address)
+    Inventory::load(path)?.ipv4(answers, auth::now())
 }
 pub async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
     if !canonical(host) {
@@ -185,6 +242,9 @@ impl Pace {
             return Err(Refusal::Pace);
         }
         self.prune(now);
+        if self.slots.len() >= timing().paced_destinations && !self.slots.contains_key(host) {
+            return Err(Refusal::Pace);
+        }
         let times = self.slots.entry(host.to_owned()).or_default();
         if times.len() >= timing().window_cap
             || times
@@ -206,7 +266,7 @@ mod tests {
         let mut inv = Inventory {
             valid_until: 10,
             own: vec!["8.8.4.4".parse().unwrap()],
-            environment: vec!["9.9.9.0/24".into()],
+            environment: vec![Cidr::parse("9.9.9.0/24").unwrap()],
         };
         let allowed = "8.8.8.8".parse().unwrap();
         assert!(inv.permits(allowed, 9));
@@ -245,9 +305,14 @@ mod tests {
             assert!(!canonical(name), "{name}")
         }
         assert!(!inv.permits(allowed, 10));
-        inv.environment.push("2001:db8::/129".into());
-        assert!(!inv.permits(allowed, 9));
-        inv.environment.pop();
+        assert!(Cidr::parse("2001:db8::/129").is_none());
+        let v4 = (allowed, 22).into();
+        let v6: SocketAddr = "[2001:4860::1]:22".parse().unwrap();
+        let blocked: SocketAddr = "[2001:db8::1]:22".parse().unwrap();
+        assert_eq!(inv.ipv4(&[v6, v4], 9), Ok(v4));
+        assert_eq!(inv.ipv4(&[v6], 9), Err(Refusal::Family));
+        assert_eq!(inv.ipv4(&[v4, blocked], 9), Err(Refusal::Address));
+
         let mapped = std::net::Ipv4Addr::new(8, 8, 8, 8).to_ipv6_mapped();
         inv.own.push(mapped.into());
         assert!(!inv.permits(allowed, 9));

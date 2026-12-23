@@ -9,6 +9,9 @@ operator = "Galtland"
 # Example terms only. The four-host cap is compiled from the timing bundle.
 price_sat = 5000
 sales_enabled = false
+allowed_ports = [22]
+# List only the actual L4 peers trusted to send PROXY v2. Empty allows direct TLS.
+proxy_front_networks = []
 length_secs = 2592000
 state_dir = "state"
 inventory_file = "inventory.json"

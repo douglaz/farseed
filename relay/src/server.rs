@@ -195,6 +195,7 @@ async fn answer_health(
     mut stream: Box<dyn Io>,
     prefix: &str,
     relay: &Relay,
+    visitor: Option<std::net::IpAddr>,
 ) -> Option<Box<dyn Io>> {
     let mut head = Vec::new();
     while !head.windows(4).any(|end| end == b"\r\n\r\n") {
@@ -206,7 +207,8 @@ async fn answer_health(
         && (head.starts_with(b"POST /pass HTTP/1.1\r\n")
             || head.starts_with(b"GET /pass HTTP/1.1\r\n"))
     {
-        paid.http(&mut stream, &relay.config.url, &head).await;
+        paid.http(&mut stream, &relay.config.url, &head, visitor?)
+            .await;
         return None;
     }
     if is_health_check(&head, prefix) {
@@ -319,26 +321,46 @@ impl Relay {
             loop {
                 let incoming =
                     tokio::select! { result=listener.accept()=>result, _=&mut maintenance=>break };
-                let Ok((tcp, _)) = incoming else {
+                let Ok((mut tcp, peer)) = incoming else {
                     // Out of file descriptors, for one: wait for sessions to end instead of spinning.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
-                let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                let slots = if let Some(paid) = &serving.paid {
+                    paid.slot()
+                        .zip(paid.handshake_slot())
+                        .map(|(total, guest)| (Some(total), guest))
+                } else {
+                    handshakes
+                        .clone()
+                        .try_acquire_owned()
+                        .ok()
+                        .map(|guest| (None, guest))
+                };
+                let Some((total, permit)) = slots else {
                     continue;
                 };
                 let (relay, acceptor) = (serving.clone(), acceptor.clone());
                 tokio::spawn(async move {
+                    let _total = total;
+                    let (visitor, timeout) = if let Some(paid) = &relay.paid {
+                        let Some(visitor) = paid.visitor(&mut tcp, peer).await else {
+                            return;
+                        };
+                        (Some(visitor), crate::paid::handshake_timeout())
+                    } else {
+                        (None, STEP_TIMEOUT)
+                    };
                     let stream: Box<dyn Io> = match acceptor {
                         Some(acceptor) => {
-                            match tokio::time::timeout(STEP_TIMEOUT, acceptor.accept(tcp)).await {
+                            match tokio::time::timeout(timeout, acceptor.accept(tcp)).await {
                                 Ok(Ok(tls)) => Box::new(tls),
                                 _ => return,
                             }
                         }
                         None => Box::new(tcp),
                     };
-                    relay.connection(stream, permit).await;
+                    relay.connection(stream, permit, visitor).await;
                 });
             }
         });
@@ -356,7 +378,12 @@ impl Relay {
         self.lock().agents.contains_key(target)
     }
 
-    async fn connection(self: Arc<Relay>, stream: Box<dyn Io>, permit: OwnedSemaphorePermit) {
+    async fn connection(
+        self: Arc<Relay>,
+        stream: Box<dyn Io>,
+        permit: OwnedSemaphorePermit,
+        visitor: Option<std::net::IpAddr>,
+    ) {
         let path = Arc::new(Mutex::new(String::new()));
         let seen_path = path.clone();
         let paid_authority = self
@@ -377,11 +404,18 @@ impl Relay {
             Ok(response)
         };
         let accepted = tokio::time::timeout(STEP_TIMEOUT, async {
-            let stream = answer_health(stream, &self.config.prefix, &self).await?;
+            let stream = answer_health(stream, &self.config.prefix, &self, visitor).await?;
             tokio_tungstenite::accept_hdr_async_with_config(
                 stream,
                 callback,
-                Some(net::ws_config()),
+                Some(if visitor.is_some() {
+                    net::ws_config()
+                        .read_buffer_size(16384)
+                        .write_buffer_size(0)
+                        .max_write_buffer_size(131072)
+                } else {
+                    net::ws_config()
+                }),
             )
             .await
             .ok()

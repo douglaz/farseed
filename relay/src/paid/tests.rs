@@ -1,6 +1,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 const URL: &str = "wss://relay.example/";
+const VISITOR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 const HOST: &str = "8.8.8.8";
 struct Lab(AtomicBool);
 impl Invoices for Lab {
@@ -23,6 +24,8 @@ fn fixture() -> Settings {
         operator: "Example operator".into(),
         price_sat: 100,
         sales_enabled: true,
+        allowed_ports: BTreeSet::from([22]),
+        proxy_front_networks: Vec::new(),
         length_secs: 3600,
         state_dir: dir.clone(),
         inventory_file: dir.join("inventory"),
@@ -54,50 +57,57 @@ async fn purchase_refusals_and_revocation() {
     assert_eq!(allowed(HOST), Err(Refusal::Pass));
     let terms = relay.terms().to_string();
     let buy = sign(vec!["pass", "buy", &terms]);
-    let (status, quote) = relay.action(URL, buy.clone()).await.unwrap();
+    let (status, quote) = relay.action(URL, buy.clone(), VISITOR).await.unwrap();
     assert_eq!(status, 402);
     assert_eq!(quote["terms"]["operator"], "Example operator");
     assert_eq!(quote["terms"], relay.terms());
     assert_eq!(allowed(HOST), Err(Refusal::Pass));
     assert!(
         relay
-            .action(URL, sign(vec!["pass", "revoke"]))
+            .action(URL, sign(vec!["pass", "revoke"]), VISITOR)
             .await
             .is_err()
     );
-    assert_eq!(relay.action(URL, buy.clone()).await.unwrap().1, quote);
+    assert_eq!(
+        relay.action(URL, buy.clone(), VISITOR).await.unwrap().1,
+        quote
+    );
     let record = sign(vec!["pass", "record", HOST]);
-    assert!(relay.action(URL, record.clone()).await.is_err());
+    assert!(relay.action(URL, record.clone(), VISITOR).await.is_err());
     relay.invoices.0.store(true, Ordering::Relaxed);
-    assert_eq!(relay.action(URL, buy).await.unwrap().1["status"], "active");
+    assert_eq!(
+        relay.action(URL, buy, VISITOR).await.unwrap().1["status"],
+        "active"
+    );
     assert_eq!(allowed(HOST), Err(Refusal::Destination));
     let second = auth::Secret::generate();
     assert!(
         relay
             .action(
                 URL,
-                second.auth(URL, "pass-control-v1", vec!["pass", "buy", &terms])
+                second.auth(URL, "pass-control-v1", vec!["pass", "buy", &terms]),
+                VISITOR
             )
             .await
             .is_err()
     );
     let mut invalid = record.clone();
     invalid["sig"] = Value::Null;
-    assert!(relay.action(URL, invalid.clone()).await.is_err());
+    assert!(relay.action(URL, invalid.clone(), VISITOR).await.is_err());
     let other = auth::Secret::generate();
     invalid["sig"] =
         other.auth(URL, "pass-control-v1", vec!["pass", "record", HOST])["sig"].clone();
-    assert!(relay.action(URL, invalid).await.is_err());
+    assert!(relay.action(URL, invalid, VISITOR).await.is_err());
     let private = std::net::Ipv4Addr::from([10, 1, 2, 3]).to_string();
     for host in [private.as_str(), "8.8.4.4", "169.254.169.254"] {
         assert!(
             relay
-                .action(URL, sign(vec!["pass", "record", host]))
+                .action(URL, sign(vec!["pass", "record", host]), VISITOR)
                 .await
                 .is_err()
         )
     }
-    relay.action(URL, record.clone()).await.unwrap();
+    relay.action(URL, record.clone(), VISITOR).await.unwrap();
     let expires = allowed(HOST).unwrap();
     assert_eq!(
         relay.state.lock().unwrap().allowed(&pk, HOST, expires),
@@ -108,7 +118,7 @@ async fn purchase_refusals_and_revocation() {
         tokio::pin!(stop);
         tokio::select! {_=&mut stop=>panic!("live pass stopped"),_=tokio::task::yield_now()=>{}}
         relay
-            .action(URL, sign(vec!["pass", "revoke"]))
+            .action(URL, sign(vec!["pass", "revoke"]), VISITOR)
             .await
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(1), stop)
@@ -116,20 +126,20 @@ async fn purchase_refusals_and_revocation() {
             .unwrap();
     }
     assert_eq!(allowed(HOST), Err(Refusal::Pass));
-    assert!(relay.action(URL, record.clone()).await.is_err());
+    assert!(relay.action(URL, record.clone(), VISITOR).await.is_err());
     drop(relay);
     // An interrupted replacement is not authoritative. Reopen the last commit.
     std::fs::write(cfg.state_dir.join("passes.new"), "{").unwrap();
     let relay = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
     assert_eq!(
         relay
-            .action(URL, sign(vec!["pass", "status"]))
+            .action(URL, sign(vec!["pass", "status"]), VISITOR)
             .await
             .unwrap()
             .1["status"],
         "revoked"
     );
-    assert!(relay.action(URL, record).await.is_err());
+    assert!(relay.action(URL, record, VISITOR).await.is_err());
     assert_eq!(
         relay
             .state
@@ -151,7 +161,9 @@ async fn a_full_pass_reports_no_slots_and_refuses_another_address() {
     let key = auth::Secret::generate();
     let sign = |args| key.auth(URL, "pass-control-v1", args);
     let terms = relay.terms().to_string();
-    let bought = relay.action(URL, sign(vec!["pass", "buy", &terms])).await;
+    let bought = relay
+        .action(URL, sign(vec!["pass", "buy", &terms]), VISITOR)
+        .await;
     assert_eq!(bought.unwrap().1["status"], "active");
     let fill = |first: String| {
         let mut state = relay.state.lock().unwrap();
@@ -164,18 +176,18 @@ async fn a_full_pass_reports_no_slots_and_refuses_another_address() {
     let record = sign(vec!["pass", "record", HOST]);
     fill("1.1.1.100".into());
     let (_, status) = relay
-        .action(URL, sign(vec!["pass", "status"]))
+        .action(URL, sign(vec!["pass", "status"]), VISITOR)
         .await
         .unwrap();
     assert_eq!(
         (&status["status"], &status["remaining"]),
         (&json!("active"), &json!(0))
     );
-    assert!(relay.action(URL, record.clone()).await.is_err());
+    assert!(relay.action(URL, record.clone(), VISITOR).await.is_err());
     // An address the full pass already holds is still acknowledged.
     fill(HOST.into());
     assert_eq!(
-        relay.action(URL, record).await.unwrap().1["status"],
+        relay.action(URL, record, VISITOR).await.unwrap().1["status"],
         "recorded"
     );
     drop(relay);
@@ -192,8 +204,8 @@ async fn uncertain_commit_withholds_invoice_on_retry() {
     let key = auth::Secret::generate();
     let terms = relay.terms().to_string();
     let buy = key.auth(URL, "pass-control-v1", vec!["pass", "buy", &terms]);
-    assert!(relay.action(URL, buy.clone()).await.is_err());
-    assert!(relay.action(URL, buy).await.is_err());
+    assert!(relay.action(URL, buy.clone(), VISITOR).await.is_err());
+    assert!(relay.action(URL, buy, VISITOR).await.is_err());
     drop(relay);
     std::fs::remove_dir_all(cfg.state_dir).unwrap();
 }
@@ -205,18 +217,18 @@ async fn startup_reconciles_before_reopening_sales_and_sales_off_keeps_paid_acce
     let other = auth::Secret::generate().public_hex();
     let paid = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
     assert_eq!(
-        paid.purchase(&pk, true).await.unwrap().1["reason"],
+        paid.purchase(&pk, true, VISITOR).await.unwrap().1["reason"],
         "sales-paused"
     );
     paid.reconcile_once().await.unwrap();
-    assert_eq!(paid.purchase(&pk, true).await.unwrap().0, 402);
+    assert_eq!(paid.purchase(&pk, true, VISITOR).await.unwrap().0, 402);
     drop(paid);
 
     cfg.sales_enabled = false;
     let paid = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
     assert_eq!(paid.offer().1["reason"], "sales-off");
     assert_eq!(
-        paid.purchase(&other, true).await.unwrap().1["reason"],
+        paid.purchase(&other, true, VISITOR).await.unwrap().1["reason"],
         "sales-off"
     );
     assert!(!paid.state.lock().unwrap().book.contains_key(&other));
