@@ -324,7 +324,7 @@ export function rollbackScopeText(scope) {
   return {
     restores,
     leaves,
-    verifiedMeans: 'Rolled back · verified means the covered settings and service units are back and the tools’ checks pass. It is not a complete reversal of a fresh install.',
+    verifiedMeans: 'Rolled back · verified means the covered settings and service units are back and every check that passed when the point was saved passes again. A check that already failed then can still fail. It is not a complete reversal of a fresh install.',
   };
 }
 
@@ -525,6 +525,16 @@ const rollbackLabels = {
 };
 const offered = ['recommend', 'interrupted', 'incomplete', 'refused', 'not_run', 'unreadable'];
 
+// The vault's journal of a server's last rollback, read as the outcome of the run it answers: only
+// when it put back the very point that run's goal is bound to.
+const journaled = {verified: 'verified', partial: 'partial', incomplete: 'incomplete'};
+export function journaledRollback(pointsView, goal) {
+  const last = pointsView?.rollback;
+  const bound = guidedGoalPoint(goal);
+  const state = journaled[last?.verdict?.kind];
+  return state && bound && last.name === bound ? {point: last.name, state, journaled: true} : undefined;
+}
+
 // The one-tap rollback card. `outcome` is the page's record of the latest rollback on this server
 // for the current work: {point, state, text, npmFailed}. Every rollback names a recorded point: the
 // interrupted or failed operation's own point, or the point the run's guided goal is bound to.
@@ -535,36 +545,35 @@ export function rollbackAssessment({task, session, pointsView, outcome, health, 
   const loaded = Boolean(pointsView) && pointsView.known !== false;
   const verified = (pointsView?.points ?? []).filter(point => point?.verified);
   const interrupted = pointsView?.interrupted;
-  const last = pointsView?.rollback;
+  // This page's record of the latest rollback, else the journal's when it answers this run.
+  const record = outcome ?? journaledRollback(pointsView, goal);
   let state;
   let name;
   let reason;
   let detail;
-  if (outcome?.state === 'pending') {
+  if (record?.state === 'pending') {
     state = 'pending';
-    name = outcome.point;
+    name = record.point;
     reason = 'Rolling back on the server. This page reads the result by itself; nothing else changes the server meanwhile.';
-    detail = outcome.text;
+    detail = record.text;
   } else if (interrupted) {
     state = 'interrupted';
     name = interrupted.point;
     reason = 'A rollback was interrupted before it finished. Finish it to leave the server in a known state.';
-  } else if (outcome?.state && rollbackLabels[outcome.state]) {
-    state = outcome.state;
-    name = outcome.point;
+  } else if (record?.state && rollbackLabels[record.state]) {
+    state = record.state;
+    name = record.point;
     reason = ({
-      verified: 'The covered settings and service units are back as they were saved, and the tools’ checks pass.',
-      partial: `The covered settings and service units are back and checked, but npm could not reinstall ${outcome.npmFailed?.length ? outcome.npmFailed.join(', ') : 'a recorded tool version'}.`,
+      verified: 'The covered settings and service units are back as they were saved, and every check that passed when the point was saved passes again.',
+      partial: `The covered settings and service units are back and checked, but npm could not reinstall ${record.npmFailed?.length ? record.npmFailed.join(', ') : 'a recorded tool version'}.`,
       incomplete: 'The rollback finished incomplete: its checks did not pass. The server is not verified healthy.',
       refused: 'The server refused the rollback, so it did not run.',
       not_run: 'The server was not reached, so the rollback did not run. Nothing was changed.',
       unreadable: 'The rollback’s result could not be read. The server’s restore points are read again before it can be retried.',
     })[state];
-    detail = state === 'verified' ? undefined : outcome.text;
-  } else if (last?.verdict?.kind === 'incomplete') {
-    state = 'incomplete';
-    name = last.name;
-    reason = 'The last rollback finished incomplete: its checks did not pass. The server is not verified healthy.';
+    // A verified rollback can leave a check failing that already failed when the point was saved.
+    const still = record.stillFailing?.length ? `Still failing, as when the point was saved: ${record.stillFailing.join(', ')}.` : undefined;
+    detail = ['verified', 'partial'].includes(state) ? still : record.text;
   } else if (boundName) {
     const check = taskVerification(task, checksPassed);
     const what = guidedGoalMode(goal) === 'manage' ? 'The tool upgrade' : 'The Standard AI Bundle setup';

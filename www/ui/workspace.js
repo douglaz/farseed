@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, latestBackup, newSnapshot, provenTools, restoreTools, rollbackAssessment, rollbackScopeText, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
+import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, restoreTools, rollbackAssessment, rollbackScopeText, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -243,6 +243,10 @@ function savedReading(reading) {
       .map(item => ({unit: item.unit, active: item.active === true, enabled: item.enabled === true})),
     failed_units: reading.failed_units.filter(name => typeof name === 'string').slice(0, 16)};
 }
+// What the full report of a server's latest guided run showed, kept for when only its summary is left.
+const runKey = task => `${task?.id ?? ''}|${task?.start_session ?? ''}`;
+const guidedRecord = record => typeof record?.key === 'string' && record.key.length <= 300 &&
+  ['passed', 'failed', 'unconfirmed', 'unavailable'].includes(record.kind);
 function readFleet(vault) {
   const fleet = emptyFleet();
   try {
@@ -258,7 +262,8 @@ function readFleet(vault) {
       fleet.known.set(name, {tools: Object.fromEntries(proven),
         ...(validBackupStamp(entry?.backup) && {backup: entry.backup}),
         ...(['direct', 'relay'].includes(entry?.route) && {route: entry.route}),
-        ...(savedReading(entry?.health) && {health: savedReading(entry.health)})});
+        ...(savedReading(entry?.health) && {health: savedReading(entry.health)}),
+        ...(guidedRecord(entry?.guided) && {guided: {key: entry.guided.key, kind: entry.guided.kind}})});
     }
   } catch { /* Unreadable or refused storage starts empty. */ }
   return fleet;
@@ -340,7 +345,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const approveDialog = id('m11-approve');
   let approval;
 
-  // Guided Standard AI Bundle card and One-tap rollback cards (created in JS so index.html stays untouched).
+  // The guided bundle card and the one-tap rollback cards.
   const rollbackCard = document.createElement('section');
   rollbackCard.id = 'rollback-card';
   rollbackCard.className = 'step rollback-card';
@@ -467,7 +472,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const tools = Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how]));
       // A reading from before a service was proven cannot say whether it runs: it is read again.
       const health = Object.entries(tools).some(([id, how]) => how === 'service' && known(name).tools[id] !== 'service') ? undefined : known(name).health;
-      const entry = {tools, ...(backup && {backup}), ...(route && {route}), ...(health && {health})};
+      const run = full.find(task => task.verdict && isGuidedGoal(task.goal));
+      const guided = run ? {key: runKey(run), kind: taskVerification(run, checksPassed).kind} : known(name).guided;
+      const entry = {tools, ...(backup && {backup}), ...(route && {route}), ...(health && {health}), ...(guided && {guided})};
       if (JSON.stringify(entry) === JSON.stringify(known(name))) continue;
       changed = true;
       fleet.known.set(name, entry);
@@ -1712,17 +1719,23 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const verdict = outcome.verdict?.kind;
       entry.state = failed || !['verified', 'partial'].includes(verdict) ? 'incomplete' : verdict;
       entry.npmFailed = (outcome.npm ?? []).filter(item => item?.installed === false).map(item => `${item.package}@${item.version}`);
+      entry.stillFailing = (outcome.checks ?? []).filter(check => !check.required && !check.passed).map(check => check.command);
     } else entry.state = outcome.kind === 'refused' ? 'refused' : 'unreadable';
     rollbackOutcomes.set(name, entry);
   }
-  // A rollback whose result stayed unknown settles once the list was read again and no step is open.
-  function settlePendingRollback(name) {
+  // A pending rollback settles only on a fresh view of the vault with no step open: by the journal's
+  // result when the journal changed for this point since the rollback began, else as unknown. A
+  // reply without a view leaves it pending, so an older list never stands in for a read-back.
+  function settlePendingRollback(name, view) {
     const entry = rollbackOutcomes.get(name);
-    const saved = points.get(name);
-    if (entry?.state !== 'pending' || !entry.reason || !saved || saved.unsettled || saved.relist || pointsBusy(name)) return;
-    rollbackOutcomes.set(name, {...entry, state: 'unreadable',
+    if (entry?.state !== 'pending' || !view || view.unsettled || view.relist || pointsBusy(name)) return;
+    const last = view.rollback;
+    const state = last?.name === entry.point && JSON.stringify(last) !== entry.before
+      ? {verified: 'verified', partial: 'partial', incomplete: 'incomplete'}[last.verdict?.kind] : undefined;
+    rollbackOutcomes.set(name, state ? {...entry, state, text: undefined} : {...entry, state: 'unreadable',
       text: 'The rollback’s result is unknown. The restore points were read again and no step is left open. Check the server’s health, then roll back again if needed.'});
   }
+  const journalNow = name => JSON.stringify(points.get(name)?.rollback ?? null);
   function settlePoints(name, data, asked) {
     const running = approval?.state === 'running' && approval.run === data.request ? approval : undefined;
     // A rollback's own reply, or the read-back of a rollback whose reply never came.
@@ -1776,7 +1789,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (rollbackPoint) {
       rollbackOutcomes.set(name, data.settled === 'not_run'
         ? {point: rollbackPoint, state: 'not_run', text, task: taskKey(name)}
-        : {point: rollbackPoint, state: 'pending', reason: data.settled ?? 'error', text, task: taskKey(name)});
+        : {point: rollbackPoint, state: 'pending', reason: data.settled ?? 'error', text, task: taskKey(name),
+          before: rollbackOutcomes.get(name)?.before ?? journalNow(name)});
     }
   }
   function receivePoints(data) {
@@ -1791,7 +1805,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           : {...approval, state: 'failed', error: typeof data.error === 'string' && data.error.length < 240 ? data.error : 'This step could not be prepared.'};
       }
     } else if (asked.kind !== 'view') settlePoints(asked.machine, data, asked.kind);
-    settlePendingRollback(asked.machine);
+    settlePendingRollback(asked.machine, data.view && typeof data.view === 'object' ? data.view : undefined);
     pumpPoints();
     render();
   }
@@ -1842,7 +1856,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       return;
     }
     approval = {...approval, state: 'running', run: askPoints(approval.machine, {kind: 'run', step: approval.step}, 'run')};
-    if (approval.kind === 'restore') rollbackOutcomes.set(approval.machine, {point: approval.name, state: 'pending', task: taskKey(approval.machine)});
+    if (approval.kind === 'restore') {
+      rollbackOutcomes.set(approval.machine, {point: approval.name, state: 'pending', task: taskKey(approval.machine), before: journalNow(approval.machine)});
+    }
     render();
   });
   id('m11-approve-skip').addEventListener('click', () => {
@@ -1866,11 +1882,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     return healthStatus(savedStatus(name), healthView(name));
   }
 
+  // The latest rollback for a server's current work: this page's record, or the vault's journal
+  // when it answers that run.
+  const currentGoal = name => {
+    const {session, task} = work(name);
+    return session?.goal?.text ?? (task ?? target(name)?.latest_work)?.goal;
+  };
+  const rollbackState = name => (rollbackFor(name) ?? journaledRollback(points.get(name), currentGoal(name)))?.state;
   function hasRollbackProblem(name) {
-    const saved = points.get(name);
-    const state = rollbackFor(name)?.state;
-    return Boolean(['pending', 'incomplete', 'unreadable'].includes(state) || saved?.interrupted ||
-      (state !== 'verified' && saved?.rollback?.verdict?.kind === 'incomplete'));
+    return ['pending', 'incomplete', 'unreadable'].includes(rollbackState(name)) || Boolean(points.get(name)?.interrupted);
   }
 
   function savedStatus(name) {
@@ -1881,16 +1901,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (session && !verdict) return ['Working', 'rec'];
     if (hasRollbackProblem(name)) return ['Needs attention', 'warn'];
     // A verified rollback answers the work before it: that work's failed checks no longer stand.
-    if (rollbackFor(name)?.state === 'verified') return ['Rolled back · verified', 'ok'];
+    if (rollbackState(name) === 'verified') return ['Rolled back · verified', 'ok'];
     const finished = task?.verdict ? task : target(name)?.latest_work;
     const check = taskVerification(finished, checksPassed);
     if (states(name).some(tool => tool.how === 'failed') || check.failedChecks.length || check.kind === 'unconfirmed') {
       return ['Needs attention', 'warn'];
     }
-    // A guided run without its check results is healthy only if each tool it selected is proven.
+    // A guided run whose report is now a summary is healthy only if this phone saw that very run's
+    // full report pass every decisive check of each tool it selected.
     if (check.guided && check.kind === 'unavailable') {
-      const proven = states(name).filter(tool => tool.how === 'service' || tool.how === 'cli').map(tool => tool.id);
-      if (guidedGoalTools(finished.goal).some(tool => !proven.includes(tool))) return ['Needs attention', 'warn'];
+      const record = known(name).guided;
+      if (record?.key !== runKey(finished) || record.kind !== 'passed') return ['Needs attention', 'warn'];
     }
     if (verdict?.startsWith('Delivered (') && !snapshotFinding(task)) return ['Healthy', 'ok'];
     if (verdict) return ['Needs attention', 'warn'];
@@ -2073,7 +2094,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (maintenance) return needsRepair ? repair : health;
   }
 
-  // The guided picks: the default mobile assistant first, every other recipe tool one tap away.
+  // Show the default tool first.
   function renderPicks(parent, ids, onChange) {
     const picks = appendText(parent, 'div', '');
     picks.className = 'guided-picks';
