@@ -403,21 +403,79 @@ fn a_restore_never_brings_back_a_key_a_reinstall_retired() {
             block_on(vault.check_host_key("home-lab", system, key)).is_ok()
         };
         assert!(!admitted(&mut vault, &retired));
-        // A new address with the retired key does not bring it back, and a fresh key does.
-        let mut target = vault.poc_target("home-lab").unwrap().clone();
-        target.host = "192.0.2.50".into();
-        let _ = block_on(vault.repair(target.clone()));
+        // No pairing code does: not with the retired key, a new address or a new key.
+        for pin in [retired.clone(), fingerprint(6)] {
+            let mut target = vault.poc_target("home-lab").unwrap().clone();
+            (target.host, target.pin) = ("192.0.2.50".into(), pin);
+            let _ = block_on(vault.repair(target));
+            assert!(!resolves(&vault, "home-lab"));
+        }
+        // The keys the reinstall itself read do, and never the retired one among them.
+        block_on(vault.observe_host_pin(read_at_reinstall(std::slice::from_ref(&retired))))
+            .unwrap();
         assert!(!resolves(&vault, "home-lab"));
-        target.pin = fingerprint(6);
-        block_on(vault.repair(target.clone())).unwrap();
-        assert!(resolves(&vault, "home-lab"));
-        assert!(admitted(&mut vault, &fingerprint(6)));
-        target.pin = retired.clone();
-        assert!(block_on(vault.repair(target)).is_err());
-        let mut vault = again(&vault);
-        assert!(resolves(&vault, "home-lab"));
-        assert!(admitted(&mut vault, &fingerprint(6)));
-        assert!(!admitted(&mut vault, &retired));
+        block_on(vault.observe_host_pin(read_at_reinstall(&[fingerprint(6)]))).unwrap();
+        let next = again(&vault);
+        for mut vault in [vault, next] {
+            assert!(resolves(&vault, "home-lab"));
+            assert!(admitted(&mut vault, &fingerprint(6)));
+            assert!(!admitted(&mut vault, &retired));
+        }
+    }
+}
+
+/// The new installed keys as the reinstall's own job read them.
+fn read_at_reinstall(keys: &[String]) -> crate::pins::Event {
+    crate::pins::Event::ReadyToReset {
+        machine: "home-lab".into(),
+        keys: keys.to_vec(),
+    }
+}
+
+/// The saved server names a key it is held to: after a reinstall's new keys are recorded, its
+/// next contact, its server list and a vault restored from it all use them.
+#[test]
+fn a_reinstalls_new_keys_are_the_saved_ones_here_and_in_a_restored_vault() {
+    let introduction = |store: &Store<MemoryStorage>, keys: &[String]| {
+        let identity = store.poc_targets["home-lab"].machine_identity();
+        crate::pins::Event::Attest {
+            machine: "home-lab".into(),
+            per: crate::pins::Per::Machine,
+            keys: keys.to_vec(),
+            author: store.planted_sender(identity).unwrap(),
+        }
+    };
+    let new = [fingerprint(6), fingerprint(7), fingerprint(8)];
+    for introduced in [false, true] {
+        let (mut store, _, _) = original();
+        let before = store.poc_target("home-lab").unwrap().clone();
+        reinstall(&mut store, "home-lab");
+        let event = if introduced {
+            introduction(&store, &new)
+        } else {
+            read_at_reinstall(&new)
+        };
+        block_on(store.observe_host_pin(event)).unwrap();
+        let reopened = block_on(unlock(
+            MemoryStorage::with_files(store.storage.files()),
+            &Fixed,
+            pass(),
+        ));
+        let (first, second) = (again(&store), again(&again(&store)));
+        for mut vault in [store, reopened.unwrap(), first, second] {
+            crate::poc::targets::resolve(&vault, "home-lab").unwrap();
+            let expected = TargetRecord {
+                pin: new[0].clone(),
+                ..before.clone()
+            };
+            assert_eq!(vault.poc_target("home-lab"), Some(&expected));
+            let system = crate::pins::System::Installed;
+            for key in &new {
+                block_on(vault.check_host_key("home-lab", system, key)).unwrap();
+            }
+            let old = vault.check_host_key("home-lab", system, &before.pin);
+            assert!(block_on(old).is_err());
+        }
     }
 }
 
@@ -437,15 +495,10 @@ fn a_new_pairing_is_the_operators_word_and_no_reinstall() {
             assert_eq!(vault.poc_target("home-lab"), Some(&target));
         }
     }
-    // A dispatched reinstall ends every key this installation was seen with.
+    // A dispatched reinstall ends every key this installation was paired with.
     reinstall(&mut store, "home-lab");
     for pin in [fingerprint(6), first.pin.clone()] {
-        let target = TargetRecord {
-            pin,
-            host: "192.0.2.50".into(),
-            ..first.clone()
-        };
-        let _ = block_on(store.repair(target));
+        block_on(store.observe_host_pin(read_at_reinstall(&[pin]))).unwrap();
         assert!(crate::poc::targets::resolve(&store, "home-lab").is_err());
     }
 }

@@ -1,5 +1,6 @@
 use super::*;
 use base64::Engine;
+use serde_json::json;
 
 fn pin(byte: u8) -> String {
     let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode([byte; 32]);
@@ -20,21 +21,47 @@ fn installed(book: &Book, key: u8) -> Result<(), Halt> {
 }
 
 fn paired(book: &Book, key: u8) -> Book {
-    book.paired("a", &identity(0), &pin(key), Route::Operator)
+    book.operator("a", &identity(0), &pin(key), Route::Operator)
+}
+
+fn step(book: &Book, event: &Event) -> Book {
+    // The planted sender's key is the machine's index, twice the length of a fingerprint's byte.
+    let planted = |identity: &Identity| Some(format!("{:064x}", identity.index));
+    book.step(lean::current_params(), event, true, &planted)
         .unwrap()
+}
+
+fn ready(keys: &[u8]) -> Event {
+    Event::ReadyToReset {
+        machine: "a".into(),
+        keys: keys.iter().map(|key| pin(*key)).collect(),
+    }
+}
+
+fn introduced(keys: &[u8]) -> Event {
+    Event::Attest {
+        machine: "a".into(),
+        per: Per::Machine,
+        keys: keys.iter().map(|key| pin(*key)).collect(),
+        author: format!("{:064x}", 0),
+    }
 }
 
 fn published(book: &Book, keys: &[u8]) -> Book {
     let keys = keys.iter().map(|key| pin(*key)).collect();
-    book.published("a", &identity(0), keys).unwrap()
+    book.published("a", &identity(0), &[keys])
+}
+
+fn vendor() -> Option<Vendor> {
+    Some(Vendor {
+        origin: "https://provider.invalid".into(),
+        vm_id: 11,
+    })
 }
 
 fn restored(book: &Book, key: u8) -> Book {
-    let vendor = Vendor {
-        origin: "https://provider.invalid".into(),
-        vm_id: 11,
-    };
-    let history = book.history("a", Some(vendor)).unwrap();
+    let rented = book.paired.is_empty().then(vendor).flatten();
+    let history = book.history("a", rented).unwrap();
     Book::default()
         .restored("a", &identity(0), &pin(key), Some(&history))
         .unwrap()
@@ -65,16 +92,64 @@ fn the_operators_word_replaces_a_pin_and_may_go_back_to_an_earlier_one() {
     assert_eq!(installed(&back, 2), Err(Halt::Mismatch));
     // No pairing is a reinstall, and what was replaced is still known.
     let history = back.history("a", None).unwrap();
-    assert_eq!((history.installation, history.pins.len()), (0, 1));
-    assert_eq!(history.observations, [[[pin(2)], [pin(1)]]]);
+    assert_eq!(history.installation, 0);
+    let keys: Vec<_> = history.pins.iter().map(|held| &held.keys[..]).collect();
+    assert_eq!(keys, [[pin(1)], [pin(2)]]);
+    // The model was told nothing of it.
+    assert!(history.observations.is_empty() && !history.managed);
+    assert_eq!(back.knowledge, lean::init());
+}
+
+/// `ARC-43`, `CHN-R7`: an operator's pairing stands outside the model, which has no such source.
+/// Whatever the model first says of the machine neither joins nor replaces the operator's pin, and
+/// from then on no pairing changes anything.
+#[test]
+fn an_operators_pin_and_the_models_never_stand_in_for_each_other() {
+    let book = paired(&Book::default(), 1);
+    let whole = Event::Published {
+        machine: "a".into(),
+        per: Per::Machine,
+        keys: vec![pin(4), pin(5), pin(6)],
+    };
+    for event in [ready(&[4]), introduced(&[4]), whole] {
+        let after = step(&book, &event);
+        assert!(book.durably_differs(&after), "{event:?}");
+        assert!(after.managed("a") && after.model_pin("a").is_none());
+        assert_eq!(installed(&after, 1), Ok(()));
+        assert_eq!(installed(&after, 4), Err(Halt::Mismatch));
+        assert!(!after.durably_differs(&paired(&after, 4)));
+        assert_eq!(installed(&restored(&after, 1), 1), Ok(()));
+        // Its reinstall opens the first contact the model decides, and the old key is not fresh.
+        let reset = after.reinstalling("a", &identity(0));
+        for old in [ready(&[1]), introduced(&[1, 7])] {
+            assert!(step(&reset, &old).model_pin("a").is_none());
+        }
+        assert_eq!(installed(&step(&reset, &ready(&[7])), 7), Ok(()));
+    }
+    // A stranger's introduction says nothing about the machine.
+    let Event::Attest { keys, per, .. } = introduced(&[4]) else {
+        unreachable!()
+    };
+    let stranger = Event::Attest {
+        machine: "a".into(),
+        per,
+        keys,
+        author: "ab".repeat(32),
+    };
+    assert!(!book.durably_differs(&step(&book, &stranger)));
+    // A handshake is checked and tells the model nothing.
+    let connect = Event::Connect {
+        machine: "a".into(),
+        system: System::Installed,
+        key: pin(1),
+    };
+    assert_eq!(step(&book, &connect).knowledge, lean::init());
 }
 
 #[test]
 fn a_name_approved_again_is_another_machine() {
     let old = paired(&Book::default(), 1);
-    let new = old
-        .paired("a", &identity(1), &pin(2), Route::Operator)
-        .unwrap();
+    let new = old.operator("a", &identity(1), &pin(2), Route::Operator);
     assert_eq!(installed(&new, 1), Err(Halt::Mismatch));
     assert_eq!(installed(&new, 2), Ok(()));
     let mut waiting = old.clone();
@@ -92,8 +167,10 @@ fn a_rental_is_held_to_its_whole_published_set_or_to_nothing() {
     }
     assert!(whole.retrieved("a", &names([1, 2, 3])));
     assert!(!whole.retrieved("a", &names([1, 2, 4])));
-    // The stored target that follows names one of them and changes nothing.
-    assert!(!whole.durably_differs(&paired(&whole, 1)));
+    // No pairing changes it, to one of its own keys or to another.
+    for key in [1, 4] {
+        assert!(!whole.durably_differs(&paired(&whole, key)));
+    }
     assert_eq!(
         whole.history("a", None).unwrap().pins[0].route,
         Route::LnvpsRetrieve
@@ -113,46 +190,39 @@ fn a_rental_is_held_to_its_whole_published_set_or_to_nothing() {
     assert!(whole.durably_differs(&changed));
     assert_eq!(installed(&changed, 4), Err(Halt::Mismatch));
     assert!(!changed.retrieved("a", &names([1, 2, 3])));
-    let mut withdrawn = whole.clone();
-    withdrawn.withdraw("a");
-    assert_eq!(installed(&withdrawn, 1), Err(Halt::NoPin));
+    assert_eq!(installed(&changed, 1), Ok(()));
+    // Readings that no complete set could hold leave nothing to wait for.
+    let hopeless = published(&published(&Book::default(), &[1, 2]), &[3, 4]);
+    assert_eq!(hopeless.hold("a", &pin(1)), Some(Hold::Contradicted));
 }
 
 #[test]
 fn a_destructive_reset_ends_the_old_pin_and_its_replacement_must_be_fresh() {
     let book = paired(&paired(&Book::default(), 1), 2);
-    let reset = book.reinstalling("a", &identity(0)).unwrap();
+    let reset = book.reinstalling("a", &identity(0));
     assert!(book.durably_differs(&reset));
-    let read = |key| Event::ReadyToReset {
-        machine: "a".into(),
-        keys: vec![pin(key)],
-    };
-    let step = |event| reset.step(lean::current_params(), &event, true, &|_| None);
     for retired in 1..=2 {
         assert_eq!(installed(&reset, retired), Err(Halt::NoPin));
         assert_eq!(reset.hold("a", &pin(retired)), Some(Hold::Retired));
-        let again = step(read(retired)).unwrap();
+        let again = step(&reset, &ready(&[retired]));
         assert_eq!(installed(&again, retired), Err(Halt::NoPin));
-        let again = paired(&reset, retired);
-        assert_eq!(installed(&again, retired), Err(Halt::NoPin));
-        assert!(
-            !reset.durably_differs(&again),
-            "refused, and left as it was"
-        );
-        let later = paired(&paired(&reset, 3), retired);
-        assert_eq!(installed(&later, retired), Err(Halt::Mismatch));
-        assert_eq!(installed(&later, 3), Ok(()));
+        assert!(!reset.durably_differs(&again), "refused, and left so");
     }
-    assert_eq!(installed(&step(read(3)).unwrap(), 3), Ok(()));
-    assert_eq!(installed(&paired(&reset, 3), 3), Ok(()));
+    let new = step(&reset, &ready(&[3]));
+    assert_eq!(installed(&new, 3), Ok(()));
+    // No pairing takes part, with an old key or a new one, before the new pin or after.
+    for key in 1..=4 {
+        assert!(!reset.durably_differs(&paired(&reset, key)));
+        assert!(!new.durably_differs(&paired(&new, key)));
+    }
 }
 
 #[test]
 fn a_restore_keeps_routes_installations_and_readings() {
     let whole = published(&Book::default(), &[1, 2, 3]);
     let operator = paired(&Book::default(), 1);
-    let retired = operator.reinstalling("a", &identity(0)).unwrap();
-    let fresh = paired(&retired, 4);
+    let retired = operator.reinstalling("a", &identity(0));
+    let fresh = step(&retired, &ready(&[4, 5]));
     let partial = published(&Book::default(), &[1, 2]);
     for (book, key, hold) in [
         (&whole, 1, Some(Hold::Unverified)),
@@ -160,17 +230,18 @@ fn a_restore_keeps_routes_installations_and_readings() {
         (&operator, 1, None),
         (&retired, 1, Some(Hold::Retired)),
         (&fresh, 4, None),
+        (&fresh, 5, None),
         (&partial, 1, Some(Hold::Unpublished)),
     ] {
         let once = restored(book, key);
         let twice = restored(&once, key);
         for back in [&once, &twice] {
             assert_eq!(back.hold("a", &pin(key)), hold);
-            assert_eq!(back.history("a", None), book.history("a", None));
+            assert_eq!(back.history("a", vendor()), book.history("a", vendor()));
         }
     }
     // The key a reinstall ended stays refused after the restore.
-    let again = paired(&restored(&fresh, 4), 1);
+    let again = step(&paired(&restored(&fresh, 4), 1), &ready(&[1]));
     assert_eq!(installed(&again, 1), Err(Halt::Mismatch));
     assert_eq!(installed(&again, 4), Ok(()));
     // A list that records none of it is its operator's word for the one key it names.
@@ -180,23 +251,79 @@ fn a_restore_keeps_routes_installations_and_readings() {
     assert_eq!(installed(&legacy, 1), Ok(()));
     let history = legacy.history("a", None).unwrap();
     assert_eq!(history.pins[0].route, Route::Unrecorded);
+    assert_eq!(installed(&paired(&legacy, 2), 2), Ok(()), "never managed");
+}
+
+/// Every history a book can write is one a restore accepts and comes back to, whatever happened in
+/// whichever order; and nothing in it lets a pairing in where the original refused one.
+#[test]
+fn every_history_a_book_writes_is_restored_to_itself() {
+    type Move = fn(&Book) -> Book;
+    let moves: [Move; 11] = [
+        |b| published(b, &[]),
+        |b| published(b, &[1, 2]),
+        |b| published(b, &[2, 3]),
+        |b| published(b, &[1, 2, 3]),
+        |b| published(b, &[4, 5, 6]),
+        |b| step(b, &ready(&[1, 9])),
+        |b| step(b, &ready(&[4])),
+        |b| step(b, &introduced(&[7, 8])),
+        |b| b.reinstalling("a", &identity(0)),
+        |b| paired(b, 1),
+        |b| paired(b, 4),
+    ];
+    let mut start = Book::default();
+    start.enroll("a", &identity(0));
+    let (mut level, mut tried) = (vec![start], 0);
+    for _ in 0..4 {
+        let next: Vec<Book> = level
+            .iter()
+            .flat_map(|book| moves.iter().map(|apply| apply(book)))
+            .collect();
+        for book in &next {
+            let rented = book.paired.is_empty().then(vendor).flatten();
+            let history = book.history("a", rented).unwrap();
+            let Some(held) = history.active().map(|pin| pin.keys[0].clone()) else {
+                if history.vendor.is_none() && history.installation == 0 {
+                    continue;
+                }
+                assert_eq!(history.validate(&pin(1)), Ok(()), "{history:?}");
+                continue;
+            };
+            let rental = book.rental("a");
+            if rental && history.vendor.is_none() {
+                assert!(history.validate(&held).is_err(), "nobody to confirm it");
+                continue;
+            }
+            assert_eq!(history.validate(&held), Ok(()), "{history:?}");
+            let back = Book::default()
+                .restored("a", &identity(0), &held, Some(&history))
+                .unwrap();
+            for key in 1..=9 {
+                let expected = if rental {
+                    Err(Halt::NoPin)
+                } else {
+                    installed(book, key)
+                };
+                assert_eq!(installed(&back, key), expected, "{history:?}");
+            }
+            tried += 1;
+        }
+        level = next;
+    }
+    assert!(tried > 5_000, "{tried}");
 }
 
 #[test]
 fn a_history_no_book_could_have_written_is_refused() {
     let whole = published(&Book::default(), &[1, 2, 3]);
-    let vendor = Some(Vendor {
-        origin: "https://provider.invalid".into(),
-        vm_id: 11,
-    });
-    let good = paired(&whole.reinstalling("a", &identity(0)).unwrap(), 4)
-        .history("a", vendor.clone())
-        .unwrap();
+    let reset = whole.reinstalling("a", &identity(0));
+    let good = step(&reset, &ready(&[4])).history("a", vendor()).unwrap();
     assert_eq!(good.validate(&pin(4)), Ok(()));
     assert!(good.adoptable(&pin(4)));
     assert!(good.validate(&pin(1)).is_err(), "not the active key");
     assert!(!good.adoptable(&pin(1)));
-    let edits: [fn(&mut History); 8] = [
+    let edits: [fn(&mut History); 16] = [
         |h| h.installation = 0,
         |h| h.installation = u64::MAX,
         |h| h.pins.reverse(),
@@ -205,6 +332,22 @@ fn a_history_no_book_could_have_written_is_refused() {
         |h| h.pins[0].keys[0].push('='),
         |h| h.pins[1].keys.truncate(2),
         |h| h.observations.truncate(1),
+        |h| h.managed = false,
+        // Pins the model would not have made: of a retired key, of two families, of another set,
+        // beside a contradiction, or beside an operator's.
+        |h| h.pins[0].keys.push(pin(1)),
+        |h| h.pins[0].route = Route::LnvpsRetrieve,
+        |h| h.pins[0].route = Route::Operator,
+        |h| h.pins[1].keys[2] = pin(9),
+        |h| h.observations[1].insert(0, vec![pin(1), pin(2)]),
+        |h| h.observations[1].push(vec![pin(9)]),
+        |h| {
+            h.pins.push(HeldPin {
+                route: Route::Operator,
+                keys: vec![pin(8)],
+                installation: 0,
+            });
+        },
     ];
     for (at, edit) in edits.iter().enumerate() {
         let mut bad = good.clone();
@@ -215,10 +358,17 @@ fn a_history_no_book_could_have_written_is_refused() {
     }
     // A rental nobody can ask about would be held for ever.
     assert!(whole.history("a", None).unwrap().validate(&pin(1)).is_err());
-    let rental = whole.history("a", vendor.clone()).unwrap();
+    let rental = whole.history("a", vendor()).unwrap();
     assert!(rental.validate(&pin(1)).is_ok() && rental.adoptable(&pin(1)));
-    let changed = published(&whole, &[1, 2, 4]).history("a", vendor).unwrap();
+    let changed = published(&whole, &[1, 2, 4]);
+    let changed = changed.history("a", vendor()).unwrap();
     assert!(changed.validate(&pin(1)).is_ok() && !changed.adoptable(&pin(1)));
+    let none = Book::default().published("a", &identity(0), &[]);
+    let none = none.history("a", None).unwrap();
+    assert!(
+        none.validate(&pin(1)).is_err(),
+        "nobody to ask for its keys"
+    );
 }
 
 #[test]
@@ -304,12 +454,8 @@ fn a_record_or_history_with_a_member_too_many_or_too_few_is_not_read() {
             assert_eq!(read.is_ok(), free, "{name}: {event:?}");
         }
     }
-    let vendor = Vendor {
-        origin: "https://provider.invalid".into(),
-        vm_id: 11,
-    };
     let book = published(&Book::default(), &[1, 2, 3]);
-    let good = json!(book.history("a", Some(vendor)).unwrap());
+    let good = json!(book.history("a", vendor()).unwrap());
     assert!(serde_json::from_value::<History>(good.clone()).is_ok());
     for path in ["", "/pins/0", "/vendor"] {
         let names: Vec<_> = good

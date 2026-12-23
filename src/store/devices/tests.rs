@@ -95,6 +95,87 @@ fn a_repair_replaces_only_the_connection_and_survives_a_reload() {
     assert!(block_on(store.repair(unknown)).is_err());
 }
 
+/// Everything the pin model can be told of a server's own keys.
+fn managing(store: &Store<MemoryStorage>) -> Vec<crate::pins::Event> {
+    use crate::pins::{Event as Seen, Per, System};
+    let machine = || "machine-a".to_string();
+    let keys = vec![pin(5), pin(6), pin(7)];
+    let author = store
+        .planted_sender(store.poc_targets["machine-a"].machine_identity())
+        .unwrap();
+    vec![
+        Seen::Published {
+            machine: machine(),
+            per: Per::Machine,
+            keys: keys.clone(),
+        },
+        Seen::Attest {
+            machine: machine(),
+            per: Per::Machine,
+            keys: keys.clone(),
+            author,
+        },
+        Seen::ReadyToReset {
+            machine: machine(),
+            keys: keys.clone(),
+        },
+        Seen::RescueLast {
+            machine: machine(),
+            keys: Some(keys),
+        },
+        Seen::Reset {
+            machine: machine(),
+            into: System::Rescue,
+        },
+        Seen::Reset {
+            machine: machine(),
+            into: System::Installed,
+        },
+        Seen::Reinstall { machine: machine() },
+    ]
+}
+
+/// `CHN-R7`, `ARC-43`: once anything but its operator's pairing has spoken for a server's keys, a
+/// pairing code changes none of them, now, after a reload, or in a restored vault.
+#[test]
+fn a_repair_never_replaces_the_keys_of_a_server_the_pin_model_manages() {
+    use crate::pins::System;
+    for at in 0..managing(&paired()).len() {
+        let mut store = paired();
+        let event = managing(&store).swap_remove(at);
+        block_on(store.observe_host_pin(event.clone())).unwrap();
+        for mut vault in [reopen(&store).unwrap(), store] {
+            let before = vault.host_pins().clone();
+            for byte in [4, 5] {
+                let why = block_on(vault.repair(target("192.0.2.7", byte))).unwrap_err();
+                assert_eq!(why, MANAGED_KEYS, "{event:?}");
+            }
+            // As an earlier build journaled one: it opens, and the keys are the same.
+            block_on(vault.commit(&Event::Devices(Record::Repair {
+                machine: "machine-a".into(),
+                previous: pin(3),
+                target: target("192.0.2.7", 4),
+            })))
+            .unwrap();
+            let reopened = reopen(&vault).unwrap();
+            assert!(!before.durably_differs(reopened.host_pins()), "{event:?}");
+            for byte in 3..=7 {
+                let check = |book: &crate::pins::Book| {
+                    book.check("machine-a", System::Installed, &pin(byte))
+                };
+                assert_eq!(check(reopened.host_pins()), check(&before), "{event:?}");
+            }
+        }
+    }
+    // One that only its operator ever paired is paired again side by side, again and again.
+    let mut store = paired();
+    for byte in [4, 3, 5] {
+        block_on(store.repair(target("192.0.2.7", byte))).unwrap();
+        store = reopen(&store).unwrap();
+        crate::poc::targets::resolve(&store, "machine-a").unwrap();
+    }
+}
+
 #[test]
 fn a_repair_waits_for_open_work_on_the_server() {
     let mut store = paired();

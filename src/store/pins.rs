@@ -45,14 +45,27 @@ impl<S: Storage> Store<S> {
         self.authority.ordinary()?;
         let next = self.pins_after(&event, true)?;
         if self.pins.durably_differs(&next) {
-            self.commit(&Event::HostPin(event)).await?;
+            self.commit(&Event::HostPin(event.clone())).await?;
         }
-        self.pins = next;
+        self.hold_to(event.machine(), next);
         Ok(())
     }
 
+    /// Takes `book`, whose last change was `machine`'s. A saved server names one fingerprint of the
+    /// set the model holds it to: where the model came to hold another set, its first key, Ed25519,
+    /// becomes the saved one, for the next contact and the next server list alike.
+    pub(super) fn hold_to(&mut self, machine: &str, book: Book) {
+        if let Some(keys) = book.model_pin(machine)
+            && let Some(saved) = self.poc_targets.get_mut(machine)
+        {
+            saved.hold_to(&keys);
+        }
+        self.pins = book;
+    }
+
     pub(super) fn replay_host_pin(&mut self, event: &pins::Event) -> Result<(), String> {
-        self.pins = self.pins_after(event, true)?;
+        let next = self.pins_after(event, true)?;
+        self.hold_to(event.machine(), next);
         Ok(())
     }
 

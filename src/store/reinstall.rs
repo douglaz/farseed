@@ -433,7 +433,7 @@ impl<S: Storage> Store<S> {
         };
         let approved = self.dispatch.approved_entries.get(entry);
         let approved = approved.ok_or("dedicated reset names no approved entry")?;
-        self.pins.reinstalling(entry, &approved.approved.identity)
+        Ok(self.pins.reinstalling(entry, &approved.approved.identity))
     }
     pub fn reinstall_approvals(&self) -> Value {
         self.reinstall_view(true).into()

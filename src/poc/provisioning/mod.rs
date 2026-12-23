@@ -11,8 +11,8 @@ use zeroize::Zeroizing;
 
 mod lnvps;
 pub use lnvps::Account;
-pub(crate) use lnvps::KEY_WAIT;
 pub(crate) use lnvps::{AccountRecord, AccountSource};
+pub(crate) use lnvps::{KEY_WAIT, PublishedKeys};
 pub(crate) const EMAIL_REQUIRED: &str = lnvps::EMAIL_REQUIRED;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -310,8 +310,8 @@ impl Vendor {
             Self::Lnvps => lnvps::published_pin(vm),
         }
     }
-    /// The published host-key set, in Ed25519, RSA and ECDSA order.
-    pub(crate) fn published_keys(self, vm: &Value) -> Vec<String> {
+    /// Every host key a status publishes, and the complete set where it is one.
+    pub(crate) fn published_keys(self, vm: &Value) -> PublishedKeys {
         match self {
             Self::Lnvps => lnvps::published_keys(vm),
         }

@@ -103,17 +103,22 @@ fn a_set_that_is_not_three_valid_keys_never_becomes_a_server() {
     }
 }
 
-#[test]
-fn an_earlier_builds_handoff_on_an_incomplete_set_opens_and_is_not_contacted() {
-    let (mut store, api) = paid_wait();
-    let whole = fixtures::publications(false);
-    for keys in [json!([whole[0]]), json!([whole[0], whole[1]])] {
-        saved_by_earlier_build(&mut store, with_keys(&api, keys));
+/// A rental as an earlier build handed it off, on what these statuses published.
+pub(super) fn earlier_rental(statuses: &[Value]) -> (Store<MemoryStorage>, Fixture) {
+    let (mut store, api) = paid_wait_unpublished();
+    for keys in statuses {
+        saved_by_earlier_build(&mut store, with_keys(&api, keys.clone()));
         store = reopen(&store);
     }
     let target = handoff(store.procurement.as_ref().unwrap());
     saved_by_earlier_build(&mut store, target);
-    let mut store = reopen(&store);
+    (reopen(&store), api)
+}
+
+#[test]
+fn an_earlier_builds_handoff_on_an_incomplete_set_opens_and_is_not_contacted() {
+    let whole = fixtures::publications(false);
+    let (mut store, api) = earlier_rental(&[json!([whole[0]]), json!([whole[0], whole[1]])]);
     assert!(store.poc_target(MACHINE).is_some());
     assert!(held(&store));
     assert!(!admits(&store));
@@ -148,6 +153,83 @@ fn a_key_that_changed_or_went_before_the_handoff_stops_it() {
             assert_eq!(again.is_ok(), later != changed(at), "{later}");
             assert_eq!(store.poc_target(MACHINE).is_some(), again.is_ok());
         }
+    }
+}
+
+/// `CHN-R7`: two different keys of one family are both seen, so no later single one is the only
+/// key the machine ever showed. A repeated copy of one key is no second key.
+#[test]
+fn two_keys_of_one_family_are_remembered_and_a_later_clean_set_is_refused() {
+    let whole = fixtures::publications(false);
+    for at in 0..3 {
+        let other = fixtures::publications(true)[at].clone();
+        let mut two = whole.to_vec();
+        two.push(other.clone());
+        let (mut store, mut api) = paid_wait_unpublished();
+        api.machines[0]["host_ssh_keys"] = json!(two);
+        let conflicting = block_on(store.procurement_readiness_check(&mut api));
+        assert!(conflicting.is_err());
+        // Neither of the two is taken for the machine's one key of that family.
+        for later in [json!(whole), changed(at)] {
+            let mut store = reopen(&store);
+            api.machines[0]["host_ssh_keys"] = later;
+            for _ in 0..2 {
+                let why = block_on(store.procurement_readiness_check(&mut api)).unwrap_err();
+                assert_eq!(why, KEYS_CHANGED, "family {at}");
+                store = reopen(&store);
+            }
+            assert!(store.poc_target(MACHINE).is_none());
+            assert!(!admits(&store));
+        }
+        assert_eq!(conflicting.unwrap_err(), KEYS_CHANGED);
+        let (mut store, mut api) = paid_wait_unpublished();
+        let mut copies = whole.to_vec();
+        copies.push(whole[at].clone());
+        api.machines[0]["host_ssh_keys"] = json!(copies);
+        block_on(store.procurement_readiness_check(&mut api)).unwrap();
+        assert!(!held(&store));
+    }
+}
+
+/// `CHN-R7`: a reading the order's own checks refuse still showed this machine's keys. They are
+/// recorded before the refusal, so a later clean reading of other keys is caught.
+#[test]
+fn a_refused_readiness_reading_still_remembers_the_machines_keys() {
+    let whole = json!(fixtures::publications(false));
+    for at in 0..3 {
+        let (mut store, mut api) = paid_wait_unpublished();
+        let clean = api.machines[0].clone();
+        api.machines[0]["host_ssh_keys"] = changed(at);
+        api.machines[0]["template"]["cpu"] = 77.into();
+        let before = store.procurement.clone();
+        let why = block_on(store.procurement_readiness_check(&mut api)).unwrap_err();
+        assert_ne!(why, KEYS_CHANGED, "refused for its order");
+        assert_eq!(
+            store.procurement, before,
+            "the refused reading is no observation"
+        );
+        assert!(!admits(&store), "and pins nothing");
+        for mut store in [reopen(&store), store] {
+            // The same keys on a machine that fits its order are the machine's.
+            let mut same = reopen(&store);
+            api.machines[0] = clean.clone();
+            api.machines[0]["host_ssh_keys"] = changed(at);
+            block_on(same.procurement_readiness_check(&mut api)).unwrap();
+            assert!(!held(&same));
+            api.machines[0]["host_ssh_keys"] = whole.clone();
+            let why = block_on(store.procurement_readiness_check(&mut api)).unwrap_err();
+            assert_eq!(why, KEYS_CHANGED, "family {at}");
+            assert!(store.poc_target(MACHINE).is_none());
+        }
+        // Another machine under the same number says nothing of this one.
+        let (mut store, mut api) = paid_wait_unpublished();
+        api.machines[0]["host_ssh_keys"] = changed(at);
+        api.machines[0]["created"] = "2026-01-01T00:00:00Z".into();
+        assert!(block_on(store.procurement_readiness_check(&mut api)).is_err());
+        api.machines[0] = clean;
+        api.machines[0]["host_ssh_keys"] = whole.clone();
+        block_on(store.procurement_readiness_check(&mut api)).unwrap();
+        assert!(!held(&store));
     }
 }
 

@@ -283,27 +283,61 @@ fn provisioning_selection_and_full_association_negative_controls() {
     assert!(bad.validate().is_err());
 }
 #[test]
-fn provisioning_published_keys_keep_their_order_and_leave_out_what_does_not_match() {
+fn provisioning_published_keys_keep_their_order_and_every_conflicting_key() {
     let [ed25519, rsa, ecdsa] = publications(false);
     let keys =
         |published: Value| Vendor::Lnvps.published_keys(&json!({"host_ssh_keys": published}));
-    let whole = keys(json!([ecdsa, ed25519, rsa]));
-    let expected: Vec<_> = [&ed25519, &rsa, &ecdsa]
-        .map(|key| key["fingerprint_sha256"].as_str().unwrap().to_string())
-        .into();
-    assert_eq!(whole, expected);
+    let name = |key: &Value| key["fingerprint_sha256"].as_str().unwrap().to_string();
+    let expected = [&ed25519, &rsa, &ecdsa].map(name);
+    let whole = PublishedKeys {
+        complete: Some(expected.clone()),
+        observed: expected.to_vec(),
+        conflicting: false,
+    };
+    assert_eq!(whole.readings(true), [expected.to_vec()]);
+    // Of a machine that may not be pinned, the same keys are only remembered.
+    assert_eq!(whole.readings(false), [&expected[..2], &expected[2..]]);
+    // `CHN-R7`: one key of each family, in any order and however often each is repeated.
+    for published in [
+        json!([ecdsa, ed25519, rsa]),
+        json!([ed25519, rsa, rsa, ecdsa, ecdsa, ed25519]),
+    ] {
+        assert_eq!(keys(published), whole);
+    }
     let mut mislabelled = ecdsa.clone();
     mislabelled["key_type"] = "ssh-rsa".into();
     let mut wrong = rsa.clone();
     wrong["fingerprint_sha256"] = ecdsa["fingerprint_sha256"].clone();
     for second in [json!(null), mislabelled, wrong] {
-        assert_eq!(keys(json!([ed25519, second])), expected[..1]);
+        let partial = keys(json!([ed25519, second]));
+        assert_eq!(partial.observed, expected[..1]);
+        assert!(partial.complete.is_none() && !partial.conflicting);
+        assert_eq!(partial.readings(true), [&expected[..1]]);
     }
-    // The same key twice is one key; two keys of one family are none.
-    assert_eq!(keys(json!([ed25519, rsa, rsa, ecdsa])), expected);
-    let other = &publications(true)[1];
-    assert_eq!(keys(json!([ed25519, rsa, other, ecdsa])).len(), 2);
-    assert!(keys(json!(null)).is_empty());
+    // A key of a family that does not match leaves the others remembered and the set incomplete.
+    let mut lying = ecdsa.clone();
+    lying["fingerprint_sha256"] = "SHA256:other".into();
+    let unclear = keys(json!([ed25519, rsa, ecdsa, lying]));
+    assert_eq!((&unclear.complete, unclear.conflicting), (&None, false));
+    assert_eq!(unclear.observed, expected);
+    // Two different keys of one family are no set, and each is remembered. Any three keys in one
+    // reading are a complete set to the model, so none has that many.
+    for (at, other) in publications(true).iter().enumerate() {
+        let conflicting = keys(json!([ed25519, rsa, ecdsa, other]));
+        assert!(conflicting.complete.is_none() && conflicting.conflicting);
+        let mut all = expected.to_vec();
+        all.insert(at + 1, name(other));
+        assert_eq!(conflicting.observed, all);
+        assert_eq!(conflicting.readings(true).concat(), all);
+        let mut three = vec![&ed25519, &rsa, &ecdsa];
+        three.remove((at + 1) % 3);
+        three.push(other);
+        for keys in [conflicting, keys(json!(three))] {
+            assert!(keys.conflicting);
+            assert!(keys.readings(true).iter().all(|keys| keys.len() < 3));
+        }
+    }
+    assert_eq!(keys(json!(null)).readings(true), [[""; 0]]);
 }
 
 #[test]
@@ -312,9 +346,8 @@ fn provisioning_published_keys_are_whole_keys_of_their_family() {
     let accepted = |family: &str, fields: &[&[u8]]| {
         let blob = fields.iter().flat_map(|bytes| field(bytes));
         let key = published(family, &blob.collect::<Vec<_>>());
-        !Vendor::Lnvps
-            .published_keys(&json!({"host_ssh_keys": [key]}))
-            .is_empty()
+        let keys = Vendor::Lnvps.published_keys(&json!({"host_ssh_keys": [key]}));
+        !keys.observed.is_empty()
     };
     let rsa =
         |exponent: &[u8], modulus: &[u8]| accepted("ssh-rsa", &[b"ssh-rsa", exponent, modulus]);
@@ -340,13 +373,52 @@ fn provisioning_published_keys_are_whole_keys_of_their_family() {
         assert!(!rsa(exponent, &modulus), "{exponent:?} {}", modulus.len());
     }
     const P256: &str = "ecdsa-sha2-nistp256";
-    let point = |first: u8, size: usize| [&[first][..], &vec![7; size - 1]].concat();
     let ecdsa = |curve: &[u8], point: &[u8]| accepted(P256, &[P256.as_bytes(), curve, point]);
-    assert!(ecdsa(b"nistp256", &point(4, 65)));
-    assert!(!ecdsa(b"nistp384", &point(4, 65)));
-    assert!(!ecdsa(b"nistp256", &point(2, 33)));
-    assert!(!ecdsa(b"nistp256", &point(2, 65)));
-    assert!(!ecdsa(b"nistp256", &point(4, 64)));
+    // The curve's base point, and the points of two generated keys.
+    let base = concat!(
+        "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+    );
+    let known = ECDSA.map(|text| {
+        let blob = STANDARD.decode(text).unwrap();
+        blob[blob.len() - 65..].to_vec()
+    });
+    let real: Vec<Vec<u8>> = known
+        .into_iter()
+        .chain([hex::decode(base).unwrap()])
+        .collect();
+    for point in &real {
+        assert!(ecdsa(b"nistp256", point));
+        assert!(!ecdsa(b"nistp384", point));
+        assert!(!ecdsa(b"nistp256", &point[..64]));
+        assert!(!ecdsa(b"nistp256", &[&point[..], &[0]].concat()));
+        // The same length, in the same form, and off the curve by one bit of either coordinate.
+        for at in [1, 32, 33, 64] {
+            let mut off = point.clone();
+            off[at] ^= 1;
+            assert!(!ecdsa(b"nistp256", &off), "{at}");
+        }
+        for form in [2, 3, 5] {
+            let mut other = point.clone();
+            other[0] = form;
+            assert!(!ecdsa(b"nistp256", &other), "{form}");
+        }
+        let swapped = [&point[..1], &point[33..], &point[1..33]].concat();
+        assert!(!ecdsa(b"nistp256", &swapped));
+    }
+    // Points on the curve, once a coordinate is read as the field's: x = 5 and y, and x = 5 + p.
+    // A coordinate outside the field names the same point twice, so it is no encoding of it.
+    let x5 = "0000000000000000000000000000000000000000000000000000000000000005";
+    let y5 = "459243b9aa581806fe913bce99817ade11ca503c64d9a3c533415c083248fbcc";
+    let x5p = "ffffffff00000001000000000000000000000001000000000000000000000004";
+    let at = |x: &str, y: &str| hex::decode(format!("04{x}{y}")).unwrap();
+    assert!(ecdsa(b"nistp256", &at(x5, y5)));
+    assert!(!ecdsa(b"nistp256", &at(x5p, y5)));
+    for point in [[4; 65], [7; 65], [0; 65]] {
+        let mut point = point;
+        point[0] = 4;
+        assert!(!ecdsa(b"nistp256", &point));
+    }
     // The all-zero Ed25519 key is one every signature can be forged for.
     assert!(!accepted("ssh-ed25519", &[b"ssh-ed25519", &[0; 32]]));
     assert!(!accepted("ssh-ed25519", &[b"ssh-ed25519", &[7; 31]]));

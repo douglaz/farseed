@@ -1,6 +1,7 @@
 //! LNVPS protocol, recipes and projections. No transport or journal ownership.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use k256::elliptic_curve::bigint::U256;
 use k256::schnorr::SigningKey;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -1267,8 +1268,50 @@ fn ssh_number<'a>(blob: &mut &'a [u8]) -> Option<&'a [u8]> {
     }
 }
 
+const P256: U256 =
+    U256::from_be_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
+
+#[inline(never)]
+fn add(sum: &mut U256, term: &U256) {
+    *sum = sum.add_mod(term, &P256);
+}
+
+/// `a * b + c` in P-256's field, by doubling and adding: a public key needs no constant time.
+fn times_plus(a: &U256, b: &[u8], c: &U256) -> U256 {
+    let mut sum = U256::ZERO;
+    for byte in b {
+        for bit in (0..8).rev() {
+            let once = sum;
+            add(&mut sum, &once);
+            if byte >> bit & 1 == 1 {
+                add(&mut sum, a);
+            }
+        }
+    }
+    add(&mut sum, c);
+    sum
+}
+
+/// Whether `x` and `y`, of 32 bytes each, are a point of P-256: both within the field and none zero, and
+/// y^2 = x^3 - 3x + b. The curve has prime order, so every such point is a usable key.
+fn on_p256(x: &[u8], y: &[u8]) -> bool {
+    const B: U256 =
+        U256::from_be_hex("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
+    let (own_x, own_y) = (U256::from_be_slice(x), U256::from_be_slice(y));
+    let within = |number: &U256| *number != U256::ZERO && *number < P256;
+    if !within(&own_x) || !within(&own_y) {
+        return false;
+    }
+    let (xx, yy) = (
+        times_plus(&own_x, x, &U256::ZERO),
+        times_plus(&own_y, y, &U256::ZERO),
+    );
+    // y^2 + 3x = x^3 + b
+    times_plus(&own_x, &[3], &yy) == times_plus(&xx, x, &B)
+}
+
 /// Whether `blob` is exactly one well-formed public key of `family`: a usable Ed25519 point, an
-/// RSA key of 2048 to 16384 bits, or an uncompressed P-256 point.
+/// RSA key of 2048 to 16384 bits, or an uncompressed point on P-256.
 fn host_key(family: &str, mut blob: &[u8]) -> bool {
     let blob = &mut blob;
     let mut parse = || {
@@ -1293,7 +1336,10 @@ fn host_key(family: &str, mut blob: &[u8]) -> bool {
             _ => {
                 let curve = ssh_field(blob)?;
                 let point = ssh_field(blob)?;
-                curve == b"nistp256" && point.len() == 65 && point[0] == 4
+                curve == b"nistp256"
+                    && point.len() == 65
+                    && point[0] == 4
+                    && on_p256(&point[1..33], &point[33..])
             }
         })
     };
@@ -1308,24 +1354,60 @@ fn host_key_fingerprint(family: &str, key: &Value) -> Option<String> {
     (host_key(family, &blob) && key["fingerprint_sha256"] == fingerprint).then_some(fingerprint)
 }
 
-/// The published fingerprints in Ed25519, RSA and ECDSA order. A family that is missing, malformed
-/// or published with two keys is left out, which leaves the set incomplete.
-pub fn published_keys(vm: &Value) -> Vec<String> {
+/// What one status says of a machine's host keys (`CHN-R7`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct PublishedKeys {
+    /// Its Ed25519, RSA and ECDSA fingerprints, where it published exactly one key of each family,
+    /// however often, and nothing malformed among them. Only this can be pinned.
+    pub complete: Option<[String; 3]>,
+    /// Every different well-formed key it named, in that order, conflicting ones included.
+    pub observed: Vec<String>,
+    /// Whether a family has two different keys.
+    pub conflicting: bool,
+}
+
+impl PublishedKeys {
+    /// The readings it comes to in the pin model, which takes any three keys for a complete set:
+    /// the complete set, or the observed keys in parts too small to be one. Those are also all
+    /// that is kept of a status that may not pin anything (`valid` false), whatever it published.
+    pub fn readings(&self, valid: bool) -> Vec<Vec<String>> {
+        let whole = valid && self.complete.is_some();
+        let size = if whole { 3 } else { 2 };
+        let mut readings = vec![Vec::new()];
+        for (at, key) in self.observed.iter().enumerate() {
+            if at > 0 && at % size == 0 {
+                readings.push(Vec::new());
+            }
+            readings[at / size].push(key.clone());
+        }
+        readings
+    }
+}
+
+pub fn published_keys(vm: &Value) -> PublishedKeys {
     let published = vm["host_ssh_keys"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
-    HOST_KEY_FAMILIES
-        .iter()
-        .filter_map(|family| {
-            let mut keys = published
-                .iter()
-                .filter(|key| key["key_type"] == *family)
-                .map(|key| host_key_fingerprint(family, key));
-            let first = keys.next()??;
-            keys.all(|key| key.as_ref() == Some(&first))
-                .then_some(first)
-        })
-        .collect()
+    let mut observed = Vec::new();
+    let (mut whole, mut conflicting) = (true, false);
+    for family in HOST_KEY_FAMILIES {
+        let mut keys: Vec<String> = Vec::new();
+        for key in published.iter().filter(|key| key["key_type"] == family) {
+            match host_key_fingerprint(family, key) {
+                Some(key) if !keys.contains(&key) => keys.push(key),
+                Some(_) => (),
+                None => whole = false,
+            }
+        }
+        whole &= keys.len() == 1;
+        conflicting |= keys.len() > 1;
+        observed.append(&mut keys);
+    }
+    PublishedKeys {
+        complete: whole.then(|| observed.clone().try_into().ok()).flatten(),
+        observed,
+        conflicting,
+    }
 }
 
 /// Support Ed25519 first, which the existing SSH client also negotiates first.

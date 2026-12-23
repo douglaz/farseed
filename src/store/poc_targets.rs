@@ -3,7 +3,7 @@ use super::*;
 use crate::dispatch::{
     Access, ApprovedEntry, ClassAnswer, MachineEntry, Period, RecurringCost, Unit,
 };
-use crate::pins::{History, Route, Vendor};
+use crate::pins::{History, Hold, Route, Vendor};
 use crate::poc::targets::TargetRecord;
 
 /// A save whose key index moved since the pairing command was shown.
@@ -127,6 +127,15 @@ impl Record {
         self.target = target;
     }
 
+    /// Names one of the fingerprints the server is held to: the saved one while it is among them.
+    pub(super) fn hold_to(&mut self, keys: &[String]) {
+        if !keys.contains(&self.target.pin)
+            && let Some(first) = keys.first()
+        {
+            self.target.pin = first.clone();
+        }
+    }
+
     /// Whether 1.0 cannot read this record: it has no harness-default class, and it admits a
     /// `restored` target under its own profile revision alone.
     pub(super) fn needs_newer_journal(&self, restored: bool) -> bool {
@@ -232,12 +241,12 @@ impl<S: Storage> Store<S> {
             .poc_targets
             .get_mut(machine)
             .ok_or("missing fixture target")?;
-        self.pins = self.pins.paired(
+        self.pins = self.pins.operator(
             machine,
             &record.machine_identity,
             &target.pin,
             Route::Operator,
-        )?;
+        );
         Ok(std::mem::replace(&mut record.target, target))
     }
 
@@ -333,7 +342,8 @@ impl<S: Storage> Store<S> {
                 let resolves = crate::poc::targets::resolve(self, &record.target.machine).is_ok();
                 if let Some(hold) = self.pins.hold(&record.target.machine, &record.target.pin) {
                     value["host_key_hold"] = json!(crate::poc::targets::held(hold));
-                    value["host_key_check"] = json!(hold == crate::pins::Hold::Unverified);
+                    value["host_key_check"] =
+                        json!(self.host_key_check(&record.target.machine, hold));
                 }
                 let live_session = self
                     .check_connection_session_for(&record.target.machine, None)
@@ -596,7 +606,7 @@ impl<S: Storage> Store<S> {
             host_pins: None,
         };
         let (mut dispatch, allocation) = self.poc_projections(&record)?;
-        let pins = self.pins_with(&record)?;
+        let pins = self.pins_with(&record);
         let number = self.commit(&Event::PocTarget(record.clone())).await?;
         dispatch
             .poc_approvals
@@ -611,41 +621,40 @@ impl<S: Storage> Store<S> {
 
     /// The host pins with this target's own pin held for its machine. A rental's pin is what its
     /// provider published and never the target record's word.
-    fn pins_with(&self, record: &Record) -> Result<crate::pins::Book, String> {
-        let target = &record.target;
+    fn pins_with(&self, record: &Record) -> crate::pins::Book {
+        let (machine, pin) = (&record.target.machine, &record.target.pin);
         let rental = self.procurement.as_ref();
-        if rental.is_some_and(|p| p.machine == target.machine) {
-            return Ok(self.pins.clone());
+        if rental.is_some_and(|p| p.machine == *machine) {
+            return self.pins.clone();
         }
         let identity = &record.machine_identity;
-        self.pins
-            .paired(&target.machine, identity, &target.pin, Route::Operator)
+        self.pins.operator(machine, identity, pin, Route::Operator)
+    }
+
+    /// Where `machine`'s provider can be asked for its host keys: every server bought here, and
+    /// every restored one its list says was, whether or not a pin of its provider's holds it.
+    pub(super) fn rented_from(&self, machine: &str) -> Option<Vendor> {
+        let record = self.poc_targets.get(machine)?;
+        let bought = self.completed_purchases.iter().chain(&self.procurement);
+        bought
+            .filter(|p| p.machine == machine && p.identity == record.machine_identity)
+            .find_map(|p| p.vendor_machine())
+            .or_else(|| record.host_pins.as_ref()?.vendor.clone())
     }
 
     /// What a server list says of `machine`'s pins, with where its provider can confirm them.
     pub(super) fn pin_history(&self, machine: &str) -> Option<History> {
-        let record = self.poc_targets.get(machine)?;
-        let bought = self.completed_purchases.iter().chain(&self.procurement);
-        let vendor = bought
-            .filter(|p| p.machine == machine && p.identity == record.machine_identity)
-            .find_map(|p| p.vendor_machine())
-            .or_else(|| record.host_pins.as_ref()?.vendor.clone());
-        self.pins.history(machine, vendor)
+        self.pins.history(machine, self.rented_from(machine))
     }
 
-    /// Where a restored rental's provider can confirm its keys.
-    pub(super) fn restored_vendor(&self, machine: &str) -> Option<Vendor> {
-        self.poc_targets
-            .get(machine)?
-            .host_pins
-            .as_ref()?
-            .vendor
-            .clone()
+    /// Whether a reading of the provider's status could still end `hold`.
+    fn host_key_check(&self, machine: &str, hold: Hold) -> bool {
+        matches!(hold, Hold::Unverified | Hold::Unpublished) && self.rented_from(machine).is_some()
     }
 
     pub(super) fn replay_poc_target(&mut self, number: u64, record: &Record) -> Result<(), String> {
         let (mut dispatch, allocation) = self.poc_projections(record)?;
-        self.pins = self.pins_with(record)?;
+        self.pins = self.pins_with(record);
         if !self.poc_targets.contains_key(&record.target.machine) {
             if self
                 .procurement
@@ -662,6 +671,7 @@ impl<S: Storage> Store<S> {
         self.allocation = Some(allocation);
         self.poc_targets
             .insert(record.target.machine.clone(), record.clone());
+        self.hold_to(&record.target.machine, self.pins.clone());
         Ok(())
     }
 

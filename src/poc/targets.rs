@@ -210,10 +210,10 @@ pub fn held(hold: Hold) -> &'static str {
             "The provider now publishes other host keys for this rental, so Farseed does not connect to it. Reinstall it with the provider or stop using it."
         }
         Hold::Retired => {
-            "This server was reinstalled, so its saved host key no longer applies. Pair it again."
+            "This server was reinstalled, so its saved host key no longer applies. Pair it as a new server under another name."
         }
         Hold::Unpublished => {
-            "The provider did not publish a complete set of host keys for this rental, so Farseed does not connect to it."
+            "The provider has not published a complete set of host keys for this rental, so Farseed does not connect to it."
         }
     }
 }

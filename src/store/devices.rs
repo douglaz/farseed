@@ -1,7 +1,7 @@
 //! A server's connection and this vault's key on it: re-pairing a reinstalled server, rotating
 //! this device's key on one server, and the revocations 1.0.0 left waiting for a server.
 use super::*;
-use crate::pins::Route;
+use crate::pins::{Hold, Route};
 use crate::poc::devices::{Access, Listing, MISTAGGED, PublicKey};
 use crate::poc::targets::TargetRecord;
 use crate::store::utility::Plan;
@@ -49,8 +49,8 @@ pub(super) struct State {
 
 /// A re-pair of a rental to a key its provider did not publish for it.
 const RENTAL_KEYS: &str = "This rental answers only to the host keys its provider published. If you reinstalled it yourself, pair it as a new server under another name. A restored vault cannot add one: use a new vault for that.";
-/// A re-pair to a key an approved reinstall ended.
-const RETIRED_KEY: &str = "This key belonged to this server before it was reinstalled, so it is not used again. Run the pairing command on the reinstalled server.";
+/// A re-pair of a server that was reinstalled from here.
+const MANAGED_KEYS: &str = "Farseed reinstalled this server, so no pairing code changes its host key. Pair it as a new server under another name. A restored vault cannot add one: use a new vault for that.";
 pub const BUSY: &str = "End the work session on this server, and let its open step finish, first.";
 const ROTATING: &str = "A key rotation is under way on this server. Finish it first.";
 pub const RESTORED: &str = "A vault restored from its recovery phrase cannot make new keys yet.";
@@ -129,18 +129,17 @@ impl<S: Storage> Store<S> {
         if self.devices.rotations.contains_key(&machine) {
             return Err(ROTATING.into());
         }
-        let identity = self.poc_targets[&machine].machine_identity();
-        if target.pin != current.pin {
-            // `CHN-R7`: nothing replaces a published pin but its provider's reinstall.
-            if self.pins.rental(&machine) {
-                return Err(RENTAL_KEYS.into());
-            }
-            let next = self
-                .pins
-                .paired(&machine, identity, &target.pin, Route::Operator)?;
-            if next.hold(&machine, &target.pin).is_some() {
-                return Err(RETIRED_KEY.into());
-            }
+        // `CHN-R7`: nothing but its provider's reinstall replaces a rental's keys, and no other
+        // address stands in for the keys it has not published.
+        let hold = self.pins.hold(&machine, &current.pin);
+        let changed = target.pin != current.pin;
+        if self.rented_from(&machine).is_some()
+            && (changed || matches!(hold, Some(Hold::Unpublished | Hold::Contradicted)))
+        {
+            return Err(RENTAL_KEYS.into());
+        }
+        if changed && self.pins.managed(&machine) {
+            return Err(MANAGED_KEYS.into());
         }
         let record = Record::Repair {
             machine,
@@ -434,7 +433,10 @@ impl<S: Storage> Store<S> {
                 saved(machine)?;
                 target.validate()?;
                 let current = self.poc_target(machine).expect("saved");
-                if &target.machine != machine || &current.pin != previous {
+                // An earlier build re-paired rentals too. That is kept as history: such a server's
+                // saved pin is the model's, which the record did not name.
+                let held = self.pins.managed(machine) || self.rented_from(machine).is_some();
+                if &target.machine != machine || (&current.pin != previous && !held) {
                     return Err("a re-pair does not follow the saved pin".into());
                 }
             }
@@ -496,15 +498,18 @@ impl<S: Storage> Store<S> {
             Record::Repair {
                 machine, target, ..
             } => {
+                // The operator's word holds only a server no provider or reinstall manages.
+                let rented = self.rented_from(machine).is_some();
                 let saved = self.poc_targets.get_mut(machine).expect("checked");
-                // Only a build that re-paired rentals wrote one for a rental: the operator's word.
-                self.pins = self.pins.paired(
-                    machine,
-                    saved.machine_identity(),
-                    &target.pin,
-                    Route::Operator,
-                )?;
                 saved.replace_target(target.clone());
+                let book = if rented {
+                    self.pins.clone()
+                } else {
+                    let identity = saved.machine_identity();
+                    self.pins
+                        .operator(machine, identity, &target.pin, Route::Operator)
+                };
+                self.hold_to(machine, book);
             }
             Record::RotateBegin { machine, to } => {
                 let mut allocation = self.allocation().clone();

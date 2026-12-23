@@ -609,8 +609,10 @@ fn issue_invoice(s: &mut Store<MemoryStorage>, api: &mut Fixture) -> Result<(), 
 }
 
 fn nanosecond_invoice() -> (Store<MemoryStorage>, Fixture) {
+    nanosecond_invoice_from(Fixture::new(false))
+}
+fn nanosecond_invoice_from(mut api: Fixture) -> (Store<MemoryStorage>, Fixture) {
     let mut s = ready();
-    let mut api = Fixture::new(false);
     api.invoice_nanoseconds = true;
     approve(&mut s, &mut api);
     assert!(
@@ -4175,7 +4177,18 @@ fn poc_machine_payment_poll_reads_only_saved_payment_without_effects() {
 }
 
 fn paid_wait() -> (Store<MemoryStorage>, Fixture) {
-    let (mut store, mut api) = nanosecond_invoice();
+    paid_wait_from(Fixture::new(false))
+}
+/// The same wait for a machine whose provider had published no host key when it was made.
+fn paid_wait_unpublished() -> (Store<MemoryStorage>, Fixture) {
+    let mut api = Fixture::new(false);
+    api.vm_change = Some(("/host_ssh_keys".into(), json!([])));
+    let (store, mut api) = paid_wait_from(api);
+    api.vm_change = None;
+    (store, api)
+}
+fn paid_wait_from(api: Fixture) -> (Store<MemoryStorage>, Fixture) {
+    let (mut store, mut api) = nanosecond_invoice_from(api);
     api.payments[0]["is_paid"] = true.into();
     api.clock += 3600;
     block_on(store.procurement_payment_check(&mut api)).unwrap();
