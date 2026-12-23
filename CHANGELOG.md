@@ -28,6 +28,8 @@ what an earlier 1.x build wrote.
   server. Each machine starts as possibly serving people you do not know, recorded as that default
   rather than as your answer, so it holds no spendable keys and is bound on its own. An answer you
   gave earlier is kept.
+- A completed rental whose address, relay or host key changed after its handover, by an earlier
+  pairing or by a reinstall, no longer blocks later purchases.
 - Work that needs a key that spends your balance explains, before the first start, that such a
   server cannot hold one, and asks who will use it. Nothing is chosen for you, and Start waits for
   your answer. A server you answered for is never asked again.

@@ -1,7 +1,7 @@
 //! The provider's reading that lets a restored rental be contacted again (`STA-16`).
-use super::pins::{changed, earlier_rental, rented, restored};
+use super::pins::{buys_another, changed, earlier_rental, fingerprint, rented, restored};
 use super::*;
-use crate::pins::Hold;
+use crate::pins::{Event as Seen, Hold};
 
 const MACHINE: &str = "machine-a";
 
@@ -360,5 +360,60 @@ fn a_rental_an_earlier_build_paired_again_is_held_to_its_published_set() {
         assert_eq!(vault.poc_target(MACHINE), Some(&saved));
         assert_eq!(hold(&vault), before);
         assert_eq!(hold(&restored(&vault).0), Some(Hold::Unverified));
+    }
+}
+
+/// A completed rental never blocks the next purchase, wherever its connection went since the
+/// handover: after pairing codes this build refuses, after the pairings an earlier build recorded,
+/// and after a reinstall, whose own keys replace the saved pin.
+#[test]
+fn a_rental_whose_connection_changed_does_not_block_the_next_purchase() {
+    let handed_over = |vault: &Store<MemoryStorage>| {
+        let purchase = vault.procurement.as_ref().unwrap();
+        purchase.target.clone().unwrap()
+    };
+    let unchanged = rented();
+    let saved = handed_over(&unchanged.0);
+
+    let mut refused = rented();
+    refuses_every_pairing_code(&mut refused.0);
+
+    let mut paired_again = rented();
+    paired_again.0 = with_repairs(&paired_again.0, &saved, pairing_codes(&saved));
+
+    let mut reinstalled = rented();
+    let keys: Vec<_> = fixtures::publications(true)
+        .iter()
+        .map(fingerprint)
+        .collect();
+    for event in [
+        Seen::Reinstall {
+            machine: MACHINE.into(),
+        },
+        Seen::ReadyToReset {
+            machine: MACHINE.into(),
+            keys: keys.clone(),
+        },
+    ] {
+        block_on(reinstalled.0.observe_host_pin(event)).unwrap();
+    }
+
+    for ((vault, mut api), pin) in [
+        (unchanged, &saved.pin),
+        (refused, &saved.pin),
+        (paired_again, &saved.pin),
+        (reinstalled, &keys[0]),
+    ] {
+        for mut vault in [reopen(&vault), vault] {
+            assert_eq!(&vault.poc_target(MACHINE).unwrap().pin, pin);
+            assert_eq!(handed_over(&vault), saved, "the purchase keeps its record");
+            assert!(vault.procurement_can_start());
+            vault.provider_origin = FIXTURE_ORIGIN.into();
+            buys_another(&mut vault, &mut api);
+            for vault in [&vault, &reopen(&vault)] {
+                assert_eq!(vault.procurement.as_ref().unwrap().machine, "machine-b");
+                assert_eq!(&vault.poc_target(MACHINE).unwrap().pin, pin);
+            }
+        }
     }
 }

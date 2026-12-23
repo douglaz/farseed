@@ -1118,12 +1118,12 @@ impl<S: Storage> Store<S> {
                 .iter()
                 .chain(self.procurement.iter())
                 .all(|p| {
-                    p.target.as_ref().is_some_and(|target| {
-                        self.poc_target(&p.machine).is_some_and(|current| {
-                            current == target
-                                || self.paid_pass_handover_target(&p.machine, target).is_some()
-                        })
-                    }) && self.poc_target_matches_identity(&p.machine, &p.identity)
+                    // The machine's identity is durable; its address, relay and pin are not. A
+                    // relay cutover and a reinstall both move them after the handover.
+                    let current = self.poc_target(&p.machine);
+                    p.target.is_some()
+                        && current.is_some_and(|current| current.validate().is_ok())
+                        && self.poc_target_matches_identity(&p.machine, &p.identity)
                 })
             && self
                 .dispatch

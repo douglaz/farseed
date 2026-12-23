@@ -175,6 +175,25 @@ fn an_earlier_builds_handoff_after_a_key_of_the_whole_set_changed_is_never_conta
     }
 }
 
+/// Selects and approves the next server, beside the one already handed over.
+pub(super) fn buys_another(store: &mut Store<MemoryStorage>, api: &mut Fixture) {
+    let choice = Choice {
+        offer_id: 1,
+        image_id: 3,
+        resources: None,
+    };
+    block_on(store.procurement_select(api, choice)).unwrap();
+    let approval = Approval {
+        origin: store.procurement_origin().into(),
+        machine: "machine-b".into(),
+        relay: "wss://relay.invalid/".into(),
+        class_answer: Some(ClassAnswer::No),
+        approve_charge: true,
+        approve_maintained_access: true,
+    };
+    block_on(store.procurement_approve(api, approval)).unwrap();
+}
+
 /// An earlier build went on to buy another server after such a handoff. The vault opens with both,
 /// goes on buying, and never contacts the first, whichever of its keys changed.
 #[test]
@@ -200,21 +219,7 @@ fn a_later_purchase_opens_beside_a_rental_that_is_never_contacted() {
         assert_eq!(bought.as_ref(), Some(&first), "as it was handed over");
         // And one approved now.
         let mut now = reopen(&store);
-        let choice = Choice {
-            offer_id: 1,
-            image_id: 3,
-            resources: None,
-        };
-        block_on(now.procurement_select(&mut api, choice)).unwrap();
-        let approval = Approval {
-            origin: now.procurement_origin().into(),
-            machine: "machine-b".into(),
-            relay: "wss://relay.invalid/".into(),
-            class_answer: Some(ClassAnswer::No),
-            approve_charge: true,
-            approve_maintained_access: true,
-        };
-        block_on(now.procurement_approve(&mut api, approval)).unwrap();
+        buys_another(&mut now, &mut api);
         for vault in [reopen(&earlier), reopen(&now), now] {
             assert_eq!(vault.procurement.as_ref().unwrap().machine, "machine-b");
             assert_eq!(vault.poc_target(MACHINE), Some(&first));
