@@ -515,7 +515,7 @@ export function guidedStepStates({connected, hasTarget, problem, showRestore, re
 const rollbackLabels = {
   pending: ['Rolling back…', 'rec'],
   verified: ['Rolled back · verified', 'ok'],
-  partial: ['Rolled back · partial', 'warn'],
+  partial: ['Rollback partial', 'warn'],
   incomplete: ['Rollback incomplete', 'err'],
   refused: ['Rollback refused', 'warn'],
   not_run: ['Rollback not started', 'warn'],
@@ -523,6 +523,10 @@ const rollbackLabels = {
   interrupted: ['Rollback interrupted', 'err'],
   recommend: ['Action recommended', 'warn'],
 };
+// The tool versions a rollback's npm results say were not reinstalled, such as `@openai/codex@0.46.0`.
+// The journal of an earlier rollback keeps only its verdict, so it names none.
+export const missingVersions = (npm = []) => npm.filter(item => item?.installed === false)
+  .map(item => `${item.package}@${item.version}`).join(', ') || 'a recorded tool version';
 const offered = ['recommend', 'interrupted', 'incomplete', 'refused', 'not_run', 'unreadable'];
 
 // The vault's journal of a server's last rollback, read as the outcome of the current work. A run
@@ -545,7 +549,7 @@ export function laterIncompleteRollback(pointsView, goal) {
 }
 
 // The one-tap rollback card. `outcome` is the page's record of the latest rollback on this server
-// for the current work: {point, state, text, npmFailed}. Every rollback names a recorded point: the
+// for the current work: {point, state, text, missing}. Every rollback names a recorded point: the
 // interrupted or failed operation's own point, or the point the run's guided goal is bound to.
 // No other point is ever offered in its place.
 export function rollbackAssessment({task, session, pointsView, outcome, health, checksPassed}) {
@@ -574,7 +578,7 @@ export function rollbackAssessment({task, session, pointsView, outcome, health, 
     name = record.point;
     reason = ({
       verified: 'The covered settings and service units are back as they were saved, and the required checks passed.',
-      partial: `The covered settings and service units are back and checked, but npm could not reinstall ${record.npmFailed?.length ? record.npmFailed.join(', ') : 'a recorded tool version'}.`,
+      partial: `The covered settings and service units are back and checked, but npm could not reinstall ${record.missing ?? missingVersions()}.`,
       incomplete: 'The rollback finished incomplete: its checks did not pass. The server is not verified healthy.',
       refused: 'The server refused the rollback, so it did not run.',
       not_run: 'The server was not reached, so the rollback did not run. Nothing was changed.',

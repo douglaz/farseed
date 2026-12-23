@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedStepStates, isGuidedGoal, journaledRollback, laterIncompleteRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
+import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedStepStates, isGuidedGoal, journaledRollback, laterIncompleteRollback, latestBackup, missingVersions, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -144,7 +144,8 @@ function stepResult(outcome) {
         advised.length && `Advisory checks that failed: ${advised.join(', ')}.`].filter(Boolean).join(' ')];
     }
     if (failed.length === 0 && verdict === 'verified') return ['Rolled back · verified', 'ok', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'];
-    if (failed.length === 0 && verdict === 'partial') return ['Rolled back · verified', 'ok', 'Everything is back and checked, except a tool version that npm could not reinstall.'];
+    if (failed.length === 0 && verdict === 'partial') return ['Rollback partial', 'warn',
+      `The saved files and services are back and checked, but npm could not reinstall ${missingVersions(outcome.npm)}.`];
     return ['Rollback incomplete', 'err', `${failed.length ? `These checks failed: ${failed.join(', ')}. ` : ''}${outcome.verdict?.reverted
       ? 'The server was put back as it was before the rollback.' : 'The server could not be put back as it was. Use Fix a problem.'}`];
   }
@@ -1829,7 +1830,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const failed = (outcome.checks ?? []).some(check => check.required && !check.passed);
       const verdict = outcome.verdict?.kind;
       entry.state = failed || !['verified', 'partial'].includes(verdict) ? 'incomplete' : verdict;
-      entry.npmFailed = (outcome.npm ?? []).filter(item => item?.installed === false).map(item => `${item.package}@${item.version}`);
+      entry.missing = missingVersions(outcome.npm);
       entry.optionalFailed = (outcome.checks ?? []).filter(check => !check.required && !check.passed).map(check => check.command);
     } else entry.state = outcome.kind === 'refused' ? 'refused' : 'unreadable';
     rollbackOutcomes.set(name, entry);

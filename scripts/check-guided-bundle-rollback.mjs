@@ -150,7 +150,7 @@ function recipeControls(mod) {
   assert.deepEqual([otherRun.state, otherRun.action?.name], ['recommend', point.name], 'an older run’s rollback does not take over');
   const journaledOk = rollbackAssessment({task: failed, pointsView: journal(point.name, 'verified'), checksPassed});
   assert.deepEqual([journaledOk.statusLabel, journaledOk.action], ['Rolled back · verified', undefined], 'the journal keeps a verified result');
-  assert.equal(rollbackAssessment({task: failed, pointsView: journal(point.name, 'partial'), checksPassed}).statusLabel, 'Rolled back · partial');
+  assert.equal(rollbackAssessment({task: failed, pointsView: journal(point.name, 'partial'), checksPassed}).statusLabel, 'Rollback partial');
   // Work bound to no point keeps the warning of an incomplete rollback, and nothing else of the journal.
   const manualRun = {...summaryTask, id: 'm'};
   const manualOpen = rollbackAssessment({task: manualRun, pointsView: journal(older.name, 'incomplete'), checksPassed});
@@ -820,7 +820,7 @@ const pageControls = {
     check(q('#m2-machine-live').textContent !== 'Needs attention', 'the verified rollback answers the failed run');
     send({...base(), state: 'locked'});
     openServer(base({tasks: [failedRun('k')]}), journal('partial'));
-    check(cardPill() === 'Rolled back · partial' && !trigger(), `a journaled partial rollback stands: ${cardPill()}`);
+    check(cardPill() === 'Rollback partial' && !trigger(), `a journaled partial rollback stands: ${cardPill()}`);
   },
 
   // Verified says the required checks passed, and names an advisory check that failed without saying
@@ -839,6 +839,25 @@ const pageControls = {
     check(!/every check|passes again|already failed|as when the point was saved/.test(text), `no claim about when it failed: ${text}`);
     const line = q('#m11-points-state').textContent;
     check(line.includes('claude doctor') && !line.includes('already failed'), `the restore point list makes no such claim either: ${line}`);
+  },
+
+  // A rollback that could not reinstall an npm version is never called verified: the restore point
+  // list warns, names that tool and version, and still offers the undo to the safety point.
+  'partial-rollback'(kit) {
+    const {q, visible, check, base, openServer, failedRun, points, rollBack, answer, restored, guard} = kit;
+    const {point, safety} = fixtures;
+    openServer(base({tasks: [failedRun('p')]}), points([point]));
+    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'partial', {npm: [
+      {package: 'openclaw', version: '2026.12.1', installed: true}, {package: '@openai/codex', version: '0.46.0', installed: false}]}),
+    view: points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'partial'}}})});
+    const state = q('#m11-points-state');
+    const pill = state.querySelector('.pill');
+    check(pill?.textContent === 'Rollback partial', `a partial rollback is labelled partial: ${pill?.textContent}`);
+    check(pill.dataset.tone === 'warn', `a partial rollback warns: ${pill.dataset.tone}`);
+    check(state.textContent.includes('@openai/codex@0.46.0') && !state.textContent.includes('openclaw'),
+      `only the version that is missing is named: ${state.textContent}`);
+    check(visible(q('#m11-points-undo')) && !q('#m11-points-undo').disabled, 'the undo to the safety point stays available');
+    guard('partial restore point result');
   },
 
   'start-end-flow'(kit) {
@@ -882,7 +901,7 @@ const pageControls = {
     answer(ask('recover'), {settled: 'done', outcome: restored(point.name, 'partial',
       {npm: [{package: '@openai/codex', version: '0.46.0', installed: false}]}), view: points([fixtures.safety, point],
       {rollback: {name: point.name, safety: fixtures.safety.name, verdict: {kind: 'partial'}}})});
-    check(cardPill() === 'Rolled back · partial' && card().textContent.includes('@openai/codex@0.46.0'), `partial is stated: ${cardPill()}`);
+    check(cardPill() === 'Rollback partial' && card().textContent.includes('@openai/codex@0.46.0'), `partial is stated: ${cardPill()}`);
     guard('partial rollback');
   },
 };
@@ -999,6 +1018,7 @@ const pageMutations = {
   'scheduled-view': ['pending-stale-listing', "const reread = viewMissing.has(machine) || (!open && rollbackFor(machine)?.state === 'pending');", 'const reread = false;'],
   'fresh-view': ['pending-stale-listing', "if (entry?.state !== 'pending' || !view ||", "view ??= points.get(name);\n    if (entry?.state !== 'pending' || !view ||"],
   'journal-reconcile': ['pending-worker-change', 'const state = last?.name === entry.point && JSON.stringify(last) !== entry.before', 'const state = false'],
+  'partial-label': ['partial-rollback', "return ['Rollback partial', 'warn',", "return ['Rolled back · verified', 'ok',"],
   'journal-status': ['outcome-after-lock', "if (rollbackState(name) === 'verified') return ['Rolled back · verified', 'ok'];", ''],
 };
 
