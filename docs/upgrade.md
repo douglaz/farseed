@@ -64,7 +64,9 @@ A server's pinned host key needs no record of its own: the record that saves the
 again, hands over a rental or reinstalls it carries the pin, and each unlock works out the pins from
 those records. So pairing and re-pairing write what they wrote before, and a vault from any
 earlier 1.x build opens. A rental that an earlier build handed over without a complete published set
-of host keys stays listed but is not contacted until its provider publishes one.
+of host keys stays listed but is not contacted until its provider publishes one: **Check host keys with
+the provider**, on the server's page, asks. A rental that an earlier build paired again to another key
+is held to the set its provider published.
 
 A `host_pin` record, in format 6, holds an observation those records cannot: a reset and the keys read
 before and after it, keys a server introduced itself with, keys its provider published, a reinstall,
@@ -76,19 +78,22 @@ rental writes one when its provider answers about its keys. A `host_pin` record 
 format is refused.
 
 The exported server list carries each server's `host_pins`: how each host key was learned, every key
-published, which installation each belongs to, and so which keys a reinstall retired. A rental's
+published, which installation each belongs to, and so which keys a reinstall retired, and whether
+anything but your own pairing ever set its keys (`managed`). A rental's
 entry also names its provider and machine number. Restore brings all of it back, in a format 6 record:
 
 - A key retired by a reinstall stays refused.
 - A rental is not contacted until its provider confirms its saved keys
   ([provisioning](provisioning.md)).
-- A server you paired yourself is contacted on its saved key, as before.
+- A server you paired yourself is contacted on its saved key, as before, and may be paired again.
+- A server that was reinstalled from here answers to the keys that reinstall read. A pairing code
+  does not change them: pair it as a new server under another name instead.
 
 A list exported before `host_pins` existed says nothing about where a key came from. Restore accepts it
 and connects only to the exact key it names, recorded as one of unknown origin. It cannot tell that
 such a server was a rental or had been reinstalled, so nothing is held back; export a fresh list to
-carry the history. A list whose `host_pins` do not agree with themselves or with the saved key is
-refused whole, and nothing is saved.
+carry the history. Restore runs a history again from its first event. A list whose `host_pins` do not
+come out the same, or do not hold the saved key, is refused whole, and nothing is saved.
 
 M14 reads format 4 from M13 and appends format 5 records when it next saves to the journal. M13
 refuses a format 5 record with “unknown journal version” and “Data was left unchanged”. Reopen

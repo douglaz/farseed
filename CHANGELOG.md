@@ -38,7 +38,11 @@ what an earlier 1.x build wrote.
 - A rented server brought back by Restore is not contacted until its provider confirms its host keys.
   Only the account that rented it can ask, and the server list does not carry that account, so such a
   server normally stays disconnected in the restored vault: pair it in a new vault to keep using it.
-- A rented server can be paired again only on the keys its provider published.
+- A rented server can be paired again only on the keys its provider published, and one whose provider
+  has not published the whole set cannot be paired again at all. **Check host keys with the provider**
+  asks for the set.
+- A server reinstalled from here answers to the keys that reinstall read. A pairing code no longer
+  changes them: pair the server under another name instead.
 - Revoke on the Devices screen acts on its own server only, and removes the keys shown there under
   that label in one edit: all of them, or none if any line is refused. A key added under the label
   since, or the device's lines on another server, are left alone. The result is checked against the

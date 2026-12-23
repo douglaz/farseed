@@ -1903,18 +1903,33 @@ machine (role 1 of the seed). `src/store/pins.rs` keeps the knowledge:
   dispatched reset is recorded as its confirmation and ends the probe without an error (`STA-20b`). No pin or a
   different key ends it (`SEC-11`), and nothing pins a key because it was presented (`CHN-R4`).
 
-Every step runs under the current rules, all 15 guards on. One reading of the model is ours: it has no
-source for a key the operator read on the server, so a pairing code, an adopted server list and a
-re-pair count as the harness's own read there (`ready_to_reset`). `Route` records which it was. A re-pair
-withdraws the operator's earlier record and opens no installation, since only a dispatched reinstall
-does; a key such a reinstall retired is refused. So the operator may still re-pair to an earlier key of
-the same installation.
+Every step runs under the current rules, all 15 guards on, and the model's knowledge changes through its
+own `step` and nowhere else. The model has no source for a key the operator read on the server, so a
+pairing code, an adopted server list and a re-pair never enter it: `Book::operator` keeps that one
+fingerprint in a record beside the model, and `Book::check` compares it exactly. A re-pair replaces it
+with the next one. This holds only a server that nothing else ever managed. Any event that changes the
+model's knowledge of a machine marks it `managed` for good, and from then on:
+
+- no pairing changes how it is held, to a new key or to a retired one, and `Store::repair` refuses;
+- while the operator's pin is active, an installed set the model would pin is recorded and not pinned,
+  as it would be beside a pin of its own (`installed_first_contact`);
+- after a dispatched reinstall the operator's pin is over, its key is no fresh one, and the model pins
+  the next set. `Store::hold_to` then makes the saved server name that set's first key, so the next
+  contact, the server list and a restored vault agree.
+
+A rental is one by its purchase, or by the vendor its server list names (`Store::rented_from`), whether
+or not a pin of its provider's holds it. So one with no complete set cannot be paired again either.
 
 A purchase's machine is pinned only by its provider's complete set (`published`). Every accepted reading
 of the machine, live or replayed, goes to the model as `published`, which keeps a changed set as a
-contradiction. `Book::hold` names why a saved server may not be contacted. `Book::history` and
-`Book::restored` carry the pins, their installations and readings through the server list, and a
-restored rental waits for `Event::Verify` (`STA-16`).
+contradiction. The model counts three keys as a complete set, whatever their families, so
+`PublishedKeys` splits what is not one into readings of at most two: every valid key is remembered,
+conflicting ones included, and none is pinned. A reading refused for its order is recorded the same way
+before the refusal. `Book::hold` names why a saved server may not be contacted. `Book::history` carries
+the pins, their installations and readings through the server list. `Book::restored` runs them again as
+events, oldest first, and refuses a history that does not come out the same. A restored rental then
+waits for `Event::Verify` (`STA-16`), and one that never had a complete set for its first (`CHN-R7`),
+both through `Store::procurement_verify_host_keys`.
 
 `Store::observe_host_pin` takes an introduction whose seal is already opened and authenticated, and
 compares its author with the planted sender. Opening seals, and the rescue flow that would report
