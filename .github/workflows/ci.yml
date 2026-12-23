@@ -6,14 +6,18 @@ on:
   pull_request:
   workflow_dispatch: # the full suite, run at PoC checkpoints (AGENTS.md, "Checks per edit")
 
+permissions:
+  contents: read
+
 jobs:
   # The specification's own checks, run from the pinned tree. They are its facts; the
   # build-failing gate is this one (ADR-0031, "checks live here, gates live there").
   spec-checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: recursive
           fetch-depth: 0 # --baseline below reads the spec repository's history
       - name: CORS probe (CNF-4)
@@ -32,8 +36,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: recursive
           fetch-depth: 0 # Native comparisons also read historical specification witnesses.
       - run: cargo fmt --check # CNF-2
@@ -63,7 +68,9 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: clippy on the self-hostable relay
         run: cargo clippy --locked -p farseed-relay --all-targets -- -D warnings
       - name: the self-hostable relay's tests on macOS
@@ -78,7 +85,7 @@ jobs:
   advisories:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: the pinned advisory snapshot
         run: |
           commit=$(cut -d' ' -f1 scripts/advisory-db.pin)
@@ -102,7 +109,7 @@ jobs:
       CC_wasm32_unknown_unknown: clang
       AR_wasm32_unknown_unknown: llvm-ar
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
       - name: Rust, pinned, with the wasm32 target
@@ -197,12 +204,12 @@ jobs:
         run: CHROME="$(command -v google-chrome)" TMPDIR="${RUNNER_TEMP:-${TMPDIR:?}}" node scripts/check-m12-devices-offline.mjs
       - name: the pinned voice files, kept between runs
         id: voice-cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist/voice
           key: voice-${{ hashFiles('voice/assets.json', 'voice/espeak-ng/*', 'voice/piper-requirements.txt', 'scripts/piper-fp16.py', 'flake.lock') }}
       - name: Nix for the pinned eSpeak NG build and the static relay
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: build or restore the pinned voice files
         run: |
           if [ "${{ steps.voice-cache.outputs.cache-hit }}" = true ]; then
@@ -234,7 +241,7 @@ jobs:
         run: python3 scripts/tracer_diagnostics.py
       - name: retain bounded tracer failure diagnostics
         if: ${{ always() && (steps.tracer.outcome == 'failure' || steps.tracer.outcome == 'cancelled') && steps.tracer-diagnostics.outputs.ready == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tracer-failure-${{ github.run_id }}-${{ github.run_attempt }}
           path: target/tracer-diagnostics/packet.json
