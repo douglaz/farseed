@@ -232,16 +232,26 @@ function pageKit(fixtures) {
     completed: [exec('hermes --version', 0, 'hermes 1.4.0'), exec('hermes config check', 1, 'broken config')]});
   const points = (list, more = {}) => ({known: true, points: list, more: 0, free_kib: 900000, leftover: 0, interrupted: null,
     rollback: null, unsettled: null, relist: false, ...more});
-  const openServer = (report, view, expected = 'machine-detail') => {
+  const openList = report => {
     send(report);
     if (screen() === 'ai-chat') q('#v1-chat-typed').click();
     else if (screen() === 'ai-gate') q('#v1-typed').click();
     else if (screen() !== 'home') toHome();
     check(screen() === 'home', `expected home, got ${screen()}`);
+  };
+  // The status box-a shows on the Servers list.
+  const listed = () => q('#m2-home-machines [data-machine-name="box-a"] .pill').textContent;
+  // Locked and unlocked again, up to the Servers list, with no server opened.
+  const relock = report => {
+    send({...base(), state: 'locked'});
+    openList(report);
+  };
+  const openServer = (report, view, expected = 'machine-detail') => {
+    openList(report);
     q('[data-machine-name="box-a"]').click();
     check(screen() === expected, `expected ${expected}, got ${screen()}`);
     health();
-    const viewAsk = ask('view');
+    const viewAsk = asks('view').filter(item => item.machine === 'box-a').at(-1);
     if (viewAsk) answer(viewAsk, {view});
   };
   const toHome = () => {
@@ -310,7 +320,7 @@ function pageKit(fixtures) {
     units: [], npm: [], ...extra});
   return {q, qa, visible, screen, check, message, posted, asks, ask, answer, send, base, health, exec, service, task, passing,
     failedRun, points, openServer, toHome, card, cardPill, trigger, startButton, startRequest, verifyPill, tick, guard, touch, saveGuided,
-    rollBack, restored, setGeneration};
+    rollBack, restored, setGeneration, listed, relock};
 }
 
 const pageControls = {
@@ -629,6 +639,87 @@ const pageControls = {
     check(live() === 'Healthy' && !cardPill(), `it stays answered after a lock: ${live()} / ${cardPill()}`);
   },
 
+  // The Servers list warns of an incomplete rollback right after an unlock, with no server opened: from
+  // the saved record at once, and from the vault's own view when that record is gone.
+  'servers-list-after-lock'(kit) {
+    const {check, send, base, openServer, task, service, passing, points, asks, answer, toHome, tick, listed, relock} = kit;
+    const {point, safety} = fixtures;
+    const manual = id => base({tasks: [task(id, {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing().slice(0, 2)})]});
+    const last = verdict => points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict}});
+    const incomplete = last({kind: 'incomplete', reverted: true});
+    openServer(manual('m1'), incomplete);
+    toHome();
+    check(listed() === 'Needs attention', `the list warns before the lock: ${listed()}`);
+    relock(manual('m1'));
+    check(listed() === 'Needs attention', `the list warns right after the unlock: ${listed()}`);
+    answer(asks('view').at(-1), {view: incomplete});
+    check(listed() === 'Needs attention', `the vault's view keeps the warning: ${listed()}`);
+    // Without the saved record, the list reads the vault's view by itself; a failed read is repeated.
+    send({...base(), state: 'locked'});
+    localStorage.removeItem('farseed-servers');
+    const views = asks('view').length;
+    relock(manual('m1'));
+    check(asks('view').length === views + 1, 'the list asks for the vault’s view once');
+    answer(asks('view').at(-1), {error: 'The app is busy.'});
+    check(asks('view').length === views + 1, 'a failed read is not repeated at once');
+    tick(16000);
+    kit.health();
+    check(asks('view').length === views + 2, 'the timer repeats it');
+    answer(asks('view').at(-1), {view: incomplete});
+    check(listed() === 'Needs attention', `the vault's view alone brings the warning: ${listed()}`);
+    // A later run that passed its checks clears it, and it stays cleared.
+    send(manual('m2'));
+    check(listed() === 'Healthy', `a later run that passed clears the list: ${listed()}`);
+    relock(manual('m2'));
+    check(listed() === 'Healthy', `it stays cleared after a lock: ${listed()}`);
+    answer(asks('view').at(-1), {view: incomplete});
+    check(listed() === 'Healthy', `the answered journal entry does not warn again: ${listed()}`);
+  },
+
+  // A later verified rollback clears the list's warning too, also after a lock.
+  'servers-list-verified-rollback'(kit) {
+    const {check, base, openServer, task, service, passing, points, answer, restored, rollBack, toHome, listed, relock} = kit;
+    const {point, safety} = fixtures;
+    const report = base({tasks: [task('v1', {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing().slice(0, 2)})]});
+    const last = (name, verdict) => points([safety, point], {rollback: {name: point.name, safety: name, verdict}});
+    openServer(report, last(safety.name, {kind: 'incomplete', reverted: true}));
+    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified', {safety: '20261223T030000Z-5afe0002'}),
+      view: last('20261223T030000Z-5afe0002', {kind: 'verified'})});
+    kit.health();
+    toHome();
+    check(listed() !== 'Needs attention', `a verified rollback clears the list: ${listed()}`);
+    relock(report);
+    check(listed() === 'Healthy', `it stays cleared after a lock: ${listed()}`);
+  },
+
+  // A rollback on a server whose runs left the report is recorded without one. A repair that starts
+  // later answers it once it passes, not while it runs.
+  'servers-list-aged-out'(kit) {
+    const {check, send, base, openServer, task, service, passing, points, toHome, screen, asks, answer, listed, relock} = kit;
+    const {point, safety} = fixtures;
+    const run = id => task(id, {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing().slice(0, 2)});
+    const [box] = base().poc_targets;
+    const aged = base({poc_targets: [{...box, latest_work: {status: 'complete', verdict: fixtures.delivered}}]});
+    openServer(base({tasks: [run('a1')]}), points([safety, point]));
+    toHome();
+    relock(aged);
+    answer(asks('view').at(-1), {view: points([safety, point],
+      {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'incomplete', reverted: true}}})});
+    check(listed() === 'Needs attention', `the list warns with only a status and verdict: ${listed()}`);
+    relock(aged);
+    check(listed() === 'Needs attention', `it warns right after another unlock: ${listed()}`);
+    // The earlier run coming back in full is not a later one.
+    send(base({tasks: [run('a1')]}));
+    check(listed() === 'Needs attention', `an earlier run does not answer it: ${listed()}`);
+    relock(aged);
+    const live = {identity: 's-a2', session_state: 'active', bound_set: ['box-a'], goal: {text: fixtures.manualGoal}};
+    send(base({sessions: [live], tasks: [{...run('a2'), status: 'running', verdict: null}]}));
+    send(base({sessions: [live], tasks: [run('a2')]}));
+    send(base({tasks: [run('a2')]}));
+    if (screen() !== 'home') toHome();
+    check(listed() === 'Healthy', `a later repair that passed answers it: ${listed()}`);
+  },
+
   // A rollback whose reply is lost when the worker is replaced settles from the next fresh view.
   'pending-worker-change'(kit) {
     const {check, send, base, openServer, failedRun, points, rollBack, cardPill, health, asks, answer, setGeneration} = kit;
@@ -871,6 +962,11 @@ const pageMutations = {
   'no-record': ['aged-out-unconfirmed', 'if (!run) return provenIds(name).length > 0;', 'if (!run) return true;'],
   'manual-warning': ['manual-incomplete-after-lock', "journaledRollback(pointsNow(name), currentGoal(name))?.state === 'incomplete')", 'false)'],
   'later-warning': ['journal-later-rollback', 'Boolean(laterIncompleteRollback(pointsNow(name), currentGoal(name)) ||', 'Boolean('],
+  'saved-warning': ['servers-list-after-lock', 'if (!saved && incomplete && !incomplete.answered) {', 'if (false) {'],
+  'list-view': ['servers-list-after-lock', "screen === 'home' && !waiting() ? targets()", "false ? targets()"],
+  'list-retry': ['servers-list-after-lock', "if (view === 'home') {\n      const late", "if (false) {\n      const late"],
+  'cleared-record': ['servers-list-verified-rollback', "|| !shortText(last.name) || !shortText(last.safety)) return undefined;", '|| !shortText(last.name) || !shortText(last.safety)) return saved;'],
+  'earlier-run': ['servers-list-aged-out', 'if (!saved.run) return {...saved, run: latest};', ''],
   'answered-rollback': ['manual-incomplete-after-lock', 'return {...saved, answered: true};', 'return saved;'],
   'scheduled-view': ['pending-stale-listing', "const reread = viewMissing.has(machine) || (!open && rollbackFor(machine)?.state === 'pending');", 'const reread = false;'],
   'fresh-view': ['pending-stale-listing', "if (entry?.state !== 'pending' || !view ||", "view ??= points.get(name);\n    if (entry?.state !== 'pending' || !view ||"],

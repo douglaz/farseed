@@ -255,9 +255,11 @@ const runKey = task => `${task?.id ?? ''}|${task?.start_session ?? ''}`;
 const shortText = text => typeof text === 'string' && text.length <= 300;
 const runRecord = record => shortText(record?.key) && typeof record.guided === 'boolean' &&
   ['none', 'passed', 'failed', 'unconfirmed', 'unavailable'].includes(record.kind);
-// The incomplete rollback this phone last saw, by its safety point: the run that was the latest then,
-// and whether a later run has answered it.
-const incompleteRecord = record => shortText(record?.safety) && shortText(record.run) && typeof record.answered === 'boolean';
+// The incomplete rollback this phone last saw: its point and safety point, the run that was the latest
+// before it, and whether a later run has answered it. `run` is empty while no run was in the report,
+// and `earlierRun` when the only run in it started after the rollback.
+const incompleteRecord = record => shortText(record?.name) && shortText(record.safety) && shortText(record.run) && typeof record.answered === 'boolean';
+const earlierRun = '-';
 function readFleet(vault) {
   const fleet = emptyFleet();
   try {
@@ -275,7 +277,7 @@ function readFleet(vault) {
         ...(['direct', 'relay'].includes(entry?.route) && {route: entry.route}),
         ...(savedReading(entry?.health) && {health: savedReading(entry.health)}),
         ...(runRecord(entry?.run) && {run: {key: entry.run.key, guided: entry.run.guided, kind: entry.run.kind}}),
-        ...(incompleteRecord(entry?.incomplete) && {incomplete: {safety: entry.incomplete.safety, run: entry.incomplete.run, answered: entry.incomplete.answered}})});
+        ...(incompleteRecord(entry?.incomplete) && {incomplete: {name: entry.incomplete.name, safety: entry.incomplete.safety, run: entry.incomplete.run, answered: entry.incomplete.answered}})});
     }
   } catch { /* Unreadable or refused storage starts empty. */ }
   return fleet;
@@ -493,23 +495,33 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (!run) return provenIds(name).length > 0;
     return run.kind === 'passed' || (!run.guided && run.kind === 'unavailable');
   }
-  // A run that started after an incomplete rollback, and then passed its checks, answers it.
+  // The record of an incomplete rollback. The vault's view, once read, says whether it is still the
+  // last one; until then the saved record stands. A run that started after it, and then passed its
+  // checks, answers it. No rollback runs while a work session is open, so an open session's run
+  // started after any rollback already on record.
   function incompleteRollback(name) {
     const saved = known(name).incomplete;
-    const last = points.get(name)?.rollback;
-    const task = work(name).tasks[0];
-    if (!task) return saved;
-    if (last?.verdict?.kind === 'incomplete' && shortText(last.safety) && last.safety !== saved?.safety) {
-      return {safety: last.safety, run: runKey(task), answered: false};
+    const {session, tasks: [task]} = work(name);
+    const latest = !task ? '' : session && task.start_session === session.identity ? earlierRun : runKey(task);
+    if (points.has(name)) {
+      const last = points.get(name).rollback;
+      if (last?.verdict?.kind !== 'incomplete' || !shortText(last.name) || !shortText(last.safety)) return undefined;
+      if (last.safety !== saved?.safety) return {name: last.name, safety: last.safety, run: latest, answered: false};
     }
-    if (!saved || saved.answered || task.summary || saved.run === runKey(task) || !task.verdict?.startsWith('Delivered (') ||
+    if (!saved || saved.answered || !task) return saved;
+    if (!saved.run) return {...saved, run: latest};
+    if (task.summary || saved.run === runKey(task) || !task.verdict?.startsWith('Delivered (') ||
         taskVerification(task, checksPassed).kind !== 'passed' || snapshotFinding(task)) return saved;
     return {...saved, answered: true};
   }
   // The vault's view of a server's restore points, without an incomplete rollback that is answered.
+  // Before that view is read, the saved record of an unanswered one stands in for it.
   function pointsNow(name) {
     const saved = points.get(name);
     const incomplete = known(name).incomplete;
+    if (!saved && incomplete && !incomplete.answered) {
+      return {known: false, points: [], rollback: {name: incomplete.name, safety: incomplete.safety, verdict: {kind: 'incomplete'}}};
+    }
     return saved?.rollback && incomplete?.answered && incomplete.safety === saved.rollback.safety ? {...saved, rollback: null} : saved;
   }
 
@@ -1667,6 +1679,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // Restore points. Every step that changes a server is shown first on an approval card, runs
   // as a fixed step with no AI request, and its result comes back from the vault's own record.
   const provenIds = name => Object.keys(known(name).tools);
+  const pointsAsked = name => [...pointRequests.values()].some(item => item.machine === name);
   const pointsBusy = name => [...pointRequests.values()].some(item => item.machine === name && item.kind !== 'view');
   // A server takes one fixed session at a time: a step waits for a health or log read that is
   // on its way, and health reads wait for a step.
@@ -1881,13 +1894,20 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (item.kind === 'run' && entry?.state === 'pending' && !entry.reason) rollbackOutcomes.set(item.machine, {...entry, reason: 'timeout'});
       if (ready && target(item.machine)) askPoints(item.machine, {kind: 'view'});
     }
+    if (view === 'home') {
+      const late = [...viewMissing].filter(name => target(name) && !pointsAsked(name));
+      if (!ready || !late.length || Math.abs(now - lastSettle) < 15000) return;
+      lastSettle = now;
+      for (const name of late) askPoints(name, {kind: 'view'});
+      return;
+    }
     const saved = points.get(machine);
     // A step left open is read back from every screen that can start one.
     if (!['machine-detail', 'installing', 'ready'].includes(view) || !readable(machine) || pointsBusy(machine)) return;
     const open = saved?.unsettled || saved?.relist;
     const reread = viewMissing.has(machine) || (!open && rollbackFor(machine)?.state === 'pending');
     if (!(open || reread) || Math.abs(now - lastSettle) < (reread ? 15000 : settleEvery) ||
-        (reread && [...pointRequests.values()].some(item => item.machine === machine))) return;
+        (reread && pointsAsked(machine))) return;
     lastSettle = now;
     askPoints(machine, {kind: reread ? 'view' : saved.unsettled ? 'recover' : 'list'});
   }
@@ -2864,9 +2884,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       checkHealth(targets().map(server => server.machine));
     }
     if (screen === 'machine-detail' && navigator.onLine && document.visibilityState === 'visible' && readable(machine) && due(machine)) autoCheck([machine]);
-    // What the vault already knows of this server's restore points: nothing is sent to it.
-    if (['machine-detail', 'installing', 'ready'].includes(screen) && ready && target(machine) && !points.has(machine) &&
-        ![...pointRequests.values()].some(item => item.machine === machine)) askPoints(machine, {kind: 'view'});
+    // What the vault already knows of the restore points of the servers on this screen: nothing is
+    // sent to a server. A read that failed is asked for again by the timer.
+    const pointsFor = screen === 'home' && !waiting() ? targets().map(server => server.machine).filter(name => !removed(name))
+      : ['machine-detail', 'installing', 'ready'].includes(screen) && target(machine) ? [machine] : [];
+    for (const name of ready ? pointsFor : []) {
+      if (!points.has(name) && !viewMissing.has(name) && !pointsAsked(name)) askPoints(name, {kind: 'view'});
+    }
     renderApproval();
     if (screen === 'home') renderDevices();
     const steps = path === 'rent' ? rentSteps : pairSteps;
