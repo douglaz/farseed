@@ -215,7 +215,7 @@ async function purchase(page, serve, custom = null) {
     document.querySelector('#tau-provider-resources').value = JSON.stringify(custom ?? {});document.querySelector('#tau-provider-selection-form').requestSubmit();
   }, custom), current => current.procurement?.selection);
   await step(() => page.invoke(relay => {
-    for (const [name, value] of Object.entries({machine: 'machine-a', relay, class: 'no'})) document.querySelector('#tau-provider-' + name).value = value;
+    for (const [name, value] of Object.entries({machine: 'machine-a', relay})) document.querySelector('#tau-provider-' + name).value = value;
     document.querySelector('#tau-provider-approve-charge').checked = document.querySelector('#tau-provider-approve-access').checked = true;
     document.querySelector('#tau-provider-approval-form').requestSubmit();
   }, serve.settings.relay_url), current => current.procurement?.phase === 'initial_invoice');
