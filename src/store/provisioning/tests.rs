@@ -7566,14 +7566,23 @@ fn paid_pass_domain_rollover_refuses_activation_during_open_purchase_and_allows_
     .unwrap();
     // Staging is fine, but activating while an unfinished purchase is open must be refused.
     let now = 1_800_000_000;
-    block_on(s.stage_paid_pass_renewal(
-        new_url,
-        &terms,
-        crate::store::paid_pass::Route::Publisher,
-        Default::default(),
-    ))
+    crate::store::paid_pass::tests::commit(&mut s, |s| {
+        s.stage_paid_pass_renewal(
+            new_url,
+            &terms,
+            crate::store::paid_pass::Route::Publisher,
+            Default::default(),
+        )
+    })
     .unwrap();
-    assert!(block_on(s.activate_paid_pass_renewal(new_url, now + 3600, now)).is_err());
+    assert!(
+        crate::store::paid_pass::tests::commit(&mut s, |s| s.activate_paid_pass_renewal(
+            new_url,
+            now + 3600,
+            now
+        ))
+        .is_err()
+    );
 
     // Complete the purchase through handoff.
     let _ = block_on(s.procurement_resume(&mut api, false));
@@ -7594,10 +7603,23 @@ fn paid_pass_domain_rollover_refuses_activation_during_open_purchase_and_allows_
     // The server handed over after the replacement was bought needs its own approval, then a
     // registration at its current address, before the rollover activates.
     let host = s.poc_target(&machine).unwrap().host.clone();
-    assert!(block_on(s.record_pending_pass_host(new_url, &machine, &host)).is_err());
-    block_on(s.approve_pending_pass_hosts(new_url, [machine.clone()].into())).unwrap();
-    block_on(s.record_pending_pass_host(new_url, &machine, &host)).unwrap();
-    block_on(s.activate_paid_pass_renewal(new_url, now + 3600, now)).unwrap();
+    assert!(
+        crate::store::paid_pass::tests::commit(&mut s, |s| s
+            .record_pending_pass_host(new_url, &machine, &host))
+        .is_err()
+    );
+    crate::store::paid_pass::tests::commit(&mut s, |s| {
+        s.approve_pending_pass_hosts(new_url, [machine.clone()].into())
+    })
+    .unwrap();
+    crate::store::paid_pass::tests::commit(&mut s, |s| {
+        s.record_pending_pass_host(new_url, &machine, &host)
+    })
+    .unwrap();
+    crate::store::paid_pass::tests::commit(&mut s, |s| {
+        s.activate_paid_pass_renewal(new_url, now + 3600, now)
+    })
+    .unwrap();
     assert_eq!(s.poc_target(&machine).unwrap().relay, new_url);
     // The purchase keeps what it handed over; the live handover follows the cutover and its
     // durable registration, also after a reload.

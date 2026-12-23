@@ -137,6 +137,44 @@ async fn purchase_refusals_and_revocation() {
 }
 
 #[tokio::test]
+async fn a_full_pass_reports_no_slots_and_refuses_another_address() {
+    let cfg = fixture();
+    let relay = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
+    let key = auth::Secret::generate();
+    let sign = |args| key.auth(URL, "pass-control-v1", args);
+    let terms = relay.terms().to_string();
+    let bought = relay.action(URL, sign(vec!["pass", "buy", &terms])).await;
+    assert_eq!(bought.unwrap().1["status"], "active");
+    let fill = |first: String| {
+        let mut state = relay.state.lock().unwrap();
+        let hosts = &mut state.book.get_mut(&key.public_hex()).unwrap().hosts;
+        *hosts = (1..timing().max_destinations)
+            .map(|n| format!("1.1.1.{n}"))
+            .collect();
+        hosts.insert(first);
+    };
+    let record = sign(vec!["pass", "record", HOST]);
+    fill("1.1.1.100".into());
+    let (_, status) = relay
+        .action(URL, sign(vec!["pass", "status"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&status["status"], &status["remaining"]),
+        (&json!("active"), &json!(0))
+    );
+    assert!(relay.action(URL, record.clone()).await.is_err());
+    // An address the full pass already holds is still acknowledged.
+    fill(HOST.into());
+    assert_eq!(
+        relay.action(URL, record).await.unwrap().1["status"],
+        "recorded"
+    );
+    drop(relay);
+    std::fs::remove_dir_all(cfg.state_dir).unwrap();
+}
+
+#[tokio::test]
 async fn uncertain_commit_withholds_invoice_on_retry() {
     let cfg = fixture();
     let mut relay = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();

@@ -539,7 +539,7 @@ onmessage = async ({ data: envelope }) => {
           // A replacement pass's evidence is journaled by the vault from the reply it validates,
           // before the page can show or act on it.
           const result = JSON.parse(request.renewal
-            ? await relay_pass_settle(JSON.stringify(request), body || '', response.status, replyText)
+            ? await relay_pass_settle(request.op, body || '', response.status, replyText)
             : relay_pass_reply(request.op, response.status, replyText));
           if (result.invoice && (!terms || Object.keys(terms).some(k => terms[k] !== result.terms[k])))
             throw Error();

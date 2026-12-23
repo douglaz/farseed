@@ -1584,26 +1584,9 @@ impl<S: Storage> Store<S> {
             }
             return Ok(());
         }
-        let identity = self
-            .allocation()
-            .issue(Family::Passes)
-            .map_err(|e| e.to_string())?;
-        let public_key = hex::encode(
-            self.seed()
-                .ok_or("Unlock first.")?
-                .relay_key(identity.derivation_version, identity.index)
-                .map_err(|_| "Relay key unavailable.")?
-                .public_key(),
-        );
-        self.record(allocation::Event::PurchasePass(Box::new(
-            allocation::PaidPass {
-                identity,
-                relay_locator: allocation::DirectLocator { url: url.into() },
-                public_key,
-                approved_terms: Some(terms.clone()),
-            },
-        )))
-        .await
+        let pass = self.next_paid_pass(url, terms)?;
+        self.record(allocation::Event::PurchasePass(Box::new(pass)))
+            .await
     }
 
     /// The harness derives this per attempt; no session receives the relay key.

@@ -1077,17 +1077,7 @@ impl<S: Storage> Store<S> {
                     p.target.as_ref().is_some_and(|target| {
                         self.poc_target(&p.machine).is_some_and(|current| {
                             current == target
-                                || (target.profile == "paid-v2"
-                                    && current.profile == "paid-v2"
-                                    && self.allocation().paid_pass.as_ref().is_some_and(|pass| {
-                                        pass.relay_locator.url == current.relay
-                                    })
-                                    && current.machine == target.machine
-                                    && current.host == target.host
-                                    && current.port == target.port
-                                    && current.user == target.user
-                                    && current.elevation == target.elevation
-                                    && current.pin == target.pin)
+                                || self.paid_pass_handover_target(&p.machine, target).is_some()
                         })
                     }) && self.poc_target_matches_identity(&p.machine, &p.identity)
                 })

@@ -848,30 +848,22 @@ pub(crate) fn parse_relay_pass_reply(
     let v: Value = serde_json::from_str(input).map_err(|_| bad)?;
     let state = v["status"].as_str().ok_or(bad)?;
     match (op, status, state) {
-        ("status", 200, "none") => {
+        ("status", 200, "none") | ("status" | "buy", 402, "pending") => {
             let terms: crate::allocation::PaidTerms =
                 serde_json::from_value(v["terms"].clone()).map_err(|_| bad)?;
             if !terms.valid() {
                 return Err(bad);
             }
-            Ok(serde_json::json!({"status": state, "terms": terms}))
-        }
-        ("status" | "buy", 402, "pending") => {
-            let terms: crate::allocation::PaidTerms =
-                serde_json::from_value(v["terms"].clone()).map_err(|_| bad)?;
-            if !terms.valid() {
-                return Err(bad);
+            let mut out = serde_json::json!({"status": state, "terms": terms});
+            if state == "none" {
+                return Ok(out);
             }
             let payment = serde_json::json!({"id": v["id"], "data": {"lightning": v["invoice"]}});
             let invoice = lnvps::lightning_invoice_terms(&payment).ok_or(bad)?;
             if invoice.amount_millisats != terms.price_sat * 1000 {
                 return Err(bad);
             }
-            let mut out = serde_json::json!({
-                "status": state,
-                "terms": terms,
-                "invoice_expires": invoice.expires
-            });
+            out["invoice_expires"] = invoice.expires.into();
             // "pending" covers a payment still settling, and the local clock may be wrong: past
             // its expiry the invoice is no longer offered, but only the relay can end it.
             if invoice.expires > now_secs {
@@ -879,27 +871,24 @@ pub(crate) fn parse_relay_pass_reply(
             }
             Ok(out)
         }
-        ("status" | "buy", 200, "active")
-            if v["expires"].as_u64().is_some_and(|t| t > now_secs) =>
-        {
-            Ok(serde_json::json!({
-                "status": state,
-                "remaining": v["remaining"].as_u64().ok_or(bad)?,
-                "expires": v["expires"]
-            }))
-        }
-        ("status" | "buy", 200, "expired") => {
+        ("status" | "buy", 200, "active" | "expired") => {
             let mut out = serde_json::json!({"status": state});
-            if let Some(expires) = v["expires"].as_u64() {
-                out["expires"] = serde_json::json!(expires);
+            for field in ["expires", "remaining"] {
+                if v[field].is_u64() {
+                    out[field] = v[field].clone();
+                } else if state == "active" {
+                    return Err(bad);
+                }
             }
-            if let Some(remaining) = v["remaining"].as_u64() {
-                out["remaining"] = serde_json::json!(remaining);
+            if state == "active" && v["expires"].as_u64() <= Some(now_secs) {
+                return Err(bad);
             }
             Ok(out)
         }
         ("status" | "buy" | "revoke", 200, "revoked") => Ok(serde_json::json!({"status": state})),
-        ("record", 200, "recorded") => Ok(serde_json::json!({"status": state})),
+        ("record", 200, "recorded") | ("record", 403, "refused") => {
+            Ok(serde_json::json!({"status": state}))
+        }
         _ => Err(bad),
     }
 }

@@ -3800,6 +3800,24 @@ function renewalCancellable() {
   }
   return !renewalState.staged;
 }
+// The server a paid replacement can never carry. The vault names it only once the relay has shown
+// the replacement paid with no free slot and refused that server's current address.
+function renewalUnfit() {
+  const config = renderedReport?.provider_configuration;
+  return config?.pending_paid_relay && config.pending_paid_relay === renewalState.url
+    ? config.pending_paid_relay_unfit ?? null : null;
+}
+// Steps that end a staged renewal: with the reply lost, the vault's report tells whether they did.
+const RENEWAL_ENDS = ['activate', 'cancel_renewal', 'discard_renewal'];
+function endRenewal(op, saved) {
+  renewalState = {notice: (op === 'discard_renewal' ? 'Full replacement pass discarded.' : 'Renewal cancelled.')
+    + ' Your existing relay pass at ' + saved + ' ' + savedPassKept() + '.'
+    + (op === 'discard_renewal' ? ' A new renewal starts with free destination slots.' : '')};
+  renderPassAlert();
+}
+function savedPassKept() {
+  return savedPass.status === 'blocked' && ['expired', 'revoked'].includes(savedPass.reason) ? 'stays saved' : 'remains active';
+}
 // The servers a replacement pass registers, as the vault lists them while one is staged.
 function renewalApproved() {
   const config = renderedReport?.provider_configuration;
@@ -3827,6 +3845,7 @@ function renderPassAlert() {
   const renewalWallet = $('pass-renewal-wallet');
   const renewalRetry = $('pass-renewal-retry');
   const renewalCancel = $('pass-renewal-cancel');
+  const renewalDiscard = $('pass-renewal-discard');
   const renewalDisclosureText = $('pass-renewal-disclosure');
   const renewalApprove = $('pass-renewal-approve');
   const renewalApproval = $('pass-renewal-approval');
@@ -3893,7 +3912,7 @@ function renderPassAlert() {
     : 'Renew pass';
   renewalBox.hidden = !renewalRunning;
   if (!renewalRunning) {
-    renewalBuy.hidden = renewalWallet.hidden = renewalRetry.hidden = renewalCancel.hidden = true;
+    renewalBuy.hidden = renewalWallet.hidden = renewalRetry.hidden = renewalCancel.hidden = renewalDiscard.hidden = true;
     renewalDisclosureText.hidden = renewalApproval.hidden = true;
     renewalApprove.checked = false;
     renewalWallet.removeAttribute('href');
@@ -3916,13 +3935,17 @@ function renderPassAlert() {
   renewalRetry.disabled = Boolean(renewalState.busy);
   renewalCancel.hidden = !renewalCancellable();
   renewalCancel.disabled = Boolean(renewalState.busy);
+  // Two presses: discarding gives up a pass that was paid for.
+  renewalDiscard.hidden = !renewalUnfit();
+  renewalDiscard.disabled = Boolean(renewalState.busy);
+  renewalDiscard.textContent = renewalState.discardArmed ? 'Discard it and give up its payment' : 'Discard full replacement';
 }
 function sendRenewal(op, extra = {}) {
   const url = renewalState.url;
   if (!worker || document.hidden || !url) return;
   clearTimeout(renewalTimer);
   const id = ++passSequence;
-  renewalState = {...renewalState, op, id, busy: true};
+  renewalState = {...renewalState, op, id, busy: true, discardArmed: false};
   renderPassAlert();
   worker.postMessage({relay_pass: {id, request: {url, op, renewal: true, ...extra}}});
   renewalTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
@@ -3939,10 +3962,7 @@ function reconcileRenewal() {
   if (config.pending_paid_relay || !renewalState.staged || !Number.isSafeInteger(renewalState.index)) return false;
   clearTimeout(renewalTimer);
   if (config.paid_relay === renewalState.url && config.paid_relay_index === renewalState.index) finishRenewal();
-  else {
-    renewalState = {notice: 'Renewal cancelled. Your existing relay pass at ' + config.paid_relay + ' remains active.'};
-    renderPassAlert();
-  }
+  else endRenewal(renewalState.op, config.paid_relay);
   return true;
 }
 function finishRenewal() {
@@ -4042,10 +4062,11 @@ function handleRenewalReply(value) {
   const allowedByOp = {
     status: ['none', 'pending', 'active', 'expired', 'revoked', 'unavailable'],
     buy: ['pending', 'active', 'expired', 'revoked', 'unavailable'],
-    record: ['recorded', 'unavailable'],
+    record: ['recorded', 'refused', 'unavailable'],
     approve: ['approved', 'unavailable'],
     activate: ['activated', 'unavailable'],
     cancel_renewal: ['cancelled', 'unavailable'],
+    discard_renewal: ['discarded', 'unavailable'],
   };
   if (!(allowedByOp[op] ?? []).includes(status)) {
     status = 'unavailable';
@@ -4062,15 +4083,14 @@ function handleRenewalReply(value) {
     return;
   }
   // A cutover or cancel may have committed with its reply lost: the vault's report decides.
-  if (status === 'unavailable' && ['activate', 'cancel_renewal'].includes(op) && reconcileRenewal()) return;
+  if (status === 'unavailable' && RENEWAL_ENDS.includes(op) && reconcileRenewal()) return;
   if (op === 'approve' && status === 'approved') {
     for (const name of renewalState.pendingApproval ?? []) (renewalState.approved ??= []).push(name);
     continueRenewalRegistration(undefined);
     return;
   }
-  if (op === 'cancel_renewal' && status === 'cancelled') {
-    renewalState = {notice: 'Renewal cancelled. Your existing relay pass at ' + saved + ' remains active.'};
-    renderPassAlert();
+  if (['cancelled', 'discarded'].includes(status)) {
+    endRenewal(op, saved);
     return;
   }
   if (op === 'record' && status === 'recorded') {
@@ -4124,6 +4144,15 @@ function handleRenewalReply(value) {
         + ' Once the invoice is issued, the renewal stays saved until the relay reports it paid or expired unpaid.',
     };
     renewalTimer = setTimeout(() => sendRenewal('status'), 4000);
+  } else if (status === 'refused' && renewalUnfit()) {
+    renewalState = {
+      ...renewalState,
+      step: 'retry',
+      invoice: undefined,
+      message: 'The replacement pass is paid but full: it has no free destination slot for the current address of '
+        + renewalUnfit() + ', and the relay never frees a slot. Your current pass at ' + saved + ' ' + savedPassKept()
+        + '. You can leave it that way, or discard this replacement and renew again. Discarding gives up what you paid for the replacement.',
+    };
   } else if (status === 'active') {
     renewalState.staged = true;
     continueRenewalRegistration(remaining);
@@ -4412,6 +4441,14 @@ $('pass-renewal-retry').addEventListener('click', () => {
   // is registered at its new address before the next cutover.
   sendRenewal('status');
 });
+$('pass-renewal-discard').addEventListener('click', () => {
+  if (!renewalState.active || renewalState.busy || !renewalUnfit()) return;
+  if (renewalState.discardArmed) sendRenewal('discard_renewal');
+  else {
+    renewalState.discardArmed = true;
+    renderPassAlert();
+  }
+});
 $('pass-renewal-cancel').addEventListener('click', () => {
   if (!renewalState.active || renewalState.busy || !renewalCancellable()) return;
   clearTimeout(renewalTimer);
@@ -4431,7 +4468,7 @@ document.addEventListener('visibilitychange', () => {
     // report settles a cutover or cancel, and anything else checks the replacement again.
     if (renewalState.active && renewalState.busy) {
       clearTimeout(renewalTimer);
-      const committing = ['activate', 'cancel_renewal'].includes(renewalState.op);
+      const committing = RENEWAL_ENDS.includes(renewalState.op);
       renewalState = {...renewalState, id: null, busy: false,
         ...(committing && {step: 'retry', message: 'Checking whether the renewal step finished while this page was hidden…'})};
       if (reconcileRenewal()) return;

@@ -1226,6 +1226,15 @@ fn relay_pass_reply_binds_status_variants_to_requested_operation() {
     assert!(parse_relay_pass_reply("record", 200, &none, now).is_err());
     assert!(parse_relay_pass_reply("record", 200, &revoked, now).is_err());
 
+    // A relay refuses with 403: only a registration tells it from an unusable reply.
+    let refused = json!({"status": "refused"}).to_string();
+    assert_eq!(
+        parse_relay_pass_reply("record", 403, &refused, now).unwrap(),
+        json!({"status": "refused"})
+    );
+    assert!(parse_relay_pass_reply("record", 200, &refused, now).is_err());
+    assert!(parse_relay_pass_reply("status", 403, &refused, now).is_err());
+
     // "none" is valid for "status", never for "buy".
     assert_eq!(
         parse_relay_pass_reply("status", 200, &none, now).unwrap()["status"],

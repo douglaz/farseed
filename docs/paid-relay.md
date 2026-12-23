@@ -46,6 +46,10 @@ saved pass keeps working:
 3. Farseed registers each server at its current address on the replacement pass. A
    server added after the purchase needs its own approval. A server re-paired since
    its registration is registered again. If the switch was refused, press **Retry**.
+   The relay keeps a slot for every address it recorded, so a full replacement cannot
+   take a re-paired server's new address. The page then says so and offers **Discard
+   full replacement**, never while an invoice may be unpaid. Discarding gives up that
+   payment. The saved pass is unchanged, and you can renew again.
 4. The switch happens only after the relay reports the replacement active, just
    then, and every server still matches the address it was registered at. Every
    server moves to the new key and relay in one step.

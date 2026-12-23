@@ -226,31 +226,16 @@ async fn publication(
             fallback["recorded"] = store.provider_account().is_some().into();
             fallback["entered"] = store.provider_account_entered().into();
             measure(cycle, Mark::PublishProtect, || {
-                store.protect_publication(
-                    &json!({
-                        "key_set":crate::poc::provisioning::browser::key_is_set(),
-                        "origin":store.procurement_origin(),
-                        "account":store.provider_account().map(|a| a.public()),
-                        "recorded":store.provider_account().is_some(),
-                        "entered":store.provider_account_entered(),
-                        "relay_deployed":store.deployment_relay_present(),
-                        "paid_relay":store.allocation().paid_pass.as_ref().map(|p|&p.relay_locator.url),
-                        "paid_relay_servers":store.paid_v2_machines(),
-                        "paid_relay_index":store.allocation().paid_pass.as_ref().map(|p|p.identity.index),
-                        "paid_relay_route":store.paid_pass_route().map(|r|r.name()),
-                        "paid_relay_operator":store.allocation().paid_pass.as_ref().and_then(|p|p.approved_terms.as_ref()).map(|t|&t.operator),
-                        "paid_relay_destinations":store.paid_v2_destination_count(),
-                        "paid_relay_blocked":store.paid_pass_renewal_blockers(),
-                        "pending_paid_relay":store.pending_paid_pass().map(|p|&p.pass.relay_locator.url),
-                        "pending_paid_relay_index":store.pending_paid_pass().map(|p|p.pass.identity.index),
-                        "pending_paid_relay_route":store.pending_paid_pass().map(|p|p.route.name()),
-                        "pending_paid_relay_approved":store.pending_paid_pass().map(|p|&p.approved),
-                        "pending_paid_relay_recorded":store.pending_paid_pass().map(|_|store.pending_paid_pass_recorded()),
-                        "pending_paid_relay_invoice":store.pending_paid_pass().map(|p|p.invoice_expires.is_some()),
-                        "pending_paid_relay_cancellable":store.pending_paid_pass().map(|p|p.cancellable()),
-                    }),
-                    &[],
-                )
+                let mut configuration = json!({
+                    "key_set":crate::poc::provisioning::browser::key_is_set(),
+                    "origin":store.procurement_origin(),
+                    "account":store.provider_account().map(|a| a.public()),
+                    "recorded":store.provider_account().is_some(),
+                    "entered":store.provider_account_entered(),
+                    "relay_deployed":store.deployment_relay_present(),
+                });
+                store.report_paid_pass(&mut configuration);
+                store.protect_publication(&configuration, &[])
             })
             .unwrap_or(fallback)
         } else {

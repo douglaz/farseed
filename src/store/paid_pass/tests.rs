@@ -15,6 +15,15 @@ fn pass() -> LocalPassphrase {
     LocalPassphrase::new(b"paid-pass renewal fixture".to_vec())
 }
 
+/// Decides a step and appends its record, as the worker does.
+pub(crate) fn commit(
+    store: &mut Store<MemoryStorage>,
+    step: impl FnOnce(&mut Store<MemoryStorage>) -> Result<Option<Record>, String>,
+) -> Result<(), String> {
+    let record = step(store)?;
+    block_on(store.commit_paid_pass(record))
+}
+
 fn ready() -> Store<MemoryStorage> {
     let mut s = block_on(create(MemoryStorage::default(), &Fixed, pass())).unwrap();
     block_on(s.seed_backup(allocation::Completion::Skipped)).unwrap();
@@ -67,7 +76,7 @@ fn enroll_paid_server(store: &mut Store<MemoryStorage>, machine: &str, relay: &s
     enroll(store, target(machine, relay, "paid-v2", host));
 }
 
-fn affected(store: &Store<MemoryStorage>) -> BTreeSet<String> {
+fn affected(store: &Store<MemoryStorage>) -> Vec<String> {
     store.paid_v2_machines().into_iter().collect()
 }
 
@@ -77,16 +86,20 @@ fn stage(
     terms: &allocation::PaidTerms,
 ) -> Result<(), String> {
     let approved = affected(store);
-    block_on(store.stage_paid_pass_renewal(url, terms, Route::Direct, approved))
+    commit(store, |s| {
+        s.stage_paid_pass_renewal(url, terms, Route::Direct, approved)
+    })
 }
 
 fn record(store: &mut Store<MemoryStorage>, url: &str, machine: &str) -> Result<(), String> {
     let host = store.poc_target(machine).unwrap().host.clone();
-    block_on(store.record_pending_pass_host(url, machine, &host))
+    commit(store, |s| s.record_pending_pass_host(url, machine, &host))
 }
 
 fn activate(store: &mut Store<MemoryStorage>, url: &str) -> Result<(), String> {
-    block_on(store.activate_paid_pass_renewal(url, NOW + 3600, NOW))
+    commit(store, |s| {
+        s.activate_paid_pass_renewal(url, NOW + 3600, NOW)
+    })
 }
 
 fn active_identity(store: &Store<MemoryStorage>) -> Identity {
@@ -244,7 +257,7 @@ fn cancelled_or_unpaid_renewal_never_clobbers_active_pass() {
     );
 
     // No invoice was ever issued for the replacement, so nothing can have been paid.
-    block_on(store.cancel_paid_pass_renewal()).unwrap();
+    commit(&mut store, |s| s.cancel_paid_pass_renewal(new_url)).unwrap();
     let reloaded = reopen(&store);
     assert!(reloaded.pending_paid_pass().is_none());
     assert_eq!(active_identity(&reloaded), old_id);
@@ -291,10 +304,13 @@ fn an_issued_replacement_invoice_blocks_cancel_until_the_relay_ends_it() {
     let pending = serde_json::json!({"status": "pending", "invoice_expires": NOW + 600});
     let none = serde_json::json!({"status": "none"});
     let issued = Some(NOW + 600);
-    block_on(store.record_pending_pass_status(new_url, &pending, None)).unwrap();
+    commit(&mut store, |s| {
+        s.record_pending_pass_status(new_url, &pending, None)
+    })
+    .unwrap();
     assert!(!store.pending_paid_pass().unwrap().cancellable());
     // Payment may be in flight: cancel is refused and the replacement stays recoverable.
-    let refusal = block_on(store.cancel_paid_pass_renewal()).unwrap_err();
+    let refusal = commit(&mut store, |s| s.cancel_paid_pass_renewal(new_url)).unwrap_err();
     assert!(refusal.contains("may still be paid"), "{refusal}");
     for s in [&store, &reopen(&store)] {
         let pending = s
@@ -313,12 +329,21 @@ fn an_issued_replacement_invoice_blocks_cancel_until_the_relay_ends_it() {
     assert_eq!(active_identity(&finished), staged);
 
     // "none" that answers a request signed before the invoice was issued proves nothing.
-    block_on(store.record_pending_pass_status(new_url, &none, None)).unwrap();
+    commit(&mut store, |s| {
+        s.record_pending_pass_status(new_url, &none, None)
+    })
+    .unwrap();
     assert!(!store.pending_paid_pass().unwrap().cancellable());
     // The relay holds no invoice any more: cancel is safe, until it reports one again.
-    block_on(store.record_pending_pass_status(new_url, &none, issued)).unwrap();
+    commit(&mut store, |s| {
+        s.record_pending_pass_status(new_url, &none, issued)
+    })
+    .unwrap();
     assert!(reopen(&store).pending_paid_pass().unwrap().cancellable());
-    block_on(store.record_pending_pass_status(new_url, &pending, issued)).unwrap();
+    commit(&mut store, |s| {
+        s.record_pending_pass_status(new_url, &pending, issued)
+    })
+    .unwrap();
     assert!(!reopen(&store).pending_paid_pass().unwrap().cancellable());
     let mut paid_later = reopen(&store);
     record(&mut paid_later, new_url, "srv-1").unwrap();
@@ -326,13 +351,16 @@ fn an_issued_replacement_invoice_blocks_cancel_until_the_relay_ends_it() {
 
     // An ended replacement can be cancelled and never activates.
     let expired = serde_json::json!({"status": "expired", "expires": 0});
-    block_on(store.record_pending_pass_status(new_url, &expired, issued)).unwrap();
+    commit(&mut store, |s| {
+        s.record_pending_pass_status(new_url, &expired, issued)
+    })
+    .unwrap();
     record(&mut store, new_url, "srv-1").unwrap();
     assert!(
         activate(&mut store, new_url).is_err(),
         "an ended replacement never activates"
     );
-    block_on(store.cancel_paid_pass_renewal()).unwrap();
+    commit(&mut store, |s| s.cancel_paid_pass_renewal(new_url)).unwrap();
     let reloaded = reopen(&store);
     assert!(reloaded.pending_paid_pass().is_none());
     assert_eq!(
@@ -352,12 +380,26 @@ fn cutover_needs_fresh_status_and_each_server_at_its_registered_destination() {
     stage(&mut store, url, &terms("Operator A", 1000, 4)).unwrap();
 
     // A registration answer for another address than the saved one is never recorded.
-    assert!(block_on(store.record_pending_pass_host(url, "srv-1", "203.0.113.200")).is_err());
+    assert!(
+        commit(&mut store, |s| s.record_pending_pass_host(
+            url,
+            "srv-1",
+            "203.0.113.200"
+        ))
+        .is_err()
+    );
     record(&mut store, url, "srv-1").unwrap();
 
     // Stale relay evidence never cuts over.
-    assert!(block_on(store.activate_paid_pass_renewal(url, NOW, NOW)).is_err());
-    assert!(block_on(store.activate_paid_pass_renewal(url, NOW - 60, NOW)).is_err());
+    assert!(commit(&mut store, |s| s.activate_paid_pass_renewal(url, NOW, NOW)).is_err());
+    assert!(
+        commit(&mut store, |s| s.activate_paid_pass_renewal(
+            url,
+            NOW - 60,
+            NOW
+        ))
+        .is_err()
+    );
     assert_eq!(active_identity(&store), old_id);
 
     // A re-pair after registration moves the server: its registration no longer counts.
@@ -444,11 +486,11 @@ fn registration_needs_approval_and_destination_slots_count_distinct_addresses() 
 
     // Approval must name every affected server.
     assert!(
-        block_on(store.stage_paid_pass_renewal(
+        commit(&mut store, |s| s.stage_paid_pass_renewal(
             url,
             &terms("Operator A", 1000, 1),
             Route::Direct,
-            ["srv-1".to_string()].into(),
+            vec!["srv-1".to_string()],
         ))
         .is_err()
     );
@@ -460,11 +502,18 @@ fn registration_needs_approval_and_destination_slots_count_distinct_addresses() 
     record(&mut store, url, "srv-1").unwrap();
     record(&mut store, url, "srv-2").unwrap();
     assert!(record(&mut store, url, "srv-3").is_err());
-    block_on(store.approve_pending_pass_hosts(url, ["srv-3".to_string()].into())).unwrap();
+    commit(&mut store, |s| {
+        s.approve_pending_pass_hosts(url, ["srv-3".to_string()].into())
+    })
+    .unwrap();
     record(&mut store, url, "srv-3").unwrap();
     // A server outside the pass cannot be approved.
     assert!(
-        block_on(store.approve_pending_pass_hosts(url, ["elsewhere".to_string()].into())).is_err()
+        commit(&mut store, |s| s.approve_pending_pass_hosts(
+            url,
+            ["elsewhere".to_string()].into()
+        ))
+        .is_err()
     );
     activate(&mut store, url).unwrap();
 
@@ -488,25 +537,134 @@ fn route_provenance_is_recorded_once_and_follows_the_cutover() {
         None,
         "a pass from an earlier build"
     );
-    block_on(store.record_paid_pass_route(old_url, Route::Direct)).unwrap();
-    block_on(store.record_paid_pass_route(old_url, Route::Publisher)).unwrap();
+    commit(&mut store, |s| {
+        s.record_paid_pass_route(old_url, Route::Direct)
+    })
+    .unwrap();
+    commit(&mut store, |s| {
+        s.record_paid_pass_route(old_url, Route::Publisher)
+    })
+    .unwrap();
     assert_eq!(store.paid_pass_route(), Some(Route::Direct));
     assert_eq!(reopen(&store).paid_pass_route(), Some(Route::Direct));
 
     enroll_paid_server(&mut store, "srv-1", old_url, "203.0.113.24");
     let approved = affected(&store);
-    block_on(store.stage_paid_pass_renewal(
-        new_url,
-        &terms("Operator A", 1000, 4),
-        Route::Publisher,
-        approved,
-    ))
+    commit(&mut store, |s| {
+        s.stage_paid_pass_renewal(
+            new_url,
+            &terms("Operator A", 1000, 4),
+            Route::Publisher,
+            approved,
+        )
+    })
     .unwrap();
     assert_eq!(store.paid_pass_route(), Some(Route::Direct));
     record(&mut store, new_url, "srv-1").unwrap();
     activate(&mut store, new_url).unwrap();
     assert_eq!(store.paid_pass_route(), Some(Route::Publisher));
     assert_eq!(reopen(&store).paid_pass_route(), Some(Route::Publisher));
+}
+
+/// Four servers on a paid replacement that holds four addresses, one of them re-paired since.
+fn full_replacement(url: &str) -> (Store<MemoryStorage>, Vec<String>) {
+    let mut store = ready();
+    block_on(store.reserve_paid_pass(url, &terms("Operator A", 1000, 4))).unwrap();
+    for n in 1..=4 {
+        enroll_paid_server(
+            &mut store,
+            &format!("srv-{n}"),
+            url,
+            &format!("203.0.113.{n}"),
+        );
+    }
+    stage(&mut store, url, &terms("Operator A", 1000, 4)).unwrap();
+    let pending = json!({"status": "pending", "invoice_expires": NOW + 600});
+    commit(&mut store, |s| {
+        s.record_pending_pass_status(url, &pending, None)
+    })
+    .unwrap();
+    for n in 1..=4 {
+        record(&mut store, url, &format!("srv-{n}")).unwrap();
+    }
+    move_server(&mut store, "srv-4", "203.0.113.99");
+    let machines = affected(&store);
+    (store, machines)
+}
+
+fn move_server(store: &mut Store<MemoryStorage>, machine: &str, host: &str) {
+    let moved = TargetRecord {
+        host: host.into(),
+        ..store.poc_target(machine).unwrap().clone()
+    };
+    block_on(store.repair(moved)).unwrap();
+}
+
+#[test]
+fn a_full_paid_replacement_that_cannot_take_a_moved_server_can_be_discarded() {
+    let url = "wss://relay-a.example/";
+    let (mut store, machines) = full_replacement(url);
+    let old_id = active_identity(&store);
+    let old_key = store.relay_key().unwrap().public_key();
+    let staged = store.pending_paid_pass().unwrap().pass.identity.clone();
+    let full = json!({"status": "active", "remaining": 0, "expires": NOW + 3600});
+    let discard = |s: &mut Store<MemoryStorage>| commit(s, |s| s.discard_full_replacement(url));
+
+    // Paid and incomplete: no cutover, no cancel, no second renewal.
+    assert!(activate(&mut store, url).is_err());
+    assert!(commit(&mut store, |s| s.cancel_paid_pass_renewal(url)).is_err());
+    assert!(stage(&mut store, url, &terms("Operator A", 2000, 4)).is_err());
+
+    // Discard needs both answers from the relay: paid with no free slot, and the address refused.
+    assert!(discard(&mut store).is_err(), "nothing shown yet");
+    let mut refused_only = reopen(&store);
+    refused_only.refused_pending_pass_host("203.0.113.99");
+    assert!(
+        discard(&mut refused_only).is_err(),
+        "never while the invoice may be unpaid"
+    );
+    for reply in [
+        json!({"status": "pending", "invoice_expires": NOW + 600}),
+        json!({"status": "active", "remaining": 1, "expires": NOW + 3600}),
+    ] {
+        commit(&mut refused_only, |s| {
+            s.record_pending_pass_status(url, &reply, None)
+        })
+        .unwrap();
+        assert!(discard(&mut refused_only).is_err(), "{reply}");
+    }
+    commit(&mut store, |s| {
+        s.record_pending_pass_status(url, &full, None)
+    })
+    .unwrap();
+    assert!(discard(&mut store).is_err(), "the address was not refused");
+    // An address the replacement already holds always fits, whatever one refusal said.
+    store.refused_pending_pass_host("203.0.113.4");
+    move_server(&mut store, "srv-4", "203.0.113.4");
+    assert!(store.pending_paid_pass_unfit().is_none());
+    assert_eq!(store.pending_paid_pass_recorded().len(), 4);
+    activate(&mut reopen(&store), url).unwrap();
+    move_server(&mut store, "srv-4", "203.0.113.99");
+    store.refused_pending_pass_host("203.0.113.99");
+    assert_eq!(store.pending_paid_pass_unfit().unwrap().machine, "srv-4");
+    // The evidence is not kept across an unlock.
+    assert!(discard(&mut reopen(&store)).is_err());
+
+    discard(&mut store).unwrap();
+    let mut store = reopen(&store);
+    assert!(store.pending_paid_pass().is_none());
+    assert_eq!(status_of(&store, &staged), Some(allocation::Status::Failed));
+    assert_eq!(active_identity(&store), old_id);
+    assert_eq!(store.relay_key().unwrap().public_key(), old_key);
+    assert_eq!(affected(&store), machines);
+    // A fresh renewal takes every server at its current address.
+    stage(&mut store, url, &terms("Operator A", 1000, 4)).unwrap();
+    for machine in &machines {
+        record(&mut store, url, machine).unwrap();
+    }
+    activate(&mut store, url).unwrap();
+    assert_ne!(active_identity(&store), old_id);
+    assert_ne!(active_identity(&store), staged);
 }
 
 #[test]
@@ -520,14 +678,16 @@ fn a_same_origin_renewal_of_a_pass_with_unknown_provenance_stays_direct() {
         let mut store = ready();
         block_on(store.reserve_paid_pass(url, &terms("Operator A", 1000, 4))).unwrap();
         if let Some(route) = recorded {
-            block_on(store.record_paid_pass_route(url, route)).unwrap();
+            commit(&mut store, |s| s.record_paid_pass_route(url, route)).unwrap();
         }
-        block_on(store.stage_paid_pass_renewal(
-            url,
-            &terms("Operator A", 1000, 4),
-            Route::Publisher,
-            BTreeSet::new(),
-        ))
+        commit(&mut store, |s| {
+            s.stage_paid_pass_renewal(
+                url,
+                &terms("Operator A", 1000, 4),
+                Route::Publisher,
+                Vec::new(),
+            )
+        })
         .unwrap();
         activate(&mut store, url).unwrap();
         assert_eq!(reopen(&store).paid_pass_route(), Some(kept));
@@ -553,9 +713,7 @@ fn renewal_records_need_journal_format_6_and_a_format_5_reader_refuses_them_unch
     open_as(&base, journal::JOURNAL_VERSION).unwrap();
 
     stage(&mut store, url, &terms("Operator A", 1000, 4)).unwrap();
-    let event = Event::PaidPass(Record::InvoiceLapsed {
-        identity: active_identity(&store),
-    });
+    let event = Event::PaidPass(Record::new(Kind::InvoiceLapsed, &active_identity(&store)));
     assert_eq!(journal::versioned(&event).journal_version, 6);
     let ordinary = Event::Seed {
         mnemonic: String::new(),

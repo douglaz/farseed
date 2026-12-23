@@ -1,5 +1,6 @@
 //! Actual browser fetch of the exact absolute URL supplied by Purchase authority.
 use super::*;
+use crate::store::paid_pass::Route;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -8,29 +9,32 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use zeroize::Zeroize;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PassRequest {
-    url: String,
-    op: String,
-    terms: Option<crate::allocation::PaidTerms>,
-    machine: Option<String>,
-    #[serde(default)]
-    renewal: bool,
-    /// How the holder chose the relay: recorded with a new pass, and with a replacement.
-    #[serde(default)]
-    route: Option<crate::store::paid_pass::Route>,
-    /// The servers the holder approved registering on a replacement pass.
-    #[serde(default)]
-    machines: Option<std::collections::BTreeSet<String>>,
-}
+/// What a relay pass action may carry. `route` is how the holder chose the relay, and `machines`
+/// are the servers approved for registration on a replacement pass.
+const PASS_FIELDS: [&str; 7] = [
+    "url", "op", "terms", "machine", "renewal", "route", "machines",
+];
 
 /// Control messages never accept a caller-supplied destination. Registration reads
 /// the address and origin of a completed, pinned handover from the unlocked vault.
 #[wasm_bindgen]
 pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
-    let request: PassRequest = serde_json::from_str(&input).map_err(|_| "Invalid relay action.")?;
-    let url = request.url;
+    let bad = "Invalid relay action.";
+    let mut request: Value = serde_json::from_str(&input).map_err(|_| bad)?;
+    let fields = request.as_object().ok_or(bad)?;
+    if !fields.keys().all(|k| PASS_FIELDS.contains(&k.as_str())) {
+        return Err(bad.into());
+    }
+    let terms = request["terms"].take();
+    let text = |field: &str| request[field].as_str().map(String::from);
+    let url = text("url").ok_or(bad)?;
+    let op = text("op").ok_or(bad)?;
+    let route = text("route").map(Route::try_from).transpose()?;
+    let renewal = request["renewal"] == true;
+    let mut machines = Vec::new();
+    for machine in request["machines"].as_array().into_iter().flatten() {
+        machines.push(machine.as_str().ok_or(bad)?.to_owned());
+    }
     if !crate::poc::targets::paid_origin(&url) {
         return Err("Use a secure relay origin ending in a slash.".into());
     }
@@ -45,119 +49,86 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
     let store = local.store().ok_or("Unlock before using a relay pass.")?;
     // Only the holder's own decisions are local. Relay evidence is journaled solely by
     // `relay_pass_settle`, from a reply it validates itself.
-    if request.renewal {
-        match request.op.as_str() {
-            "approve" => {
-                let machines = request.machines.ok_or("No servers approved.")?;
-                store.approve_pending_pass_hosts(&url, machines).await?;
-                return Ok(json!({"local": "approved"}).to_string());
-            }
-            "cancel_renewal" => {
-                store.cancel_paid_pass_renewal().await?;
-                return Ok(json!({"local": "cancelled"}).to_string());
-            }
-            _ => {}
+    let mut decided = None;
+    let record = match (renewal, op.as_str()) {
+        (true, "approve") => {
+            decided = Some("approved");
+            store.approve_pending_pass_hosts(&url, machines)?
         }
+        (true, "cancel_renewal") => {
+            decided = Some("cancelled");
+            store.cancel_paid_pass_renewal(&url)?
+        }
+        (true, "discard_renewal") => {
+            decided = Some("discarded");
+            store.discard_full_replacement(&url)?
+        }
+        (_, "buy") => {
+            let terms =
+                serde_json::from_value(terms).map_err(|_| "Review the relay terms first.")?;
+            if renewal {
+                let route = route.ok_or("Choose the replacement relay route first.")?;
+                store.stage_paid_pass_renewal(&url, &terms, route, machines)?
+            } else {
+                store.reserve_paid_pass(&url, &terms).await?;
+                match route {
+                    Some(route) => store.record_paid_pass_route(&url, route)?,
+                    None => None,
+                }
+            }
+        }
+        _ => None,
+    };
+    store.commit_paid_pass(record).await?;
+    if let Some(decided) = decided {
+        return Ok(json!({"local": decided}).to_string());
     }
-    let tag = match (request.renewal, request.op.as_str()) {
-        (false, "buy") => {
-            let terms = request.terms.ok_or("Review the relay terms first.")?;
-            store.reserve_paid_pass(&url, &terms).await?;
-            if let Some(route) = request.route {
-                store.record_paid_pass_route(&url, route).await?;
-            }
-            json!(["pass", "buy", json!(terms).to_string()])
-        }
-        (true, "buy") => {
-            let terms = request.terms.ok_or("Review the relay terms first.")?;
-            let route = request
-                .route
-                .ok_or("Choose the replacement relay route first.")?;
-            let machines = request
-                .machines
-                .ok_or("Approve the affected servers first.")?;
-            store
-                .stage_paid_pass_renewal(&url, &terms, route, machines)
-                .await?;
-            json!(["pass", "buy", json!(terms).to_string()])
-        }
+    let pass = if renewal {
+        store.pending_for(&url).ok().map(|p| &p.pass)
+    } else {
+        store
+            .active_paid_pass()
+            .filter(|p| p.relay_locator.url == url)
+    };
+    if op == "status" && pass.is_none() {
+        return Ok("{}".into());
+    }
+    let pass = pass.ok_or("No pass for this relay.")?;
+    let mut named = None;
+    let tag = match (renewal, op.as_str()) {
+        (_, "buy") => json!(["pass", "buy", json!(pass.approved_terms).to_string()]),
         // A cutover needs the replacement's own status, fetched just now.
-        (true, "activate") => json!(["pass", "status"]),
-        (false, "status")
-            if store
-                .allocation()
-                .paid_pass
-                .as_ref()
-                .is_none_or(|p| p.relay_locator.url != url) =>
-        {
-            return Ok("{}".into());
-        }
-        (true, "status")
-            if store
-                .pending_paid_pass()
-                .is_none_or(|p| p.pass.relay_locator.url != url) =>
-        {
-            return Ok("{}".into());
-        }
-        (_, "status") => json!(["pass", "status"]),
+        (_, "status") | (true, "activate") => json!(["pass", "status"]),
         (false, "revoke") => json!(["pass", "revoke"]),
-        (false, "record") => {
-            let machine = request.machine.ok_or("No machine selected.")?;
-            let target = store
-                .poc_target(&machine)
-                .filter(|t| t.profile == "paid-v2" && t.relay == url)
-                .ok_or("No paid handover.")?;
-            let purchase = store.procurement_current_view();
-            if purchase["phase"] != "handed_off"
-                || purchase["machine"] != machine
-                || purchase["target"] != json!(target)
-            {
-                return Err("No confirmed handover.".into());
+        (_, "record") => {
+            let machine = text("machine").ok_or("No machine selected.")?;
+            let target = store.paid_v2_target(&machine)?;
+            if renewal {
+                if !store.pending_for(&url)?.approved.contains(&machine) {
+                    return Err(crate::store::paid_pass::UNAPPROVED.into());
+                }
+            } else {
+                let purchase = store.procurement_current_view();
+                if purchase["phase"] != "handed_off"
+                    || purchase["machine"] != machine
+                    || purchase["target"] != json!(target)
+                {
+                    return Err("No confirmed handover.".into());
+                }
             }
-            json!(["pass", "record", target.host])
-        }
-        (true, "record") => {
-            let machine = request.machine.ok_or("No machine selected.")?;
-            let active_url = store
-                .allocation()
-                .paid_pass
-                .as_ref()
-                .map(|p| p.relay_locator.url.as_str())
-                .ok_or("No saved relay pass.")?;
-            let target = store
-                .poc_target(&machine)
-                .filter(|t| t.profile == "paid-v2" && t.relay == active_url)
-                .ok_or("Server does not use the active paid relay pass.")?;
-            if !store
-                .pending_paid_pass()
-                .is_some_and(|p| p.approved.contains(&machine))
-            {
-                return Err("Approve this server for the replacement relay pass first.".into());
-            }
-            json!(["pass", "record", target.host])
+            let tag = json!(["pass", "record", target.host]);
+            named = Some((machine, target.host.clone()));
+            tag
         }
         _ => return Err("Unknown relay action.".into()),
     };
     continuation.check()?;
-    let (pass, key) = if request.renewal {
-        let pending = store
-            .pending_paid_pass()
-            .filter(|p| p.pass.relay_locator.url == url)
-            .ok_or("No pending pass renewal for this relay.")?;
-        let key = store
-            .pending_paid_pass_key()
-            .ok_or("Pending relay key unavailable.")?;
-        (&pending.pass, key)
+    let key = if renewal {
+        store.pending_paid_pass_key()
     } else {
-        let pass = store
-            .allocation()
-            .paid_pass
-            .as_ref()
-            .filter(|p| p.relay_locator.url == url)
-            .ok_or("No pass for this relay.")?;
-        let key = store.relay_key().ok_or("Relay key unavailable.")?;
-        (pass.as_ref(), key)
-    };
+        store.relay_key()
+    }
+    .ok_or("Relay key unavailable.")?;
     let mut aux = [0u8; 32];
     getrandom::fill(&mut aux).map_err(|_| "Randomness unavailable.")?;
     let tags = json!([["relay", url], ["challenge", "pass-control-v1"], tag]);
@@ -166,11 +137,19 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
     if event["pubkey"] != pass.public_key {
         return Err("Unexpected relay identity.".into());
     }
-    if request.renewal {
-        let known = store.pending_paid_pass().and_then(|p| p.invoice_expires);
-        RENEWAL_ASKED.set(Some((event["id"].clone(), known)));
+    let body = event.to_string();
+    let prepared = json!({"body":body,"terms":pass.approved_terms}).to_string();
+    if renewal {
+        ASKED.set(Some(Asked {
+            body,
+            op,
+            target: named,
+            identity: pass.identity.clone(),
+            invoice: store.pending_for(&url)?.invoice_expires,
+            url,
+        }));
     }
-    Ok(json!({"body":event.to_string(),"terms":pass.approved_terms}).to_string())
+    Ok(prepared)
 }
 
 #[wasm_bindgen]
@@ -180,50 +159,47 @@ pub fn relay_pass_reply(op: String, status: u16, input: String) -> Result<String
     Ok(result.to_string())
 }
 
+/// The last signed request about a replacement pass, which its reply is read against.
+struct Asked {
+    body: String,
+    op: String,
+    url: String,
+    identity: crate::allocation::Identity,
+    /// The server and address a registration named.
+    target: Option<(String, String)>,
+    /// The invoice expiry the vault knew.
+    invoice: Option<u64>,
+}
+
 thread_local! {
-    /// The last signed replacement request and the invoice expiry the vault knew when signing it.
-    static RENEWAL_ASKED: RefCell<Option<(Value, Option<u64>)>> = const {RefCell::new(None)};
+    static ASKED: RefCell<Option<Asked>> = const {RefCell::new(None)};
 }
 
 /// Validates a relay reply for a replacement pass and journals what it proves before the page
 /// sees it: an issued invoice, a replacement the relay has ended, a registration bound to the
-/// replacement key and the server's address, or the fresh active status a cutover needs.
-/// `body` is the signed request the reply answers.
+/// replacement key and the server's address, or the fresh active status a cutover needs. A
+/// refused registration is only remembered: it may show that a paid replacement is full.
+/// `body` is the signed request the reply answers. Only the last one signed counts, so a late
+/// reply to an earlier request proves nothing.
 #[wasm_bindgen]
 pub async fn relay_pass_settle(
-    input: String,
+    op: String,
     body: String,
     status: u16,
     reply: String,
 ) -> Result<String, JsValue> {
     let bad = "The relay response could not be verified.";
-    let request: PassRequest = serde_json::from_str(&input).map_err(|_| "Invalid relay action.")?;
-    if !request.renewal {
-        return Err("Invalid relay action.".into());
-    }
-    let url = request.url;
-    let op = request.op.as_str();
     let now = (js_sys::Date::now() / 1000.0) as u64;
-    let result = parse_relay_pass_reply(
-        if op == "activate" { "status" } else { op },
-        status,
-        &reply,
-        now,
-    )?;
+    let expected = if op == "activate" { "status" } else { &op };
+    let mut result = parse_relay_pass_reply(expected, status, &reply, now)?;
     // An unsigned terms answer is a quote: it proves nothing about the replacement.
     if body.is_empty() {
         return Ok(result.to_string());
     }
-    let signed: Value = serde_json::from_str(&body).map_err(|_| bad)?;
-    let tags = signed["tags"].as_array().ok_or(bad)?;
-    let tag = |name: &str| {
-        tags.iter()
-            .filter_map(Value::as_array)
-            .find(|tag| tag.first().and_then(Value::as_str) == Some(name))
-    };
-    if tag("relay").and_then(|t| t.get(1)).and_then(Value::as_str) != Some(url.as_str()) {
-        return Err(bad.into());
-    }
+    let asked = ASKED
+        .take()
+        .filter(|asked| asked.body == body && asked.op == op)
+        .ok_or(bad)?;
     let owner = crate::lifecycle::owner();
     let continuation = owner.continuation()?;
     let local = crate::worker::local();
@@ -233,46 +209,28 @@ pub async fn relay_pass_settle(
         return Err("Unlock before using a relay pass.".into());
     }
     let store = local.store().ok_or("Unlock before using a relay pass.")?;
-    let pending = store
-        .pending_paid_pass()
-        .filter(|p| p.pass.relay_locator.url == url)
-        .ok_or("No pending pass renewal for this relay.")?;
-    // The reply answers a request signed with the replacement key, never the active one.
-    if signed["pubkey"] != pending.pass.public_key {
+    let pass = &store.pending_for(&asked.url)?.pass;
+    if pass.identity != asked.identity
+        || (result["status"] == "pending" && result["terms"] != json!(pass.approved_terms))
+    {
         return Err(bad.into());
     }
-    let state = result["status"].as_str().ok_or(bad)?;
-    if state == "pending" && result["terms"] != json!(pending.pass.approved_terms) {
-        return Err(bad.into());
-    }
-    match (op, state) {
-        ("record", "recorded") => {
-            let machine = request.machine.ok_or(bad)?;
-            let host = tag("pass")
-                .filter(|t| t.get(1).and_then(Value::as_str) == Some("record"))
-                .and_then(|t| t.get(2))
-                .and_then(Value::as_str)
-                .ok_or(bad)?;
-            store.record_pending_pass_host(&url, &machine, host).await?;
+    let record = match (&asked.target, result["status"].as_str()) {
+        (Some((_, address)), Some("refused")) => {
+            store.refused_pending_pass_host(address);
+            None
         }
-        ("activate", "active") => {
+        (Some((machine, address)), _) => {
+            store.record_pending_pass_host(&asked.url, machine, address)?
+        }
+        (None, Some("active")) if op == "activate" => {
             let expires = result["expires"].as_u64().ok_or(bad)?;
-            continuation.check()?;
-            store.activate_paid_pass_renewal(&url, expires, now).await?;
-            return Ok(json!({"status": "activated"}).to_string());
+            result = json!({"status": "activated"});
+            store.activate_paid_pass_renewal(&asked.url, expires, now)?
         }
-        _ => {
-            let asked = RENEWAL_ASKED.with_borrow(|asked| {
-                asked
-                    .as_ref()
-                    .filter(|(id, _)| id == &signed["id"])
-                    .and_then(|(_, known)| *known)
-            });
-            store
-                .record_pending_pass_status(&url, &result, asked)
-                .await?;
-        }
-    }
+        _ => store.record_pending_pass_status(&asked.url, &result, asked.invoice)?,
+    };
+    store.commit_paid_pass(record).await?;
     Ok(result.to_string())
 }
 
