@@ -410,6 +410,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   let addReview;
   let requestList;
   let lastSettle = 0;
+  let lastReread = 0;
   let settleEvery = 15000;
   // Pairing: the keys the pairing command authorizes (asked for when the connect screen opens),
   // the connection test of the server before it is saved, and the server whose install waits for
@@ -497,7 +498,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
   // The record of an incomplete rollback. The vault's view, once read, says whether it is still the
   // last one; until then the saved record stands. A run that started after it, and then passed its
-  // checks, answers it. No rollback runs while a work session is open, so an open session's run
+  // checks, answers it. No rollback runs while work is open on the server, so the run of open work
   // started after any rollback already on record.
   function incompleteRollback(name) {
     const saved = known(name).incomplete;
@@ -1894,12 +1895,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (item.kind === 'run' && entry?.state === 'pending' && !entry.reason) rollbackOutcomes.set(item.machine, {...entry, reason: 'timeout'});
       if (ready && target(item.machine)) askPoints(item.machine, {kind: 'view'});
     }
-    if (view === 'home') {
-      const late = [...viewMissing].filter(name => target(name) && !pointsAsked(name));
-      if (!ready || !late.length || Math.abs(now - lastSettle) < 15000) return;
-      lastSettle = now;
+    // Another server's view that could not be read is asked for again while its status is shown.
+    const late = !ready ? [] : statusNames(view).filter(name => (view === 'home' || name !== machine) && viewMissing.has(name) && !pointsAsked(name));
+    if (late.length && Math.abs(now - lastReread) >= 15000) {
+      lastReread = now;
       for (const name of late) askPoints(name, {kind: 'view'});
-      return;
     }
     const saved = points.get(machine);
     // A step left open is read back from every screen that can start one.
@@ -1959,8 +1959,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     else approval = undefined;
   });
 
+  // No server reads Healthy before the vault's view of its restore points is here: that view alone
+  // rules out an incomplete rollback this phone has no record of.
   function serverStatus(name) {
-    return healthStatus(savedStatus(name), healthView(name));
+    const status = healthStatus(savedStatus(name), healthView(name));
+    return status[0] === 'Healthy' && !points.has(name) ? ['Checking…', 'rec'] : status;
+  }
+  // The servers whose status the screen shows: the list, and the switcher on a server's page.
+  function statusNames(screen) {
+    const listed = ['home', 'machine-detail'].includes(screen) && !waiting() ? targets().map(server => server.machine).filter(name => !removed(name)) : [];
+    return ['machine-detail', 'installing', 'ready'].includes(screen) && target(machine) ? [machine, ...listed.filter(name => name !== machine)] : listed;
   }
 
   // The latest rollback for a server's current work: this page's record, or the vault's journal
@@ -2886,9 +2894,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (screen === 'machine-detail' && navigator.onLine && document.visibilityState === 'visible' && readable(machine) && due(machine)) autoCheck([machine]);
     // What the vault already knows of the restore points of the servers on this screen: nothing is
     // sent to a server. A read that failed is asked for again by the timer.
-    const pointsFor = screen === 'home' && !waiting() ? targets().map(server => server.machine).filter(name => !removed(name))
-      : ['machine-detail', 'installing', 'ready'].includes(screen) && target(machine) ? [machine] : [];
-    for (const name of ready ? pointsFor : []) {
+    for (const name of ready ? statusNames(screen) : []) {
       if (!points.has(name) && !viewMissing.has(name) && !pointsAsked(name)) askPoints(name, {kind: 'view'});
     }
     renderApproval();

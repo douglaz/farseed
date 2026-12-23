@@ -91,6 +91,16 @@ function flowKit() {
     send({state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '2'});
   };
   const settled = () => new Promise(resolve => setTimeout(resolve, 20));
+  // Answers each vault read of a server's restore points: none saved, no rollback. Each is answered once.
+  const pointsRead = new Set();
+  const answerPoints = () => {
+    for (const {machine, request, ask} of posted().map(item => (item?.request ?? item)?.restore_points).filter(Boolean)) {
+      if (ask.kind !== 'view' || pointsRead.has(request)) continue;
+      pointsRead.add(request);
+      message({restore_points: {generation: '1', machine, request, view: {known: false, points: [], more: 0, free_kib: null, leftover: 0,
+        interrupted: null, rollback: null, unsettled: null, relist: false}}});
+    }
+  };
   const pin = letter => 'SHA256:' + letter.repeat(43);
   const posted = () => window.postedToWorker;
   const base = () => ({holdings_stamp: 1, state: 'unlocked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1',
@@ -134,7 +144,7 @@ function flowKit() {
   // The stand-in worker reports a loaded harness, as the real one does before any store.
   message({harness_ready: 'flows'});
   return {q, visible, screen, check, fail, guard, expect, typedEntry, tap, tapText, send, message, posted, base, bundleTask, session, exec,
-    backToHome, payControls, delivered, expiry, log, relock, settled, pin};
+    backToHome, payControls, delivered, expiry, log, relock, settled, answerPoints, pin};
 }
 
 // Each scenario receives the kit; it runs in the page after the boot code.
@@ -792,7 +802,7 @@ const scenarios = {
 
   // Several servers on the home screen: each card's health, route, tools and open work, and each
   // server's own choices and folds while the page moves between them.
-  async fleet({typedEntry, q, send, base, expect, check, tap, bundleTask, session, backToHome, relock, settled, delivered, pin}) {
+  async fleet({typedEntry, q, send, base, expect, check, tap, bundleTask, session, backToHome, relock, settled, answerPoints, delivered, pin}) {
     const health = 'Check this machine’s health using only read-only commands.';
     const live = session('live-c', 'machine-c', {goal: {text: health}});
     const paused = {id: 'check-c', machine: 'machine-c', start_session: 'live-c', status: 'paused', pause_reason: 'interrupted', goal: health,
@@ -818,6 +828,9 @@ const scenarios = {
       'machine-a': ['Healthy', 'home-lab · Via relay relay.example.org', proven],
       'machine-b': ['Healthy', 'b.lan · Direct SSH', proven],
     });
+    // Until the vault says what it knows of their restore points, neither server is called healthy.
+    check(JSON.stringify(cards()) === fleet.replaceAll('"Healthy"', '"Checking…"'), `fleet cards before the vault's view: ${JSON.stringify(cards())}`);
+    answerPoints();
     check(JSON.stringify(cards()) === fleet, `fleet cards: ${JSON.stringify(cards())}`);
 
     // Newer work elsewhere leaves only a heading of machine-b's install in the report.
@@ -944,7 +957,7 @@ const scenarios = {
   },
 
   // Removing a server from the list: reminders first, nothing sent anywhere, and a way back.
-  offboard({typedEntry, q, send, base, expect, check, tap, bundleTask, session, message, posted, visible, relock, pin}) {
+  offboard({typedEntry, q, send, base, expect, check, tap, bundleTask, session, message, posted, visible, relock, answerPoints, pin}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
       procurement: {phase: 'handed_off', machine: 'machine-b'},
       poc_targets: [{machine: 'machine-a', host: 'home-lab', port: 22, user: 'farseed', pin: pin('A'), relay: 'wss://relay.example.org/farseed/',
@@ -1019,6 +1032,8 @@ const scenarios = {
     check(!q('[data-machine-name]') && document.querySelectorAll('[data-restore-server]').length === 2, 'removed servers stay removed after a lock');
     tap('[data-restore-server="machine-a"]');
     expect('home', 'restored');
+    check(q('[data-machine-name="machine-a"] .pill').textContent === 'Checking…', 'machine-a waits for the vault’s view after the lock');
+    answerPoints();
     const card = q('[data-machine-name="machine-a"]');
     check(card?.querySelector('.pill').textContent === 'Healthy' && card.textContent.includes('4 AI tools verified')
       && q('#m8-home-notice').textContent === 'machine-a is back in your list.', 'machine-a is back as it was');
@@ -1075,7 +1090,7 @@ const scenarios = {
   },
 
   // The storage warning, the recovery phrase shown again, App Lock and unlock, with no dead end.
-  async recovery({typedEntry, q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, settled, pin}) {
+  async recovery({typedEntry, q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, settled, answerPoints, pin}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')], seed_backup_completion: 'skipped',
       poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: pin('A')}]};
     send(report);
@@ -1117,6 +1132,8 @@ const scenarios = {
     check(posted().at(-1).request.seed_backup_reentry instanceof Uint8Array && q('#tau-seed-backup-input').value === '', 'the check sends the words and clears them');
     send({...report, seed_backup_completion: 'full_reentry'});
     typedEntry('ai-chat', 'home after the phrase');
+    check(q('[data-machine-name="machine-a"] .pill').textContent === 'Checking…', 'machine-a waits for the vault’s view');
+    answerPoints();
     check(q('[data-machine-name="machine-a"] .pill').textContent === 'Healthy', 'the servers are as they were');
 
     tap('#tau-lock');
