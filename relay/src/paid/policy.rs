@@ -327,6 +327,121 @@ mod tests {
         assert!(!inv.permits(allowed, 9));
     }
     #[test]
+    fn all_exclusions_apply_to_literal_and_resolved_addresses() {
+        let inv = Inventory {
+            valid_until: u64::MAX,
+            own: vec![
+                IpAddr::from([11, 93, 74, 4]),
+                "2001:4860::2".parse().unwrap(),
+            ],
+            environment: vec![
+                Cidr::parse("11.93.73.0/24").unwrap(),
+                Cidr::parse("2001:4860:1::/48").unwrap(),
+            ],
+        };
+        let v4 = [
+            [0, 0, 0, 0],
+            [10, 1, 2, 3],
+            [100, 64, 0, 1],
+            [127, 0, 0, 1],
+            [169, 254, 169, 254],
+            [172, 16, 0, 1],
+            [192, 0, 0, 1],
+            [192, 0, 2, 4],
+            [192, 31, 196, 1],
+            [192, 52, 193, 1],
+            [192, 88, 99, 1],
+            [192, 168, 0, 1],
+            [192, 175, 48, 1],
+            [198, 18, 0, 1],
+            [198, 51, 100, 1],
+            [203, 0, 113, 1],
+            [224, 0, 0, 1],
+            [240, 0, 0, 1],
+            [255, 255, 255, 255],
+            [11, 93, 74, 4],
+            [11, 93, 73, 1],
+        ]
+        .into_iter()
+        .map(IpAddr::from);
+        let v6 = [
+            "::",
+            "::1",
+            "::ffff:b5d:4a08",
+            "64:ff9b::1",
+            "100::1",
+            "2001::1",
+            "2001:db8::1",
+            "2002::1",
+            "2620:4f:8000::1",
+            "3fff::1",
+            "fc00::1",
+            "fe80::1",
+            "ff00::1",
+            "2001:4860::2",
+            "2001:4860:1::1",
+        ]
+        .into_iter()
+        .map(|ip| ip.parse().unwrap());
+        let outside = (IpAddr::from([11, 93, 74, 8]), 22).into();
+        for excluded in v4.chain(v6) {
+            let canonical = excluded.to_string();
+            assert!(super::canonical(&canonical));
+            let literal = (canonical.parse::<IpAddr>().unwrap(), 22).into();
+            assert_eq!(
+                inv.ipv4(&[literal], 9),
+                Err(Refusal::Address),
+                "{canonical}"
+            );
+            assert_eq!(
+                inv.ipv4(&[outside, literal], 9),
+                Err(Refusal::Address),
+                "{canonical}"
+            );
+        }
+        assert_eq!(inv.ipv4(&[outside], 9), Ok(outside));
+    }
+
+    #[tokio::test]
+    #[ignore = "uses named synthetic answers in an isolated resolver"]
+    async fn named_answers_apply_the_same_policy() {
+        let table = std::env::var_os("FARSEED_TEST_DNS_CASES").unwrap();
+        let table = std::fs::read_to_string(table).unwrap();
+        let inv = Inventory {
+            valid_until: u64::MAX,
+            own: vec![
+                IpAddr::from([11, 93, 74, 4]),
+                "2001:4860::2".parse().unwrap(),
+            ],
+            environment: vec![
+                Cidr::parse("11.93.73.0/24").unwrap(),
+                Cidr::parse("2001:4860:1::/48").unwrap(),
+            ],
+        };
+        for record in table.lines() {
+            let mut cols = record.split_whitespace();
+            let name = cols.next().unwrap();
+            let expectation = cols.next().unwrap();
+            let addresses: BTreeSet<_> = cols.map(|ip| ip.parse::<IpAddr>().unwrap()).collect();
+            let answers = resolve(name, 22)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(
+                answers.iter().map(|a| a.ip()).collect::<BTreeSet<_>>(),
+                addresses,
+                "{name}"
+            );
+            let expected = match expectation {
+                "forbidden" => Err(Refusal::Address),
+                "ipv6" => Err(Refusal::Family),
+                "ipv4" => Ok((addresses.into_iter().find(IpAddr::is_ipv4).unwrap(), 22).into()),
+                _ => panic!("invalid fixture"),
+            };
+            assert_eq!(inv.ipv4(&answers, 9), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn window_and_spacing() {
         let mut p = Pace::new(true);
         assert_eq!(p.start("a", Instant::now()), Err(Refusal::Pace));

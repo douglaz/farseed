@@ -90,6 +90,10 @@ fn certificate() -> (Directory, PathBuf, PathBuf) {
         "farseed-relay-test-{}",
         Secret::generate().public_hex()
     ));
+    certificate_in(directory)
+}
+
+fn certificate_in(directory: PathBuf) -> (Directory, PathBuf, PathBuf) {
     std::fs::create_dir_all(&directory).unwrap();
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
@@ -1050,3 +1054,7 @@ async fn the_platform_bundle_decides_which_relay_is_trusted() {
         .await
         .expect("the added certificate is trusted");
 }
+
+#[cfg(target_os = "linux")]
+#[path = "paid_cluster/load.rs"]
+mod paid_cluster;

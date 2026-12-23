@@ -108,6 +108,64 @@
       wasmClang = pkgs.llvmPackages.clang-unwrapped;
       wasmLlvm = pkgs.llvmPackages.llvm;
 
+      staticRelayAmd64 = staticRelay {
+        target = "x86_64-unknown-linux-musl";
+        cc = pkgs.pkgsStatic.stdenv.cc;
+      };
+      # The archive build validates the pin and contents against this same manifest.
+      specFiles = builtins.filter (line: builtins.match "[0-9a-f]{64}  .+" line != null)
+        (pkgs.lib.splitString "\n" (builtins.readFile ./spec-tree.sha256));
+      packedSpec = pkgs.lib.fileset.unions
+        (map (line: ./spec + ("/" + builtins.substring 66 (-1) line)) specFiles);
+      servedBundle = pkgs.stdenvNoCC.mkDerivation {
+        pname = "farseed-served";
+        version = relayVersion;
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./build.rs
+            ./session_gate.rs
+            ./spec_archive.rs
+            ./spec-tree.sha256
+            packedSpec
+            ./src
+            ./crates
+            ./relay
+            ./tracer
+            ./templates
+            ./scripts
+            ./www
+          ];
+        };
+        cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+        nativeBuildInputs = with pkgs; [
+          rustPlatform.cargoSetupHook
+          webRust
+          wasmBindgen
+          binaryen
+          brotli
+          gzip
+          nodejs
+          python3
+        ];
+        CARGO_NET_OFFLINE = "true";
+        CC_wasm32_unknown_unknown = "${wasmClang}/bin/clang";
+        AR_wasm32_unknown_unknown = "${wasmLlvm}/bin/llvm-ar";
+        buildPhase = ''
+          runHook preBuild
+          python3 scripts/web_preparation.py served
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+          mkdir -p "$out/srv/farseed"
+          cp -R dist/served/. "$out/srv/farseed/"
+          runHook postInstall
+        '';
+      };
+
       checkTools = with pkgs; [
         git
         python3
@@ -137,13 +195,38 @@
 
         # `nix build .#farseed-relay-static`: one statically linked file for any x86_64 Linux,
         # the binary packaging/install.sh and the relay image install.
-        farseed-relay-static = staticRelay {
-          target = "x86_64-unknown-linux-musl";
-          cc = pkgs.pkgsStatic.stdenv.cc;
-        };
+        farseed-relay-static = staticRelayAmd64;
         farseed-relay-static-aarch64 = staticRelay {
           target = "aarch64-unknown-linux-musl";
           cc = pkgs.pkgsCross.aarch64-multiplatform-musl.pkgsStatic.stdenv.cc;
+        };
+
+        relay-image = pkgs.dockerTools.buildLayeredImage {
+          name = "farseed-paid-relay";
+          tag = relayVersion;
+          created = "1970-01-01T00:00:01Z";
+          contents = [ staticRelayAmd64 ];
+          config = {
+            User = "65532:65532";
+            WorkingDir = "/run/farseed";
+            Entrypoint = [ "${staticRelayAmd64}/bin/farseed-relay" ];
+            Cmd = [ "serve" "--config" "/run/farseed/paid.toml" ];
+            ExposedPorts."8443/tcp" = { };
+          };
+        };
+
+        web-image = pkgs.dockerTools.buildLayeredImage {
+          name = "farseed-web";
+          tag = relayVersion;
+          created = "1970-01-01T00:00:01Z";
+          contents = [ servedBundle pkgs.caddy ];
+          config = {
+            User = "65532:65532";
+            Env = [ "HOME=/nonexistent" ];
+            Entrypoint = [ "${pkgs.caddy}/bin/caddy" ];
+            Cmd = [ "run" "--config" "${./packaging/docker/cluster-web.Caddyfile}" "--adapter" "caddyfile" ];
+            ExposedPorts."8080/tcp" = { };
+          };
         };
 
         espeak-ng-voice = import ./voice/espeak-ng/default.nix {

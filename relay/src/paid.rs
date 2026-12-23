@@ -521,8 +521,18 @@ impl<B: Invoices> Paid<B> {
                         return Err(());
                     }
                 }
-                let answers = policy::resolve(host, 1).await.map_err(|_| ())?;
-                policy::admit(&self.config.inventory_file, &answers).map_err(|_| ())?;
+                let addresses = async {
+                    let answers = policy::resolve(host, 1).await?;
+                    policy::admit(&self.config.inventory_file, &answers)?;
+                    Ok::<_, Refusal>(answers)
+                }
+                .await;
+                let answers = match addresses {
+                    Ok(answers) => answers,
+                    Err(refusal) => {
+                        return Ok((403, json!({"status":"refused","reason":refusal.reason()})));
+                    }
+                };
                 self.update(&key, |p, blocked| {
                     if blocked.contains(host)
                         || answers

@@ -1,7 +1,8 @@
 # Paid relay for renting
 
 Farseed uses a relay for the browser’s SSH connection. A paid pass covers up to four public
-hosts, on any port. The relay operator sees which key reaches which machines and when,
+hosts. The cluster profile allows SSH on port 22 by default. The relay operator can see
+which key reaches which machines and when,
 and can correlate purchases by their destination sets. The provider supplies the host key.
 The relay cannot vouch for that key or see inside the pinned SSH session.
 
@@ -92,34 +93,132 @@ or withdrawal.
 ## Operator setup
 
 Use the static relay binary and [paid configuration](../packaging/relay/paid.toml.example).
-Give a single process a private persistent working directory and an empty, owner-only
-`state` subdirectory. Never share the volume with another replica or copy it to reset
-the dial limits. Protect the pass file as sensitive data. Restart refuses dials for
-one full pacing window. A crash or storage loss can interrupt service.
+The example offers four destinations for 5,000 sats over 30 days, under the operator
+name Galtland. Start with `sales_enabled = false`. The switch is required. When sales
+are off the page hides the purchase button and offers a retry. Existing passes and
+settlement of pending invoices continue. Keep a single relay process and a private
+persistent state directory. A restart refuses new dials for one full pacing window.
 
-Mount a browser-trusted full certificate chain, its owner-only private key, the LND
-REST server certificate and a binary, owner-only macaroon limited to creating and
-looking up invoices. The file must contain the exact LND REST certificate. If
-LND rotates it, replace the configured pin before restarting the relay. Give
-the node a dedicated HTTPS endpoint. Keep credentials
-out of environment variables, images, shell arguments and logs. Set the public operator name, the price in
-whole sats and the duration in seconds before offering a pass.
+### Lightning and serving certificates
 
-Supply `inventory.json` atomically from the hosting inventory. It contains
-`valid_until` (Unix seconds), `own` (every workload, node, service and public
-front-door address in both families) and `environment` (CIDR strings covering
-pod and service pools, control plane, metadata and shared services). Both arrays
-must be nonempty. Expired or unreadable inventory blocks registration and dials.
-The file producer must establish completeness and refresh before changes.
+Mount an owner-only binary LND macaroon restricted to these exact gRPC methods.
 
-Run `farseed-relay check-config --config paid.toml`, then
-`farseed-relay serve --config paid.toml`. Probe `GET /healthz` through TLS for
-listener liveness. Check invoice connectivity and inventory freshness separately.
-The publisher profile requires a dedicated cluster workload, TLS passthrough,
-an independent dual-stack egress policy and inspection of the running network.
-Disable connection logs and traffic-derived metrics across ingress, resolvers,
-nodes, collectors and backups. Document external observers. No deployment or
-public-service conformance is established by local tests.
+- `/lnrpc.Lightning/AddInvoice`
+- `/lnrpc.Lightning/LookupInvoice`
+- `/lnrpc.Lightning/GetInfo`
+
+Set `lnd_host` and `lnd_port` to the dial address and `lnd_tls_server_name` to the
+certificate name. Provide the exact LND gRPC leaf certificate as the pin and set
+`expected_node_pubkey` to the intended node's compressed public key. The relay
+checks the certificate, validity, name and TLS handshake before sending the macaroon.
+It checks `GetInfo` on the same channel before an invoice operation. An unexpected
+node identity stops the process. During an LND outage paid tunnels keep working
+and new sales pause. On startup and recovery every pending invoice is looked up
+before sales can open. A settled payment hash credits only one pass.
+
+Mount a browser-trusted full certificate chain and an owner-only private key.
+Keep both available under the configured paths. The relay checks for a changed pair
+every five seconds and uses a usable pair for new TLS handshakes. Replacing the files
+one at a time keeps the last usable pair during the gap. Existing tunnels continue.
+Replace the LND pin and restart the relay when LND rotates its certificate.
+
+### Destination and visitor policy
+
+Supply `inventory.json` atomically. It contains `valid_until` in Unix seconds,
+`own` with every workload, node, service and public front-door address, and
+`environment` with CIDR strings for pod and service pools, control plane, metadata
+and shared services. Include both address families and keep both arrays nonempty.
+Invalid addresses or prefixes refuse startup. Missing, invalid or expired runtime
+inventory blocks registration and dialing. The relay warns within 14 days of expiry.
+The inventory producer establishes completeness and refreshes it before changes.
+
+The relay checks every DNS result and dials a checked numeric IPv4 address.
+A blocked answer prevents the dial even when there is an eligible IPv4 answer.
+A public IPv6-only target returns `ipv6-unavailable`. The required
+`allowed_ports` list defaults to port 22 in the example. Requests outside it
+return `port-policy`, which means coverage is unavailable at that port.
+The cluster needs an independent workload-selecting egress barrier in both
+families. An application refusal alone does not demonstrate that barrier.
+
+TLS terminates in the relay. If a layer 4 front sends PROXY v2, list only that
+front's source networks in `proxy_front_networks`. Each connection from one of
+them must begin with a valid TCP PROXY v2 header. Direct clients must begin
+with TLS. The relay reads at most 528 bytes of PROXY header and waits at most two
+seconds. It uses the visitor address only for in-memory admission limits.
+
+The relay holds up to 128 inbound connections and at most 32 before authentication.
+A pass can hold eight tunnels, enough for two per registered server. An address
+can start 240 connections per minute and 30 purchases per ten minutes, leaving
+room for shared office or carrier addresses. The size of the in-memory tables
+is bounded. Payload bandwidth in both directions combined is capped at 512 KiB/s
+per session and 8 MiB/s total, with up to one second of burst capacity. An idle
+tunnel closes after two minutes without payload. Apply the 512 MiB workload
+memory limit at runtime.
+
+### Health, abuse reports and copies
+
+Run `farseed-relay check-config --config paid.toml` before
+`farseed-relay serve --config paid.toml`. Public `GET /healthz` over TLS
+answers liveness. `readiness_listen` must be a loopback socket and serves
+`GET /readyz` and `GET /healthz`. For a shell-free container probe use
+`farseed-relay paid-health --config paid.toml --probe ready` or
+`--probe live`. Readiness tracks inventory, ledger and certificate usability
+for paid traffic. It reports pending checks, sales, LND availability and
+copy failures in the private answer. LND and copy failures do not remove
+a usable relay from paid service.
+
+From an interactive terminal under the relay account, run
+`farseed-relay paid-admin --config paid.toml --action find` and enter the exact
+recorded destination. The command lists matching pass public keys. It reads
+the pass records and cannot tell whether or when a connection occurred.
+Use `--action revoke` with a pass public key or `--action block` with a
+canonical destination name or address. Both take effect immediately, end
+affected tunnels and survive restart. Blocking an address also blocks new
+DNS dials to it and ends tunnels using it. The command uses a private Unix
+socket and prints results only to the terminal.
+
+Mount `backup_dir` on a second volume with owner-only permissions. About
+every five minutes the relay writes one consistent copy of passes and blocks.
+It syncs the temporary file, publishes it by rename, syncs the directory and
+keeps the eight newest copies. Copy failures appear in readiness details while
+payments continue.
+
+To restore, stop the single relay process. Keep the old volume for recovery.
+Take the newest complete `ledger-*.json` from the copy volume and validate its
+JSON. In a fresh owner-only state directory write its `passes` object to
+`passes.json` and its `blocked` array to `blocked.json`, both with mode 0600.
+Point the configuration at that directory and run the configuration check.
+Before reopening sales, compare the copy with settlement and abuse decisions
+made since it was written. Invoices present in the copy are looked up again.
+Post-copy invoices, purchases, registrations, revocations and blocks may be
+missing. Invoices absent from the copy cannot be credited automatically because
+the pass association is gone. Restore any known revocations and blocks before
+making the relay available.
+
+The relay records passes and explicit destination blocks. Keep traffic logs
+and traffic-derived metrics disabled across ingress, resolvers, nodes,
+collectors and copies. Declare the operated path and outside observers before
+publisher admission. A port restriction and IPv4-only hosting change coverage
+under `DST-2`, `DST-7` and `CHN-11`. Admission under `CNF-113` needs
+evidence from the effective deployed path.
+
+### Cluster images
+
+Build the two local archives from the pinned flake.
+
+```sh
+nix build --no-link .#relay-image
+nix build --no-link "git+file://$PWD?submodules=1#web-image"
+```
+
+Both images use UID and GID 65532. Run each with a read-only root filesystem
+and no added capabilities. Mount the relay working directory at `/run/farseed`,
+with configuration and serving files read-only, and mount its state and copy
+directories read-write on their own volumes. Expose the relay's TLS listener
+through L4. Keep the readiness listener inside the workload. The web image
+serves the static bundle on port 8080 behind the web HTTPS edge and needs no
+writable mount. Its headers include the served content security policy, and its
+server keeps no access log.
 
 ## Protocol
 

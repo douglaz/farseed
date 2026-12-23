@@ -1,16 +1,23 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 const URL: &str = "wss://relay.example/";
 const VISITOR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 const HOST: &str = "8.8.8.8";
 #[derive(Default)]
-pub(super) struct Lab(AtomicBool);
+pub(super) struct Lab(AtomicBool, AtomicUsize);
+
+impl Lab {
+    fn with_settlement(settled: bool) -> Self {
+        Self(AtomicBool::new(settled), AtomicUsize::new(0))
+    }
+}
 impl Invoices for Lab {
     async fn verify(&self) -> Result<(), InvoiceError> {
         Ok(())
     }
     async fn issue(&self, sats: u64) -> Result<(String, String), InvoiceError> {
         assert_eq!(sats, 100);
+        self.1.fetch_add(1, Ordering::Relaxed);
         Ok(("hash".into(), "invoice".into()))
     }
     async fn settlement(&self, hash: &str, sats: u64) -> Result<Option<u64>, InvoiceError> {
@@ -51,7 +58,7 @@ pub(super) fn fixture() -> Settings {
 #[tokio::test]
 async fn purchase_refusals_and_revocation() {
     let cfg = fixture();
-    let relay = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
+    let relay = Paid::load(&cfg, Lab::with_settlement(false)).unwrap();
     relay.reconcile_once().await.unwrap();
     let key = auth::Secret::generate();
     let pk = key.public_hex();
@@ -103,12 +110,12 @@ async fn purchase_refusals_and_revocation() {
     assert!(relay.action(URL, invalid, VISITOR).await.is_err());
     let private = std::net::Ipv4Addr::from([10, 1, 2, 3]).to_string();
     for host in [private.as_str(), "8.8.4.4", "169.254.169.254"] {
-        assert!(
-            relay
-                .action(URL, sign(vec!["pass", "record", host]), VISITOR)
-                .await
-                .is_err()
-        )
+        let (code, reply) = relay
+            .action(URL, sign(vec!["pass", "record", host]), VISITOR)
+            .await
+            .unwrap();
+        assert_eq!(code, 403);
+        assert_eq!(reply["reason"], "address");
     }
     relay.action(URL, record.clone(), VISITOR).await.unwrap();
     let expires = allowed(HOST).unwrap();
@@ -133,7 +140,7 @@ async fn purchase_refusals_and_revocation() {
     drop(relay);
     // An interrupted replacement is not authoritative. Reopen the last commit.
     std::fs::write(cfg.state_dir.join("passes.json.new"), "{").unwrap();
-    let relay = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
+    let relay = Paid::load(&cfg, Lab::with_settlement(true)).unwrap();
     assert_eq!(
         relay
             .action(URL, sign(vec!["pass", "status"]), VISITOR)
@@ -159,7 +166,7 @@ async fn purchase_refusals_and_revocation() {
 #[tokio::test]
 async fn a_full_pass_reports_no_slots_and_refuses_another_address() {
     let cfg = fixture();
-    let relay = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
+    let relay = Paid::load(&cfg, Lab::with_settlement(true)).unwrap();
     relay.reconcile_once().await.unwrap();
     let key = auth::Secret::generate();
     let sign = |args| key.auth(URL, "pass-control-v1", args);
@@ -200,7 +207,7 @@ async fn a_full_pass_reports_no_slots_and_refuses_another_address() {
 #[tokio::test]
 async fn uncertain_commit_withholds_invoice_on_retry() {
     let cfg = fixture();
-    let mut relay = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
+    let mut relay = Paid::load(&cfg, Lab::with_settlement(false)).unwrap();
     // The replacement can be written and renamed, but syncing this descriptor fails.
     relay.directory = File::open("/dev/null").unwrap();
     relay.reconcile_once().await.unwrap();
@@ -218,7 +225,7 @@ async fn startup_reconciles_before_reopening_sales_and_sales_off_keeps_paid_acce
     let mut cfg = fixture();
     let pk = auth::Secret::generate().public_hex();
     let other = auth::Secret::generate().public_hex();
-    let paid = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
+    let paid = Paid::load(&cfg, Lab::with_settlement(false)).unwrap();
     assert_eq!(
         paid.purchase(&pk, true, VISITOR).await.unwrap().1["reason"],
         "sales-paused"
@@ -228,13 +235,14 @@ async fn startup_reconciles_before_reopening_sales_and_sales_off_keeps_paid_acce
     drop(paid);
 
     cfg.sales_enabled = false;
-    let paid = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
+    let paid = Paid::load(&cfg, Lab::with_settlement(true)).unwrap();
     assert_eq!(paid.offer().1["reason"], "sales-off");
     assert_eq!(
         paid.purchase(&other, true, VISITOR).await.unwrap().1["reason"],
         "sales-off"
     );
     assert!(!paid.state.lock().unwrap().book.contains_key(&other));
+    assert_eq!(paid.invoices.1.load(Ordering::Relaxed), 0);
     paid.reconcile_once().await.unwrap();
     let p = paid.state.lock().unwrap().book[&pk].clone();
     assert!(p.pending.is_none());

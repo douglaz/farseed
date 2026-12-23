@@ -5,6 +5,13 @@ what an earlier 1.x build wrote.
 
 ## Unreleased
 
+### Added
+
+- Paid relay cluster profile with node-verified LND gRPC, a sales switch, IPv4 and
+  destination-port policy, trusted PROXY v2 sources, bounded traffic, certificate rotation,
+  private readiness, local pass revocation and blocking, and consistent ledger copies.
+- Shell-free Nix images for the paid relay and the static served app.
+
 ### Fixed
 
 - Rotating a device key no longer deletes a key line because of a mismatched tag: 1.0.0 removed

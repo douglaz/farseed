@@ -1,0 +1,20 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	log {
+		output discard
+	}
+}
+
+http://:8080 {
+	root * /srv/farseed
+	header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:"
+	header Cache-Control "no-cache"
+	header X-Content-Type-Options "nosniff"
+	@manifest path *.webmanifest
+	header @manifest Content-Type "application/manifest+json"
+	file_server {
+		precompressed br gzip
+	}
+}
