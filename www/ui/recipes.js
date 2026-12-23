@@ -524,27 +524,61 @@ const rollbackLabels = {
   recommend: ['Action recommended', 'warn'],
 };
 // The tool versions a rollback's npm results say were not reinstalled, such as `@openai/codex@0.46.0`.
-// The journal of an earlier rollback keeps only its verdict, so it names none.
+// A result that names none still says that one is missing.
 export const missingVersions = (npm = []) => npm.filter(item => item?.installed === false)
   .map(item => `${item.package}@${item.version}`).join(', ') || 'a recorded tool version';
+// What a rollback that ran says: [pill, tone, sentence]. `outcome` is the step's own reply, or the
+// vault's journal of it, which keeps the verdict and everything that failed.
+export function rollbackResult(outcome) {
+  const verdict = outcome.verdict?.kind;
+  if (!verdict) return ['Rollback result unknown', 'warn', 'The rollback ran, but its result could not be read. Check the server’s health, then roll back again if needed.'];
+  const failed = (outcome.checks ?? []).filter(check => check.required && !check.passed).map(check => check.command);
+  // An advisory check is never required, so its failure says nothing about when the point was saved.
+  const advisory = check => recipes.find(tool => tool.id === check.tool)?.advisory?.includes(check.command);
+  const others = (outcome.checks ?? []).filter(check => !check.passed);
+  const stillFailing = others.filter(check => !advisory(check)).map(check => check.command);
+  const advised = others.filter(advisory).map(check => check.command);
+  if (failed.length === 0 && verdict === 'verified' && others.length) {
+    return ['Rolled back · verified', 'ok', ['The saved files and services are back as they were when this point was saved, and the required checks passed.',
+      stillFailing.length && `These checks already failed then and still fail: ${stillFailing.join(', ')}.`,
+      advised.length && `Advisory checks that failed: ${advised.join(', ')}.`].filter(Boolean).join(' ')];
+  }
+  if (failed.length === 0 && verdict === 'verified') return ['Rolled back · verified', 'ok', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'];
+  if (failed.length === 0 && verdict === 'partial') return ['Rollback partial', 'warn',
+    `The saved files and services are back and checked, but npm could not reinstall ${missingVersions(outcome.npm)}.`];
+  return ['Rollback incomplete', 'err', `${failed.length ? `These checks failed: ${failed.join(', ')}. ` : ''}${outcome.verdict?.reverted
+    ? 'The server was put back as it was before the rollback.' : 'The server could not be put back as it was. Use Fix a problem.'}`];
+}
+// The same result as the rollback card keeps it.
+export function rollbackRecord(outcome) {
+  const checks = (outcome.checks ?? []).filter(check => !check.passed);
+  const verdict = outcome.verdict?.kind;
+  return {
+    point: outcome.name,
+    state: !verdict ? 'unreadable' : checks.some(check => check.required) || !['verified', 'partial'].includes(verdict) ? 'incomplete' : verdict,
+    text: rollbackResult(outcome)[2],
+    missing: missingVersions(outcome.npm),
+    optionalFailed: checks.filter(check => !check.required).map(check => check.command),
+  };
+}
 const offered = ['recommend', 'interrupted', 'incomplete', 'refused', 'not_run', 'unreadable'];
 
 // The vault's journal of a server's last rollback, read as the outcome of the current work. A run
 // bound to a point is answered only by a rollback to that very point. Work that names no point, such
-// as a manual run, still carries the warning of a rollback that finished incomplete.
-const journaled = {verified: 'verified', partial: 'partial', incomplete: 'incomplete'};
+// as a manual run, still carries the warning of a rollback left open.
 export function journaledRollback(pointsView, goal) {
   const last = pointsView?.rollback;
   const bound = guidedGoalPoint(goal);
-  const state = journaled[last?.verdict?.kind];
-  return state && (bound ? last.name === bound : state === 'incomplete') ? {point: last.name, state, journaled: true} : undefined;
+  return last && (bound ? last.name === bound : rollbackLeftOpen(last)) ? rollbackRecord(last) : undefined;
 }
-// An incomplete rollback to another point that began after a bound run's own point was saved. Point
+// A rollback that finished incomplete, or whose result is unknown.
+export const rollbackLeftOpen = last => Boolean(last) && ['incomplete', 'unreadable'].includes(rollbackRecord(last).state);
+// Such a rollback to another point that began after a bound run's own point was saved. Point
 // names start with their UTC time, and a rollback's safety point is named when it begins.
-export function laterIncompleteRollback(pointsView, goal) {
+export function laterOpenRollback(pointsView, goal) {
   const last = pointsView?.rollback;
   const bound = guidedGoalPoint(goal);
-  return bound && last?.verdict?.kind === 'incomplete' && last.name !== bound &&
+  return bound && rollbackLeftOpen(last) && last.name !== bound &&
     String(last.safety).slice(0, 16) > bound.slice(0, 16) ? last : undefined;
 }
 
@@ -598,8 +632,8 @@ export function rollbackAssessment({task, session, pointsView, outcome, health, 
     else if (task?.verdict && health?.kind === 'attention') {
       reason = `Server health needs attention: ${health.problems?.length ? health.problems.join('; ') : 'a service is not running'}.`;
     }
-    const later = laterIncompleteRollback(pointsView, goal);
-    if (!reason && later) reason = `A later rollback to restore point ${later.name} finished incomplete: its checks did not pass. The server is not verified healthy.`;
+    const later = laterOpenRollback(pointsView, goal);
+    if (!reason && later) reason = `A later rollback to restore point ${later.name} ${later.verdict ? 'finished incomplete: its checks did not pass' : 'has an unknown result'}. The server is not verified healthy.`;
     if (!reason) return {show: false};
     state = 'recommend';
     name = boundName;

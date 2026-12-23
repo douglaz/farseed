@@ -3,7 +3,9 @@
 //! anything leaves, and its commands are written here from that plan alone.
 use super::*;
 use crate::poc::completion::{Observation, Read, UnitState};
-use crate::poc::restore_points::{Kind, Listing, Manifest, Outcome, Step, Verdict};
+use crate::poc::restore_points::{
+    CheckResult, Kind, Listing, Manifest, NpmResult, Outcome, Step, Verdict,
+};
 use std::collections::BTreeMap;
 
 /// What one utility session does. Every variant is a closed type: no field holds command text.
@@ -70,12 +72,17 @@ struct Pending {
     step: Step,
 }
 
-/// The last rollback on a server: its result line and what an undo restores.
+/// The last rollback on a server: its result, what did not come back, and what an undo restores.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Rollback {
     pub name: String,
     pub safety: String,
-    pub verdict: Verdict,
+    /// `None` when the rollback ran and its result could not be established.
+    pub verdict: Option<Verdict>,
+    /// The checks that failed.
+    pub checks: Vec<CheckResult>,
+    /// The tool versions npm could not reinstall.
+    pub npm: Vec<NpmResult>,
 }
 
 /// What the vault knows of one server's restore points, rebuilt from the journal at unlock.
@@ -87,13 +94,34 @@ struct Points {
     /// its manifest from here, never from a later listing.
     recorded: BTreeMap<String, Manifest>,
     rollback: Option<Rollback>,
+    /// A restore point was saved after that rollback.
+    saved_since: bool,
     unsettled: Option<Pending>,
     /// A step's outcome is unknown: the next step on this server must be a listing.
     relist: bool,
 }
 
 impl Points {
-    fn apply(&mut self, result: &Settled) {
+    /// `step` is the settled step that changed the server; a listing has none.
+    fn apply(&mut self, step: Option<&Step>, result: &Settled) {
+        // A rollback with no readable result still replaces the one before it.
+        if let Some(Step::Restore { name, safety, .. }) = step {
+            let unreadable = match result {
+                Settled::Done { outcome } => matches!(outcome.as_ref(), Outcome::Failed { .. }),
+                Settled::NotRun => false,
+                Settled::Unknown => true,
+            };
+            if unreadable {
+                self.rollback = Some(Rollback {
+                    name: name.clone(),
+                    safety: safety.clone(),
+                    verdict: None,
+                    checks: Vec::new(),
+                    npm: Vec::new(),
+                });
+                self.saved_since = false;
+            }
+        }
         let outcome = match result {
             Settled::Done { outcome } => outcome,
             Settled::NotRun => return,
@@ -116,11 +144,14 @@ impl Points {
                 {
                     self.recorded.insert(name.clone(), point.manifest.clone());
                 }
+                self.saved_since = true;
             }
             Outcome::Restored {
                 name,
                 safety,
                 verdict,
+                checks,
+                npm,
                 listing,
                 ..
             } => {
@@ -131,24 +162,30 @@ impl Points {
                 self.rollback = Some(Rollback {
                     name: name.clone(),
                     safety: safety.clone(),
-                    verdict: *verdict,
+                    verdict: Some(*verdict),
+                    checks: checks
+                        .iter()
+                        .filter(|check| !check.passed)
+                        .cloned()
+                        .collect(),
+                    npm: npm.iter().filter(|tool| !tool.installed).cloned().collect(),
                 });
+                self.saved_since = false;
             }
             Outcome::Pruned { .. } | Outcome::Refused { .. } => {}
             Outcome::Failed { .. } => self.relist = true,
         }
         if let Some(listing) = outcome.listing() {
-            // A point the server no longer lists is gone, and so is its undo.
+            // A point the server no longer lists is gone, and so is its undo. A server that lists
+            // neither point of the last rollback is not the one it ran on, or has moved on.
             if listing.more == 0 {
                 self.recorded
                     .retain(|name, _| listing.point(name).is_some());
-            }
-            if self
-                .rollback
-                .as_ref()
-                .is_some_and(|last| !self.recorded.contains_key(&last.safety))
-            {
-                self.rollback = None;
+                if self.rollback.as_ref().is_some_and(|last| {
+                    listing.point(&last.name).is_none() && listing.point(&last.safety).is_none()
+                }) {
+                    self.rollback = None;
+                }
             }
             self.listing = Some(listing.clone());
         }
@@ -358,10 +395,12 @@ impl<S: Storage> Store<S> {
                 if !settles && !listed {
                     return Err("a step outcome names no open step".into());
                 }
-                if settles {
-                    points.unsettled = None;
-                }
-                points.apply(result);
+                let step = if settles {
+                    points.unsettled.take().map(|pending| pending.step)
+                } else {
+                    None
+                };
+                points.apply(step.as_ref(), result);
                 Ok(())
             }
         }
@@ -608,10 +647,12 @@ impl<S: Storage> Store<S> {
             .await?;
         }
         let points = self.utility.points.entry(machine.clone()).or_default();
-        if !listing {
-            points.unsettled = None;
-        }
-        points.apply(&result);
+        let step = if listing {
+            None
+        } else {
+            points.unsettled.take().map(|pending| pending.step)
+        };
+        points.apply(step.as_ref(), &result);
         self.end_utility(&machine);
         Ok(())
     }
@@ -696,6 +737,7 @@ impl<S: Storage> Store<S> {
             "leftover": listing.map_or(0, |listing| listing.leftover),
             "interrupted": listing.and_then(|listing| listing.interrupted.as_ref()).map(|state| json!({"point": state.point, "safety": state.safety})),
             "rollback": points.rollback,
+            "saved_since": points.saved_since,
             "unsettled": points.unsettled.as_ref().map(|pending| pending.step.approval().first().cloned()),
             "relist": points.relist,
         })

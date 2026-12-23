@@ -860,6 +860,74 @@ const pageControls = {
     guard('partial restore point result');
   },
 
+  // After a reload only the vault's journal is left: both cards still say partial and name every
+  // version that is missing. A result that names none says so, and is never called verified.
+  'partial-after-reload'(kit) {
+    const {q, visible, check, send, base, openServer, failedRun, points, card, cardPill, guard} = kit;
+    const {point, safety} = fixtures;
+    const journal = (npm, more = {}) => points([safety, point], {rollback: {name: point.name, safety: safety.name,
+      verdict: {kind: 'partial'}, ...(npm && {checks: [], npm})}, ...more});
+    const list = () => q('#m11-points-state');
+    const both = (words, what) => {
+      const pill = list().querySelector('.pill');
+      check(cardPill() === 'Rollback partial', `${what}: the rollback card says ${cardPill()}`);
+      check(pill?.textContent === 'Rollback partial' && pill.dataset.tone === 'warn', `${what}: the restore point card says ${list().textContent}`);
+      for (const word of words) for (const text of [card().textContent, list().textContent]) check(text.includes(word), `${what}: ${word} is named: ${text}`);
+      check(!/verified/i.test(list().textContent), `${what}: nothing is called verified: ${list().textContent}`);
+    };
+    openServer(base({tasks: [failedRun('r')]}), journal([{package: '@openai/codex', version: '0.46.0', installed: false},
+      {package: 'openclaw', version: '2026.12.1', installed: false}]));
+    both(['@openai/codex@0.46.0', 'openclaw@2026.12.1'], 'reload');
+    check(visible(q('#m11-points-undo')), 'the undo stays offered');
+    guard('partial result after a reload');
+    send({...base(), state: 'locked'});
+    openServer(base({tasks: [failedRun('r')]}), journal());
+    both(['a recorded tool version'], 'no versions recorded');
+    // A point saved since then is the later step: the list no longer repeats the rollback.
+    send({...base(), state: 'locked'});
+    openServer(base({tasks: [failedRun('r')]}), journal([], {saved_since: true}));
+    check(!list().querySelector('.pill') && cardPill() === 'Rollback partial', `a later save is not answered by the rollback: ${list().textContent}`);
+  },
+
+  // One page: a verified rollback, then a partial one whose reply is lost. Whatever brings the
+  // journal's result, neither card keeps the first one's green label.
+  'lost-reply-after-verified'(kit) {
+    const {q, check, base, openServer, failedRun, points, rollBack, restored, answer, asks, ask, tick, health, card, cardPill} = kit;
+    const {point, safety} = fixtures;
+    const second = '20261223T030000Z-5afe0002';
+    const verified = points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}, checks: [], npm: []}});
+    const journal = (safetyName, verdict, version) => points([{...safety, name: safetyName}, safety, point], {rollback: {name: point.name, safety: safetyName, verdict,
+      checks: [], npm: version ? [{package: '@openai/codex', version, installed: false}] : []}});
+    const list = () => q('#m11-points-state');
+    const pill = () => list().querySelector('.pill')?.textContent;
+    openServer(base({tasks: [failedRun('v')]}), points([point]));
+    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified'), view: verified});
+    check(cardPill() === 'Rolled back · verified' && pill() === 'Rolled back · verified', `the first rollback is verified: ${cardPill()} / ${pill()}`);
+    q(`[data-rollback="${point.name}"]`).click();
+    answer(ask('preview'), {approval: ['Restore.'], step: {kind: 'restore', name: point.name}});
+    q('#m11-approve-yes').click();
+    health();
+    // No answer ever comes: the page gives up on it and reads the vault's own view.
+    const views = asks('view').length;
+    tick(401000);
+    health();
+    check(cardPill() === 'Rolling back…' && !pill(), `nothing is claimed while the result is missing: ${cardPill()} / ${pill()}`);
+    check(asks('view').length > views, 'the page asks the vault how it ended');
+    answer(asks('view').at(-1), {view: journal(second, {kind: 'partial'}, '0.46.0')});
+    check(cardPill() === 'Rollback partial' && card().textContent.includes('@openai/codex@0.46.0'), `the rollback card reads the journal: ${card()?.textContent}`);
+    check(pill() === 'Rollback partial' && list().textContent.includes('@openai/codex@0.46.0'), `so does the restore point card: ${list().textContent}`);
+    // A rollback this page did not wait for, such as one held while offline, shows with the next view.
+    q('#m11-points-refresh').click();
+    health();
+    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: journal('20261223T040000Z-5afe0003', {kind: 'partial'}, '0.47.0')});
+    for (const text of [card().textContent, list().textContent]) check(text.includes('@openai/codex@0.47.0') && !text.includes('0.46.0'), `the newest result replaces the last: ${text}`);
+    // The journal can also say that a rollback ran and its result is unknown.
+    q('#m11-points-refresh').click();
+    health();
+    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: journal('20261223T050000Z-5afe0004', null)});
+    check(cardPill() === 'Rollback result unknown' && pill() === 'Rollback result unknown', `an unknown result replaces it too: ${cardPill()} / ${pill()}`);
+  },
+
   'start-end-flow'(kit) {
     const {q, qa, check, send, base, openServer, saveGuided, startButton, startRequest, posted, guard, touch, card, cardPill, trigger, task,
       rollBack, answer, points, tick, health, ask, restored} = kit;
@@ -987,10 +1055,10 @@ const recipeMutations = {
   'credential-scope': ['including any sign-in tokens, API keys and .env files kept there', 'as they are'],
   'npm-leaves': ['an npm tool that was not installed when the point was saved stays installed', 'nothing'],
   'full-stamp': ['/^(\\d{4}-\\d\\d-\\d\\d)T(\\d\\d:\\d\\d:\\d\\d)Z$/', '/^(\\d{4}-\\d\\d-\\d\\d)T(\\d\\d:\\d\\d)/'],
-  'journal-run': ['return state && (bound ? last.name === bound : ', 'return state && (bound ? true : '],
-  'manual-journal': ["(bound ? last.name === bound : state === 'incomplete')", '(bound && last.name === bound)'],
+  'journal-run': ['return last && (bound ? last.name === bound : ', 'return last && (bound ? true : '],
+  'manual-journal': ['(bound ? last.name === bound : rollbackLeftOpen(last))', '(bound && last.name === bound)'],
   'later-rollback': ['String(last.safety).slice(0, 16) > bound.slice(0, 16)', 'true'],
-  'required-only': ['and the required checks passed.\'', "and every check that passed when the point was saved passes again.'"],
+  'required-only': ['as they were saved, and the required checks passed.\'', "as they were saved, and every check that passed when the point was saved passes again.'"],
   'neutral-failures': ['Checks that failed but were not required: ', 'Still failing, as when the point was saved: '],
 };
 const pageMutations = {
@@ -1005,8 +1073,8 @@ const pageMutations = {
   'summary-record': ['summary-unconfirmed', "return run.kind === 'passed' || (!run.guided && run.kind === 'unavailable');", 'return true;'],
   'aged-record': ['aged-out-unconfirmed', 'finished === task ? task : undefined))', 'finished === task ? task : undefined) && finished === task)'],
   'no-record': ['aged-out-unconfirmed', 'if (!run) return provenIds(name).length > 0;', 'if (!run) return true;'],
-  'manual-warning': ['manual-incomplete-after-lock', "journaledRollback(pointsNow(name), currentGoal(name))?.state === 'incomplete')", 'false)'],
-  'later-warning': ['journal-later-rollback', 'Boolean(laterIncompleteRollback(pointsNow(name), currentGoal(name)) ||', 'Boolean('],
+  'manual-warning': ['manual-incomplete-after-lock', "['incomplete', 'unreadable'].includes(journaled))", 'false)'],
+  'later-warning': ['journal-later-rollback', 'Boolean(laterOpenRollback(pointsNow(name), currentGoal(name)) ||', 'Boolean('],
   'saved-warning': ['servers-list-after-lock', 'if (!saved && incomplete && !incomplete.answered) {', 'if (false) {'],
   'list-view': ['servers-list-after-lock', "['home', 'machine-detail'].includes(screen) && !waiting() ? targets()", 'false ? targets()'],
   'list-retry': ['servers-list-after-lock', "viewMissing.has(name) && !pointsAsked(name));", "false);"],
@@ -1017,8 +1085,10 @@ const pageMutations = {
   'answered-rollback': ['manual-incomplete-after-lock', 'return {...saved, answered: true};', 'return saved;'],
   'scheduled-view': ['pending-stale-listing', "const reread = viewMissing.has(machine) || (!open && rollbackFor(machine)?.state === 'pending');", 'const reread = false;'],
   'fresh-view': ['pending-stale-listing', "if (entry?.state !== 'pending' || !view ||", "view ??= points.get(name);\n    if (entry?.state !== 'pending' || !view ||"],
-  'journal-reconcile': ['pending-worker-change', 'const state = last?.name === entry.point && JSON.stringify(last) !== entry.before', 'const state = false'],
+  'journal-reconcile': ['pending-worker-change', 'const settled = last?.name === entry.point && JSON.stringify(last) !== entry.before', 'const settled = false'],
   'partial-label': ['partial-rollback', "return ['Rollback partial', 'warn',", "return ['Rolled back · verified', 'ok',"],
+  'journal-list': ['partial-after-reload', '? rollbackResult(saved.rollback) : []', '? [] : []'],
+  'kept-result': ['lost-reply-after-verified', '    if (!newer) return;\n', '    return;\n'],
   'journal-status': ['outcome-after-lock', "if (rollbackState(name) === 'verified') return ['Rolled back · verified', 'ok'];", ''],
 };
 

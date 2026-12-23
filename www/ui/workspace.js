@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedStepStates, isGuidedGoal, journaledRollback, laterIncompleteRollback, latestBackup, missingVersions, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
+import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedStepStates, isGuidedGoal, journaledRollback, laterOpenRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackLeftOpen, rollbackRecord, rollbackResult, rollbackScopeText, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -130,25 +130,7 @@ function stepResult(outcome) {
       ? ['Not saved', 'warn', `Only ${Math.floor(reason.free_kib / 1024)} MiB is free on this server, and a restore point is saved only while 200 MiB stays free. Delete old restore points to make room.`, true]
       : ['Nothing changed', 'warn', refusals[reason.kind] ?? 'The server refused the step. Nothing was changed.'];
   }
-  if (outcome.kind === 'restored') {
-    const verdict = outcome.verdict?.kind;
-    const failed = (outcome.checks ?? []).filter(check => check.required && !check.passed).map(check => check.command);
-    // An advisory check is never required, so its failure says nothing about when the point was saved.
-    const advisory = check => recipes.find(tool => tool.id === check.tool)?.advisory?.includes(check.command);
-    const others = (outcome.checks ?? []).filter(check => !check.passed);
-    const stillFailing = others.filter(check => !advisory(check)).map(check => check.command);
-    const advised = others.filter(advisory).map(check => check.command);
-    if (failed.length === 0 && verdict === 'verified' && others.length) {
-      return ['Rolled back · verified', 'ok', ['The saved files and services are back as they were when this point was saved, and the required checks passed.',
-        stillFailing.length && `These checks already failed then and still fail: ${stillFailing.join(', ')}.`,
-        advised.length && `Advisory checks that failed: ${advised.join(', ')}.`].filter(Boolean).join(' ')];
-    }
-    if (failed.length === 0 && verdict === 'verified') return ['Rolled back · verified', 'ok', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'];
-    if (failed.length === 0 && verdict === 'partial') return ['Rollback partial', 'warn',
-      `The saved files and services are back and checked, but npm could not reinstall ${missingVersions(outcome.npm)}.`];
-    return ['Rollback incomplete', 'err', `${failed.length ? `These checks failed: ${failed.join(', ')}. ` : ''}${outcome.verdict?.reverted
-      ? 'The server was put back as it was before the rollback.' : 'The server could not be put back as it was. Use Fix a problem.'}`];
-  }
+  if (outcome.kind === 'restored') return rollbackResult(outcome);
   if (outcome.kind === 'pruned') {
     const count = outcome.removed?.length ?? 0;
     return ['', '', count ? `${count} old restore point${count === 1 ? '' : 's'} deleted.` : 'There was nothing old to delete.'];
@@ -372,6 +354,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const points = new Map();
   const pointRequests = new Map();
   const pointResults = new Map();
+  // The last rollback in each server's latest view, as text: a change means a newer result.
+  const journals = new Map();
   // Each server's guided tool picks, and the latest rollback this page started or collected on it.
   const guidedSelections = new Map();
   const rollbackOutcomes = new Map();
@@ -535,7 +519,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const latest = !task ? '' : session && task.start_session === session.identity ? earlierRun : runKey(task);
     if (points.has(name)) {
       const last = points.get(name).rollback;
-      if (last?.verdict?.kind !== 'incomplete' || !shortText(last.name) || !shortText(last.safety)) return undefined;
+      if (!rollbackLeftOpen(last) || !shortText(last.name) || !shortText(last.safety)) return undefined;
       if (last.safety !== saved?.safety) return {name: last.name, safety: last.safety, run: latest, answered: false};
     }
     if (!saved || saved.answered || !task) return saved;
@@ -1134,6 +1118,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         points.clear();
         pointRequests.clear();
         pointResults.clear();
+        journals.clear();
         guidedSelections.clear();
         rollbackOutcomes.clear();
         viewMissing.clear();
@@ -1799,15 +1784,30 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     return entry;
   }
   function recordRollback(name, point, outcome, text) {
-    const entry = {point: outcome.name ?? point, task: taskKey(name), text};
-    if (outcome.kind === 'restored') {
-      const failed = (outcome.checks ?? []).some(check => check.required && !check.passed);
-      const verdict = outcome.verdict?.kind;
-      entry.state = failed || !['verified', 'partial'].includes(verdict) ? 'incomplete' : verdict;
-      entry.missing = missingVersions(outcome.npm);
-      entry.optionalFailed = (outcome.checks ?? []).filter(check => !check.required && !check.passed).map(check => check.command);
-    } else entry.state = outcome.kind === 'refused' ? 'refused' : 'unreadable';
-    rollbackOutcomes.set(name, entry);
+    rollbackOutcomes.set(name, {...(outcome.kind === 'restored' ? rollbackRecord(outcome)
+      : {point, text, state: outcome.kind === 'refused' ? 'refused' : 'unreadable'}), task: taskKey(name)});
+  }
+  // The vault's view of a server. A rollback result the page has not seen replaces what either card
+  // kept of earlier steps; a pending rollback settles on its own rules below.
+  function keepView(name, view) {
+    const last = JSON.stringify(view.rollback ?? null);
+    const newer = view.rollback && journals.has(name) && journals.get(name) !== last;
+    points.set(name, view);
+    journals.set(name, last);
+    if (!newer) return;
+    pointResults.delete(name);
+    const entry = rollbackOutcomes.get(name);
+    if (entry && entry.state !== 'pending') rollbackOutcomes.set(name, {...rollbackRecord(view.rollback), task: entry.task});
+  }
+  // What the restore point card says of the last step: this page's own result, else the journal's
+  // last rollback. A rollback still open, or a point saved after it, leaves nothing to repeat.
+  function pointsResult(name) {
+    const own = pointResults.get(name);
+    if (own) return own;
+    if (rollbackOutcomes.get(name)?.state === 'pending') return ['', 'warn', 'Reading how the rollback ended…'];
+    const saved = points.get(name);
+    const open = saved?.unsettled || saved?.relist || saved?.interrupted;
+    return saved?.rollback && !open && !saved.saved_since ? rollbackResult(saved.rollback) : [];
   }
   // A pending rollback settles only on a fresh view of the vault with no step open: by the journal's
   // result when the journal changed for this point since the rollback began, else as unknown. A
@@ -1816,12 +1816,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const entry = rollbackOutcomes.get(name);
     if (entry?.state !== 'pending' || !view || view.unsettled || view.relist || pointsBusy(name)) return;
     const last = view.rollback;
-    const state = last?.name === entry.point && JSON.stringify(last) !== entry.before
-      ? {verified: 'verified', partial: 'partial', incomplete: 'incomplete'}[last.verdict?.kind] : undefined;
-    rollbackOutcomes.set(name, state ? {...entry, state, text: undefined} : {...entry, state: 'unreadable',
-      text: 'The rollback’s result is unknown. The restore points were read again and no step is left open. Check the server’s health, then roll back again if needed.'});
+    const settled = last?.name === entry.point && JSON.stringify(last) !== entry.before;
+    const text = 'The rollback’s result is unknown. The restore points were read again and no step is left open. Check the server’s health, then roll back again if needed.';
+    rollbackOutcomes.set(name, {...(settled ? rollbackRecord(last) : {point: entry.point, state: 'unreadable', text}), task: entry.task});
+    if (settled) pointResults.delete(name);
+    else pointResults.set(name, ['Rollback result unknown', 'warn', text]);
   }
-  const journalNow = name => JSON.stringify(points.get(name)?.rollback ?? null);
+  const journalNow = name => journals.get(name) ?? 'null';
   function settlePoints(name, data, asked) {
     const running = approval?.state === 'running' && approval.run === data.request ? approval : undefined;
     // A rollback's own reply, or the read-back of a rollback whose reply never came.
@@ -1884,7 +1885,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (!asked || !ready) return;
     pointRequests.delete(data.request);
     if (data.view && typeof data.view === 'object') {
-      points.set(asked.machine, data.view);
+      keepView(asked.machine, data.view);
       viewMissing.delete(asked.machine);
       remember();
     } else if (asked.kind !== 'preview') viewMissing.add(asked.machine);
@@ -1957,6 +1958,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     approval = {...approval, state: 'running', run: askPoints(approval.machine, {kind: 'run', step: approval.step}, 'run')};
     if (approval.kind === 'restore') {
+      pointResults.delete(approval.machine);
       rollbackOutcomes.set(approval.machine, {point: approval.name, state: 'pending', task: taskKey(approval.machine), before: journalNow(approval.machine)});
     }
     render();
@@ -2001,8 +2003,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const state = rollbackState(name);
     if (['pending', 'incomplete', 'unreadable'].includes(state) || points.get(name)?.interrupted) return true;
     // A refused or unsent retry leaves the incomplete rollback before it standing.
-    return !['verified', 'partial'].includes(state) && Boolean(laterIncompleteRollback(pointsNow(name), currentGoal(name)) ||
-      journaledRollback(pointsNow(name), currentGoal(name))?.state === 'incomplete');
+    const journaled = journaledRollback(pointsNow(name), currentGoal(name))?.state;
+    return !['verified', 'partial'].includes(state) && Boolean(laterOpenRollback(pointsNow(name), currentGoal(name)) ||
+      ['incomplete', 'unreadable'].includes(journaled));
   }
 
   function savedStatus(name) {
@@ -2488,7 +2491,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (card.hidden) return;
     const busy = pointsBusy(machine);
     const stop = busy || Boolean(session) || !readable(machine) || Boolean(saved?.unsettled);
-    const result = pointResults.get(machine) ?? [];
+    const result = pointsResult(machine);
     const shown = JSON.stringify([machine, saved ?? null, proven, stop, busy, result]);
     if (card.dataset.shown === shown) return;
     card.dataset.shown = shown;
@@ -2523,7 +2526,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m11-points-save').disabled = stop || !proven.length;
     const last = saved?.rollback;
     const undo = id('m11-points-undo');
-    undo.hidden = !(last && last.verdict?.kind !== 'incomplete' && rows.some(point => point.name === last.safety && point.verified));
+    undo.hidden = !(['verified', 'partial'].includes(last?.verdict?.kind) && rows.some(point => point.name === last.safety && point.verified));
     undo.disabled = stop;
     const finish = id('m11-points-finish');
     finish.hidden = !saved?.interrupted;

@@ -22,8 +22,10 @@ what an earlier 1.x build wrote.
   otherwise the edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
-- A rollback that could not reinstall a tool version is labelled "Rollback partial" as a warning when
-  its result arrives, not as verified, and names each tool and version that is missing.
+- A rollback to the current task's own restore point that could not reinstall a tool version is
+  labelled "Rollback partial" as a warning once its result is settled, not as verified, and names each
+  tool and version that is missing, also after a reload. Check the restore point list after a rollback:
+  the limits stated for `twr-lqsqr` in `docs/release-notes-1.0.md` remain.
 - Setup, a one-machine rental and pairing an existing server no longer ask who will use the
   server. Each machine starts as possibly serving people you do not know, recorded as that default
   rather than as your answer, so it holds no spendable keys and is bound on its own. An answer you

@@ -531,13 +531,116 @@ fn a_rollback_takes_only_the_manifest_this_vault_recorded() {
     let view = store.points_view("machine-a");
     assert_eq!(
         view["rollback"],
-        json!({"name":name(1),"safety":safety,"verdict":{"kind":"verified"}})
+        json!({"name":name(1),"safety":safety,"verdict":{"kind":"verified"},"checks":[],"npm":[]})
     );
     assert_eq!(view["points"][0]["before_rollback"], true);
     let undo = store
         .rollback_step("machine-a", safety, vec![hermes()], 1_800_000_200, [8; 4])
         .unwrap();
     assert!(matches!(undo, Step::Restore { name, .. } if &name == safety));
+}
+
+/// Runs a rollback to the first point and settles it as `result`, given its safety point's name.
+fn roll_back(store: &mut Store<MemoryStorage>, at: u64, result: impl Fn(&str) -> Settled) {
+    let step = store
+        .rollback_step("machine-a", &name(1), vec![hermes()], at, [7; 4])
+        .unwrap();
+    let Step::Restore { safety, .. } = &step else {
+        panic!("a rollback is a restore step");
+    };
+    let result = result(safety);
+    let opened = block_on(store.step_open("machine-a", step)).unwrap();
+    block_on(store.step_close(&opened, result)).unwrap();
+}
+fn restored(safety: &str, verdict: Verdict, checks: Value, npm: Value) -> Settled {
+    done(Outcome::Restored {
+        name: name(1),
+        safety: safety.into(),
+        verdict,
+        checks: serde_json::from_value(checks).unwrap(),
+        units: Vec::new(),
+        npm: serde_json::from_value(npm).unwrap(),
+        listing: listing(vec![
+            point(safety, "pre_rollback"),
+            point(&name(1), "manual"),
+        ]),
+    })
+}
+/// The page's view, the same live and rebuilt from the journal.
+fn journaled(store: &Store<MemoryStorage>) -> Value {
+    let live = store.points_view("machine-a");
+    assert_eq!(live, reopen(store).unwrap().points_view("machine-a"));
+    assert_eq!(store.protect_publication(&live, &[]).unwrap(), live);
+    live
+}
+
+#[test]
+fn the_journal_names_what_the_latest_rollback_did_not_bring_back() {
+    let mut store = paired(&["machine-a"]);
+    save(&mut store, 1, Vec::new());
+    roll_back(&mut store, 1_800_000_100, |safety| {
+        restored(safety, Verdict::Verified, json!([]), json!([]))
+    });
+    assert_eq!(journaled(&store)["rollback"]["verdict"]["kind"], "verified");
+
+    // Partial: every package and version npm could not reinstall, and no other.
+    let missing = json!([{"package":"@openai/codex","version":"0.46.0","installed":false},
+        {"package":"openclaw","version":"2026.12.1","installed":false}]);
+    let mut npm = missing.as_array().unwrap().clone();
+    npm.push(json!({"package":"other","version":"1.0.0","installed":true}));
+    roll_back(&mut store, 1_800_000_200, |safety| {
+        restored(
+            safety,
+            Verdict::Partial,
+            json!([{"tool":"hermes","command":"hermes --version","passed":true,"required":true}]),
+            json!(npm),
+        )
+    });
+    let view = journaled(&store);
+    assert_eq!(view["rollback"]["verdict"]["kind"], "partial");
+    assert_eq!(view["rollback"]["npm"], missing);
+    assert_eq!(view["rollback"]["checks"], json!([]));
+
+    // Incomplete: the checks that failed.
+    let failed =
+        json!([{"tool":"hermes","command":"hermes --version","passed":false,"required":true}]);
+    roll_back(&mut store, 1_800_000_300, |safety| {
+        let verdict = Verdict::Incomplete { reverted: true };
+        restored(safety, verdict, failed.clone(), json!([]))
+    });
+    let view = journaled(&store);
+    assert_eq!(view["rollback"]["checks"], failed);
+    assert_eq!(view["saved_since"], false);
+    save(&mut store, 2, vec![point(&name(1), "manual")]);
+    assert_eq!(journaled(&store)["saved_since"], true);
+}
+
+#[test]
+fn a_rollback_with_no_readable_result_replaces_the_verified_one_before_it() {
+    let mut store = paired(&["machine-a"]);
+    save(&mut store, 1, Vec::new());
+    let garbled = done(Outcome::Failed {
+        why: "garbled".into(),
+    });
+    for lost in [Settled::Unknown, garbled] {
+        roll_back(&mut store, 1_800_000_400, |safety| {
+            restored(safety, Verdict::Verified, json!([]), json!([]))
+        });
+        roll_back(&mut store, 1_800_000_500, |_| lost.clone());
+        let unknown = json!({"name":name(1),"safety":point_name(1_800_000_500, [7; 4]),
+            "verdict":null,"checks":[],"npm":[]});
+        assert_eq!(journaled(&store)["rollback"], unknown);
+        // The listing that follows names what is on the server, not how the rollback ended.
+        let listed = block_on(store.step_open("machine-a", Step::List)).unwrap();
+        let still = done(Outcome::Listed {
+            listing: listing(vec![point(&name(1), "manual")]),
+        });
+        block_on(store.step_close(&listed, still)).unwrap();
+        assert_eq!(journaled(&store)["rollback"], unknown);
+        // A rollback that never ran leaves the last result standing.
+        roll_back(&mut store, 1_800_000_600, |_| Settled::NotRun);
+        assert_eq!(journaled(&store)["rollback"], unknown);
+    }
 }
 
 #[test]
