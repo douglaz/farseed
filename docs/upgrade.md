@@ -68,7 +68,9 @@ of host keys stays listed but is not contacted until its provider publishes one:
 the provider**, on the server's page, asks. That holds too where an earlier reading was complete and the
 last one before the handover was not. A rental, or a server reinstalled from here, that an earlier build
 paired again keeps that record as history only: it is held to the keys its provider published or the
-reinstall read, and reached at the address, port and relay it had before.
+reinstall read, and reached at the address, port and relay it had before. Records that build wrote
+later still open: a purchase after such a handover, or a relay registration at the re-paired address,
+which then counts for that address only.
 
 A `host_pin` record, in format 6, holds an observation those records cannot: a reset and the keys read
 before and after it, keys a server introduced itself with, keys its provider published, a reinstall,

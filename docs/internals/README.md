@@ -1911,12 +1911,14 @@ with the next one. This holds only a server that nothing else ever managed. Any 
 model's knowledge of a machine marks it `managed` for good, and from then on:
 
 - no pairing changes how it is held or where it is reached: `Store::repair` refuses, and a re-pair an
-  earlier build recorded replays as history without effect;
+  earlier build recorded replays as history without effect. Only that build's later relay-pass records
+  are read against the target it left (`Store::swap_repaired`);
 - while the operator's pin is active, an installed set the model would pin is recorded and not pinned,
   as it would be beside a pin of its own (`installed_first_contact`);
 - after a dispatched reinstall the operator's pin is over, its key is no fresh one, and the model pins
   the next set. `Store::hold_to` then makes the saved server name that set's first key, so the next
-  contact, the server list and a restored vault agree.
+  contact, the server list and a restored vault agree. A withheld pin changes no saved server: it keeps
+  the target its purchase handed over, and the server list names a key of the withheld set instead.
 
 A rental is one by its purchase, or by the vendor its server list names (`Store::rented_from`), whether
 or not a pin of its provider's holds it. So one with no complete set is never paired again either.
@@ -1934,7 +1936,8 @@ the pins, their installations and readings through the server list. `Book::resto
 events, oldest first, and refuses a history that does not come out the same. A restored rental then
 waits for `Event::Verify` (`STA-16`), and one that never had a complete set for its first (`CHN-R7`),
 both through `Store::procurement_verify_host_keys`. It reads nothing unless a reading could still end the
-hold, and where the purchase is here it compares the machine with the order and the address first.
+hold. It compares the machine's address with the saved one, and with the order where the purchase is
+here, before anything can be released.
 
 `Store::observe_host_pin` takes an introduction whose seal is already opened and authenticated, and
 compares its author with the planted sender. Opening seals, and the rescue flow that would report

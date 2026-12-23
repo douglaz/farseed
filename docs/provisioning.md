@@ -370,8 +370,9 @@ key is refused, and the record of it also stops a later Restore of the rental fr
 A rental brought back by Restore is not contacted until its provider confirms exactly its saved keys
 (STA-16). **Check host keys with the provider**, on the server's page, asks. The same button serves a
 rental that an earlier build handed over while its last reading was not the complete set: one that
-contradicts no earlier reading releases it. The machine must still be the one ordered here, at the
-address it was handed over on; otherwise its keys are recorded and the rental stays held. Once the hold
+contradicts no earlier reading releases it. In every vault, a restored one included, the provider must
+name exactly the saved address for the machine, and where it was bought here the machine must still be
+the one ordered; otherwise its keys are recorded and the rental stays held. Once the hold
 is over, or no reading can end it, nothing is asked. No pairing code changes a rental's key, address,
 port or relay. For a restored rental, the provider answers only
 the account that rented the server, and that account is not in the server list, so today the check
