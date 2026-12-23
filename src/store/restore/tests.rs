@@ -145,6 +145,7 @@ fn the_list_holds_no_secret_and_names_only_what_reconnecting_needs() {
             "audience",
             "elevation",
             "host",
+            "host_pins",
             "machine",
             "pin",
             "port",
@@ -349,6 +350,104 @@ fn a_retired_server_is_listed_and_not_restored() {
     )));
     assert!(why.contains("no server left to restore"));
     assert!(storage.files().is_empty());
+}
+
+fn fingerprint(byte: u8) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode([byte; 32]);
+    format!("SHA256:{encoded}")
+}
+/// A dispatched reset of a dedicated server into its rescue system, which ends its installation.
+fn reinstall(store: &mut Store<MemoryStorage>, machine: &str) {
+    use crate::pins::{Event as Seen, System};
+    let machine = machine.to_string();
+    for event in [
+        Seen::Reset {
+            machine: machine.clone(),
+            into: System::Rescue,
+        },
+        Seen::Reinstall { machine },
+    ] {
+        block_on(store.observe_host_pin(event)).unwrap();
+    }
+}
+fn again(store: &Store<MemoryStorage>) -> Store<MemoryStorage> {
+    let words = Zeroizing::new(store.seed().unwrap().phrase().as_bytes().to_vec());
+    let list = store.server_list().unwrap();
+    let code = list["code"].as_str().unwrap();
+    let storage = MemoryStorage::default();
+    block_on(restore(storage.clone(), &Fixed, pass(), words, code)).unwrap();
+    // As the next unlock finds it: the journal alone carries what the restore read.
+    block_on(unlock(
+        MemoryStorage::with_files(storage.files()),
+        &Fixed,
+        pass(),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_restore_never_brings_back_a_key_a_reinstall_retired() {
+    let (mut store, _, _) = original();
+    reinstall(&mut store, "home-lab");
+    let retired = store.poc_target("home-lab").unwrap().pin.clone();
+    let first = again(&store);
+    let second = again(&first);
+    for mut vault in [store, first, second] {
+        let resolves = |vault: &Store<MemoryStorage>, name: &str| {
+            crate::poc::targets::resolve(vault, name).is_ok()
+        };
+        assert!(!resolves(&vault, "home-lab"));
+        assert!(resolves(&vault, "office"));
+        let admitted = |vault: &mut Store<MemoryStorage>, key: &str| {
+            let system = crate::pins::System::Installed;
+            block_on(vault.check_host_key("home-lab", system, key)).is_ok()
+        };
+        assert!(!admitted(&mut vault, &retired));
+        // A new address with the retired key does not bring it back, and a fresh key does.
+        let mut target = vault.poc_target("home-lab").unwrap().clone();
+        target.host = "192.0.2.50".into();
+        let _ = block_on(vault.repair(target.clone()));
+        assert!(!resolves(&vault, "home-lab"));
+        target.pin = fingerprint(6);
+        block_on(vault.repair(target.clone())).unwrap();
+        assert!(resolves(&vault, "home-lab"));
+        assert!(admitted(&mut vault, &fingerprint(6)));
+        target.pin = retired.clone();
+        assert!(block_on(vault.repair(target)).is_err());
+        let mut vault = again(&vault);
+        assert!(resolves(&vault, "home-lab"));
+        assert!(admitted(&mut vault, &fingerprint(6)));
+        assert!(!admitted(&mut vault, &retired));
+    }
+}
+
+#[test]
+fn a_new_pairing_is_the_operators_word_and_no_reinstall() {
+    let (mut store, _, _) = original();
+    let first = store.poc_target("home-lab").unwrap().clone();
+    // The server's key changed twice with no dispatched reinstall, and back: nothing is retired.
+    for pin in [fingerprint(6), first.pin.clone(), fingerprint(6)] {
+        let target = TargetRecord {
+            pin,
+            ..first.clone()
+        };
+        block_on(store.repair(target.clone())).unwrap();
+        for vault in [&store, &again(&store)] {
+            crate::poc::targets::resolve(vault, "home-lab").unwrap();
+            assert_eq!(vault.poc_target("home-lab"), Some(&target));
+        }
+    }
+    // A dispatched reinstall ends every key this installation was seen with.
+    reinstall(&mut store, "home-lab");
+    for pin in [fingerprint(6), first.pin.clone()] {
+        let target = TargetRecord {
+            pin,
+            host: "192.0.2.50".into(),
+            ..first.clone()
+        };
+        let _ = block_on(store.repair(target));
+        assert!(crate::poc::targets::resolve(&store, "home-lab").is_err());
+    }
 }
 
 /// `STA-22b`: an import killed at any storage operation reopens as no store or refused, never

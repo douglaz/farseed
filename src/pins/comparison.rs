@@ -353,7 +353,7 @@ impl Subject {
                     } => Some(book.check(machine, *system, key)),
                     _ => None,
                 };
-                **book = book.step(*p, &event, durable, planted)?;
+                **book = book.step(*p, &event, durable, &planted)?;
                 Ok(answer)
             }
             Subject::Store(store) => {

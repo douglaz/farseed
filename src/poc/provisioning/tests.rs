@@ -20,11 +20,35 @@ pub(crate) fn selection(custom_order: bool) -> Selection {
         charge: Charge::parse(&offer()["cost_plan"]).unwrap(),
     }
 }
-pub(crate) fn publication() -> Value {
-    let public = ed25519_dalek::SigningKey::from_bytes(&[29; 32]).verifying_key();
+/// Two machines' public RSA and P-256 host keys, made by `ssh-keygen`. Nothing holds their
+/// private halves.
+const RSA: [&str; 2] = [
+    "AAAAB3NzaC1yc2EAAAADAQABAAABAQDN3pmW4ZGw2dCuK3I5edRrgFAkDdQvKc/6m6GASP9Fz2ECHPJTHlp474CyBitwq8NyhVN25VbJRBlCZVDFRhDGluuQatatVlYi8EbOy26y1pDL4QP+93tTd4ou9ibFPHtPWpXt/WkmuaaaxZuvCYQuwFrBFC5efNjrqrrN/QyJHUE02hHRyPBvd/OI1Ssh0cbbBACjCk3WdEk/5wIy43pPj8ratX+f/KFAvlAHxCF34elFD7PUOktZPc7y2I3ECG4pvLMhYrPb+AnCYssonLjuxDrkroVytUJtGdytZtJDQNNhWIM5aQkchTukyd7GAM0AztZEGjU3e/MfqBY8UG83",
+    "AAAAB3NzaC1yc2EAAAADAQABAAABAQDHYAjS537jZsLGzy9mWmWXVptSfPymdYcCiZzJVo0zK+TudRsPLC7ZW9Du+LI+1Lrz2B1/fOM5SWgH0BKXF5F3xaIUvzo2UU8LD/NzilcNObqOeofqbVS2j+81ZQ6reGcEYQCQcl0DZiDiqLp2BJ4LtGfyDpZ80pxUzHbjD67iuc50XzDpsOXVjRc/sw/POji62yCQ0h/v1a8DRw5mtza44da1YWUk3AaehgQr4qu37qrm84LtovmX6ydfRPdfC0lwfky+Iqug1KWiugv0sIU26hUHew3gSfvSofrOX01MsHdFiHYDWdcbuKpwZ8h1VcGPv8UbtL0oBErTtBpvzb0z",
+];
+const ECDSA: [&str; 2] = [
+    "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPcbJnBqCkHNMwYCKEEBnWCNkEw0jRm6e741na+pDvE+So1Rto/ExKEA6EwoydSSqWutjqY/CjJve+arXEL7M50=",
+    "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBGeo75Yc4hR+X1DTHoBZYUE6/4fFNpiIRVbcIx3gaFFRJ9pJxqljUj65ubJ7Nllvra3ORhx65WLDJr6f8a0q478=",
+];
+/// One published key, with the digest of whatever `blob` holds.
+pub(crate) fn published(family: &str, blob: &[u8]) -> Value {
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+    let digest = STANDARD_NO_PAD.encode(Sha256::digest(blob));
+    let fingerprint = format!("SHA256:{digest}");
+    json!({"key_type":family,"public_key":STANDARD.encode(blob),"fingerprint_sha256":fingerprint})
+}
+/// The host keys of the machine every fixture rents, or of another one.
+pub(crate) fn publications(other: bool) -> [Value; 3] {
+    let seed = [29 + u8::from(other); 32];
+    let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
     let mut wire = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
     wire.extend(public.as_bytes());
-    json!({"key_type":"ssh-ed25519","public_key":STANDARD.encode(&wire),"fingerprint_sha256":format!("SHA256:{}",base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&wire)))})
+    let known = |text: &str| STANDARD.decode(text).unwrap();
+    [
+        published("ssh-ed25519", &wire),
+        published("ssh-rsa", &known(RSA[usize::from(other)])),
+        published("ecdsa-sha2-nistp256", &known(ECDSA[usize::from(other)])),
+    ]
 }
 pub(crate) fn vm(selected: &Selection, vm_id: u64) -> Value {
     let mut template = if selected.resources.is_some() {
@@ -69,7 +93,7 @@ pub(crate) fn vm(selected: &Selection, vm_id: u64) -> Value {
     }
     // B947: create reconciliation keeps only unpaid machines, which the provider shows with `expires` and
     // `deleting_on` both null; the fixture now carries `deleting_on` as the provider's listing does.
-    json!({"id":vm_id,"subscription_id":21,"expires":null,"deleting_on":null,"created":"2026-11-06T14:00:00Z","image":selected.image,"template":template,"ssh_key":{"id":7,"name":"tau-0","created":"2026-11-06T14:00:00Z"},"ip_assignments":[{"id":1,"ip":"192.0.2.10/24","gateway":"192.0.2.1"}],"status":{"state":"running","timestamp":1793973600u64},"auto_renewal_enabled":true,"host_ssh_keys":[publication()]})
+    json!({"id":vm_id,"subscription_id":21,"expires":null,"deleting_on":null,"created":"2026-11-06T14:00:00Z","image":selected.image,"template":template,"ssh_key":{"id":7,"name":"tau-0","created":"2026-11-06T14:00:00Z"},"ip_assignments":[{"id":1,"ip":"192.0.2.10/24","gateway":"192.0.2.1"}],"status":{"state":"running","timestamp":1793973600u64},"auto_renewal_enabled":true,"host_ssh_keys":publications(false)})
 }
 pub(crate) fn payment(vm: u64) -> Value {
     json!({"id":"aabb","vm_id":vm,"created":"2026-11-06T14:00:00Z","expires":"2026-11-07T14:00:00Z","amount":1000000,"tax":230000,"processing_fee":10000,"currency":"BTC","is_paid":false,"data":{"lightning":"lnbc1fixtureinvoice"},"time":2592000,"is_upgrade":false})
@@ -260,18 +284,7 @@ fn provisioning_selection_and_full_association_negative_controls() {
 }
 #[test]
 fn provisioning_published_keys_keep_their_order_and_leave_out_what_does_not_match() {
-    use base64::engine::general_purpose::STANDARD_NO_PAD;
-    let key = |family: &str, body: &[u8]| {
-        let mut blob = (family.len() as u32).to_be_bytes().to_vec();
-        blob.extend(family.as_bytes());
-        blob.extend(body);
-        let digest = STANDARD_NO_PAD.encode(Sha256::digest(&blob));
-        let fingerprint = format!("SHA256:{digest}");
-        let public = STANDARD.encode(&blob);
-        json!({"key_type": family, "public_key": public, "fingerprint_sha256": fingerprint})
-    };
-    let ed25519 = publication();
-    let (rsa, ecdsa) = (key("ssh-rsa", b"r"), key("ecdsa-sha2-nistp256", b"e"));
+    let [ed25519, rsa, ecdsa] = publications(false);
     let keys =
         |published: Value| Vendor::Lnvps.published_keys(&json!({"host_ssh_keys": published}));
     let whole = keys(json!([ecdsa, ed25519, rsa]));
@@ -286,8 +299,57 @@ fn provisioning_published_keys_keep_their_order_and_leave_out_what_does_not_matc
     for second in [json!(null), mislabelled, wrong] {
         assert_eq!(keys(json!([ed25519, second])), expected[..1]);
     }
-    assert_eq!(keys(json!([ed25519, rsa, rsa, ecdsa])).len(), 2);
+    // The same key twice is one key; two keys of one family are none.
+    assert_eq!(keys(json!([ed25519, rsa, rsa, ecdsa])), expected);
+    let other = &publications(true)[1];
+    assert_eq!(keys(json!([ed25519, rsa, other, ecdsa])).len(), 2);
     assert!(keys(json!(null)).is_empty());
+}
+
+#[test]
+fn provisioning_published_keys_are_whole_keys_of_their_family() {
+    let field = |bytes: &[u8]| [&(bytes.len() as u32).to_be_bytes(), bytes].concat();
+    let accepted = |family: &str, fields: &[&[u8]]| {
+        let blob = fields.iter().flat_map(|bytes| field(bytes));
+        let key = published(family, &blob.collect::<Vec<_>>());
+        !Vendor::Lnvps
+            .published_keys(&json!({"host_ssh_keys": [key]}))
+            .is_empty()
+    };
+    let rsa =
+        |exponent: &[u8], modulus: &[u8]| accepted("ssh-rsa", &[b"ssh-rsa", exponent, modulus]);
+    let modulus = |bytes: usize, first: u8, last: u8| {
+        let mut modulus = vec![0x55; bytes];
+        (modulus[0], modulus[bytes - 1]) = (first, last);
+        [&[0][..], &modulus].concat()
+    };
+    let good = modulus(256, 0x80, 1);
+    assert!(rsa(&[1, 0, 1], &good));
+    assert!(rsa(&[3], &modulus(512, 0x80, 1)));
+    for (exponent, modulus) in [
+        (&[][..], good.clone()),
+        (&[1], good.clone()),
+        (&[2], good.clone()),
+        (&[0, 3], good.clone()),
+        (&[0x83], good.clone()),
+        (&[1, 0, 1], modulus(255, 0x80, 1)),
+        (&[1, 0, 1], modulus(256, 0x80, 2)),
+        (&[1, 0, 1], modulus(2049, 0x80, 1)),
+        (&[1, 0, 1], good[1..].to_vec()),
+    ] {
+        assert!(!rsa(exponent, &modulus), "{exponent:?} {}", modulus.len());
+    }
+    const P256: &str = "ecdsa-sha2-nistp256";
+    let point = |first: u8, size: usize| [&[first][..], &vec![7; size - 1]].concat();
+    let ecdsa = |curve: &[u8], point: &[u8]| accepted(P256, &[P256.as_bytes(), curve, point]);
+    assert!(ecdsa(b"nistp256", &point(4, 65)));
+    assert!(!ecdsa(b"nistp384", &point(4, 65)));
+    assert!(!ecdsa(b"nistp256", &point(2, 33)));
+    assert!(!ecdsa(b"nistp256", &point(2, 65)));
+    assert!(!ecdsa(b"nistp256", &point(4, 64)));
+    // The all-zero Ed25519 key is one every signature can be forged for.
+    assert!(!accepted("ssh-ed25519", &[b"ssh-ed25519", &[0; 32]]));
+    assert!(!accepted("ssh-ed25519", &[b"ssh-ed25519", &[7; 31]]));
 }
 
 #[test]

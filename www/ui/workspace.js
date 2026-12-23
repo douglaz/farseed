@@ -431,6 +431,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const deviceRequests = new Map();
   const deviceViews = new Map();
   const accessNotes = new Map();
+  // The restored rental whose host keys the provider is being asked about.
+  let keyCheck;
   let repairing;
   let addReview;
   let requestList;
@@ -1169,6 +1171,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         deviceRequests.clear();
         deviceViews.clear();
         accessNotes.clear();
+        keyCheck = undefined;
         repairing = addReview = requestList = undefined;
         for (const field of ['m12-repair-code', 'm12-add-code', 'm12-request-list', 'm12-request-code']) id(field).value = '';
         relayBeforeCode = undefined;
@@ -1521,16 +1524,26 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const fold = id('m12-access');
     const hostKey = Boolean(server) && known(machine).health?.reason === 'host_key';
     // A new server whose identity changed can be re-paired before its first install.
-    fold.hidden = !server || (initial && !hostKey);
+    const held = server?.host_key_hold;
+    fold.hidden = !server || (initial && !hostKey && !held);
     if (fold.hidden) return;
-    if (hostKey && !repairing) fold.open = true;
-    const busy = devicesBusy(machine);
+    if ((hostKey || held) && !repairing) fold.open = true;
+    // A restored rental waits for its provider's word on its host keys; the vault says when it has it.
+    if (keyCheck === machine) {
+      if (!held) accessNotes.set(machine, ['ok', 'The provider confirmed this server’s host keys.']);
+      else if (report.page_error_step === 'machine' && report.error) accessNotes.set(machine, ['warn', said(report, held)]);
+      if (accessNotes.has(machine)) keyCheck = undefined;
+    }
+    const busy = devicesBusy(machine) || keyCheck === machine;
+    const verify = id('m12-verify-keys');
+    verify.hidden = !server.host_key_check;
+    verify.disabled = busy || !navigator.onLine;
     const note = accessNotes.get(machine);
     id('m12-access-state').textContent = busy ? 'Working on this server’s keys…'
-      : note ? note[1] : hostKey ? 'This server answered with a different host key, so nothing was sent. If you reinstalled it, re-pair it with a fresh pairing code. There is no button that trusts a new key without one.' : '';
-    id('m12-access-state').dataset.tone = note?.[0] ?? (hostKey ? 'warn' : '');
+      : note ? note[1] : held ? held : hostKey ? 'This server answered with a different host key, so nothing was sent. If you reinstalled it, re-pair it with a fresh pairing code. There is no button that trusts a new key without one.' : '';
+    id('m12-access-state').dataset.tone = note?.[0] ?? (hostKey || held ? 'warn' : '');
     const rotate = id('m12-rotate');
-    rotate.disabled = busy || Boolean(session) || !navigator.onLine || hostKey;
+    rotate.disabled = busy || Boolean(session) || !navigator.onLine || hostKey || Boolean(held);
     rotate.hidden = Boolean(report.restored);
     id('m12-repair').hidden = repairing?.machine !== machine;
     id('m12-repair-open').hidden = repairing?.machine === machine;
@@ -1549,6 +1562,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (!readable(machine) || devicesBusy(machine)) return;
     accessNotes.delete(machine);
     askDevices({kind: 'rotate', machine}, machine);
+    render();
+  });
+  id('m12-verify-keys').addEventListener('click', () => {
+    accessNotes.delete(machine);
+    keyCheck = machine;
+    post?.({provider_request: {action: 'verify_host_keys', machine}});
     render();
   });
   id('m12-repair-open').addEventListener('click', () => {
@@ -2029,6 +2048,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (check.kind === 'unavailable' && !evidenceHolds(name, finished === task ? task : undefined)) return ['Needs attention', 'warn'];
     if (verdict?.startsWith('Delivered (') && !snapshotFinding(task)) return ['Healthy', 'ok'];
     if (verdict) return ['Needs attention', 'warn'];
+    if (target(name)?.host_key_hold) return ['Host keys not confirmed', 'warn'];
     if (target(name)?.restored) return ['Restored · not yet checked', 'warn'];
     return ['Setup pending', 'warn'];
   }

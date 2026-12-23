@@ -361,7 +361,7 @@ pub async fn run(
     }
     let largest = low;
     let mut info = json!({"relay":relay.url,"port":sshd.port,"spki":tls.spki_sha256,"host_key":crate::keys::ed25519(&crate::keys::HOST_KEY_PINNED).public_key().to_openssh().expect("public host key"),
-        "pin":tau_web::testonly::PINS[0].1,"largest":largest,"directory":sshd.machine.root,"inference":format!("{}/completion",inference.origin),"relay_spacing_ms":fixtures::Limits::bundle().min_spacing.as_millis()});
+        "pin":tau_web::testonly::PINS[0].1,"ecdsa_host_key":crate::keys::ecdsa().public_key().to_openssh().expect("public host key"),"largest":largest,"directory":sshd.machine.root,"inference":format!("{}/completion",inference.origin),"relay_spacing_ms":fixtures::Limits::bundle().min_spacing.as_millis()});
     if let Some(machine) = machine {
         // The fixture's own sshd no longer listens, so it publishes no port.
         info["port"] = Value::Null;
@@ -460,6 +460,10 @@ pub async fn run(
             sshd.present_other
                 .store(wrong, std::sync::atomic::Ordering::SeqCst);
             json!({"changed":true})
+        } else if let Some(only) = value["ecdsa_host_key"].as_bool() {
+            sshd.present_ecdsa
+                .store(only, std::sync::atomic::Ordering::SeqCst);
+            json!({"changed":true})
         } else if let Some(port) = value["ssh_proxy_port"].as_u64() {
             let port = u16::try_from(port)
                 .ok()
@@ -550,7 +554,7 @@ pub async fn run(
                         .and_then(|n| serde_json::from_slice::<Value>(&r[n + 4..]).ok())
                 })
                 .collect();
-            json!({"launches":launches,"inference_requests":inference_requests,"inference_bodies":inference_bodies,"ssh_connections":observed.ssh_connections,"ssh_ends":observed.ssh_ends.len(),"execs":observed.ssh_exec.iter().map(|e|String::from_utf8_lossy(e).into_owned()).collect::<Vec<_>>(),"contacts":observed.relay_accepted,"authentication":observed.ssh_auth,"wire_errors":observed.relay_wire_errors,"binary_sizes":observed.relay_binary_sizes,"dials":observed.relay_dials})
+            json!({"launches":launches,"inference_requests":inference_requests,"inference_bodies":inference_bodies,"ssh_connections":observed.ssh_connections,"ssh_ends":observed.ssh_ends.len(),"execs":observed.ssh_exec.iter().map(|e|String::from_utf8_lossy(e).into_owned()).collect::<Vec<_>>(),"contacts":observed.relay_accepted,"authentication":observed.ssh_auth,"host_key_offers":observed.ssh_host_key_offers,"wire_errors":observed.relay_wire_errors,"binary_sizes":observed.relay_binary_sizes,"dials":observed.relay_dials})
         };
         println!("{result}");
         std::io::stdout().flush().map_err(|e| e.to_string())?;

@@ -136,7 +136,7 @@ if (machineSsh) {
 }
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
-const localJourney = serving || Boolean(upgradeFrom || impaired) || (!layoutProof && (scenario === 'fixed' || lostInvoiceJourney || invoiceExpiryDisplay));
+const localJourney = serving || Boolean(upgradeFrom || impaired) || (!layoutProof && (scenario === 'fixed' || scenario === 'restored-rental' || lostInvoiceJourney || invoiceExpiryDisplay));
 // The Standard AI Bundle in the lab: offline probes stand in for the official installers.
 const distroLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === 'distros';
 const bundleLab = distroLab || (devLab && process.env.TAU_DEV_LAB_BUNDLE === '1');
@@ -244,7 +244,7 @@ const closeScenarios=['close-no-invoice','close-invoice','close-intent','close-s
 const closeCase=closeScenarios.includes(scenario);
 const readinessScenarios=['readiness-wait','readiness-reload','readiness-reordered'];
 const readinessCase=readinessScenarios.includes(scenario);
-const scenarios=['invoice-expiry-display',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','payment-poll','pending-custody','custom','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
+const scenarios=['invoice-expiry-display',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','restored-rental','payment-poll','pending-custody','custom','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
 if(scenario==='list'){console.log(JSON.stringify(scenarios));process.exit(0);}
 if(!serving && !upgradeFrom && !impaired && !scenarios.includes(scenario))throw Error('unknown provisioning case');
 const deadlineCase=scenario.startsWith('custom-deadline-');
@@ -319,7 +319,7 @@ const customOfferCents=r=>{
   return 200*r.cpu+Math.ceil(150*r.memory/GIB)+Math.ceil(r.disk/GIB*(r.disk_type==='ssd'?4:1));
 };
 let purged=false,missingMode='decoded',missingPayment=true,paymentMarks=0,accountsCreated=0;
-let machines=[],payments=[],hostKey,hostPin,fixtureInfo,publication=scenario!=='publication'&&!readinessCase,paid=scenario==='existing-paid',changePrice=false,changeConfig=false,popularityDrift=false,heldProviderResponse=null,failCatalogue=false,raiseMinimum=false,selectedResources=resources,echo=null,echoSignatureMode=null,heldSignatureEcho=null,quoteVersion=0,quoteResponseMode=unknownQuote?'missing':null,unavailableQuote=false,cpuBad=Boolean(cpuCase&&cpuPhase!=='later'),transport=null,modelCalls=0;
+let machines=[],payments=[],hostKey,ecdsaHostKey,hostPin,fixtureInfo,publication=scenario!=='publication'&&!readinessCase,paid=scenario==='existing-paid',changePrice=false,changeConfig=false,popularityDrift=false,heldProviderResponse=null,failCatalogue=false,raiseMinimum=false,selectedResources=resources,echo=null,echoSignatureMode=null,heldSignatureEcho=null,quoteVersion=0,quoteResponseMode=unknownQuote?'missing':null,unavailableQuote=false,cpuBad=Boolean(cpuCase&&cpuPhase!=='later'),transport=null,modelCalls=0;
 const iso=()=>new Date(providerNow()).toISOString();
 const count=route=>counts[route]??0;
 const effect=route=>effects[route]=(effects[route]??0)+1;
@@ -370,7 +370,7 @@ const syntheticHostKey=(keyType,fields)=>{
   return {key_type:keyType,public_key:blob.toString('base64'),fingerprint_sha256:'SHA256:'+digest(blob).toString('base64url').replace(/-/g,'+').replace(/_/g,'/')};
 };
 const publishedHostKeys=()=>[
-  syntheticHostKey('ecdsa-sha2-nistp256',['nistp256',Buffer.from('046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5','hex')]),
+  ecdsaHostKey,
   hostKey,
   syntheticHostKey('ssh-rsa',[Buffer.from([1,0,1]),Buffer.concat([Buffer.from([0]),Buffer.alloc(256,0xb1)])]),
 ];
@@ -420,6 +420,8 @@ qualification: try {
     paymentMarks++;
   };
   const [algorithm,blob]=fixtureInfo.host_key.split(' ');hostPin=fixtureInfo.pin;hostKey={key_type:algorithm,public_key:blob,fingerprint_sha256:hostPin};
+  const [ecdsaType,ecdsaBlob]=fixtureInfo.ecdsa_host_key.split(' ');
+  ecdsaHostKey={key_type:ecdsaType,public_key:ecdsaBlob,fingerprint_sha256:'SHA256:'+digest(Buffer.from(ecdsaBlob,'base64')).toString('base64').replace(/=+$/,'')};
   if (machineSsh) {
     // Publish the machine's own host key, its fingerprint computed from the key bytes.
     hostKey = machineHostKey(serveOptions.machine_host_key);
@@ -971,7 +973,9 @@ if (${readinessCase}) {
   const reload=async()=>{sinkHistory.push(await snapshotSinks());await collectDispatches();await evaluate('workers.at(-1).terminate()');await call('Page.reload',{},sessionId);await wait("reports.at(-1)?.store_state==='locked'");await invoke(()=>{document.querySelector('#tau-passphrase').value='provisioning fixture passphrase';document.querySelector('#tau-unlock').click();});await wait("reports.at(-1)?.store_state==='unlocked'");await restoredAccount();};
   await call('Page.navigate',{url:pageOrigin+'/'},sessionId);await wait("reports.at(-1)?.store_state==='none'");
   await invoke(()=>{document.querySelector('#tau-passphrase').value=document.querySelector('#tau-confirm').value='provisioning fixture passphrase';document.querySelector('#tau-create').click();});
-  await wait("!document.querySelector('#tau-seed-backup-answer').disabled");await click('#tau-seed-backup-answer');await wait("!document.querySelector('#tau-seed-backup-skip').disabled");await click('#tau-seed-backup-skip');
+  await wait("!document.querySelector('#tau-seed-backup-answer').disabled&&document.querySelectorAll('#tau-seed-backup-words li').length===12");
+  const recoveryWords=scenario==='restored-rental'?await evaluate("[...document.querySelectorAll('#tau-seed-backup-words li')].map(word=>word.textContent).join(' ')"):null;
+  await click('#tau-seed-backup-answer');await wait("!document.querySelector('#tau-seed-backup-skip').disabled");await click('#tau-seed-backup-skip');
   await wait(localJourney ? "!document.querySelector('#tau-provider-catalogue').disabled" : "!document.querySelector('#tau-provider-key-form button').disabled");
   const beforeAccountEntry=await journalMetadata();
   check(await evaluate("!document.querySelector('#tau-provider-existing').open && document.querySelector('#tau-provider-existing').contains(document.querySelector('#tau-provider-key-form'))"),'existing-account fold starts closed and retains its form');
@@ -1633,6 +1637,63 @@ if (${readinessCase}) {
             await reload();if(originCase)await setOrigin(alternateOrigin);await restoredAccount();current=await action({action:'resume'});check(current.procurement.phase==='handed_off','handoff reload replays same target');
             if(originCase){assert.deepEqual(current.procurement.target,savedTarget);assert.deepEqual(current.procurement.identity,identity);check(current.procurement.origin===providerOrigin&&current.procurement.publication.origin===providerOrigin,'replayed Handoff retains authority');originChecks++;}
             if (!localJourney) await control({keys:current.procurement.public_keys});
+            if(scenario==='restored-rental'){
+              const reached=async()=>{const seen=await control({inspect:true});return {contacts:seen.contacts,logins:seen.authentication.length};};
+              const connect=async()=>{
+                const request=randomBytes(8).toString('hex');
+                await message({devices:{ask:{kind:'keys',machine:'machine-a'},request}});
+                const reply=await wait(`outputs.find(e=>e.devices?.request==='${request}')?.devices`);
+                return {reply,...await reached()};
+              };
+              await message({server_list:true});
+              const list=(await wait('outputs.find(e=>e.server_list)?.server_list')).code;
+              await connect();
+              await click('#tau-lock');await wait("document.querySelector('#tau-store')?.dataset.state==='locked'");
+              await message({erase_vault:true});check((await wait('outputs.find(e=>"vault_erased" in e)')).vault_erased===true,'the closed vault is erased');
+              await call('Page.reload',{},sessionId);await wait("reports.at(-1)?.store_state==='none'");
+              const bought=await reached();check(bought.contacts>0&&bought.logins>0,'the rental was reached before the restore: '+JSON.stringify(bought));
+              await invoke((words,list)=>{const bytes=text=>new TextEncoder().encode(text);
+                workers.at(-1).postMessage({restore:{words:bytes(words),list,passphrase:bytes('provisioning fixture passphrase')}});},recoveryWords,list);
+              await wait("reports.at(-1)?.store_state==='unlocked'||reports.at(-1)?.store_error");
+              check(!(await report()).store_error,'the vault is restored: '+(await report()).store_error);
+              // The server and the relay already take the restored vault's keys: only the hold keeps it away.
+              await message({poc_public_keys:{machine:'machine-a'}});await control({keys:await wait('reports.at(-1)?.poc_keys')});
+              const held=async what=>{
+                const server=(await report()).poc_targets[0],refused=await connect();
+                check(refused.contacts===bought.contacts&&refused.logins===bought.logins,'nothing contacts it '+what+': '+JSON.stringify(refused));
+                check(server.pin===hostPin&&server.host_key_hold,'the restored rental is held '+what);
+                check(refused.reply.error===server.host_key_hold,'its connection is refused in the same words '+what+': '+JSON.stringify(refused.reply));
+                const n=await evaluate('reports.length');await message({poc_bind:{machine:'machine-a'}});await wait(`reports.length>${n}`);
+                check((await report()).store_error?.includes(server.host_key_hold)&&!(await report()).sessions?.length,'no session starts '+what);
+                check((await reached()).contacts===bought.contacts,'a session start contacts nothing '+what);
+                return server;
+              };
+              const reads=count('GET /api/v1/vm/11');
+              check((await held('after the restore')).host_key_check===true,'the page may ask the provider');
+              const refused=await action({action:'verify_host_keys',machine:'machine-a'});
+              check(refused.store_error?.includes('does not hold the provider account')&&count('GET /api/v1/vm/11')===reads,'a vault without the account asks nobody');
+              check(!refused.provider_configuration.key_set,'and makes no new account');
+              // A new account is not the one that rented it, until the provider moves the rental there.
+              account=null;purged=true;const fresh=await action({action:'catalogue'});
+              check(!fresh.store_error&&fresh.provider_configuration.key_set,'the restored vault makes its own account: '+fresh.store_error);
+              await invoke(()=>document.querySelector('#m2-home-machines [data-machine-name="machine-a"]').click());
+              await wait("document.querySelector('#m12-verify-keys').checkVisibility()");
+              const press=async()=>{await sleep(1100);const n=await evaluate('reports.length');await click('#m12-verify-keys');await wait(`reports.length>${n}`);await wait("!document.querySelector('#m12-access-state').textContent.startsWith('Working')");};
+              const said=()=>evaluate("document.querySelector('#m12-access-state').textContent");
+              await press();
+              check((await said()).includes('does not hold the provider account'),'another account confirms nothing: '+await said());
+              await held('after another account asked');
+              purged=false;publication=false;await press();
+              check((await said()).includes('published host key'),'an empty set says to check again: '+await said());
+              await held('after an incomplete answer');
+              publication=true;await press();
+              check((await said()).includes('confirmed'),'the page says the keys were confirmed: '+await said());
+              check(!(await report()).poc_targets[0].host_key_hold&&await evaluate("document.querySelector('#m12-verify-keys').hidden"),'the hold and its button are gone');
+              // The page looks at a server it may reach without being asked.
+              let again=await reached();for(let tries=0;tries<200&&again.logins===bought.logins;tries++){await sleep(100);again=await reached();}
+              check(again.contacts>bought.contacts&&again.logins>bought.logins,'the confirmed rental is reached: '+JSON.stringify(again));
+              console.log(JSON.stringify({scenario,checks:'passed'}));break qualification;
+            }
             await wait("!document.querySelector('#tau-poc-inference-form button').disabled");
             await invoke((url,key)=>{document.querySelector('#tau-poc-endpoint').value=url;document.querySelector('#tau-poc-model').value='fixture-a';document.querySelector('#tau-poc-key').value=key;document.querySelector('#tau-poc-inference-form').requestSubmit();},connectInference,inference);
             await wait('reports.at(-1)?.poc_configuration?.key_set').catch(async error => {
@@ -1640,6 +1701,8 @@ if (${readinessCase}) {
               throw error;
             });
             if(scenario==='mismatched-host')await control({wrong_host_key:true});
+            // The whole task runs on the machine's other published key, which this browser verifies as well.
+            if(scenario==='fixed')await control({ecdsa_host_key:true});
             await invoke(()=>{document.querySelector('#tau-poc-targets [data-start-goal]').value='Check a small service';[...document.querySelectorAll('#tau-poc-targets button')].find(b=>b.textContent==='Start session machine-a').click();});await wait('reports.at(-1)?.tasks?.length===1');await wait("document.querySelector('[data-requirements-decision=approve]')").catch(async error => {
               if (localJourney) {
                 const task = (await report()).tasks[0];
@@ -1712,7 +1775,7 @@ if (${readinessCase}) {
               await wait("reports.at(-1)?.tasks?.[0]?.pause_reason?.includes('host-key')");check((await control({inspect:true})).launches.length===0,'mismatched first host key refuses execution');
             }else{
               for(let step=0;step<4&&(await report()).tasks[0].status!=='complete';step++)await resumeTask();
-              const status=await report();check(status.tasks[0].status==='complete',JSON.stringify({reason:status.store_error,pause:status.tasks[0].pause_reason,status:status.tasks[0].status,modelCalls,errors}));const observed=await control({inspect:true});check(observed.launches.length>=2,'existing runner executes and verifies through real local SSH');check(observed.execs.every(e=>e.startsWith('sudo -n sh -c')),'existing whole-script elevation preserved');
+              const status=await report();check(status.tasks[0].status==='complete',JSON.stringify({reason:status.store_error,pause:status.tasks[0].pause_reason,status:status.tasks[0].status,modelCalls,errors}));const observed=await control({inspect:true});check(observed.launches.length>=2,'existing runner executes and verifies through real local SSH');check(observed.host_key_offers.length>0&&observed.host_key_offers.every(offer=>offer==='ssh-ed25519,ecdsa-sha2-nistp256'),'only host keys this browser verifies are offered, never RSA: '+JSON.stringify(observed.host_key_offers));check(observed.execs.every(e=>e.startsWith('sudo -n sh -c')),'existing whole-script elevation preserved');
               if (localJourney) {
                 const verdict = 'Delivered (service and TCP checks only)';
                 assert.equal(status.tasks[0].verdict, verdict);

@@ -328,9 +328,11 @@ impl PinCheck {
                     || store.live_probe_session(&session).is_ok();
                 if !current || !live {
                     // A key that is not the pin is named even when nothing may follow it.
-                    return Err(checked.err().map_or(Stopped::Stale, |halt| {
-                        Stopped::Refused(Refused::Halted(halt))
-                    }));
+                    return Err(
+                        crate::pins::while_stale(checked).map_or(Stopped::Stale, |halt| {
+                            Stopped::Refused(Refused::Halted(halt))
+                        }),
+                    );
                 }
                 match presented {
                     Some(key) if given.is_none() => store
@@ -1757,9 +1759,35 @@ impl Drop for Watch {
     }
 }
 
+type Local<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// What opening a connection asks of a journal, as an object: the whole relay and SSH handshake
+/// is then in the module once, and not once for each kind of journal.
+trait Opens {
+    fn has_keys(&self) -> bool;
+    fn key(&self) -> Local<'_, Option<crate::credential::RelayKey>>;
+    fn cycle(&self) -> Option<u64>;
+    fn holds<'a>(&'a self, session: &'a Session) -> Local<'a, Result<(), Refusal>>;
+}
+
+impl<J: BoundJournal> Opens for J {
+    fn has_keys(&self) -> bool {
+        self.credentials_available()
+    }
+    fn key(&self) -> Local<'_, Option<crate::credential::RelayKey>> {
+        Box::pin(self.relay_key())
+    }
+    fn cycle(&self) -> Option<u64> {
+        self.command_cycle()
+    }
+    fn holds<'a>(&'a self, session: &'a Session) -> Local<'a, Result<(), Refusal>> {
+        Box::pin(async move { self.current(session).await.map_err(Refusal::Journal) })
+    }
+}
+
 async fn connect(
-    pins: &impl PinSource,
-    journal: &impl BoundJournal,
+    pins: &dyn PinSource,
+    journal: &dyn Opens,
     session: &Session,
     target: &Target,
     stop: &std::rc::Rc<wait::Stop>,
@@ -1776,10 +1804,10 @@ async fn connect(
     }
     .ok_or(Refusal::NoPin)?
     .0;
-    if !journal.credentials_available() {
+    if !journal.has_keys() {
         return Err(Refusal::NoCredentials);
     }
-    let Some(relay_key) = journal.relay_key().await else {
+    let Some(relay_key) = journal.key().await else {
         return Err(Refusal::NoCredentials);
     };
     // Borrow the holding only while deriving the transport key, before any network wait.
@@ -1797,11 +1825,11 @@ async fn connect(
     let url = target.contact_url(Some(&pinned)).map_err(Refusal::Failed)?;
     #[cfg(feature = "tracer")]
     crate::local_network::check(&url).map_err(|why| Refusal::Failed(why.into()))?;
-    let cycle = journal.command_cycle();
+    let cycle = journal.cycle();
     let mut retries = 0;
     let mut not_before = 0.0;
     let (ws, socket, websocket, watch) = loop {
-        journal.current(session).await.map_err(Refusal::Journal)?;
+        journal.holds(session).await?;
         if stop.stopped() {
             return Err(Refusal::Journal("stale relay continuation".into()));
         }
@@ -1827,7 +1855,7 @@ async fn connect(
         // From the open socket on, the link's silence is watched: the handshake too.
         let watch = Watch::start(meta.wrapped().clone())?;
         let relay_timing = Timer::new(cycle, Mark::RelayVerdict);
-        journal.current(session).await.map_err(Refusal::Journal)?;
+        journal.holds(session).await?;
         let socket = stop.socket(meta.wrapped().clone());
         let mut events = meta
             .observe(ObserveConfig::default())
@@ -1875,7 +1903,7 @@ async fn connect(
         // The host gate covers only the spacing wait and the AUTH send: a connection that stalls
         // before its challenge never holds up other dials to the same host.
         let mut slot = relay_slot(&target.host, 0.0, stop).await?;
-        journal.current(session).await.map_err(Refusal::Journal)?;
+        journal.holds(session).await?;
         if stop.stopped() {
             return Err(Refusal::Journal("stale relay continuation".into()));
         }
@@ -1936,8 +1964,17 @@ async fn connect(
     };
     // ADR-0024: russh's own keepalive and inactivity timeout need a tokio timer the browser does
     // not have; `Watch` does both on the browser's timer.
-    let config = Arc::new(client::Config::default());
-    journal.current(session).await.map_err(Refusal::Journal)?;
+    let host_keys = crate::pins::HOST_KEY_ALGORITHMS.iter();
+    let config = Arc::new(client::Config {
+        preferred: russh::Preferred {
+            key: host_keys
+                .map(|name| name.parse().expect("a host-key algorithm"))
+                .collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    journal.holds(session).await?;
     let handler = PinCheck {
         handshake_started: cycle.and_then(|_| timings::now()),
         ..handler
@@ -1976,7 +2013,7 @@ async fn connect(
         .clone()
         .unwrap_or_default();
 
-    journal.current(session).await.map_err(Refusal::Journal)?;
+    journal.holds(session).await?;
     let login_timing = Timer::new(cycle, Mark::Login);
     let auth = ssh
         .authenticate_publickey(
@@ -2004,7 +2041,7 @@ async fn connect(
                 .map_err(|e| Refusal::Failed(format!("rekey: {e}")))?;
         }
     }
-    journal.current(session).await.map_err(Refusal::Journal)?;
+    journal.holds(session).await?;
     let ssh = std::rc::Rc::new(ssh);
     *watch.state.ssh.borrow_mut() = std::rc::Rc::downgrade(&ssh);
     Ok((

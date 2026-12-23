@@ -1328,7 +1328,7 @@ fn provisioning_expired_invoice_and_empty_publication_preserve_identities() {
             .contains("published host key")
     );
     assert!(s.poc_target("machine-a").is_none());
-    api.machines[0]["host_ssh_keys"] = json!([fixtures::publication()]);
+    api.machines[0]["host_ssh_keys"] = json!(fixtures::publications(false));
     let mut s = reopen(&s);
     block_on(s.procurement_resume(&mut api, false)).unwrap();
     assert_eq!(s.procurement_view()["vm_id"], 11);
@@ -2018,7 +2018,7 @@ fn poc_targets_existing_machine_coexists_with_purchase_without_name_collision() 
         port: 22,
         user: "arch".into(),
         elevation: crate::jobs::Elevation::SudoNoninteractive,
-        pin: fixtures::publication()["fingerprint_sha256"]
+        pin: fixtures::publications(false)[0]["fingerprint_sha256"]
             .as_str()
             .unwrap()
             .into(),
@@ -4420,7 +4420,7 @@ fn provisioning_readiness_suppresses_only_valid_unchanged_observations_and_keeps
     );
     for (field, value) in [
         ("status", json!({"state":"starting"})),
-        ("host_ssh_keys", json!([fixtures::publication()])),
+        ("host_ssh_keys", json!(fixtures::publications(false))),
         ("ip_assignments", json!([{"ip":"192.0.2.20/24"}])),
     ] {
         let before = observations(&store);
@@ -4456,7 +4456,7 @@ fn provisioning_readiness_suppresses_only_valid_unchanged_observations_and_keeps
 fn provisioning_readiness_skips_reordered_keys_and_handoff_uses_recorded_publication() {
     let (mut store, mut api) = paid_wait();
     let extra =
-        json!({"key_type":"ssh-rsa","public_key":"test-only","fingerprint_sha256":"test-only"});
+        json!({"key_type":"ssh-other","public_key":"test-only","fingerprint_sha256":"test-only"});
     api.machines[0]["host_ssh_keys"]
         .as_array_mut()
         .unwrap()
@@ -7212,6 +7212,8 @@ fn provisioning_templateless_recorded_spare_never_lets_an_association_pass() {
 }
 
 mod b947;
+mod pins;
+mod verify;
 
 fn append_approval_history(store: &mut Store<MemoryStorage>, machine: &str, jobs: usize) {
     use crate::dispatch::{Approval, Intent};

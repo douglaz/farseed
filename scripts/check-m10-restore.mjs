@@ -24,7 +24,7 @@ const labPassphrase = 'bundle relay lab vault';
 const restoredPassphrase = 'restored vault on a second phone';
 // A valid recovery phrase that is not this vault's.
 const otherPhrase = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
-const serverFields = ['machine', 'relay', 'profile', 'host', 'port', 'user', 'elevation', 'pin', 'allocation_index', 'audience', 'state'];
+const serverFields = ['machine', 'relay', 'profile', 'host', 'port', 'user', 'elevation', 'pin', 'allocation_index', 'audience', 'state', 'host_pins'];
 const m10Flows = ['wrongPassphrase', 'forgot', 'restoreForm', 'reentry', 'loadRetry', 'defaultsRetry', 'defaultsAbsent', 'imageFilter', 'purchaseExits',
   'endSession', 'exportList', 'creditHistory', 'recovery'];
 
@@ -176,6 +176,8 @@ await withBundleLab('m10-restore', async lab => {
   assert.equal(exported.body.version, 1);
   for (const server of exported.body.servers) assert.deepEqual(Object.keys(server).sort(), [...serverFields].sort(), server.machine);
   const listed = exported.body.servers.find(server => server.machine === 'alpha');
+  assert.deepEqual(listed.host_pins.pins, [{installation: 0, keys: [listed.pin], route: 'operator'}],
+    'the list says how the host key was learned');
   assert.deepEqual([listed.relay, listed.host, listed.port, listed.user, listed.state], [relay.url, target.split(':')[0], 22, 'farseed', 'active']);
   const listText = JSON.stringify(exported);
   // The exact key sets above are the check; this adds that no value is the phrase or the passphrase.

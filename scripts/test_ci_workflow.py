@@ -91,6 +91,7 @@ class Workflow(unittest.TestCase):
             self.find('web', command)
         for command in ('node scripts/check-served-network.mjs', 'node scripts/check-format-refusal.mjs',
                         'node scripts/check-provisioning.mjs fixed',
+                        'node scripts/check-provisioning.mjs restored-rental',
                         'node scripts/check-task-card.mjs', 'node scripts/check-m5-flows.mjs', 'node scripts/check-serve-options.mjs',
                         'node scripts/check-m2-ui.mjs', 'scripts/dev-lab.sh smoke', 'node scripts/check-m5-bundle.mjs',
                         'node scripts/check-m6-distros.mjs', 'node scripts/check-m7-relay-ops.mjs',

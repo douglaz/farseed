@@ -82,9 +82,9 @@ fn an_introduction_counts_once_and_only_from_the_machines_own_planted_sender() {
     assert_eq!(store.next, records + 1);
     assert_eq!(
         last_record(&store),
-        json!({"journal_version": 6, "event": {"host_pin": {"attest": {
-            "machine": MACHINE, "per": "machine", "keys": keys(1), "author": own,
-        }}}})
+        json!({"journal_version": 6, "event": {"host_pin": {
+            "seen": "attest", "machine": MACHINE, "keys": keys(1), "author": own,
+        }}})
     );
     // Used: neither again now, nor in a new installation, nor after a reload.
     let mut store = reopen(&storage, extra);
@@ -179,7 +179,7 @@ fn the_expected_key_confirms_the_reset_once_and_ends_the_probe() {
     assert_eq!(store.next, records + 1, "the confirmation is recorded");
     assert_eq!(
         last_record(&store)["event"]["host_pin"],
-        json!({"connect": {"machine": MACHINE, "system": "rescue", "key": pin(1)}})
+        json!({"seen": "connect_rescue", "machine": MACHINE, "keys": [pin(1)]})
     );
     // Confirmed already, here and after a reload: the same answer is now the error.
     for mut store in [reopen(store.storage(), extra), store] {
@@ -220,6 +220,15 @@ fn an_older_reader_and_a_foreign_record_are_refused_unchanged() {
     assert_eq!(open(files.clone()), Ok(store.next));
     let refusal = journal::as_reader_of(5, || open(files)).unwrap_err();
     assert!(refusal.contains(journal::NEWER), "{refusal}");
+
+    // Format 6 brought the record, so no earlier wrapper is read as holding one.
+    let mut record = last_record(&store);
+    let decoded = |record: &Value| journal::decode(record.to_string().as_bytes());
+    assert!(decoded(&record).is_ok());
+    for version in [2, 4, 5] {
+        record["journal_version"] = version.into();
+        assert!(decoded(&record).is_err(), "{version}");
+    }
 
     for (event, why) in [
         (

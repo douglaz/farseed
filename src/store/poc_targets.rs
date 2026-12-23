@@ -3,6 +3,7 @@ use super::*;
 use crate::dispatch::{
     Access, ApprovedEntry, ClassAnswer, MachineEntry, Period, RecurringCost, Unit,
 };
+use crate::pins::{History, Route, Vendor};
 use crate::poc::targets::TargetRecord;
 
 /// A save whose key index moved since the pairing command was shown.
@@ -21,6 +22,9 @@ pub(crate) struct Record {
     pub(super) application_inference_keys: Vec<super::ai_keys::MachineKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key_card_class: Option<KeyCardClass>,
+    /// What the server list a restore read said of the machine's pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_pins: Option<History>,
 }
 
 /// What the machine's class says about holding a key that can spend (`ARC-36a`, `ARC-37`).
@@ -70,6 +74,7 @@ impl Record {
         machine_identity: Identity,
         relay_identity: Identity,
         class_answer: ClassAnswer,
+        host_pins: Option<History>,
     ) -> Record {
         Record {
             target,
@@ -79,6 +84,7 @@ impl Record {
             access: Access::ad_hoc(),
             application_inference_keys: Vec::new(),
             key_card_class: None,
+            host_pins,
         }
     }
 
@@ -125,6 +131,7 @@ impl Record {
     /// `restored` target under its own profile revision alone.
     pub(super) fn needs_newer_journal(&self, restored: bool) -> bool {
         self.class_answer.is_none()
+            || self.host_pins.is_some()
             || restored && self.access.revision > crate::dispatch::LEGACY_AD_HOC_REVISION
     }
 
@@ -225,9 +232,12 @@ impl<S: Storage> Store<S> {
             .poc_targets
             .get_mut(machine)
             .ok_or("missing fixture target")?;
-        self.pins = self
-            .pins
-            .paired(machine, &record.machine_identity, &target.pin)?;
+        self.pins = self.pins.paired(
+            machine,
+            &record.machine_identity,
+            &target.pin,
+            Route::Operator,
+        )?;
         Ok(std::mem::replace(&mut record.target, target))
     }
 
@@ -321,6 +331,10 @@ impl<S: Storage> Store<S> {
                 value["control_center_started"] =
                     json!(control_center_started.contains(record.target.machine.as_str()));
                 let resolves = crate::poc::targets::resolve(self, &record.target.machine).is_ok();
+                if let Some(hold) = self.pins.hold(&record.target.machine, &record.target.pin) {
+                    value["host_key_hold"] = json!(crate::poc::targets::held(hold));
+                    value["host_key_check"] = json!(hold == crate::pins::Hold::Unverified);
+                }
                 let live_session = self
                     .check_connection_session_for(&record.target.machine, None)
                     .is_ok();
@@ -446,7 +460,10 @@ impl<S: Storage> Store<S> {
 
     fn poc_projections(&self, record: &Record) -> Result<(Dispatch, Metadata), String> {
         record.target.validate()?;
-        if !record.application_inference_keys.is_empty() || record.key_card_class.is_some() {
+        if !record.application_inference_keys.is_empty()
+            || record.key_card_class.is_some()
+            || record.host_pins.is_some()
+        {
             return Err("machine enrollment cannot supply application inference keys".into());
         }
         if let Some(old) = self.poc_targets.get(&record.target.machine) {
@@ -576,6 +593,7 @@ impl<S: Storage> Store<S> {
             access: Access::ad_hoc(),
             application_inference_keys: Vec::new(),
             key_card_class: None,
+            host_pins: None,
         };
         let (mut dispatch, allocation) = self.poc_projections(&record)?;
         let pins = self.pins_with(&record)?;
@@ -591,11 +609,38 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
 
-    /// The host pins with this target's own pin held for its machine.
+    /// The host pins with this target's own pin held for its machine. A rental's pin is what its
+    /// provider published and never the target record's word.
     fn pins_with(&self, record: &Record) -> Result<crate::pins::Book, String> {
         let target = &record.target;
+        let rental = self.procurement.as_ref();
+        if rental.is_some_and(|p| p.machine == target.machine) {
+            return Ok(self.pins.clone());
+        }
+        let identity = &record.machine_identity;
         self.pins
-            .paired(&target.machine, &record.machine_identity, &target.pin)
+            .paired(&target.machine, identity, &target.pin, Route::Operator)
+    }
+
+    /// What a server list says of `machine`'s pins, with where its provider can confirm them.
+    pub(super) fn pin_history(&self, machine: &str) -> Option<History> {
+        let record = self.poc_targets.get(machine)?;
+        let bought = self.completed_purchases.iter().chain(&self.procurement);
+        let vendor = bought
+            .filter(|p| p.machine == machine && p.identity == record.machine_identity)
+            .find_map(|p| p.vendor_machine())
+            .or_else(|| record.host_pins.as_ref()?.vendor.clone());
+        self.pins.history(machine, vendor)
+    }
+
+    /// Where a restored rental's provider can confirm its keys.
+    pub(super) fn restored_vendor(&self, machine: &str) -> Option<Vendor> {
+        self.poc_targets
+            .get(machine)?
+            .host_pins
+            .as_ref()?
+            .vendor
+            .clone()
     }
 
     pub(super) fn replay_poc_target(&mut self, number: u64, record: &Record) -> Result<(), String> {
@@ -656,7 +701,12 @@ impl<S: Storage> Store<S> {
         if eligible_pass(self.allocation()) != Some(&record.relay_identity) {
             return Err("a restored target names another relay pass".into());
         }
-        self.pins = self.pins_with(record)?;
+        self.pins = self.pins.restored(
+            machine,
+            &record.machine_identity,
+            &record.target.pin,
+            record.host_pins.as_ref(),
+        )?;
         self.dispatch
             .apply_restored_machine(record.approved(), record.class_answer)?;
         self.dispatch.poc_approvals.insert(machine.clone(), number);
@@ -805,6 +855,7 @@ impl<S: Storage> Store<S> {
             access,
             application_inference_keys: Vec::new(),
             key_card_class: None,
+            host_pins: None,
         }
     }
 }

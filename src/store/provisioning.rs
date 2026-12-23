@@ -24,6 +24,10 @@ fn close_eligible(p: &Purchase, now: u64) -> bool {
             .as_ref()
             .is_none_or(|pay| p.vendor.close_payment_eligible(pay, now))
 }
+/// A restored rental's keys are readable only by the provider account that rented it.
+pub(crate) const OTHER_ACCOUNT: &str = "This vault does not hold the provider account that rented this server, so its host keys cannot be confirmed here and Farseed does not connect to it. To keep using the server, pair it in a new vault.";
+/// A purchase whose machine published two different sets before it was ever used.
+const KEYS_CHANGED: &str = "The provider changed this machine's published host keys before it was ready, so Farseed does not connect to it. Ask the provider about it before you use it.";
 const ENTERED_REFUSED: &str = "This page no longer starts purchases on a provider account you entered yourself. Your existing machines keep working here.";
 const ENTERED_ISSUANCE_REFUSED: &str = "This page can't pay for this purchase, because it no longer issues invoices on a provider account you entered yourself. Leave it with Stop this purchase or Close purchase below. Your existing machines keep working here.";
 const ORDER_CONFIRMATION_MISSING: &str = "The outcome of your machine order is unknown. The page asks the browser to send one request per attempt. Press “Check the order again” to see if your order went through.";
@@ -213,6 +217,14 @@ pub struct Purchase {
 }
 
 impl Purchase {
+    /// The handed-off machine by its provider's own name for it.
+    pub(super) fn vendor_machine(&self) -> Option<crate::pins::Vendor> {
+        self.target.as_ref()?;
+        Some(crate::pins::Vendor {
+            origin: self.origin.clone(),
+            vm_id: id(self.vm.as_ref()?).ok()?,
+        })
+    }
     /// Whether this approval has a member 1.0 does not: its profile revision or a harness-default
     /// class.
     pub(super) fn needs_newer_journal(&self) -> bool {
@@ -2361,26 +2373,11 @@ impl<S: Storage> Store<S> {
                     return Err(REFUSED.into());
                 }
                 target.validate()?;
-                self.pins_handed_off(&p, target)?;
                 p.target = Some(target.clone());
                 p.publication = Some(publication.clone());
             }
         }
         Ok(p)
-    }
-    /// The host pins once a rental is handed off on the set its status published.
-    fn pins_handed_off(
-        &self,
-        p: &Purchase,
-        target: &TargetRecord,
-    ) -> Result<crate::pins::Book, String> {
-        let vm = p.vm.as_ref().ok_or(REFUSED)?;
-        self.pins.handed_off(
-            &p.machine,
-            &p.identity,
-            p.vendor.published_keys(vm),
-            &target.pin,
-        )
     }
     fn apply_procurement(
         &mut self,
@@ -2423,7 +2420,21 @@ impl<S: Storage> Store<S> {
             Record::InvoiceRecoveryBlocked(_) | Record::CreateResent { .. } => {
                 self.procurement_recovery.stop = None
             }
-            Record::Handoff { target, .. } => self.pins = self.pins_handed_off(&p, target)?,
+            // `CHN-R7`: every reading of the machine is remembered, before its handoff and after.
+            Record::Associated(vm)
+            | Record::AssociatedWithSpares { vm, .. }
+            | Record::Observation(vm) => {
+                let keys = p.vendor.published_keys(vm);
+                self.pins = self.pins.published(&p.machine, &p.identity, keys)?;
+            }
+            // An earlier build handed off on less than a confirmed set: the vault opens, and the
+            // rental is not contacted.
+            Record::Handoff { .. } => {
+                let keys = p.vendor.published_keys(p.vm.as_ref().ok_or(REFUSED)?);
+                if !self.pins.retrieved(&p.machine, &keys) {
+                    self.pins.withdraw(&p.machine);
+                }
+            }
             _ => (),
         }
         if matches!(record, Record::Approved(_) | Record::Reapproved { .. }) {
@@ -2578,9 +2589,69 @@ impl<S: Storage> Store<S> {
     }
     async fn procurement_commit(&mut self, record: Record) -> Result<(), String> {
         self.procurement_ready()?;
-        let next = self.procurement_projection_live(&record)?;
+        let next = match self.procurement_projection_live(&record) {
+            Ok(next) => next,
+            Err(refused) => {
+                self.observe_refused_keys(&record).await?;
+                return Err(refused);
+            }
+        };
         let number = self.commit(&Event::Procurement(record.clone())).await?;
         self.apply_procurement(number, &record, next, ProcurementApply::Live)
+    }
+    /// A handed-off rental's reading that no longer fits its target is refused as a purchase
+    /// record, and its host keys are remembered all the same.
+    async fn observe_refused_keys(&mut self, record: &Record) -> Result<(), String> {
+        let (Record::Observation(vm), Some(p)) = (record, &self.procurement) else {
+            return Ok(());
+        };
+        let same = |old| p.vendor.same_vm_identity(old, vm);
+        if p.target.is_none() || !p.vm.as_ref().is_some_and(same) {
+            return Ok(());
+        }
+        let event = crate::pins::Event::Published {
+            machine: p.machine.clone(),
+            per: crate::pins::Per::Machine,
+            keys: p.vendor.published_keys(vm),
+        };
+        self.observe_host_pin(event).await
+    }
+    /// `STA-16`: reads a restored rental's published host keys from its provider, which is what
+    /// lets it be contacted again, and only when they are exactly its saved ones.
+    pub(crate) async fn procurement_verify_host_keys(
+        &mut self,
+        api: &mut impl Api,
+        machine: String,
+    ) -> Result<(), String> {
+        self.procurement_ready()?;
+        let saved = self.restored_vendor(&machine).ok_or(REFUSED)?;
+        if saved.origin != self.procurement_origin() {
+            return Err(OTHER_ACCOUNT.into());
+        }
+        let vendor = self.procurement_vendor();
+        let request = vendor.get(saved.vm_id);
+        let vm = match self.provider_response(api, request).await {
+            Ok((_, vm)) => vm,
+            Err(protocol::ReadError::NotFound) => return Err(OTHER_ACCOUNT.into()),
+            Err(error) => return Err(error.message()),
+        };
+        self.check_api(api)?;
+        vendor.validate_vm(&vm)?;
+        if id(&vm)? != saved.vm_id {
+            return Err(REFUSED.into());
+        }
+        let pin = self.poc_target(&machine).ok_or(REFUSED)?.pin.clone();
+        self.observe_host_pin(crate::pins::Event::Verify {
+            machine: machine.clone(),
+            keys: Some(vendor.published_keys(&vm)),
+            authorized: true,
+        })
+        .await?;
+        match self.pins.hold(&machine, &pin) {
+            None => Ok(()),
+            Some(crate::pins::Hold::Unverified) => Err(protocol::KEY_WAIT.into()),
+            Some(hold) => Err(crate::poc::targets::held(hold).into()),
+        }
     }
     async fn empty_spare_history(&mut self, api: &mut impl Api, vm: u64) -> bool {
         let vendor = self.procurement_vendor();
@@ -3768,6 +3839,16 @@ impl<S: Storage> Store<S> {
             return Err(p.vendor.boot_wait().into());
         }
         let (key, pin) = p.vendor.published_pin(vm)?;
+        let keys = p.vendor.published_keys(vm);
+        if !self.pins.retrieved(&p.machine, &keys) {
+            // A complete set that is not the pin contradicts an earlier reading.
+            return Err(if keys.len() == 3 {
+                KEYS_CHANGED
+            } else {
+                protocol::KEY_WAIT
+            }
+            .into());
+        }
         let target = TargetRecord {
             machine: p.machine.clone(),
             relay: p.relay.clone(),

@@ -49,6 +49,9 @@ pub struct Server {
     pub allocation_index: u32,
     pub audience: ClassAnswer,
     pub state: ServerState,
+    /// Its pins' routes, installations and readings. Absent in a list from an earlier build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_pins: Option<crate::pins::History>,
 }
 
 impl Server {
@@ -74,7 +77,11 @@ pub(super) fn listed_servers(code: &str) -> Result<Vec<Server>, String> {
         .body
         .servers
         .into_iter()
-        .filter(|server| server.state == ServerState::Active)
+        .filter(|server| {
+            let history = server.host_pins.as_ref();
+            server.state == ServerState::Active
+                && history.is_none_or(|history| history.adoptable(&server.pin))
+        })
         .collect();
     for server in &servers {
         server.target().validate().map_err(|_| INCONSISTENT)?;
@@ -213,11 +220,15 @@ fn checked(seed: &Seed, signed: Signed) -> Result<Restorable, String> {
         match server.state {
             ServerState::Retired if !usable => {}
             ServerState::Active if usable && active_indices.insert(server.allocation_index) => {
+                if let Some(history) = &server.host_pins {
+                    history.validate(&server.pin).map_err(|_| INCONSISTENT)?;
+                }
                 targets.push(poc_targets::Record::restored(
                     target,
                     entry.identity.clone(),
                     relay_identity.clone().ok_or(INCONSISTENT)?,
                     server.audience,
+                    server.host_pins.clone(),
                 ));
             }
             _ => return Err(INCONSISTENT.into()),
@@ -270,6 +281,7 @@ impl<S: Storage> Store<S> {
                     } else {
                         ServerState::Retired
                     },
+                    host_pins: self.pin_history(&target.machine),
                 }
             })
             .collect();

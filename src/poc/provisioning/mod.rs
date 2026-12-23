@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 mod lnvps;
 pub use lnvps::Account;
+pub(crate) use lnvps::KEY_WAIT;
 pub(crate) use lnvps::{AccountRecord, AccountSource};
 pub(crate) const EMAIL_REQUIRED: &str = lnvps::EMAIL_REQUIRED;
 

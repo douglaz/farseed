@@ -2,6 +2,7 @@
 use crate::credential::HostKeyPin;
 use crate::harness::PinSource;
 use crate::jobs::Elevation;
+use crate::pins::Hold;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -199,9 +200,23 @@ impl StoredPins {
     }
 }
 
-/// A saved target whose pin no longer answers for its machine: it was reinstalled since.
-const RETIRED_PIN: &str =
-    "This server was reinstalled, so its saved host key no longer applies. Pair it again.";
+/// Why a saved server is not contacted, in plain words.
+pub fn held(hold: Hold) -> &'static str {
+    match hold {
+        Hold::Unverified => {
+            "This rental was restored from a server list. Farseed connects to it once its provider confirms its host keys."
+        }
+        Hold::Contradicted => {
+            "The provider now publishes other host keys for this rental, so Farseed does not connect to it. Reinstall it with the provider or stop using it."
+        }
+        Hold::Retired => {
+            "This server was reinstalled, so its saved host key no longer applies. Pair it again."
+        }
+        Hold::Unpublished => {
+            "The provider did not publish a complete set of host keys for this rental, so Farseed does not connect to it."
+        }
+    }
+}
 
 pub fn resolve<S: crate::store::Storage>(
     store: &crate::store::Store<S>,
@@ -229,12 +244,8 @@ pub fn resolve<S: crate::store::Storage>(
         return Err(unavailable.into());
     }
     let pins = StoredPins::from_record(record)?;
-    if store
-        .host_pins()
-        .check(machine, crate::pins::System::Installed, &record.pin)
-        .is_err()
-    {
-        return Err(RETIRED_PIN.into());
+    if let Some(hold) = store.host_pins().hold(machine, &record.pin) {
+        return Err(held(hold).into());
     }
     let target = Target {
         machine: record.machine.clone(),

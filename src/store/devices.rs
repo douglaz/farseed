@@ -1,6 +1,7 @@
 //! A server's connection and this vault's key on it: re-pairing a reinstalled server, rotating
 //! this device's key on one server, and the revocations 1.0.0 left waiting for a server.
 use super::*;
+use crate::pins::Route;
 use crate::poc::devices::{Access, Listing, MISTAGGED, PublicKey};
 use crate::poc::targets::TargetRecord;
 use crate::store::utility::Plan;
@@ -46,6 +47,10 @@ pub(super) struct State {
     revocations: BTreeSet<(String, String)>,
 }
 
+/// A re-pair of a rental to a key its provider did not publish for it.
+const RENTAL_KEYS: &str = "This rental answers only to the host keys its provider published. If you reinstalled it yourself, pair it as a new server under another name. A restored vault cannot add one: use a new vault for that.";
+/// A re-pair to a key an approved reinstall ended.
+const RETIRED_KEY: &str = "This key belonged to this server before it was reinstalled, so it is not used again. Run the pairing command on the reinstalled server.";
 pub const BUSY: &str = "End the work session on this server, and let its open step finish, first.";
 const ROTATING: &str = "A key rotation is under way on this server. Finish it first.";
 pub const RESTORED: &str = "A vault restored from its recovery phrase cannot make new keys yet.";
@@ -123,6 +128,19 @@ impl<S: Storage> Store<S> {
         self.server_idle(&machine)?;
         if self.devices.rotations.contains_key(&machine) {
             return Err(ROTATING.into());
+        }
+        let identity = self.poc_targets[&machine].machine_identity();
+        if target.pin != current.pin {
+            // `CHN-R7`: nothing replaces a published pin but its provider's reinstall.
+            if self.pins.rental(&machine) {
+                return Err(RENTAL_KEYS.into());
+            }
+            let next = self
+                .pins
+                .paired(&machine, identity, &target.pin, Route::Operator)?;
+            if next.hold(&machine, &target.pin).is_some() {
+                return Err(RETIRED_KEY.into());
+            }
         }
         let record = Record::Repair {
             machine,
@@ -479,9 +497,13 @@ impl<S: Storage> Store<S> {
                 machine, target, ..
             } => {
                 let saved = self.poc_targets.get_mut(machine).expect("checked");
-                self.pins = self
-                    .pins
-                    .paired(machine, saved.machine_identity(), &target.pin)?;
+                // Only a build that re-paired rentals wrote one for a rental: the operator's word.
+                self.pins = self.pins.paired(
+                    machine,
+                    saved.machine_identity(),
+                    &target.pin,
+                    Route::Operator,
+                )?;
                 saved.replace_target(target.clone());
             }
             Record::RotateBegin { machine, to } => {

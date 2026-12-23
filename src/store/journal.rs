@@ -291,5 +291,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {
         .map_err(|_| format!("journal decoding failed. {UNCHANGED}"))?;
     let wrapper: Journal<Event> = serde_json::from_slice(bytes)
         .map_err(|_| format!("journal decoding failed. {UNCHANGED}"))?;
+    // Format 6 brought this record, so an earlier wrapper never held one.
+    if matches!(wrapper.event, Event::HostPin(_)) && version.0 < Some(NEWEST_JOURNAL_VERSION) {
+        return Err(format!("journal decoding failed. {UNCHANGED}"));
+    }
     Ok(wrapper.event)
 }

@@ -164,7 +164,7 @@ pub(super) fn publication(origin: &str, vm_id: &Value, vm: &Value, key: Value) -
 
 macro_rules! readiness_message {
     ($message:ident, $prefix:ident, $start:literal, $end:literal) => {
-        pub(super) const $message: &str = concat!($start, $end);
+        pub(crate) const $message: &str = concat!($start, $end);
         const $prefix: &str = $start;
     };
 }
@@ -1248,66 +1248,99 @@ fn base32_number(words: &[u8]) -> Option<u64> {
     })
 }
 
-/// The published fingerprints in Ed25519, RSA and ECDSA order. A family that is missing, repeated
-/// or does not match its own key blob is left out, which leaves the set incomplete.
+const HOST_KEY_FAMILIES: [&str; 3] = ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256"];
+
+/// The next length-prefixed field of an SSH key blob.
+fn ssh_field<'a>(blob: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let (size, rest) = blob.split_first_chunk::<4>()?;
+    let (field, rest) = rest.split_at_checked(u32::from_be_bytes(*size) as usize)?;
+    *blob = rest;
+    Some(field)
+}
+
+/// A positive integer in its one SSH encoding, without the sign byte.
+fn ssh_number<'a>(blob: &mut &'a [u8]) -> Option<&'a [u8]> {
+    match ssh_field(blob)? {
+        [0, rest @ ..] if rest.first().is_some_and(|byte| *byte >= 0x80) => Some(rest),
+        field @ [1..=0x7f, ..] => Some(field),
+        _ => None,
+    }
+}
+
+/// Whether `blob` is exactly one well-formed public key of `family`: a usable Ed25519 point, an
+/// RSA key of 2048 to 16384 bits, or an uncompressed P-256 point.
+fn host_key(family: &str, mut blob: &[u8]) -> bool {
+    let blob = &mut blob;
+    let mut parse = || {
+        if ssh_field(blob)? != family.as_bytes() {
+            return None;
+        }
+        let odd = |number: &[u8]| number.last().is_some_and(|byte| byte % 2 == 1);
+        Some(match family {
+            "ssh-ed25519" => {
+                let key = ssh_field(blob)?.try_into().ok()?;
+                !ed25519_dalek::VerifyingKey::from_bytes(key).ok()?.is_weak()
+            }
+            "ssh-rsa" => {
+                let (exponent, modulus) = (ssh_number(blob)?, ssh_number(blob)?);
+                odd(exponent)
+                    && exponent != [1]
+                    && exponent.len() <= 8
+                    && odd(modulus)
+                    && modulus[0] >= 0x80
+                    && (256..=2048).contains(&modulus.len())
+            }
+            _ => {
+                let curve = ssh_field(blob)?;
+                let point = ssh_field(blob)?;
+                curve == b"nistp256" && point.len() == 65 && point[0] == 4
+            }
+        })
+    };
+    parse() == Some(true) && blob.is_empty()
+}
+
+/// The published key's fingerprint, if it is a well-formed key of `family` and names its own.
+fn host_key_fingerprint(family: &str, key: &Value) -> Option<String> {
+    let blob = STANDARD.decode(key["public_key"].as_str()?).ok()?;
+    let digest = base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&blob));
+    let fingerprint = format!("SHA256:{digest}");
+    (host_key(family, &blob) && key["fingerprint_sha256"] == fingerprint).then_some(fingerprint)
+}
+
+/// The published fingerprints in Ed25519, RSA and ECDSA order. A family that is missing, malformed
+/// or published with two keys is left out, which leaves the set incomplete.
 pub fn published_keys(vm: &Value) -> Vec<String> {
     let published = vm["host_ssh_keys"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
-    ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256"]
+    HOST_KEY_FAMILIES
         .iter()
         .filter_map(|family| {
-            let mut keys = published.iter().filter(|key| key["key_type"] == *family);
-            let key = keys.next()?;
-            let blob = STANDARD.decode(key["public_key"].as_str()?).ok()?;
-            let name = blob.get(4..4 + family.len())?;
-            let digest = Sha256::digest(&blob);
-            let fingerprint = format!(
-                "SHA256:{}",
-                base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest)
-            );
-            (keys.next().is_none()
-                && blob[..4] == (family.len() as u32).to_be_bytes()
-                && name == family.as_bytes()
-                && key["fingerprint_sha256"] == fingerprint)
-                .then_some(fingerprint)
+            let mut keys = published
+                .iter()
+                .filter(|key| key["key_type"] == *family)
+                .map(|key| host_key_fingerprint(family, key));
+            let first = keys.next()??;
+            keys.all(|key| key.as_ref() == Some(&first))
+                .then_some(first)
         })
         .collect()
 }
 
 /// Support Ed25519 first, which the existing SSH client also negotiates first.
 pub fn published_pin(vm: &Value) -> Result<(Value, String), String> {
-    let mut supported = Vec::new();
+    let mut supported = None;
     for key in array(&vm["host_ssh_keys"])? {
-        if key["key_type"] != "ssh-ed25519" {
-            continue;
+        if key["key_type"] == "ssh-ed25519" {
+            let fingerprint = host_key_fingerprint("ssh-ed25519", key).ok_or(REFUSED)?;
+            let found = (key.clone(), fingerprint);
+            if *supported.get_or_insert_with(|| found.clone()) != found {
+                return Err(KEY_WAIT.into());
+            }
         }
-        let blob = STANDARD
-            .decode(text(key, "public_key", 256)?)
-            .map_err(|_| REFUSED)?;
-        if blob.len() != 51 || &blob[..19] != b"\0\0\0\x0bssh-ed25519\0\0\0\x20" {
-            return Err(REFUSED.into());
-        }
-        let bytes: [u8; 32] = blob[19..].try_into().map_err(|_| REFUSED)?;
-        let public = ed25519_dalek::VerifyingKey::from_bytes(&bytes).map_err(|_| REFUSED)?;
-        if public.is_weak() {
-            return Err(REFUSED.into());
-        }
-        let fingerprint = format!(
-            "SHA256:{}",
-            base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(&blob))
-        );
-        if key["fingerprint_sha256"] != fingerprint {
-            return Err(REFUSED.into());
-        }
-        supported.push((key.clone(), fingerprint));
     }
-    supported.sort_by(|a, b| a.1.cmp(&b.1));
-    supported.dedup();
-    if supported.len() != 1 {
-        return Err(KEY_WAIT.into());
-    }
-    Ok(supported.remove(0))
+    supported.ok_or_else(|| KEY_WAIT.into())
 }
 pub fn allocated_ipv4(vm: &Value) -> Result<String, String> {
     let mut found = std::collections::BTreeSet::new();

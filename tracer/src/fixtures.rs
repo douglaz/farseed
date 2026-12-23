@@ -16,7 +16,7 @@
 //!   the strict path grammar of `WIR-1`–`WIR-3`, which is not among `CNF-87`'s items;
 //! - **an HTTPS static server** for a built web directory.
 
-use crate::keys::{HOST_KEY_OTHER, HOST_KEY_PINNED, ed25519};
+use crate::keys::{HOST_KEY_OTHER, HOST_KEY_PINNED, ecdsa, ed25519};
 use futures_util::{SinkExt, Stream, StreamExt};
 use russh::keys::{HashAlg, PublicKey};
 use russh::server::{self, Auth, Msg, Session};
@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
@@ -57,6 +57,8 @@ pub struct Seen {
     /// Every relay connection's events, in order, by connection (`Seen::relay_logs`).
     pub relay_log: Vec<(u32, Event)>,
     pub ssh_connections: u32,
+    /// The host-key algorithms each client's first key-exchange message named.
+    pub ssh_host_key_offers: Vec<String>,
     pub ssh_channels: u32,
     pub ssh_authentication_banners: u32,
     /// `(user, key fingerprint, admitted)` for every publickey attempt; `none` attempts too.
@@ -82,6 +84,72 @@ pub fn urandom<const N: usize>() -> [u8; N] {
     bytes
 }
 
+/// A connection whose first bytes from the client are read for its host-key algorithms.
+struct Offer<S> {
+    stream: S,
+    seen: Observed,
+    /// What arrived so far, until the offer is read from it.
+    head: Option<Vec<u8>>,
+}
+
+/// The host-key algorithms of a client's identification line and `SSH_MSG_KEXINIT` (RFC 4253
+/// section 7.1), once all of it has arrived.
+fn host_key_offer(head: &[u8]) -> Option<String> {
+    let line = head.windows(2).position(|bytes| bytes == b"\r\n")? + 2;
+    // Packet length, padding length, message number and cookie, then the name lists.
+    let mut lists = head.get(line + 4 + 1 + 1 + 16..)?;
+    let mut list = || {
+        let (size, rest) = lists.split_first_chunk::<4>()?;
+        let (list, rest) = rest.split_at_checked(u32::from_be_bytes(*size) as usize)?;
+        lists = rest;
+        Some(list)
+    };
+    list()?;
+    Some(String::from_utf8_lossy(list()?).into_owned())
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Offer<S> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buffer.filled().len();
+        let polled = std::pin::Pin::new(&mut this.stream).poll_read(context, buffer);
+        if let Some(head) = &mut this.head {
+            head.extend(&buffer.filled()[before..]);
+            if let Some(offer) = host_key_offer(head) {
+                observe(&this.seen, |seen| seen.ssh_host_key_offers.push(offer));
+                this.head = None;
+            }
+        }
+        polled
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Offer<S> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().stream).poll_write(context, bytes)
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().stream).poll_flush(context)
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().stream).poll_shutdown(context)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The fixture sshd
 // ---------------------------------------------------------------------------------------------
@@ -91,6 +159,8 @@ pub struct Sshd {
     pub port: u16,
     /// Present `HOST_KEY_OTHER` instead of the pinned key, for the wrong-key case.
     pub present_other: Arc<AtomicBool>,
+    /// Present the machine's P-256 key alone, for a client that must verify one.
+    pub present_ecdsa: Arc<AtomicBool>,
     /// Disconnect the next job-record read after its exec arrives.
     pub disconnect_read: Arc<AtomicBool>,
     /// Connections accepted and connections ended, over the whole run: never reset, so a
@@ -180,6 +250,8 @@ pub async fn sshd_with_commands(
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("sshd bind");
     let port = listener.local_addr().expect("sshd address").port();
     let present_other = Arc::new(AtomicBool::new(false));
+    let present_ecdsa = Arc::new(AtomicBool::new(false));
+    let p256 = present_ecdsa.clone();
     let auth_banner = Arc::new(AtomicBool::new(false));
     let authentication_banner = auth_banner.clone();
     let disconnect_read = Arc::new(AtomicBool::new(false));
@@ -197,13 +269,20 @@ pub async fn sshd_with_commands(
             };
             accepts.fetch_add(1, Ordering::SeqCst);
             observe(&seen, |s| s.ssh_connections += 1);
-            let seed = if other.load(Ordering::SeqCst) {
-                HOST_KEY_OTHER
+            let key = if other.load(Ordering::SeqCst) {
+                ed25519(&HOST_KEY_OTHER)
+            } else if p256.load(Ordering::SeqCst) {
+                ecdsa()
             } else {
-                HOST_KEY_PINNED
+                ed25519(&HOST_KEY_PINNED)
+            };
+            let stream = Offer {
+                stream,
+                seen: seen.clone(),
+                head: Some(Vec::new()),
             };
             let config = Arc::new(server::Config {
-                keys: vec![ed25519(&seed)],
+                keys: vec![key],
                 auth_rejection_time: Duration::from_millis(10),
                 auth_rejection_time_initial: Some(Duration::ZERO),
                 ..Default::default()
@@ -235,6 +314,7 @@ pub async fn sshd_with_commands(
         auth_banner,
         port,
         present_other,
+        present_ecdsa,
         disconnect_read,
         accepted,
         ended,
@@ -1469,18 +1549,58 @@ mod binding_tests {
     use super::*;
     use russh::client;
     use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-    struct Pin;
+    struct Pin(PublicKey);
+    fn pin() -> Pin {
+        Pin(ed25519(&HOST_KEY_PINNED).public_key().clone())
+    }
     impl client::Handler for Pin {
         type Error = russh::Error;
         async fn check_server_key(
             &mut self,
             key: &PublicKeyOrCertificate,
         ) -> Result<bool, Self::Error> {
-            Ok(
-                matches!(key, PublicKeyOrCertificate::PublicKey { key, .. } if *key == *ed25519(&HOST_KEY_PINNED).public_key()),
-            )
+            Ok(matches!(key, PublicKeyOrCertificate::PublicKey { key, .. } if *key == self.0))
         }
     }
+
+    /// ADR-0024: the client names exactly the host keys the browser build verifies, and verifies
+    /// each of them in a whole handshake with a server that holds no other.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_client_offers_and_verifies_ed25519_and_p256_host_keys_only() {
+        let names = tau_web::pins::HOST_KEY_ALGORITHMS;
+        assert_eq!(names, ["ssh-ed25519", "ecdsa-sha2-nistp256"]);
+        let preferred = |key| russh::Preferred {
+            key,
+            ..Default::default()
+        };
+        let config = Arc::new(client::Config {
+            preferred: preferred(names.iter().map(|name| name.parse().unwrap()).collect()),
+            ..Default::default()
+        });
+        let rsa = |algorithm: &russh::keys::Algorithm| algorithm.clone().is_rsa();
+        assert!(!config.preferred.key.iter().any(rsa));
+        assert!(russh::Preferred::default().key.iter().any(rsa));
+        let seen = Observed::default();
+        let fixture = sshd(seen.clone()).await;
+        let (own, p256) = (ed25519(&HOST_KEY_PINNED), ecdsa());
+        for (only_p256, right, wrong) in [(false, &own, &p256), (true, &p256, &own)] {
+            fixture.present_ecdsa.store(only_p256, Ordering::SeqCst);
+            for (key, admitted) in [(right, true), (wrong, false)] {
+                let pin = Pin(key.public_key().clone());
+                let address = ("127.0.0.1", fixture.port);
+                let connected = client::connect(config.clone(), address, pin);
+                let connected = tokio::time::timeout(Duration::from_secs(10), connected).await;
+                assert_eq!(connected.unwrap().is_ok(), admitted);
+            }
+        }
+        assert_eq!(
+            seen.lock().unwrap().ssh_host_key_offers,
+            vec![names.join(","); 4],
+            "what the client put on the wire"
+        );
+        fixture.cleanup().await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn sshd_refuses_uninstalled_and_other_machine_keys_without_harness() {
         let seen = Observed::default();
@@ -1498,7 +1618,7 @@ mod binding_tests {
                 let mut connection = client::connect(
                     Arc::new(client::Config::default()),
                     ("127.0.0.1", fixture.port),
-                    Pin,
+                    pin(),
                 )
                 .await
                 .unwrap();
@@ -1527,7 +1647,7 @@ mod binding_tests {
         let mut connection = client::connect(
             Arc::new(client::Config::default()),
             ("127.0.0.1", fixture.port),
-            Pin,
+            pin(),
         )
         .await
         .unwrap();

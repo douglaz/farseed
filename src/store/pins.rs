@@ -33,7 +33,7 @@ impl<S: Storage> Store<S> {
         let approved = approved.ok_or("a host pin names no approved machine")?;
         let mut book = self.pins.clone();
         book.enroll(machine, &approved.approved.identity);
-        book.step(current_params(), event, durable, |identity| {
+        book.step(current_params(), event, durable, &|identity| {
             self.planted_sender(identity)
         })
     }
@@ -74,6 +74,8 @@ impl<S: Storage> Store<S> {
             self.observe_host_pin(event)
                 .await
                 .map_err(Refused::Journal)?;
+        } else if verdict == Err(Halt::ConfirmsReset) {
+            return Err(Refused::Halted(Halt::NoPin));
         }
         verdict.map_err(Refused::Halted)
     }

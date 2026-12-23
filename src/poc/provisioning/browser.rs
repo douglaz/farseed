@@ -404,6 +404,10 @@ enum Action {
     InitialInvoice {
         billing: crate::store::provisioning::Billing,
     },
+    /// Reads a restored rental's host keys again (`STA-16`).
+    VerifyHostKeys {
+        machine: String,
+    },
 }
 
 #[wasm_bindgen]
@@ -472,6 +476,10 @@ async fn provider_request_inner(request: &str, recovery_generation: Option<u64>)
                 ProviderReply::Report(None)
             });
         }
+        // A new account never rented a restored server, so none is made to ask about one.
+        if matches!(action, Action::VerifyHostKeys { .. }) && store.provider_account().is_none() {
+            return Err(crate::store::provisioning::OTHER_ACCOUNT.into());
+        }
         if !automatic { store.provider_generate().await?; }
         continuation.check()?;
         restore(store.provider_account());
@@ -530,6 +538,9 @@ async fn provider_request_inner(request: &str, recovery_generation: Option<u64>)
                     return Err("The displayed initial quote is stale or missing; review the saved quote and approve it again.".into());
                 }
                 store.procurement_resume(&mut api, true).await.map(|_| None)
+            }
+            Action::VerifyHostKeys { machine } => {
+                store.procurement_verify_host_keys(&mut api, machine).await.map(|_| None)
             }
         };
         if api.vendor != store.procurement_vendor() {

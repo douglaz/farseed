@@ -141,7 +141,7 @@ fn poc_targets_replay_preserves_the_legacy_restored_profile() {
         .unwrap();
     block_on(store.commit(&Event::Allocation(allocation::Event::Restore(metadata)))).unwrap();
 
-    let mut record = Record::restored(enrollment().target, machine, relay, ClassAnswer::No);
+    let mut record = Record::restored(enrollment().target, machine, relay, ClassAnswer::No, None);
     record.access.revision = 3;
     block_on(store.commit(&Event::PocRestoredTarget(record))).unwrap();
     let restored = reopen(&store).unwrap();
@@ -568,6 +568,7 @@ fn poc_targets_access_snapshot_revision_is_preserved_and_conflicts_refuse() {
         application_inference_keys: Vec::new(),
         key_card_class: None,
         access: access.clone(),
+        host_pins: None,
     };
     block_on(store.commit(&Event::PocTarget(record.clone()))).unwrap();
     let mut recovered = reopen(&store).unwrap();
@@ -605,6 +606,7 @@ fn poc_targets_access_snapshot_rejects_unapproved_model_or_profile() {
             application_inference_keys: Vec::new(),
             key_card_class: None,
             access,
+            host_pins: None,
         };
         let before = store.storage.files();
         assert!(store.poc_projections(&record).is_err());
