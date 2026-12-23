@@ -58,8 +58,8 @@ In short:
 
 `Cargo.lock` pins every crate. CI scans it against a pinned snapshot of the RustSec advisory
 database (`scripts/check-advisories.py`); the scan runs offline, so a result always names the
-snapshot it used. Farseed 1.0.0 has two exceptions in `scripts/advisory-ignore.txt`. Both require
-a breaking library upgrade to remove:
+snapshot it used. Farseed currently carries one exception in `scripts/advisory-ignore.txt`, which
+requires a breaking library upgrade to remove:
 
 - `RUSTSEC-2026-0387`: timing differences in `crypto-bigint`, here version 0.5.5 under `k256` 0.13.
   Farseed signs the relay's challenge and the provider's requests through it, and a relay or
@@ -68,7 +68,6 @@ a breaking library upgrade to remove:
   version, and the zero counting, division and Montgomery code is never called. In the built relay
   binaries and web module, the arithmetic behind these signatures takes the same branches for every
   valid key. How each browser compiles the module was not examined. The copy that SSH uses is fixed.
-- `RUSTSEC-2026-0495`, in the key-agent server of `russh`. Farseed does not run one.
 
 ## Reporting a problem
 

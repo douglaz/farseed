@@ -57,7 +57,7 @@ zeroize = "1"
 # ADR-0024's configuration, as it compiled. `scripts/check-adr-0024.sh` refuses what it keeps
 # out: tokio `net` and `rt-multi-thread`, and any russh crypto backend but `ring`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-russh = { version = "0.63", default-features = false, features = ["ring"] } # no flate2, no rsa
+russh = { version = "0.65", default-features = false, features = ["ring"] } # no flate2, no rsa
 ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"] }
 ws_stream_wasm = { version = "0.7", features = ["tokio_io"] }
 pharos = "0.5" # ws_stream_wasm's event stream, for the relay's close code (`WIR-7`, paid-tcp-relay `844e834`)
