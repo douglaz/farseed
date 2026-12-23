@@ -58,7 +58,7 @@ async fn bridge(ws: &mut Ws, mut tcp: TcpStream, session: &mut limits::Session<'
     }
 }
 impl<B: Invoices> Paid<B> {
-    async fn dial(&self, key: &str, host: &str, port: u16) -> Result<TcpStream, Refusal> {
+    async fn dial(&self, key: &str, host: &str, port: u16) -> Result<(TcpStream, IpAddr), Refusal> {
         if !self.config.allowed_ports.contains(&port) {
             return Err(Refusal::Port);
         }
@@ -69,23 +69,44 @@ impl<B: Invoices> Paid<B> {
             state.allowed(key, host, auth::now())?;
             if dial.is_none() {
                 let addr = policy::admit(&self.config.inventory_file, &answers)?;
+                if answers
+                    .iter()
+                    .any(|a| state.blocked.contains(&a.ip().to_string()))
+                {
+                    return std::task::Poll::Ready(Err(Refusal::Address));
+                }
                 state.pace.start(host, Instant::now())?;
-                dial = Some(Box::pin(TcpStream::connect(addr)));
+                dial = Some((Box::pin(TcpStream::connect(addr)), addr.ip()));
+            } else if let Some((_, address)) = &dial
+                && state.blocked.contains(&address.to_string())
+            {
+                return std::task::Poll::Ready(Err(Refusal::Address));
             }
-            dial.as_mut()
-                .unwrap()
+            let (connect, address) = dial.as_mut().unwrap();
+            connect
                 .as_mut()
                 .poll(cx)
+                .map_ok(|tcp| (tcp, *address))
                 .map_err(|_| Refusal::Dial)
         })
         .await
     }
-    pub(super) async fn terminated(&self, key: &str, host: &str) {
+    pub(super) async fn terminated(&self, key: &str, host: &str, address: Option<IpAddr>) {
         let mut changes = self.state.lock().unwrap().changes.subscribe();
         loop {
-            let now = auth::now();
-            let Ok(until) = self.state.lock().unwrap().allowed(key, host, now) else {
+            if self.wrong_node() {
                 return;
+            }
+            let now = auth::now();
+            let until = {
+                let state = self.state.lock().unwrap();
+                let Ok(until) = state.allowed(key, host, now) else {
+                    return;
+                };
+                if address.is_some_and(|ip| state.blocked.contains(&ip.to_string())) {
+                    return;
+                }
+                until
             };
             tokio::select! {
                 _=sleep(std::time::Duration::from_secs(until-now))=>return,
@@ -138,11 +159,11 @@ impl<B: Invoices> Paid<B> {
         let Ok(mut session) = self.limits.session(&key) else {
             return refuse(&mut ws, Refusal::Pace).await;
         };
-        let stop = self.terminated(&key, host);
+        let stop = self.terminated(&key, host, None);
         let deadline = sleep(timing().dial_timeout);
         let dial = self.dial(&key, host, number);
         tokio::pin!(stop, deadline, dial);
-        let tcp = loop {
+        let (tcp, address) = loop {
             tokio::select! { biased;
                 _=&mut stop=>return refuse(&mut ws,Refusal::Pass).await,
                 _=&mut deadline=>return refuse(&mut ws,Refusal::Dial).await,
@@ -155,9 +176,11 @@ impl<B: Invoices> Paid<B> {
                 result=&mut dial=>match result{Ok(tcp)=>break tcp,Err(r)=>return refuse(&mut ws,r).await}
             }
         };
+        let stop = self.terminated(&key, host, Some(address));
+        tokio::pin!(stop);
         tokio::select! {biased;
-            _=&mut stop=>return refuse(&mut ws,Refusal::Pass).await,
-            _=&mut deadline=>return refuse(&mut ws,Refusal::Dial).await,
+            _=&mut stop=>{drop(tcp); return refuse(&mut ws,Refusal::Pass).await},
+            _=&mut deadline=>{drop(tcp); return refuse(&mut ws,Refusal::Dial).await},
             sent=net::send_json(&mut ws,json!({"ok":true}))=>if !sent{return}
         }
         drop(permit);

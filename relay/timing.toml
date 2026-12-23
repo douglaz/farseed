@@ -35,3 +35,7 @@ handshake_timeout = "5s"
 session_idle = "120s"
 session_bytes_per_second = 524288
 total_bytes_per_second = 8388608
+maintenance_poll = "5s"
+inventory_warning = "20160m"
+backup_interval = "5m"
+backup_keep = 8

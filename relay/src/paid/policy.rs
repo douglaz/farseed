@@ -45,6 +45,13 @@ pub struct Timing {
     pub session_idle: Duration,
     pub session_bytes_per_second: usize,
     pub total_bytes_per_second: usize,
+    #[serde(deserialize_with = "duration")]
+    pub maintenance_poll: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub inventory_warning: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub backup_interval: Duration,
+    pub backup_keep: usize,
 }
 fn duration<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     let s = String::deserialize(d)?;

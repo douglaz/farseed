@@ -275,6 +275,14 @@ impl Config {
     /// What `check-config` asks beyond `parse`: that the TLS files work and only their owner reads
     /// the key, and that every listed key can reach something. Returns a summary without keys.
     pub fn check(&self) -> Result<String, String> {
+        if let Some(paid) = &self.paid {
+            paid.check()?;
+            crate::paid::operations::RotatingTls::new(
+                self.tls.as_ref().ok_or("paid TLS required")?,
+                &self.url,
+            )?;
+            return Ok("paid relay with TLS".into());
+        }
         if let Some(tls) = &self.tls {
             owner_only(&tls.key).map_err(|e| {
                 format!(
@@ -284,10 +292,6 @@ impl Config {
             crate::net::acceptor(&tls.cert, &tls.key).map_err(|e| format!(
                 "tls_cert and tls_key: {e}. Check that the relay user can read both PEM files and that the key matches the certificate."
             ))?;
-        }
-        if let Some(paid) = &self.paid {
-            paid.check()?;
-            return Ok("paid relay with TLS".into());
         }
         if self.clients.is_empty() {
             return Err(

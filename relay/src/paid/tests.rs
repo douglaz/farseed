@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const URL: &str = "wss://relay.example/";
 const VISITOR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 const HOST: &str = "8.8.8.8";
-struct Lab(AtomicBool);
+#[derive(Default)]
+pub(super) struct Lab(AtomicBool);
 impl Invoices for Lab {
     async fn verify(&self) -> Result<(), InvoiceError> {
         Ok(())
@@ -17,7 +18,7 @@ impl Invoices for Lab {
         Ok(self.0.load(Ordering::Relaxed).then(auth::now))
     }
 }
-fn fixture() -> Settings {
+pub(super) fn fixture() -> Settings {
     let dir = std::env::temp_dir().join(auth::challenge());
     std::fs::create_dir(&dir).unwrap();
     let cfg = Settings {
@@ -29,6 +30,8 @@ fn fixture() -> Settings {
         length_secs: 3600,
         state_dir: dir.clone(),
         inventory_file: dir.join("inventory"),
+        backup_dir: dir.with_extension("copies"),
+        readiness_listen: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
         lnd_host: String::new(),
         lnd_port: 0,
         lnd_tls_server_name: String::new(),
@@ -114,7 +117,7 @@ async fn purchase_refusals_and_revocation() {
         Err(Refusal::Pass)
     );
     {
-        let stop = relay.terminated(&pk, HOST);
+        let stop = relay.terminated(&pk, HOST, None);
         tokio::pin!(stop);
         tokio::select! {_=&mut stop=>panic!("live pass stopped"),_=tokio::task::yield_now()=>{}}
         relay
@@ -129,7 +132,7 @@ async fn purchase_refusals_and_revocation() {
     assert!(relay.action(URL, record.clone(), VISITOR).await.is_err());
     drop(relay);
     // An interrupted replacement is not authoritative. Reopen the last commit.
-    std::fs::write(cfg.state_dir.join("passes.new"), "{").unwrap();
+    std::fs::write(cfg.state_dir.join("passes.json.new"), "{").unwrap();
     let relay = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
     assert_eq!(
         relay
@@ -236,7 +239,7 @@ async fn startup_reconciles_before_reopening_sales_and_sales_off_keeps_paid_acce
     let p = paid.state.lock().unwrap().book[&pk].clone();
     assert!(p.pending.is_none());
     assert_eq!(p.bound_invoice.as_deref(), Some("hash"));
-    paid.update(&pk, |p| {
+    paid.update(&pk, |p, _| {
         let mut p = p.unwrap();
         p.hosts.insert(HOST.into());
         Ok(p)

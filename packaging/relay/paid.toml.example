@@ -1,6 +1,6 @@
 # Dedicated listener. Mount files relative to the service working directory.
 url = "wss://relay.example/"
-listen = "[::]:8443"
+listen = "0.0.0.0:8443"
 tls_cert = "server.pem"
 tls_key = "server.key"
 
@@ -15,6 +15,8 @@ proxy_front_networks = []
 length_secs = 2592000
 state_dir = "state"
 inventory_file = "inventory.json"
+backup_dir = "copies"
+readiness_listen = "127.0.0.1:9080"
 lnd_host = "192.0.2.15"
 lnd_tls_server_name = "invoices.example"
 # Replace with the intended node identity from GetInfo.

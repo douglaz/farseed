@@ -1,13 +1,16 @@
 //! Separate HTTPS control plane and /v2/ listener profile for paid relays.
 pub(crate) mod ingress;
+mod ledger;
 mod limits;
 mod lnd;
+pub(crate) mod operations;
 mod policy;
 mod tunnel;
 use crate::{
     auth::{self, Refusal},
     net::Io,
 };
+pub(crate) use ledger::command as admin_command;
 use lnd::{InvoiceError, Invoices, Lnd};
 use policy::{Pace, timing};
 use serde::{Deserialize, Serialize};
@@ -15,9 +18,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
     fs::File,
-    io::Write,
-    net::IpAddr,
-    os::unix::fs::OpenOptionsExt,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -40,6 +41,8 @@ pub struct Settings {
     pub length_secs: u64,
     pub state_dir: PathBuf,
     pub inventory_file: PathBuf,
+    pub backup_dir: PathBuf,
+    pub readiness_listen: SocketAddr,
     pub lnd_host: String,
     pub lnd_port: u16,
     pub lnd_tls_server_name: String,
@@ -65,6 +68,17 @@ impl Settings {
         }
         if self.allowed_ports.is_empty() || self.allowed_ports.contains(&0) {
             return Err("allowed_ports must list nonzero TCP ports".into());
+        }
+        if !self.readiness_listen.ip().is_loopback() {
+            return Err("readiness_listen must use a loopback address".into());
+        }
+        ledger::private_dir(&self.state_dir).map_err(|_| "state directory must be owner-only")?;
+        if let (Ok(state), Ok(backup)) = (
+            self.state_dir.canonicalize(),
+            self.backup_dir.canonicalize(),
+        ) && (backup.starts_with(&state) || state.starts_with(&backup))
+        {
+            return Err("ledger copy directory must be separate from the state directory".into());
         }
         policy::Inventory::load(&self.inventory_file)
             .map_err(|_| "invalid or incomplete destination inventory")?;
@@ -102,6 +116,7 @@ type Book = HashMap<String, Pass>;
 struct State {
     book: Book,
     durable: bool,
+    blocked: BTreeSet<String>,
     pace: Pace,
     changes: watch::Sender<()>,
 }
@@ -115,6 +130,9 @@ impl State {
             .get(key)
             .filter(|p| p.pending.is_none() && !p.revoked && now < p.expires)
             .ok_or(Refusal::Pass)?;
+        if self.blocked.contains(host) {
+            return Err(Refusal::Address);
+        }
         if !p.hosts.contains(host) {
             return Err(Refusal::Destination);
         }
@@ -136,6 +154,7 @@ pub struct Paid<B = Lnd> {
     purchases: tokio::sync::Mutex<()>,
     node: watch::Sender<NodeState>,
     limits: limits::Limits,
+    operations: operations::Operations,
     directory: File,
 }
 impl Paid {
@@ -157,6 +176,16 @@ impl<B: Invoices> Paid<B> {
         } else {
             HashMap::new()
         };
+        let block_file = dir.join("blocked.json");
+        let blocked: BTreeSet<String> = if block_file.try_exists().map_err(|_| ())? {
+            serde_json::from_reader(crate::config::owner_only(&block_file).map_err(|_| ())?)
+                .map_err(|_| ())?
+        } else {
+            BTreeSet::new()
+        };
+        if blocked.iter().any(|host| !policy::canonical(host)) {
+            return Err(());
+        }
         let mut invoices_seen = BTreeSet::new();
         for (key, p) in &book {
             if crate::config::public_key(key).is_err()
@@ -174,47 +203,33 @@ impl<B: Invoices> Paid<B> {
             state: Mutex::new(State {
                 book,
                 durable: true,
+                blocked,
                 pace: Pace::new(restart),
                 changes: watch::channel(()).0,
             }),
             purchases: tokio::sync::Mutex::new(()),
             node: watch::channel(NodeState::Checking).0,
             limits: limits::Limits::new(),
+            operations: operations::Operations::default(),
             directory: lock,
         };
         if !restart {
-            paid.save(&Book::new())?;
+            ledger::replace(dir, "passes.json", &Book::new())?;
             paid.directory.sync_all().map_err(|_| ())?;
         }
         Ok(paid)
     }
-    fn save(&self, book: &Book) -> Result<(), ()> {
-        let dir = &self.config.state_dir;
-        let tmp = dir.join("passes.new");
-        let mut f = File::options()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|_| ())?;
-        f.write_all(&serde_json::to_vec(book).map_err(|_| ())?)
-            .map_err(|_| ())?;
-        f.sync_all().map_err(|_| ())?;
-        std::fs::rename(tmp, dir.join("passes.json")).map_err(|_| ())?;
-        Ok(())
-    }
     fn update(
         &self,
         key: &str,
-        edit: impl FnOnce(Option<Pass>) -> Result<Pass, ()>,
+        edit: impl FnOnce(Option<Pass>, &BTreeSet<String>) -> Result<Pass, ()>,
     ) -> Result<Pass, ()> {
         let mut state = self.state.lock().unwrap();
         if !state.durable {
             return Err(());
         }
         let mut next = state.book.clone();
-        let pass = edit(next.remove(key))?;
+        let pass = edit(next.remove(key), &state.blocked)?;
         if let Some(hash) = pass.invoice_hash()
             && next
                 .values()
@@ -223,7 +238,7 @@ impl<B: Invoices> Paid<B> {
             return Err(());
         }
         next.insert(key.into(), pass.clone());
-        self.save(&next)?;
+        ledger::replace(&self.config.state_dir, "passes.json", &next)?;
         state.book = next;
         let durable = self.directory.sync_all().map_err(|_| ());
         state.durable = durable.is_ok();
@@ -233,7 +248,7 @@ impl<B: Invoices> Paid<B> {
     }
     fn invoice_result<T>(&self, result: Result<T, InvoiceError>) -> Result<T, ()> {
         result.map_err(|err| {
-            self.node.send_if_modified(|node| {
+            let changed = self.node.send_if_modified(|node| {
                 let next = match err {
                     InvoiceError::WrongNode => NodeState::WrongNode,
                     InvoiceError::Unavailable => NodeState::Unavailable,
@@ -244,6 +259,9 @@ impl<B: Invoices> Paid<B> {
                 *node = next;
                 true
             });
+            if changed && err == InvoiceError::WrongNode {
+                self.state.lock().unwrap().changes.send_replace(());
+            }
         })
     }
 
@@ -266,8 +284,7 @@ impl<B: Invoices> Paid<B> {
         }
         self.invoice_result(self.invoices.verify().await)?;
         let pending: Vec<_> = {
-            let mut state = self.state.lock().unwrap();
-            state.pace.prune(tokio::time::Instant::now());
+            let state = self.state.lock().unwrap();
             state
                 .book
                 .iter()
@@ -282,6 +299,14 @@ impl<B: Invoices> Paid<B> {
             }
         }
         if !complete {
+            self.node.send_if_modified(|node| {
+                if *node == NodeState::Ready {
+                    *node = NodeState::Checking;
+                    true
+                } else {
+                    false
+                }
+            });
             return Err(());
         }
         self.node.send_replace(NodeState::Ready);
@@ -293,7 +318,6 @@ impl<B: Invoices> Paid<B> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            self.limits.prune();
             if self.reconcile_once().await.is_err() && self.wrong_node() {
                 return;
             }
@@ -324,7 +348,7 @@ impl<B: Invoices> Paid<B> {
             self.invoice_result(self.invoices.settlement(&invoice.hash, invoice.sats).await)?;
         settlement
             .map(|at| {
-                self.update(key, |p| {
+                self.update(key, |p, _| {
                     let mut p = p
                         .filter(|p| p.pending.as_ref().is_some_and(|i| i.hash == invoice.hash))
                         .ok_or(())?;
@@ -339,6 +363,10 @@ impl<B: Invoices> Paid<B> {
                 })
             })
             .transpose()
+    }
+
+    pub(crate) async fn admin(&self, listener: tokio::net::UnixListener) {
+        self.admin_loop(listener).await
     }
 
     pub(crate) async fn visitor(
@@ -411,7 +439,7 @@ impl<B: Invoices> Paid<B> {
                     }
                     let sats = self.config.price_sat;
                     let (hash, invoice) = self.invoice_result(self.invoices.issue(sats).await)?;
-                    self.update(key, |_| {
+                    self.update(key, |_, _| {
                         Ok(Pass {
                             hosts: BTreeSet::new(),
                             expires: 0,
@@ -454,6 +482,15 @@ impl<B: Invoices> Paid<B> {
             json!({"status":status,"expires":p.expires,"remaining":timing().max_destinations-p.hosts.len()}),
         ))
     }
+    fn revoke(&self, key: &str) -> Result<(), ()> {
+        self.update(key, |p, _| {
+            let mut p = p.filter(|p| p.pending.is_none()).ok_or(())?;
+            p.revoked = true;
+            Ok(p)
+        })
+        .map(drop)
+    }
+
     async fn action(&self, url: &str, event: Value, visitor: IpAddr) -> Result<(u16, Value), ()> {
         let key = auth::verify(
             &event,
@@ -471,11 +508,7 @@ impl<B: Invoices> Paid<B> {
                 self.purchase(&key, true, visitor).await
             }
             [_, op] if op == "revoke" => {
-                self.update(&key, |p| {
-                    let mut p = p.filter(|p| p.pending.is_none()).ok_or(())?;
-                    p.revoked = true;
-                    Ok(p)
-                })?;
+                self.revoke(&key)?;
                 Ok((200, json!({"status":"revoked"})))
             }
             [_, op, host] if op == "record" => {
@@ -490,7 +523,14 @@ impl<B: Invoices> Paid<B> {
                 }
                 let answers = policy::resolve(host, 1).await.map_err(|_| ())?;
                 policy::admit(&self.config.inventory_file, &answers).map_err(|_| ())?;
-                self.update(&key, |p| {
+                self.update(&key, |p, blocked| {
+                    if blocked.contains(host)
+                        || answers
+                            .iter()
+                            .any(|a| blocked.contains(&a.ip().to_string()))
+                    {
+                        return Err(());
+                    }
                     let mut p = p.filter(active).ok_or(())?;
                     p.hosts.insert(host.clone());
                     if p.hosts.len() > timing().max_destinations {

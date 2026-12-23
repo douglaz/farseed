@@ -9,6 +9,8 @@ const USAGE: &str = "usage:
   farseed-relay licenses
   farseed-relay serve --config <relay.toml>
   farseed-relay check-config --config <relay.toml>
+  farseed-relay paid-admin --config <paid.toml> --action <find|revoke|block>
+  farseed-relay paid-health --config <paid.toml> --probe <live|ready>
   farseed-relay agent --relay <wss://…/> --key-file <path> --target <host:port> --local <address:port> [--ca-file <pem>]
   farseed-relay keygen --out <path>
   farseed-relay pubkey --key-file <path>
@@ -107,6 +109,22 @@ async fn run(arguments: Vec<String>) -> Result<(), Failure> {
             server::serve(config)
                 .await
                 .map_err(|error| Failure::Refused(format!("{path}: {error}")))
+        }
+        "paid-admin" => {
+            let map = options(rest, &["--config", "--action"])?;
+            let config = config::Config::load(Path::new(required(&map, "--config")?))
+                .map_err(Failure::Refused)?;
+            server::paid_admin(config, required(&map, "--action")?)
+                .await
+                .map_err(Failure::Refused)
+        }
+        "paid-health" => {
+            let map = options(rest, &["--config", "--probe"])?;
+            let config = config::Config::load(Path::new(required(&map, "--config")?))
+                .map_err(Failure::Refused)?;
+            server::paid_health(config, required(&map, "--probe")?)
+                .await
+                .map_err(Failure::Refused)
         }
         "check-config" => {
             let map = options(rest, &["--config"])?;

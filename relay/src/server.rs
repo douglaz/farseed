@@ -212,6 +212,10 @@ async fn answer_health(
         return None;
     }
     if is_health_check(&head, prefix) {
+        if relay.paid.is_some() {
+            crate::paid::operations::response(&mut stream, 200, json!({"alive":true})).await;
+            return None;
+        }
         let _ = stream
             .write_all(&healthy(std::time::SystemTime::now()))
             .await;
@@ -267,15 +271,29 @@ pub async fn serve(config: Config) -> Result<(), String> {
         .local_addr()
         .map_err(|e| format!("bound address: {e}"))?;
     let (relay, task) = Relay::start(listener, config)?;
-    log(format_args!(
-        "listening on {address} for {}",
-        relay.config.url
-    ));
+    if relay.paid.is_some() {
+        log(format_args!("paid TLS listener started"));
+    } else {
+        log(format_args!(
+            "listening on {address} for {}",
+            relay.config.url
+        ));
+    }
     task.await.map_err(|e| e.to_string())?;
     if relay.paid.as_ref().is_some_and(|paid| paid.wrong_node()) {
         return Err("LND node identity differs from expected_node_pubkey".into());
     }
     Ok(())
+}
+
+pub async fn paid_admin(config: Config, action: &str) -> Result<(), String> {
+    let paid = config.paid.ok_or("paid relay configuration required")?;
+    crate::paid::admin_command(&paid.state_dir, action).await
+}
+
+pub async fn paid_health(config: Config, health: &str) -> Result<(), String> {
+    let paid = config.paid.ok_or("paid relay configuration required")?;
+    crate::paid::operations::probe(paid.readiness_listen, health).await
 }
 
 impl Relay {
@@ -284,9 +302,14 @@ impl Relay {
         listener: TcpListener,
         mut config: Config,
     ) -> Result<(Arc<Relay>, tokio::task::JoinHandle<()>), String> {
-        let acceptor = match &config.tls {
-            Some(tls) => Some(net::acceptor(&tls.cert, &tls.key)?),
-            None => None,
+        let (acceptor, rotating_tls) = match (&config.tls, config.paid.is_some()) {
+            (Some(tls), true) => (
+                None,
+                Some(crate::paid::operations::RotatingTls::new(tls, &config.url)?),
+            ),
+            (Some(tls), false) => (Some(net::acceptor(&tls.cert, &tls.key)?), None),
+            (None, false) => (None, None),
+            (None, true) => return Err("paid TLS required".into()),
         };
         if config.url == LOCAL_BOUND_URL {
             let address = listener
@@ -304,13 +327,24 @@ impl Relay {
             state: Mutex::default(),
             registration: Notify::new(),
         });
+        let local = relay
+            .paid
+            .as_ref()
+            .map(|paid| paid.local_listeners())
+            .transpose()?;
         let serving = relay.clone();
         let task = tokio::spawn(async move {
             let maintenance = async {
-                if let Some(paid) = &serving.paid {
+                if let (Some(paid), Some(tls), Some((ready, admin))) =
+                    (&serving.paid, &rotating_tls, local)
+                {
                     tokio::select! {
                         _ = paid.wait_for_wrong_node() => {},
                         _ = paid.reconcile() => {},
+                        _ = paid.admin(admin) => {},
+                        _ = paid.readiness(ready, tls) => {},
+                        _ = paid.refresh(tls) => {},
+                        _ = paid.backup() => {},
                     }
                     return;
                 }
@@ -340,7 +374,11 @@ impl Relay {
                 let Some((total, permit)) = slots else {
                     continue;
                 };
-                let (relay, acceptor) = (serving.clone(), acceptor.clone());
+                let tls = rotating_tls
+                    .as_ref()
+                    .map(|tls| tls.acceptor())
+                    .or_else(|| acceptor.clone());
+                let relay = serving.clone();
                 tokio::spawn(async move {
                     let _total = total;
                     let (visitor, timeout) = if let Some(paid) = &relay.paid {
@@ -351,7 +389,7 @@ impl Relay {
                     } else {
                         (None, STEP_TIMEOUT)
                     };
-                    let stream: Box<dyn Io> = match acceptor {
+                    let stream: Box<dyn Io> = match tls {
                         Some(acceptor) => {
                             match tokio::time::timeout(timeout, acceptor.accept(tcp)).await {
                                 Ok(Ok(tls)) => Box::new(tls),

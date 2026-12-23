@@ -182,6 +182,18 @@ impl Lnd {
         let certificate = CertificateDer::from_pem_file(&c.certificate_file)
             .map_err(|_| "invoice certificate unavailable")?;
         ParsedCertificate::try_from(&certificate).map_err(|_| "invalid invoice certificate")?;
+        Ok(Self {
+            connector: Self::pinned(certificate)?,
+            host: c.lnd_host.clone(),
+            port: c.lnd_port,
+            name,
+            authority,
+            expected_node_pubkey: c.expected_node_pubkey.clone(),
+            macaroon,
+        })
+    }
+
+    fn pinned(certificate: CertificateDer<'static>) -> Result<TlsConnector, String> {
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let peer = Arc::new(PinnedLnd {
             certificate,
@@ -195,15 +207,7 @@ impl Lnd {
             .with_no_client_auth();
         tls.resumption = Resumption::disabled();
         tls.alpn_protocols = vec![b"h2".to_vec()];
-        Ok(Self {
-            connector: TlsConnector::from(Arc::new(tls)),
-            host: c.lnd_host.clone(),
-            port: c.lnd_port,
-            name,
-            authority,
-            expected_node_pubkey: c.expected_node_pubkey.clone(),
-            macaroon,
-        })
+        Ok(TlsConnector::from(Arc::new(tls)))
     }
 
     async fn checked<R>(
@@ -257,7 +261,7 @@ impl Lnd {
         .version(http::Version::HTTP_2)
         .header("content-type", "application/grpc")
         .header("te", "trailers")
-        .header("grpc-timeout", "4S")
+        .header("grpc-timeout", format!("{}S", RPC_TIMEOUT.as_secs()))
         .header("macaroon", self.macaroon.clone())
         .body(())
         .map_err(|_| Unavailable)?;
@@ -367,5 +371,152 @@ impl Invoices for Lnd {
             }
             _ => Err(Unavailable),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::net::TcpListener;
+    use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
+
+    fn frame(message: impl Message) -> Bytes {
+        let mut frame = vec![0];
+        frame.extend_from_slice(&(message.encoded_len() as u32).to_be_bytes());
+        message.encode(&mut frame).unwrap();
+        frame.into()
+    }
+
+    #[tokio::test]
+    async fn pinned_tls_grpc_checks_identity_and_only_uses_the_three_methods() {
+        let dns = "invoices.example";
+        let server = rcgen::generate_simple_self_signed(vec![dns.into()]).unwrap();
+        let other = rcgen::generate_simple_self_signed(vec![dns.into()]).unwrap();
+        let mut tls = ServerConfig::builder_with_provider(Arc::new(
+            tokio_rustls::rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![server.cert.der().clone()],
+            tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
+                server.signing_key.serialize_der(),
+            )
+            .into(),
+        )
+        .unwrap();
+        tls.alpn_protocols = vec![b"h2".to_vec()];
+        let tls = TlsAcceptor::from(Arc::new(tls));
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let expected_node_pubkey = "02".to_owned() + &"ab".repeat(32);
+        let actual = expected_node_pubkey.clone();
+        let trace = calls.clone();
+        let service = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let tls = tls.clone();
+                let trace = trace.clone();
+                let identity = actual.clone();
+                tokio::spawn(async move {
+                    let Ok(stream) = tls.accept(tcp).await else {
+                        return;
+                    };
+                    let mut conn = h2::server::handshake(stream).await.unwrap();
+                    while let Some(Ok((req, mut reply))) = conn.accept().await {
+                        assert_eq!(req.headers()["macaroon"], "0000");
+                        assert_eq!(req.uri().host(), Some(dns));
+                        let method = req.uri().path().to_string();
+                        trace.lock().unwrap().push(method.clone());
+                        let identity = identity.clone();
+                        tokio::spawn(async move {
+                            let mut body = req.into_body();
+                            let mut data = Vec::new();
+                            while let Some(chunk) = body.data().await {
+                                data.extend_from_slice(&chunk.unwrap());
+                            }
+                            let bytes = match method.as_str() {
+                                "/lnrpc.Lightning/GetInfo" => {
+                                    assert_eq!(&data, &[0; 5]);
+                                    frame(Node {
+                                        identity_pubkey: identity,
+                                    })
+                                }
+                                "/lnrpc.Lightning/AddInvoice" => {
+                                    let request = NewInvoice::decode(&data[5..]).unwrap();
+                                    assert_eq!(request.value, 5000);
+                                    assert_eq!(
+                                        request.expiry,
+                                        timing().invoice_lifetime.as_secs() as i64
+                                    );
+                                    frame(Issued {
+                                        r_hash: vec![0xcd; 32],
+                                        payment_request: "lnbcrt".to_owned() + &"t".repeat(106),
+                                    })
+                                }
+                                "/lnrpc.Lightning/LookupInvoice" => {
+                                    let request = PaymentHash::decode(&data[5..]).unwrap();
+                                    assert_eq!(request.r_hash, vec![0xcd; 32]);
+                                    frame(InvoiceStatus {
+                                        r_hash: request.r_hash,
+                                        value: 5000,
+                                        settle_date: auth::now() as i64,
+                                        amt_paid_sat: 5000,
+                                        state: 1,
+                                    })
+                                }
+                                _ => panic!("unexpected RPC"),
+                            };
+                            let headers = http::Response::builder()
+                                .header("content-type", "application/grpc")
+                                .body(())
+                                .unwrap();
+                            let Ok(mut out) = reply.send_response(headers, false) else {
+                                return;
+                            };
+                            out.send_data(bytes, false).unwrap();
+                            let mut trailers = http::HeaderMap::new();
+                            trailers.insert("grpc-status", "0".parse().unwrap());
+                            let _ = out.send_trailers(trailers);
+                        });
+                    }
+                });
+            }
+        });
+        let mut client = Lnd {
+            connector: Lnd::pinned(server.cert.der().clone()).unwrap(),
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            name: ServerName::try_from(dns).unwrap(),
+            authority: dns.into(),
+            expected_node_pubkey,
+            macaroon: "0000".parse().unwrap(),
+        };
+        let (hash, _) = client.issue(5000).await.unwrap();
+        assert!(client.settlement(&hash, 5000).await.unwrap().is_some());
+        client.expected_node_pubkey = "different".into();
+        assert_eq!(client.issue(5000).await, Err(WrongNode));
+        assert_eq!(client.settlement(&hash, 5000).await, Err(WrongNode));
+        client.name = ServerName::try_from("incorrect.example").unwrap();
+        assert_eq!(client.verify().await, Err(Unavailable));
+        client.name = ServerName::try_from(dns).unwrap();
+        client.connector = Lnd::pinned(other.cert.der().clone()).unwrap();
+        assert_eq!(client.verify().await, Err(Unavailable));
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            [
+                "/lnrpc.Lightning/GetInfo",
+                "/lnrpc.Lightning/AddInvoice",
+                "/lnrpc.Lightning/GetInfo",
+                "/lnrpc.Lightning/LookupInvoice",
+                "/lnrpc.Lightning/GetInfo",
+                "/lnrpc.Lightning/GetInfo",
+            ]
+        );
+        service.abort();
     }
 }
