@@ -6,7 +6,7 @@ use crate::{
     auth::{self, Refusal},
     net::Io,
 };
-use lnd::{Invoices, Lnd};
+use lnd::{InvoiceError, Invoices, Lnd};
 use policy::{Pace, timing};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,11 +26,14 @@ use tokio::sync::watch;
 pub struct Settings {
     pub operator: String,
     pub price_sat: u64,
+    pub sales_enabled: bool,
     pub length_secs: u64,
     pub state_dir: PathBuf,
     pub inventory_file: PathBuf,
     pub lnd_host: String,
     pub lnd_port: u16,
+    pub lnd_tls_server_name: String,
+    pub expected_node_pubkey: String,
     pub certificate_file: PathBuf,
     pub macaroon_file: PathBuf,
 }
@@ -103,11 +106,20 @@ impl State {
         Ok(p.expires)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeState {
+    Checking,
+    Unavailable,
+    Ready,
+    WrongNode,
+}
+
 pub struct Paid<B = Lnd> {
     config: Settings,
     invoices: B,
     state: Mutex<State>,
     purchases: tokio::sync::Mutex<()>,
+    node: watch::Sender<NodeState>,
     directory: File,
 }
 impl Paid {
@@ -150,6 +162,7 @@ impl<B: Invoices> Paid<B> {
                 changes: watch::channel(()).0,
             }),
             purchases: tokio::sync::Mutex::new(()),
+            node: watch::channel(NodeState::Checking).0,
             directory: lock,
         };
         if !restart {
@@ -201,97 +214,193 @@ impl<B: Invoices> Paid<B> {
         durable?;
         Ok(pass)
     }
+    fn invoice_result<T>(&self, result: Result<T, InvoiceError>) -> Result<T, ()> {
+        result.map_err(|err| {
+            self.node.send_if_modified(|node| {
+                let next = match err {
+                    InvoiceError::WrongNode => NodeState::WrongNode,
+                    InvoiceError::Unavailable => NodeState::Unavailable,
+                };
+                if *node == NodeState::WrongNode || *node == next {
+                    return false;
+                }
+                *node = next;
+                true
+            });
+        })
+    }
+
+    pub fn wrong_node(&self) -> bool {
+        *self.node.borrow() == NodeState::WrongNode
+    }
+
+    pub async fn wait_for_wrong_node(&self) {
+        let _ = self
+            .node
+            .subscribe()
+            .wait_for(|node| *node == NodeState::WrongNode)
+            .await;
+    }
+
+    async fn reconcile_once(&self) -> Result<(), ()> {
+        let _guard = self.purchases.lock().await;
+        if self.wrong_node() {
+            return Err(());
+        }
+        self.invoice_result(self.invoices.verify().await)?;
+        let pending: Vec<_> = {
+            let mut state = self.state.lock().unwrap();
+            state.pace.prune(tokio::time::Instant::now());
+            state
+                .book
+                .iter()
+                .filter_map(|(key, pass)| Some((key.clone(), pass.pending.as_ref()?.clone())))
+                .collect()
+        };
+        let mut complete = true;
+        for (key, invoice) in pending {
+            complete &= self.settle(&key, &invoice).await.is_ok();
+            if self.wrong_node() {
+                return Err(());
+            }
+        }
+        if !complete {
+            return Err(());
+        }
+        self.node.send_replace(NodeState::Ready);
+        Ok(())
+    }
+
     pub async fn reconcile(&self) {
         let mut tick = tokio::time::interval(timing().settlement_poll);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            let keys: Vec<_> = {
-                let mut state = self.state.lock().unwrap();
-                state.pace.prune(tokio::time::Instant::now());
-                state
-                    .book
-                    .iter()
-                    .filter(|(_, p)| p.pending.is_some())
-                    .map(|(k, _)| k.clone())
-                    .collect()
-            };
-            for key in keys {
-                let _ = tokio::time::timeout(crate::net::STEP_TIMEOUT, self.purchase(&key, false))
-                    .await;
+            if self.reconcile_once().await.is_err() && self.wrong_node() {
+                return;
             }
         }
     }
+
+    fn sales_open(&self) -> bool {
+        self.config.sales_enabled
+            && *self.node.borrow() == NodeState::Ready
+            && self.state.lock().unwrap().durable
+    }
+
+    fn offer(&self) -> (u16, Value) {
+        if self.sales_open() {
+            (200, json!({"status":"none","terms":self.terms()}))
+        } else {
+            let reason = if self.config.sales_enabled {
+                "sales-paused"
+            } else {
+                "sales-off"
+            };
+            (200, json!({"status":"unavailable","reason":reason}))
+        }
+    }
+
+    async fn settle(&self, key: &str, invoice: &Invoice) -> Result<Option<Pass>, ()> {
+        let settlement =
+            self.invoice_result(self.invoices.settlement(&invoice.hash, invoice.sats).await)?;
+        settlement
+            .map(|at| {
+                self.update(key, |p| {
+                    let mut p = p
+                        .filter(|p| p.pending.as_ref().is_some_and(|i| i.hash == invoice.hash))
+                        .ok_or(())?;
+                    p.pending = None;
+                    p.bound_invoice = Some(invoice.hash.clone());
+                    p.expires = if at == 0 {
+                        0
+                    } else {
+                        at.checked_add(invoice.length).ok_or(())?
+                    };
+                    Ok(p)
+                })
+            })
+            .transpose()
+    }
+
     pub(crate) fn terms(&self) -> Value {
         json!({"operator":self.config.operator,"price_sat":self.config.price_sat,"length_secs":self.config.length_secs,"max_destinations":timing().max_destinations})
     }
     async fn purchase(&self, key: &str, buy: bool) -> Result<(u16, Value), ()> {
-        let _guard = self.purchases.lock().await;
-        let existing = {
+        if buy && !self.config.sales_enabled {
+            return Ok(self.offer());
+        }
+        let read = || {
             let state = self.state.lock().unwrap();
-            if !state.durable {
-                return Err(());
-            }
-            state.book.get(key).cloned()
+            state
+                .durable
+                .then(|| state.book.get(key).cloned())
+                .ok_or(())
         };
-        let mut p = if let Some(p) = existing {
+        let p = if let Some(p) = read()?.filter(|p| p.pending.is_none()) {
             p
         } else {
-            if !buy {
-                return Ok((200, json!({"status":"none","terms":self.terms()})));
+            if (!buy && read()?.is_none()) || (buy && !self.sales_open()) {
+                return Ok(self.offer());
             }
-            if self
-                .state
-                .lock()
-                .unwrap()
-                .book
-                .values()
-                .filter(|p| p.pending.is_some())
-                .count()
-                >= timing().max_pending
-            {
-                return Err(());
-            }
-            let sats = self.config.price_sat;
-            let (hash, invoice) = self.invoices.issue(sats).await?;
-            self.update(key, |_| {
-                Ok(Pass {
-                    hosts: BTreeSet::new(),
-                    expires: 0,
-                    revoked: false,
-                    bound_invoice: None,
-                    pending: Some(Invoice {
-                        operator: self.config.operator.clone(),
-                        hash,
-                        invoice,
-                        sats,
-                        length: self.config.length_secs,
-                    }),
-                })
-            })?
-        };
-        if let Some(i) = &p.pending {
-            let Some(at) = self.invoices.settlement(&i.hash, i.sats).await? else {
-                if p.revoked {
-                    return Ok((200, json!({"status":"revoked"})));
-                }
+            let Ok(_guard) = self.purchases.try_lock() else {
                 return Ok((
-                    402,
-                    json!({"status":"pending","id":i.hash,"invoice":i.invoice,"terms":{"operator":i.operator,"price_sat":i.sats,"length_secs":i.length,"max_destinations":timing().max_destinations}}),
+                    200,
+                    json!({"status":"unavailable","reason":"payment-check-in-progress"}),
                 ));
             };
-            p = self.update(key, |p| {
-                let mut p = p.ok_or(())?;
-                p.pending = None;
-                p.bound_invoice = Some(i.hash.clone());
-                p.expires = if at == 0 {
-                    0
-                } else {
-                    at.checked_add(i.length).ok_or(())?
-                };
-                Ok(p)
-            })?;
-        }
+            if self.wrong_node() {
+                return Ok(self.offer());
+            }
+            let p = match read()? {
+                Some(p) => p,
+                None if !buy || !self.sales_open() => return Ok(self.offer()),
+                None => {
+                    if self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .book
+                        .values()
+                        .filter(|p| p.pending.is_some())
+                        .count()
+                        >= timing().max_pending
+                    {
+                        return Err(());
+                    }
+                    let sats = self.config.price_sat;
+                    let (hash, invoice) = self.invoice_result(self.invoices.issue(sats).await)?;
+                    self.update(key, |_| {
+                        Ok(Pass {
+                            hosts: BTreeSet::new(),
+                            expires: 0,
+                            revoked: false,
+                            bound_invoice: None,
+                            pending: Some(Invoice {
+                                operator: self.config.operator.clone(),
+                                hash,
+                                invoice,
+                                sats,
+                                length: self.config.length_secs,
+                            }),
+                        })
+                    })?
+                }
+            };
+            if let Some(i) = &p.pending {
+                match self.settle(key, i).await? {
+                    Some(settled) => settled,
+                    None => {
+                        return Ok((
+                            402,
+                            json!({"status":"pending","id":i.hash,"invoice":i.invoice,"terms":{"operator":i.operator,"price_sat":i.sats,"length_secs":i.length,"max_destinations":timing().max_destinations}}),
+                        ));
+                    }
+                }
+            } else {
+                p
+            }
+        };
         let status = if p.revoked {
             "revoked"
         } else if p.expires <= auth::now() {
@@ -356,7 +465,7 @@ impl<B: Invoices> Paid<B> {
     pub async fn http(&self, stream: &mut Box<dyn Io>, url: &str, head: &[u8]) {
         let result = async {
             if head.starts_with(b"GET /pass HTTP/1.1\r\n") {
-                return Ok((200, json!({"status":"none","terms":self.terms()})));
+                return Ok(self.offer());
             }
             let offset = head.windows(4).position(|w| w == b"\r\n\r\n").ok_or(())? + 4;
             let headers = std::str::from_utf8(&head[..offset]).map_err(|_| ())?;

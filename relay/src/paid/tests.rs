@@ -4,11 +4,14 @@ const URL: &str = "wss://relay.example/";
 const HOST: &str = "8.8.8.8";
 struct Lab(AtomicBool);
 impl Invoices for Lab {
-    async fn issue(&self, sats: u64) -> Result<(String, String), ()> {
+    async fn verify(&self) -> Result<(), InvoiceError> {
+        Ok(())
+    }
+    async fn issue(&self, sats: u64) -> Result<(String, String), InvoiceError> {
         assert_eq!(sats, 100);
         Ok(("hash".into(), "invoice".into()))
     }
-    async fn settlement(&self, hash: &str, sats: u64) -> Result<Option<u64>, ()> {
+    async fn settlement(&self, hash: &str, sats: u64) -> Result<Option<u64>, InvoiceError> {
         assert_eq!((hash, sats), ("hash", 100));
         Ok(self.0.load(Ordering::Relaxed).then(auth::now))
     }
@@ -19,11 +22,14 @@ fn fixture() -> Settings {
     let cfg = Settings {
         operator: "Example operator".into(),
         price_sat: 100,
+        sales_enabled: true,
         length_secs: 3600,
         state_dir: dir.clone(),
         inventory_file: dir.join("inventory"),
         lnd_host: String::new(),
         lnd_port: 0,
+        lnd_tls_server_name: String::new(),
+        expected_node_pubkey: String::new(),
         certificate_file: PathBuf::new(),
         macaroon_file: PathBuf::new(),
     };
@@ -40,6 +46,7 @@ fn fixture() -> Settings {
 async fn purchase_refusals_and_revocation() {
     let cfg = fixture();
     let relay = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
+    relay.reconcile_once().await.unwrap();
     let key = auth::Secret::generate();
     let pk = key.public_hex();
     let sign = |args| key.auth(URL, "pass-control-v1", args);
@@ -140,6 +147,7 @@ async fn purchase_refusals_and_revocation() {
 async fn a_full_pass_reports_no_slots_and_refuses_another_address() {
     let cfg = fixture();
     let relay = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
+    relay.reconcile_once().await.unwrap();
     let key = auth::Secret::generate();
     let sign = |args| key.auth(URL, "pass-control-v1", args);
     let terms = relay.terms().to_string();
@@ -180,11 +188,60 @@ async fn uncertain_commit_withholds_invoice_on_retry() {
     let mut relay = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
     // The replacement can be written and renamed, but syncing this descriptor fails.
     relay.directory = File::open("/dev/null").unwrap();
+    relay.reconcile_once().await.unwrap();
     let key = auth::Secret::generate();
     let terms = relay.terms().to_string();
     let buy = key.auth(URL, "pass-control-v1", vec!["pass", "buy", &terms]);
     assert!(relay.action(URL, buy.clone()).await.is_err());
     assert!(relay.action(URL, buy).await.is_err());
     drop(relay);
+    std::fs::remove_dir_all(cfg.state_dir).unwrap();
+}
+
+#[tokio::test]
+async fn startup_reconciles_before_reopening_sales_and_sales_off_keeps_paid_access() {
+    let mut cfg = fixture();
+    let pk = auth::Secret::generate().public_hex();
+    let other = auth::Secret::generate().public_hex();
+    let paid = Paid::load(&cfg, Lab(AtomicBool::new(false))).unwrap();
+    assert_eq!(
+        paid.purchase(&pk, true).await.unwrap().1["reason"],
+        "sales-paused"
+    );
+    paid.reconcile_once().await.unwrap();
+    assert_eq!(paid.purchase(&pk, true).await.unwrap().0, 402);
+    drop(paid);
+
+    cfg.sales_enabled = false;
+    let paid = Paid::load(&cfg, Lab(AtomicBool::new(true))).unwrap();
+    assert_eq!(paid.offer().1["reason"], "sales-off");
+    assert_eq!(
+        paid.purchase(&other, true).await.unwrap().1["reason"],
+        "sales-off"
+    );
+    assert!(!paid.state.lock().unwrap().book.contains_key(&other));
+    paid.reconcile_once().await.unwrap();
+    let p = paid.state.lock().unwrap().book[&pk].clone();
+    assert!(p.pending.is_none());
+    assert_eq!(p.bound_invoice.as_deref(), Some("hash"));
+    paid.update(&pk, |p| {
+        let mut p = p.unwrap();
+        p.hosts.insert(HOST.into());
+        Ok(p)
+    })
+    .unwrap();
+    paid.invoice_result::<()>(Err(InvoiceError::Unavailable))
+        .unwrap_err();
+    assert_eq!(
+        paid.state.lock().unwrap().allowed(&pk, HOST, auth::now()),
+        Ok(p.expires)
+    );
+    paid.reconcile_once().await.unwrap();
+    assert_eq!(paid.state.lock().unwrap().book[&pk].expires, p.expires);
+    paid.invoice_result::<()>(Err(InvoiceError::WrongNode))
+        .unwrap_err();
+    assert!(paid.reconcile_once().await.is_err());
+    assert!(paid.wrong_node());
+    drop(paid);
     std::fs::remove_dir_all(cfg.state_dir).unwrap();
 }

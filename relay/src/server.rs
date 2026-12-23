@@ -269,7 +269,11 @@ pub async fn serve(config: Config) -> Result<(), String> {
         "listening on {address} for {}",
         relay.config.url
     ));
-    task.await.map_err(|e| e.to_string())
+    task.await.map_err(|e| e.to_string())?;
+    if relay.paid.as_ref().is_some_and(|paid| paid.wrong_node()) {
+        return Err("LND node identity differs from expected_node_pubkey".into());
+    }
+    Ok(())
 }
 
 impl Relay {
@@ -302,7 +306,11 @@ impl Relay {
         let task = tokio::spawn(async move {
             let maintenance = async {
                 if let Some(paid) = &serving.paid {
-                    paid.reconcile().await
+                    tokio::select! {
+                        _ = paid.wait_for_wrong_node() => {},
+                        _ = paid.reconcile() => {},
+                    }
+                    return;
                 }
                 std::future::pending::<()>().await
             };
