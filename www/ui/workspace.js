@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, restoreTools, rollbackAssessment, rollbackScopeText, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
+import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedStepStates, isGuidedGoal, journaledRollback, laterIncompleteRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -133,9 +133,15 @@ function stepResult(outcome) {
   if (outcome.kind === 'restored') {
     const verdict = outcome.verdict?.kind;
     const failed = (outcome.checks ?? []).filter(check => check.required && !check.passed).map(check => check.command);
-    const stillFailing = (outcome.checks ?? []).filter(check => !check.passed).map(check => check.command);
-    if (failed.length === 0 && verdict === 'verified' && stillFailing.length) {
-      return ['Rolled back · verified', 'ok', `The saved files and services are back as they were when this point was saved. These checks already failed then and still fail: ${stillFailing.join(', ')}.`];
+    // An advisory check is never required, so its failure says nothing about when the point was saved.
+    const advisory = check => recipes.find(tool => tool.id === check.tool)?.advisory?.includes(check.command);
+    const others = (outcome.checks ?? []).filter(check => !check.passed);
+    const stillFailing = others.filter(check => !advisory(check)).map(check => check.command);
+    const advised = others.filter(advisory).map(check => check.command);
+    if (failed.length === 0 && verdict === 'verified' && others.length) {
+      return ['Rolled back · verified', 'ok', ['The saved files and services are back as they were when this point was saved, and the required checks passed.',
+        stillFailing.length && `These checks already failed then and still fail: ${stillFailing.join(', ')}.`,
+        advised.length && `Advisory checks that failed: ${advised.join(', ')}.`].filter(Boolean).join(' ')];
     }
     if (failed.length === 0 && verdict === 'verified') return ['Rolled back · verified', 'ok', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'];
     if (failed.length === 0 && verdict === 'partial') return ['Rolled back · verified', 'ok', 'Everything is back and checked, except a tool version that npm could not reinstall.'];
@@ -243,10 +249,15 @@ function savedReading(reading) {
       .map(item => ({unit: item.unit, active: item.active === true, enabled: item.enabled === true})),
     failed_units: reading.failed_units.filter(name => typeof name === 'string').slice(0, 16)};
 }
-// What the full report of a server's latest guided run showed, kept for when only its summary is left.
+// What the full report of a server's latest run showed, kept for when only its summary, or only its
+// status and verdict, is left.
 const runKey = task => `${task?.id ?? ''}|${task?.start_session ?? ''}`;
-const guidedRecord = record => typeof record?.key === 'string' && record.key.length <= 300 &&
-  ['passed', 'failed', 'unconfirmed', 'unavailable'].includes(record.kind);
+const shortText = text => typeof text === 'string' && text.length <= 300;
+const runRecord = record => shortText(record?.key) && typeof record.guided === 'boolean' &&
+  ['none', 'passed', 'failed', 'unconfirmed', 'unavailable'].includes(record.kind);
+// The incomplete rollback this phone last saw, by its safety point: the run that was the latest then,
+// and whether a later run has answered it.
+const incompleteRecord = record => shortText(record?.safety) && shortText(record.run) && typeof record.answered === 'boolean';
 function readFleet(vault) {
   const fleet = emptyFleet();
   try {
@@ -263,7 +274,8 @@ function readFleet(vault) {
         ...(validBackupStamp(entry?.backup) && {backup: entry.backup}),
         ...(['direct', 'relay'].includes(entry?.route) && {route: entry.route}),
         ...(savedReading(entry?.health) && {health: savedReading(entry.health)}),
-        ...(guidedRecord(entry?.guided) && {guided: {key: entry.guided.key, kind: entry.guided.kind}})});
+        ...(runRecord(entry?.run) && {run: {key: entry.run.key, guided: entry.run.guided, kind: entry.run.kind}}),
+        ...(incompleteRecord(entry?.incomplete) && {incomplete: {safety: entry.incomplete.safety, run: entry.incomplete.run, answered: entry.incomplete.answered}})});
     }
   } catch { /* Unreadable or refused storage starts empty. */ }
   return fleet;
@@ -342,6 +354,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // Each server's guided tool picks, and the latest rollback this page started or collected on it.
   const guidedSelections = new Map();
   const rollbackOutcomes = new Map();
+  // Servers whose last restore point reply came without a view of what the vault knows.
+  const viewMissing = new Set();
   const approveDialog = id('m11-approve');
   let approval;
 
@@ -462,6 +476,43 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     } catch { return false; }
   }
 
+  // The record of the newest run in the report. A summary never replaces what its full report showed.
+  function latestRun(name) {
+    const saved = known(name).run;
+    const task = work(name).tasks[0];
+    if (!task || (task.summary && saved?.key === runKey(task))) return saved;
+    return {key: runKey(task), guided: isGuidedGoal(task.goal), kind: taskVerification(task, checksPassed).kind};
+  }
+  // Whether the saved record lets a delivered run without check results read as healthy. A guided run
+  // needs its own full report to have passed every decisive check. `task` is absent once the report
+  // holds only the run's status and verdict: the record is then of the newest run this phone saw, and
+  // without one only the tools verified here vouch for the server.
+  function evidenceHolds(name, task) {
+    const run = known(name).run;
+    if (task && run?.key !== runKey(task)) return !isGuidedGoal(task.goal);
+    if (!run) return provenIds(name).length > 0;
+    return run.kind === 'passed' || (!run.guided && run.kind === 'unavailable');
+  }
+  // A run that started after an incomplete rollback, and then passed its checks, answers it.
+  function incompleteRollback(name) {
+    const saved = known(name).incomplete;
+    const last = points.get(name)?.rollback;
+    const task = work(name).tasks[0];
+    if (!task) return saved;
+    if (last?.verdict?.kind === 'incomplete' && shortText(last.safety) && last.safety !== saved?.safety) {
+      return {safety: last.safety, run: runKey(task), answered: false};
+    }
+    if (!saved || saved.answered || task.summary || saved.run === runKey(task) || !task.verdict?.startsWith('Delivered (') ||
+        taskVerification(task, checksPassed).kind !== 'passed' || snapshotFinding(task)) return saved;
+    return {...saved, answered: true};
+  }
+  // The vault's view of a server's restore points, without an incomplete rollback that is answered.
+  function pointsNow(name) {
+    const saved = points.get(name);
+    const incomplete = known(name).incomplete;
+    return saved?.rollback && incomplete?.answered && incomplete.safety === saved.rollback.safety ? {...saved, rollback: null} : saved;
+  }
+
   function remember() {
     let changed = false;
     const saved = new Set(targets().map(server => server.machine));
@@ -472,9 +523,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const tools = Object.fromEntries(states(name).filter(tool => tool.how).map(tool => [tool.id, tool.how]));
       // A reading from before a service was proven cannot say whether it runs: it is read again.
       const health = Object.entries(tools).some(([id, how]) => how === 'service' && known(name).tools[id] !== 'service') ? undefined : known(name).health;
-      const run = full.find(task => task.verdict && isGuidedGoal(task.goal));
-      const guided = run ? {key: runKey(run), kind: taskVerification(run, checksPassed).kind} : known(name).guided;
-      const entry = {tools, ...(backup && {backup}), ...(route && {route}), ...(health && {health}), ...(guided && {guided})};
+      const run = latestRun(name);
+      const incomplete = incompleteRollback(name);
+      const entry = {tools, ...(backup && {backup}), ...(route && {route}), ...(health && {health}), ...(run && {run}),
+        ...(incomplete && {incomplete})};
       if (JSON.stringify(entry) === JSON.stringify(known(name))) continue;
       changed = true;
       fleet.known.set(name, entry);
@@ -1069,6 +1121,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         pointResults.clear();
         guidedSelections.clear();
         rollbackOutcomes.clear();
+        viewMissing.clear();
         for (const card of [rollbackCard, guidedCard, guidedGate, workRollbackCard, readyRollbackCard]) {
           card.hidden = true;
           card.replaceChildren();
@@ -1719,7 +1772,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const verdict = outcome.verdict?.kind;
       entry.state = failed || !['verified', 'partial'].includes(verdict) ? 'incomplete' : verdict;
       entry.npmFailed = (outcome.npm ?? []).filter(item => item?.installed === false).map(item => `${item.package}@${item.version}`);
-      entry.stillFailing = (outcome.checks ?? []).filter(check => !check.required && !check.passed).map(check => check.command);
+      entry.optionalFailed = (outcome.checks ?? []).filter(check => !check.required && !check.passed).map(check => check.command);
     } else entry.state = outcome.kind === 'refused' ? 'refused' : 'unreadable';
     rollbackOutcomes.set(name, entry);
   }
@@ -1797,7 +1850,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const asked = pointRequests.get(data.request);
     if (!asked || !ready) return;
     pointRequests.delete(data.request);
-    if (data.view && typeof data.view === 'object') points.set(asked.machine, data.view);
+    if (data.view && typeof data.view === 'object') {
+      points.set(asked.machine, data.view);
+      viewMissing.delete(asked.machine);
+      remember();
+    } else if (asked.kind !== 'preview') viewMissing.add(asked.machine);
     if (asked.kind === 'preview') {
       if (approval?.request === data.request) {
         approval = Array.isArray(data.approval) && data.step
@@ -1810,7 +1867,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     render();
   }
   // A step whose result never arrived is read back, and an unknown result is followed by a
-  // listing, without a tap: neither changes the server.
+  // listing, without a tap: neither changes the server. After a reply without a view, the vault's own
+  // view is asked for first: it says whether a step is still open, and settles a pending rollback.
   function tickPoints() {
     const now = Date.now();
     for (const [request, item] of pointRequests) {
@@ -1825,10 +1883,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     const saved = points.get(machine);
     // A step left open is read back from every screen that can start one.
-    if (!['machine-detail', 'installing', 'ready'].includes(view) || !readable(machine) || pointsBusy(machine) ||
-        !(saved?.unsettled || saved?.relist) || Math.abs(now - lastSettle) < settleEvery) return;
+    if (!['machine-detail', 'installing', 'ready'].includes(view) || !readable(machine) || pointsBusy(machine)) return;
+    const open = saved?.unsettled || saved?.relist;
+    const reread = viewMissing.has(machine) || (!open && rollbackFor(machine)?.state === 'pending');
+    if (!(open || reread) || Math.abs(now - lastSettle) < (reread ? 15000 : settleEvery) ||
+        (reread && [...pointRequests.values()].some(item => item.machine === machine))) return;
     lastSettle = now;
-    askPoints(machine, {kind: saved.unsettled ? 'recover' : 'list'});
+    askPoints(machine, {kind: reread ? 'view' : saved.unsettled ? 'recover' : 'list'});
   }
   id('m11-points-save').addEventListener('click', () => openApproval({kind: 'snapshot'}));
   id('m11-points-prune').addEventListener('click', () => openApproval({kind: 'prune'}));
@@ -1888,9 +1949,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const {session, task} = work(name);
     return session?.goal?.text ?? (task ?? target(name)?.latest_work)?.goal;
   };
-  const rollbackState = name => (rollbackFor(name) ?? journaledRollback(points.get(name), currentGoal(name)))?.state;
+  const rollbackState = name => (rollbackFor(name) ?? journaledRollback(pointsNow(name), currentGoal(name)))?.state;
   function hasRollbackProblem(name) {
-    return ['pending', 'incomplete', 'unreadable'].includes(rollbackState(name)) || Boolean(points.get(name)?.interrupted);
+    const state = rollbackState(name);
+    if (['pending', 'incomplete', 'unreadable'].includes(state) || points.get(name)?.interrupted) return true;
+    // A refused or unsent retry leaves the incomplete rollback before it standing.
+    return !['verified', 'partial'].includes(state) && Boolean(laterIncompleteRollback(pointsNow(name), currentGoal(name)) ||
+      journaledRollback(pointsNow(name), currentGoal(name))?.state === 'incomplete');
   }
 
   function savedStatus(name) {
@@ -1907,12 +1972,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (states(name).some(tool => tool.how === 'failed') || check.failedChecks.length || check.kind === 'unconfirmed') {
       return ['Needs attention', 'warn'];
     }
-    // A guided run whose report is now a summary is healthy only if this phone saw that very run's
-    // full report pass every decisive check of each tool it selected.
-    if (check.guided && check.kind === 'unavailable') {
-      const record = known(name).guided;
-      if (record?.key !== runKey(finished) || record.kind !== 'passed') return ['Needs attention', 'warn'];
-    }
+    // Without check results in the report, the saved record of that run decides.
+    if (check.kind === 'unavailable' && !evidenceHolds(name, finished === task ? task : undefined)) return ['Needs attention', 'warn'];
     if (verdict?.startsWith('Delivered (') && !snapshotFinding(task)) return ['Healthy', 'ok'];
     if (verdict) return ['Needs attention', 'warn'];
     if (target(name)?.restored) return ['Restored · not yet checked', 'warn'];
@@ -2232,7 +2293,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   }
 
   function renderRollbackSlot(slot, server, session, task) {
-    const saved = server ? points.get(machine) : undefined;
+    const saved = server ? pointsNow(machine) : undefined;
     const assessment = server ? rollbackAssessment({
       task,
       session,
@@ -2611,7 +2672,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         : verification.kind === 'unconfirmed' ? `These checks reported no result: ${verification.missingChecks.join(', ')}.`
           : degradedNow ? 'One or more services are not running.'
             // A guided run is ready only on affirmative evidence for each tool it selected.
-            : verification.guided && latest?.verdict && !passed
+            : latest?.verdict && !passed && (verification.guided || (latest.id === undefined && !evidenceHolds(machine)))
               ? (verification.kind === 'unavailable' ? 'This run’s check results are not recorded, so its tools are not confirmed.'
                 : `The run finished with findings (${latest.verdict}).`)
               : undefined);

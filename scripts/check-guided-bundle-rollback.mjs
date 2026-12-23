@@ -151,12 +151,30 @@ function recipeControls(mod) {
   const journaledOk = rollbackAssessment({task: failed, pointsView: journal(point.name, 'verified'), checksPassed});
   assert.deepEqual([journaledOk.statusLabel, journaledOk.action], ['Rolled back · verified', undefined], 'the journal keeps a verified result');
   assert.equal(rollbackAssessment({task: failed, pointsView: journal(point.name, 'partial'), checksPassed}).statusLabel, 'Rolled back · partial');
-  // Verified means the checks that passed when the point was saved pass again; others are named.
+  // Work bound to no point keeps the warning of an incomplete rollback, and nothing else of the journal.
+  const manualRun = {...summaryTask, id: 'm'};
+  const manualOpen = rollbackAssessment({task: manualRun, pointsView: journal(older.name, 'incomplete'), checksPassed});
+  assert.deepEqual([manualOpen.statusLabel, manualOpen.action?.name, manualOpen.boundToRun], ['Rollback incomplete', older.name, false]);
+  for (const kind of ['verified', 'partial']) {
+    assert.equal(rollbackAssessment({task: manualRun, pointsView: journal(older.name, kind), checksPassed}).show, false, `a manual run takes no journaled ${kind}`);
+  }
+  // A guided run that passed still offers only its own point after a later incomplete rollback to another one.
+  const later = rollbackAssessment({task: guided(passing), pointsView: journal(older.name, 'incomplete'), health: {kind: 'ok'}, checksPassed});
+  assert.deepEqual([later.state, later.action?.name], ['recommend', point.name]);
+  assert.match(later.reason, /finished incomplete/);
+  const before = journal(older.name, 'incomplete');
+  before.rollback.safety = '20261221T130000Z-5afe5afe';
+  assert.equal(rollbackAssessment({task: guided(passing), pointsView: before, health: {kind: 'ok'}, checksPassed}).show, false,
+    'a rollback before this run’s point was saved does not answer it');
+  // Verified means the required checks passed; other reported failures are named and not explained.
   const still = rollbackAssessment({task: failed, pointsView: view, checksPassed,
-    outcome: {state: 'verified', point: point.name, stillFailing: ['codex --version']}});
-  assert.doesNotMatch(still.reason, /tools’ checks pass/);
-  assert.match(still.detail, /Still failing, as when the point was saved: codex --version\./);
-  assert.match(rollbackScopeText(restorePointScope(['hermes'])).verifiedMeans, /A check that already failed then can still fail/);
+    outcome: {state: 'verified', point: point.name, optionalFailed: ['claude doctor']}});
+  assert.match(still.reason, /the required checks passed/);
+  assert.doesNotMatch(still.reason, /every check|passes again|tools’ checks pass/);
+  assert.equal(still.detail, 'Checks that failed but were not required: claude doctor.');
+  const means = rollbackScopeText(restorePointScope(['hermes'])).verifiedMeans;
+  assert.match(means, /the required checks passed: those that are not advisory and passed when the point was saved\. Other checks can still fail\./);
+  assert.doesNotMatch(means, /every check|passes again|already failed/);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -514,6 +532,17 @@ const pageControls = {
       `this run's own point is offered: ${cardPill()} / ${trigger()?.dataset.guidedRollback}`);
   },
 
+  // A guided run that passed is not healthy once a later rollback to another point finished
+  // incomplete; its card still offers only the run's own point.
+  'journal-later-rollback'(kit) {
+    const {q, check, base, openServer, points, trigger, task, service, passing} = kit;
+    const {point, older, safety} = fixtures;
+    openServer(base({tasks: [task('p', {verdict: fixtures.delivered, goal: fixtures.guidedGoal, ...service(true), completed: passing()})]}),
+      points([older, point], {rollback: {name: older.name, safety: safety.name, verdict: {kind: 'incomplete', reverted: true}}}));
+    check(q('#m2-machine-live').textContent === 'Needs attention' && trigger()?.dataset.guidedRollback === point.name,
+      `a later incomplete rollback warns: ${q('#m2-machine-live').textContent} / ${trigger()?.dataset.guidedRollback}`);
+  },
+
   // A run that lacked a decisive check stays unconfirmed when its report becomes a summary; a run
   // whose full report passed stays healthy.
   'summary-unconfirmed'(kit) {
@@ -534,6 +563,72 @@ const pageControls = {
     check(live() === 'Healthy', `its summary stays healthy: ${live()}`);
   },
 
+  // Once the report holds only the run's status and verdict, the saved record of that run decides,
+  // also after a lock. A server with no record of any run is not called healthy.
+  'aged-out-unconfirmed'(kit) {
+    const {q, check, send, base, openServer, task, service, exec, points, toHome} = kit;
+    const goal = fixtures.hermesGoal;
+    const live = () => q('#m2-machine-live').textContent;
+    const [box] = base().poc_targets;
+    const latest_work = {status: 'complete', verdict: fixtures.delivered};
+    const aged = () => base({poc_targets: [{...box, latest_work}, {...box, machine: 'box-b', host: 'box-b.lan', latest_work}]});
+    const version = () => exec('hermes --version', 0, 'hermes 1.4.0');
+    const config = () => exec('hermes config check', 0, 'ok');
+    const run = (id, completed, more = {}) => base({tasks: [task(id, {verdict: fixtures.delivered, goal, ...service(true), completed, ...more})]});
+    openServer(run('u', [version()]), points([fixtures.point]));
+    check(live() === 'Needs attention', `a missing config check is unconfirmed: ${live()}`);
+    send(aged());
+    check(live() === 'Needs attention', `its status and verdict alone stay unconfirmed: ${live()}`);
+    q('#m2-continue').click();
+    check(!q('#ready-title').textContent.includes('is ready!'), `its result is not called ready: ${q('#ready-title').textContent}`);
+    toHome();
+    const other = q('[data-machine-name="box-b"] .pill').textContent;
+    check(other === 'Needs attention', `a server without any saved evidence is not healthy: ${other}`);
+    send({...base(), state: 'locked'});
+    openServer(aged(), points([fixtures.point]));
+    check(live() === 'Needs attention', `it stays unconfirmed after a lock: ${live()}`);
+    send(run('g', [version(), config()]));
+    send(aged());
+    check(live() === 'Healthy', `a run that passed every check stays healthy: ${live()}`);
+    send(run('u2', [version()]));
+    send(aged());
+    check(live() === 'Needs attention', `an earlier passing run does not vouch for a newer one: ${live()}`);
+    send(run('m', [version(), config()], {goal: fixtures.manualGoal}));
+    send(aged());
+    check(live() === 'Healthy', `a passing manual run stays healthy: ${live()}`);
+  },
+
+  // A manual run binds no point: its incomplete rollback still warns after a lock, also when a retry
+  // is refused, until a later run passes its checks.
+  'manual-incomplete-after-lock'(kit) {
+    const {q, check, send, base, openServer, task, service, passing, points, ask, answer, restored, rollBack, cardPill, trigger} = kit;
+    const {point, safety} = fixtures;
+    const live = () => q('#m2-machine-live').textContent;
+    const manual = id => base({tasks: [task(id, {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing().slice(0, 2)})]});
+    const journal = points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'incomplete', reverted: true}}});
+    openServer(manual('m1'), points([point]));
+    check(live() === 'Healthy' && !cardPill(), `the manual run starts healthy: ${live()}`);
+    q(`[data-rollback="${point.name}"]`).click();
+    answer(ask('preview'), {approval: ['Restore.'], step: {kind: 'restore', name: point.name}});
+    q('#m11-approve-yes').click();
+    kit.health();
+    answer(ask('run'), {settled: 'done', outcome: restored(point.name, 'incomplete'), view: journal});
+    q('#m11-approve-no').click();
+    check(live() === 'Needs attention', `an incomplete manual rollback warns: ${live()}`);
+    send({...base(), state: 'locked'});
+    openServer(manual('m1'), journal);
+    check(live() === 'Needs attention', `the warning survives a lock: ${live()}`);
+    check(cardPill() === 'Rollback incomplete' && trigger()?.dataset.guidedRollback === point.name, `the card says why: ${cardPill()}`);
+    answer(rollBack(point.name), {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'write_failed'}}, view: journal});
+    q('#m11-approve-no').click();
+    check(live() === 'Needs attention', `a refused retry keeps the warning: ${live()}`);
+    send(manual('m2'));
+    check(live() === 'Healthy' && !cardPill(), `a later run that passed answers it: ${live()} / ${cardPill()}`);
+    send({...base(), state: 'locked'});
+    openServer(manual('m2'), journal);
+    check(live() === 'Healthy' && !cardPill(), `it stays answered after a lock: ${live()} / ${cardPill()}`);
+  },
+
   // A rollback whose reply is lost when the worker is replaced settles from the next fresh view.
   'pending-worker-change'(kit) {
     const {check, send, base, openServer, failedRun, points, rollBack, cardPill, health, asks, answer, setGeneration} = kit;
@@ -550,18 +645,51 @@ const pageControls = {
     check(cardPill() === 'Rolled back · verified', `the journal's result settles the card: ${cardPill()}`);
   },
 
-  // A reply without a view leaves the rollback pending; only a fresh list settles it.
+  // A worker error without a view leaves the rollback pending. The page then asks for a fresh view by
+  // itself, with no tap, and that view settles the card.
   'pending-stale-listing'(kit) {
-    const {q, check, base, openServer, failedRun, points, rollBack, cardPill, trigger, answer, health, ask} = kit;
+    const {check, base, openServer, failedRun, points, rollBack, cardPill, trigger, answer, health, asks, tick} = kit;
     const {point} = fixtures;
     openServer(base({tasks: [failedRun('l')]}), points([point]));
-    answer(rollBack(point.name), {settled: 'waiting', error: 'The server did not answer.'});
+    const run = rollBack(point.name);
+    const [views, lists] = [asks('view').length, asks('list').length];
+    answer(run, {error: 'The app could not save the result.'});
     check(cardPill() === 'Rolling back…' && !trigger(), `an answer without a view stays pending: ${cardPill()}`);
-    q('#m11-points-refresh').click();
+    tick(1000);
     health();
-    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([point])});
-    check(cardPill() === 'Rollback result unknown' && trigger()?.dataset.guidedRollback === point.name,
-      `a fresh list with no result settles it as unknown: ${cardPill()}`);
+    check(asks('view').length === views + 1, 'the page asks for a fresh view by itself');
+    tick(1000);
+    check(asks('view').length === views + 1, 'one view is asked for at a time');
+    answer(asks('view').at(-1), {error: 'The app is busy.'});
+    check(cardPill() === 'Rolling back…', `another error stays pending: ${cardPill()}`);
+    tick(16000);
+    health();
+    check(asks('view').length === views + 2, 'the view is asked for again');
+    answer(asks('view').at(-1), {view: points([point])});
+    check(cardPill() === 'Rollback result unknown' && trigger()?.dataset.guidedRollback === point.name && !trigger().disabled,
+      `a fresh view with no result settles it as unknown, with a retry: ${cardPill()}`);
+    check(asks('list').length === lists, 'no listing was asked for by a tap');
+  },
+
+  // The fresh view after a worker error can show the step still open: it is then read back.
+  'pending-error-open-step'(kit) {
+    const {check, base, openServer, failedRun, points, rollBack, cardPill, answer, health, asks, tick, restored} = kit;
+    const {point, safety} = fixtures;
+    openServer(base({tasks: [failedRun('e')]}), points([point]));
+    const run = rollBack(point.name);
+    const views = asks('view').length;
+    answer(run, {error: 'The app could not save the result.'});
+    tick(1000);
+    health();
+    check(asks('view').length === views + 1, 'the page asks for a fresh view by itself');
+    answer(asks('view').at(-1), {view: points([point], {unsettled: `Restore ${point.name}.`})});
+    check(cardPill() === 'Rolling back…', `an open step stays pending: ${cardPill()}`);
+    tick(31000);
+    health();
+    check(asks('recover').length === 1, 'the open step is read back');
+    answer(asks('recover')[0], {settled: 'done', outcome: restored(point.name, 'verified'),
+      view: points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}}})});
+    check(cardPill() === 'Rolled back · verified', `its result settles the card: ${cardPill()}`);
   },
 
   // After a lock the journal's verified or partial result still answers the failed run.
@@ -578,18 +706,22 @@ const pageControls = {
     check(cardPill() === 'Rolled back · partial' && !trigger(), `a journaled partial rollback stands: ${cardPill()}`);
   },
 
-  // Verified says the required checks passed, and names a check that still fails.
+  // Verified says the required checks passed, and names an advisory check that failed without saying
+  // that it failed before.
   'verified-still-failing'(kit) {
-    const {check, base, openServer, failedRun, points, rollBack, answer, restored, cardPill, card} = kit;
+    const {q, check, base, openServer, failedRun, points, rollBack, answer, restored, cardPill, card} = kit;
     const {point, safety} = fixtures;
     openServer(base({tasks: [failedRun('f')]}), points([point]));
     answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified', {checks: [
       {tool: 'hermes', command: 'hermes config check', passed: true, required: true},
-      {tool: 'codex', command: 'codex --version', passed: false, required: false}]}),
+      {tool: 'claude-code', command: 'claude doctor', passed: false, required: false}]}),
     view: points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}}})});
     const text = card()?.textContent ?? '';
-    check(cardPill() === 'Rolled back · verified' && !text.includes('tools’ checks pass') && text.includes('codex --version'),
-      `verified names what still fails: ${text.slice(0, 300)}`);
+    check(cardPill() === 'Rolled back · verified' && text.includes('the required checks passed') && text.includes('not required: claude doctor'),
+      `verified names what failed: ${text.slice(0, 300)}`);
+    check(!/every check|passes again|already failed|as when the point was saved/.test(text), `no claim about when it failed: ${text}`);
+    const line = q('#m11-points-state').textContent;
+    check(line.includes('claude doctor') && !line.includes('already failed'), `the restore point list makes no such claim either: ${line}`);
   },
 
   'start-end-flow'(kit) {
@@ -719,8 +851,11 @@ const recipeMutations = {
   'credential-scope': ['including any sign-in tokens, API keys and .env files kept there', 'as they are'],
   'npm-leaves': ['an npm tool that was not installed when the point was saved stays installed', 'nothing'],
   'full-stamp': ['/^(\\d{4}-\\d\\d-\\d\\d)T(\\d\\d:\\d\\d:\\d\\d)Z$/', '/^(\\d{4}-\\d\\d-\\d\\d)T(\\d\\d:\\d\\d)/'],
-  'journal-run': ['return state && bound && last.name === bound ?', 'return state ?'],
-  'still-failing': ['A check that already failed then can still fail. ', ''],
+  'journal-run': ['return state && (bound ? last.name === bound : ', 'return state && (bound ? true : '],
+  'manual-journal': ["(bound ? last.name === bound : state === 'incomplete')", '(bound && last.name === bound)'],
+  'later-rollback': ['String(last.safety).slice(0, 16) > bound.slice(0, 16)', 'true'],
+  'required-only': ['and the required checks passed.\'', "and every check that passed when the point was saved passes again.'"],
+  'neutral-failures': ['Checks that failed but were not required: ', 'Still failing, as when the point was saved: '],
 };
 const pageMutations = {
   'start-gate': ['standard-install-guided', " || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')))", ''],
@@ -731,7 +866,13 @@ const pageMutations = {
   'manual-scope': ['manual-scope', "openApproval({kind: 'snapshot', then: action})",
     "openApproval({kind: 'snapshot', restoreIds: [...provenIds(machine), ...selectTools().map(tool => tool.id)], then: action})"],
   'consent-gate': ['snapshot-consent', 'save.disabled = busy || !draft.consent;', 'save.disabled = busy;'],
-  'summary-record': ['summary-unconfirmed', "if (record?.key !== runKey(finished) || record.kind !== 'passed') return ['Needs attention', 'warn'];", ''],
+  'summary-record': ['summary-unconfirmed', "return run.kind === 'passed' || (!run.guided && run.kind === 'unavailable');", 'return true;'],
+  'aged-record': ['aged-out-unconfirmed', 'finished === task ? task : undefined))', 'finished === task ? task : undefined) && finished === task)'],
+  'no-record': ['aged-out-unconfirmed', 'if (!run) return provenIds(name).length > 0;', 'if (!run) return true;'],
+  'manual-warning': ['manual-incomplete-after-lock', "journaledRollback(pointsNow(name), currentGoal(name))?.state === 'incomplete')", 'false)'],
+  'later-warning': ['journal-later-rollback', 'Boolean(laterIncompleteRollback(pointsNow(name), currentGoal(name)) ||', 'Boolean('],
+  'answered-rollback': ['manual-incomplete-after-lock', 'return {...saved, answered: true};', 'return saved;'],
+  'scheduled-view': ['pending-stale-listing', "const reread = viewMissing.has(machine) || (!open && rollbackFor(machine)?.state === 'pending');", 'const reread = false;'],
   'fresh-view': ['pending-stale-listing', "if (entry?.state !== 'pending' || !view ||", "view ??= points.get(name);\n    if (entry?.state !== 'pending' || !view ||"],
   'journal-reconcile': ['pending-worker-change', 'const state = last?.name === entry.point && JSON.stringify(last) !== entry.before', 'const state = false'],
   'journal-status': ['outcome-after-lock', "if (rollbackState(name) === 'verified') return ['Rolled back · verified', 'ok'];", ''],

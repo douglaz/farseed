@@ -324,7 +324,7 @@ export function rollbackScopeText(scope) {
   return {
     restores,
     leaves,
-    verifiedMeans: 'Rolled back · verified means the covered settings and service units are back and every check that passed when the point was saved passes again. A check that already failed then can still fail. It is not a complete reversal of a fresh install.',
+    verifiedMeans: 'Rolled back · verified means the covered settings and service units are back and the required checks passed: those that are not advisory and passed when the point was saved. Other checks can still fail. It is not a complete reversal of a fresh install.',
   };
 }
 
@@ -525,14 +525,23 @@ const rollbackLabels = {
 };
 const offered = ['recommend', 'interrupted', 'incomplete', 'refused', 'not_run', 'unreadable'];
 
-// The vault's journal of a server's last rollback, read as the outcome of the run it answers: only
-// when it put back the very point that run's goal is bound to.
+// The vault's journal of a server's last rollback, read as the outcome of the current work. A run
+// bound to a point is answered only by a rollback to that very point. Work that names no point, such
+// as a manual run, still carries the warning of a rollback that finished incomplete.
 const journaled = {verified: 'verified', partial: 'partial', incomplete: 'incomplete'};
 export function journaledRollback(pointsView, goal) {
   const last = pointsView?.rollback;
   const bound = guidedGoalPoint(goal);
   const state = journaled[last?.verdict?.kind];
-  return state && bound && last.name === bound ? {point: last.name, state, journaled: true} : undefined;
+  return state && (bound ? last.name === bound : state === 'incomplete') ? {point: last.name, state, journaled: true} : undefined;
+}
+// An incomplete rollback to another point that began after a bound run's own point was saved. Point
+// names start with their UTC time, and a rollback's safety point is named when it begins.
+export function laterIncompleteRollback(pointsView, goal) {
+  const last = pointsView?.rollback;
+  const bound = guidedGoalPoint(goal);
+  return bound && last?.verdict?.kind === 'incomplete' && last.name !== bound &&
+    String(last.safety).slice(0, 16) > bound.slice(0, 16) ? last : undefined;
 }
 
 // The one-tap rollback card. `outcome` is the page's record of the latest rollback on this server
@@ -564,16 +573,16 @@ export function rollbackAssessment({task, session, pointsView, outcome, health, 
     state = record.state;
     name = record.point;
     reason = ({
-      verified: 'The covered settings and service units are back as they were saved, and every check that passed when the point was saved passes again.',
+      verified: 'The covered settings and service units are back as they were saved, and the required checks passed.',
       partial: `The covered settings and service units are back and checked, but npm could not reinstall ${record.npmFailed?.length ? record.npmFailed.join(', ') : 'a recorded tool version'}.`,
       incomplete: 'The rollback finished incomplete: its checks did not pass. The server is not verified healthy.',
       refused: 'The server refused the rollback, so it did not run.',
       not_run: 'The server was not reached, so the rollback did not run. Nothing was changed.',
       unreadable: 'The rollback’s result could not be read. The server’s restore points are read again before it can be retried.',
     })[state];
-    // A verified rollback can leave a check failing that already failed when the point was saved.
-    const still = record.stillFailing?.length ? `Still failing, as when the point was saved: ${record.stillFailing.join(', ')}.` : undefined;
-    detail = ['verified', 'partial'].includes(state) ? still : record.text;
+    // The result does not say whether a check that is not required passed when the point was saved.
+    const failing = record.optionalFailed?.length ? `Checks that failed but were not required: ${record.optionalFailed.join(', ')}.` : undefined;
+    detail = ['verified', 'partial'].includes(state) ? failing : record.text;
   } else if (boundName) {
     const check = taskVerification(task, checksPassed);
     const what = guidedGoalMode(goal) === 'manage' ? 'The tool upgrade' : 'The Standard AI Bundle setup';
@@ -585,6 +594,8 @@ export function rollbackAssessment({task, session, pointsView, outcome, health, 
     else if (task?.verdict && health?.kind === 'attention') {
       reason = `Server health needs attention: ${health.problems?.length ? health.problems.join('; ') : 'a service is not running'}.`;
     }
+    const later = laterIncompleteRollback(pointsView, goal);
+    if (!reason && later) reason = `A later rollback to restore point ${later.name} finished incomplete: its checks did not pass. The server is not verified healthy.`;
     if (!reason) return {show: false};
     state = 'recommend';
     name = boundName;
