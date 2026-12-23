@@ -278,8 +278,10 @@ fn worker_reports_no_preselected_class_and_not_sure_is_multi_tenant() {
     block_on(local.seed_backup_complete(None));
     let report = block_on(local.setup_approve());
     assert_eq!(report["setup"].as_array().unwrap().len(), 2);
+    // `ARC-36a`: the conservative class is journaled with the approval; nothing is answered.
     for m in report["setup"].as_array().unwrap() {
-        assert!(m["class"].is_null());
+        assert_eq!(m["class"], "multi_tenant");
+        assert_eq!(m["class_provenance"], "harness_default");
         assert!(m["answer"].is_null());
     }
     assert!(
@@ -289,7 +291,7 @@ fn worker_reports_no_preselected_class_and_not_sure_is_multi_tenant() {
             .dispatch
             .approved_entries
             .values()
-            .all(|m| m.class.is_none())
+            .all(ApprovedMachine::harness_default)
     );
     let before = local.inspect();
     let files = local.storage.files();
@@ -327,11 +329,9 @@ fn class_answer_requires_an_object_without_changing_records_files_or_state() {
     block_on(local.setup_approve());
     let before = local.inspect();
     assert!(
-        before["setup"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|entry| entry["answer"].is_null() && entry["class"].is_null())
+        before["setup"].as_array().unwrap().iter().all(
+            |entry| entry["answer"].is_null() && entry["class_provenance"] == "harness_default"
+        )
     );
     let records = local.store().unwrap().records();
     let files = local.storage.files();
@@ -420,6 +420,8 @@ fn recorded_profile_revision_replays_unchanged_and_allows_binding_after_answer()
                 serde_json::from_value(events(&source)[2]["setup"].clone()).unwrap();
             let mut store = completed();
             if let SetupRecord::Approval(record) = &mut approval {
+                // The record from before `ARC-36a`, which leaves the class to the answer.
+                record.class_default = false;
                 for entry in &mut record.entries {
                     entry.identity.seed = store.allocation().seed().into();
                 }
@@ -475,10 +477,8 @@ fn binding_checks_each_missing_fact_and_reopen_needs_no_associate() {
         store.dispatch.check_binding("stray"),
         Err(BindingRefusal::NoEntry)
     );
-    assert_eq!(
-        store.dispatch.check_binding("fixture"),
-        Err(BindingRefusal::ClassMissing)
-    );
+    // The harness default is a journaled class, so binding needs no answer.
+    assert_eq!(store.dispatch.check_binding("fixture"), Ok(()));
     block_on(store.answer_class("fixture".into(), ClassAnswer::No)).unwrap();
     assert_eq!(store.dispatch.check_binding("fixture"), Ok(()));
     let replayed = reopen(&store);

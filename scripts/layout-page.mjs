@@ -266,10 +266,8 @@ export async function purchaseSnapshot(c, report, state) {
   for(const [id,text] of Object.entries(baseline.checkboxTerms).filter(([id])=>id.startsWith('tau-provider-'))){
    assert.equal(await c.evaluate(`document.getElementById(${JSON.stringify(id)}).closest('label').innerText.trim()`),text,'exact visible approval checkbox terms');
   }
-  const question='Will this machine serve people you have never met?';
-  c.check(await c.evaluate(`document.querySelector('#tau-provider-approval-form').innerText.includes(${JSON.stringify(question)})`),'class question stays visible at approval');
-  assert.deepEqual(await c.evaluate("[...document.querySelector('#tau-provider-class').options].map(n=>[n.value,n.textContent])"),[['','Choose an answer'],['yes','Yes'],['no','No, only me and people I know'],['not_sure','Not sure']],'all class answers remain available');
-  if(!report.procurement.phase)assert.equal(await c.evaluate("document.querySelector('#tau-provider-class').value"),'','nothing preselected at first approval');
+  c.check(await c.evaluate("!document.querySelector('#tau-provider-approval-form select, [name=provider-audience]')"),'ARC-36a: no class question at a one-machine rental approval');
+  c.check(await c.evaluate("document.querySelector('#tau-provider-class-default').innerText.includes('possibly serving people you do not know')"),'the conservative default is stated at approval');
   if(report.procurement.relay && await c.evaluate("!document.querySelector('#tau-provider-approval-form button').disabled || document.querySelector('#tau-provider-relay').value!==''"))assert.equal(await c.evaluate("document.querySelector('#tau-provider-relay').value"),report.procurement.relay,'recorded relay stays at approval');
   const review = await c.evaluate(`(() => {
    const root=document.querySelector('#tau-provider-selection-view');

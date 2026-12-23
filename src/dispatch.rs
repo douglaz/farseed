@@ -899,6 +899,7 @@ mod tests {
                     entries,
                     monthly_sat: 2000,
                     annual_sat: 24000,
+                    class_default: false,
                 }),
             )
             .unwrap();

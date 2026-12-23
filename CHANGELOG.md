@@ -22,6 +22,9 @@ what an earlier 1.x build wrote.
   otherwise the edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
+- Setup and a one-machine rental no longer ask who will use the server. Each machine starts as
+  possibly serving people you do not know, recorded as that default rather than as your answer,
+  so it holds no spendable keys and is bound on its own. An answer you gave earlier is kept.
 
 ### Changed
 
@@ -48,12 +51,13 @@ what an earlier 1.x build wrote.
   **Show devices** still reads a link to a regular file, as 1.0.0 did; a link to anything else,
   or to nothing, is refused. It also reads the file when `~/.ssh` can be searched but not listed,
   as 1.0.0 did; edits need to list and lock it, and refuse.
-- The vault journal is format 6. This build reads formats 2, 4 and 5 and appends format 6 records
-  when it next saves, so 1.0.0 then refuses the vault unchanged with "This vault was saved by a
-  newer version of Farseed". Format 6 carries the records 1.0.0 cannot read: a paid pass purchase,
-  a rental approval with its profile revision, a target brought back by Restore under that
-  revision, the proof that a machine order failed before it was sent, a server class chosen by
-  default, and server deletion records. See `docs/upgrade.md`.
+- The vault journal has a format 6 for the records 1.0.0 cannot read: a relay pass purchase,
+  renewal or rollover, a cancelled unpaid order, a rental approval with its profile revision, a
+  target brought back by Restore under that revision, a machine order's create record and the
+  proof that it failed before it was sent, a server class chosen by default, and server deletion
+  records. This build reads formats 2, 4, 5 and 6 and writes every other record as format 5. Once
+  a vault holds a format 6 record, 1.0.0 refuses it unchanged with "This vault was saved by a newer
+  version of Farseed". See `docs/upgrade.md`.
 - Going back to 1.0.0 resumes any removal 1.0.0 saved for later that is still pending, and it
   removes every Farseed line under that label on that server, including a device enrolled there
   under the same name since. See `docs/upgrade.md`.

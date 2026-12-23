@@ -269,21 +269,13 @@
 <form id="tau-provider-approval-form">
 <details id="m2-purchase-technical"><summary>Technical details &amp; relay access</summary>
 <details id="tau-provider-relay-fold" data-fold-key='["purchase-review-relay"]' hidden><summary>Relay public key</summary></details>
-<p id="tau-provider-relay-guidance">Registering the machine SSH public key with the provider does not enroll the relay. Before configuration, copy the separate relay public key and ask your relay operator to enroll it. You still need published pins and approvals for the goal, class, access and installation declaration.</p>
+<p id="tau-provider-relay-guidance">Registering the machine SSH public key with the provider does not enroll the relay. Before configuration, copy the separate relay public key and ask your relay operator to enroll it. You still need published pins and approvals for the goal, access and installation declaration.</p>
 <p id="tau-provider-relay-field"><label>Relay URL (wss://, ending in /) <input id="tau-provider-relay" type="url" required autocomplete="off"></label></p>
 </details>
 <p><label>Machine name <input id="tau-provider-machine" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></label></p>
 <small class="hint">Letters, digits, - and _</small>
 
-<fieldset class="audience"><legend>Will strangers use this server?</legend>
-<div class="segments">
-<label><input type="radio" name="provider-audience" value="no">No — just me</label>
-<label><input type="radio" name="provider-audience" value="not_sure">Yes or not sure</label>
-</div>
-<label class="sr-only">Server audience <select id="tau-provider-class" required><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No, only me and people I know</option><option value="not_sure">Not sure</option></select></label>
-<small>Yes or not sure keeps spendable keys off the server and binds it on its own.</small>
-<p class="step-error" role="status"></p>
-</fieldset>
+<p id="tau-provider-class-default">This server starts as possibly serving people you do not know, so it holds no spendable keys and is bound on its own. Farseed asks about this only if a later request needs something else.</p>
 <p><label><input id="tau-provider-approve-charge" type="checkbox" required>I approve buying this machine exactly as shown above: its offer, region, system image, resources and recurring charge.</label></p>
 <p><label><input id="tau-provider-approve-access" type="checkbox" required>I let Farseed's AI log in to this machine whenever it needs to, now and later, as the image's login user, and run whole scripts on it as administrator without a password (sudo -n).</label></p>
 <p id="tau-provider-approval-unpaid" class="hint">One invoice per purchase. If it expires unpaid, the purchase stays open until the provider deletes the machine (about an hour after ordering); then use Close purchase.</p>

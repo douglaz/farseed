@@ -32,7 +32,8 @@ Each capability has its own conformance rows. The [earlier uptake inventory](../
 records the contracts reviewed at `9086166`.
 
 The ad-hoc profile is revision 4. It distinguishes the conservative default from an explicit
-answer to the signed class question. The existing setup path still records an explicit answer.
+answer to the signed class question. Setup and rental approvals journal the multi-tenant default
+with harness-default provenance and ask no question (`ARC-36a`).
 Previously recorded profile revisions replay as written. New rental approvals record the profile
 revision. Approvals predating that field keep revision 3 during replay and handoff. The
 [same-session recovery](../same-session-resume.md) guide describes the implemented paths.
@@ -1859,7 +1860,16 @@ Answering checks issuance read-only and consumes no further index. Refusal journ
 Failed appends apply neither entries nor indices and latch the store. A landed move that
 reports failure replays as approved, with both indices consumed.
 
-The page then asks each machine's class with nothing preselected. The three explicit button
+The approval itself journals each machine's class as `multi_tenant` with harness-default
+provenance (`class_default` on the approval record, `class_provenance: "harness_default"` in the
+report), so binding needs no answer and no question is shown (`ARC-36a`). A default is not an
+answer: the report's `answer` stays null. A rental approval with no `class_answer` does the same,
+and the page sends none. No request before binding needs a less restrictive class in this build,
+so the question path opens only on the application inference key's card (the one exception).
+Before binding, an explicit operator answer may still replace the default and is kept on replay;
+once the machine has been bound under the default, an answer is refused and journals nothing.
+Approvals journaled before this rule carry no class, and for them the page still asks each
+machine's class with nothing preselected. The three explicit button
 acts are Yes, No, only me and people I know, and Not sure. Yes and Not sure journal
 `multi_tenant`; No journals `single_purpose`. No control is checked, selected, autofocused or
 an implicit form default, and no draft survives lock or reload. Each entry's access model is

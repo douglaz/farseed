@@ -129,7 +129,8 @@ mod tests {
                 identity,
                 access: Some(Access::ad_hoc()),
             };
-            d.apply_restored_machine(approved, ClassAnswer::No).unwrap();
+            d.apply_restored_machine(approved, Some(ClassAnswer::No))
+                .unwrap();
         }
         d
     }

@@ -172,6 +172,11 @@ pub struct SetupApproval {
     pub entries: Vec<ApprovedEntry>,
     pub monthly_sat: u64,
     pub annual_sat: u64,
+    /// `ARC-36a`: every entry is admitted as multi-tenant by the harness default, journaled with
+    /// the approval and so before binding. Approvals from before this rule omit it and leave the
+    /// class for the operator's answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub class_default: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -180,6 +185,13 @@ pub enum SetupRecord {
     Class(ClassRecord),
     Access(AccessRecord),
     Requirements(Box<crate::declaration::ApprovalRecord>),
+}
+impl ApprovedMachine {
+    /// The class came from the harness's conservative default, not an operator's answer
+    /// (`ARC-36a`). A default is never an answer.
+    pub fn harness_default(&self) -> bool {
+        self.answer.is_none() && self.class == Some(MachineClass::MultiTenant)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovedMachine {
@@ -205,11 +217,13 @@ impl Dispatch {
             .or(self.setup_approval)
     }
     /// PoC machines have individual approvals with their own cost terms.
+    /// `answer` is the operator's explicit class answer; `None` admits the machine under the
+    /// harness's conservative multi-tenant default (`ARC-36a`).
     pub(crate) fn apply_poc_machine(
         &mut self,
         allocation: &mut Metadata,
         approved: ApprovedEntry,
-        answer: ClassAnswer,
+        answer: Option<ClassAnswer>,
     ) -> Result<(), String> {
         self.check_poc_machine(&approved)?;
         allocation
@@ -223,7 +237,7 @@ impl Dispatch {
     pub(crate) fn apply_restored_machine(
         &mut self,
         approved: ApprovedEntry,
-        answer: ClassAnswer,
+        answer: Option<ClassAnswer>,
     ) -> Result<(), String> {
         self.check_poc_machine(&approved)?;
         self.enter_poc_machine(approved, answer);
@@ -241,7 +255,7 @@ impl Dispatch {
             .ok_or("setup access missing")?
             .validate()
     }
-    fn enter_poc_machine(&mut self, approved: ApprovedEntry, answer: ClassAnswer) {
+    fn enter_poc_machine(&mut self, approved: ApprovedEntry, answer: Option<ClassAnswer>) {
         let name = approved.entry.machine.clone();
         self.associations.push(Association {
             target: Target::AllocationIndex(approved.identity.index),
@@ -252,8 +266,8 @@ impl Dispatch {
             name,
             ApprovedMachine {
                 approved,
-                answer: Some(answer),
-                class: Some(answer.class()),
+                answer,
+                class: Some(answer.map_or(MachineClass::MultiTenant, ClassAnswer::class)),
                 declaration: None,
                 requirements: Vec::new(),
             },
@@ -369,7 +383,7 @@ impl Dispatch {
                         ApprovedMachine {
                             approved: approved.clone(),
                             answer: None,
-                            class: None,
+                            class: approval.class_default.then_some(MachineClass::MultiTenant),
                             declaration: None,
                             requirements: Vec::new(),
                         },
@@ -386,7 +400,9 @@ impl Dispatch {
                     .approved_entries
                     .get_mut(&record.machine)
                     .ok_or("class names no approved entry")?;
-                if machine.class.is_some() {
+                // An explicit answer may replace the harness default during initial admission;
+                // the store refuses it once the machine has been bound.
+                if machine.class.is_some() && !machine.harness_default() {
                     return Err("class already answered".into());
                 }
                 if record.class != record.answer.class() {
@@ -475,10 +491,17 @@ impl Dispatch {
     }
 
     fn setup_row(m: &ApprovedMachine) -> serde_json::Value {
+        let provenance = m.class.map(|_| {
+            if m.harness_default() {
+                "harness_default"
+            } else {
+                "operator_answer"
+            }
+        });
         serde_json::json!({
             "entry": m.approved.entry, "family": m.approved.identity.family, "index": m.approved.identity.index,
-            "answer": m.answer, "class": m.class, "access": m.approved.access,
-            "declaration": m.declaration,
+            "answer": m.answer, "class": m.class, "class_provenance": provenance,
+            "access": m.approved.access, "declaration": m.declaration,
         })
     }
 

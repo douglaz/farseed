@@ -1597,6 +1597,9 @@ const renderSetup = (store) => {
         controls.append(button);
       }
       section.append(controls);
+    } else if (machine.class_provenance === 'harness_default') {
+      // ARC-36a: the conservative default needs no question; it is not an operator answer.
+      paragraph(section, 'This machine is treated as possibly serving people you do not know, so it holds no spendable keys and is bound on its own.');
     } else {
       paragraph(section, machine.answer === 'no' ? 'This machine is for you and people you know.' : 'This machine may serve people you do not know.');
     }
@@ -4533,7 +4536,6 @@ const renderProvider = (store, enabled) => {
     $('provider-image').replaceChildren(new Option('Choose a fetched image', ''));
     $('provider-machine').value = '';
     providerMachineTyped = false;
-    $('provider-class').value = '';
   }
   if ((!purchase.phase || purchase.phase === 'handed_off') && store.state === 'unlocked' &&
       !$('provider-machine').value && !providerMachineTyped) {
@@ -4581,7 +4583,6 @@ const renderProvider = (store, enabled) => {
     $('pass-mode').value = project ? 'publisher' : saved === purchase.relay ? 'direct' : 'manual';
     $('provider-machine').value = purchase.machine;
     $('provider-relay').value = purchase.relay;
-    $('provider-class').value = purchase.class_answer;
   } else if (relayDraft) {
     $('pass-mode').value = relayDraft.mode;
     $('provider-relay').value = relayDraft.url;
@@ -4822,7 +4823,7 @@ const renderProvider = (store, enabled) => {
   orderBlocked = !enabled || (Boolean(purchase.phase) && !renewal && purchase.phase !== 'handed_off') || providerSelectionDirty || !purchase.selection;
   for (const control of $('provider-approval-form').elements) control.disabled = orderBlocked;
   if (renewal) {
-    for (const name of ['provider-machine', 'provider-relay', 'provider-class']) $(name).disabled = true;
+    for (const name of ['provider-machine', 'provider-relay']) $(name).disabled = true;
   }
   providerCloseState = {purchase, enabled};
   updateProviderClose();
@@ -4885,7 +4886,7 @@ $('provider-approval-form').addEventListener('submit', event => {
   }
   if (projectPass()) projectChosen = true;
   workspace.approvePurchase($('provider-machine').value);
-  providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: renewalRelay ?? passUrl(), class_answer: $('provider-class').value, approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
+  providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: renewalRelay ?? passUrl(), ...(renewalRelay && purchase?.class_answer ? {class_answer: purchase.class_answer} : {}), approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
 });
 $('provider-email-form').addEventListener('submit', event => {
   event.preventDefault();

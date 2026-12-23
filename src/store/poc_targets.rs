@@ -14,7 +14,8 @@ pub(crate) struct Record {
     target: TargetRecord,
     machine_identity: Identity,
     relay_identity: Identity,
-    class_answer: ClassAnswer,
+    /// The operator's explicit answer; `None` is the harness's multi-tenant default (`ARC-36a`).
+    class_answer: Option<ClassAnswer>,
     access: Access,
     #[serde(default)]
     pub(super) application_inference_keys: Vec<super::ai_keys::MachineKey>,
@@ -67,7 +68,7 @@ impl Record {
             target,
             machine_identity,
             relay_identity,
-            class_answer,
+            class_answer: Some(class_answer),
             access: Access::ad_hoc(),
             application_inference_keys: Vec::new(),
             key_card_class: None,
@@ -94,8 +95,14 @@ impl Record {
     }
 
     /// What the exported server list names: the target, its machine identity and class answer.
+    /// The list carries the class, not its provenance (`STA-16`): a harness default is listed as
+    /// "not sure", which is the same multi-tenant class.
     pub(super) fn listed(&self) -> (&TargetRecord, &Identity, ClassAnswer) {
-        (&self.target, &self.machine_identity, self.class_answer)
+        (
+            &self.target,
+            &self.machine_identity,
+            self.class_answer.unwrap_or(ClassAnswer::NotSure),
+        )
     }
 
     /// A re-pair's new connection; the identity, class and keys stay.
@@ -106,7 +113,8 @@ impl Record {
     /// Whether 1.0 cannot read this record: it has no harness-default class, and it admits a
     /// `restored` target under its own profile revision alone.
     pub(super) fn needs_newer_journal(&self, restored: bool) -> bool {
-        restored && self.access.revision > crate::dispatch::LEGACY_AD_HOC_REVISION
+        self.class_answer.is_none()
+            || restored && self.access.revision > crate::dispatch::LEGACY_AD_HOC_REVISION
     }
 
     pub(super) fn uses_relay_identity(&self, identity: &Identity) -> bool {
@@ -154,7 +162,7 @@ impl<S: Storage> Store<S> {
             .poc_targets
             .get_mut(machine)
             .expect("validated machine");
-        record.class_answer = ClassAnswer::No;
+        record.class_answer = Some(ClassAnswer::No);
         record.key_card_class = Some(KeyCardClass {
             class: crate::dispatch::MachineClass::SinglePurpose,
             provenance: "operator answer on the key card".into(),
@@ -494,7 +502,7 @@ impl<S: Storage> Store<S> {
             target: enrollment.target,
             machine_identity,
             relay_identity,
-            class_answer: enrollment.class_answer,
+            class_answer: Some(enrollment.class_answer),
             access: Access::ad_hoc(),
             application_inference_keys: Vec::new(),
             key_card_class: None,
@@ -705,7 +713,7 @@ impl<S: Storage> Store<S> {
         target: TargetRecord,
         identity: Identity,
         relay_identity: Identity,
-        class_answer: ClassAnswer,
+        class_answer: Option<ClassAnswer>,
         access: Access,
     ) -> Record {
         Record {

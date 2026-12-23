@@ -454,13 +454,57 @@ fn approve(s: &mut Store<MemoryStorage>, api: &mut Fixture) {
             origin: s.procurement_origin().into(),
             machine: "machine-a".into(),
             relay: "wss://relay.invalid/".into(),
-            class_answer: ClassAnswer::No,
+            class_answer: Some(ClassAnswer::No),
             approve_charge: true,
             approve_maintained_access: true,
         },
     ))
     .unwrap();
 }
+#[test]
+fn provisioning_rental_journals_the_harness_default_class_without_a_question() {
+    // `ARC-36a`: the page sends no class answer; the approval journals the conservative class.
+    let approval: Approval = serde_json::from_value(json!({
+        "origin": FIXTURE_ORIGIN, "machine": "machine-a", "relay": "wss://relay.invalid/",
+        "approve_charge": true, "approve_maintained_access": true,
+    }))
+    .unwrap();
+    assert_eq!(approval.class_answer, None);
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    block_on(s.procurement_select(
+        &mut api,
+        Choice {
+            offer_id: 1,
+            image_id: 3,
+            resources: None,
+        },
+    ))
+    .unwrap();
+    block_on(s.procurement_approve(&mut api, approval)).unwrap();
+    let machine = &s.dispatch.approved_entries["machine-a"];
+    assert!(machine.harness_default(), "{machine:?}");
+    assert_eq!(s.dispatch.check_binding("machine-a"), Ok(()));
+    let reopened = reopen(&s);
+    let machine = &reopened.dispatch.approved_entries["machine-a"];
+    assert!(
+        machine.harness_default(),
+        "replay keeps the default provenance"
+    );
+    assert_eq!(
+        machine.class,
+        Some(crate::dispatch::MachineClass::MultiTenant)
+    );
+    // An explicit answer is kept as the operator's, on replay too.
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    approve(&mut s, &mut api);
+    let reopened = reopen(&s);
+    let machine = &reopened.dispatch.approved_entries["machine-a"];
+    assert_eq!(machine.answer, Some(ClassAnswer::No));
+    assert!(!machine.harness_default());
+}
+
 fn issue_invoice(s: &mut Store<MemoryStorage>, api: &mut Fixture) -> Result<(), String> {
     if s.procurement.as_ref().is_none_or(|p| p.billing.is_none()) {
         let result = block_on(s.procurement_resume(api, false));
@@ -1328,7 +1372,7 @@ fn approval() -> Approval {
         origin: FIXTURE_ORIGIN.into(),
         machine: "machine-a".into(),
         relay: "wss://relay.invalid/".into(),
-        class_answer: ClassAnswer::No,
+        class_answer: Some(ClassAnswer::No),
         approve_charge: true,
         approve_maintained_access: true,
     }

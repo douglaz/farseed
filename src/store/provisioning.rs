@@ -147,7 +147,9 @@ pub struct Purchase {
     pub machine: String,
     pub identity: Identity,
     pub relay_identity: Identity,
-    pub class_answer: ClassAnswer,
+    /// The operator's explicit answer; `None` is the harness's multi-tenant default, journaled
+    /// with the approval before binding (`ARC-36a`).
+    pub class_answer: Option<ClassAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile_revision: Option<u32>,
     pub account: String,
@@ -214,7 +216,7 @@ impl Purchase {
     /// Whether this approval has a member 1.0 does not: its profile revision or a harness-default
     /// class.
     pub(super) fn needs_newer_journal(&self) -> bool {
-        self.profile_revision.is_some()
+        self.profile_revision.is_some() || self.class_answer.is_none()
     }
 
     pub(super) fn access(&self) -> Access {
@@ -671,7 +673,9 @@ pub(crate) struct Approval {
     pub origin: String,
     pub machine: String,
     pub relay: String,
-    pub class_answer: ClassAnswer,
+    /// Absent or null: the conservative default, with no classification question (`ARC-36a`).
+    #[serde(default)]
+    pub class_answer: Option<ClassAnswer>,
     pub approve_charge: bool,
     pub approve_maintained_access: bool,
 }
@@ -2498,7 +2502,7 @@ impl<S: Storage> Store<S> {
                 .get_mut(&purchase.machine)
                 .ok_or(REFUSED)?;
             if old.approved.identity != purchase.identity
-                || old.answer != Some(purchase.class_answer)
+                || old.answer != purchase.class_answer
                 || old.approved.access != approved.access
             {
                 return Err(REFUSED.into());

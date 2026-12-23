@@ -692,7 +692,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     } else if (purchaseOpen()) showServer(purchase().machine);
     else {
       catalogueRequested = false;
-      tau('provider-class').value = '';
       go('rent-server');
     }
   }
@@ -1077,7 +1076,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (![pairRelay, pairTarget].includes(event.target)) id('m4-pair-next').click();
     }
   });
-  const syncAudiences = ['poc', 'provider'].map(prefix => {
+  const syncAudiences = ['poc'].map(prefix => {
     const select = tau(prefix + '-class');
     const form = prefix === 'poc' ? pairingForm : tau('provider-approval-form');
     const radios = [...document.querySelectorAll(`[name="${prefix}-audience"]`)];

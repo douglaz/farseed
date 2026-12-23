@@ -162,7 +162,7 @@ fn poc_timed_rereads_for_two_unreachable_machines_build_no_full_report() {
                 target,
                 machine_identity,
                 relay_identity.clone(),
-                crate::dispatch::ClassAnswer::No,
+                Some(crate::dispatch::ClassAnswer::No),
                 crate::dispatch::Access::ad_hoc(),
             ),
         );

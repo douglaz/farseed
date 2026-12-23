@@ -111,10 +111,10 @@ try {
   const providerTap = async selector => { await delay(1100); await tap(selector); };
   await providerTap('#tau-provider-selection-form button[type=submit]');
   await screen('rent-confirm');
-  assert.equal(await evaluate("document.querySelector('[name=provider-audience]:checked')"), null);
+  // ARC-36a: a one-machine rental asks no class question; the conservative default is stated.
+  assert.equal(await evaluate("document.querySelector('#tau-provider-approval-form select, [name=provider-audience]')"), null);
+  assert.equal(await evaluate("document.querySelector('#tau-provider-class-default').hidden"), false);
   await enter('#tau-provider-machine', 'machine-a');
-  await tap('[name=provider-audience][value=no]');
-  assert.equal(await evaluate("document.querySelector('#tau-provider-class').value"), 'no');
   await tap('#tau-provider-approve-charge');
   await tap('#tau-provider-approve-access');
   await providerTap('#tau-provider-approval-form button[type=submit]');

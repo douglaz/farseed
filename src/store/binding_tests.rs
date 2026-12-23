@@ -44,9 +44,33 @@ fn binding_act_requires_an_approved_entry() {
 
 #[test]
 fn binding_act_requires_journaled_class() {
+    // An approval from before `ARC-36a` journaled no class: the operator's answer is still owed.
+    let source = approved();
+    let approval = source
+        .dispatch
+        .approved_entries
+        .values()
+        .map(|m| m.approved.clone())
+        .collect::<Vec<_>>();
     let mut store = fresh();
     block_on(store.seed_backup(allocation::Completion::Skipped)).unwrap();
-    block_on(store.approve_setup(fixture_setup())).unwrap();
+    let approval = approval
+        .into_iter()
+        .map(|mut a| {
+            a.identity.seed = store.allocation().seed().into();
+            a
+        })
+        .collect();
+    block_on(
+        store.commit(&Event::Setup(SetupRecord::Approval(SetupApproval {
+            entries: approval,
+            monthly_sat: 3000,
+            annual_sat: 36000,
+            class_default: false,
+        }))),
+    )
+    .unwrap();
+    let mut store = reopen(&store);
     let files = store.storage.files();
     assert_eq!(
         block_on(store.admit_fixture("fixture")),
@@ -54,6 +78,50 @@ fn binding_act_requires_journaled_class() {
     );
     assert_eq!(store.storage.files(), files);
     assert!(store.sessions().is_empty());
+}
+
+#[test]
+fn setup_journals_the_harness_default_before_binding_and_closes_the_question_after() {
+    let mut store = fresh();
+    block_on(store.seed_backup(allocation::Completion::Skipped)).unwrap();
+    block_on(store.approve_setup(fixture_setup())).unwrap();
+    // `ARC-36a`: no question; the approval itself carries the conservative class.
+    for m in store.dispatch.approved_entries.values() {
+        assert!(m.harness_default(), "{m:?}");
+    }
+    let replayed = reopen(&store);
+    assert!(
+        replayed
+            .dispatch
+            .approved_entries
+            .values()
+            .all(ApprovedMachine::harness_default)
+    );
+    let row = &replayed.dispatch.setup_view()[0];
+    assert_eq!(row["class"], "multi_tenant");
+    assert_eq!(row["class_provenance"], "harness_default");
+    assert!(
+        row["answer"].is_null(),
+        "a default is not an operator answer"
+    );
+    block_on(store.admit_fixture("fixture")).unwrap();
+    let files = store.storage.files();
+    assert_eq!(
+        block_on(store.answer_class("fixture".into(), ClassAnswer::No)),
+        Err(crate::store::CLASS_BOUND.into())
+    );
+    assert_eq!(store.storage.files(), files, "the refusal journals nothing");
+    assert!(store.dispatch.approved_entries["fixture"].harness_default());
+    // Before binding, an explicit answer replaces the default and replay keeps it.
+    block_on(store.answer_class("fixture-other".into(), ClassAnswer::No)).unwrap();
+    let replayed = reopen(&store);
+    let other = &replayed.dispatch.approved_entries["fixture-other"];
+    assert_eq!(other.answer, Some(ClassAnswer::No));
+    assert_eq!(other.class, Some(MachineClass::SinglePurpose));
+    assert_eq!(
+        replayed.dispatch.setup_view()[1]["class_provenance"],
+        "operator_answer"
+    );
 }
 
 #[test]
@@ -80,6 +148,7 @@ fn binding_act_requires_journaled_access() {
             entries: approval,
             monthly_sat: 3000,
             annual_sat: 36000,
+            class_default: false,
         }))),
     )
     .unwrap();

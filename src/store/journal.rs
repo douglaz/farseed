@@ -41,6 +41,7 @@ fn version_of(event: &Event) -> u64 {
             allocation::Event::Restore(metadata) => metadata.needs_newer_journal(),
             _ => false,
         },
+        Event::Setup(crate::dispatch::SetupRecord::Approval(approval)) => approval.class_default,
         Event::PocTarget(target) => target.needs_newer_journal(false),
         Event::PocRestoredTarget(target) => target.needs_newer_journal(true),
         _ => false,

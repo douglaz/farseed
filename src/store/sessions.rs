@@ -97,7 +97,7 @@ impl<S: Storage> Store<S> {
             self.dispatch.apply_poc_machine(
                 &mut allocation,
                 approved,
-                crate::dispatch::ClassAnswer::No,
+                Some(crate::dispatch::ClassAnswer::No),
             )?;
             self.allocation = Some(allocation);
         }

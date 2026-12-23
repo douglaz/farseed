@@ -178,6 +178,9 @@ pub mod utility;
 
 /// The directory the store owns in the origin-private file system.
 pub const DIRECTORY: &str = "tau-web-store";
+/// `ARC-36a`: a machine bound under the harness default keeps it; the question path is closed.
+pub const CLASS_BOUND: &str = "This server was set up as possibly serving people you do not know, \
+and it has already been used that way, so its class cannot be relaxed now.";
 /// The envelope's file name.
 pub const ENVELOPE: &str = "envelope.json";
 /// The one staging name, which is never a record name or the envelope's.
@@ -957,6 +960,7 @@ impl<S: Storage> Store<S> {
             entries: approved,
             monthly_sat,
             annual_sat,
+            class_default: true,
         };
         self.setup_record(SetupRecord::Approval(approval.clone()))
             .await?;
@@ -971,6 +975,19 @@ impl<S: Storage> Store<S> {
         self.allocation()
             .issue(Family::Machines)
             .map_err(|e| e.to_string())?;
+        // `ARC-36a`: once bound under the harness default, the question path is closed.
+        if self
+            .dispatch
+            .approved_entries
+            .get(&machine)
+            .is_some_and(crate::dispatch::ApprovedMachine::harness_default)
+            && self
+                .exposure_ledger
+                .iter()
+                .any(|e| e.bound_set.iter().any(|b| b.machine == machine))
+        {
+            return Err(CLASS_BOUND.into());
+        }
         self.setup_record(crate::dispatch::SetupRecord::Class(
             crate::dispatch::ClassRecord {
                 machine,
@@ -1752,7 +1769,9 @@ impl<S: Storage> Store<S> {
     /// Authenticated preapproved fixture history for tests of later dispatch boundaries.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn fixture_requirements(&mut self, machine: &str) {
-        if self.dispatch.approved_entries[machine].class.is_none() {
+        // Fixtures declare single-purpose machines, so they answer over the harness default.
+        let entry = &self.dispatch.approved_entries[machine];
+        if entry.class.is_none() || entry.harness_default() {
             block_on(self.answer_class(machine.into(), crate::dispatch::ClassAnswer::No)).unwrap();
         }
         block_on(

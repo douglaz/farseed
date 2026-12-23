@@ -223,7 +223,6 @@ try {
   await providerTap('#tau-provider-selection-form button[type=submit]');
   await b.page.screen('rent-confirm');
   await b.enter('#tau-provider-machine', 'machine-v');
-  await b.page.tap('[name=provider-audience][value=no]');
   await b.page.tap('#tau-provider-approve-charge');
   await b.page.tap('#tau-provider-approve-access');
   await providerTap('#tau-provider-approval-form button[type=submit]');
