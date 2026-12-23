@@ -396,10 +396,13 @@ impl<S: Storage> Store<S> {
         let mut next = self.reinstall.clone();
         next.apply(self.next, &record)?;
         let mut dispatch = self.measured_dispatch_copy();
+        let mut pins = None;
         if let Record::Dispatch { intent, .. } = &record {
             dispatch.operation_intent(self.next, intent.as_ref().clone())?;
+            pins = Some(self.pins_reinstalling(intent)?);
         }
         self.commit(&Event::DedicatedReinstall(record)).await?;
+        self.pins = pins.unwrap_or_else(|| self.pins.clone());
         self.reinstall = next;
         self.dispatch = dispatch;
         Ok(())
@@ -417,9 +420,20 @@ impl<S: Storage> Store<S> {
         }
         self.reinstall.apply(n, record)?;
         if let Record::Dispatch { intent, .. } = record {
+            self.pins = self.pins_reinstalling(intent)?;
             self.dispatch.operation_intent(n, intent.as_ref().clone())?;
         }
         Ok(())
+    }
+    /// The host pins once the approved destructive reset leaves: the old installation's pin holds
+    /// no longer.
+    fn pins_reinstalling(&self, intent: &OperationIntent) -> Result<crate::pins::Book, String> {
+        let Resource::Entry(entry) = &intent.resource else {
+            return Err("dedicated reset resource".into());
+        };
+        let approved = self.dispatch.approved_entries.get(entry);
+        let approved = approved.ok_or("dedicated reset names no approved entry")?;
+        self.pins.reinstalling(entry, &approved.approved.identity)
     }
     pub fn reinstall_approvals(&self) -> Value {
         self.reinstall_view(true).into()

@@ -199,6 +199,10 @@ impl StoredPins {
     }
 }
 
+/// A saved target whose pin no longer answers for its machine: it was reinstalled since.
+const RETIRED_PIN: &str =
+    "This server was reinstalled, so its saved host key no longer applies. Pair it again.";
+
 pub fn resolve<S: crate::store::Storage>(
     store: &crate::store::Store<S>,
     machine: &str,
@@ -225,6 +229,13 @@ pub fn resolve<S: crate::store::Storage>(
         return Err(unavailable.into());
     }
     let pins = StoredPins::from_record(record)?;
+    if store
+        .host_pins()
+        .check(machine, crate::pins::System::Installed, &record.pin)
+        .is_err()
+    {
+        return Err(RETIRED_PIN.into());
+    }
     let target = Target {
         machine: record.machine.clone(),
         relay: record.relay.clone(),

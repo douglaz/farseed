@@ -1248,6 +1248,33 @@ fn base32_number(words: &[u8]) -> Option<u64> {
     })
 }
 
+/// The published fingerprints in Ed25519, RSA and ECDSA order. A family that is missing, repeated
+/// or does not match its own key blob is left out, which leaves the set incomplete.
+pub fn published_keys(vm: &Value) -> Vec<String> {
+    let published = vm["host_ssh_keys"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256"]
+        .iter()
+        .filter_map(|family| {
+            let mut keys = published.iter().filter(|key| key["key_type"] == *family);
+            let key = keys.next()?;
+            let blob = STANDARD.decode(key["public_key"].as_str()?).ok()?;
+            let name = blob.get(4..4 + family.len())?;
+            let digest = Sha256::digest(&blob);
+            let fingerprint = format!(
+                "SHA256:{}",
+                base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest)
+            );
+            (keys.next().is_none()
+                && blob[..4] == (family.len() as u32).to_be_bytes()
+                && name == family.as_bytes()
+                && key["fingerprint_sha256"] == fingerprint)
+                .then_some(fingerprint)
+        })
+        .collect()
+}
+
 /// Support Ed25519 first, which the existing SSH client also negotiates first.
 pub fn published_pin(vm: &Value) -> Result<(Value, String), String> {
     let mut supported = Vec::new();

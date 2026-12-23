@@ -112,6 +112,10 @@ impl Record {
         )
     }
 
+    pub(super) fn machine_identity(&self) -> &Identity {
+        &self.machine_identity
+    }
+
     /// A re-pair's new connection; the identity, class and keys stay.
     pub(super) fn replace_target(&mut self, target: TargetRecord) {
         self.target = target;
@@ -221,6 +225,9 @@ impl<S: Storage> Store<S> {
             .poc_targets
             .get_mut(machine)
             .ok_or("missing fixture target")?;
+        self.pins = self
+            .pins
+            .paired(machine, &record.machine_identity, &target.pin)?;
         Ok(std::mem::replace(&mut record.target, target))
     }
 
@@ -571,19 +578,29 @@ impl<S: Storage> Store<S> {
             key_card_class: None,
         };
         let (mut dispatch, allocation) = self.poc_projections(&record)?;
+        let pins = self.pins_with(&record)?;
         let number = self.commit(&Event::PocTarget(record.clone())).await?;
         dispatch
             .poc_approvals
             .insert(record.target.machine.clone(), number);
         self.dispatch = dispatch;
         self.allocation = Some(allocation);
+        self.pins = pins;
         self.poc_targets
             .insert(record.target.machine.clone(), record);
         Ok(())
     }
 
+    /// The host pins with this target's own pin held for its machine.
+    fn pins_with(&self, record: &Record) -> Result<crate::pins::Book, String> {
+        let target = &record.target;
+        self.pins
+            .paired(&target.machine, &record.machine_identity, &target.pin)
+    }
+
     pub(super) fn replay_poc_target(&mut self, number: u64, record: &Record) -> Result<(), String> {
         let (mut dispatch, allocation) = self.poc_projections(record)?;
+        self.pins = self.pins_with(record)?;
         if !self.poc_targets.contains_key(&record.target.machine) {
             if self
                 .procurement
@@ -639,6 +656,7 @@ impl<S: Storage> Store<S> {
         if eligible_pass(self.allocation()) != Some(&record.relay_identity) {
             return Err("a restored target names another relay pass".into());
         }
+        self.pins = self.pins_with(record)?;
         self.dispatch
             .apply_restored_machine(record.approved(), record.class_answer)?;
         self.dispatch.poc_approvals.insert(machine.clone(), number);

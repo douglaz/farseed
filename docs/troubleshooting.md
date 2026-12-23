@@ -142,11 +142,21 @@ The server answered with a different identity. If you reinstalled it, it has new
 
 **Next step:** Pair again. Run the pairing command on the server’s own console and compare the fingerprints. Nothing trusts a new identity without that.
 
-Details: Host key mismatch: the Ed25519 host key presented in the SSH key exchange is not the pinned fingerprint. Nothing was sent.
+Details: Host key mismatch: the host key presented in the SSH key exchange is not one pinned for this server. Nothing was sent.
 
 Shown for: refusals `host-key`, trial `host_key`, health `host_key`.
 
 Lab fault: host key changed.
+
+## Your server restarted into its new system.
+
+It answered with the identity its reinstall was expected to give it, so this connection to the old system ended.
+
+**Next step:** Resume. Resume connects to the new system.
+
+Details: Refusal "reset-landed": the host key presented is the one the reset was expected to produce. That is recorded.
+
+Shown for: refusals `reset-landed`.
 
 ## Your server did not accept this phone’s key.
 
@@ -166,7 +176,7 @@ The key for this server was not made on this phone, or the vault was opened some
 
 **Next step:** Copy the command again.
 
-Details: No pin or no SSH client key or relay key: refused before the relay was contacted.
+Details: No pin or no SSH client key or relay key: refused before any sign-in to the server.
 
 Shown for: refusals `no-pin`, refusals `no-credentials`, trial `keys`.
 

@@ -2361,11 +2361,26 @@ impl<S: Storage> Store<S> {
                     return Err(REFUSED.into());
                 }
                 target.validate()?;
+                self.pins_handed_off(&p, target)?;
                 p.target = Some(target.clone());
                 p.publication = Some(publication.clone());
             }
         }
         Ok(p)
+    }
+    /// The host pins once a rental is handed off on the set its status published.
+    fn pins_handed_off(
+        &self,
+        p: &Purchase,
+        target: &TargetRecord,
+    ) -> Result<crate::pins::Book, String> {
+        let vm = p.vm.as_ref().ok_or(REFUSED)?;
+        self.pins.handed_off(
+            &p.machine,
+            &p.identity,
+            p.vendor.published_keys(vm),
+            &target.pin,
+        )
     }
     fn apply_procurement(
         &mut self,
@@ -2408,6 +2423,7 @@ impl<S: Storage> Store<S> {
             Record::InvoiceRecoveryBlocked(_) | Record::CreateResent { .. } => {
                 self.procurement_recovery.stop = None
             }
+            Record::Handoff { target, .. } => self.pins = self.pins_handed_off(&p, target)?,
             _ => (),
         }
         if matches!(record, Record::Approved(_) | Record::Reapproved { .. }) {

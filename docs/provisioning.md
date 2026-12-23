@@ -349,5 +349,8 @@ A fresh served store has no fixture setup offer. Tests retain the offer; already
 machine, session, goal and End controls remain visible.
 
 
-The PoC pin route supports Ed25519 only. CHN-R7 calls for the complete published
-Ed25519/RSA/ECDSA set; this is a named PoC departure, with no specification-conformance claim.
+A rental whose provider published one valid Ed25519, RSA and ECDSA key each is held to that whole set
+(CHN-R7): the server may answer with any of the three. The saved server still names its Ed25519 key,
+and purchase still needs one. When a family is missing, repeated or does not match its
+fingerprint, the server is held to the Ed25519 key alone. That is a named departure from CHN-R7, which
+admits no incomplete set, with no specification-conformance claim.

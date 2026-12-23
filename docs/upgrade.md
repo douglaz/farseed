@@ -52,11 +52,25 @@ After 1.0.0, the journal gained format 6 for the records 1.0.0 cannot read: a pa
 its renewal and its rollover, an unpaid order you cancelled, a rental approval (it names its setup
 profile revision), a server brought back by Restore under that revision, a server class the page
 chose by default, a machine order's create record and the proof that it failed before it was sent,
-and server deletion records. A later build reads formats 2, 4 and 5 as before and writes format 6
+server deletion records, and a host-key observation that no other record carries. A later build reads formats 2, 4 and 5 as before and writes format 6
 only for those records. Once your vault holds one, 1.0.0 refuses the vault with "This vault was
 saved by a newer version of Farseed" and "Data was left unchanged"; reopen it with the later build
 to continue (`a_format_5_reader_refuses_a_format_6_record_unchanged`, and in a real browser's
 private storage `scripts/check-format-refusal.mjs`).
+
+### Pinned host keys
+
+A server's pinned host key needs no record of its own: the record that saves the server, pairs it
+again, hands over a rental or reinstalls it carries the pin, and each unlock works out the pins from
+those records. So pairing, re-pairing, Restore and recovery write what they wrote before, and a vault from any
+earlier 1.x build opens with the pins it had.
+
+A `host_pin` record, in format 6, holds an observation those records cannot: a reset and the keys read
+before and after it, keys a server introduced itself with, keys its provider published, a reinstall,
+or a check after Restore. It is written before it is used and only when it changes what is known, so a
+refused key, or a connection to a key already pinned, writes nothing. The one connection that writes
+is the first to answer with the key a reset was expected to produce, which confirms the reset. No
+flow in the page records these observations yet, so using this build does not by itself write one.
 
 M14 reads format 4 from M13 and appends format 5 records when it next saves to the journal. M13
 refuses a format 5 record with “unknown journal version” and “Data was left unchanged”. Reopen

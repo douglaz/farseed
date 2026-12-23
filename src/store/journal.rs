@@ -23,11 +23,15 @@ version did not open it. Open it with that version or a later one.";
 
 /// The oldest journal version that can carry `event`. 1.0 has no record or member for a relay pass
 /// purchase or renewal, an unpaid-order stop, a rental approval's profile revision, a class held by
-/// the harness default, the allocation's create intent and failure proof, a contact mapping or a
-/// deletion; and it refuses a restored target under a later profile revision than its own.
+/// the harness default, the allocation's create intent and failure proof, a contact mapping, a
+/// deletion or a host-pin observation; and it refuses a restored target under a later profile
+/// revision than its own.
 fn version_of(event: &Event) -> u64 {
     let later = match event {
-        Event::PaidPass(_) | Event::ContactMapping(_) | Event::MachineDeleted { .. } => true,
+        Event::PaidPass(_)
+        | Event::ContactMapping(_)
+        | Event::MachineDeleted { .. }
+        | Event::HostPin(_) => true,
         Event::Procurement(provisioning::Record::Approved(purchase)) => {
             purchase.needs_newer_journal()
         }

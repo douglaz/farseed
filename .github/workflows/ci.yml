@@ -57,7 +57,10 @@ jobs:
       - name: the dispatch core, its projections and its companion comparison (ADR-0032)
         if: ${{ github.event_name != 'workflow_dispatch' }}
         run: cargo test --locked --lib dispatch
-      - name: the extracted allocation and dispatch models against their recorded Lean oracles
+      - name: the host pins, their journal and their companion comparison (ADR-0032)
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        run: cargo test --locked --lib pins
+      - name: the extracted allocation, dispatch and pins models against their recorded Lean oracles
         if: ${{ github.event_name != 'workflow_dispatch' }}
         run: cargo test --locked -p tau-web-lean
       - name: Paid pass recovery and admission

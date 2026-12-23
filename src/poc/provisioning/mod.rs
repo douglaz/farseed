@@ -309,6 +309,12 @@ impl Vendor {
             Self::Lnvps => lnvps::published_pin(vm),
         }
     }
+    /// The published host-key set, in Ed25519, RSA and ECDSA order.
+    pub(crate) fn published_keys(self, vm: &Value) -> Vec<String> {
+        match self {
+            Self::Lnvps => lnvps::published_keys(vm),
+        }
+    }
     pub(crate) fn allocated_ipv4(self, vm: &Value) -> Result<String, String> {
         match self {
             Self::Lnvps => lnvps::allocated_ipv4(vm),

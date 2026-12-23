@@ -41,8 +41,8 @@ revision. Approvals predating that field keep revision 3 during replay and hando
 The confinement workflow checks the current specification's Lean proofs, emitted witnesses,
 and negative controls. It also runs the redaction and offline history comparisons against
 the oracle from the same pin. The Rust allocation and dispatch drivers still exercise every
-assertion and negative control in their schema 2 and schema 8 inputs, respectively. Those
-historical inputs require the specification's Git history. Allocation schema 3's local
+assertion and negative control in their schema 2 and schema 8 inputs, respectively, and the pins
+driver compares schema 7, the current one. The historical inputs require the specification's Git history. Allocation schema 3's local
 unsent-create evidence and dispatch schema 10's contact and deletion history have formal
 witness coverage. Full release-history capture remains open as `twr-a9j8z`.
 
@@ -88,8 +88,9 @@ that refusal before reporting it. The connection path is whole in the served was
   `src/relay_auth.rs`, known-answer tested against that repository's `fixtures/wire/auth.json`
   (`tests/vectors/`).
 - **Host-key check.** It runs SSH over the binary frames with `russh::client::connect_stream`, and
-  checks the presented host key against the pin inside the key exchange, before authentication.
-  A mismatch halts and names both fingerprints (`SEC-11`). Nothing reconnects (`ARC-41`: "the
+  checks the presented host key against the pins inside the key exchange, before authentication.
+  The answer is the extracted pins model's ([below](#the-host-pins)). A mismatch halts and names
+  both fingerprints (`SEC-11`). Nothing reconnects (`ARC-41`: "the
   harness does not reconnect on its own").
 - **Record, then send.** It appends the command and a fresh job identity to the store's journal
   immediately before sending one composed job wrapper as one `exec`. A failed append sends
@@ -1881,7 +1882,40 @@ ordinals up to `2^64 − 1` and up to 48 dispositions replacing each other. Each
 broken in its own traces and must change one. `scripts/run-lean-dispatch-oracle.sh` regenerates
 that oracle; its `--full` dump, named by `TAU_WEB_LEAN_DISPATCH_ORACLE_FULL`, makes a divergence name
 its step and field. A counting allocator checks that no call keeps memory.
-`node scripts/check-wasm-lean-boundary.mjs` replays the same oracle inside compiled `wasm32`.
+
+The pins model has the same checks against `pins-oracle.txt`: 1,280 seeded traces of every event, 80 under
+the current rules and 80 with each of the 15 guards off, each of which must change a trace.
+`scripts/run-lean-pins-oracle.sh` regenerates it, and `TAU_WEB_LEAN_PINS_ORACLE_FULL` names its full dump.
+`node scripts/check-wasm-lean-boundary.mjs` replays both oracles inside compiled `wasm32`.
+
+### The host pins
+
+Which host key a machine may answer with is decided by the extracted `TauWeb.Pins`, never by a second
+state machine beside it. `src/pins.rs` names what the model numbers: machines by the allocation identity
+they were approved under, fingerprints by their `SHA256:` text, senders by the key planted on the
+machine (role 1 of the seed). `src/store/pins.rs` keeps the knowledge:
+
+- Unlock replays the vault's records through the model and ends with its `restart`, which drops the
+  sessions and halts. Nothing of the knowledge is stored as a snapshot.
+- An observation is appended before it takes effect, and only if it changes something a restart
+  keeps. A failed append leaves the pins as they were.
+- The key exchange asks one question. An admitted key goes on to authentication. A key that answers a
+  dispatched reset is recorded as its confirmation and ends the probe without an error (`STA-20b`). No pin or a
+  different key ends it (`SEC-11`), and nothing pins a key because it was presented (`CHN-R4`).
+
+Two readings of the model are ours. It has no source for a key the operator read on the server, so a
+pairing code, an adopted server list and a re-pair count as the harness's own read there
+(`ready_to_reset`); a re-pair to another key also counts as the operator saying the server was
+reinstalled. And a rental whose published set is incomplete is held to its Ed25519 key
+([provisioning](../provisioning.md)).
+
+`Store::observe_host_pin` takes an introduction whose seal is already opened and authenticated, and
+compares its author with the planted sender. Opening seals, and the rescue flow that would report
+resets and `/rescue/last`, are not built.
+
+`cargo test --locked --lib pins` runs the companion comparison over the pinned
+`pins-witnesses-v7.json`: 95 named traces, those under the current rules on a real store as well, and every
+sequence of the bounded enumeration.
 
 ### The setup's machine entries
 

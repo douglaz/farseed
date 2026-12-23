@@ -22,6 +22,7 @@ pub mod lifecycle;
 #[cfg(any(all(feature = "tracer", target_arch = "wasm32"), test))]
 mod local_network;
 pub mod modes;
+pub mod pins;
 pub mod poc;
 pub mod redaction;
 pub mod relay_auth;

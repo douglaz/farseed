@@ -111,9 +111,18 @@ export const table = [
     title: 'This is not the server you paired.',
     cause: 'The server answered with a different identity. If you reinstalled it, it has new keys; otherwise its address now leads to another machine.',
     next: {label: 'Pair again', action: 'repair', doc: 'Run the pairing command on the server’s own console and compare the fingerprints. Nothing trusts a new identity without that.'},
-    details: 'Host key mismatch: the Ed25519 host key presented in the SSH key exchange is not the pinned fingerprint. Nothing was sent.',
+    details: 'Host key mismatch: the host key presented in the SSH key exchange is not one pinned for this server. Nothing was sent.',
     sources: {refusals: ['host-key'], trial: ['host_key'], health: ['host_key']},
     faults: ['host key changed'],
+  },
+  {
+    id: 'server-restarted',
+    title: 'Your server restarted into its new system.',
+    cause: 'It answered with the identity its reinstall was expected to give it, so this connection to the old system ended.',
+    next: {label: 'Resume', action: 'resume', doc: 'Resume connects to the new system.'},
+    details: 'Refusal "reset-landed": the host key presented is the one the reset was expected to produce. That is recorded.',
+    sources: {refusals: ['reset-landed']},
+    faults: [],
   },
   {
     id: 'key-refused',
@@ -129,7 +138,7 @@ export const table = [
     title: 'This phone has no key for this server yet.',
     cause: 'The key for this server was not made on this phone, or the vault was opened somewhere else.',
     next: {label: 'Copy the command again', action: 'copy-pair-command'},
-    details: 'No pin or no SSH client key or relay key: refused before the relay was contacted.',
+    details: 'No pin or no SSH client key or relay key: refused before any sign-in to the server.',
     sources: {refusals: ['no-pin', 'no-credentials'], trial: ['keys']},
     faults: [],
   },
@@ -288,6 +297,7 @@ export const table = [
 export const refusalVariants = {
   SignatureLowering: 'needs-approval', NoPin: 'keys-missing', NoEntry: 'session-ended', Unbound: 'session-ended',
   Provenance: 'session-ended', NoCredentials: 'keys-missing', Relay: 'by relay reason', HostKey: 'host-key',
+  ResetLanded: 'server-restarted',
   Journal: 'vault-busy', Disposition: 'needs-approval', Barrier: 'needs-approval', Held: 'needs-approval',
   LaunchTooLong: 'too-long', Unresolved: 'outcome-unknown', Historical: 'outcome-unknown',
   Failed: 'by failure', Transport: 'by failure',
@@ -304,7 +314,7 @@ const trialEntry = {
   details: 'details-invalid',
 };
 const refusalEntry = {
-  'host-key': 'host-key', 'no-pin': 'keys-missing', 'no-credentials': 'keys-missing', unbound: 'session-ended',
+  'host-key': 'host-key', 'reset-landed': 'server-restarted', 'no-pin': 'keys-missing', 'no-credentials': 'keys-missing', unbound: 'session-ended',
   'no-entry': 'session-ended', provenance: 'session-ended', 'signature-lowering': 'needs-approval',
   disposition: 'needs-approval', barrier: 'needs-approval', 'launch-too-long': 'too-long', journal: 'vault-busy',
 };

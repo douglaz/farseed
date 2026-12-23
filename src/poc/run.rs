@@ -865,6 +865,7 @@ pub fn refusal_reason(report: &Value) -> String {
     }
     let action = match category {
         "host-key" => "host-key mismatch; verify the trusted host pin before Resume",
+        "reset-landed" => "the server restarted into its new system; Resume to connect to it",
         "held" | "command-held" => {
             "machine held by an unresolved command; inspect its recorded job"
         }

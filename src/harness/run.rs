@@ -5,7 +5,9 @@ use super::{AppendRefusal, BoundJournal, Done, Entry, PinSource, Target};
 use crate::binding::{AdmissionRefusal, Session};
 use crate::dispatch::{Approval, CommandHold, DestructiveDisposition, DispatchRefusal};
 use crate::jobs::{self, Evidence, Record};
+use crate::pins::{Book, Halt, System};
 use crate::poc::timings::{self, Mark, Timer};
+use crate::store::pins::Refused;
 use futures_util::{SinkExt, StreamExt};
 use pharos::{Observable, ObserveConfig};
 use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
@@ -146,6 +148,9 @@ pub enum Refusal {
         pinned: String,
         presented: String,
     },
+    /// The presented host key is the one the dispatched reset expected: the reset landed, which is
+    /// recorded, and this connection to the system it left ends (`STA-20b`).
+    ResetLanded,
     /// The journal refused the append, so no `exec` was sent (`STA-3`).
     Journal(String),
     Disposition(DestructiveDisposition),
@@ -194,6 +199,10 @@ impl Refusal {
             Refusal::HostKey { pinned, presented } => {
                 json!({ "refused": "host-key", "pinned": pinned, "presented": presented })
             }
+            Refusal::ResetLanded => json!({
+                "refused": "reset-landed",
+                "why": "the server restarted into its new system; connect again",
+            }),
             Refusal::Journal(why) => json!({ "refused": "journal", "why": why }),
             Refusal::Disposition(record) => {
                 json!({ "refused": "disposition", "disposition": record.disposition, "continuation": record.continuation })
@@ -266,12 +275,22 @@ fn failed(context: &str) -> impl Fn(String) -> Refusal + '_ {
     }
 }
 
+/// Why the host-key check stopped a connection.
+enum Stopped {
+    /// The session or the worker's authority ended meanwhile.
+    Stale,
+    Refused(Refused),
+}
+
 /// The host-key check, inside the SSH key exchange and before authentication. `false` makes
-/// russh abort with `Error::UnknownKey`; the presented fingerprint is kept so the halt can name
-/// both keys.
+/// russh abort with `Error::UnknownKey`; the presented fingerprint and the reason are kept so the
+/// halt can name both keys.
 struct PinCheck {
-    pinned: String,
+    machine: String,
+    /// The pins of a target outside the store, held to its one given pin.
+    given: Option<Book>,
     presented: Arc<Mutex<Option<String>>>,
+    stopped: Arc<Mutex<Option<Stopped>>>,
     generation: u64,
     session: String,
     cycle: Option<u64>,
@@ -279,29 +298,58 @@ struct PinCheck {
 }
 
 impl PinCheck {
-    async fn current(&self) -> bool {
+    /// Whether the session still holds and, with a presented key, whether the machine's pins
+    /// admit it. The store decides and records in one hold of its lock.
+    async fn admit(&self, presented: Option<String>) -> Result<(), Stopped> {
         // russh requires a Send callback future even on this single worker. The local
         // Store acquisition stays on the worker; only its one-shot answer crosses this
         // callback boundary. No transport or second state owner is created.
         let session = self.session.clone();
+        let machine = self.machine.clone();
+        let given = self.given.clone();
         let generation = self.generation;
         let (reply, answer) = tokio::sync::oneshot::channel();
         wasm_bindgen_futures::spawn_local(async move {
             let local = crate::worker::local();
             let mut local = local.lock().await;
             let owner = crate::lifecycle::owner();
-            let eligible = owner.generation() == generation
-                && owner.ordinary().is_ok()
-                && local.store().is_some_and(|store| {
-                    // A health session is checked against the same pin as a goal session.
-                    store.live_goal_session(&session).is_ok()
-                        || store.live_probe_session(&session).is_ok()
+            let current = owner.generation() == generation && owner.ordinary().is_ok();
+            let verdict = async {
+                let store = local.store().ok_or(Stopped::Stale)?;
+                let checked = presented.as_deref().map_or(Ok(()), |key| {
+                    given.as_ref().unwrap_or_else(|| store.host_pins()).check(
+                        &machine,
+                        System::Installed,
+                        key,
+                    )
                 });
-            let _ = reply.send(eligible);
+                // A health session is checked against the same pin as a goal session.
+                let live = store.live_goal_session(&session).is_ok()
+                    || store.live_probe_session(&session).is_ok();
+                if !current || !live {
+                    // A key that is not the pin is named even when nothing may follow it.
+                    return Err(checked.err().map_or(Stopped::Stale, |halt| {
+                        Stopped::Refused(Refused::Halted(halt))
+                    }));
+                }
+                match presented {
+                    Some(key) if given.is_none() => store
+                        .check_host_key(&machine, System::Installed, &key)
+                        .await
+                        .map_err(Stopped::Refused),
+                    _ => checked.map_err(|halt| Stopped::Refused(Refused::Halted(halt))),
+                }
+            }
+            .await;
+            let _ = reply.send(verdict);
         });
-        let eligible = answer.await.unwrap_or(false);
+        answer.await.unwrap_or(Err(Stopped::Stale))?;
         let owner = crate::lifecycle::owner();
-        eligible && owner.generation() == generation && owner.ordinary().is_ok()
+        if owner.generation() == generation && owner.ordinary().is_ok() {
+            Ok(())
+        } else {
+            Err(Stopped::Stale)
+        }
     }
 }
 
@@ -317,7 +365,7 @@ impl client::Handler for PinCheck {
         if let Some(released) = crate::testonly::session_point_receiver("session_authentication") {
             released.await.expect("fixture authentication release");
         }
-        if !self.current().await {
+        if self.admit(None).await.is_err() {
             return Err(russh::Error::UnknownKey);
         }
         #[cfg(feature = "tracer")]
@@ -338,9 +386,10 @@ impl client::Handler for PinCheck {
             }
         }
         .to_string();
-        let matches = presented == self.pinned;
-        *self.presented.lock().expect("pin check lock") = Some(presented);
-        let accepted = matches && self.current().await;
+        *self.presented.lock().expect("pin check lock") = Some(presented.clone());
+        let verdict = self.admit(Some(presented)).await;
+        let accepted = verdict.is_ok();
+        *self.stopped.lock().expect("pin check lock") = verdict.err();
         if accepted {
             drop(Timer::since(
                 self.cycle,
@@ -1874,9 +1923,12 @@ async fn connect(
     // WIR-8 (paid-tcp-relay 844e834): from here on, binary frames carry the TCP bytes; SSH runs
     // over them.
     let presented = Arc::new(Mutex::new(None));
+    let stopped = Arc::new(Mutex::new(None));
     let handler = PinCheck {
-        pinned: pinned.clone(),
+        machine: target.machine.clone(),
+        given: (!target.stored).then(|| Book::given(&target.machine, &pinned)),
         presented: presented.clone(),
+        stopped: stopped.clone(),
         generation: crate::lifecycle::owner().generation(),
         session: session.identity.clone(),
         cycle,
@@ -1898,8 +1950,18 @@ async fn connect(
         Ok(ssh) => ssh,
         Err(e) => {
             let presented = presented.lock().expect("pin check lock").clone();
-            return Err(match presented {
-                Some(presented) if presented != pinned => Refusal::HostKey { pinned, presented },
+            let refused = match stopped.lock().expect("pin check lock").take() {
+                Some(Stopped::Refused(refused)) => Some(refused),
+                _ => None,
+            };
+            return Err(match refused {
+                Some(Refused::Halted(Halt::Mismatch)) => Refusal::HostKey {
+                    pinned,
+                    presented: presented.unwrap_or_default(),
+                },
+                Some(Refused::Halted(Halt::NoPin)) => Refusal::NoPin,
+                Some(Refused::Halted(Halt::ConfirmsReset)) => Refusal::ResetLanded,
+                Some(Refused::Journal(why)) => Refusal::Journal(why),
                 _ if watch.stalled() => Refusal::Transport(crate::poc::wait::STALLED.into()),
                 _ if websocket.ready_state() >= web_sys::WebSocket::CLOSING => {
                     Refusal::Transport(format!("ssh: {e}"))

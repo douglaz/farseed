@@ -82,7 +82,13 @@ fn report_compacts_reinstall_and_refusal_evidence_without_retiring_withdrawal() 
 }
 #[test]
 fn independent_dedicated_approvals_keep_original_checks_and_actual_reset_boundary() {
-    let (_, mut s, _) = ready();
+    let (storage, mut s, extra) = ready();
+    let pin = format!("SHA256:{}", "A".repeat(43));
+    block_on(s.observe_host_pin(crate::pins::Event::ReadyToReset {
+        machine: "fixture".into(),
+        keys: vec![pin.clone()],
+    }))
+    .unwrap();
     let a = approval(&s, "reset-a");
     let b = approval(&s, "reset-b");
     let ai = block_on(s.approve_reinstall(a.clone())).unwrap();
@@ -106,6 +112,14 @@ fn independent_dedicated_approvals_keep_original_checks_and_actual_reset_boundar
     assert!(s.dedicated_reset_current(&pending).is_err());
     assert_eq!(sends, 1);
     assert_eq!(s.dispatch.current_installations["fixture"], 1);
+    // The old installation's pin holds no longer, here and after a reload.
+    for store in [&s, &reopen(&storage, extra)] {
+        let system = crate::pins::System::Installed;
+        assert_eq!(
+            store.host_pins().check("fixture", system, &pin),
+            Err(crate::pins::Halt::NoPin)
+        );
+    }
     assert!(block_on(s.withdraw_reinstall(ai, &a.reset, &a.entry)).is_err());
     assert!(block_on(s.dispatch_reinstall(bi, &b.reset, &b.entry, yes)).is_err());
 }

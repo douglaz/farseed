@@ -259,6 +259,38 @@ fn provisioning_selection_and_full_association_negative_controls() {
     assert!(bad.validate().is_err());
 }
 #[test]
+fn provisioning_published_keys_keep_their_order_and_leave_out_what_does_not_match() {
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+    let key = |family: &str, body: &[u8]| {
+        let mut blob = (family.len() as u32).to_be_bytes().to_vec();
+        blob.extend(family.as_bytes());
+        blob.extend(body);
+        let digest = STANDARD_NO_PAD.encode(Sha256::digest(&blob));
+        let fingerprint = format!("SHA256:{digest}");
+        let public = STANDARD.encode(&blob);
+        json!({"key_type": family, "public_key": public, "fingerprint_sha256": fingerprint})
+    };
+    let ed25519 = publication();
+    let (rsa, ecdsa) = (key("ssh-rsa", b"r"), key("ecdsa-sha2-nistp256", b"e"));
+    let keys =
+        |published: Value| Vendor::Lnvps.published_keys(&json!({"host_ssh_keys": published}));
+    let whole = keys(json!([ecdsa, ed25519, rsa]));
+    let expected: Vec<_> = [&ed25519, &rsa, &ecdsa]
+        .map(|key| key["fingerprint_sha256"].as_str().unwrap().to_string())
+        .into();
+    assert_eq!(whole, expected);
+    let mut mislabelled = ecdsa.clone();
+    mislabelled["key_type"] = "ssh-rsa".into();
+    let mut wrong = rsa.clone();
+    wrong["fingerprint_sha256"] = ecdsa["fingerprint_sha256"].clone();
+    for second in [json!(null), mislabelled, wrong] {
+        assert_eq!(keys(json!([ed25519, second])), expected[..1]);
+    }
+    assert_eq!(keys(json!([ed25519, rsa, rsa, ecdsa])).len(), 2);
+    assert!(keys(json!(null)).is_empty());
+}
+
+#[test]
 fn provisioning_publication_requires_valid_key_and_local_fingerprint() {
     let mut vm = vm(&selection(false), 11);
     let (_, pin) = published_pin(&vm).unwrap();

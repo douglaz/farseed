@@ -478,10 +478,11 @@ impl<S: Storage> Store<S> {
             Record::Repair {
                 machine, target, ..
             } => {
-                self.poc_targets
-                    .get_mut(machine)
-                    .expect("checked")
-                    .replace_target(target.clone());
+                let saved = self.poc_targets.get_mut(machine).expect("checked");
+                self.pins = self
+                    .pins
+                    .paired(machine, saved.machine_identity(), &target.pin)?;
+                saved.replace_target(target.clone());
             }
             Record::RotateBegin { machine, to } => {
                 let mut allocation = self.allocation().clone();

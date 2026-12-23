@@ -77,6 +77,13 @@ fn a_repair_replaces_only_the_connection_and_survives_a_reload() {
             keys,
             "the same keys"
         );
+        let check = |byte| {
+            let system = crate::pins::System::Installed;
+            vault.host_pins().check("machine-a", system, &pin(byte))
+        };
+        assert_eq!(check(3), Err(crate::pins::Halt::Mismatch));
+        assert_eq!(check(4), Ok(()));
+        crate::poc::targets::resolve(vault, "machine-a").unwrap();
     }
     // The same code again changes nothing, and another login is a new server.
     assert!(block_on(store.repair(target("192.0.2.7", 4))).is_err());

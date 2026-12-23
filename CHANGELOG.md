@@ -31,6 +31,8 @@ what an earlier 1.x build wrote.
 
 ### Changed
 
+- A rented server whose provider published a complete set of host keys may answer with any key of that
+  set, not only its Ed25519 key. A server paired by hand is still held to the one key you confirmed.
 - Revoke on the Devices screen acts on its own server only, and removes the keys shown there under
   that label in one edit: all of them, or none if any line is refused. A key added under the label
   since, or the device's lines on another server, are left alone. The result is checked against the

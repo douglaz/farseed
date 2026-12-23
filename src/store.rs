@@ -161,6 +161,7 @@ mod output;
     )
 )]
 pub(crate) mod paid_pass;
+pub mod pins;
 pub mod poc;
 pub mod poc_targets;
 #[cfg_attr(
@@ -396,6 +397,8 @@ pub(crate) enum Event {
     MachineDeleted {
         vendor: String,
     },
+    /// An observation that changed what is durably known about a machine's host keys.
+    HostPin(crate::pins::Event),
 }
 
 impl Drop for Event {
@@ -565,6 +568,7 @@ pub struct Store<S> {
     ai_keys: Vec<ai_keys::Entry>,
     ai_key_retirements: std::collections::BTreeMap<String, ai_keys::Retirement>,
     reinstall: reinstall::State,
+    pins: crate::pins::Book,
     poc_targets: std::collections::BTreeMap<String, poc_targets::Record>,
     utility: utility::State,
     held: held::State,
@@ -789,6 +793,7 @@ impl<S: Storage> Store<S> {
             ai_keys: Vec::new(),
             ai_key_retirements: Default::default(),
             reinstall: Default::default(),
+            pins: Default::default(),
             poc_targets: Default::default(),
             utility: Default::default(),
             held: Default::default(),
@@ -2578,6 +2583,9 @@ impl<S: Storage> Store<S> {
                     };
                     applied.map_err(|e| format!("record {number}: {e}; replay stopped"))?;
                 }
+                (_, Event::HostPin(event)) => self
+                    .replay_host_pin(event)
+                    .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::Seed { .. }) => {
                     return Err(format!(
                         "record {number}: a second seed record; replay stopped"
@@ -2591,6 +2599,7 @@ impl<S: Storage> Store<S> {
             });
         }
         let _restore_timing = unlock_marks::Timer::new(unlock_marks::Mark::Restore);
+        self.pins = self.pins.restarted();
         self.restore_sessions()?;
         Ok(())
     }
@@ -2657,7 +2666,10 @@ impl<S: Storage> Store<S> {
         }
         if matches!(
             &event,
-            Event::DedicatedReinstall(_) | Event::PocTarget(_) | Event::PocRestoredTarget(_)
+            Event::DedicatedReinstall(_)
+                | Event::PocTarget(_)
+                | Event::PocRestoredTarget(_)
+                | Event::HostPin(_)
         ) {
             let mut value: Value = serde_json::from_slice::<Value>(&plaintext)
                 .map(|mut wrapper| wrapper["event"].take())
