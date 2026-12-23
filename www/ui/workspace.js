@@ -391,34 +391,41 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   guidedCard.className = 'step guided-bundle';
   guidedCard.setAttribute('aria-label', 'Guided Standard AI Bundle');
   guidedCard.hidden = true;
-  id('m11-health').before(rollbackCard, guidedCard);
+  // Puts nodes beside a part of the page, also in a document without these DOM methods.
+  const place = (target, side, ...nodes) => {
+    if (typeof target?.[side] === 'function') return target[side](...nodes);
+    const next = side === 'before' ? target : target?.nextSibling ?? null;
+    for (const node of nodes) target?.parentNode?.insertBefore?.(node, next);
+  };
+  place(id('m11-health'), 'before', rollbackCard, guidedCard);
 
   const workRollbackCard = document.createElement('section');
   workRollbackCard.id = 'work-rollback-card';
   workRollbackCard.className = 'step rollback-card';
   workRollbackCard.setAttribute('aria-label', 'One-tap rollback');
   workRollbackCard.hidden = true;
-  id('m7-connection-help').after(workRollbackCard);
+  place(id('m7-connection-help'), 'after', workRollbackCard);
 
   const guidedGate = document.createElement('section');
   guidedGate.id = 'guided-gate';
   guidedGate.className = 'step guided-bundle';
   guidedGate.setAttribute('aria-label', 'Pre-change restore point');
   guidedGate.hidden = true;
-  id('m7-connection-help').after(guidedGate);
+  place(id('m7-connection-help'), 'after', guidedGate);
 
   const readyRollbackCard = document.createElement('section');
   readyRollbackCard.id = 'ready-rollback-card';
   readyRollbackCard.className = 'step rollback-card';
   readyRollbackCard.setAttribute('aria-label', 'One-tap rollback');
   readyRollbackCard.hidden = true;
-  id('m4-verified-tools').after(readyRollbackCard);
+  place(id('m4-verified-tools'), 'after', readyRollbackCard);
 
   const restoreProgressRow = document.createElement('li');
   restoreProgressRow.dataset.guidedStep = 'restore-point';
-  restoreProgressRow.append('Pre-change restore point ', Object.assign(document.createElement('span'), {className: 'pill'}));
+  restoreProgressRow.textContent = 'Pre-change restore point ';
+  restoreProgressRow.append(Object.assign(document.createElement('span'), {className: 'pill'}));
   restoreProgressRow.hidden = true;
-  id('m2-progress').children[0].after(restoreProgressRow);
+  place(id('m2-progress').children[0], 'after', restoreProgressRow);
   // Device keys: requests in flight, each server's last key listing or message, the re-pair
   // being compared, an access request under review and this device's own access request.
   const deviceRequests = new Map();
@@ -2885,7 +2892,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       stickyAction = document.createElement('div');
       stickyAction.id = 'm4-task-action';
       stickyAction.className = 'sticky-cta';
-      action.before(stickyAction);
+      place(action, 'before', stickyAction);
       action.classList.add('primary');
       stickyAction.append(action);
     }

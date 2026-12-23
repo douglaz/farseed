@@ -4,7 +4,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {serveBrowserHarness} from './serve-browser.mjs';
+import {saveGuidedPoint, serveBrowserHarness} from './serve-browser.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const {CHROME, TMPDIR} = process.env;
@@ -147,16 +147,24 @@ try {
     if (document.body.dataset.screen === 'ai-credit') document.querySelector('#tau-credit-check').click();
   });
   await screen('installing');
+  assert.deepEqual(await saveGuidedPoint(page, 'machine-a'), ['hermes', 'claude-code', 'codex', 'antigravity'], 'setup keeps the tools of the order');
+  assert.equal(await evaluate('goalStarts.length'), 0, 'saving the restore point starts no work');
   const goal = await evaluate("document.querySelector('#m2-goal-text').textContent");
   assert.match(goal, /Hermes, Claude Code, Codex, Antigravity/);
   assert.match(goal, /Keep the current service settings/);
+  assert.match(goal, /\b\d{8}T\d{6}Z-[0-9a-f]{8}\b/, 'the goal names the saved restore point');
   await tap('#m4-task-action button');
   await wait("reports.at(-1)?.tasks?.some(task => task.machine === 'machine-a')");
   assert.deepEqual(await evaluate('goalStarts[0]'), {machine: 'machine-a', goal});
   await tap('[data-requirements-decision=approve]');
   await screen('ready');
-  assert.equal(await evaluate("document.querySelector('#m4-verdict').textContent"), 'Installed and responding');
-  assert.match(await evaluate("document.querySelector('#m13-verdict-details').textContent"), /^Delivered \(/);
+  // The fixture's scripted work is delivered but runs none of the tools' own checks, so the page must
+  // not call the tools installed. check-m5-bundle.mjs covers a bundle whose checks do pass.
+  assert.match(await evaluate("reports.at(-1).tasks.find(task => task.machine === 'machine-a').verdict"), /^Delivered \(/);
+  assert.equal(await evaluate("document.querySelector('#ready-title').textContent"), 'Review machine-a’s verification checks');
+  assert.equal(await evaluate("document.querySelector('#m4-verdict').textContent"), 'These checks reported no result: hermes --version, ' +
+    'hermes config check, systemctl is-active hermes.service, claude --version, codex --version, agy --version.');
+  assert.equal(await visible('#m13-verdict-fold'), false);
   await tap('#m4-open-server');
   await screen('machine-detail');
   assert.match(await evaluate("document.querySelector('#m2-machine-latest').textContent"), /Latest check · Delivered/);

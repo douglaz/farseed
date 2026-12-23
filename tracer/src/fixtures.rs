@@ -407,6 +407,7 @@ impl server::Handler for SshSession {
             let mut command = tokio::process::Command::new(self.machine.root.join("bin/sh"));
             command
                 .current_dir(&self.machine.root)
+                .env_remove("SUDO_USER")
                 .env("TMPDIR", &self.machine.root)
                 .env("PATH", "./bin");
             command

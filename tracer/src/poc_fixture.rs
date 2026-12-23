@@ -5,6 +5,7 @@ use std::io::{BufRead, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, SystemTime};
 use tau_web::jobs::{self, Elevation};
+use tau_web::poc::restore_points::{Step, shipped, valid_name};
 
 // Use the harness's exact framing for the fixed list of approved fixture reads.
 // The fixture has no use for the decoder or frame writer in the same source.
@@ -43,6 +44,11 @@ impl LocalCommands {
     pub fn authorize(self, data: &[u8]) -> Option<String> {
         let script = std::str::from_utf8(data).ok()?;
         let elevation = self.elevation();
+        if matches!(self, Self::Purchase)
+            && let Some(command) = restore_point(script, elevation)
+        {
+            return Some(command);
+        }
         let body = match elevation {
             Elevation::SudoNoninteractive => script.strip_prefix("sudo -n sh -c '"),
             Elevation::None => Some(script),
@@ -80,6 +86,51 @@ impl LocalCommands {
                     .then(|| jobs::launch(id, "machine-a", command.as_bytes()))
             })
     }
+}
+
+/// The restore point steps this machine runs: the listing, a save of shipped tools, and a save's
+/// read-back. Each is rebuilt by the page's own code and compared whole. A save runs as the
+/// stand-in login user, whose home is in the fixture directory, and looks for unit files there.
+fn restore_point(script: &str, elevation: Elevation) -> Option<String> {
+    let local = |command: &str| command.replace("/etc/systemd/system", "units");
+    let list = Step::List.command().ok()?;
+    if jobs::fixed_read(&list, elevation) == script {
+        return Some(jobs::fixed_read(&local(&list), Elevation::None));
+    }
+    let id_after = |header: &str| {
+        let id = script.split_once(header)?.1.split_once('\n')?.0;
+        jobs::valid_id(id).then_some(id)
+    };
+    if let Some(id) = id_after("# tau-web job read ") {
+        return (jobs::collect_fixed(id, elevation) == script)
+            .then(|| jobs::collect_fixed(id, Elevation::None));
+    }
+    let id = id_after("# tau-web job launch ")?;
+    // The command is the first operand, in octal. Only its name and tool ids are taken from it.
+    let operand = script.split_once("\\0")?.1.split_once('\'')?.0;
+    let bytes = operand
+        .split("\\0")
+        .map(|byte| u8::from_str_radix(byte, 8).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let sent = String::from_utf8(bytes).ok()?;
+    let name = sent
+        .split_once("[ ! -e \"$B/")?
+        .1
+        .split_once('"')?
+        .0
+        .to_owned();
+    let known = shipped();
+    let tools = sent
+        .lines()
+        .filter_map(|line| line.strip_prefix("tb "))
+        .map(|id| known.iter().find(|tool| tool.id == id).cloned())
+        .collect::<Option<Vec<_>>>()?;
+    if !valid_name(&name) {
+        return None;
+    }
+    let command = Step::Snapshot { name, tools }.command().ok()?;
+    (jobs::launch_fixed(id, "machine-a", command.as_bytes(), elevation) == script)
+        .then(|| jobs::launch_fixed(id, "machine-a", local(&command).as_bytes(), Elevation::None))
 }
 
 /// A machine outside the fixture, for `poc-fixtures purchase --machine-ssh HOST:PORT`: only
@@ -211,8 +262,32 @@ pub async fn run(
         // Do not let the shell search for a host ss or systemctl if a shim cannot run.
         let path = std::env::var_os("PATH").ok_or("local fixture requires PATH")?;
         for tool in [
-            "cat", "chmod", "dirname", "mkdir", "mktemp", "mv", "od", "rm", "setsid", "sh",
-            "sleep", "tr", "wc",
+            "cat",
+            "chmod",
+            "cut",
+            "date",
+            "df",
+            "dirname",
+            "du",
+            "env",
+            "grep",
+            "head",
+            "ln",
+            "mkdir",
+            "mktemp",
+            "mv",
+            "od",
+            "readlink",
+            "rm",
+            "setsid",
+            "sh",
+            "sha256sum",
+            "sleep",
+            "tail",
+            "tar",
+            "timeout",
+            "tr",
+            "wc",
         ] {
             let source = std::env::split_paths(&path)
                 .map(|directory| directory.join(tool))
@@ -224,6 +299,21 @@ pub async fn run(
                 .ok_or_else(|| format!("local fixture requires {tool}"))?;
             let source = std::fs::canonicalize(source).map_err(|e| e.to_string())?;
             std::os::unix::fs::symlink(source, sshd.machine.root.join("bin").join(tool))
+                .map_err(|e| e.to_string())?;
+        }
+        // Restore points are saved in the login user's home. This one is the fixture's own, so
+        // no file of the user running the fixture is read or written.
+        std::fs::create_dir(sshd.machine.root.join("home")).map_err(|e| e.to_string())?;
+        for (name, script) in [
+            ("id", "#!/bin/sh\necho fixture\n"),
+            (
+                "getent",
+                "#!/bin/sh\nhome=$(cd \"$(dirname \"$0\")/../home\" && pwd -P) || exit 2\ncase $home in *:*) exit 2 ;; esac\nprintf 'fixture:x:1000:1000::%s:/bin/sh\\n' \"$home\"\n",
+            ),
+        ] {
+            let path = sshd.machine.root.join("bin").join(name);
+            std::fs::write(&path, script).map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -567,6 +657,59 @@ mod tests {
         ] {
             assert!(!rule.allows_model_command(refused), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn restore_point_saves_match_the_page_and_nothing_else() {
+        let (id, name) = ("1".repeat(48), "20261104T053012Z-0a1b2c3d".to_owned());
+        let sudo = Elevation::SudoNoninteractive;
+        let launch =
+            |machine, command: &str| jobs::launch_fixed(&id, machine, command.as_bytes(), sudo);
+        let allowed = |script: &str| LocalCommands::Purchase.authorize(script.as_bytes());
+        for tools in [shipped(), vec![shipped().remove(3)]] {
+            let save = Step::Snapshot {
+                name: name.clone(),
+                tools,
+            }
+            .command()
+            .unwrap();
+            let script = launch("machine-a", &save);
+            let local = save.replace("/etc/systemd/system", "units");
+            assert_ne!(local, save);
+            assert_eq!(
+                allowed(&script),
+                Some(jobs::launch_fixed(
+                    &id,
+                    "machine-a",
+                    local.as_bytes(),
+                    Elevation::None
+                ))
+            );
+            assert!(LocalCommands::Reopen.authorize(script.as_bytes()).is_none());
+            for refused in [
+                format!("{script}\nfalse"),
+                launch("machine-b", &save),
+                launch("machine-a", &format!("{save}id\n")),
+                launch(
+                    "machine-a",
+                    &save.replace("codex --version", "codex --help"),
+                ),
+                launch("machine-a", &save.replace(&name, "elsewhere")),
+            ] {
+                assert!(allowed(&refused).is_none(), "{refused}");
+            }
+        }
+        let prune = Step::Prune { keep: 5 }.command().unwrap();
+        assert!(allowed(&launch("machine-a", &prune)).is_none());
+        let list = Step::List.command().unwrap();
+        assert!(allowed(&jobs::fixed_read(&list, sudo)).is_some());
+        assert!(allowed(&jobs::fixed_read(&format!("{list}id\n"), sudo)).is_none());
+        let read = jobs::collect_fixed(&id, sudo);
+        assert_eq!(
+            allowed(&read),
+            Some(jobs::collect_fixed(&id, Elevation::None))
+        );
+        assert!(allowed(&format!("{read}\nfalse")).is_none());
     }
 
     #[test]

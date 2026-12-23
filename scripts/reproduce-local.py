@@ -278,6 +278,8 @@ def main():
                                 "systemctl is-enabled -- 'fixture-service'.service",
                                 'while [ ! -f continue ]; do sleep 0.1; done; printf installed'):
                     print(command, flush=True)
+                print('the restore point listing and save for the bundle tools, with a home in the fixture directory',
+                      flush=True)
             result = drive(mode, env, options)
     except Interrupted:
         pass

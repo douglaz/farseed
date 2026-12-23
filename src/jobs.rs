@@ -139,16 +139,11 @@ pub fn launch_with_input(
     elevated(launch_input(id, machine, command, input, false), elevation)
 }
 
-pub(crate) fn launch_fixed(
-    id: &str,
-    machine: &str,
-    command: &[u8],
-    elevation: Elevation,
-) -> String {
+pub fn launch_fixed(id: &str, machine: &str, command: &[u8], elevation: Elevation) -> String {
     elevated(launch_input(id, machine, command, false, true), elevation)
 }
 
-pub(crate) fn collect_fixed(id: &str, elevation: Elevation) -> String {
+pub fn collect_fixed(id: &str, elevation: Elevation) -> String {
     let read = collect(id);
     // A successful claim prevents the detached runner from releasing its command.
     let read = read.replace(

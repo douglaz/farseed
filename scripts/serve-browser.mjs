@@ -154,6 +154,36 @@ export function serveBrowserHarness(root, temp, children) {
   return {startServe, stopServe, browserFor};
 }
 
+// The guided setup up to its Start: picks the wanted tools, or keeps the ones shown, and saves the
+// required restore point. Start stays away until the point is saved and verified. Returns the tools.
+export async function saveGuidedPoint(page, machine, tools) {
+  const {evaluate, invoke, tap, wait} = page;
+  const start = `[data-work-machine="${machine}"] [data-m2-start]`;
+  const visible = selector => invoke(s => document.querySelector(s)?.checkVisibility() ?? false, selector);
+  const picked = () => evaluate(`[...document.querySelectorAll('#guided-gate [data-guided-tool][aria-pressed="true"]')].map(pick => pick.dataset.guidedTool)`);
+  await wait("document.querySelector('#guided-save')?.checkVisibility()").catch(() => { throw Error('No restore point was asked for before setup'); });
+  if (tools) {
+    // Added before removed: the picker keeps at least one tool.
+    const shown = await picked();
+    for (const id of tools.filter(id => !shown.includes(id))) await tap(`#guided-gate [data-guided-tool="${id}"]`);
+    for (const id of shown.filter(id => !tools.includes(id))) await tap(`#guided-gate [data-guided-tool="${id}"]`);
+  }
+  const chosen = await picked();
+  if (tools) assert.deepEqual([...chosen].sort(), [...tools].sort(), 'the picker shows the wanted tools');
+  assert.equal(await visible(start), false, 'Start waits for the restore point');
+  assert.equal(await evaluate("document.querySelector('#guided-save').disabled"), true, 'saving waits for consent');
+  await tap('[data-guided-consent]');
+  await tap('#guided-save');
+  await wait("document.querySelector('#m11-approve').open && document.querySelector('#m11-approve-yes').checkVisibility() && !document.querySelector('#m11-approve-yes').disabled");
+  assert.equal(await visible('#m11-approve-skip'), false, 'the restore point cannot be skipped');
+  assert.equal(await visible(start), false, 'Start waits for the approved save');
+  await tap('#m11-approve-yes');
+  await wait(`!document.querySelector('#m11-approve').open && document.querySelector('#guided-gate').hidden && document.querySelector(${JSON.stringify(start)})?.checkVisibility()`, 120000)
+    .catch(async () => { throw Error(`The restore point was not saved: ${await evaluate("document.querySelector('#m11-approve-state').textContent")}`); });
+  assert.equal(await evaluate(`document.querySelector('#m2-progress [data-guided-step="restore-point"] .pill').textContent`), 'Saved · verified');
+  return chosen;
+}
+
 export function assertMobileLayout() {
   const screen = document.body.dataset.screen;
   if (document.documentElement.scrollWidth > innerWidth) throw Error(`Horizontal overflow on ${screen}`);

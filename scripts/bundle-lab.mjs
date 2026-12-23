@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os';
 import {delimiter, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {screenProblems, serveBrowserHarness} from './serve-browser.mjs';
+import {saveGuidedPoint, screenProblems, serveBrowserHarness} from './serve-browser.mjs';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
 export const docker = ['--host', 'unix:///var/run/docker.sock'];
@@ -447,13 +447,15 @@ function createLab(scratch, children, ownLabel, checkActive) {
   }
 
   // A paired machine ready to start its first goal; the first one turns on the operator's own AI,
-  // which the page tests with one model turn (`keyTests` counts them).
+  // which the page tests with one model turn (`keyTests` counts them). The whole bundle is picked and
+  // the restore point required before setup is saved.
   async function addMachine(code, machine, relayUrl) {
     await connectScreen();
     await pair(code, machine, relayUrl);
     await page.tap('#m2-continue');
     if (await page.evaluate('Boolean(reports.at(-1)?.poc_configuration?.key_set)')) await page.screen('installing');
     else await enterInferenceKey();
+    await saveGuidedPoint(page, machine, ['hermes', 'openclaw', 'claude-code', 'codex', 'antigravity']);
   }
 
   // Starts work and approves the requirements card when it comes, until `settled` holds.

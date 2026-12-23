@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parsePairingCode} from '../www/ui/pairing.js';
 import {machineHostKey} from './serve-options.mjs';
-import {serveBrowserHarness} from './serve-browser.mjs';
+import {saveGuidedPoint, serveBrowserHarness} from './serve-browser.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const docker = ['--host', 'unix:///var/run/docker.sock'];
@@ -99,6 +99,7 @@ async function browserCheck() {
     }, fixture.settings.chat_endpoint, fixture.inference);
     await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
     await page.screen('installing');
+    await saveGuidedPoint(page, 'machine-a');
     await page.tap(start);
     await page.tap('[data-requirements-decision=approve]');
     const initial = await done(selectors.install);

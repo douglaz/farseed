@@ -366,6 +366,18 @@ await withBundleLab('m11-rollback', async lab => {
   const installed = await spend();
   assert.ok(requests > 0 && installed.requests > 0 && installed.tasks === 3, JSON.stringify({requests, installed}));
 
+  // Each install first saved its required restore point, which covers every tool it was to install.
+  const before = {};
+  for (const [name, {machine}] of Object.entries(servers)) {
+    const saved = onServer(machine);
+    assert.equal(saved.length, 1, `${name}: one restore point from before the install: ${saved}`);
+    assert.match(saved[0], pointName);
+    const {tools} = JSON.parse(machine.inside(['cat', `${points}/${saved[0]}/manifest.json`]));
+    assert.deepEqual(tools.map(tool => tool.id).sort(), ['antigravity', 'claude-code', 'codex', 'hermes', 'openclaw']);
+    before[name] = saved[0];
+  }
+  pass('each install saved one verified restore point covering all five tools before it started');
+
   // 4. Manage tools saves a verified restore point first, with no model request.
   await openServer('alpha');
   const good = hashes(alpha.machine);
@@ -377,16 +389,17 @@ await withBundleLab('m11-rollback', async lab => {
   assert.ok(first.lines.some(line => line.includes('.hermes')), first.lines.join(' | '));
   await guard('installing');
   assert.deepEqual(await spend(), installed, 'saving the restore point asked the model nothing and started no task');
-  const [point] = onServer(alpha.machine);
+  const [point, ...others] = onServer(alpha.machine).filter(name => name !== before.alpha);
   assert.match(point, pointName);
-  assert.deepEqual(onServer(alpha.machine), [point]);
+  assert.deepEqual(others, []);
+  assert.deepEqual(onServer(alpha.machine).sort(), [before.alpha, point].sort());
   assert.equal(alpha.machine.inside(['stat', '-c', '%a %U', points, `${points}/${point}`]), '700 farseed\n700 farseed');
   assert.match(alpha.machine.inside(['cat', `${points}/${point}/manifest.json`]), /"format":"farseed-restore-point-v1"/);
   assert.ok(alpha.machine.inside(['ls', `${points}/${point}`]).split('\n').includes('hermes.tar'));
   await page.tap('#m4-back');
   await guard('machine-detail');
   let shown = await card();
-  assert.deepEqual([shown.pill, shown.rows.length, shown.rows[0].name, shown.rows[0].badge, shown.rows[0].rollback], ['Saved · verified', 1, point, 'Verified', true]);
+  assert.deepEqual([shown.pill, shown.rows.length, shown.rows[0].name, shown.rows[0].badge, shown.rows[0].rollback], ['Saved · verified', 2, point, 'Verified', true]);
   assert.match(shown.rows[0].text, /^\d{4}-\d\d-\d\d \d\d:\d\d UTC · .*Hermes/);
   const guarantee = await page.evaluate("document.querySelector('#m11-points .hint').textContent");
   assert.match(guarantee, /copies live settings.*this server’s disk/);
@@ -409,10 +422,10 @@ await withBundleLab('m11-rollback', async lab => {
   await wait(`[...document.querySelectorAll('#m11-health-services li')].some(row => row.dataset.service === 'hermes' && row.querySelector('.pill').textContent === 'Running')`,
     'The health card did not show the service running again', 120000);
   shown = await card();
-  assert.deepEqual([shown.rows.length, shown.undo], [2, true]);
-  const safety = shown.rows.find(row => row.name !== point);
+  assert.deepEqual([shown.rows.length, shown.undo], [3, true]);
+  const safety = shown.rows.find(row => ![before.alpha, point].includes(row.name));
   assert.match(safety.text, /before a rollback/);
-  assert.deepEqual(onServer(alpha.machine).sort(), [point, safety.name].sort(), 'the server holds the point and one safety point, and no work files');
+  assert.deepEqual(onServer(alpha.machine).sort(), [before.alpha, point, safety.name].sort(), 'the server holds both points and one safety point, and no work files');
   assert.deepEqual(await spend(), installed);
   await guard('machine-detail');
   pass('broken settings and a removed binary: one tap on Roll back restored byte-identical files and a running, verified service');
@@ -424,7 +437,7 @@ await withBundleLab('m11-rollback', async lab => {
   assert.equal(alpha.machine.inside(['cat', config]), 'model: invalid');
   assert.notEqual(alpha.machine.attempt('test', '-e', binary).status, 0);
   assert.ok(!active(alpha.machine));
-  assert.equal(onServer(alpha.machine).length, 3);
+  assert.equal(onServer(alpha.machine).length, 4);
   assert.deepEqual(await spend(), installed);
   pass('Undo returned the server to its state from just before the rollback');
 
@@ -438,15 +451,15 @@ await withBundleLab('m11-rollback', async lab => {
     'The save was not refused for a full disk', 120000);
   await page.tap('#m11-approve-no');
   shown = await card();
-  assert.deepEqual([shown.pill, shown.rows.length, shown.prune], ['Not saved', 0, true]);
+  assert.deepEqual([shown.pill, shown.rows.length, shown.prune], ['Not saved', 1, true]);
   assert.match(shown.state, /a restore point is saved only while 200 MiB stays free\. Delete old restore points to make room\./);
-  assert.deepEqual(onServer(beta.machine), [], 'nothing was written');
+  assert.deepEqual(onServer(beta.machine), [before.beta], 'nothing was written');
   await guard('machine-detail');
   pass('with 150 MiB free the save was refused, nothing was written and deleting old points was offered');
 
   // Seven points are pruned to the newest five; a folder that is not ours stays.
   beta.machine.inside(['sh', '-c', "echo '20971520 15728640' > /etc/farseed-lab/disk"]);
-  for (let count = 1; count <= 7; count++) await save(count);
+  for (let count = 2; count <= 7; count++) await save(count);
   beta.machine.inside(['su', 'farseed', '-c', `mkdir ${points}/keep-me && echo mine > ${points}/keep-me/note`]);
   const seven = onServer(beta.machine).filter(name => pointName.test(name)).sort();
   assert.equal(seven.length, 7);
@@ -465,9 +478,9 @@ await withBundleLab('m11-rollback', async lab => {
   // never sends the step a second time.
   await toHome();
   await openServer('gamma');
-  await save(1);
-  const [saved] = onServer(gamma.machine);
-  const before = hashes(gamma.machine);
+  await save(2);
+  const [saved] = onServer(gamma.machine).filter(name => name !== before.gamma);
+  const intact = hashes(gamma.machine);
   gamma.machine.fault('break-config', 'hermes');
   gamma.machine.inside(['sh', '-c', 'echo 25 > /run/dev-lab/slow-start']);
   const jobs = () => Number(gamma.machine.inside(['sh', '-c', 'ls -1 /var/lib/tau-web/jobs | wc -l']));
@@ -479,17 +492,20 @@ await withBundleLab('m11-rollback', async lab => {
     await new Promise(done => setTimeout(done, 100));
   }
   await relay.stopRelay();
-  await wait("document.querySelector('#m11-approve').open && document.querySelector('#m11-approve-yes').hidden", 'The cut connection was not noticed', 120000);
-  await page.tap('#m11-approve-no');
+  // The rollback is followed on its card as still running, not in a dialog that reads as failed.
+  const followed = state => `document.querySelector('#rollback-card').checkVisibility() && document.querySelector('#rollback-card').dataset.rollbackState === '${state}'`;
+  await wait(`!document.querySelector('#m11-approve').open && ${followed('pending')} && /Checking what the last step/.test(document.querySelector('#m11-points-state').textContent)`,
+    'The cut connection was not noticed', 120000);
   shown = await card();
   assert.match(shown.state, /Checking what the last step did on the server/);
-  assert.deepEqual([shown.save, shown.rows.map(row => row.rollback)], [false, [false]], 'no step can be sent while the last one is unknown');
+  assert.deepEqual([shown.save, shown.rows.map(row => row.rollback)], [false, [false, false]], 'no step can be sent while the last one is unknown');
   await relay.restartRelay();
   await settled('Rolled back · verified', /the tools’ checks pass/, 'The interrupted rollback was not read back');
+  await wait(followed('verified'), 'The rollback card did not show the result that was read back');
   assert.equal(jobs(), launched + 1, 'the rollback ran as one job, once');
   const kept = onServer(gamma.machine);
-  assert.equal(kept.length, 2, `the point and one safety point: ${kept}`);
-  assert.equal(hashes(gamma.machine), before);
+  assert.equal(kept.length, 3, `both points and one safety point: ${kept}`);
+  assert.equal(hashes(gamma.machine), intact);
   assert.ok(active(gamma.machine));
   assert.deepEqual(await spend(), installed);
   await guard('machine-detail');
