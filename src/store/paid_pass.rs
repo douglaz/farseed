@@ -386,8 +386,13 @@ impl<S: Storage> Store<S> {
         asked: Option<u64>,
     ) -> Result<Option<Record>, String> {
         let full = reply["status"] == "active" && reply["remaining"] == 0;
+        self.pending_for(url)?;
         if let Some(pending) = &mut self.paid_pass.pending {
-            pending.full |= full && pending.pass.relay_locator.url == url;
+            // Only the latest status counts: a replacement that ended is cancelled, not discarded.
+            pending.full = full;
+            if !full {
+                pending.refused.clear();
+            }
         }
         let pending = self.pending_for(url)?;
         let known = pending.invoice_expires;

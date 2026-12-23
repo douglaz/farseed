@@ -668,6 +668,36 @@ fn a_full_paid_replacement_that_cannot_take_a_moved_server_can_be_discarded() {
 }
 
 #[test]
+fn a_full_replacement_the_relay_has_ended_is_cancelled_not_discarded() {
+    let url = "wss://relay-a.example/";
+    for ended in ["expired", "revoked"] {
+        let (mut store, machines) = full_replacement(url);
+        let old_id = active_identity(&store);
+        let status = |s: &mut Store<MemoryStorage>, reply: Value| {
+            commit(s, |s| s.record_pending_pass_status(url, &reply, None)).unwrap();
+        };
+        let full = json!({"status": "active", "remaining": 0, "expires": NOW + 3600});
+        status(&mut store, full.clone());
+        store.refused_pending_pass_host("203.0.113.99");
+        assert!(store.pending_paid_pass_unfit().is_some());
+
+        status(&mut store, json!({"status": ended}));
+        assert!(store.pending_paid_pass_unfit().is_none(), "{ended}");
+        assert!(commit(&mut store, |s| s.discard_full_replacement(url)).is_err());
+        // Neither earlier answer is left to combine with a later one.
+        let mut later = reopen(&store);
+        later.paid_pass = store.paid_pass.clone();
+        status(&mut later, full);
+        assert!(later.pending_paid_pass_unfit().is_none(), "{ended}");
+
+        commit(&mut store, |s| s.cancel_paid_pass_renewal(url)).unwrap();
+        assert!(store.pending_paid_pass().is_none());
+        assert_eq!(active_identity(&store), old_id);
+        assert_eq!(affected(&store), machines);
+    }
+}
+
+#[test]
 fn a_same_origin_renewal_of_a_pass_with_unknown_provenance_stays_direct() {
     let url = "wss://relay-a.example/";
     for (recorded, kept) in [

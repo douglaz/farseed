@@ -738,6 +738,34 @@ if (process.argv.length > 2) {
       publish(staged(servers, {pending_paid_relay_index: 3, pending_paid_relay_cancellable: false}));
       page.receivePass(requests.at(-1).id, {status: 'pending', invoice: 'lnbc1renew', terms: renewalTerms});
       assert.equal($('pass-renewal-discard').hidden, true);
+    } else if (scenario === 'renewal-full-ended') {
+      // Once the relay reports a full replacement ended, only Cancel is offered, even while the
+      // vault's report still names the server that did not fit.
+      report.provider_configuration = {paid_relay: expectedUrl, paid_relay_index: 1, paid_relay_servers: ['srv-1'],
+        ...staged(['srv-1'], {pending_paid_relay_cancellable: false})};
+      page.renderProvider(report, true);
+      const full = {status: 'active', remaining: 0, expires: Date.now() / 1000 + 30 * 86400};
+      let status = requests.find(r => r.request.renewal && r.request.op === 'status');
+      for (const ended of ['expired', 'revoked']) {
+        publish({pending_paid_relay_cancellable: false});
+        page.receivePass(status.id, full);
+        assert.equal(requests.at(-1).request.op, 'record');
+        publish({pending_paid_relay_unfit: 'srv-1'});
+        page.receivePass(requests.at(-1).id, {status: 'refused'});
+        assert.equal($('pass-renewal-discard').hidden, false);
+        assert.equal($('pass-renewal-cancel').hidden, true);
+        $('pass-renewal-retry').click();
+        publish({pending_paid_relay_cancellable: true});
+        page.receivePass(requests.at(-1).id, {status: ended, expires: Math.floor(Date.now() / 1000) - 60});
+        assert.equal($('pass-renewal-discard').hidden, true, 'no discard after ' + ended);
+        assert.equal($('pass-renewal-cancel').hidden, false);
+        const sent = requests.length;
+        $('pass-renewal-discard').click();
+        $('pass-renewal-discard').click();
+        assert.equal(requests.length, sent);
+        $('pass-renewal-retry').click();
+        status = requests.at(-1);
+      }
     } else if (scenario === 'renewal-background') {
       // A cutover that commits while the page is hidden is settled from the vault's report on return.
       report.provider_configuration = {paid_relay: expectedUrl, paid_relay_index: 1, paid_relay_servers: ['srv-1'],

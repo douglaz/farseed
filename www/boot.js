@@ -3801,8 +3801,10 @@ function renewalCancellable() {
   return !renewalState.staged;
 }
 // The server a paid replacement can never carry. The vault names it only once the relay has shown
-// the replacement paid with no free slot and refused that server's current address.
+// the replacement paid with no free slot and refused that server's current address. Once the relay
+// reports the replacement ended, it is cancelled instead.
 function renewalUnfit() {
+  if (['expired', 'revoked'].includes(renewalState.status)) return null;
   const config = renderedReport?.provider_configuration;
   return config?.pending_paid_relay && config.pending_paid_relay === renewalState.url
     ? config.pending_paid_relay_unfit ?? null : null;

@@ -409,7 +409,8 @@ shutil.copyfile(sys.argv[output-1], sys.argv[output+1])
                          'ordered-project-renewal', 'retry-unlock', 'capacity-timeout',
                          'recorded-on-status', 'pass-expiry-renewal', 'domain-rollover',
                          'stalled-delivery-recovery', 'renewal-cancel-guard', 'renewal-lost-record',
-                         'renewal-repair-retry', 'renewal-full-replacement', 'renewal-background',
+                         'renewal-repair-retry', 'renewal-full-replacement', 'renewal-full-ended',
+                         'renewal-background',
                          'saved-pass-alert', 'stalled-handover-alert', 'rollover-handover', 'renewal-blocked'):
             with self.subTest(scenario=scenario):
                 subprocess.run([*check, url, operator, scenario], check=True)
