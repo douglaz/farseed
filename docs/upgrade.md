@@ -65,8 +65,10 @@ again, hands over a rental or reinstalls it carries the pin, and each unlock wor
 those records. So pairing and re-pairing write what they wrote before, and a vault from any
 earlier 1.x build opens. A rental that an earlier build handed over without a complete published set
 of host keys stays listed but is not contacted until its provider publishes one: **Check host keys with
-the provider**, on the server's page, asks. A rental that an earlier build paired again to another key
-is held to the set its provider published.
+the provider**, on the server's page, asks. That holds too where an earlier reading was complete and the
+last one before the handover was not. A rental, or a server reinstalled from here, that an earlier build
+paired again keeps that record as history only: it is held to the keys its provider published or the
+reinstall read, and reached at the address, port and relay it had before.
 
 A `host_pin` record, in format 6, holds an observation those records cannot: a reset and the keys read
 before and after it, keys a server introduced itself with, keys its provider published, a reinstall,

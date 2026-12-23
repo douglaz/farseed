@@ -1910,7 +1910,8 @@ fingerprint in a record beside the model, and `Book::check` compares it exactly.
 with the next one. This holds only a server that nothing else ever managed. Any event that changes the
 model's knowledge of a machine marks it `managed` for good, and from then on:
 
-- no pairing changes how it is held, to a new key or to a retired one, and `Store::repair` refuses;
+- no pairing changes how it is held or where it is reached: `Store::repair` refuses, and a re-pair an
+  earlier build recorded replays as history without effect;
 - while the operator's pin is active, an installed set the model would pin is recorded and not pinned,
   as it would be beside a pin of its own (`installed_first_contact`);
 - after a dispatched reinstall the operator's pin is over, its key is no fresh one, and the model pins
@@ -1918,18 +1919,22 @@ model's knowledge of a machine marks it `managed` for good, and from then on:
   contact, the server list and a restored vault agree.
 
 A rental is one by its purchase, or by the vendor its server list names (`Store::rented_from`), whether
-or not a pin of its provider's holds it. So one with no complete set cannot be paired again either.
+or not a pin of its provider's holds it. So one with no complete set is never paired again either.
 
 A purchase's machine is pinned only by its provider's complete set (`published`). Every accepted reading
 of the machine, live or replayed, goes to the model as `published`, which keeps a changed set as a
-contradiction. The model counts three keys as a complete set, whatever their families, so
-`PublishedKeys` splits what is not one into readings of at most two: every valid key is remembered,
-conflicting ones included, and none is pinned. A reading refused for its order is recorded the same way
-before the refusal. `Book::hold` names why a saved server may not be contacted. `Book::history` carries
+contradiction. One status is one event and one record, so no interruption keeps part of it. The model
+counts exactly three keys as a complete set, whatever their families, so `PublishedKeys::reading` writes
+three keys that are none, or that a refused reading showed, with the last one repeated: every valid key
+is remembered and none is pinned. Two keys of one family make a reading of at least `CONFLICT` entries,
+which `Book::hold` reports as final at once. A reading refused for its order is recorded before the
+refusal. A replayed handoff whose last reading was not the pinned set withholds the pin through the
+model's own `restore` (`Book::withheld`). `Book::hold` names why a saved server may not be contacted. `Book::history` carries
 the pins, their installations and readings through the server list. `Book::restored` runs them again as
 events, oldest first, and refuses a history that does not come out the same. A restored rental then
 waits for `Event::Verify` (`STA-16`), and one that never had a complete set for its first (`CHN-R7`),
-both through `Store::procurement_verify_host_keys`.
+both through `Store::procurement_verify_host_keys`. It reads nothing unless a reading could still end the
+hold, and where the purchase is here it compares the machine with the order and the address first.
 
 `Store::observe_host_pin` takes an introduction whose seal is already opened and authenticated, and
 compares its author with the planted sender. Opening seals, and the rescue flow that would report

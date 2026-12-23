@@ -353,7 +353,8 @@ machine, session, goal and End controls remain visible.
 
 A rental is held to the whole set of host keys its provider published (CHN-R7): one valid Ed25519, RSA
 and ECDSA P-256 key each. While one is missing, malformed or does not match its fingerprint, the
-purchase waits and nothing contacts the server. Identical copies of a key count as that one key. Two
+purchase waits and nothing contacts the server. Copies of a key count as that one key, whatever else the
+provider says of each. Two
 different keys of the same family are no set, and block every later one too: the provider then showed
 more keys than a machine has. The browser's
 SSH client offers Ed25519 and ECDSA P-256 only: it does not verify RSA signatures, so the RSA key is
@@ -361,15 +362,18 @@ recorded and compared but never used to connect. The saved server still names it
 
 Every reading of the machine is compared with the earlier ones, before and after the handover, and
 every valid key not published before is recorded for good, also from a reading refused because the
-machine no longer fits its order. Before the handover, a set that lacks an earlier key, or
+machine no longer fits its order. All the keys of one reading go into one record, so an interruption
+keeps all of them or none. Before the handover, a set that lacks an earlier key, or
 replaces one, is never accepted. Afterwards the server keeps answering to its saved keys only: a new
 key is refused, and the record of it also stops a later Restore of the rental from being confirmed.
 
 A rental brought back by Restore is not contacted until its provider confirms exactly its saved keys
 (STA-16). **Check host keys with the provider**, on the server's page, asks. The same button serves a
-rental that an earlier build handed over without a complete set: the first complete set that
-contradicts no earlier reading releases it. No pairing code replaces a rental's keys, or gives one
-without a published set another address. For a restored rental, the provider answers only
+rental that an earlier build handed over while its last reading was not the complete set: one that
+contradicts no earlier reading releases it. The machine must still be the one ordered here, at the
+address it was handed over on; otherwise its keys are recorded and the rental stays held. Once the hold
+is over, or no reading can end it, nothing is asked. No pairing code changes a rental's key, address,
+port or relay. For a restored rental, the provider answers only
 the account that rented the server, and that account is not in the server list, so today the check
 succeeds only if the provider has moved the rental to the restored vault's account. Otherwise the
 rental stays listed and disconnected; to keep using it, pair it in a new vault.
