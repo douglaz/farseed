@@ -1871,17 +1871,27 @@ The approval itself journals each machine's class as `multi_tenant` with harness
 provenance (`class_default` on the approval record, `class_provenance: "harness_default"` in the
 report), so binding needs no answer and no question is shown (`ARC-36a`). A default is not an
 answer: the report's `answer` stays null. A rental approval with no `class_answer` does the same,
-and the page sends none. No request before binding needs a less restrictive class in this build,
-so the question path opens only on the application inference key's card (the one exception).
-Before binding, an explicit operator answer may still replace the default and is kept on replay;
-once the machine has been bound under the default, an answer is refused and journals nothing.
+and the page sends none.
+
+An application inference key that spends the balance needs a less restrictive class. Before a
+machine's first binding, the Start row asks for one in two cases: the operator chooses the
+Control center, which always needs a key, or says that an application in the work needs its own.
+On a defaulted class the row then explains the conflict and asks the bundled audience question,
+with nothing preselected, and Start waits (`ai_key_class_conflict` in the target's report).
+`Store::prepare_template_goal` refuses the Control center on the same terms, so the page is not
+the only guard. The answer is journaled before any admission. An explicit Yes or Not sure is
+never asked again: the row, the template and the key request state the refusal instead
+(`ai_key_refusal`). After a machine has been bound under the default, only the application
+inference key's card asks (the one exception), and any other answer is refused and journals
+nothing. A machine brought back by Restore is not asked, since its sheet carries the class but
+not its provenance. A key request on a class that refuses one ends before a card is shown.
 Approvals journaled before this rule carry no class, and for them the page still asks each
-machine's class with nothing preselected. The three explicit button
-acts are Yes, No, only me and people I know, and Not sure. Yes and Not sure journal
+machine's class with nothing preselected. The question, its note and the three answers No, Yes
+and Not sure are the pinned bundle's words. Yes and Not sure journal
 `multi_tenant`; No journals `single_purpose`. No control is checked, selected, autofocused or
 an implicit form default, and no draft survives lock or reload. Each entry's access model is
 journaled as `maintained`, with profile `ad-hoc` and the revision read from compiled
-`TENANT_PROFILES` (3 at this pin). The two stricter request refusals are documented under
+`TENANT_PROFILES` (4 at this pin). The two stricter request refusals are documented under
 Dispatch as implementation readings. Neither dispatch requests, typed requests nor unknown or
 malformed page messages can supply questions, answers or access models. Only the dedicated
 operator class-answer message supplies a shipped answer; no request, typed request or page
@@ -1896,15 +1906,15 @@ and a revision above `4294967295` or of any other JSON type are refused.
 `Dispatch::check_binding(&self, entry: &str) -> Result<(), BindingRefusal>`.
 Its distinct refusals are `NoEntry`, `ClassMissing` and `AccessMissing`; both recorded facts
 admit the entry, also after reopen. `Store::bind` calls this check before deriving or journaling
-anything. The page offers a binding control after the class answer and shows each live session
+anything. The page offers a binding control once a class is recorded and shows each live session
 and bound set. Session tools run in the harness worker; create/payment remains twr-ggw.21's. Declaration approval follows the flow below.
 
 **Implementation readings.** The compiled two-entry setup (`fixture`, `fixture-other`), its
 vendor/product/region labels and 1000/2000 sat per month prices are fixture data, not a vendor's
 price. Only test/tracer builds offer that setup card; the served page withholds the fixture offer.
 Controls for an already-approved setup remain available. Any recorded approval consumes real
-machine-family indices in the operator's store; they are never reused. The question wording is also a
-compile-time fixture until twr-ggw.34 supplies the bundle's wording; no page message changes it.
+machine-family indices in the operator's store; they are never reused. No page message changes
+the question's wording.
 Connection attempts require a live binding; names with no approved entry keep the write-free
 `no-entry` refusal. Access is checked at binding as an implementation reading of ARC-44's
 installation boundary. One original answer per entry is an implementation reading; an approved tightening preserves
@@ -2552,7 +2562,7 @@ The cases:
 |---|---|
 | the served build loads | its worker comes up and nothing errs, and the page has no `tauWeb` global and no global holding the worker. With no store, the page offers Create alone, and a request is refused before any contact. A store is created and refuses dispatch for seed backup without contact or append; after explicit skip an unapproved command refuses as no-entry; after establishing an approved fixture setup through its worker, called on the machine the tracer build pins, it refuses for the missing pin, the relay accepts no connection and the sshd sees none, and nothing is appended |
 | setup batch card and indices, each build | tracer shows all offer facts and terms before approval; served has no fixture offer, card or approval button. No approval/reservation precedes the act; an unapproved command refuses before contact. One approval records both indices and exactly the fixture entries. Served checks establish approval through the worker to exercise retained approved controls. |
-| setup class questions, each build | no checked, selected, autofocus, focus or keyboard default before answering or after reload; Not sure is multi-tenant and No is single-purpose in the independent reader; maintained access with ad-hoc revision; second answer refuses |
+| setup class default, each build | approval records the conservative default for both machines and shows it, with no question, button or answer, before and after reload; answers given to the worker then replace it: Not sure is multi-tenant and No is single-purpose in the independent reader; maintained access with ad-hoc revision; second answer refuses |
 | setup non-operator inputs, each build | extra dispatch/collection members and malformed page messages change no journal or store state, supply no question or answer and seal nothing |
 | setup ceremony refusal, each build | locked and ceremony-active approval attempts append nothing |
 | create and unlock (twr-ggw.5, `CNF-82`) | the page offers Create, recommends 16 characters or more and a password manager, and says the passphrase may be left empty. Typing 15 characters and then clearing the field shows the short and empty warnings without pressing Create; the case then creates with its long passphrase. The independent reader reads the store the browser created, from the passphrase alone: record 0, the seed. A store the reader built, put into OPFS, unlocks in the browser and replays its command, and the unlock writes nothing: WebCrypto's PBKDF2 agrees with the host's |

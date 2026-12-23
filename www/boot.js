@@ -1042,10 +1042,29 @@ const renderProgress = (store) => {
   progressView.result = signature;
 };
 
-// Fixture wording until the signed bundle supplies it. No message supplies question text.
-const classQuestion = "Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts?";
-const classHelp = "Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone.";
-const answers = [['yes', 'Yes'], ['no', 'No, only me and people I know'], ['not_sure', 'Not sure']];
+// No message supplies question text.
+// The signed bundle's machine-class question, word for word (spec/bundle/lockdown.toml, ARC-36a).
+const classQuestion = "Will this server serve parties you have never met, including visitors to a public website?";
+const classHelp = "If you answer Yes or Not sure, the server is treated as shared: no key that can spend money may be placed there, and it is set up apart from your other servers.";
+const answers = [['no', 'No'], ['yes', 'Yes'], ['not_sure', 'Not sure']];
+const askClass = (parent, machine, worker) => {
+  paragraph(parent, classQuestion);
+  paragraph(parent, classHelp);
+  const controls = document.createElement('div');
+  controls.dataset.classAnswers = '';
+  for (const [answer, label] of answers) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.answer = answer;
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      for (const control of controls.children) control.disabled = true;
+      worker.postMessage({ setup_answer: { machine, answer } });
+    });
+    controls.append(button);
+  }
+  parent.append(controls);
+};
 const paragraph = (parent, text) => {
   const p = document.createElement('p');
   p.textContent = text;
@@ -1581,22 +1600,7 @@ const renderSetup = (store) => {
     rawDetails(section, {family: machine.family, index: machine.index}, ['machine', machine.entry.machine, 'identity']);
     if (machine.class === null) {
       paragraph(section, `Machine class for ${machine.entry.machine}.`);
-      paragraph(section, classQuestion);
-      paragraph(section, classHelp);
-      const controls = document.createElement('div');
-      controls.dataset.classAnswers = '';
-      for (const [answer, label] of answers) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.answer = answer;
-        button.textContent = label;
-        button.addEventListener('click', () => {
-          for (const control of controls.children) control.disabled = true;
-          worker.postMessage({ setup_answer: { machine: machine.entry.machine, answer } });
-        });
-        controls.append(button);
-      }
-      section.append(controls);
+      askClass(section, machine.entry.machine, worker);
     } else if (machine.class_provenance === 'harness_default') {
       // ARC-36a: the conservative default needs no question; it is not an operator answer.
       paragraph(section, 'This machine is treated as possibly serving people you do not know, so it holds no spendable keys and is bound on its own.');
@@ -2249,6 +2253,8 @@ const playbookCommand = origin => {
   if (name && suffix !== undefined) return `step ${origin.step}, ${suffix || name}`;
 };
 const renewalDrafts = new Map();
+// Servers whose next work the operator said needs its own AI key. The choice answers nothing.
+const keyWork = new Set();
 const aiKeyTerms = (cap, resetPeriod, expires) => resetPeriod === 'monthly'
   ? `limit ${cap} USD per calendar month, resets monthly at UTC month boundaries, no expiry`
   : `limit ${cap} USD, ${typeof expires === 'string' ? `expires ${expires}` : 'expires in 30 days'}`;
@@ -2258,7 +2264,9 @@ const renderAiKeyApproval = (card, task, session, store, worker, draftDecision) 
   paragraph(requestCard, `Create an AI key for ${shortLine(task.proposal.tool.arguments.application, 64)} on this machine (${aiKeyTerms(task.ai_key_limit_usd, task.ai_key_reset_period, null)})?`);
   paragraph(requestCard, "Usage is paid from your inference balance. Resetting the limit adds no credit, pays no rent and charges no wallet. The key can read the account's usage history. It has no expiry and ends when the machine is destroyed or it is revoked.");
   paragraph(requestCard, "This key is for the operator's application and outlives this session. Lock, Stop task and End session do not revoke it.");
-  const needsClass = (store.poc_targets ?? []).find(target => target.machine === task.machine)?.ai_key_needs_class_answer !== false;
+  const target = (store.poc_targets ?? []).find(target => target.machine === task.machine);
+  const refusal = target?.ai_key_refusal;
+  const needsClass = !refusal && target?.ai_key_needs_class_answer !== false;
   const unavailable = !session || ['suspended', 'reconciling', 'ended'].includes(store.lifecycle_state);
   let classAnswer;
   const sendDecision = (decision, answer) => {
@@ -2266,10 +2274,13 @@ const renderAiKeyApproval = (card, task, session, store, worker, draftDecision) 
     if (draftDecision) { draftDecision(decision, answer); return; }
     worker.postMessage({task: {action: `ai-key-${decision}`, id: task.id, session: session.identity, call_id: task.proposal.call_id, revision: task.revision, ...(answer ? {machine_class_answer: answer} : {})}});
   };
+  if (refusal) paragraph(requestCard, refusal);
   if (needsClass) {
-    const question = paragraph(requestCard, 'Does this machine serve only you?');
+    paragraph(requestCard, 'This key can spend your balance. A server that may serve people you do not know cannot hold one, and nobody has said yet who this server is for.');
+    const question = paragraph(requestCard, classQuestion);
     question.dataset.machineClass = '';
-    for (const [answer, text] of [['only-me', 'Only me'], ['others-too', 'Others too'], ['not-sure', 'Not sure']]) {
+    paragraph(requestCard, classHelp);
+    for (const [answer, text] of [['only-me', 'No'], ['others-too', 'Yes'], ['not-sure', 'Not sure']]) {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = text; button.dataset.machineClassAnswer = answer;
       button.setAttribute('aria-pressed', 'false');
@@ -2283,7 +2294,7 @@ const renderAiKeyApproval = (card, task, session, store, worker, draftDecision) 
       requestCard.append(button);
     }
   }
-  for (const [decision, text] of [['create', 'Create key'], ['decline', "Don't"]]) {
+  for (const [decision, text] of [...(refusal ? [] : [['create', 'Create key']]), ['decline', "Don't"]]) {
     const button = document.createElement('button');
     button.type = 'button'; button.textContent = text; button.dataset.aiKeyDecision = decision;
     button.disabled = unavailable || (decision === 'create' && needsClass);
@@ -4925,6 +4936,7 @@ const clearPocInputs = () => {
   goalTemplateDrafts.clear();
   setupDrafts.clear();
   startDrafts.clear();
+  keyWork.clear();
   taskLimitDrafts.clear();
   pocKeyRefusal = '';
   for (const field of $('poc').querySelectorAll('input[id^="tau-"]')) {
@@ -5122,6 +5134,35 @@ const renderPoc = (store) => {
       });
       if (kind === 'poc_bind') startDisclosure(row);
       row.append(button);
+      if (kind === 'poc_bind' && inputs) {
+        // ARC-36a: work that needs a spending key asks for what this class forbids, so the conflict
+        // and its question show, and Start waits, for as long as the work asks for it. The Control
+        // center always needs one; for any other work the operator says so here.
+        const conflict = document.createElement('section');
+        conflict.dataset.classConflict = target.machine;
+        if (target.ai_key_class_conflict) {
+          paragraph(conflict, target.ai_key_class_conflict);
+          askClass(conflict, target.machine, worker);
+          for (const answer of conflict.querySelectorAll('button')) answer.disabled = !enabled;
+        } else if (target.ai_key_refusal) paragraph(conflict, target.ai_key_refusal);
+        const needsKey = document.createElement('input');
+        needsKey.type = 'checkbox'; needsKey.dataset.needsAiKey = target.machine;
+        needsKey.checked = keyWork.has(target.machine);
+        needsKey.addEventListener('change', () => { keyWork[needsKey.checked ? 'add' : 'delete'](target.machine); });
+        const label = document.createElement('label');
+        label.append(needsKey, document.createTextNode('An application in this work, such as Hermes, needs its own AI key paid from your balance'));
+        const ready = !button.disabled;
+        const settle = () => {
+          const template = Boolean(inputs().template);
+          label.hidden = !conflict.childElementCount || template;
+          conflict.hidden = !conflict.childElementCount || !(template || needsKey.checked);
+          button.disabled = !ready || !conflict.hidden;
+        };
+        row.addEventListener('input', settle);
+        row.addEventListener('change', settle);
+        settle();
+        button.before(...(useCredit ? [label] : []), conflict);
+      }
     }
     for (const session of store.sessions ?? []) {
       if (!session.credit_backed || session.session_state === 'ended' || !(session.bound_set ?? []).includes(target.machine)) continue;

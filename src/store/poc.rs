@@ -1,4 +1,5 @@
 //! Durable local orchestration. A session supplies current authority, never continuation state.
+use super::poc_targets::KeyClass;
 use super::*;
 use crate::goals::Tool;
 use std::collections::BTreeMap;
@@ -1273,7 +1274,13 @@ impl<S: Storage> Store<S> {
         } else {
             Change::Propose { call_id, tool }
         };
-        self.poc_change(&task.id, task.revision, change).await
+        let task = self.poc_change(&task.id, task.revision, change).await?;
+        // `ARC-1b`: a class the operator chose refuses the key before any card is shown.
+        if task.awaiting_ai_key() && self.ai_key_class(&task.machine) == KeyClass::Refused {
+            let refusal = Change::AiKeyFailed(super::KEY_CLASS_REFUSED.into());
+            return self.poc_change(&task.id, task.revision, refusal).await;
+        }
+        Ok(task)
     }
 
     /// An admitted declaration uses the same approval path as other requirements.
@@ -1653,11 +1660,21 @@ impl<S: Storage> Store<S> {
                 approved_policy,
             } => {
                 // New approvals require the class answer; recorded approvals retain their meaning.
-                if self.ai_key_needs_class_answer(&self.poc_task(id)?.machine) {
-                    return Err("answer the machine question on the key card first".into());
+                match self.ai_key_class(&self.poc_task(id)?.machine) {
+                    KeyClass::Allowed => {}
+                    KeyClass::Ask => {
+                        return Err("answer the machine question on the key card first".into());
+                    }
+                    KeyClass::Refused => return Err(super::KEY_CLASS_REFUSED.into()),
                 }
                 *approved_cap = Some(crate::poc::credit::AI_KEY_CAP);
                 *approved_policy = Some(AiKeyPolicy::MonthlyNoExpiry);
+            }
+            // Only a machine the harness defaulted is asked (`ARC-36a`).
+            Change::AiKeyClassDecision { .. }
+                if self.ai_key_class(&self.poc_task(id)?.machine) == KeyClass::Refused =>
+            {
+                return Err(super::KEY_CLASS_REFUSED.into());
             }
             Change::AiKeyClassDecision {
                 answer: super::poc_targets::KeyCardAnswer::OnlyMe,
@@ -2976,7 +2993,7 @@ impl<S: Storage> Store<S> {
                             || (approved_policy.is_some()
                                 && (*answer != super::poc_targets::KeyCardAnswer::OnlyMe
                                     || *approved_cap != Some(crate::poc::credit::AI_KEY_CAP)))
-                            || !self.ai_key_needs_class_answer(&task.machine)
+                            || !self.key_card_answer_replays(&task.machine)
                             || !self.poc_targets.contains_key(&task.machine)
                             || !self.dispatch.approved_entries.contains_key(&task.machine)
                             || *at == 0

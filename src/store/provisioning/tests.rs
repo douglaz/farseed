@@ -505,6 +505,99 @@ fn provisioning_rental_journals_the_harness_default_class_without_a_question() {
     assert!(!machine.harness_default());
 }
 
+#[test]
+fn provisioning_control_center_opens_the_class_question_only_before_the_first_binding() {
+    use crate::store::{CLASS_BOUND, KEY_CLASS_CONFLICT, KEY_CLASS_REFUSED};
+    let rented = || {
+        let mut s = ready();
+        let mut api = Fixture::new(false);
+        api.current_selection.image["distribution"] = "nixos".into();
+        block_on(s.procurement_select(
+            &mut api,
+            Choice {
+                offer_id: 1,
+                image_id: 3,
+                resources: None,
+            },
+        ))
+        .unwrap();
+        let approval = Approval {
+            class_answer: None,
+            ..approval()
+        };
+        block_on(s.procurement_approve(&mut api, approval)).unwrap();
+        // Later purchase records restate the approved class, so the answer waits for the handoff.
+        assert!(block_on(s.answer_class("machine-a".into(), ClassAnswer::No)).is_err());
+        issue_invoice(&mut s, &mut api).unwrap_err();
+        api.payments[0]["is_paid"] = true.into();
+        block_on(s.procurement_resume(&mut api, false)).unwrap();
+        assert!(s.poc_target("machine-a").is_some());
+        s
+    };
+    let start = |s: &Store<MemoryStorage>, template: bool| {
+        let mut goal = crate::goals::Goal {
+            session: String::new(),
+            text: if template { "" } else { "say hello" }.into(),
+            source: crate::goals::SOURCE.into(),
+            document_source: None,
+            template: template.then(|| crate::poc::template::ID.into()),
+            options: None,
+            inputs: None,
+        };
+        s.prepare_template_goal(Some("machine-a"), &mut goal)
+    };
+    let field = |s: &Store<MemoryStorage>, name: &str| s.poc_targets_view()[0][name].clone();
+
+    // A defaulted class never blocks work it allows, and explains the work it does not.
+    let mut s = rented();
+    assert!(s.dispatch.approved_entries["machine-a"].harness_default());
+    assert_eq!(start(&s, false), Ok(()));
+    let files = s.storage.files();
+    assert_eq!(start(&s, true), Err(KEY_CLASS_CONFLICT.into()));
+    assert_eq!(s.storage.files(), files, "asking journals nothing");
+    assert_eq!(field(&s, "ai_key_class_conflict"), KEY_CLASS_CONFLICT);
+    block_on(s.answer_class("machine-a".into(), ClassAnswer::No)).unwrap();
+    for s in [&s, &reopen(&s)] {
+        assert_eq!(start(s, true), Ok(()));
+        assert_eq!(field(s, "ai_key_class_conflict"), Value::Null);
+        assert_eq!(field(s, "ai_key_needs_class_answer"), false);
+        assert_eq!(field(s, "ai_key_refusal"), Value::Null);
+        // The exported server list carries the answer, not "not sure".
+        assert_eq!(s.poc_targets["machine-a"].listed().2, ClassAnswer::No);
+    }
+
+    // An explicit restrictive answer stands: refused, not asked again, and not relaxed.
+    for answer in [ClassAnswer::Yes, ClassAnswer::NotSure] {
+        let mut s = rented();
+        block_on(s.answer_class("machine-a".into(), answer)).unwrap();
+        for s in [&s, &reopen(&s)] {
+            assert_eq!(start(s, true), Err(KEY_CLASS_REFUSED.into()));
+            assert_eq!(start(s, false), Ok(()));
+            assert_eq!(field(s, "ai_key_class_conflict"), Value::Null);
+            assert_eq!(field(s, "ai_key_needs_class_answer"), false);
+            assert_eq!(field(s, "ai_key_refusal"), KEY_CLASS_REFUSED);
+        }
+        assert!(block_on(s.answer_class("machine-a".into(), ClassAnswer::No)).is_err());
+        assert_eq!(
+            s.dispatch.approved_entries["machine-a"].answer,
+            Some(answer)
+        );
+    }
+
+    // Bound under the default: only the key's own card may still ask.
+    let mut s = rented();
+    block_on(s.poc_bind("machine-a")).unwrap();
+    for s in [&s, &reopen(&s)] {
+        assert_eq!(start(s, true), Ok(()));
+        assert_eq!(field(s, "ai_key_class_conflict"), Value::Null);
+        assert_eq!(field(s, "ai_key_needs_class_answer"), true);
+    }
+    assert_eq!(
+        block_on(s.answer_class("machine-a".into(), ClassAnswer::No)),
+        Err(CLASS_BOUND.into())
+    );
+}
+
 fn issue_invoice(s: &mut Store<MemoryStorage>, api: &mut Fixture) -> Result<(), String> {
     if s.procurement.as_ref().is_none_or(|p| p.billing.is_none()) {
         let result = block_on(s.procurement_resume(api, false));

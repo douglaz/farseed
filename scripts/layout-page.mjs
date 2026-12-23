@@ -317,25 +317,20 @@ export async function fixtureLayout(c) {
  })()`);
  assert.deepEqual(approval,{visible:true,paired:true,machine:'machine',creditCurrent:'true',foldOpen:false},'fixture price review and approval are visible together before approval');
  await phonePair(c,'fixture-pre-approval');
- await c.click('#tau-setup-approve');await c.wait("document.querySelectorAll('[data-class-answers]').length===2");
- c.check(await c.evaluate("[...document.querySelectorAll('[data-class-answers]')].every(group=>group.querySelectorAll('button[data-answer]').length===3)"),'all class answers stay available');
+ await c.click('#tau-setup-approve');await c.wait("document.querySelectorAll('section[data-machine]').length===2");
+ // ARC-36a: the conservative default is stated in view, with no question and nothing to press.
  const classes=await c.evaluate(`(() => {
-  const visible=${visibleSource};return [...document.querySelectorAll('[data-class-answers]')].map(group=>{
-   const card=group.closest('[data-machine]');return {question:[...card.querySelectorAll('p')].filter(n=>n.textContent.startsWith('Machine class for ')||n.textContent.startsWith('Will this machine serve')||n.textContent.startsWith('Not sure is treated like Yes')).map(n=>({text:n.textContent,visible:visible(n)})),answers:[...group.querySelectorAll('button')].map(n=>({value:n.dataset.answer,text:n.textContent,visible:visible(n),disabled:n.disabled,selected:n.hasAttribute('aria-pressed')||n.hasAttribute('checked')}))};
-  });
+  const visible=${visibleSource};return [...document.querySelectorAll('section[data-machine]')].map(card=>({machine:card.dataset.machine,note:[...card.querySelectorAll('p')].filter(n=>visible(n)&&n.textContent.startsWith('This machine is treated as possibly serving')).map(n=>n.textContent),answers:card.querySelectorAll('[data-class-answers],[data-answer]').length}));
  })()`);
- for(const [index,card] of classes.entries()) {
-  assert.deepEqual(card.question,[`Machine class for ${index===0?'fixture':'fixture-other'}.`,"Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts?","Not sure is treated like Yes: the machine never holds spendable keys and is always bound alone."].map(text=>({text,visible:true})),'unanswered class question and help are rendered outside closed folds');
-  assert.deepEqual(card.answers,[['yes','Yes'],['no','No, only me and people I know'],['not_sure','Not sure']].map(([value,text])=>({value,text,visible:true,disabled:false,selected:false})),'all exact class answers are visible with nothing preselected');
- }
- await phonePair(c,'fixture-unanswered-class');
+ assert.deepEqual(classes,['fixture','fixture-other'].map(machine=>({machine,note:['This machine is treated as possibly serving people you do not know, so it holds no spendable keys and is bound on its own.'],answers:0})),'each machine shows the conservative class default outside closed folds and asks nothing');
+ await phonePair(c,'fixture-default-class');
  const deliveryNames=await c.evaluate(`(() => {
   const visible=${visibleSource};return [...document.querySelectorAll('[data-delivery-card]')].map(card=>({machine:card.dataset.deliveryCard,heading:card.querySelector('h3')?.textContent,visible:visible(card.querySelector('h3'))}));
  })()`);
  assert.deepEqual(deliveryNames,['fixture','fixture-other'].map(machine=>({machine,heading:'Delivery for '+machine,visible:true})),'each delivery card visibly names its machine');
  for(const machine of ['fixture','fixture-other']) {
-  await c.click(`[data-machine="${machine}"] [data-answer="no"]`);
-  await c.wait(`fixtureReports.at(-1)?.setup?.find(m=>m.entry.machine===${JSON.stringify(machine)})?.class`);
+  await c.message({setup_answer:{machine,answer:'no'}});
+  await c.wait(`fixtureReports.at(-1)?.setup?.find(m=>m.entry.machine===${JSON.stringify(machine)})?.answer==='no'`);
  }
  await c.wait("document.querySelector('[data-bind=fixture]')");
  await phoneSnapshot(c,'fixture-before-start');

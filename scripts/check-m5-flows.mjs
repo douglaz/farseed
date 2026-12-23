@@ -582,6 +582,68 @@ const scenarios = {
     check(!visible(advice), 'a healthy server shows no problem');
   },
 
+  // ARC-36a: a defaulted class may not hold a key that spends. Saying the work needs one explains
+  // that and asks the bundled question before the first Start; an operator's answer is not asked again.
+  classConflict({typedEntry, q, send, base, expect, check, tap, visible, posted, pin, bundleTask, session}) {
+    const conflict = 'This work needs a key.';
+    const refusal = 'This server cannot hold that key.';
+    const row = extra => ({machine: 'rented-a', host: '192.0.2.10', port: 22, user: 'arch', pin: pin('A'),
+      ai_key_needs_class_answer: false, ai_key_refusal: null, ai_key_class_conflict: null, ...extra});
+    const report = (extra, rest = {}) => ({...base(), credit: {account: true, can_start: true},
+      poc_targets: [row(extra)], ...rest});
+    const box = () => q('[data-class-conflict="rented-a"]');
+    const start = () => q('[data-m2-start]');
+    const chosen = () => q('[data-needs-ai-key="rented-a"]');
+    const choose = on => { if (chosen().checked !== on) chosen().click(); };
+    const answered = () => posted().map(item => item?.setup_answer ?? item?.request?.setup_answer).filter(Boolean);
+    const defaulted = {ai_key_needs_class_answer: true, ai_key_class_conflict: conflict};
+    send(report(defaulted));
+    typedEntry('ai-chat', 'a rented server under the default class');
+    tap('[data-machine-name="rented-a"]');
+    tap('[data-maintenance="repair"]', 'first work');
+    expect('installing', 'the server is ready for its first work');
+    check(visible(chosen()) && !chosen().checked && !visible(box()) && !start().disabled, 'work the class allows starts without a question');
+    choose(true);
+    const buttons = () => [...box().querySelectorAll('[data-answer]')];
+    check(visible(box()) && box().textContent.startsWith(conflict) && box().textContent.includes('Will this server serve parties you have never met'),
+      `the conflict is explained before the question: ${box().textContent}`);
+    check(JSON.stringify(buttons().map(button => button.textContent)) === '["No","Yes","Not sure"]' &&
+      buttons().every(button => !button.disabled && !button.hasAttribute('aria-pressed') && document.activeElement !== button), 'three answers, none chosen');
+    check(start().disabled, 'an unanswered question holds Start');
+    choose(false);
+    check(!visible(box()) && !start().disabled, 'other work starts without the question');
+    choose(true);
+    check(visible(box()) && start().disabled, 'choosing it again asks again');
+    check(answered().length === 0, 'showing the question answers nothing');
+    tap(buttons()[0]);
+    check(JSON.stringify(answered()) === '[{"machine":"rented-a","answer":"no"}]', `only the press answers: ${JSON.stringify(answered())}`);
+    send(report({}));
+    check(!visible(box()) && !visible(chosen()) && !start().disabled, 'an answered No lets the same work start');
+    // An explicit restrictive answer: explained, with no question and no Start for that work.
+    send(report({ai_key_refusal: refusal}));
+    choose(true);
+    check(visible(box()) && box().textContent === refusal && !box().querySelector('button') && start().disabled, 'an answered server is not asked again');
+    choose(false);
+    check(!visible(box()) && !start().disabled, 'its other work still starts');
+    // The key's own card, once the server is in use.
+    const task = {...bundleTask('rented-a', 'key'), status: 'waiting', verdict: null, revision: 3, verification: [], completed: [],
+      ai_key_limit_usd: 5, ai_key_reset_period: 'monthly', proposal: {call_id: 'key-1', tool: {name: 'request_ai_key',
+        arguments: {machine: 'rented-a', application: 'Hermes Agent', purpose: 'its own agent'}}}};
+    const live = {sessions: [session('session-key', 'rented-a')], tasks: [task]};
+    const card = () => q('[data-ai-key-request]');
+    const create = () => card().querySelector('[data-ai-key-decision="create"]');
+    send(report({ai_key_needs_class_answer: true}, live));
+    check(visible(card()) && card().querySelectorAll('[data-machine-class-answer]').length === 3 && create().disabled &&
+      card().textContent.includes('Will this server serve parties you have never met'), 'a defaulted server is asked on the key card, and Create key waits');
+    card().querySelector('[data-machine-class-answer="only-me"]').click();
+    check(!create().disabled, 'No offers Create key');
+    send(report({ai_key_refusal: refusal}, live));
+    check(visible(card()) && card().textContent.includes(refusal) && !card().querySelector('[data-machine-class-answer]') && !create() &&
+      card().querySelector('[data-ai-key-decision="decline"]'), 'an explicit answer is not asked again on the key card');
+    send(report({}, live));
+    check(!card().querySelector('[data-machine-class-answer]') && !create().disabled, 'a server answered No needs no question');
+  },
+
   // A server whose last reading found the disk 90% full holds Start with the disk text and its check.
   fullDiskStart({typedEntry, q, send, base, expect, check, tap, visible, posted, message, pin}) {
     const reading = available => ({checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 10, cores: 2, mem_total: 2048, mem_available: 1024,

@@ -214,6 +214,18 @@ impl<S: Storage> Store<S> {
             if machine.and_then(|machine| self.poc_machine_distribution(machine)) != Some("nixos") {
                 return Err(crate::poc::template::NEEDS_NIXOS.into());
             }
+            // The Control center's own agent needs a key that can spend (`ARC-36a`). Before the
+            // first binding its question comes first; after it, only the key's card may ask.
+            if let Some(machine) = machine {
+                use super::poc_targets::KeyClass;
+                match self.ai_key_class(machine) {
+                    KeyClass::Refused => return Err(super::KEY_CLASS_REFUSED.into()),
+                    KeyClass::Ask if !self.ever_bound(machine) => {
+                        return Err(super::KEY_CLASS_CONFLICT.into());
+                    }
+                    KeyClass::Allowed | KeyClass::Ask => {}
+                }
+            }
             // Validate the vendored text before either admission or recording a goal.
             std::sync::LazyLock::force(&crate::poc::template::CONTROL_CENTER);
             goal.text = crate::poc::template::goal(goal.options.as_ref());

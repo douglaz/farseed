@@ -21,11 +21,17 @@ fn enrolled() -> Store<MemoryStorage> {
     enrolled_with_class_answer(crate::dispatch::ClassAnswer::No)
 }
 fn enrolled_with_class_answer(class_answer: crate::dispatch::ClassAnswer) -> Store<MemoryStorage> {
+    enrolled_under(Some(class_answer))
+}
+/// No answer is the harness default, which only a rental records (`ARC-36a`).
+fn enrolled_under(class_answer: Option<crate::dispatch::ClassAnswer>) -> Store<MemoryStorage> {
     use base64::Engine;
     let mut s = block_on(create(MemoryStorage::default(), &Fixed, pass())).unwrap();
     block_on(s.seed_backup(allocation::Completion::Skipped)).unwrap();
-    block_on(s.poc_enroll(crate::store::poc_targets::Enrollment {
-        target: crate::poc::targets::TargetRecord {
+    let machine = s.allocation().issue(Family::Machines).unwrap();
+    let relay = s.allocation().issue(Family::Passes).unwrap();
+    block_on(s.enroll_target(
+        crate::poc::targets::TargetRecord {
             machine: "fixture".into(),
             relay: "wss://relay.invalid/".into(),
             profile: "v1".into(),
@@ -38,11 +44,10 @@ fn enrolled_with_class_answer(class_answer: crate::dispatch::ClassAnswer) -> Sto
                 base64::engine::general_purpose::STANDARD_NO_PAD.encode([3; 32])
             ),
         },
-        approve_existing: true,
+        machine,
+        relay,
         class_answer,
-        approve_maintained_access: true,
-        key_index: None,
-    }))
+    ))
     .unwrap();
     block_on(s.admit_fixture("fixture")).unwrap();
     block_on(
@@ -3766,10 +3771,11 @@ fn poc_ai_key_resumed_approval_mints_its_cap_including_class_answer_and_renewal(
     for (legacy, approved_cap) in [(true, None), (true, Some(5.0)), (false, Some(5.0))] {
         for class_answer in [false, true] {
             let mut store = if class_answer {
-                let mut store = goal_ready(enrolled_with_class_answer(
-                    crate::dispatch::ClassAnswer::Yes,
+                // Old journals asked over an explicit answer too; only a default is asked now.
+                let mut store = goal_ready(enrolled_under(
+                    legacy.then_some(crate::dispatch::ClassAnswer::Yes),
                 ));
-                store.fixture_requirements("fixture");
+                store.fixture_contract("fixture");
                 store
             } else {
                 ready()
@@ -3872,6 +3878,96 @@ fn poc_ai_key_resumed_approval_mints_its_cap_including_class_answer_and_renewal(
             }
         }
     }
+}
+
+#[test]
+fn poc_ai_key_asks_only_about_a_defaulted_class() {
+    use crate::dispatch::ClassAnswer;
+    let propose = |store: &mut Store<MemoryStorage>| {
+        let task = create_task(store);
+        let task = change(store, &task, Change::Request);
+        let tool = Tool::RequestAiKey {
+            machine: task.machine.clone(),
+            application: "Hermes Agent".into(),
+            purpose: "run the requested service".into(),
+        };
+        let session = task.start_session.clone();
+        block_on(store.poc_propose(&task, &session, "application-key".into(), tool, None)).unwrap()
+    };
+    let class_decision = |answer: &str| -> Change {
+        serde_json::from_value(json!({"ai_key_class_decision":{"answer":answer,"at":1}})).unwrap()
+    };
+    // The operator already said it: the key is refused before any card, and nothing asks again.
+    for answer in [ClassAnswer::Yes, ClassAnswer::NotSure] {
+        let mut store = goal_ready(enrolled_with_class_answer(answer));
+        store.fixture_contract("fixture");
+        let task = propose(&mut store);
+        for store in [&store, &reopen(&store)] {
+            let task = store.poc_task(&task.id).unwrap();
+            assert!(task.proposal.is_none() && !task.awaiting_ai_key());
+            let (_, _, outcome) = task.completed.last().unwrap();
+            assert_eq!(outcome["content"]["status"], "failed");
+            assert_eq!(
+                outcome["content"]["reason"],
+                crate::store::KEY_CLASS_REFUSED
+            );
+            let target = &store.poc_targets_view()[0];
+            assert_eq!(target["ai_key_needs_class_answer"], false);
+            assert_eq!(target["ai_key_refusal"], crate::store::KEY_CLASS_REFUSED);
+            assert_eq!(target["ai_key_class_conflict"], Value::Null);
+            assert_eq!(
+                store.dispatch.approved_entries["fixture"].answer,
+                Some(answer)
+            );
+        }
+        // A card an older build left open takes no answer and mints nothing either.
+        let mut store = goal_ready(enrolled_with_class_answer(answer));
+        store.fixture_contract("fixture");
+        let task = ai_key_proposal(&mut store);
+        assert!(task.awaiting_ai_key());
+        let files = store.storage.files();
+        for decision in [
+            class_decision("only-me"),
+            class_decision("not-sure"),
+            serde_json::from_value(json!({"ai_key_decision":{"create":true}})).unwrap(),
+        ] {
+            assert_eq!(
+                block_on(store.poc_change(&task.id, task.revision, decision)).unwrap_err(),
+                crate::store::KEY_CLASS_REFUSED
+            );
+        }
+        assert_eq!(store.storage.files(), files);
+    }
+    // Nobody said it: the card asks, and only "No" with Create key makes it single-purpose.
+    let mut store = goal_ready(enrolled_under(None));
+    store.fixture_contract("fixture");
+    assert!(store.dispatch.approved_entries["fixture"].harness_default());
+    let task = propose(&mut store);
+    assert!(task.awaiting_ai_key());
+    let target = &store.poc_targets_view()[0];
+    assert_eq!(target["ai_key_needs_class_answer"], true);
+    assert_eq!(target["ai_key_refusal"], Value::Null);
+    // Bound under the default: the question before binding is closed.
+    assert_eq!(target["ai_key_class_conflict"], Value::Null);
+    let create = serde_json::from_value(json!({"ai_key_decision":{"create":true}})).unwrap();
+    assert!(block_on(store.poc_change(&task.id, task.revision, create)).is_err());
+    let mut unsure = reopen(&store);
+    change(&mut unsure, &task, class_decision("not-sure"));
+    let unsure = reopen(&unsure);
+    assert!(unsure.dispatch.approved_entries["fixture"].harness_default());
+    let task = change(&mut store, &task, class_decision("only-me"));
+    assert!(task.ai_key_approved);
+    let store = reopen(&store);
+    let entry = &store.dispatch.approved_entries["fixture"];
+    assert_eq!(entry.answer, Some(ClassAnswer::No));
+    assert_eq!(
+        entry.class,
+        Some(crate::dispatch::MachineClass::SinglePurpose)
+    );
+    assert_eq!(
+        store.poc_targets_view()[0]["ai_key_needs_class_answer"],
+        false
+    );
 }
 
 #[test]

@@ -894,3 +894,40 @@ fn a_long_list_of_machines_keeps_routine_setup_rows_short() {
             .all(|row| row["access"].is_object())
     );
 }
+
+/// `ARC-36a`: the page asks the signed bundle's question, in its words and with its answers.
+#[test]
+fn the_page_asks_the_bundled_class_question_word_for_word() {
+    let bundle: toml::Value =
+        toml::from_str(include_str!("../../spec/bundle/lockdown.toml")).unwrap();
+    let class = &bundle["class"];
+    let page = include_str!("../../www/boot.js");
+    for (name, key) in [("classQuestion", "question"), ("classHelp", "note")] {
+        let line = format!(
+            "const {name} = {};\n",
+            serde_json::json!(class[key].as_str())
+        );
+        assert!(page.contains(&line), "{line}");
+    }
+    let texts: Vec<_> = class["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["text"].as_str().unwrap(), a["class"].as_str().unwrap()))
+        .collect();
+    let answers = [
+        ("no", ClassAnswer::No),
+        ("yes", ClassAnswer::Yes),
+        ("not_sure", ClassAnswer::NotSure),
+    ];
+    assert_eq!(texts.len(), answers.len());
+    let mut shown = Vec::new();
+    for ((text, class), (wire, answer)) in texts.into_iter().zip(answers) {
+        shown.push(format!("['{wire}', '{text}']"));
+        assert_eq!(
+            class.replace('-', "_"),
+            serde_json::to_value(answer.class()).unwrap()
+        );
+    }
+    assert!(page.contains(&format!("const answers = [{}];\n", shown.join(", "))));
+}

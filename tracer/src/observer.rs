@@ -19,21 +19,20 @@ pub fn holder_source(worker: &super::Worker) {
 pub async fn class_source(
     run: &super::Run<'_>,
     tab: &super::Tab,
+    worker: &super::Worker,
     machine: &str,
     answer: &str,
 ) -> Result<Value, String> {
     let start = completion::now();
     let cursor = history::cursor();
     let page = history::page_id(&tab.session);
-    let selector = format!("[data-machine='{machine}'] [data-answer='{answer}']");
-    let expected = match (machine, answer) {
-        ("fixture", "not_sure") => "[data-machine='fixture'] [data-answer='not_sure']",
-        ("fixture-other", "no") => "[data-machine='fixture-other'] [data-answer='no']",
-        _ => "",
-    };
-    super::setup_cases::click(run, tab, &selector).await?;
+    let expected = matches!(
+        (machine, answer),
+        ("fixture", "not_sure") | ("fixture-other", "no")
+    );
+    super::setup_cases::answer(run, worker, machine, answer).await?;
     let mut inputs = CLASS_INPUTS.lock().unwrap();
-    let input = json!({"source":inputs.len()+1,"machine":match machine {"fixture"=>"first","fixture-other"=>"second",_=>"unknown"},"answer":answer,"page":page,"start_ns":start,"end_ns":completion::now(),"start_cursor":cursor,"end_cursor":history::cursor(),"selector_ok":selector==expected&&!expected.is_empty()});
+    let input = json!({"source":inputs.len()+1,"machine":match machine {"fixture"=>"first","fixture-other"=>"second",_=>"unknown"},"answer":answer,"page":page,"start_ns":start,"end_ns":completion::now(),"start_cursor":cursor,"end_cursor":history::cursor(),"input_ok":expected&&source_worker_matches(worker)});
     inputs.push(input.clone());
     Ok(input)
 }
@@ -1336,7 +1335,7 @@ impl Call {
             .as_array()
             .unwrap()
             .iter()
-            .any(|m| m["entry"]["machine"] == machine && !m["class"].is_null());
+            .any(|m| m["entry"]["machine"] == machine && !m["answer"].is_null());
         self.causal_match("class_machine", ok, ready)
     }
     pub fn holder_and_waiter(
@@ -1892,13 +1891,13 @@ impl Validation<'_> {
                         "end_ns",
                         "start_cursor",
                         "end_cursor",
-                        "selector_ok",
+                        "input_ok",
                     ]
                     .iter()
                     .all(|k| v.contains_key(*k))
             }) || input["machine"] != node["domain"]["machine"]
                 || input["answer"] != node["domain"]["answer"]
-                || input["selector_ok"] != true
+                || input["input_ok"] != true
             {
                 return Err("original class answer dispatch input mismatch".into());
             }

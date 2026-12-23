@@ -192,7 +192,7 @@ const CASES: &[(&str, &str)] = &[
     ),
     (
         "setup_cases.c004.p001",
-        "setup class questions with nothing preselected: tracer",
+        "setup class default with no question: tracer",
     ),
     ("setup_cases.c001.p002", "setup ceremony refusal: served"),
     (
@@ -205,7 +205,7 @@ const CASES: &[(&str, &str)] = &[
     ),
     (
         "setup_cases.c004.p002",
-        "setup class questions with nothing preselected: served",
+        "setup class default with no question: served",
     ),
     (
         "main.c003.p001",

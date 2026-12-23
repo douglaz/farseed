@@ -29,7 +29,7 @@ async fn prepare_with_enrolment(
     let call = history::Call::worker("binding.prepare", &worker.session);
     observer::prepare_input(call.id(), pass);
     let state = run.inspect(worker).await?;
-    call.observe("prepare_input", json!({"active":state["state"] == "unlocked" && state["seed_backup_stage"] == "inactive", "classes":state["setup"].as_array().map(|machines| machines.iter().map(|m| m["class"].is_null()).collect::<Vec<_>>())}));
+    call.observe("prepare_input", json!({"active":state["state"] == "unlocked" && state["seed_backup_stage"] == "inactive", "classes":state["setup"].as_array().map(|machines| machines.iter().map(|m| m["answer"].is_null()).collect::<Vec<_>>())}));
     if state["state"] != "unlocked" || state["seed_backup_stage"] != "inactive" {
         return Ok(());
     }
@@ -38,24 +38,20 @@ async fn prepare_with_enrolment(
         state["setup"].as_array().ok_or("no setup projection"),
     )?;
     for machine in machines {
-        if machine["class"].is_null() {
+        // The conservative default is no answer: these cases need the operator's own No.
+        if machine["answer"].is_null() {
             let name = call.predicate(
                 "binding.prepare.machine_name",
                 machine["entry"]["machine"].as_str().ok_or("no machine"),
             )?;
-            setup_cases::click(
-                run,
-                tab,
-                &format!("[data-machine={name:?}] [data-answer=no]"),
-            )
-            .await?;
+            setup_cases::answer(run, worker, name, "no").await?;
             wait(run, worker, "binding.fixture_class.ready", |s| {
                 s["setup"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .find(|m| m["entry"]["machine"] == name)
-                    .is_some_and(|m| !m["class"].is_null())
+                    .is_some_and(|m| !m["answer"].is_null())
             })
             .await?;
         }

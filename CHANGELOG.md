@@ -25,6 +25,9 @@ what an earlier 1.x build wrote.
 - Setup and a one-machine rental no longer ask who will use the server. Each machine starts as
   possibly serving people you do not know, recorded as that default rather than as your answer,
   so it holds no spendable keys and is bound on its own. An answer you gave earlier is kept.
+- Work that needs a key that spends your balance explains, before the first start, that such a
+  server cannot hold one, and asks who will use it. Nothing is chosen for you, and Start waits for
+  your answer. A server you answered for is never asked again.
 
 ### Changed
 

@@ -1295,11 +1295,16 @@ async fn request_with_mode(
                 }
                 let store = writer.store().ok_or(crate::poc::wait::LOCKED)?;
                 let task = if request.action == "renew-ai-key" {
+                    use crate::store::poc_targets::{KeyCardAnswer, KeyClass};
                     let machine = request.machine.as_deref().ok_or("machine required")?;
+                    let class = store.ai_key_class(machine);
+                    if class == KeyClass::Refused {
+                        return Err(crate::store::KEY_CLASS_REFUSED.into());
+                    }
                     if automatic
                         || match request.machine_class_answer {
-                            Some(crate::store::poc_targets::KeyCardAnswer::OnlyMe) => false,
-                            None => store.ai_key_needs_class_answer(machine),
+                            Some(KeyCardAnswer::OnlyMe) => false,
+                            None => class == KeyClass::Ask,
                             _ => true,
                         }
                     {

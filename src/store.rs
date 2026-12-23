@@ -181,6 +181,13 @@ pub const DIRECTORY: &str = "tau-web-store";
 /// `ARC-36a`: a machine bound under the harness default keeps it; the question path is closed.
 pub const CLASS_BOUND: &str = "This server was set up as possibly serving people you do not know, \
 and it has already been used that way, so its class cannot be relaxed now.";
+/// `ARC-36a`, `ARC-37`: an explicit, tightened or restored multi-tenant class is not asked again.
+pub const KEY_CLASS_REFUSED: &str = "This server is recorded as possibly serving people you do \
+not know, so it cannot hold an AI key that spends your balance.";
+/// `ARC-36a`: why work that needs a key conflicts with the harness default, before the question.
+pub const KEY_CLASS_CONFLICT: &str = "This work needs an AI key that spends your balance. A \
+server that may serve people you do not know cannot hold one, so answer the question below \
+before you start.";
 /// The envelope's file name.
 pub const ENVELOPE: &str = "envelope.json";
 /// The one staging name, which is never a record name or the envelope's.
@@ -981,12 +988,17 @@ impl<S: Storage> Store<S> {
             .approved_entries
             .get(&machine)
             .is_some_and(crate::dispatch::ApprovedMachine::harness_default)
-            && self
-                .exposure_ledger
-                .iter()
-                .any(|e| e.bound_set.iter().any(|b| b.machine == machine))
+            && self.ever_bound(&machine)
         {
             return Err(CLASS_BOUND.into());
+        }
+        // A purchase's later records restate the class it was approved with until its handoff.
+        if self
+            .procurement
+            .as_ref()
+            .is_some_and(|p| p.machine == machine && p.target.is_none())
+        {
+            return Err("Finish connecting this server before answering.".into());
         }
         self.setup_record(crate::dispatch::SetupRecord::Class(
             crate::dispatch::ClassRecord {
@@ -996,6 +1008,13 @@ impl<S: Storage> Store<S> {
             },
         ))
         .await
+    }
+
+    /// Whether any session, ended ones included, was ever bound to this machine.
+    pub(crate) fn ever_bound(&self, machine: &str) -> bool {
+        self.exposure_ledger
+            .iter()
+            .any(|e| e.bound_set.iter().any(|b| b.machine == machine))
     }
 
     async fn setup_record(&mut self, record: crate::dispatch::SetupRecord) -> Result<(), String> {
@@ -1018,6 +1037,7 @@ impl<S: Storage> Store<S> {
         }
         let number = self.commit(&Event::Setup(record.clone())).await?;
         self.apply_requirements_task(number, &record);
+        self.apply_class_answer(&record);
         self.dispatch = dispatch;
         self.allocation = Some(allocation);
         Ok(())
@@ -1774,6 +1794,12 @@ impl<S: Storage> Store<S> {
         if entry.class.is_none() || entry.harness_default() {
             block_on(self.answer_class(machine.into(), crate::dispatch::ClassAnswer::No)).unwrap();
         }
+        self.fixture_contract(machine);
+    }
+
+    /// The preapproved declaration alone, under whatever class the machine carries.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn fixture_contract(&mut self, machine: &str) {
         block_on(
             self.setup_record(crate::dispatch::SetupRecord::Requirements(
                 crate::declaration::ApprovalRecord {
@@ -2391,6 +2417,7 @@ impl<S: Storage> Store<S> {
                     self.dispatch
                         .apply_setup(self.allocation.as_mut().expect("seed first"), record)
                         .map_err(|e| format!("record {number}: {e}; replay stopped"))?;
+                    self.apply_class_answer(record);
                     if matches!(record, crate::dispatch::SetupRecord::Approval(_)) {
                         self.dispatch.setup_approval = Some(number);
                     }

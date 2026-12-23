@@ -69,15 +69,48 @@ pub(super) async fn approve(
     }
     Err("setup approval did not finish".into())
 }
-async fn no_preselection(run: &Run<'_>, tab: &Tab) -> Result<bool, String> {
-    Ok(run.browser.evaluate(&tab.session,r#"(()=>{
-      const groups=[...document.querySelectorAll('[data-class-answers]')];
-      const buttons=groups.flatMap(g=>[...g.children]);
-      return groups.length===2 && buttons.length===6 && buttons.every(b=>
-        b.tagName==='BUTTON' && b.type==='button' && !b.hasAttribute('checked') &&
-        !b.hasAttribute('selected') && !b.hasAttribute('autofocus') &&
-        !b.checked && !b.selected && !b.autofocus && document.activeElement!==b && !b.closest('form'));
-    })()"#).await?==true)
+/// The operator's class answer, given to the worker: the page offers no buttons for a machine
+/// that keeps the conservative default and asks for nothing the default forbids.
+pub(super) async fn answer(
+    run: &Run<'_>,
+    worker: &Worker,
+    machine: &str,
+    answer: &str,
+) -> Result<(), String> {
+    let answer = json!(json!({"machine":machine,"answer":answer}).to_string());
+    let error = run.browser.evaluate(&worker.session, &format!("(async()=>{{const m=await import(new URL('./pkg/tau_web.js',self.location.href).href);const r=await m.setup_answer({answer});await m.publish_report(m.publication_generation(),'',r);return JSON.parse(r).error??null;}})()")).await?;
+    if error.is_null() {
+        Ok(())
+    } else {
+        Err("fixture class answer refused".into())
+    }
+}
+/// `ARC-36a`: the page shows the default for both machines, with no question.
+async fn default_shown(run: &Run<'_>, tab: &Tab) -> Result<bool, String> {
+    let shown = run
+        .browser
+        .evaluate(
+            &tab.session,
+            r#"(()=>{
+      const sections=[...document.querySelectorAll('section[data-machine]')];
+      return document.querySelector('[data-class-answers],[data-answer]')===null &&
+        sections.length===2 && sections.every(s=>s.textContent.includes(
+          'This machine is treated as possibly serving people you do not know, so it holds no spendable keys and is bound on its own.'));
+    })()"#,
+        )
+        .await?;
+    Ok(shown == true)
+}
+/// The default is in force on both machines and is no operator's answer.
+fn conservative(machines: &Value) -> bool {
+    machines.as_array().is_some_and(|machines| {
+        machines.len() == 2
+            && machines.iter().all(|m| {
+                m["class"] == "multi_tenant"
+                    && m["class_provenance"] == "harness_default"
+                    && m["answer"].is_null()
+            })
+    })
 }
 pub(super) async fn run(
     run: &Run<'_>,
@@ -249,9 +282,8 @@ pub(super) async fn run(
                                 .unwrap()
                 })
             })
-            && after["setup"]
-                .as_array()
-                .is_some_and(|m| m.iter().all(|m| m["class"].is_null())),
+            && approval["class_default"] == true
+            && conservative(&after["setup"]),
     );
     card.finish(cases);
     let mut boundary = Case::new(
@@ -321,30 +353,27 @@ pub(super) async fn run(
     boundary.finish(cases);
     let mut class = Case::new(
         "setup_cases.c004",
-        &format!("setup class questions with nothing preselected: {build}"),
+        &format!("setup class default with no question: {build}"),
     );
     class.check(
         "setup_cases.a009",
-        "no checked, selected, autofocus, focus or default action",
-        no_preselection(run, tab).await?,
+        "approval shows the conservative default and offers no class answer",
+        default_shown(run, tab).await?,
     );
-    let text = run
-        .browser
-        .evaluate(
-            &tab.session,
-            "document.getElementById('tau-setup').textContent",
-        )
-        .await?;
-    class.check("setup_cases.a010", "shipped wording and all three exact answers",["Will this machine serve people you have never met, for example by renting out space on it or hosting other people's accounts?","Yes","No, only me and people I know","Not sure","never holds spendable keys and is always bound alone"].iter().all(|s|text.as_str().unwrap_or("").contains(s)));
+    class.check(
+        "setup_cases.a010",
+        "the default is multi-tenant and is recorded as no operator's answer",
+        conservative(&run.inspect(worker).await?["setup"]),
+    );
     *worker = run.reload("setup_cases.rs::reload#2", tab, worker).await?;
     run.submit(tab, "unlock", pass).await?;
     class.check(
         "setup_cases.a011",
-        "reload remembers no draft answer",
-        no_preselection(run, tab).await?,
+        "reload keeps the default and answers nothing",
+        default_shown(run, tab).await? && conservative(&run.inspect(worker).await?["setup"]),
     );
     for (machine, answer) in [("fixture", "not_sure"), ("fixture-other", "no")] {
-        let class_input = observer::class_source(run, tab, machine, answer).await?;
+        let class_input = observer::class_source(run, tab, worker, machine, answer).await?;
         {
             let observation = observer::Call::begin(
                 "setup.class.answer_applied",

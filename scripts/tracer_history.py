@@ -1667,7 +1667,7 @@ def validate_observers(report, inventory):
             raise ValueError('original direct operand capture multiplicity mismatch')
         input=inputs[0]
         if site=='setup.class.answer_applied':
-            if type(input) is not dict or set(input)!={'source','machine','answer','page','start_ns','end_ns','start_cursor','end_cursor','selector_ok'} or any(type(input[k]) is not int for k in ('source','page','start_ns','end_ns','start_cursor','end_cursor')) or input['machine']!=node['domain']['machine'] or input['answer']!=node['domain']['answer'] or input['selector_ok'] is not True:
+            if type(input) is not dict or set(input)!={'source','machine','answer','page','start_ns','end_ns','start_cursor','end_cursor','input_ok'} or any(type(input[k]) is not int for k in ('source','page','start_ns','end_ns','start_cursor','end_cursor')) or input['machine']!=node['domain']['machine'] or input['answer']!=node['domain']['answer'] or input['input_ok'] is not True:
                 raise ValueError('original class answer dispatch input mismatch')
             index=len(class_inputs)
             triggers=report.get('class_inputs')

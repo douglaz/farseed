@@ -23,6 +23,13 @@ pub(crate) struct Record {
     key_card_class: Option<KeyCardClass>,
 }
 
+/// What the machine's class says about holding a key that can spend (`ARC-36a`, `ARC-37`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyClass {
+    Allowed,
+    Ask,
+    Refused,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyCardAnswer {
     #[serde(rename = "only-me")]
@@ -147,7 +154,24 @@ pub(super) fn eligible_pass(allocation: &Metadata) -> Option<&Identity> {
 }
 
 impl<S: Storage> Store<S> {
-    pub(crate) fn ai_key_needs_class_answer(&self, machine: &str) -> bool {
+    /// Whether an application inference key may go on this machine. Only a class the harness
+    /// defaulted is asked about: an operator's multi-tenant answer, a tightening and a restored
+    /// class each refuse without a question (`ARC-36a`).
+    pub(crate) fn ai_key_class(&self, machine: &str) -> KeyClass {
+        match self.dispatch.approved_entries.get(machine) {
+            Some(entry) if entry.class == Some(crate::dispatch::MachineClass::SinglePurpose) => {
+                KeyClass::Allowed
+            }
+            Some(entry) if entry.harness_default() && !self.restored_targets.contains(machine) => {
+                KeyClass::Ask
+            }
+            _ => KeyClass::Refused,
+        }
+    }
+
+    /// The rule recorded key-card answers were admitted under before `ai_key_class`; replay
+    /// keeps it, since those journals hold answers given over an explicit multi-tenant class.
+    pub(super) fn key_card_answer_replays(&self, machine: &str) -> bool {
         self.dispatch
             .approved_entries
             .get(machine)
@@ -155,6 +179,16 @@ impl<S: Storage> Store<S> {
                 record.class != Some(crate::dispatch::MachineClass::SinglePurpose)
                     || record.answer != Some(ClassAnswer::No)
             })
+    }
+
+    /// An answer given during initial admission is the target's too, so an exported server
+    /// list carries it.
+    pub(super) fn apply_class_answer(&mut self, record: &crate::dispatch::SetupRecord) {
+        if let crate::dispatch::SetupRecord::Class(class) = record
+            && let Some(target) = self.poc_targets.get_mut(&class.machine)
+        {
+            target.class_answer = Some(class.answer);
+        }
     }
 
     pub(super) fn apply_key_card_class(&mut self, machine: &str, at: u64) {
@@ -312,10 +346,15 @@ impl<S: Storage> Store<S> {
                 );
                 value["ai_key_limit_usd"] = json!(crate::poc::credit::AI_KEY_CAP);
                 value["ai_key_reset_period"] = json!(crate::poc::credit::ResetPeriod::Monthly);
-                value["ai_key_renewal_available"] = json!(hermes_key.is_some() && live_session);
+                let refused = self.ai_key_class(&record.target.machine) == KeyClass::Refused;
+                value["ai_key_renewal_available"] =
+                    json!(hermes_key.is_some() && live_session && !refused);
                 value["ai_key_renewal_unavailable_message"] = json!(
-                    (!hermes_keys.is_empty() && !live_session)
-                        .then_some(crate::poc::key_renewal::LIVE_REQUIRED)
+                    (!hermes_keys.is_empty() && (refused || !live_session)).then_some(if refused {
+                        super::KEY_CLASS_REFUSED
+                    } else {
+                        crate::poc::key_renewal::LIVE_REQUIRED
+                    })
                 );
                 if let Some(key) = hermes_key {
                     let mint = keys_by_name.get(key.name.as_str()).map(|entry| &entry.mint);
@@ -331,8 +370,15 @@ impl<S: Storage> Store<S> {
                     .filter(|key| !retired.contains(key.record_id.as_str()))
                     .collect();
                 value["application_inference_keys"] = json!(keys);
-                value["ai_key_needs_class_answer"] =
-                    json!(self.ai_key_needs_class_answer(&record.target.machine));
+                let key_class = self.ai_key_class(&record.target.machine);
+                value["ai_key_needs_class_answer"] = json!(key_class == KeyClass::Ask);
+                value["ai_key_refusal"] =
+                    json!((key_class == KeyClass::Refused).then_some(super::KEY_CLASS_REFUSED));
+                // Work that needs a key opens the question while initial admission lasts.
+                value["ai_key_class_conflict"] = json!(
+                    (key_class == KeyClass::Ask && !self.ever_bound(&record.target.machine))
+                        .then_some(super::KEY_CLASS_CONFLICT)
+                );
                 value["key_card_class"] = json!(record.key_card_class);
                 if self.restored_targets.contains(&record.target.machine) {
                     value["restored"] = true.into();
@@ -498,11 +544,28 @@ impl<S: Storage> Store<S> {
                 .issue(Family::Passes)
                 .map_err(|e| e.to_string())?,
         };
-        let record = Record {
-            target: enrollment.target,
+        self.enroll_target(
+            enrollment.target,
             machine_identity,
             relay_identity,
-            class_answer: Some(enrollment.class_answer),
+            Some(enrollment.class_answer),
+        )
+        .await
+    }
+
+    /// Commits one approved target; no class answer records the harness default.
+    pub(super) async fn enroll_target(
+        &mut self,
+        target: TargetRecord,
+        machine_identity: Identity,
+        relay_identity: Identity,
+        class_answer: Option<ClassAnswer>,
+    ) -> Result<(), String> {
+        let record = Record {
+            target,
+            machine_identity,
+            relay_identity,
+            class_answer,
             access: Access::ad_hoc(),
             application_inference_keys: Vec::new(),
             key_card_class: None,
