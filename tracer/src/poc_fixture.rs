@@ -1,8 +1,10 @@
 //! Loopback fixtures for the independent durable-page browser checks.
 use crate::{fixtures, json};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tau_web::jobs::{self, Elevation};
 use tau_web::poc::restore_points::{Step, shipped, valid_name};
@@ -38,14 +40,16 @@ impl LocalCommands {
         let id = "0".repeat(48);
         let wrapper =
             jobs::launch_with_elevation(&id, "machine-a", command.as_bytes(), self.elevation());
-        self.authorize(wrapper.as_bytes()).is_some()
+        self.authorize(wrapper.as_bytes(), &Mutex::default())
+            .is_some()
     }
 
-    pub fn authorize(self, data: &[u8]) -> Option<String> {
+    /// `saves` holds the machine's admitted restore point saves.
+    pub fn authorize(self, data: &[u8], saves: &Mutex<BTreeSet<String>>) -> Option<String> {
         let script = std::str::from_utf8(data).ok()?;
         let elevation = self.elevation();
         if matches!(self, Self::Purchase)
-            && let Some(command) = restore_point(script, elevation)
+            && let Some(command) = restore_point(script, elevation, saves)
         {
             return Some(command);
         }
@@ -91,7 +95,13 @@ impl LocalCommands {
 /// The restore point steps this machine runs: the listing, a save of shipped tools, and a save's
 /// read-back. Each is rebuilt by the page's own code and compared whole. A save runs as the
 /// stand-in login user, whose home is in the fixture directory, and looks for unit files there.
-fn restore_point(script: &str, elevation: Elevation) -> Option<String> {
+/// A read-back can cancel a job that has not started, so it is refused for any job but a save
+/// admitted here before.
+fn restore_point(
+    script: &str,
+    elevation: Elevation,
+    saves: &Mutex<BTreeSet<String>>,
+) -> Option<String> {
     let local = |command: &str| command.replace("/etc/systemd/system", "units");
     let list = Step::List.command().ok()?;
     if jobs::fixed_read(&list, elevation) == script {
@@ -102,7 +112,8 @@ fn restore_point(script: &str, elevation: Elevation) -> Option<String> {
         jobs::valid_id(id).then_some(id)
     };
     if let Some(id) = id_after("# tau-web job read ") {
-        return (jobs::collect_fixed(id, elevation) == script)
+        return (saves.lock().expect("saves lock").contains(id)
+            && jobs::collect_fixed(id, elevation) == script)
             .then(|| jobs::collect_fixed(id, Elevation::None));
     }
     let id = id_after("# tau-web job launch ")?;
@@ -129,8 +140,16 @@ fn restore_point(script: &str, elevation: Elevation) -> Option<String> {
         return None;
     }
     let command = Step::Snapshot { name, tools }.command().ok()?;
-    (jobs::launch_fixed(id, "machine-a", command.as_bytes(), elevation) == script)
-        .then(|| jobs::launch_fixed(id, "machine-a", local(&command).as_bytes(), Elevation::None))
+    if jobs::launch_fixed(id, "machine-a", command.as_bytes(), elevation) != script {
+        return None;
+    }
+    saves.lock().expect("saves lock").insert(id.to_owned());
+    Some(jobs::launch_fixed(
+        id,
+        "machine-a",
+        local(&command).as_bytes(),
+        Elevation::None,
+    ))
 }
 
 /// A machine outside the fixture, for `poc-fixtures purchase --machine-ssh HOST:PORT`: only
@@ -665,7 +684,8 @@ mod tests {
         let sudo = Elevation::SudoNoninteractive;
         let launch =
             |machine, command: &str| jobs::launch_fixed(&id, machine, command.as_bytes(), sudo);
-        let allowed = |script: &str| LocalCommands::Purchase.authorize(script.as_bytes());
+        let saves = Mutex::default();
+        let allowed = |script: &str| LocalCommands::Purchase.authorize(script.as_bytes(), &saves);
         for tools in [shipped(), vec![shipped().remove(3)]] {
             let save = Step::Snapshot {
                 name: name.clone(),
@@ -685,7 +705,11 @@ mod tests {
                     Elevation::None
                 ))
             );
-            assert!(LocalCommands::Reopen.authorize(script.as_bytes()).is_none());
+            assert!(
+                LocalCommands::Reopen
+                    .authorize(script.as_bytes(), &saves)
+                    .is_none()
+            );
             for refused in [
                 format!("{script}\nfalse"),
                 launch("machine-b", &save),
@@ -713,9 +737,42 @@ mod tests {
     }
 
     #[test]
+    fn only_an_admitted_save_has_a_restore_point_read_back() {
+        let sudo = Elevation::SudoNoninteractive;
+        let saves = Mutex::default();
+        let allowed = |script: &str| LocalCommands::Purchase.authorize(script.as_bytes(), &saves);
+        let (saved, listeners, unknown) = ("1".repeat(48), "2".repeat(48), "3".repeat(48));
+        let save = Step::Snapshot {
+            name: "20261104T053012Z-0a1b2c3d".to_owned(),
+            tools: shipped(),
+        }
+        .command()
+        .unwrap();
+        let read = |id: &str| jobs::collect_fixed(id, sudo);
+        let launch = |machine| jobs::launch_fixed(&saved, machine, save.as_bytes(), sudo);
+        // Neither a save not sent yet nor a refused one opens the read-back.
+        assert!(allowed(&read(&saved)).is_none());
+        assert!(allowed(&launch("machine-b")).is_none());
+        assert!(allowed(&read(&saved)).is_none());
+        assert!(allowed(&launch("machine-a")).is_some());
+        assert_eq!(
+            allowed(&read(&saved)),
+            Some(jobs::collect_fixed(&saved, Elevation::None))
+        );
+        // Another job, admitted or not, keeps its plain read only.
+        let other =
+            jobs::launch_with_elevation(&listeners, "machine-a", LISTENERS.as_bytes(), sudo);
+        assert!(allowed(&other).is_some());
+        assert!(allowed(&jobs::collect_with_elevation(&listeners, sudo)).is_some());
+        assert!(allowed(&read(&listeners)).is_none());
+        assert!(allowed(&read(&unknown)).is_none());
+    }
+
+    #[test]
     fn local_commands_match_entire_wrappers_and_payloads() {
         let id = "1".repeat(48);
         let listeners = "ss -H -n -l -t -u";
+        let saves = Mutex::default();
         for (rule, elevation) in [
             (LocalCommands::Purchase, Elevation::SudoNoninteractive),
             (LocalCommands::Reopen, Elevation::None),
@@ -726,30 +783,33 @@ mod tests {
             let allowed = launch("machine-a", listeners);
             let read = jobs::collect_with_elevation(&id, elevation);
             assert_eq!(
-                rule.authorize(allowed.as_bytes()),
+                rule.authorize(allowed.as_bytes(), &saves),
                 Some(jobs::launch(&id, "machine-a", listeners.as_bytes()))
             );
-            assert_eq!(rule.authorize(read.as_bytes()), Some(jobs::collect(&id)));
-            assert!(rule.authorize(listeners.as_bytes()).is_none());
+            assert_eq!(
+                rule.authorize(read.as_bytes(), &saves),
+                Some(jobs::collect(&id))
+            );
+            assert!(rule.authorize(listeners.as_bytes(), &saves).is_none());
             assert!(
-                rule.authorize(launch("machine-b", listeners).as_bytes())
+                rule.authorize(launch("machine-b", listeners).as_bytes(), &saves)
                     .is_none()
             );
             assert!(
-                rule.authorize(launch("machine-a", "cat /etc/passwd").as_bytes())
+                rule.authorize(launch("machine-a", "cat /etc/passwd").as_bytes(), &saves)
                     .is_none()
             );
             assert!(
-                rule.authorize(format!("{allowed}\nfalse").as_bytes())
+                rule.authorize(format!("{allowed}\nfalse").as_bytes(), &saves)
                     .is_none()
             );
             assert!(
-                rule.authorize(format!("{read}\nfalse").as_bytes())
+                rule.authorize(format!("{read}\nfalse").as_bytes(), &saves)
                     .is_none()
             );
             let batch = check_batch::command(&[listeners.to_owned()], 0);
             assert_eq!(
-                rule.authorize(launch("machine-a", &batch).as_bytes())
+                rule.authorize(launch("machine-a", &batch).as_bytes(), &saves)
                     .is_some(),
                 matches!(rule, LocalCommands::Reopen)
             );

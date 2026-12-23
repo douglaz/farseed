@@ -374,7 +374,7 @@ impl server::Handler for SshSession {
     ) -> Result<(), Self::Error> {
         observe(&self.seen, |s| s.ssh_exec.push(data.to_vec()));
         let mapped = if let Some(commands) = self.commands {
-            let Some(script) = commands.authorize(data) else {
+            let Some(script) = commands.authorize(data, &self.machine.saves) else {
                 return self.refuse(
                     "exec outside local reproduction allowlist",
                     channel,

@@ -53,6 +53,9 @@ await withBundleLab('m5-bundle', async lab => {
   await page.screen('ready');
   const chips = await page.evaluate("[...document.querySelectorAll('#m4-verified-tools li')].map(li => li.textContent)");
   assert.deepEqual(chips, ['Hermes', 'OpenClaw', 'Claude Code', 'Codex', 'Antigravity']);
+  assert.equal(await page.evaluate("document.querySelector('#m4-verdict').textContent"), 'Installed and responding');
+  assert.equal(await page.evaluate("document.querySelector('#m13-verdict-fold').checkVisibility()"), true);
+  assert.equal(await page.evaluate("document.querySelector('#m13-verdict-details').textContent"), delivered);
   await lab.endSession(installed);
   await page.tap('#m4-open-server');
   await page.screen('machine-detail');

@@ -177,7 +177,9 @@ function bundleReply(goal, ran, exec, done, outcome) {
   }
   if (goal.startsWith('Review these tools')) return next(versions);
   const services = chosen.filter(([id]) => ['hermes', 'openclaw'].includes(id)).map(([id]) => `systemctl enable --now ${id}.service`);
-  return next([`farseed-lab-install ${chosen.map(([id]) => id).join(' ')}`, ...services, ...versions]);
+  // The goal asks for each tool's own checks: without their results the page does not call the tools installed.
+  const settings = ['hermes config check', 'openclaw config validate'].filter(check => chosen.some(([, command]) => check.startsWith(`${command} `)));
+  return next([`farseed-lab-install ${chosen.map(([id]) => id).join(' ')}`, ...services, ...versions, ...settings]);
 }
 function labReply(request, proposing) {
   const [, machine, goal] = /^Machine: ([A-Za-z0-9_-]+)\nGoal: ([\s\S]*)$/.exec(request.messages[1]?.content ?? '') ?? [];

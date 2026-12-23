@@ -1,6 +1,6 @@
 //! Real fixture processes, with fixed machine paths mapped into one owned directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -20,6 +20,8 @@ pub struct Job {
 pub struct Machine {
     pub root: PathBuf,
     jobs: Mutex<Observations>,
+    /// The jobs admitted as restore point saves: only these have a restore point read-back.
+    pub saves: Mutex<BTreeSet<String>>,
 }
 
 #[derive(Default)]
@@ -119,6 +121,7 @@ impl Machine {
         Self {
             root,
             jobs: Mutex::default(),
+            saves: Mutex::default(),
         }
     }
 
