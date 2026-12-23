@@ -4,6 +4,7 @@ use crate::dispatch::{
     Facts, Operation, OperationApproval, OperationIntent, Request, Requester, Resource, Target,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use tau_web_lean::dispatch as lean;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +51,61 @@ pub(super) struct State {
     // An adapter's admitted dedicated path, never inferred from a disposition or machine class.
     paths: BTreeSet<String>,
 }
+/// This approval's one entry, as `TauWeb.Dispatch` names it.
+const MACHINE: lean::Resource = lean::Resource::Machine(0);
+
+/// An intent on the approval's machine. The approval's own number stands for its reset identity.
+fn intent(call: u64, kind: lean::Kind, approval: lean::Approval) -> lean::Intent {
+    lean::Intent {
+        call,
+        target: lean::Target::Entry(0),
+        resource: MACHINE,
+        kind,
+        session: approval.session,
+        approval,
+    }
+}
+
+/// The approval as recorded: its session and approved facts are what every other is compared to.
+const RECORDED: lean::Approval = lean::Approval {
+    session: 0,
+    facts: 0,
+    receipt_binding: None,
+};
+
+fn newest_first(mut records: Vec<(u64, lean::Rec)>) -> Vec<lean::Rec> {
+    records.sort_by_key(|(number, _)| *number);
+    records.into_iter().rev().map(|(_, r)| r).collect()
+}
+
 impl State {
+    /// One approval's records for the model, which decides whether it can still be used
+    /// (`STG-20`): its withdrawal and its dispatched reset, where they exist.
+    fn records(&self, id: u64) -> Vec<(u64, lean::Rec)> {
+        let (entry, call, approval) = (0, id, RECORDED);
+        let mut records = vec![(
+            id,
+            lean::Rec::ReinstallApproval {
+                entry,
+                call,
+                approval,
+            },
+        )];
+        if let Some(n) = self.withdrawn.get(&id) {
+            let withdrawal = lean::Rec::ReinstallWithdrawal {
+                entry,
+                call,
+                approval,
+            };
+            records.push((*n, withdrawal));
+        }
+        if let Some(n) = self.dispatched.get(&id) {
+            let reset = intent(id, lean::Kind::Reset, approval);
+            records.push((*n, lean::Rec::Intent(reset)));
+        }
+        records
+    }
+
     fn matching(&self, id: u64, reset: &str, entry: &str) -> Result<&Approval, String> {
         let a = self
             .approvals
@@ -59,10 +114,12 @@ impl State {
         if a.reset != reset || a.entry != entry {
             return Err("reinstall approval identity differs".into());
         }
-        if self.dispatched.contains_key(&id) {
+        let journal = newest_first(self.records(id));
+        if !lean::accepts_withdrawal(&journal, 0, id, &RECORDED) {
             return Err("reinstall reset already dispatched".into());
         }
-        if self.withdrawn.contains_key(&id) {
+        let reset = intent(id, lean::Kind::Reset, RECORDED);
+        if lean::approval_withdrawn(lean::current_params(), &journal, &reset) {
             return Err("reinstall approval withdrawn".into());
         }
         Ok(a)
@@ -120,18 +177,40 @@ impl State {
                 )?;
                 let (entry, activation, confirmed) =
                     self.reads.get(read).ok_or("missing activation read")?;
-                if read.checked_add(1) != Some(n)
-                    || !confirmed
+                let mut records = self.records(*approval);
+                let activate = self::intent(*activation, lean::Kind::Activate, RECORDED);
+                records.push((*activation, lean::Rec::Intent(activate)));
+                records.push((
+                    *read,
+                    lean::Rec::Observation(lean::Observation {
+                        provenance: lean::Provenance::AdapterRead,
+                        resource: MACHINE,
+                        kind: lean::Kind::Activate,
+                        standing: if *confirmed {
+                            lean::Standing::Succeeded
+                        } else {
+                            lean::Standing::Unknown
+                        },
+                    }),
+                ));
+                // The reset is approved only for the original session and facts.
+                let requested = lean::Approval {
+                    session: u64::from(intent.session != a.session),
+                    facts: u64::from(intent.facts != a.facts),
+                    receipt_binding: None,
+                };
+                if !lean::approved_rescue_reset(
+                    lean::current_params(),
+                    &newest_first(records),
+                    &self::intent(*approval, lean::Kind::Reset, requested),
+                ) || read.checked_add(1) != Some(n)
                     || entry != &a.entry
                     || self.activations.get(entry) != Some(activation)
-                    || activation <= approval
                     || intent.call != n
                     || intent.operation != Operation::Reinstall
                     || intent.target != Target::Entry(a.entry.clone())
                     || intent.requester != Requester::Operator
                     || intent.receipt_binding.is_some()
-                    || intent.session != a.session
-                    || intent.facts != a.facts
                     || intent.restated_modes != a.modes
                 {
                     return Err("reinstall original facts or immediate activation read".into());

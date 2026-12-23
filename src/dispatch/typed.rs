@@ -328,49 +328,47 @@ impl Dispatch {
         Ok(())
     }
 
-    fn receipt_association(&self, receipt: &ReceiptRecord) -> Option<&AssociationRecord> {
-        let intent = self.receipt_intent(receipt.number, &receipt.receipt)?;
-        let id = receipt.receipt.facts().returned_vendor?;
-        if receipt.receipt.returned_presence() != ReturnedPresence::Retained {
-            return None;
-        }
-        self.association_records.iter().find(|record| {
-            record.association.admitted()
-                && record.association.target() == Some(&Target::VendorMachine(id.clone()))
-                && self
-                    .association_entry(&record.association)
-                    .is_ok_and(|entry| intent.resource == Resource::Entry(entry.into()))
-        })
+    /// The admitted association of the machine this receipt returned, and the entry it names.
+    fn receipt_association(&self, receipt: &ReceiptRecord) -> Option<(u64, &str)> {
+        let id = receipt.receipt.returned_vendor()?;
+        let names =
+            |a: &StoredAssociation| matches!(a.target(), Some(Target::VendorMachine(v)) if v == id);
+        self.association_records
+            .iter()
+            .filter(|a| a.association.admitted() && names(&a.association))
+            .find_map(|a| Some((a.number, self.association_entry(&a.association).ok()?)))
     }
 
     fn settle_receipts(&mut self) -> Vec<u64> {
         let mut settled = Vec::new();
         for record in &self.receipts {
-            let Some(intent) = self.receipt_intent(record.number, &record.receipt) else {
+            let Some(call) = self.receipt_reference(record.number, &record.receipt) else {
                 continue;
             };
-            let call_id = intent.call;
-            let order = record.receipt.facts().binding.operation == ReceiptOperation::Order;
-            let association = self.receipt_association(record).map(|r| r.number);
-            if order && association.is_none() {
+            if settled.iter().any(|(id, _)| *id == call)
+                || self.call_state(call) != Some(&CallState::Unresolved)
+            {
                 continue;
             }
-            let call = self
-                .typed_calls
-                .get_mut(&call_id)
-                .expect("earlier typed intent");
-            if call.state == CallState::Unresolved {
-                call.state = CallState::ReceiptConfirmed {
+            let association = self.receipt_association(record);
+            if model::Projection::new(self).receipt_settles(
+                record.number,
+                &record.receipt,
+                association,
+            ) {
+                let order = record.receipt.operation() == ReceiptOperation::Order;
+                let state = CallState::ReceiptConfirmed {
                     receipt: record.number,
-                    association: if order { association } else { None },
+                    association: association.filter(|_| order).map(|(number, _)| number),
                 };
-                settled.push(call_id);
+                settled.push((call, state));
             }
         }
-        for id in &settled {
+        for (id, state) in &settled {
+            *self.call_state_mut(*id).expect("earlier typed intent") = state.clone();
             self.resolved(*id);
         }
-        settled
+        settled.into_iter().map(|(id, _)| id).collect()
     }
 
     pub(crate) fn receive_stored(
@@ -391,16 +389,22 @@ impl Dispatch {
 
     pub fn resolve(&self, target: &Target) -> Option<Resource> {
         if target == &Target::Inference {
-            Some(Resource::Inference)
-        } else if let Target::Entry(entry) = target {
-            self.approved_entries
-                .contains_key(entry)
-                .then(|| Resource::Entry(entry.clone()))
-        } else {
-            self.associations
+            return Some(Resource::Inference);
+        }
+        let entry = self.owner(target)?;
+        Some(Resource::Entry(entry.to_owned()))
+    }
+
+    /// The approved entry a target other than inference names.
+    pub(super) fn owner<'a>(&'a self, target: &'a Target) -> Option<&'a str> {
+        match target {
+            Target::Inference => None,
+            Target::Entry(entry) => self.approved_entries.contains_key(entry).then_some(entry),
+            _ => self
+                .associations
                 .iter()
-                .find(|a| &a.target == target)
-                .map(|a| Resource::Entry(a.entry.clone()))
+                .find(|a| a.target == *target)
+                .map(|a| a.entry.as_str()),
         }
     }
 
@@ -495,15 +499,26 @@ impl Dispatch {
             requester: request.requester,
             facts: request.facts.clone(),
         };
-        if request.approved.as_ref() != Some(&expected)
-            || (request.operation == Operation::Inference) != (resource == Resource::Inference)
-        {
+        let approved = request.approved.as_ref().ok_or(RequestRefusal::Facts)?;
+        if (request.operation == Operation::Inference) != (resource == Resource::Inference) {
             return Err(RequestRefusal::Facts);
         }
-        if Self::machine_traffic(request.operation, request.read_route) {
-            self.check_contact(&request.target)?;
+        let question = model::Question {
+            route: request.read_route.unwrap_or(ReadRoute::Machine),
+            session_bound: approved.session == expected.session,
+            facts_approved: *approved
+                == (OperationApproval {
+                    session: approved.session.clone(),
+                    ..expected
+                }),
+            ..model::Question::harness(&request.target, request.operation, request.requester)
+        };
+        let mut projection = model::Projection::new(self);
+        projection.barrier(&resource, None).contact(&question);
+        if request.operation == Operation::Create {
+            projection.identity();
         }
-        self.check_operation(&resource, request.operation, request.requester)?;
+        projection.admit(&resource, &question)?;
         Ok(resource)
     }
 
@@ -524,50 +539,19 @@ impl Dispatch {
         requester: Requester,
         except: Option<u64>,
     ) -> Result<(), RequestRefusal> {
-        if matches!(operation, Operation::Read | Operation::Inference) {
-            return Ok(());
+        let target = match resource {
+            Resource::Entry(entry) => Target::Entry(entry.clone()),
+            Resource::Inference => Target::Inference,
+        };
+        let mut projection = model::Projection::new(self);
+        projection.barrier(resource, except).reachable(&target);
+        if operation == Operation::Create {
+            projection.identity();
         }
-        if operation == Operation::Create
-            && let Resource::Entry(entry) = resource
-        {
-            let records = self.identity_exclusions(entry);
-            if !records.is_empty() {
-                return Err(RequestRefusal::IdentityExclusion { records });
-            }
-        }
-        let calls: Vec<_> = self
-            .unresolved(resource)
-            .into_iter()
-            .filter(|id| Some(*id) != except)
-            .filter(|id| {
-                let old = self.call_operation(*id).expect("recorded call");
-                operation.mutation()
-                    || (operation == Operation::Exec
-                        && (old.changes_running() || old == Operation::Exec))
-            })
-            .collect();
-        if !calls.is_empty() {
-            return Err(RequestRefusal::Barrier { calls });
-        }
-        if let Some(record) = self.standing_for(resource) {
-            let continuation = record.disposition.continuation;
-            let permits = match continuation {
-                Continuation::DestructiveReinstall => operation == Operation::Reinstall,
-                Continuation::Abandonment => {
-                    operation == Operation::Destroy && requester == Requester::HarnessFlow
-                }
-                Continuation::AsIfDone | Continuation::AsIfNotDone => true,
-            };
-            if !permits {
-                return Err(RequestRefusal::Continuation {
-                    in_force: DestructiveDisposition {
-                        disposition: record.number,
-                        continuation,
-                    },
-                });
-            }
-        }
-        Ok(())
+        projection.admit(
+            resource,
+            &model::Question::harness(&target, operation, requester),
+        )
     }
 
     pub fn prepare(
@@ -629,21 +613,19 @@ impl Dispatch {
             return Err("intent differs from its approval".into());
         }
         if let Resource::Entry(entry) = &intent.resource {
-            let installation = self.current_installations.entry(entry.clone()).or_default();
-            if intent.operation == Operation::Reinstall {
-                *installation += 1;
-            }
+            let crossed = model::Projection::new(self)
+                .intent(&intent)
+                .installations(entry);
+            *self.current_installations.entry(entry.clone()).or_default() += crossed;
         }
-        let ends = self.standing_for(&intent.resource).is_some_and(|record| {
-            match record.disposition.continuation {
-                Continuation::DestructiveReinstall => intent.operation == Operation::Reinstall,
-                Continuation::Abandonment => {
-                    intent.operation == Operation::Destroy
-                        && intent.requester == Requester::HarnessFlow
-                }
-                _ => false,
-            }
-        });
+        // Only the abandonment flow's own destroy ends an abandonment, at replay too.
+        let ends = self.standing_for(&intent.resource).is_some()
+            && (intent.operation != Operation::Destroy
+                || intent.requester == Requester::HarnessFlow)
+            && !model::Projection::new(self)
+                .standing(&intent.resource)
+                .intent(&intent)
+                .stands(&intent.resource);
         if ends {
             match &intent.resource {
                 Resource::Entry(entry) => {
@@ -695,9 +677,19 @@ impl Dispatch {
     pub fn observe(&mut self, number: u64, observation: Observation) -> Result<Vec<u64>, String> {
         self.check_observation(&observation)?;
         let mut settled = Vec::new();
-        if observation.reports == Reports::Confirmed && observation.operation.mutation() {
+        // A command's status is its own job record, never a status read.
+        if observation.operation.mutation() {
+            let mut projection = model::Projection::new(self);
             for id in &observation.calls {
                 if self.call_state(*id) == Some(&CallState::Unresolved) {
+                    projection.call(*id);
+                }
+            }
+            let open = projection
+                .observation(number, &observation)
+                .open(&observation.resource);
+            for id in &observation.calls {
+                if self.call_state(*id) == Some(&CallState::Unresolved) && !open.contains(id) {
                     *self.call_state_mut(*id).expect("checked call") = CallState::Confirmed {
                         observation: number,
                     };

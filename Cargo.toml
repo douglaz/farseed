@@ -99,5 +99,19 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 
+# Extracted code repeats small reference-count operations at every step: call them, never inline.
+[profile.release.package.tau-web-lean]
+opt-level = "z"
+
+[profile.release.package.leanfran-runtime]
+opt-level = "z"
+
 [profile.dev.package.tracer]
 opt-level = 3
+
+# Offline-extracted code is unoptimized by construction; the parity corpus replays it many times.
+[profile.dev.package.tau-web-lean]
+opt-level = 2
+
+[profile.dev.package.leanfran-runtime]
+opt-level = 2

@@ -480,6 +480,31 @@ impl StoredReceipt {
             },
         }
     }
+    /// The machine identity this receipt retained, if any.
+    pub fn returned_vendor(&self) -> Option<&str> {
+        match self {
+            Self::Protected(p) => p.facts.returned_vendor.as_deref(),
+            Self::Legacy(r) => r.returned_vendor.as_deref(),
+        }
+    }
+    pub(super) fn operation(&self) -> ReceiptOperation {
+        match self {
+            Self::Protected(p) => p.facts.binding.operation,
+            Self::Legacy(r) => r.binding.operation,
+        }
+    }
+    pub(super) fn source(&self) -> ReceiptSource {
+        match self {
+            Self::Protected(p) => p.facts.source,
+            Self::Legacy(r) => r.source,
+        }
+    }
+    pub(super) fn validated(&self) -> bool {
+        match self {
+            Self::Protected(p) => p.facts.validated,
+            Self::Legacy(r) => r.validated,
+        }
+    }
     pub fn returned_presence(&self) -> ReturnedPresence {
         match self {
             Self::Protected(p) => p.relations.returned_vendor,
@@ -499,6 +524,10 @@ impl StoredAssociation {
             Self::Legacy(_) => true,
             Self::Protected(p) => p.relations.admission == AssociationAdmission::Mapped,
         }
+    }
+    /// Whether conversion withheld the identity itself.
+    fn withheld(&self) -> bool {
+        matches!(self, Self::Protected(p) if p.relations.reason == AssociationReason::IdentityWithheld)
     }
     pub fn target(&self) -> Option<&Target> {
         match self {
@@ -754,65 +783,72 @@ impl Dispatch {
         }
         Ok(())
     }
-    pub(crate) fn receipt_intent<'a>(
-        &'a self,
-        number: u64,
-        r: &StoredReceipt,
-    ) -> Option<&'a OperationIntent> {
-        let relations = match r {
-            StoredReceipt::Legacy(r) => self.receipt_relations(number, r),
-            StoredReceipt::Protected(p) => p.relations.clone(),
+    /// The earlier call a receipt names, whether or not it correlates exactly.
+    pub(super) fn receipt_reference(&self, number: u64, r: &StoredReceipt) -> Option<u64> {
+        let intent = match r {
+            StoredReceipt::Legacy(r) => self.receipt_relations(number, r).intent,
+            StoredReceipt::Protected(p) => p.relations.intent.clone(),
         };
-        let IntentReference::Earlier { call } = relations.intent else {
-            return None;
-        };
-        let f = r.facts();
-        if f.source != ReceiptSource::BrowserVendorTls
-            || !f.validated
-            || [
-                relations.call,
-                relations.resource,
-                relations.target,
-                relations.operation,
-                relations.account,
-                relations.signed_request,
-            ] != [Comparison::Same; 6]
-        {
+        match intent {
+            IntentReference::Earlier { call } => Some(call),
+            IntentReference::None => None,
+        }
+    }
+    /// The approved entry whose order a receipt correlates to exactly.
+    fn order_owner(&self, r: &ReceiptRecord) -> Option<&str> {
+        if r.receipt.operation() != ReceiptOperation::Order {
             return None;
         }
-        self.typed_calls.get(&call).map(|c| &c.intent)
+        let call = model::Projection::new(self).receipt_call(r.number, &r.receipt)?;
+        match &self.typed_calls[&call].intent.resource {
+            Resource::Entry(owner) if self.approved_entries.contains_key(owner) => Some(owner),
+            _ => None,
+        }
+    }
+    /// Every record that withheld a machine's identity, with the entry it belongs to.
+    pub(super) fn identity_risks(&self) -> Vec<(u64, &str)> {
+        let receipts = self
+            .receipts
+            .iter()
+            .filter(|r| r.receipt.returned_presence() == ReturnedPresence::Withheld)
+            .filter_map(|r| Some((r.number, self.order_owner(r)?)));
+        let associations = self
+            .association_records
+            .iter()
+            .filter(|a| a.association.withheld())
+            .filter_map(|a| Some((a.number, self.association_entry(&a.association).ok()?)));
+        receipts.chain(associations).collect()
+    }
+    /// Every record that retained this identity, with its entry and whether it is mapped. The
+    /// target may be a received one that conversion withholds, so nothing here copies it.
+    pub(super) fn identity_evidence(&self, target: &Target) -> Vec<(u64, &str, bool)> {
+        let associations = self
+            .association_records
+            .iter()
+            .filter(|a| a.association.target() == Some(target))
+            .filter_map(|a| {
+                let owner = self.association_entry(&a.association).ok()?;
+                Some((a.number, owner, a.association.admitted()))
+            });
+        let receipts = self
+            .receipts
+            .iter()
+            .filter(|r| {
+                matches!(target, Target::VendorMachine(id) if r.receipt.returned_vendor() == Some(id))
+            })
+            .filter_map(|r| Some((r.number, self.order_owner(r)?, false)));
+        associations.chain(receipts).collect()
     }
     /// All permanent different-entry risk numbers, in authenticated journal order.
     pub fn identity_exclusions(&self, entry: &str) -> Vec<u64> {
-        let mut risks = Vec::new();
-        for r in &self.receipts {
-            if r.receipt.returned_presence() == ReturnedPresence::Withheld
-                && r.receipt.facts().binding.operation == ReceiptOperation::Order
-                && let Some(i) = self.receipt_intent(r.number, &r.receipt)
-                && let Resource::Entry(owner) = &i.resource
-                && self.approved_entries.contains_key(owner)
-                && owner != entry
-            {
-                risks.push(r.number);
-            }
-        }
-        for a in &self.association_records {
-            if let StoredAssociation::Protected(p) = &a.association
-                && p.relations.reason == AssociationReason::IdentityWithheld
-                && let Ok(owner) = self.association_entry(&a.association)
-                && owner != entry
-            {
-                risks.push(a.number);
-            }
-        }
-        risks.sort_unstable();
-        risks.dedup();
-        risks
+        model::Projection::new(self).identity().exclusions(entry)
     }
     pub fn has_identity_risk(&self) -> bool {
-        self.approved_entries.keys().any(|entry| !self.identity_exclusions(entry).is_empty())
-            || self.receipts.iter().any(|r| r.receipt.returned_presence()==ReturnedPresence::Withheld && r.receipt.facts().binding.operation==ReceiptOperation::Order && self.receipt_intent(r.number,&r.receipt).is_some_and(|i| matches!(&i.resource,Resource::Entry(e) if self.approved_entries.contains_key(e))))
-            || self.association_records.iter().any(|a| matches!(&a.association,StoredAssociation::Protected(p) if p.relations.reason==AssociationReason::IdentityWithheld))
+        !self.identity_risks().is_empty()
+            || self
+                .association_records
+                .iter()
+                .any(|a| a.association.withheld())
     }
     pub(crate) fn association_entry<'a>(
         &'a self,
@@ -833,10 +869,6 @@ impl Dispatch {
             }
         }
     }
-    fn known_identity_conflict(&self, target: &Target, entry: &str) -> bool {
-        self.association_records.iter().any(|a| a.association.target()==Some(target) && self.association_entry(&a.association).is_ok_and(|e|e!=entry))
-            || self.receipts.iter().any(|r| r.receipt.facts().binding.operation==ReceiptOperation::Order && r.receipt.facts().returned_vendor.as_ref().is_some_and(|id|target==&Target::VendorMachine(id.clone())) && self.receipt_intent(r.number,&r.receipt).is_some_and(|i|matches!(&i.resource,Resource::Entry(e) if e!=entry && self.approved_entries.contains_key(e))))
-    }
     /// Genuine checks must run before the consumed input can be omitted.
     pub(crate) fn association_duplicate(&self, a: &Association) -> Result<bool, String> {
         if !matches!(
@@ -855,11 +887,9 @@ impl Dispatch {
                 Err("target already associated".into())
             };
         }
-        if matches!(a.target, Target::VendorMachine(_))
-            && self.known_identity_conflict(&a.target, &a.entry)
-        {
-            return Err("identity_conflict".into());
-        }
+        model::Projection::new(self)
+            .association(Some(&a.target), &a.entry)
+            .ok_or("identity_conflict")?;
         Ok(false)
     }
     pub fn protect_association(
@@ -884,13 +914,10 @@ impl Dispatch {
                 result: AliasResult::Unavailable,
             })
             .collect::<Vec<_>>();
-        let reason = if protection.has("target") {
-            AssociationReason::IdentityWithheld
-        } else if !alias_checks.is_empty() {
-            AssociationReason::AliasUnavailable
-        } else {
-            AssociationReason::None
-        };
+        let retained = (!protection.has("target")).then_some(&input.0.target);
+        let reason = model::Projection::new(self)
+            .association(retained, entry)
+            .ok_or("identity_conflict")?;
         let admission = if reason == AssociationReason::None {
             AssociationAdmission::Mapped
         } else {
@@ -972,13 +999,9 @@ impl Dispatch {
                         result: AliasResult::Unavailable,
                     })
                     .collect::<Vec<_>>();
-                let reason = if p.facts.target.is_none() {
-                    AssociationReason::IdentityWithheld
-                } else if expected.is_empty() {
-                    AssociationReason::None
-                } else {
-                    AssociationReason::AliasUnavailable
-                };
+                let reason = model::Projection::new(self)
+                    .association(p.facts.target.as_ref(), entry)
+                    .ok_or("identity_conflict")?;
                 let admission = if reason == AssociationReason::None {
                     AssociationAdmission::Mapped
                 } else {

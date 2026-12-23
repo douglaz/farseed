@@ -1,6 +1,6 @@
 # The pinned spec/ commit and the SHA-256 of each of its files a source archive carries.
 # Written by scripts/spec-tree.py; build.rs checks an archive's spec/ against it.
-commit 2f17fd0f83a267433f06c2009db9225b46a7ef8f
+commit f45954f63a0daac7a7dcdada01843e12511c1780
 be1e0d17a72e77ecc233b6c9d4bafb84290f34b2d42f43fabc3c792f957f918e  00-overview.md
 d15eb2feff39c7fe81ea76f73c1f7c12890debc353c32535fb50f618e6752576  01-architecture.md
 8f22a9f9a83b3bbc4b6ebfc8a917868e5d02634bde8d1e676a859129835f9163  02-channel.md
@@ -124,3 +124,4 @@ fa498aaeeba18b88b4ea518038f2e1cb4351ee9d70396ef1c3a69dbe6269ddbb  docs/state-mac
 951352d71a2d308997cf44138b84ac4e45087423dee901e691f782c04d5e791f  docs/tenants/lnrent/profile.md
 31199dc37ccfefcc1045684738c0c2603158f80b0cfad4e87fe7f9d425184ca1  executive-summary.md
 3082210c21dad64c298b0a816f94a4a492b0a106f907b496dd907a9b6cc9dc69  tools/formal/TauWeb/Allocation.lean
+aa2ddb0ff8b02a2dd00a9f62c80a667a9e4abf5bbba6e20ff8d80ae474616f91  tools/formal/TauWeb/Dispatch.lean

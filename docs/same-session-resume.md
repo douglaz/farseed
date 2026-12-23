@@ -1,7 +1,7 @@
 # Same-session recovery in the PoC
 
 This behavior was reviewed against specification b6d1252 (4d991cde plus ADR-0072).
-The compiled specification is pinned to `2f17fd0`. This branch claims no specification
+The compiled specification is pinned to `f45954f`. This branch claims no specification
 conformance; `coverage.complete` remains false. Local fixture results establish no physical-phone,
 live-service or remote-CI acceptance. Selected CI checks have not yet been proven to run remotely;
 the owner must dispatch the workflow on the eventual commit’s ref or open a pull request.

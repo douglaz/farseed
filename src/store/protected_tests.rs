@@ -255,6 +255,68 @@ fn retained_and_withheld_constituents_in_both_orders_preserve_historical_settlem
     }
 }
 
+/// `STA-24`: the exclusion outlives the hold beside it, so an excluded order names the risk
+/// records and not the calls or the disposition it would also wait behind.
+#[test]
+fn an_excluded_order_names_its_risk_records_behind_a_barrier_and_a_disposition() {
+    let (_, mut s, _) = fresh();
+    let mut order = bound(ReceiptOperation::Order);
+    order.target = Target::Entry("other".into());
+    let approved = order.approved.as_mut().unwrap();
+    approved.target = order.target.clone();
+    approved.resource = Resource::Entry("other".into());
+    let open = block_on(s.operation(&order)).unwrap().call;
+    let refused = |s: &mut Store<MemoryStorage>, request: &Request| {
+        let before = s.storage.files();
+        let Err(OperationError::Policy(refusal)) = block_on(s.operation(request)) else {
+            panic!("dispatched")
+        };
+        assert_eq!(before, s.storage.files(), "refused before intent or send");
+        refusal
+    };
+    let barrier = RequestRefusal::Barrier { calls: vec![open] };
+    assert_eq!(refused(&mut s, &order), barrier);
+
+    let first = s.next;
+    block_on(s.association_evidence(association("fixture", "unknown-1"), protection(&["target"])))
+        .unwrap();
+    let second = s.next;
+    block_on(s.association_evidence(association("fixture", "unknown-2"), protection(&["target"])))
+        .unwrap();
+    let excluded = RequestRefusal::IdentityExclusion {
+        records: vec![first, second],
+    };
+    let mut s = reopen(&s).unwrap();
+    assert_eq!(
+        s.dispatch.unresolved(&Resource::Entry("other".into())),
+        [open]
+    );
+    assert_eq!(refused(&mut s, &order), excluded);
+
+    // Only an order is excluded; anything else on the entry still waits for the open call.
+    let mut reset = order.clone();
+    reset.operation = Operation::Reset;
+    reset.receipt_binding = None;
+    let approved = reset.approved.as_mut().unwrap();
+    approved.operation = Operation::Reset;
+    approved.receipt_binding = None;
+    assert_eq!(refused(&mut s, &reset), barrier);
+
+    // The same behind a disposition that permits a reinstall alone.
+    block_on(s.dispose(Disposition {
+        machine: "other".into(),
+        calls: vec![open],
+        continuation: Continuation::DestructiveReinstall,
+        uncertainty: "unknown".into(),
+    }))
+    .unwrap();
+    assert!(matches!(
+        refused(&mut s, &reset),
+        RequestRefusal::Continuation { .. }
+    ));
+    assert_eq!(refused(&mut s, &order), excluded);
+}
+
 #[test]
 fn permanent_all_record_exclusion_and_quarantine_conflicts_do_not_revoke_existing_mappings() {
     let (_, mut s, _) = fresh();

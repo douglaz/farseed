@@ -69,43 +69,11 @@ impl Dispatch {
 
     /// The deletion-contact check for machine traffic to `target`.
     pub fn check_contact(&self, target: &Target) -> Result<(), RequestRefusal> {
-        let vendor = match target {
-            Target::Inference => return Ok(()),
-            Target::VendorMachine(vendor) => vendor,
-            Target::Entry(_) | Target::AllocationIndex(_) => {
-                match self.contact_mappings.iter().find(|m| m.target == *target) {
-                    Some(mapping) => &mapping.vendor,
-                    None => {
-                        let entry = self.resolve(target);
-                        let vendor_backed = entry.is_some()
-                            && self
-                                .contact_mappings
-                                .iter()
-                                .any(|m| self.resolve(&m.target) == entry);
-                        return if vendor_backed {
-                            Err(RequestRefusal::Unmapped)
-                        } else {
-                            Ok(())
-                        };
-                    }
-                }
-            }
-        };
-        if self.deleted_machines.contains(vendor) {
-            Err(RequestRefusal::Deleted)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Whether a request is machine traffic: a command or a read the adapter routed to the
-    /// machine. Production has no delivery-reboot operation yet.
-    pub(crate) fn machine_traffic(operation: Operation, route: Option<ReadRoute>) -> bool {
-        match operation {
-            Operation::Exec => true,
-            Operation::Read => route != Some(ReadRoute::VendorEvidence),
-            _ => false,
-        }
+        let resource = self.resolve(target).unwrap_or(Resource::Inference);
+        let question = model::Question::harness(target, Operation::Read, Requester::HarnessFlow);
+        model::Projection::new(self)
+            .contact(&question)
+            .admit(&resource, &question)
     }
 }
 
@@ -139,6 +107,10 @@ mod tests {
     fn deletion_refuses_machine_traffic_by_exact_identity() {
         let mut d = dispatch();
         let index = Target::AllocationIndex(0);
+        d.associations.push(Association {
+            target: index.clone(),
+            entry: "vendor-backed".into(),
+        });
         let mapping = ContactMapping {
             target: index.clone(),
             vendor: "v1".into(),
@@ -168,11 +140,42 @@ mod tests {
             Err(RequestRefusal::Deleted)
         );
         assert_eq!(d.check_contact(&Target::VendorMachine("v3".into())), Ok(()));
-        assert!(Dispatch::machine_traffic(Operation::Read, None));
-        assert!(!Dispatch::machine_traffic(
-            Operation::Read,
-            Some(ReadRoute::VendorEvidence)
-        ));
-        assert!(!Dispatch::machine_traffic(Operation::Reset, None));
+        // Only a command and a machine-routed read are machine traffic; no route is a machine one.
+        let asked = |operation, read_route| {
+            let facts = Facts {
+                arguments: BTreeMap::new(),
+                cost_bound: 0,
+                bundle_commit: "c".into(),
+            };
+            let request = Request {
+                receipt_binding: None,
+                target: index.clone(),
+                operation,
+                read_route,
+                session: "s".into(),
+                requester: Requester::Operator,
+                facts: facts.clone(),
+                approved: Some(OperationApproval {
+                    receipt_binding: None,
+                    restated_modes: vec![],
+                    resource: Resource::Entry("vendor-backed".into()),
+                    target: index.clone(),
+                    operation,
+                    session: "s".into(),
+                    requester: Requester::Operator,
+                    facts,
+                }),
+            };
+            d.check_request(&request).map(|_| ())
+        };
+        let deleted = Err(RequestRefusal::Deleted);
+        assert_eq!(asked(Operation::Read, None), deleted);
+        assert_eq!(asked(Operation::Read, Some(ReadRoute::Machine)), deleted);
+        assert_eq!(asked(Operation::Exec, None), deleted);
+        assert_eq!(
+            asked(Operation::Read, Some(ReadRoute::VendorEvidence)),
+            Ok(())
+        );
+        assert_eq!(asked(Operation::Reset, None), Ok(()));
     }
 }

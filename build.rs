@@ -156,27 +156,28 @@ fn emit(out: &mut String, root: &str, doc: &str, name: &str, items: &[(String, S
     out.push_str("];\n");
 }
 
-/// Verifies that the offline-extracted Lean allocation module matches the pinned
-/// `spec/tools/formal/TauWeb/Allocation.lean` byte for byte.
-fn verify_lean_allocation_source() {
-    const SOURCE: &str = "spec/tools/formal/TauWeb/Allocation.lean";
-    const GENERATED: &str = "crates/tau-web-lean/src/generated/allocation.rs";
-    println!("cargo::rerun-if-changed={SOURCE}");
-    println!("cargo::rerun-if-changed={GENERATED}");
-    let source = std::fs::read(SOURCE).unwrap_or_else(|e| panic!("reading {SOURCE}: {e}"));
+/// Verifies that each offline-extracted Lean module matches the pinned
+/// `spec/tools/formal/TauWeb/` source byte for byte.
+fn verify_lean_source(module: &str) {
+    let (name, constant) = (module.to_lowercase(), module.to_uppercase());
+    let source_path = format!("spec/tools/formal/TauWeb/{module}.lean");
+    let generated_path = format!("crates/tau-web-lean/src/generated/{name}.rs");
+    println!("cargo::rerun-if-changed={source_path}");
+    println!("cargo::rerun-if-changed={generated_path}");
+    let source =
+        std::fs::read(&source_path).unwrap_or_else(|e| panic!("reading {source_path}: {e}"));
     let actual = spec_archive::hex(&spec_archive::sha256(&source));
-    let generated =
-        std::fs::read_to_string(GENERATED).unwrap_or_else(|e| panic!("reading {GENERATED}: {e}"));
+    let generated = std::fs::read_to_string(&generated_path)
+        .unwrap_or_else(|e| panic!("reading {generated_path}: {e}"));
+    let prefix = format!("pub(crate) const {constant}_SOURCE_SHA256: &str = \"");
     let recorded = generated
         .lines()
-        .find_map(|line| {
-            line.strip_prefix("pub(crate) const ALLOCATION_SOURCE_SHA256: &str = \"")?
-                .strip_suffix("\";")
-        })
-        .unwrap_or_else(|| panic!("{GENERATED} does not record ALLOCATION_SOURCE_SHA256"));
+        .find_map(|line| line.strip_prefix(&prefix)?.strip_suffix("\";"))
+        .unwrap_or_else(|| panic!("{generated_path} does not record {constant}_SOURCE_SHA256"));
     assert_eq!(
         recorded, actual,
-        "{GENERATED} was extracted from {SOURCE} sha256 {recorded}, but the pinned tree has          {actual}: run `scripts/regenerate-lean-allocation.sh`"
+        "{generated_path} was extracted from {source_path} sha256 {recorded}, but the pinned tree \
+         has {actual}: run `scripts/regenerate-lean-{name}.sh`"
     );
 }
 
@@ -184,7 +185,9 @@ fn main() {
     control_center_template();
     let (pin, tree) = pinned_tree();
     println!("cargo::rerun-if-changed=spec");
-    verify_lean_allocation_source();
+    for module in ["Allocation", "Dispatch"] {
+        verify_lean_source(module);
+    }
 
     // Every input under bundle/ is compiled in, so every one of them must parse and every one
     // of them is embedded — a fourth input added there is gated and shipped the day it lands,

@@ -6,12 +6,10 @@
 //! releases it while unwinding.
 
 use alloc::vec::Vec;
-use core::mem::size_of;
 use leanfran_runtime::{self as rt, Obj};
 
 use crate::generated::allocation as raw;
-
-const USIZE_BYTES: u32 = size_of::<usize>() as u32;
+use crate::object::{OwnedObj, USIZE_BYTES, ctor, dec_list, dec_option, enc_list, enc_option};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,53 +209,6 @@ fn dec_completion(t: usize) -> Completion {
     }
 }
 
-/// One owned Lean reference, released on drop — including while a decode panic unwinds.
-struct OwnedObj(Obj);
-
-impl OwnedObj {
-    fn new(o: Obj) -> Self {
-        #[cfg(test)]
-        tests::count(1, 0);
-        Self(o)
-    }
-
-    fn get(&self) -> Obj {
-        self.0
-    }
-
-    /// Hands the reference to a callee that consumes it.
-    fn into_raw(self) -> Obj {
-        #[cfg(test)]
-        tests::count(-1, 0);
-        let o = self.0;
-        core::mem::forget(self);
-        o
-    }
-}
-
-impl Drop for OwnedObj {
-    fn drop(&mut self) {
-        #[cfg(test)]
-        tests::count(-1, 1);
-        // SAFETY: the guard holds exactly one reference.
-        unsafe { rt::lean_dec(self.0) }
-    }
-}
-
-unsafe fn ctor<const N: usize>(tag: u32, objs: [OwnedObj; N], bytes: &[u8]) -> OwnedObj {
-    unsafe {
-        let o = rt::lean_alloc_ctor(tag, N as u32, bytes.len() as u32);
-        for (i, field) in objs.into_iter().enumerate() {
-            rt::lean_ctor_set(o, i as u32, field.into_raw());
-        }
-        let base = N as u32 * USIZE_BYTES;
-        for (i, &b) in bytes.iter().enumerate() {
-            rt::lean_ctor_set_uint8(o, base + i as u32, b);
-        }
-        OwnedObj::new(o)
-    }
-}
-
 /// Encodes `u32` via `lean_usize_to_nat` so values `>= 2^31` allocate an `MpzObject` on `wasm32`.
 unsafe fn enc_nat(v: u32) -> OwnedObj {
     unsafe { OwnedObj::new(rt::nat::lean_usize_to_nat(v as usize)) }
@@ -296,54 +247,12 @@ unsafe fn dec_id(o: Obj) -> Identity {
     }
 }
 
-unsafe fn enc_list<T>(items: &[T], mut f: impl FnMut(&T) -> OwnedObj) -> OwnedObj {
-    unsafe {
-        let mut list = OwnedObj::new(rt::lean_box(0));
-        for item in items.iter().rev() {
-            list = ctor(1, [f(item), list], &[]);
-        }
-        list
-    }
-}
-
-unsafe fn dec_list<T>(mut list: Obj, mut f: impl FnMut(Obj) -> T) -> Vec<T> {
-    unsafe {
-        let mut out = Vec::new();
-        while rt::lean_obj_tag(list) == 1 {
-            out.push(f(rt::lean_ctor_get(list, 0)));
-            list = rt::lean_ctor_get(list, 1);
-        }
-        assert_eq!(rt::lean_obj_tag(list), 0, "invalid Lean List tag");
-        out
-    }
-}
-
 unsafe fn enc_ids(ids: &[Identity]) -> OwnedObj {
     unsafe { enc_list(ids, |id| enc_id(*id)) }
 }
 
 unsafe fn dec_ids(list: Obj) -> Vec<Identity> {
     unsafe { dec_list(list, |id| dec_id(id)) }
-}
-
-unsafe fn enc_option(value: Option<OwnedObj>) -> OwnedObj {
-    unsafe {
-        match value {
-            None => OwnedObj::new(rt::lean_box(0)),
-            Some(o) => ctor(1, [o], &[]),
-        }
-    }
-}
-
-/// The borrowed payload of a Lean `Option`.
-unsafe fn dec_option(o: Obj) -> Option<Obj> {
-    unsafe {
-        match rt::lean_obj_tag(o) {
-            0 => None,
-            1 => Some(rt::lean_ctor_get(o, 0)),
-            t => panic!("invalid Lean Option tag: {t}"),
-        }
-    }
 }
 
 unsafe fn enc_mapping(m: &Mapping) -> OwnedObj {
@@ -603,28 +512,7 @@ pub fn step(params: Params, world: &World, event: &Event) -> World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::cell::Cell;
-
-    std::thread_local! {
-        /// Guards alive on this thread, and guards that released their reference.
-        static GUARDS: Cell<(isize, usize)> = const { Cell::new((0, 0)) };
-    }
-
-    pub(super) fn count(live: isize, released: usize) {
-        GUARDS.with(|g| {
-            let (l, r) = g.get();
-            g.set((l + live, r + released));
-        });
-    }
-
-    /// Runs `f` on a fresh count; returns whether it panicked and how many guards released.
-    fn released(f: impl FnOnce() + std::panic::UnwindSafe) -> (bool, usize) {
-        GUARDS.with(|g| g.set((0, 0)));
-        let panicked = std::panic::catch_unwind(f).is_err();
-        let (live, released) = GUARDS.with(Cell::get);
-        assert_eq!(live, 0, "an owned Lean object outlived its call");
-        (panicked, released)
-    }
+    use crate::object::guards::released;
 
     #[test]
     fn a_decode_panic_still_releases_the_owned_result() {

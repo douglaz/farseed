@@ -82,7 +82,8 @@ class PinWatch(unittest.TestCase):
                     for name in ('build.rs', 'session_gate.rs', 'spec_archive.rs', 'spec-tree.sha256', 'Cargo.lock',
                                  'src/poc/template_blocks.rs',
                                  'templates/control-center/playbook.md',
-                                 'crates/tau-web-lean/src/generated/allocation.rs'):
+                                 'crates/tau-web-lean/src/generated/allocation.rs',
+                                 'crates/tau-web-lean/src/generated/dispatch.rs'):
                         shutil.copyfile(ROOT / name, repository / name)
                     clone_spec(repository)
                     different_pin = git(repository / 'spec', 'commit-tree', 'HEAD^{tree}',
@@ -124,12 +125,14 @@ class PinWatch(unittest.TestCase):
                     self.assertEqual({path: path.stat().st_mtime_ns for path in generated}, timestamps,
                                      'unchanged repository must retain the warm build')
                     if mode == 'ordinary':
-                        gen_file = root / 'crates/tau-web-lean/src/generated/allocation.rs'
-                        orig_gen = gen_file.read_text()
-                        gen_file.write_text(orig_gen.replace('ALLOCATION_SOURCE_SHA256: &str = "',
-                                                             'ALLOCATION_SOURCE_SHA256: &str = "0', 1))
-                        self.assertIn('run `scripts/regenerate-lean-allocation.sh`', build(101))
-                        gen_file.write_text(orig_gen)
+                        for module in ('allocation', 'dispatch'):
+                            generated = root / f'crates/tau-web-lean/src/generated/{module}.rs'
+                            recorded = generated.read_text()
+                            constant = f'{module.upper()}_SOURCE_SHA256: &str = "'
+                            self.assertIn(constant, recorded)
+                            generated.write_text(recorded.replace(constant, constant + '0', 1))
+                            self.assertIn(f'run `scripts/regenerate-lean-{module}.sh`', build(101))
+                            generated.write_text(recorded)
                         build(0)
 
 

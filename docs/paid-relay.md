@@ -65,7 +65,7 @@ re-pair that server first.
 
 `CHN-19` requires a conforming build to select exactly one publisher-default mode: a fixed
 publisher locator or publisher-signed relay discovery. In fixed mode, `bundle/relay-locator.toml`
-at the pinned specification is required. The `2f17fd0` bundle has neither file, so a build from
+at the pinned specification is required. The `f45954f` bundle has neither file, so a build from
 it selects no publisher default and is not a conforming publisher-default build. The loader still
 builds it for local verification only, reporting the production locator absent (`twr-86ofq` in
 `docs/release-notes-1.0.md`). When the file is present, the build reads it. The file contains two

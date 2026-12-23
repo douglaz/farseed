@@ -25,7 +25,7 @@ LEFT_OUT = (".beads/*", ".github/*", ".gitignore", "AGENTS.md", "TASKS.md", "fla
             "prototypes/*", "tools/*", "docs/agents/*", "docs/archive/*", "docs/findings/*", "docs/review/*",
             "docs/design/*.json", "docs/design/*.py", "docs/design/20??-*")
 # Formal modules whose extracted Rust is hash-checked by build.rs stay in the archive.
-KEPT = ("tools/formal/TauWeb/Allocation.lean",)
+KEPT = ("tools/formal/TauWeb/Allocation.lean", "tools/formal/TauWeb/Dispatch.lean")
 
 
 def git(*arguments, cwd=ROOT):

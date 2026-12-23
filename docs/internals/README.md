@@ -8,7 +8,7 @@ Farseed was called tau-web until November 2026. The crate, the store, the on-dis
 most of this document still use the old name.
 
 **The specification lives in [`douglaz/farseed-spec`](https://github.com/douglaz/farseed-spec)
-and is vendored here at `spec/`, pinned to an exact commit, today `2f17fd0`** (spec ADR-0031).
+and is vendored here at `spec/`, pinned to an exact commit, today `f45954f`** (spec ADR-0031).
 The build refuses to run if the checked-out tree does not match the pin, and every release
 records the spec commit it was built from. What the build compiles in from the pin:
 
@@ -560,6 +560,27 @@ held. See [the PoC contract](docs/output-protection.md).
 ### Dispatch
 
 `src/dispatch.rs` is the shared, synchronous core, written from the pinned Markdown requirements.
+Its decisions are `TauWeb.Dispatch`'s own, extracted into `crates/tau-web-lean`: admission behind
+the unresolved barrier and the command hold, a standing disposition's restriction and where it
+ends, which dispositions are recorded, what a status read or receipt settles, identity exclusion,
+association quarantine and conflict, deletion contact, the session and facts an approval binds,
+installation boundaries, and a dedicated reinstall approval's use and withdrawal.
+`src/dispatch/model.rs` projects each decision's records from the running indexes: the resource's
+unresolved calls, its standing disposition with the calls it disposed, for an order every record
+that withheld an identity, for an association the evidence naming its target, and for a command or
+a machine-routed read the target's own contact mapping and deletion. Settled calls, replaced
+dispositions and other machines' deletions are never handed over, so what the model reads does not
+grow with them. Finding a target's mapping, deletion and identity evidence is still one pass over
+each of those lists. Differential tests hold the projections equal to the model reading everything.
+Projections borrow every name: a received identity that conversion withholds is never copied. Names, record bytes, launch fences, histories, refusal wording, installation facts and
+restated modes stay in Rust. Three duties the model leaves out stay there as well: only the
+abandonment flow's destroy ends an abandonment, a command is finished by its own job record and
+never by a status read, and an entry with no admitted contact mapping names no vendor machine.
+Where several refusals apply, the model's order decides which is shown: approval, barrier,
+withdrawal, continuation, identity exclusion, then contact. An excluded order is the exception:
+`STA-24` has it name its risk records, so behind a barrier or a disposition the model is asked again
+with those set aside, and an identity exclusion it then finds is the one shown.
+
 A box-plane call is unresolved after its approved intent, finished after its exit status's terminal record,
 disposed with outcome unknown after an accepted disposition, or cancelled when a new-format
 intent has no approval decision. These states are derived from committed records in journal
@@ -852,7 +873,7 @@ dispatch companion comparison: passed
   pair: TauWeb.Dispatch.closed_connection_refused refused matched; TauWeb.Dispatch.closed_connection_admitted admitted differed at step 2
   pair: TauWeb.Dispatch.deleted_index_refused refused matched; TauWeb.Dispatch.deleted_index_admitted admitted differed at step 2
   pair: TauWeb.Dispatch.missing_contact_refused refused matched; TauWeb.Dispatch.missing_contact_admitted admitted differed at step 1
-  spec commit: 2f17fd0f83a267433f06c2009db9225b46a7ef8f
+  spec commit: f45954f63a0daac7a7dcdada01843e12511c1780
   implementation revision: the commit the test ran at
 ```
 
@@ -1841,7 +1862,7 @@ allocation companion comparison: passed
   pair: TauWeb.Allocation.stale_sheet_refused matched; TauWeb.Allocation.stale_sheet_admitted differed at step 8
   pair: TauWeb.Allocation.terminal_intent_refused matched; TauWeb.Allocation.terminal_intent_admitted differed at step 4
   pair: TauWeb.Allocation.terminal_sender_refused matched; TauWeb.Allocation.terminal_sender_admitted differed at step 5
-  spec commit: 2f17fd0f83a267433f06c2009db9225b46a7ef8f
+  spec commit: f45954f63a0daac7a7dcdada01843e12511c1780
 ```
 
 A pass is evidence about harness knowledge alone: never about external state, about whether an
@@ -1853,6 +1874,14 @@ recorded output, `crates/tau-web-lean/tests/allocation-oracle.txt`, at the `2^31
 boundaries and over seeded traces. Its negative controls break each guard and mutate the oracle.
 It also checks that a decode refusing mid-call still releases every owned Lean object.
 `scripts/run-lean-allocation-oracle.sh` regenerates the oracle from the pinned module.
+
+The same command covers dispatch against `dispatch-oracle.txt`: 1,680 seeded traces of every model
+event, compared after each step on the world and on every query, with call ids crossing `2^31`,
+ordinals up to `2^64 − 1` and up to 48 dispositions replacing each other. Each of the 23 guards is
+broken in its own traces and must change one. `scripts/run-lean-dispatch-oracle.sh` regenerates
+that oracle; its `--full` dump, named by `TAU_WEB_LEAN_DISPATCH_ORACLE_FULL`, makes a divergence name
+its step and field. A counting allocator checks that no call keeps memory.
+`node scripts/check-wasm-lean-boundary.mjs` replays the same oracle inside compiled `wasm32`.
 
 ### The setup's machine entries
 

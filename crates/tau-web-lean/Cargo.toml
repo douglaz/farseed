@@ -10,3 +10,7 @@ leanfran-runtime = "=0.27.0"
 [[example]]
 name = "wasm_boundary"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "wasm_dispatch"
+crate-type = ["cdylib"]

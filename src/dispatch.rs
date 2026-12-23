@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
 mod contact;
+mod model;
 mod setup;
 mod typed;
 pub use contact::*;
@@ -18,6 +19,8 @@ pub use evidence::*;
 mod comparison;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod fixture;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod freed_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod receipt_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -677,6 +680,16 @@ impl Dispatch {
     ) -> DispositionReport {
         let standing = self.standing_for(resource);
         let mut issues = Vec::new();
+        let mut projection = model::Projection::new(self);
+        projection.barrier(resource, None);
+        // A call unresolved on another resource is projected too, so the model refuses it there.
+        for id in &disposition.calls {
+            if self.call_state(*id) == Some(&CallState::Unresolved) {
+                projection.call(*id);
+            }
+        }
+        let accepts = projection.accepts(resource, disposition.continuation);
+        let accepted = accepts(&disposition.calls);
         if disposition.calls.is_empty() {
             issues.push(DispositionIssue {
                 call: None,
@@ -687,13 +700,7 @@ impl Dispatch {
         }
         for id in &disposition.calls {
             let call = self.call_state(*id);
-            let eligible = call.is_some_and(|state| {
-                self.call_resource(*id).as_ref() == Some(resource)
-                    && (matches!(state, CallState::Unresolved)
-                        || matches!(state, CallState::Disposed { disposition: old, .. }
-                            if standing.is_some_and(|record| record.number == *old)))
-            });
-            if !eligible {
+            if !accepted && !accepts(&[*id]) {
                 let settled_by = call.and_then(|state| match state {
                     CallState::Finished { terminal, .. } => Some(*terminal),
                     CallState::Confirmed { observation }
@@ -764,7 +771,7 @@ impl Dispatch {
                 });
             }
         }
-        if issues.is_empty() {
+        if accepted {
             DispositionReport::Accepted {
                 number,
                 replaces: standing.map(|record| record.number),
