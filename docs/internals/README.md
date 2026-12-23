@@ -751,8 +751,14 @@ whole. A request waiting for its connection routes as the request it carries. Th
 alphabet events, and all 470 traces filtered to distinct request call ids, exactly once and
 starting at `bound.start`. A truncated enumeration fails.
 
-It runs stage1 only: 78 witnesses and 286 enumerated traces. The dedicated bucket, 54/184,
-belongs to twr-i6k.3; reboot, 15/0, belongs to twr-i6k.11. Together they cover 147/470. Each start
+It runs stage1, 78 witnesses and 286 enumerated traces, and one dedicated witness. The rest of
+the dedicated bucket, 54/184, belongs to twr-i6k.3; reboot, 15/0, belongs to twr-i6k.11.
+`ended_session_approval_refused` routes as dedicated because it opens with a rescue ceremony,
+which production does not have yet. The driver checks that ceremony's exact four steps and drives
+the rest: it admits the session, ends it through `Store::end_session`, reopens the store, and
+compares every step, `session_ends` included. The refusal counts as `binding` only when the
+request is admitted with the session alone changed. The driver requires this to be the only
+witness that ends a session. Together they cover 147/470. Each start
 journals a seed-backup completion, one batch approval with one index per entry, explicit fixture
 class/declaration prerequisites, its calls and
 dispositions, including the invalid historical disposition. Abstract durable journal ordinals
@@ -820,6 +826,7 @@ dispatch companion comparison: passed
   total: 147 witnesses / 470 enumerated traces
   compared: start, every outcome and projection member at every stage1 step; keyed sets compared by key
   commandHold: 4 named / 28 enumerated refusals
+  session end: ended_session_approval_refused runs through the store from its End on; its rescue ceremony is twr-i6k.3's
   pair: TauWeb.Dispatch.excluded_order_refused refused matched; TauWeb.Dispatch.excluded_order_sent_without_guard admitted differed at step 4
   pair: TauWeb.Dispatch.order_receipt_association_required refused matched; TauWeb.Dispatch.order_receipt_without_association_admitted admitted differed at step 2
   pair: TauWeb.Dispatch.order_receipt_association_required refused matched; TauWeb.Dispatch.order_receipt_without_association_admitted admitted differed at step 3

@@ -350,9 +350,6 @@ impl Knowledge {
                 return Err(format!("{key}: stage1 must retain its initial empty value"));
             }
         }
-        if !self.session_ends.is_empty() {
-            return Err("session_ends: stage1 must retain its initial empty value".into());
-        }
         for m in &self.contact_mappings {
             if !matches!(m.target, WTarget::Entry(_) | WTarget::AllocationIndex(_)) {
                 return Err("contact mapping target must be an entry or allocation index".into());
@@ -365,6 +362,7 @@ impl Knowledge {
                 .map(|m| json!(m.target).to_string())
                 .collect(),
         ) || !unique(self.deleted_machines.iter().map(u64::to_string).collect())
+            || !unique(self.session_ends.iter().map(u64::to_string).collect())
             || !unique(
                 self.waiting_connections
                     .iter()
@@ -372,7 +370,7 @@ impl Knowledge {
                     .collect(),
             )
         {
-            return Err("duplicate contact, deletion or waiting key".into());
+            return Err("duplicate contact, deletion, session end or waiting key".into());
         }
         for c in &self.calls {
             if !["unresolved", "terminal", "no_effect"].contains(&c.state.as_str()) {
@@ -723,6 +721,9 @@ struct Driver {
     // The fixture setup shell itself is not an abstract journal occurrence.
     record_ordinals: BTreeMap<(u64, usize), u64>,
     next_ordinal: u64,
+    // Sessions the store admitted, by witness number. Traces that end no session only name theirs.
+    sessions: BTreeMap<u64, String>,
+    admits: bool,
     // Requests waiting for a connection are caller state: replay and a closed connection drop them.
     waiting: Vec<WRequest>,
     // A failed append stops the writer until the worker restarts; the next event runs on a
@@ -741,6 +742,8 @@ impl Driver {
             indices: BTreeMap::new(),
             record_ordinals: BTreeMap::new(),
             next_ordinal: 0,
+            sessions: BTreeMap::new(),
+            admits: false,
             waiting: Vec::new(),
             restart: false,
         };
@@ -902,6 +905,26 @@ impl Driver {
         }
         from_target(value)
     }
+    fn session_name(&self, symbolic: u64) -> String {
+        self.sessions
+            .get(&symbolic)
+            .cloned()
+            .unwrap_or_else(|| format!("session-{symbolic}"))
+    }
+    fn session_symbol(&self, actual: &str) -> u64 {
+        self.sessions
+            .iter()
+            .find(|(_, name)| *name == actual)
+            .map_or_else(|| ordinal(actual, "session-"), |(symbolic, _)| *symbolic)
+    }
+    /// Opens the witness session on this entry. The trace takes admission as given.
+    fn admit(&mut self, symbolic: u64, entry: &str) -> Result<(), String> {
+        if self.admits && !self.sessions.contains_key(&symbolic) {
+            let session = block_on(self.store.admit_fixture(entry))?;
+            self.sessions.insert(symbolic, session);
+        }
+        Ok(())
+    }
     fn id(&self, symbolic: u64) -> u64 {
         self.calls
             .get(&symbolic)
@@ -940,7 +963,7 @@ impl Driver {
             receipt_binding: approved.and_then(|a| a.receipt_binding.clone()),
             target: target.clone(),
             operation,
-            session: format!("session-{session}"),
+            session: self.session_name(session),
             requester: Requester::Session,
             read_route,
             facts: facts(fact),
@@ -950,7 +973,7 @@ impl Driver {
                 resource,
                 target,
                 operation,
-                session: format!("session-{}", a.session),
+                session: self.session_name(a.session),
                 requester: Requester::Session,
                 facts: facts(a.facts),
             }),
@@ -1032,7 +1055,13 @@ impl Driver {
                 .iter()
                 .map(|v| ordinal(v, "vendor-"))
                 .collect(),
-            session_ends: vec![],
+            session_ends: self
+                .store
+                .sessions()
+                .iter()
+                .filter(|session| session["session_state"] == "ended")
+                .map(|session| self.session_symbol(session["identity"].as_str().unwrap()))
+                .collect(),
             waiting_connections: self
                 .waiting
                 .iter()
@@ -1058,10 +1087,10 @@ impl Driver {
                                 self.witness_target(&intent.target),
                                 from_resource(&intent.resource),
                                 intent.operation,
-                                ordinal(&intent.session, "session-"),
+                                self.session_symbol(&intent.session),
                                 WApproval {
                                     receipt_binding: intent.approved.receipt_binding.clone(),
-                                    session: ordinal(&intent.approved.session, "session-"),
+                                    session: self.session_symbol(&intent.approved.session),
                                     facts: intent.approved.facts.arguments["fixture_fact"]
                                         .parse()
                                         .unwrap(),
@@ -1073,9 +1102,8 @@ impl Driver {
                                 .provenance
                                 .as_ref()
                                 .expect("recorded command provenance");
-                            let session = ordinal(
+                            let session = self.session_symbol(
                                 provenance.session.as_deref().expect("comparison session"),
-                                "session-",
                             );
                             let Some(Approval::HarnessPin { fingerprint, .. }) = &intent.approval
                             else {
@@ -1217,6 +1245,18 @@ impl Driver {
         };
         Ok(json!({"dispatch":"refused","refusal":refusal}))
     }
+    /// Production has one refusal for an approval that differs from its request. The witness
+    /// names the session's case `binding`: the same request is admitted once only that changes.
+    fn session_alone_refuses(&self, request: &Request) -> bool {
+        let mut rebound = request.clone();
+        match &mut rebound.approved {
+            Some(approved) if approved.session != request.session => {
+                approved.session = request.session.clone();
+                self.store.check_operation(&rebound).is_ok()
+            }
+            _ => false,
+        }
+    }
     fn command_refusal(&self, refusal: DispatchRefusal) -> Value {
         let refusal = match refusal {
             DispatchRefusal::Held(hold) => RequestRefusal::Barrier {
@@ -1245,6 +1285,11 @@ impl Driver {
             read_route,
             connection: _,
         } = request;
+        if let Some(Resource::Entry(entry)) =
+            self.store.dispatch().resolve(&self.to_target(&target)?)
+        {
+            self.admit(session, &entry)?;
+        }
         let result = if operation == Operation::Exec {
             let target = self.to_target(&target)?;
             let resource = self
@@ -1264,7 +1309,7 @@ impl Driver {
                 command: b"true".to_vec(),
                 provenance: Some(CommandProvenance {
                     target,
-                    session: Some(format!("session-{session}")),
+                    session: Some(self.session_name(session)),
                     requester: Requester::Session,
                 }),
             };
@@ -1320,6 +1365,11 @@ impl Driver {
                 }
                 match block_on(self.store.operation(&request)) {
                     Ok(intent) => Ok(intent.call),
+                    Err(OperationError::Policy(RequestRefusal::Facts))
+                        if self.session_alone_refuses(&request) =>
+                    {
+                        return Ok(json!({"dispatch":"refused","refusal":{"reason":"binding"}}));
+                    }
                     Err(OperationError::Policy(refusal)) => {
                         return self.request_refusal(refusal);
                     }
@@ -1438,7 +1488,35 @@ impl Driver {
                 self.waiting.retain(|r| r.connection != Some(connection));
                 Ok(json!({}))
             }
-            Witnessed::EndSession { .. } => Err("end_session is outside stage1".into()),
+            Witnessed::EndSession {
+                provenance,
+                session,
+                appended,
+            } => {
+                if provenance != "operator act" {
+                    return Err(format!("unknown session end provenance {provenance}"));
+                }
+                let name = self
+                    .sessions
+                    .get(&session)
+                    .cloned()
+                    .ok_or("the ended session was never admitted")?;
+                let number = self.store.records().end;
+                if !appended {
+                    self.store.storage().fault(Fault::Fail(3));
+                }
+                match block_on(self.store.end_session(&name)) {
+                    Ok(()) if appended => self.recorded(number),
+                    Err(e) if !appended && e.contains("made to fail") => {}
+                    Err(e) => return Err(e),
+                    Ok(()) => return Err("session end append unexpectedly succeeded".into()),
+                }
+                // Compare what the journal holds, not what this worker remembers.
+                if appended {
+                    self.reopen()?;
+                }
+                Ok(json!({}))
+            }
             Witnessed::Dispose {
                 provenance,
                 resource,
@@ -1711,7 +1789,17 @@ fn validate_trace(trace: &Trace) -> Result<(), String> {
     let validate_knowledge =
         |v: &Value| -> Result<(), String> { parse::<Knowledge>(v)?.validate() };
     validate_knowledge(&trace.start).map_err(|e| format!("{label}, start: {e}"))?;
+    let mut ended = Vec::new();
     for (index, step) in trace.steps.iter().enumerate() {
+        if step["event"]["kind"] == "end_session" && step["event"]["appended"] == true {
+            ended.push(step["event"]["session"].clone());
+        }
+        if step["knowledge"]["session_ends"] != json!(ended) {
+            return Err(format!(
+                "{label}, step {}: session_ends differ from the session ends before it",
+                index + 1
+            ));
+        }
         let validate = || -> Result<(), String> {
             let event: Witnessed = parse(&step["event"])?;
             match event {
@@ -1792,7 +1880,11 @@ fn validate_trace(trace: &Trace) -> Result<(), String> {
                         return Err(format!("unknown close provenance {provenance}"));
                     }
                 }
-                Witnessed::EndSession { .. } => return Err("end_session is outside stage1".into()),
+                Witnessed::EndSession { provenance, .. } => {
+                    if provenance != "operator act" {
+                        return Err(format!("unknown session end provenance {provenance}"));
+                    }
+                }
             }
             validate_knowledge(&step["knowledge"])?;
             let mut outcome = step.clone();
@@ -1826,6 +1918,18 @@ fn run_trace(trace: &Trace) -> Result<Option<(usize, String)>, String> {
     validate_trace(trace)?;
     let label = trace.declarations.join(", ");
     let mut driver = Driver::new(&trace.start).map_err(|e| format!("{label}, start: {e}"))?;
+    // Only an admitted session can end. Both of this witness's sessions act on entry 1.
+    if let Some(end) = trace
+        .steps
+        .iter()
+        .find(|s| s["event"]["kind"] == "end_session")
+    {
+        driver.admits = true;
+        let session = end["event"]["session"].as_u64().ok_or("session number")?;
+        driver
+            .admit(session, "entry-1")
+            .map_err(|e| format!("{label}, start: {e}"))?;
+    }
     let mut difference = compare_knowledge(&trace.start, driver.project())
         .err()
         .map(|e| (0, e));
@@ -1882,6 +1986,70 @@ fn run_trace(trace: &Trace) -> Result<Option<(usize, String)>, String> {
         }
     }
     Ok(difference)
+}
+/// The session-end witness, without the rescue ceremony production does not have yet
+/// (twr-i6k.3): the ceremony's four opening steps go, and with them its own members and the
+/// activation call. Nothing else is dropped: each removed value must be exactly the ceremony's.
+fn without_rescue(trace: &Trace) -> Result<Trace, String> {
+    let label = trace.declarations.join(", ");
+    let ceremony: Vec<_> = trace
+        .steps
+        .iter()
+        .take(4)
+        .map(|s| (s["event"]["kind"].clone(), s["event"]["operation"].clone()))
+        .collect();
+    let expected = [
+        (json!("reset_prereqs"), Value::Null),
+        (json!("approve_reinstall"), Value::Null),
+        (json!("request"), json!("activate")),
+        (json!("read"), json!("activate")),
+    ];
+    if ceremony != expected {
+        return Err(format!("{label}: unexpected rescue ceremony {ceremony:?}"));
+    }
+    let before = &trace.steps[3]["knowledge"];
+    let activation = &trace.steps[2]["event"]["call"];
+    let activated = |call: &Value| call["call"] == *activation && call["operation"] == "activate";
+    let mut steps = trace.steps[4..].to_vec();
+    for (index, step) in steps.iter_mut().enumerate() {
+        let fail = |what: &str| format!("{label}, step {}: {what}", index + 5);
+        let knowledge = &mut step["knowledge"];
+        for member in ["prerequisite_records", "reset_offer", "reinstall_approvals"] {
+            if knowledge[member] != before[member] {
+                return Err(fail(&format!("{member} changed after the ceremony")));
+            }
+            knowledge[member] = json!([]);
+        }
+        let calls = knowledge["calls"].as_array_mut().ok_or("calls")?;
+        let settled = calls
+            .iter()
+            .filter(|c| activated(c) && c["state"] == "terminal")
+            .count();
+        calls.retain(|c| !activated(c));
+        if settled != 1 {
+            return Err(fail("the activation is not one settled call"));
+        }
+        let ids = knowledge["dispatched"].as_array_mut().ok_or("dispatched")?;
+        ids.retain(|id| id != activation);
+        // The resource stays listed for the settled activation alone.
+        if calls_is_empty(&knowledge["calls"]) {
+            let rest = json!([{"resource":{"machine_entry":1},"calls":[]}]);
+            if knowledge["unresolved"] != rest {
+                return Err(fail("unresolved"));
+            }
+            knowledge["unresolved"] = json!([]);
+        }
+    }
+    Ok(Trace {
+        declarations: trace.declarations.clone(),
+        assumptions: trace.assumptions.clone(),
+        pair: None,
+        start: trace.start.clone(),
+        steps,
+    })
+}
+fn calls_is_empty(calls: &Value) -> bool {
+    calls.as_array().is_some_and(Vec::is_empty)
 }
 /// `prior` is the knowledge before the event: a ready connection dispatches only a request
 /// still waiting on it.
@@ -2088,6 +2256,22 @@ fn check(bytes: &[u8]) -> Result<String, String> {
     let mut pair_records = Vec::new();
     let mut actual_pairs = BTreeSet::new();
     let mut hold = [0; 2];
+    let mut ended = Vec::new();
+    for (_, _, route, trace) in &traces {
+        let ends = |s: &Value| s["event"]["kind"] == "end_session";
+        if *route != 0 && trace.steps.iter().any(ends) {
+            let label = trace.declarations.join(", ");
+            if let Some((step, why)) = run_trace(&without_rescue(trace)?)? {
+                return Err(format!("{label}, step {}: {why}", step + 4));
+            }
+            ended.extend(trace.declarations.clone());
+        }
+    }
+    if ended != [name("ended_session_approval_refused")] {
+        return Err(format!(
+            "session ends: expected ended_session_approval_refused alone, actual {ended:?}"
+        ));
+    }
     for (group, _, route, trace) in &traces {
         let label = trace.declarations.join(", ");
         if let Some(pair) = &trace.pair {
@@ -2207,7 +2391,7 @@ fn check(bytes: &[u8]) -> Result<String, String> {
         return Err(format!("commandHold: expected [4,28], actual {hold:?}"));
     }
     let mut record = format!(
-        "dispatch companion comparison: passed\n  rule: ADR-0032, How the implementation is compared; ticket partition is an implementation reading\n  file: {FILE}\n  schema 10, module dispatch, namespace TauWeb.Dispatch, bound: 3 events over an alphabet of 8, distinct request call ids\n  stage1: 78 witnesses / 286 enumerated traces (twr-ggw.8)\n  dedicated: 54 witnesses / 184 enumerated traces (twr-i6k.3)\n  reboot: 15 witnesses / 0 enumerated traces (twr-i6k.11)\n  total: 147 witnesses / 470 enumerated traces\n  compared: start, every outcome and projection member at every stage1 step; keyed sets compared by key\n  commandHold: 4 named / 28 enumerated refusals\n"
+        "dispatch companion comparison: passed\n  rule: ADR-0032, How the implementation is compared; ticket partition is an implementation reading\n  file: {FILE}\n  schema 10, module dispatch, namespace TauWeb.Dispatch, bound: 3 events over an alphabet of 8, distinct request call ids\n  stage1: 78 witnesses / 286 enumerated traces (twr-ggw.8)\n  dedicated: 54 witnesses / 184 enumerated traces (twr-i6k.3)\n  reboot: 15 witnesses / 0 enumerated traces (twr-i6k.11)\n  total: 147 witnesses / 470 enumerated traces\n  compared: start, every outcome and projection member at every stage1 step; keyed sets compared by key\n  commandHold: 4 named / 28 enumerated refusals\n  session end: ended_session_approval_refused runs through the store from its End on; its rescue ceremony is twr-i6k.3's\n"
     );
     for (refused, (admitted, step)) in pair_records {
         record.push_str(&format!(
@@ -2310,6 +2494,15 @@ fn every_stage1_projection_and_outcome_rejects_unknown_vocabulary() {
     }
 }
 
+fn witnesses_position(document: &Value, short: &str) -> usize {
+    document["witnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|t| t["declarations"][0] == name(short))
+        .unwrap()
+}
+
 #[test]
 fn comparison_breaks_are_red_and_name_the_trace() {
     let bytes = pinned();
@@ -2353,6 +2546,30 @@ fn comparison_breaks_are_red_and_name_the_trace() {
         .unwrap()
         .push(original["witnesses"][2].clone());
     checks.push((d, "routing"));
+    // The session-end witness is driven too: a wrong end, refusal, dispatch or call is red.
+    let ended = witnesses_position(&original, "ended_session_approval_refused");
+    for (pointer, bad) in [
+        ("/steps/4/knowledge/session_ends", json!([])),
+        ("/steps/4/event/session", json!(2)),
+        ("/steps/5/refusal/reason", json!("facts")),
+        ("/steps/5/refusal", json!({"reason":"barrier","calls":[10]})),
+        ("/steps/5/event/approved/session", json!(2)),
+        ("/steps/6/event/approved/session", json!(1)),
+        ("/steps/6/knowledge/calls/1/session", json!(1)),
+        ("/steps/6/knowledge/unresolved/0/calls", json!([])),
+        ("/steps/6/knowledge/reset_offer", json!([])),
+    ] {
+        let mut d = original.clone();
+        *d["witnesses"][ended].pointer_mut(pointer).unwrap() = bad;
+        checks.push((d, "TauWeb.Dispatch.ended_session_approval_refused"));
+    }
+    let mut d = original.clone();
+    let steps = d["witnesses"][ended]["steps"].as_array_mut().unwrap();
+    steps.remove(4);
+    for step in &mut steps[4..] {
+        step["knowledge"]["session_ends"] = json!([]);
+    }
+    checks.push((d, "session ends"));
     for (d, label) in checks {
         let why = check(&serde_json::to_vec(&d).unwrap()).unwrap_err();
         assert!(why.contains(label), "expected {label}: {why}");
