@@ -1292,14 +1292,13 @@ fn times_plus(a: &U256, b: &[u8], c: &U256) -> U256 {
     sum
 }
 
-/// Whether `x` and `y`, of 32 bytes each, are a point of P-256: both within the field and none zero, and
-/// y^2 = x^3 - 3x + b. The curve has prime order, so every such point is a usable key.
+/// Whether `x` and `y`, of 32 bytes each, are a point of P-256: both within the field, zero included,
+/// and y^2 = x^3 - 3x + b. The curve has prime order, so every such point is a usable key.
 fn on_p256(x: &[u8], y: &[u8]) -> bool {
     const B: U256 =
         U256::from_be_hex("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
     let (own_x, own_y) = (U256::from_be_slice(x), U256::from_be_slice(y));
-    let within = |number: &U256| *number != U256::ZERO && *number < P256;
-    if !within(&own_x) || !within(&own_y) {
+    if own_x >= P256 || own_y >= P256 {
         return false;
     }
     let (xx, yy) = (
@@ -1367,20 +1366,23 @@ pub struct PublishedKeys {
 }
 
 impl PublishedKeys {
-    /// The readings it comes to in the pin model, which takes any three keys for a complete set:
-    /// the complete set, or the observed keys in parts too small to be one. Those are also all
-    /// that is kept of a status that may not pin anything (`valid` false), whatever it published.
-    pub fn readings(&self, valid: bool) -> Vec<Vec<String>> {
-        let whole = valid && self.complete.is_some();
-        let size = if whole { 3 } else { 2 };
-        let mut readings = vec![Vec::new()];
-        for (at, key) in self.observed.iter().enumerate() {
-            if at > 0 && at % size == 0 {
-                readings.push(Vec::new());
-            }
-            readings[at / size].push(key.clone());
+    /// The one reading it is to the pin model, and so its one journal record: every key observed.
+    /// The model takes exactly three keys for a complete set. Three that are none, or that may not
+    /// pin anything (`valid` false), are therefore written with the last key repeated, and a
+    /// conflict is never shorter than [`crate::pins::CONFLICT`].
+    pub fn reading(&self, valid: bool) -> Vec<String> {
+        let mut keys = self.observed.clone();
+        let least = if self.conflicting {
+            crate::pins::CONFLICT
+        } else if keys.len() == 3 && !(valid && self.complete.is_some()) {
+            4
+        } else {
+            0
+        };
+        while keys.len() < least {
+            keys.push(keys[keys.len() - 1].clone());
         }
-        readings
+        keys
     }
 }
 
@@ -1412,13 +1414,15 @@ pub fn published_keys(vm: &Value) -> PublishedKeys {
 
 /// Support Ed25519 first, which the existing SSH client also negotiates first.
 pub fn published_pin(vm: &Value) -> Result<(Value, String), String> {
-    let mut supported = None;
+    let mut supported: Option<(Value, String)> = None;
     for key in array(&vm["host_ssh_keys"])? {
         if key["key_type"] == "ssh-ed25519" {
             let fingerprint = host_key_fingerprint("ssh-ed25519", key).ok_or(REFUSED)?;
-            let found = (key.clone(), fingerprint);
-            if *supported.get_or_insert_with(|| found.clone()) != found {
-                return Err(KEY_WAIT.into());
+            // A copy of the key is that key, whatever else the provider says of it.
+            match &supported {
+                Some((_, first)) if *first != fingerprint => return Err(KEY_WAIT.into()),
+                Some(_) => (),
+                None => supported = Some((key.clone(), fingerprint)),
             }
         }
     }

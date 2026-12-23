@@ -130,6 +130,93 @@ fn an_earlier_builds_handoff_on_an_incomplete_set_opens_and_is_not_contacted() {
     }
 }
 
+/// The pin an earlier reading made does not stand in for the last one: an earlier build handed off
+/// on that one's Ed25519 key alone, whatever else it lacked or changed.
+#[test]
+fn an_earlier_builds_handoff_after_a_key_of_the_whole_set_went_is_not_contacted() {
+    let whole = json!(fixtures::publications(false));
+    for at in 1..3 {
+        let mut gone = fixtures::publications(false).to_vec();
+        gone.remove(at);
+        let (mut store, api) = earlier_rental(&[whole.clone(), json!(gone)]);
+        for store in [&store, &restored(&store).0] {
+            assert!(held(store) && !admits(store), "family {at}");
+            assert_eq!(store.poc_targets_view()[0]["host_key_check"], true);
+        }
+        // The same reading again changes nothing; the whole set does.
+        block_on(store.procurement_commit(with_keys(&api, json!(gone)))).unwrap();
+        assert!(held(&store));
+        block_on(store.procurement_commit(with_keys(&api, whole.clone()))).unwrap();
+        for store in [&store, &reopen(&store)] {
+            assert!(!held(store) && admits(store), "family {at}");
+        }
+    }
+}
+
+/// The same handoff on a last reading that changed a key: no later reading takes that back.
+#[test]
+fn an_earlier_builds_handoff_after_a_key_of_the_whole_set_changed_is_never_contacted() {
+    let whole = json!(fixtures::publications(false));
+    for at in 0..3 {
+        let mut two = fixtures::publications(false).to_vec();
+        two.push(fixtures::publications(true)[at].clone());
+        // Two Ed25519 keys were no handoff for an earlier build either.
+        let later = [Some(changed(at)), (at > 0).then(|| json!(two))];
+        for later in later.into_iter().flatten() {
+            let (mut store, api) = earlier_rental(&[whole.clone(), later]);
+            let again = with_keys(&api, whole.clone());
+            let read = block_on(store.procurement_commit(again));
+            assert_eq!(read.is_err(), at == 0, "its target names the other key");
+            for store in [&store, &reopen(&store), &restored(&store).0] {
+                assert!(held(store) && !admits(store), "family {at}");
+                assert_eq!(store.poc_targets_view()[0]["host_key_check"], false);
+            }
+        }
+    }
+}
+
+/// `CHN-R7`: one status is one record. Wherever the worker stops, a reopened vault knows all that
+/// a refused status showed, or nothing of it and asks again.
+#[test]
+fn a_status_is_recorded_whole_or_not_at_all() {
+    let whole = fixtures::publications(false);
+    let mut two = whole.to_vec();
+    two.push(fixtures::publications(true)[2].clone());
+    let shown = |store: &Store<MemoryStorage>| {
+        let history = store.host_pins().history(MACHINE, None).unwrap();
+        let shown = history.observations.concat().concat();
+        shown.into_iter().collect::<BTreeSet<_>>()
+    };
+    let all: BTreeSet<_> = two.iter().map(fingerprint).collect();
+    let (mut stopped, mut partly) = (0, 0);
+    for at in 1.. {
+        let (mut store, mut api) = paid_wait_unpublished();
+        let clean = api.machines[0].clone();
+        api.machines[0]["host_ssh_keys"] = json!(two);
+        api.machines[0]["template"]["cpu"] = 77.into();
+        let records = store.next;
+        store.storage.fault(crate::store::Fault::Die(at));
+        assert!(block_on(store.procurement_readiness_check(&mut api)).is_err());
+        let ended = store.storage.memory().log.len() < at;
+        let mut store = reopen(&store);
+        let (known, written) = (shown(&store), store.next - records);
+        partly += usize::from(!known.is_empty() && known != all);
+        // The machine is itself again, and publishes one clean set.
+        api.machines[0] = clean;
+        api.machines[0]["host_ssh_keys"] = json!(whole);
+        let read = block_on(store.procurement_readiness_check(&mut api));
+        assert_eq!(read.is_ok(), known.is_empty(), "operation {at}");
+        if ended {
+            assert_eq!(known, all);
+            assert_eq!(written, 1, "one record");
+            break;
+        }
+        stopped += 1;
+    }
+    assert!(stopped > 1, "{stopped}");
+    assert_eq!(partly, 0);
+}
+
 #[test]
 fn a_key_that_changed_or_went_before_the_handoff_stops_it() {
     let whole = json!(fixtures::publications(false));
@@ -185,6 +272,9 @@ fn two_keys_of_one_family_are_remembered_and_a_later_clean_set_is_refused() {
         let (mut store, mut api) = paid_wait_unpublished();
         let mut copies = whole.to_vec();
         copies.push(whole[at].clone());
+        // Whatever else the provider says of the copy.
+        copies[3]["comment"] = "root@rescue".into();
+        copies[3]["id"] = 7.into();
         api.machines[0]["host_ssh_keys"] = json!(copies);
         block_on(store.procurement_readiness_check(&mut api)).unwrap();
         assert!(!held(&store));

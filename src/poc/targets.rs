@@ -204,7 +204,7 @@ impl StoredPins {
 pub fn held(hold: Hold) -> &'static str {
     match hold {
         Hold::Unverified => {
-            "This rental was restored from a server list. Farseed connects to it once its provider confirms its host keys."
+            "Farseed connects to this rental once its provider confirms its saved host keys."
         }
         Hold::Contradicted => {
             "The provider now publishes other host keys for this rental, so Farseed does not connect to it. Reinstall it with the provider or stop using it."

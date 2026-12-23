@@ -48,8 +48,8 @@ fn introduced(keys: &[u8]) -> Event {
 }
 
 fn published(book: &Book, keys: &[u8]) -> Book {
-    let keys = keys.iter().map(|key| pin(*key)).collect();
-    book.published("a", &identity(0), &[keys])
+    let keys: Vec<_> = keys.iter().map(|key| pin(*key)).collect();
+    book.published("a", &identity(0), &keys)
 }
 
 fn vendor() -> Option<Vendor> {
@@ -194,6 +194,45 @@ fn a_rental_is_held_to_its_whole_published_set_or_to_nothing() {
     // Readings that no complete set could hold leave nothing to wait for.
     let hopeless = published(&published(&Book::default(), &[1, 2]), &[3, 4]);
     assert_eq!(hopeless.hold("a", &pin(1)), Some(Hold::Contradicted));
+    // Nor do two keys of one family, however few keys were shown in all.
+    let two = published(&Book::default(), &[1, 4, 4, 4, 4]);
+    assert_eq!(two.hold("a", &pin(1)), Some(Hold::Contradicted));
+    assert_eq!(restored(&two, 1).hold("a", &pin(1)), two.hold("a", &pin(1)));
+    // Three keys that may not pin anything do not, and leave the set to come as it was.
+    let refused = published(&Book::default(), &[1, 2, 3, 3]);
+    assert_eq!(refused.hold("a", &pin(1)), Some(Hold::Unpublished));
+    assert_eq!(installed(&published(&refused, &[1, 2, 3]), 3), Ok(()));
+    assert!(published(&refused, &[1, 2, 4]).model_pin("a").is_none());
+}
+
+/// `STA-16`: a withheld pin is released by exactly its own set. A status read when nothing is
+/// withheld any more is a publication like any other, and what it shows is not lost.
+#[test]
+fn a_withheld_pin_waits_for_its_own_set_and_later_statuses_still_count() {
+    let whole = published(&Book::default(), &[1, 2, 3]);
+    let withheld = whole.withheld("a", &identity(0));
+    assert!(withheld.unverified("a") && !whole.unverified("a"));
+    assert_eq!(withheld.hold("a", &pin(1)), Some(Hold::Unverified));
+    let part = published(&withheld, &[1, 3]);
+    assert!(!withheld.durably_differs(&part));
+    let confirmed = published(&part, &[1, 2, 3]);
+    assert_eq!(confirmed.hold("a", &pin(1)), None);
+    for book in [&confirmed, &withheld] {
+        let changed = published(book, &[1, 2, 4]);
+        assert!(!changed.retrieved("a", &[pin(1), pin(2), pin(3)]));
+        assert!(!changed.history("a", vendor()).unwrap().adoptable(&pin(1)));
+        assert_eq!(
+            restored(&changed, 1).hold("a", &pin(1)),
+            Some(Hold::Contradicted)
+        );
+    }
+    // Without a published pin there is nothing to withhold.
+    for book in [
+        paired(&Book::default(), 1),
+        published(&Book::default(), &[1]),
+    ] {
+        assert!(!book.durably_differs(&book.withheld("a", &identity(0))));
+    }
 }
 
 #[test]
@@ -259,12 +298,14 @@ fn a_restore_keeps_routes_installations_and_readings() {
 #[test]
 fn every_history_a_book_writes_is_restored_to_itself() {
     type Move = fn(&Book) -> Book;
-    let moves: [Move; 11] = [
+    let moves: [Move; 13] = [
         |b| published(b, &[]),
         |b| published(b, &[1, 2]),
         |b| published(b, &[2, 3]),
         |b| published(b, &[1, 2, 3]),
         |b| published(b, &[4, 5, 6]),
+        |b| published(b, &[1, 2, 3, 3]),
+        |b| published(b, &[2, 5, 5, 5, 5]),
         |b| step(b, &ready(&[1, 9])),
         |b| step(b, &ready(&[4])),
         |b| step(b, &introduced(&[7, 8])),
@@ -290,7 +331,9 @@ fn every_history_a_book_writes_is_restored_to_itself() {
                 assert_eq!(history.validate(&pin(1)), Ok(()), "{history:?}");
                 continue;
             };
-            let rental = book.rental("a");
+            let rental = book
+                .active("a")
+                .is_some_and(|pin| pin.source == Source::Published);
             if rental && history.vendor.is_none() {
                 assert!(history.validate(&held).is_err(), "nobody to confirm it");
                 continue;

@@ -146,7 +146,9 @@ fn a_repair_never_replaces_the_keys_of_a_server_the_pin_model_manages() {
         block_on(store.observe_host_pin(event.clone())).unwrap();
         for mut vault in [reopen(&store).unwrap(), store] {
             let before = vault.host_pins().clone();
-            for byte in [4, 5] {
+            let saved = vault.poc_target("machine-a").unwrap().clone();
+            // Another key, or the saved one at another address.
+            for byte in [4, 5, 3] {
                 let why = block_on(vault.repair(target("192.0.2.7", byte))).unwrap_err();
                 assert_eq!(why, MANAGED_KEYS, "{event:?}");
             }
@@ -159,6 +161,7 @@ fn a_repair_never_replaces_the_keys_of_a_server_the_pin_model_manages() {
             .unwrap();
             let reopened = reopen(&vault).unwrap();
             assert!(!before.durably_differs(reopened.host_pins()), "{event:?}");
+            assert_eq!(reopened.poc_target("machine-a"), Some(&saved), "{event:?}");
             for byte in 3..=7 {
                 let check = |book: &crate::pins::Book| {
                     book.check("machine-a", System::Installed, &pin(byte))

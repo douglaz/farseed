@@ -438,7 +438,8 @@ fn nobody() -> Identity {
 /// Why a saved server may not be contacted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
-    /// Restored, and its provider has not confirmed its keys since (`STA-16`).
+    /// Restored, or handed over by an earlier build on less than its set, and its provider has not
+    /// confirmed its keys since (`STA-16`).
     Unverified,
     /// Restored, and its provider published other keys since.
     Contradicted,
@@ -457,6 +458,11 @@ pub fn while_stale(checked: Result<(), Halt>) -> Option<Halt> {
 /// The host-key algorithms a connection offers: the ones the browser build can verify. A rental's
 /// published set still needs its RSA key, which no connection here negotiates (ADR-0024).
 pub const HOST_KEY_ALGORITHMS: [&str; 2] = ["ssh-ed25519", "ecdsa-sha2-nistp256"];
+
+/// A status is one reading. Of three key families one without a conflict has at most three keys, or
+/// four where the last is repeated so that it is no complete set. From this length on it showed two
+/// different keys of one family, which no later complete set can hold.
+pub const CONFLICT: usize = 5;
 
 /// The one fingerprint an operator compared on a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -784,12 +790,21 @@ impl Book {
         Book::default().operator(machine, &nobody(), pin, Route::Operator)
     }
 
-    /// A status that published a rental's host keys (`CHN-R7`), as the readings it comes to. The
-    /// model pins a complete set nothing contradicts, and remembers every other reading.
-    pub fn published(&self, machine: &str, identity: &Identity, readings: &[Vec<String>]) -> Book {
+    /// A status of a rental that fits its order, and the host keys it published (`CHN-R7`). The model
+    /// pins a complete set nothing contradicts, and remembers every other reading. While it withholds
+    /// a pin, the same status is the provider's word that can end that (`STA-16`).
+    pub fn published(&self, machine: &str, identity: &Identity, keys: &[String]) -> Book {
         let (mut next, entry) = self.with(machine, identity);
-        for keys in readings {
-            let keys = next.set(keys);
+        let keys = next.set(keys);
+        if next.awaits(entry) {
+            let event = lean::Event::Verify {
+                entry,
+                keys: Some(keys),
+                authorized: true,
+                durable: true,
+            };
+            next.apply(lean::current_params(), entry, event);
+        } else {
             next.published_keys(entry, keys);
         }
         next
@@ -799,6 +814,27 @@ impl Book {
         let per = lean::Per::Machine;
         let event = lean::Event::Published { entry, per, keys };
         self.apply(lean::current_params(), entry, event);
+    }
+
+    fn awaits(&self, entry: u64) -> bool {
+        self.knowledge.pending_verification.contains(&entry)
+    }
+
+    /// Whether `machine`'s published pin is withheld until its provider confirms it.
+    pub fn unverified(&self, machine: &str) -> bool {
+        self.entry(machine).is_ok_and(|entry| self.awaits(entry))
+    }
+
+    /// Withholds contact under `machine`'s published pin until its provider confirms it, by the
+    /// model's own `restore`. Without such a pin nothing changes: nothing is admitted either.
+    pub fn withheld(&self, machine: &str, identity: &Identity) -> Book {
+        let (mut next, entry) = self.with(machine, identity);
+        next.apply(
+            lean::current_params(),
+            entry,
+            lean::Event::Restore { entry },
+        );
+        next
     }
 
     /// Whether `machine` is held to exactly the set `keys`, by its provider's publication, and no
@@ -816,12 +852,6 @@ impl Book {
         })
     }
 
-    /// Whether `machine`'s provider published its pin.
-    pub fn rental(&self, machine: &str) -> bool {
-        self.active(machine)
-            .is_some_and(|pin| pin.source == Source::Published)
-    }
-
     /// Why `machine` may not be contacted on `pin`, its saved fingerprint, if it may not.
     pub fn hold(&self, machine: &str, pin: &str) -> Option<Hold> {
         if self.check(machine, System::Installed, pin).is_ok() {
@@ -830,7 +860,7 @@ impl Book {
         let Ok(entry) = self.entry(machine) else {
             return Some(Hold::Unpublished);
         };
-        Some(if self.knowledge.pending_verification.contains(&entry) {
+        Some(if self.awaits(entry) {
             if self.retry_available(machine) {
                 Hold::Unverified
             } else {
@@ -839,9 +869,10 @@ impl Book {
         } else if self.active(machine).is_none() && self.installation(entry) == 0 {
             // A complete set has three keys, so none can hold every one of more than three.
             let mut groups = self.knowledge.publication_groups.iter();
-            let mut shown = Vec::new();
+            let (mut shown, mut conflict) = (Vec::new(), false);
             if let Some(group) = groups.find(|group| group.entry == entry) {
                 for keys in &group.observations {
+                    conflict |= keys.len() >= CONFLICT;
                     for key in keys {
                         if !shown.contains(key) {
                             shown.push(*key);
@@ -849,7 +880,7 @@ impl Book {
                     }
                 }
             }
-            if shown.len() > 3 {
+            if conflict || shown.len() > 3 {
                 Hold::Contradicted
             } else {
                 Hold::Unpublished

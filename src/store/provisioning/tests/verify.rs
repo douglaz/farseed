@@ -34,6 +34,28 @@ fn the_same_complete_set_ends_the_hold() {
     assert_eq!(hold(&restored(&reopened).0), Some(Hold::Unverified));
 }
 
+/// Once the hold is over there is nothing to ask: a page that still offers the check makes no read,
+/// so none can answer with keys nobody would remember.
+#[test]
+fn a_check_after_the_hold_ended_reads_nothing() {
+    let (store, mut api) = rented();
+    for mut vault in [restored(&store).0, store] {
+        if hold(&vault).is_some() {
+            check(&mut vault, &mut api).unwrap();
+        }
+        let (records, before) = (vault.next, vault.host_pins().clone());
+        for at in 0..3 {
+            let good = api.machines[0].clone();
+            api.machines[0]["host_ssh_keys"] = changed(at);
+            assert_eq!(check(&mut vault, &mut api).unwrap_err(), KEYS_CONFIRMED);
+            assert!(api.calls.is_empty(), "family {at}");
+            api.machines[0] = good;
+        }
+        assert!(!before.durably_differs(vault.host_pins()));
+        assert_eq!((vault.next, hold(&vault)), (records, None));
+    }
+}
+
 #[test]
 fn a_failed_or_incomplete_reading_may_be_repeated_and_another_set_may_not() {
     let (store, mut api) = rented();
@@ -61,6 +83,7 @@ fn a_failed_or_incomplete_reading_may_be_repeated_and_another_set_may_not() {
         for mut vault in [vault, reopened] {
             vault.provider_origin = FIXTURE_ORIGIN.into();
             assert!(check(&mut vault, &mut api).is_err());
+            assert!(api.calls.is_empty(), "no reading could end it");
             assert_eq!(hold(&vault), Some(Hold::Contradicted));
             assert_eq!(vault.poc_targets_view()[0]["host_key_check"], false);
             assert_eq!(hold(&restored(&vault).0), Some(Hold::Contradicted));
@@ -89,21 +112,41 @@ fn another_provider_machine_or_server_confirms_nothing() {
 fn a_rental_is_not_paired_again_to_a_key_its_provider_did_not_publish() {
     let (store, _) = rented();
     for mut vault in [restored(&store).0, store] {
-        let saved = vault.poc_target(MACHINE).unwrap().clone();
-        let mut target = saved.clone();
-        target.pin = super::pins::fingerprint(&fixtures::publications(true)[0]);
+        refuses_every_pairing_code(&mut vault);
+    }
+}
+
+/// No pairing code changes this rental: not its key, and not where it is reached.
+fn refuses_every_pairing_code(vault: &mut Store<MemoryStorage>) {
+    let saved = vault.poc_target(MACHINE).unwrap().clone();
+    let (records, before) = (vault.next, hold(vault));
+    for target in pairing_codes(&saved) {
         let why = block_on(vault.repair(target)).unwrap_err();
         assert!(why.contains("its provider published"), "{why}");
-        assert_eq!(vault.poc_target(MACHINE), Some(&saved));
-        // Another address for the same machine is only a new address, and ends no hold.
-        let before = hold(&vault);
-        let moved = TargetRecord {
-            host: "192.0.2.77".into(),
-            ..saved
-        };
-        block_on(vault.repair(moved)).unwrap();
-        assert_eq!(hold(&vault), before);
     }
+    assert_eq!(vault.poc_target(MACHINE), Some(&saved));
+    assert_eq!((vault.next, hold(vault)), (records, before));
+}
+
+/// Another key at the saved address, and either key at another address, port or relay.
+fn pairing_codes(saved: &TargetRecord) -> [TargetRecord; 5] {
+    let other = super::pins::fingerprint(&fixtures::publications(true)[0]);
+    let moved = |host: &str, port: u16, pin: &String| TargetRecord {
+        host: host.into(),
+        port,
+        pin: pin.clone(),
+        ..saved.clone()
+    };
+    [
+        moved(&saved.host, 22, &other),
+        moved("192.0.2.77", 22, &other),
+        moved("192.0.2.77", 22, &saved.pin),
+        moved(&saved.host, 2222, &saved.pin),
+        TargetRecord {
+            relay: "wss://elsewhere.invalid/".into(),
+            ..saved.clone()
+        },
+    ]
 }
 
 /// What an earlier build handed off without a complete set, here and restored elsewhere.
@@ -184,64 +227,98 @@ fn a_contradicted_reading_never_releases_an_unpublished_or_restored_rental() {
     }
 }
 
+/// The check compares the machine with what was ordered here, as every other reading of it is: one
+/// that no longer fits releases nothing, and what it showed is kept.
+#[test]
+fn a_machine_that_no_longer_fits_its_order_or_address_is_not_released() {
+    let whole = json!(fixtures::publications(false));
+    let edits: [(&str, Value); 3] = [
+        ("/template/cpu", json!(77)),
+        ("/image/id", json!(4242)),
+        ("/ip_assignments/0/ip", json!("192.0.2.77")),
+    ];
+    for (at, (path, value)) in edits.iter().enumerate() {
+        let ([store, _], mut api) = unpublished(&[json!([whole[0]])]);
+        let good = api.machines[0].clone();
+        for shown in [&whole, &changed(at)] {
+            let mut vault = reopen(&store);
+            api.machines[0] = good.clone();
+            api.machines[0]["host_ssh_keys"] = shown.clone();
+            *api.machines[0].pointer_mut(path).unwrap() = value.clone();
+            let records = vault.next;
+            assert_eq!(check(&mut vault, &mut api).unwrap_err(), REFUSED, "{path}");
+            assert_eq!(vault.next, records + 1, "one record of what it showed");
+            assert!(hold(&vault).is_some(), "{path}");
+            // The machine as it was ordered, with one clean set, is released unless those differ.
+            api.machines[0] = good.clone();
+            api.machines[0]["host_ssh_keys"] = whole.clone();
+            let mut vault = reopen(&vault);
+            let released = check(&mut vault, &mut api).is_ok();
+            assert_eq!(released, *shown == whole, "{path}");
+            assert_eq!(hold(&vault).is_none(), released);
+        }
+    }
+}
+
 /// `CHN-R7`: no pairing code speaks for a rental's provider, whether or not it published a set:
 /// neither another key nor another address with the saved one.
 #[test]
 fn an_unpublished_rental_is_not_paired_again() {
     let whole = fixtures::publications(false);
-    let (vaults, _) = unpublished(&[json!([whole[0]]), json!([whole[0], whole[1]])]);
+    let (vaults, mut api) = unpublished(&[json!([whole[0]]), json!([whole[0], whole[1]])]);
+    api.machines[0]["host_ssh_keys"] = json!(whole);
     for mut vault in vaults {
+        refuses_every_pairing_code(&mut vault);
         let saved = vault.poc_target(MACHINE).unwrap().clone();
-        let other = super::pins::fingerprint(&fixtures::publications(true)[0]);
-        for (host, pin) in [
-            (&saved.host, &other),
-            (&"192.0.2.77".to_string(), &other),
-            (&"192.0.2.77".to_string(), &saved.pin),
-        ] {
-            let target = TargetRecord {
-                host: host.clone(),
-                pin: pin.clone(),
-                ..saved.clone()
-            };
-            let why = block_on(vault.repair(target.clone())).unwrap_err();
-            assert!(why.contains("its provider published"), "{why}");
-            assert_eq!(vault.poc_target(MACHINE), Some(&saved));
-            // As an earlier build recorded one: it opens, and the server stays held.
-            let mut earlier = reopen(&vault);
-            let record = crate::store::devices::Record::Repair {
-                machine: MACHINE.into(),
-                previous: saved.pin.clone(),
-                target,
-            };
-            block_on(earlier.commit(&Event::Devices(record))).unwrap();
-            let earlier = reopen(&earlier);
+        for target in pairing_codes(&saved) {
+            // As an earlier build recorded one: it opens, the server stays held, and once its
+            // provider releases it, it is reached where it was rented.
+            let earlier = with_repairs(&vault, &saved, [target]);
             assert_eq!(hold(&earlier), Some(Hold::Unpublished));
             assert_eq!(hold(&restored(&earlier).0), Some(Hold::Unpublished));
+            assert_eq!(earlier.poc_target(MACHINE), Some(&saved));
+            let mut released = reopen(&earlier);
+            released.provider_origin = FIXTURE_ORIGIN.into();
+            check(&mut released, &mut api).unwrap();
+            for vault in [&released, &reopen(&released), &restored(&released).0] {
+                assert_eq!(vault.poc_target(MACHINE), Some(&saved));
+            }
+            let (target, _) = crate::poc::targets::resolve(&released, MACHINE).unwrap();
+            assert_eq!((target.host, target.port), (saved.host.clone(), saved.port));
         }
     }
 }
 
-/// An earlier build let a rental be paired again to a key its provider never published. Such a
-/// vault opens, and the rental is held to the provider's set.
-#[test]
-fn a_rental_an_earlier_build_paired_again_is_held_to_its_published_set() {
-    let (mut store, _) = rented();
-    let saved = store.poc_target(MACHINE).unwrap().clone();
+/// The vault as an earlier build left it after pairing the server again to each of `targets`.
+fn with_repairs(
+    vault: &Store<MemoryStorage>,
+    saved: &TargetRecord,
+    targets: impl IntoIterator<Item = TargetRecord>,
+) -> Store<MemoryStorage> {
+    let mut earlier = reopen(vault);
     let mut previous = saved.pin.clone();
-    for other in fixtures::publications(true) {
-        let target = TargetRecord {
-            pin: super::pins::fingerprint(&other),
-            ..saved.clone()
-        };
+    for target in targets {
         let record = crate::store::devices::Record::Repair {
             machine: MACHINE.into(),
             previous: std::mem::replace(&mut previous, target.pin.clone()),
             target,
         };
-        block_on(store.commit(&Event::Devices(record))).unwrap();
+        block_on(earlier.commit(&Event::Devices(record))).unwrap();
     }
-    let store = reopen(&store);
-    assert_eq!(store.poc_target(MACHINE), Some(&saved));
-    assert_eq!(hold(&store), None);
-    assert_eq!(hold(&restored(&store).0), Some(Hold::Unverified));
+    reopen(&earlier)
+}
+
+/// An earlier build let a rental be paired again to a key its provider never published, or to
+/// another address. Such a vault opens, and the rental is held to what its provider said of it.
+#[test]
+fn a_rental_an_earlier_build_paired_again_is_held_to_its_published_set() {
+    let (store, _) = rented();
+    let saved = store.poc_target(MACHINE).unwrap().clone();
+    for vault in [restored(&store).0, store] {
+        let before = hold(&vault);
+        let vault = with_repairs(&vault, &saved, pairing_codes(&saved));
+        assert_eq!(vault.poc_target(MACHINE), Some(&saved));
+        assert_eq!(hold(&vault), before);
+        assert_eq!(hold(&restored(&vault).0), Some(Hold::Unverified));
+    }
 }

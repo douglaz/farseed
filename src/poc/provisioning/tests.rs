@@ -294,9 +294,11 @@ fn provisioning_published_keys_keep_their_order_and_every_conflicting_key() {
         observed: expected.to_vec(),
         conflicting: false,
     };
-    assert_eq!(whole.readings(true), [expected.to_vec()]);
+    assert_eq!(whole.reading(true), expected);
     // Of a machine that may not be pinned, the same keys are only remembered.
-    assert_eq!(whole.readings(false), [&expected[..2], &expected[2..]]);
+    let [first, second, third] = &expected;
+    let no_set = [first, second, third, third].map(String::clone);
+    assert_eq!(whole.reading(false), no_set);
     // `CHN-R7`: one key of each family, in any order and however often each is repeated.
     for published in [
         json!([ecdsa, ed25519, rsa]),
@@ -312,7 +314,7 @@ fn provisioning_published_keys_keep_their_order_and_every_conflicting_key() {
         let partial = keys(json!([ed25519, second]));
         assert_eq!(partial.observed, expected[..1]);
         assert!(partial.complete.is_none() && !partial.conflicting);
-        assert_eq!(partial.readings(true), [&expected[..1]]);
+        assert_eq!(partial.reading(true), expected[..1]);
     }
     // A key of a family that does not match leaves the others remembered and the set incomplete.
     let mut lying = ecdsa.clone();
@@ -320,24 +322,31 @@ fn provisioning_published_keys_keep_their_order_and_every_conflicting_key() {
     let unclear = keys(json!([ed25519, rsa, ecdsa, lying]));
     assert_eq!((&unclear.complete, unclear.conflicting), (&None, false));
     assert_eq!(unclear.observed, expected);
-    // Two different keys of one family are no set, and each is remembered. Any three keys in one
-    // reading are a complete set to the model, so none has that many.
+    assert_eq!(unclear.reading(true), no_set);
+    // Two different keys of one family are no set, and each is remembered. Their one reading is
+    // longer than any without a conflict.
     for (at, other) in publications(true).iter().enumerate() {
         let conflicting = keys(json!([ed25519, rsa, ecdsa, other]));
         assert!(conflicting.complete.is_none() && conflicting.conflicting);
         let mut all = expected.to_vec();
         all.insert(at + 1, name(other));
         assert_eq!(conflicting.observed, all);
-        assert_eq!(conflicting.readings(true).concat(), all);
         let mut three = vec![&ed25519, &rsa, &ecdsa];
         three.remove((at + 1) % 3);
         three.push(other);
-        for keys in [conflicting, keys(json!(three))] {
-            assert!(keys.conflicting);
-            assert!(keys.readings(true).iter().all(|keys| keys.len() < 3));
+        let first = [&ed25519, &rsa, &ecdsa][at];
+        let two = json!([first, other]);
+        for keys in [conflicting, keys(json!(three)), keys(two)] {
+            assert!(keys.conflicting, "family {at}");
+            for valid in [true, false] {
+                let mut reading = keys.reading(valid);
+                assert_eq!(reading.len(), crate::pins::CONFLICT, "family {at}");
+                reading.dedup();
+                assert_eq!(reading, keys.observed);
+            }
         }
     }
-    assert_eq!(keys(json!(null)).readings(true), [[""; 0]]);
+    assert_eq!(keys(json!(null)).reading(true), [""; 0]);
 }
 
 #[test]
@@ -413,6 +422,16 @@ fn provisioning_published_keys_are_whole_keys_of_their_family() {
     let x5p = "ffffffff00000001000000000000000000000001000000000000000000000004";
     let at = |x: &str, y: &str| hex::decode(format!("04{x}{y}")).unwrap();
     assert!(ecdsa(b"nistp256", &at(x5, y5)));
+    // Zero is a coordinate like any other: (0, y) with y^2 = b is on the curve, and (0, 0) is not.
+    let (x0, xp) = (
+        "0".repeat(64),
+        "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+    );
+    let y0 = "66485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4";
+    assert!(ecdsa(b"nistp256", &at(&x0, y0)));
+    assert!(!ecdsa(b"nistp256", &at(&x0, &x0)));
+    assert!(!ecdsa(b"nistp256", &at(xp, y0)));
+    assert!(!ecdsa(b"nistp256", &at(y0, &x0)));
     assert!(!ecdsa(b"nistp256", &at(x5p, y5)));
     for point in [[4; 65], [7; 65], [0; 65]] {
         let mut point = point;

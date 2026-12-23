@@ -634,12 +634,18 @@ impl<S: Storage> Store<S> {
     /// Where `machine`'s provider can be asked for its host keys: every server bought here, and
     /// every restored one its list says was, whether or not a pin of its provider's holds it.
     pub(super) fn rented_from(&self, machine: &str) -> Option<Vendor> {
+        let bought = self.purchased(machine).and_then(|p| p.vendor_machine());
+        bought.or_else(|| {
+            let restored = self.poc_targets.get(machine)?.host_pins.as_ref()?;
+            restored.vendor.clone()
+        })
+    }
+
+    /// The purchase `machine` was bought with here.
+    pub(super) fn purchased(&self, machine: &str) -> Option<&super::provisioning::Purchase> {
         let record = self.poc_targets.get(machine)?;
-        let bought = self.completed_purchases.iter().chain(&self.procurement);
-        bought
-            .filter(|p| p.machine == machine && p.identity == record.machine_identity)
-            .find_map(|p| p.vendor_machine())
-            .or_else(|| record.host_pins.as_ref()?.vendor.clone())
+        let mut bought = self.completed_purchases.iter().chain(&self.procurement);
+        bought.find(|p| p.machine == machine && p.identity == record.machine_identity)
     }
 
     /// What a server list says of `machine`'s pins, with where its provider can confirm them.
