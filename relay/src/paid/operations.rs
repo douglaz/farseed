@@ -431,13 +431,25 @@ mod tests {
         assert!(rotating.reload());
         assert_ne!(rotating.certificate.lock().unwrap().fingerprint, original);
 
-        let paid = Paid::load(&settings, super::super::tests::Lab::default()).unwrap();
+        let paid = Arc::new(Paid::load(&settings, super::super::tests::Lab::default()).unwrap());
         let (code, health) = paid.health_details(&rotating);
         assert_eq!(code, 200);
         assert_eq!(health["inventory"], "expires within 14 days");
         paid.invoice_result::<()>(Err(InvoiceError::Unavailable))
             .unwrap_err();
-        *paid.operations.backup_status.lock().unwrap() = Some(false);
+        let backup = tokio::spawn({
+            let paid = paid.clone();
+            async move { paid.backup().await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while paid.operations.backup_status.lock().unwrap().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        backup.abort();
+        assert!(backup.await.unwrap_err().is_cancelled());
         let (code, health) = paid.health_details(&rotating);
         assert_eq!(code, 200);
         assert_eq!(health["lnd"], "unavailable");

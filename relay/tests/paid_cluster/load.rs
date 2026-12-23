@@ -240,6 +240,36 @@ macaroon_file = "{}"
     });
     let url = format!("wss://{addr}/");
     let roots = Some(Arc::new(net::roots(Some(&cert)).unwrap()));
+    let endpoint = format!("{url}v2/tcp/{unused}/{target_port}");
+    let mut silent = Vec::new();
+    for _ in 0..32 {
+        silent.push(TcpStream::connect(addr).await.unwrap());
+    }
+    assert!(net::connect(&endpoint, &roots).await.is_err());
+    timeout(Duration::from_secs(5), async {
+        for mut stream in silent {
+            let mut byte = [0];
+            assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut forged = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
+    forged.extend_from_slice(&[
+        0x21, 0x11, 0, 12, 192, 0, 2, 7, 192, 0, 2, 15, 0, 80, 1, 187,
+    ]);
+    for _ in 0..240 {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(&forged).await.unwrap();
+        let mut response = Vec::new();
+        match stream.read_to_end(&mut response).await {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            result => panic!("an untrusted header was not discarded: {result:?}"),
+        }
+    }
+    let initial_health = request(ready, "/readyz").await;
     let check = |data: &str| {
         data.lines()
             .all(|line| !line.contains("session start") && !line.contains("session end"))
@@ -333,6 +363,7 @@ macaroon_file = "{}"
     assert!(health.contains("\"sales\":\"off\""));
     assert!(health.contains("\"lnd\":\"unavailable\""));
     assert!(check(&health));
+    assert_eq!(health, initial_health, "health changed with traffic");
     assert!(check(&std::fs::read_to_string(stdout).unwrap()));
     assert!(check(&std::fs::read_to_string(stderr).unwrap()));
     let mut snapshots = std::fs::read_dir(copies).unwrap();
