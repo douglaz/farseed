@@ -532,6 +532,31 @@ const pageControls = {
 
   // The whole path with the real Start and End controls, then a rollback that answers running,
   // then partial.
+  // On return from an interruption the notice shows on every screen, and goes once work is checked.
+  'interruption-notice'(kit) {
+    const {q, check, send, base, screen, visible, openServer, failedRun, points} = kit;
+    const said = () => [...document.querySelectorAll('p')].some(node => visible(node) && node.textContent === 'Checking saved work after an interruption…');
+    const interrupted = () => send({state: 'unlocked', lifecycle_state: 'reconciling', lifecycle_generation: '1', seed_backup_stage: 'inactive', endable_sessions: []});
+    const returns = (name, report) => {
+      check(screen() === name && !said(), `expected ${name} without the notice, got ${screen()}`);
+      interrupted();
+      check(screen() === name && said(), `${name} says that saved work is checked, on ${screen()}`);
+      send(report);
+      check(!said(), `${name} drops the notice`);
+    };
+    const fresh = base({poc_targets: [], poc_configuration: {}, credit: {}});
+    send(fresh);
+    returns('ai-gate', fresh);
+    const report = base({tasks: [failedRun('1')]});
+    send({...base(), state: 'locked'});
+    send(report);
+    returns('ai-chat', report);
+    openServer(report, points([]));
+    returns('machine-detail', report);
+    q('#m2-continue').click();
+    returns(screen(), report);
+  },
+
   // A journaled rollback of another run's point does not take over this run's card.
   'journal-other-run'(kit) {
     const {check, base, openServer, failedRun, points, trigger, cardPill} = kit;
@@ -1062,6 +1087,7 @@ const recipeMutations = {
   'neutral-failures': ['Checks that failed but were not required: ', 'Still failing, as when the point was saved: '],
 };
 const pageMutations = {
+  'notice-anywhere': ['interruption-notice', "id('m7-checking').hidden = !waiting();", "id('m7-checking').hidden = !waiting() || view !== 'installing';"],
   'start-gate': ['standard-install-guided', " || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')))", ''],
   'rental-guided': ['standard-install-guided', 'guidedDraft(machine, \'bundle\', selectTools(), custom.value.trim())',
     "{action: 'bundle', machine, tools: selectTools(), extra: custom.value.trim()}"],

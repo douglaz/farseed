@@ -226,14 +226,7 @@ pub(super) async fn run(
         run.aggregator.state.lock().unwrap().credit_hundredths += 100;
         case.check("lifecycle_cases.a007", "synthetic account credit neither changes the original tuple nor replenishes observed consumption",run.inspect(worker).await?["sessions"][0]["inference_limits"]==original_limits);
         if iteration == 0 {
-            // The notice belongs to the running work's own screen, which the server's card opens.
-            let opened = run
-                .browser
-                .evaluate(
-                    &tab.session,
-                    "(() => { document.querySelector('#m2-home-machines [data-machine-name=fixture]').click(); return document.body.dataset.screen; })()",
-                )
-                .await?;
+            // The notice shows on whichever screen the user returns to, here the reopened one.
             event(run, tab, "freeze").await?;
             let shown = run
                 .browser
@@ -243,15 +236,15 @@ pub(super) async fn run(
                         lifecycle: document.getElementById('tau-store-state').dataset.lifecycle,
                         lock: !document.getElementById('tau-lock').hidden,
                         screen: document.body.dataset.screen,
-                        notice: document.getElementById('m2-plan-approvals').textContent,
-                        visible: document.getElementById('m2-plan-approvals').checkVisibility(),
+                        notice: document.getElementById('m7-checking').textContent,
+                        visible: document.getElementById('m7-checking').checkVisibility(),
                     }))()",
                 )
                 .await?;
             case.check(
                 "lifecycle_cases.a008",
                 "actual page shows a visible reconciliation notice while retaining Lock",
-                opened == "installing"
+                shown["screen"] != "installing"
                     && shown["lifecycle"] == "reconciling"
                     && shown["lock"] == true
                     && shown["visible"] == true

@@ -2708,8 +2708,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     })[action] ?? 'Setting up your server';
     const inferenceReady = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
     id('m4-restore-inference').hidden = !session || inferenceReady;
-    id('m2-plan-approvals').textContent = waiting() ? 'Checking saved work after an interruption…'
-      : machine ? machine : '';
+    id('m2-plan-approvals').textContent = machine ?? '';
     // A request from the chat is shown in its own editable box below.
     id('m2-plan-goal').hidden = !goal || (!session && requestFor(machine) !== undefined);
     id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
@@ -2902,6 +2901,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       for (const [node, screens] of regions) node.toggleAttribute('data-off-screen', !screens.includes(screen));
     }
     body.dataset.screen = screen;
+    id('m7-checking').hidden = !waiting();
     body.dataset.vaultState = ready ? 'open' : ceremony ? 'ceremony' : report.state ?? 'starting';
     tau('store-state').textContent = ready ? 'Vault open' : ceremony ? 'Back up vault'
       : report.state === 'locked' ? 'Vault locked' : report.state === 'none' ? 'Set up vault' : 'Opening vault';

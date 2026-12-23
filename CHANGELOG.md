@@ -26,6 +26,8 @@ what an earlier 1.x build wrote.
   labelled "Rollback partial" as a warning once its result is settled, not as verified, and names each
   tool and version that is missing, also after a reload. Check the restore point list after a rollback:
   the limits stated for `twr-lqsqr` in `docs/release-notes-1.0.md` remain.
+- After an interruption, "Checking saved work after an interruption…" shows on every screen until the
+  check is done. It showed only on the setup screen before.
 - When a vault does not open, the page no longer says that the passphrase is wrong: it may also be
   that the saved vault was changed, and the two look the same.
 - Setup, a one-machine rental and pairing an existing server no longer ask who will use the
