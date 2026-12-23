@@ -7,7 +7,8 @@ const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
 class Element {
   constructor(tag) { this.tag = tag; this.dataset = {}; this.children = []; this.listeners = {}; this.textContent = ''; this.attributes = []; }
   append(...children) {
-    for (const child of children) {
+    for (let child of children) {
+      if (typeof child === 'string') child = Object.assign(new Element('#text'), {textContent: child});
       child.remove();
       child.parentElement = this;
       this.children.push(child);
@@ -33,6 +34,7 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   closest(selector) { return selector.split(',').some(part => this.matches(part.trim())) ? this : this.parentElement?.closest(selector) ?? null; }
   after() {}
+  before() {}
 }
 const all = element => [element, ...element.children.flatMap(all)];
 const elements = new Map();
@@ -45,6 +47,7 @@ const document = {
       const element = new Element(id.endsWith('-fold') ? 'details' : 'section');
       element.id = id;
       if (id.endsWith('-fold')) element.append(new Element('summary'));
+      if (id === 'm2-progress') element.append(new Element('li'));
       elements.set(id, element);
     }
     return elements.get(id);
