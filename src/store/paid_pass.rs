@@ -4,17 +4,13 @@
 //! its relay key, and all saved `paid-v2` targets stay intact. The holder approves the operator,
 //! origin and affected servers before the replacement is bought. The relay's invoice for it is
 //! journaled before the page can show it, and from then on the renewal can be cancelled only once
-//! the relay reports that the invoice can no longer settle. Each registration is bound to the
-//! replacement identity and to the server's destination at that time. `Activate` cuts over only on
-//! fresh relay evidence that the replacement is active, and only while every affected server still
-//! matches the destination it was registered with.
+//! the relay itself reports a terminal state: the local clock never decides that. Each
+//! registration is bound to the replacement identity and to the server's destination at that time.
+//! `Activate` cuts over only on fresh relay evidence that the replacement is active, and only
+//! while every affected server still matches the destination it was registered with.
 use super::*;
 use crate::poc::targets::TargetRecord;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// A replacement invoice the relay still reports unpaid this long after its expiry can no longer
-/// settle: the node cancels an expired invoice, and the margin covers clock differences.
-pub(crate) const INVOICE_LAPSE_SECS: u64 = 600;
 
 /// How a pass was chosen: the relay address compiled into the build, or one the holder entered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,12 +68,14 @@ pub enum Record {
         identity: Identity,
         machines: BTreeSet<String>,
     },
-    /// The relay issued an invoice for the replacement pass, expiring at `expires`.
+    /// The relay reported an open invoice for the replacement pass, expiring at `expires`. It
+    /// supersedes an earlier `InvoiceLapsed`.
     InvoiceIssued {
         identity: Identity,
         expires: u64,
     },
-    /// The relay reported that the replacement can no longer be paid or used.
+    /// The relay reported a terminal state: it has no invoice for the replacement, or the
+    /// replacement expired or was revoked.
     InvoiceLapsed {
         identity: Identity,
     },
@@ -312,9 +310,16 @@ impl<S: Storage> Store<S> {
         if self.deployment_relay.is_some() || !crate::poc::targets::paid_origin(url) {
             return Err("A paid relay needs its own key and a secure origin.".into());
         }
-        if self.allocation().paid_pass.is_none() {
-            return Err("No saved relay pass to renew.".into());
-        }
+        let active = self
+            .active_paid_pass()
+            .ok_or("No saved relay pass to renew.")?;
+        // A renewal at the saved pass's own relay keeps how that pass was chosen. A pass from a
+        // build that did not record it counts as direct, so no later build moves it.
+        let route = if active.relay_locator.url == url {
+            self.paid_pass_route().unwrap_or(Route::Direct)
+        } else {
+            route
+        };
         let blockers = self.paid_pass_renewal_blockers();
         if !blockers.is_empty() {
             return Err(blocked(&blockers));
@@ -398,16 +403,37 @@ impl<S: Storage> Store<S> {
             .await
     }
 
-    /// Journals the replacement invoice before the page can show it.
-    pub(crate) async fn record_pending_pass_invoice(
+    /// Journals what a validated relay status proves about the replacement, before the page can
+    /// act on it. `asked` is the invoice expiry the vault knew when it signed the request: a
+    /// "none" that answers an older request says nothing about an invoice issued since.
+    pub(crate) async fn record_pending_pass_status(
         &mut self,
         url: &str,
-        expires: u64,
+        reply: &serde_json::Value,
+        asked: Option<u64>,
     ) -> Result<(), String> {
+        let known = self.pending_for(url)?.invoice_expires;
+        match reply["status"].as_str() {
+            Some("pending") => {
+                let expires = reply["invoice_expires"]
+                    .as_u64()
+                    .ok_or("The relay response could not be verified.")?;
+                self.record_pending_pass_invoice(url, expires).await
+            }
+            Some("none") if known.is_some() && known == asked => {
+                self.record_pending_pass_lapsed(url).await
+            }
+            Some("expired" | "revoked") => self.record_pending_pass_lapsed(url).await,
+            _ => Ok(()),
+        }
+    }
+
+    async fn record_pending_pass_invoice(&mut self, url: &str, expires: u64) -> Result<(), String> {
         let pending = self.pending_for(url)?;
-        if pending
-            .invoice_expires
-            .is_some_and(|known| known >= expires)
+        if !pending.lapsed
+            && pending
+                .invoice_expires
+                .is_some_and(|known| known >= expires)
         {
             return Ok(());
         }
@@ -416,8 +442,7 @@ impl<S: Storage> Store<S> {
             .await
     }
 
-    /// Journals relay evidence that the replacement can no longer be paid or used.
-    pub(crate) async fn record_pending_pass_lapsed(&mut self, url: &str) -> Result<(), String> {
+    async fn record_pending_pass_lapsed(&mut self, url: &str) -> Result<(), String> {
         let pending = self.pending_for(url)?;
         if pending.lapsed {
             return Ok(());
@@ -559,6 +584,7 @@ impl<S: Storage> Store<S> {
             Record::InvoiceIssued { identity, expires } => {
                 let pending = staged(&mut state, identity)?;
                 pending.invoice_expires = pending.invoice_expires.max(Some(*expires));
+                pending.lapsed = false;
             }
             Record::InvoiceLapsed { identity } => {
                 staged(&mut state, identity)?.lapsed = true;

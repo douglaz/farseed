@@ -277,7 +277,7 @@ fn cancelled_or_unpaid_renewal_never_clobbers_active_pass() {
 }
 
 #[test]
-fn an_issued_replacement_invoice_blocks_cancel_until_the_relay_reports_it_lapsed() {
+fn an_issued_replacement_invoice_blocks_cancel_until_the_relay_ends_it() {
     let old_url = "wss://relay-a.example/";
     let new_url = "wss://relay-b.example/";
     let mut store = ready();
@@ -288,7 +288,10 @@ fn an_issued_replacement_invoice_blocks_cancel_until_the_relay_reports_it_lapsed
     let staged = store.pending_paid_pass().unwrap().pass.identity.clone();
 
     // The relay issued the invoice: it is journaled before the page can show it.
-    block_on(store.record_pending_pass_invoice(new_url, NOW + 600)).unwrap();
+    let pending = serde_json::json!({"status": "pending", "invoice_expires": NOW + 600});
+    let none = serde_json::json!({"status": "none"});
+    let issued = Some(NOW + 600);
+    block_on(store.record_pending_pass_status(new_url, &pending, None)).unwrap();
     assert!(!store.pending_paid_pass().unwrap().cancellable());
     // Payment may be in flight: cancel is refused and the replacement stays recoverable.
     let refusal = block_on(store.cancel_paid_pass_renewal()).unwrap_err();
@@ -309,12 +312,25 @@ fn an_issued_replacement_invoice_blocks_cancel_until_the_relay_reports_it_lapsed
     activate(&mut finished, new_url).unwrap();
     assert_eq!(active_identity(&finished), staged);
 
-    // Only relay evidence that the invoice can no longer settle makes cancel safe.
-    block_on(store.record_pending_pass_lapsed(new_url)).unwrap();
+    // "none" that answers a request signed before the invoice was issued proves nothing.
+    block_on(store.record_pending_pass_status(new_url, &none, None)).unwrap();
+    assert!(!store.pending_paid_pass().unwrap().cancellable());
+    // The relay holds no invoice any more: cancel is safe, until it reports one again.
+    block_on(store.record_pending_pass_status(new_url, &none, issued)).unwrap();
+    assert!(reopen(&store).pending_paid_pass().unwrap().cancellable());
+    block_on(store.record_pending_pass_status(new_url, &pending, issued)).unwrap();
+    assert!(!reopen(&store).pending_paid_pass().unwrap().cancellable());
+    let mut paid_later = reopen(&store);
+    record(&mut paid_later, new_url, "srv-1").unwrap();
+    activate(&mut paid_later, new_url).unwrap();
+
+    // An ended replacement can be cancelled and never activates.
+    let expired = serde_json::json!({"status": "expired", "expires": 0});
+    block_on(store.record_pending_pass_status(new_url, &expired, issued)).unwrap();
     record(&mut store, new_url, "srv-1").unwrap();
     assert!(
         activate(&mut store, new_url).is_err(),
-        "a lapsed replacement never activates"
+        "an ended replacement never activates"
     );
     block_on(store.cancel_paid_pass_renewal()).unwrap();
     let reloaded = reopen(&store);
@@ -491,6 +507,31 @@ fn route_provenance_is_recorded_once_and_follows_the_cutover() {
     activate(&mut store, new_url).unwrap();
     assert_eq!(store.paid_pass_route(), Some(Route::Publisher));
     assert_eq!(reopen(&store).paid_pass_route(), Some(Route::Publisher));
+}
+
+#[test]
+fn a_same_origin_renewal_of_a_pass_with_unknown_provenance_stays_direct() {
+    let url = "wss://relay-a.example/";
+    for (recorded, kept) in [
+        (None, Route::Direct),
+        (Some(Route::Direct), Route::Direct),
+        (Some(Route::Publisher), Route::Publisher),
+    ] {
+        let mut store = ready();
+        block_on(store.reserve_paid_pass(url, &terms("Operator A", 1000, 4))).unwrap();
+        if let Some(route) = recorded {
+            block_on(store.record_paid_pass_route(url, route)).unwrap();
+        }
+        block_on(store.stage_paid_pass_renewal(
+            url,
+            &terms("Operator A", 1000, 4),
+            Route::Publisher,
+            BTreeSet::new(),
+        ))
+        .unwrap();
+        activate(&mut store, url).unwrap();
+        assert_eq!(reopen(&store).paid_pass_route(), Some(kept));
+    }
 }
 
 #[test]

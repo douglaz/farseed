@@ -166,6 +166,10 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
     if event["pubkey"] != pass.public_key {
         return Err("Unexpected relay identity.".into());
     }
+    if request.renewal {
+        let known = store.pending_paid_pass().and_then(|p| p.invoice_expires);
+        RENEWAL_ASKED.set(Some((event["id"].clone(), known)));
+    }
     Ok(json!({"body":event.to_string(),"terms":pass.approved_terms}).to_string())
 }
 
@@ -176,8 +180,13 @@ pub fn relay_pass_reply(op: String, status: u16, input: String) -> Result<String
     Ok(result.to_string())
 }
 
+thread_local! {
+    /// The last signed replacement request and the invoice expiry the vault knew when signing it.
+    static RENEWAL_ASKED: RefCell<Option<(Value, Option<u64>)>> = const {RefCell::new(None)};
+}
+
 /// Validates a relay reply for a replacement pass and journals what it proves before the page
-/// sees it: an issued invoice, an invoice that can no longer settle, a registration bound to the
+/// sees it: an issued invoice, a replacement the relay has ended, a registration bound to the
 /// replacement key and the server's address, or the fresh active status a cutover needs.
 /// `body` is the signed request the reply answers.
 #[wasm_bindgen]
@@ -232,19 +241,11 @@ pub async fn relay_pass_settle(
     if signed["pubkey"] != pending.pass.public_key {
         return Err(bad.into());
     }
-    let approved_terms = json!(pending.pass.approved_terms);
     let state = result["status"].as_str().ok_or(bad)?;
+    if state == "pending" && result["terms"] != json!(pending.pass.approved_terms) {
+        return Err(bad.into());
+    }
     match (op, state) {
-        ("status" | "buy", "pending") => {
-            if result["terms"] != approved_terms {
-                return Err(bad.into());
-            }
-            let expires = result["invoice_expires"].as_u64().ok_or(bad)?;
-            store.record_pending_pass_invoice(&url, expires).await?;
-        }
-        ("status" | "buy" | "activate", "lapsed" | "expired" | "revoked") => {
-            store.record_pending_pass_lapsed(&url).await?;
-        }
         ("record", "recorded") => {
             let machine = request.machine.ok_or(bad)?;
             let host = tag("pass")
@@ -260,7 +261,17 @@ pub async fn relay_pass_settle(
             store.activate_paid_pass_renewal(&url, expires, now).await?;
             return Ok(json!({"status": "activated"}).to_string());
         }
-        _ => {}
+        _ => {
+            let asked = RENEWAL_ASKED.with_borrow(|asked| {
+                asked
+                    .as_ref()
+                    .filter(|(id, _)| id == &signed["id"])
+                    .and_then(|(_, known)| *known)
+            });
+            store
+                .record_pending_pass_status(&url, &result, asked)
+                .await?;
+        }
     }
     Ok(result.to_string())
 }

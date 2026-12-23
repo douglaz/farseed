@@ -3767,7 +3767,8 @@ function renderDeliverySummary(store = renderedReport) {
   node.textContent = text;
 }
 // Only a pass bought through the project route follows the project relay to a new address.
-// A direct pass, or one from a build that did not record its route, renews where it is.
+// A direct pass, or one from a build that did not record its route, renews where it is, also
+// when its relay is the project relay in this build.
 function projectRollover() {
   const config = renderedReport?.provider_configuration;
   return Boolean(config?.paid_relay && publisherRelay && publisherRelay.url !== config.paid_relay
@@ -3775,9 +3776,13 @@ function projectRollover() {
 }
 function renewalRouteFor(url) {
   const config = renderedReport?.provider_configuration;
-  if (url && url === config?.pending_paid_relay && config.pending_paid_relay_route) return config.pending_paid_relay_route;
-  if (url && url === config?.paid_relay && config.paid_relay_route) return config.paid_relay_route;
+  if (url && url === config?.pending_paid_relay) return config.pending_paid_relay_route ?? 'direct';
+  if (url && url === config?.paid_relay) return config.paid_relay_route ?? 'direct';
   return publisherRelay !== null && url === publisherRelay.url ? 'publisher' : 'direct';
+}
+// A renewal through the project route: its operator must be the one this build names.
+function projectRenewal(url) {
+  return publisherRelay !== null && url === publisherRelay.url && renewalRouteFor(url) === 'publisher';
 }
 function renewalTargetUrl() {
   const saved = renderedReport?.provider_configuration?.paid_relay;
@@ -3803,7 +3808,7 @@ function renewalApproved() {
     : renewalState.approved ?? []);
 }
 function renewalDisclosure(url, terms, servers) {
-  const project = renewalRouteFor(url) === 'publisher' && publisherRelay !== null && url === publisherRelay.url;
+  const project = projectRenewal(url);
   return (project ? publisherRelay.operator : terms.operator) + ' at ' + url
     + ' sees which key reaches which servers and when. Best effort only. No uptime or permanence guarantee.'
     + (project ? ' This build includes this address. It provides no signed continuity or withdrawal. If the relay moves and its old domain stops serving it, older builds lose access to the project relay until replaced.' : '')
@@ -3833,14 +3838,14 @@ function renderPassAlert() {
   const affected = affectedPaidServers(saved);
   const domainRollover = projectRollover();
   const blockers = renderedReport?.provider_configuration?.paid_relay_blocked ?? [];
-  const statusForSaved = passState.url === saved && passState.status ? passState
-    : savedPass.url === saved && savedPass.status ? savedPass : null;
+  const statusForSaved = savedPass.url === saved && savedPass.status ? savedPass : null;
   const secsLeft = statusForSaved?.status === 'active' && Number.isFinite(statusForSaved.expires)
     ? statusForSaved.expires - Date.now() / 1000
     : null;
   const expiringSoon = secsLeft !== null && secsLeft > 0 && secsLeft < PASS_EXPIRY_WARN_SECS;
   const full = statusForSaved?.status === 'blocked' && statusForSaved.reason === 'full';
-  const expired = statusForSaved?.status === 'blocked' && statusForSaved.reason === 'expired';
+  const expired = (secsLeft !== null && secsLeft <= 0)
+    || statusForSaved?.status === 'blocked' && statusForSaved.reason === 'expired';
   const revoked = statusForSaved?.status === 'blocked' && statusForSaved.reason === 'revoked';
   const renewalRunning = Boolean(renewalState.active || pendingUrl);
   const needsAlert = expiringSoon || full || expired || revoked || domainRollover || renewalRunning || Boolean(renewalState.notice);
@@ -3943,7 +3948,7 @@ function reconcileRenewal() {
 function finishRenewal() {
   const newUrl = renewalState.url;
   renewalState = {notice: 'Relay pass renewed. Existing servers now use ' + newUrl + '. Export your server list again so a restore uses the new pass.'};
-  if (publisherRelay && newUrl === publisherRelay.url && renewalRouteFor(newUrl) === 'publisher') {
+  if (projectRenewal(newUrl)) {
     $('pass-mode').value = 'publisher';
     projectChosen = true;
   } else {
@@ -4035,8 +4040,8 @@ function handleRenewalReply(value) {
   const op = renewalState.op;
   let {status, terms, invoice, remaining} = value;
   const allowedByOp = {
-    status: ['none', 'pending', 'active', 'expired', 'revoked', 'lapsed', 'unavailable'],
-    buy: ['pending', 'active', 'expired', 'revoked', 'lapsed', 'unavailable'],
+    status: ['none', 'pending', 'active', 'expired', 'revoked', 'unavailable'],
+    buy: ['pending', 'active', 'expired', 'revoked', 'unavailable'],
     record: ['recorded', 'unavailable'],
     approve: ['approved', 'unavailable'],
     activate: ['activated', 'unavailable'],
@@ -4046,8 +4051,7 @@ function handleRenewalReply(value) {
     status = 'unavailable';
     invoice = undefined;
   }
-  const projectTarget = publisherRelay !== null && renewalState.url === publisherRelay.url;
-  const operatorMismatch = projectTarget && ['none', 'pending'].includes(status) && terms?.operator !== publisherRelay.operator;
+  const operatorMismatch = projectRenewal(renewalState.url) && ['none', 'pending'].includes(status) && terms?.operator !== publisherRelay.operator;
   if (operatorMismatch) {
     status = 'unavailable';
     invoice = undefined;
@@ -4096,22 +4100,26 @@ function handleRenewalReply(value) {
         + formatPassDuration(terms.length_secs) + ', up to ' + terms.max_destinations
         + ' destinations. Your current pass at ' + saved + ' stays active until the replacement pass is paid and servers are registered on it.',
     };
-  } else if (status === 'lapsed' || (renewalState.staged && ['expired', 'revoked'].includes(status))) {
+  } else if (renewalState.staged && ['expired', 'revoked'].includes(status)) {
     renewalState = {
       ...renewalState,
       step: 'retry',
       invoice: undefined,
-      message: status === 'lapsed'
+      // A relay reports expiry 0 for an invoice its node closed without a payment.
+      message: status === 'expired' && value.expires === 0
         ? 'The replacement invoice expired unpaid, so nothing was paid for it. Cancel renewal and start again. Your current pass at ' + saved + ' remains active.'
         : 'The relay reports the replacement pass ' + status + '. Cancel renewal and start again. Your current pass at ' + saved + ' remains active.',
     };
-  } else if (status === 'pending' && invoice) {
+  } else if (status === 'pending') {
+    // Without an invoice, it is past its expiry on this device. Only the relay can end it.
     renewalState = {
       ...renewalState,
       staged: true,
       step: 'pending',
       invoice,
-      message: 'Pay the replacement pass invoice (' + terms.price_sat + ' sats to ' + terms.operator
+      message: !invoice
+        ? 'The replacement invoice is past its expiry on this device, but the relay has not closed it. Do not pay it now. If you already paid, the payment may still be settling. The renewal stays saved and keeps checking the relay. Your current pass at ' + saved + ' stays active.'
+        : 'Pay the replacement pass invoice (' + terms.price_sat + ' sats to ' + terms.operator
         + '). Your current pass at ' + saved + ' stays active until payment settles and servers are registered.'
         + ' Once the invoice is issued, the renewal stays saved until the relay reports it paid or expired unpaid.',
     };
@@ -4135,15 +4143,16 @@ function handleRenewalReply(value) {
   }
   renderPassAlert();
 }
-// A read-only check of the saved pass, so its renewal alert shows whatever the order review is set to.
+// A read-only check of the saved pass, so its renewal alert shows whatever the order review is set
+// to and however a handover goes. A check the order review has in flight for it also counts.
 function refreshSavedPass(force = false) {
   const saved = renderedReport?.provider_configuration?.paid_relay;
   if (!worker || document.hidden || !saved) return;
-  if (paidPass() && passUrl() === saved) return;
+  if (passState.busy && passState.url === saved) return;
   const now = Date.now();
   if (savedPass.id && now - savedPass.sent < 18000) return;
   if (!force && savedPass.url === saved && now - (savedPass.checkedAt ?? 0) < SAVED_PASS_RECHECK_MS
-    && !(savedPass.expires * 1000 <= now)) return;
+    && !(savedPass.expires * 1000 <= now && savedPass.checkedAt < savedPass.expires * 1000)) return;
   const id = ++passSequence;
   savedPass = {...(savedPass.url === saved ? savedPass : {}), url: saved, id, sent: now};
   worker.postMessage({relay_pass: {id, request: {url: saved, op: 'status'}}});
@@ -4173,7 +4182,6 @@ function receiveSavedPass(value) {
   if (status === 'active' && !(value.remaining > 0)) Object.assign(savedPass, {status: 'blocked', reason: 'full'});
   else if (status === 'expired' || status === 'revoked') Object.assign(savedPass, {status: 'blocked', reason: status});
   if (status === 'active') scheduleSavedPassCheck(value.expires);
-  renderPassAlert();
 }
 // A relay that is registering a handed-off server, or has not yet reported capacity since, takes no order.
 function approvalHeld() {
@@ -4236,11 +4244,14 @@ function receivePass(id, value) {
   }
   if (id === savedPass.id) {
     receiveSavedPass(value);
+    renderPassAlert();
     return;
   }
   if (id !== passState.id || passUrl() !== passState.url || !paidPass()) return;
   clearTimeout(passTimer);
   let {status, terms, invoice} = value;
+  // An invoice past its expiry on this device is not offered again.
+  if (status === 'pending' && !invoice) status = 'unavailable';
   const allowedForOp = passState.op === 'buy'
     ? ['pending', 'active', 'expired', 'revoked', 'unavailable']
     : ['none', 'pending', 'active', 'expired', 'revoked', 'unavailable'];
@@ -4255,8 +4266,10 @@ function receivePass(id, value) {
   }
   // Only a validated status reply from the held relay itself reports its capacity.
   if (passState.op === 'status' && status !== 'unavailable' && capacityHold === passState.url) capacityHold = undefined;
-  if (passState.op === 'status' && status === 'active' && passState.url === renderedReport?.provider_configuration?.paid_relay) {
-    scheduleSavedPassCheck(value.expires);
+  // The saved pass keeps its own status: a handover retry clears only the order review's.
+  if (passState.url === renderedReport?.provider_configuration?.paid_relay) {
+    if (savedPass.url !== passState.url) savedPass = {url: passState.url};
+    receiveSavedPass({...value, status});
   }
   showApprovalHold();
   passState = {...passState, id: null, busy: false, status, terms, remaining: value.remaining, expires: value.expires, reason: undefined};
@@ -4395,13 +4408,9 @@ $('pass-renewal-buy').addEventListener('click', () => {
 });
 $('pass-renewal-retry').addEventListener('click', () => {
   if (!renewalState.active || renewalState.busy || reconcileRenewal()) return;
-  if (renewalState.op === 'record' && renewalState.recordingMachine) {
-    sendRenewal('record', {machine: renewalState.recordingMachine});
-  } else if (renewalState.op === 'activate') {
-    sendRenewal('activate');
-  } else {
-    sendRenewal('status');
-  }
+  // A fresh status leads back through registration, so a server re-paired since it was recorded
+  // is registered at its new address before the next cutover.
+  sendRenewal('status');
 });
 $('pass-renewal-cancel').addEventListener('click', () => {
   if (!renewalState.active || renewalState.busy || !renewalCancellable()) return;

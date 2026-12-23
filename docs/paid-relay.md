@@ -39,11 +39,13 @@ saved pass keeps working:
    pass. A pass bought directly renews at the same relay. Only a pass bought through
    the project route rolls over to a new project relay address in a newer build.
 2. Pay the invoice in your wallet. Once the relay issues it, the renewal stays saved
-   until the relay reports the pass paid or the invoice expired unpaid. Cancel is
-   offered before the invoice exists and after it expires unpaid, never in between.
+   until the relay reports the pass paid, expired or revoked, or holds no invoice for
+   it. Cancel is offered before the invoice exists and after such a report, never in
+   between. The clock on your device does not end a renewal: a payment may still be
+   settling when the invoice looks expired.
 3. Farseed registers each server at its current address on the replacement pass. A
    server added after the purchase needs its own approval. A server re-paired since
-   its registration is registered again.
+   its registration is registered again. If the switch was refused, press **Retry**.
 4. The switch happens only after the relay reports the replacement active, just
    then, and every server still matches the address it was registered at. Every
    server moves to the new key and relay in one step.

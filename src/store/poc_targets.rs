@@ -108,7 +108,7 @@ impl Record {
     }
 
     /// Updates a target's relay locator and/or pass identity during an in-place paid-pass renewal
-    /// or domain rollover, keeping host, pin, machine identity, keys, and class intact.
+    /// or domain rollover, keeping address, pin, machine identity, keys, and class intact.
     pub(super) fn migrate_relay(&mut self, new_relay: Option<String>, new_identity: Identity) {
         if let Some(relay) = new_relay {
             self.target.relay = relay;
