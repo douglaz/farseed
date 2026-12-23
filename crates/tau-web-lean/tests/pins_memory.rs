@@ -20,19 +20,22 @@ thread_local! {
 
 fn count(bytes: isize) {
     // A thread being torn down no longer has a counter, and is not measured.
-    let _ = LIVE.try_with(|live| live.set(live.get() + bytes));
+    let _ = LIVE.try_with(|live| live.set(live.get().wrapping_add(bytes)));
 }
 
 // SAFETY: every call is forwarded unchanged to the system allocator.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size() as isize);
-        unsafe { System.alloc(layout) }
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            count(layout.size() as isize);
+        }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count(-(layout.size() as isize));
         unsafe { System.dealloc(ptr, layout) }
+        count((layout.size() as isize).wrapping_neg());
     }
 }
 
@@ -46,7 +49,7 @@ fn leaked(work: impl Fn()) -> isize {
     work();
     let before = LIVE.with(Cell::get);
     work();
-    LIVE.with(Cell::get) - before
+    LIVE.with(Cell::get).wrapping_sub(before)
 }
 
 #[test]
@@ -64,7 +67,7 @@ fn every_facade_call_returns_the_memory_it_took() {
     // The measurement itself sees a reference that is never given back.
     let before = LIVE.with(Cell::get);
     let extra = black_box(Box::new([0u8; 64]));
-    assert_eq!(LIVE.with(Cell::get) - before, 64);
+    assert_eq!(LIVE.with(Cell::get).wrapping_sub(before), 64);
     drop(extra);
 }
 
