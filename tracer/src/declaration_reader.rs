@@ -296,6 +296,8 @@ pub(super) fn shape(v: &Value) -> Result<(), String> {
 pub(super) struct History {
     access: BTreeMap<String, Value>,
     class: BTreeMap<String, String>,
+    /// Machines whose class is still the harness's conservative default (`ARC-36a`).
+    defaults: BTreeSet<String>,
     declarations: BTreeMap<String, Value>,
     approvals: BTreeSet<(String, u64)>,
 }
@@ -308,11 +310,14 @@ impl History {
             if semantic::rejects("declaration.g025", !self.access.is_empty()) {
                 return Err("repeated setup approval".into());
             }
+            let default = setup["approval"]["class_default"] == true;
             for e in entries {
-                self.access.insert(
-                    e["entry"]["machine"].as_str().unwrap().into(),
-                    e["access"].clone(),
-                );
+                let machine: String = e["entry"]["machine"].as_str().unwrap().into();
+                if default {
+                    self.class.insert(machine.clone(), "multi_tenant".into());
+                    self.defaults.insert(machine.clone());
+                }
+                self.access.insert(machine, e["access"].clone());
             }
         }
         if setup.get("access").is_some() {
@@ -325,7 +330,8 @@ impl History {
             let machine = setup["class"]["machine"].as_str().unwrap();
             if semantic::rejects(
                 "declaration.g026",
-                !self.access.contains_key(machine) || self.class.contains_key(machine),
+                !self.access.contains_key(machine)
+                    || (self.class.contains_key(machine) && !self.defaults.remove(machine)),
             ) {
                 return Err("unapproved or repeated class answer".into());
             }
@@ -427,6 +433,30 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn one_class_answer_may_replace_the_harness_default_and_no_more() {
+        let approval = |default: bool| {
+            let mut event =
+                json!({"setup":{"approval":{"entries":[{"entry":{"machine":"m"},"access":null}]}}});
+            if default {
+                event["setup"]["approval"]["class_default"] = json!(true);
+            }
+            event
+        };
+        let class =
+            json!({"setup":{"class":{"machine":"m","answer":"no","class":"single_purpose"}}});
+        let mut history = History::default();
+        history.apply(&approval(true)).unwrap();
+        assert_eq!(history.class["m"], "multi_tenant");
+        history.apply(&class).unwrap();
+        assert_eq!(history.class["m"], "single_purpose");
+        assert!(history.apply(&class).is_err());
+        let mut history = History::default();
+        history.apply(&approval(false)).unwrap();
+        assert!(!history.class.contains_key("m"));
+        history.apply(&class).unwrap();
+        assert!(history.apply(&class).is_err());
     }
     #[test]
     fn independent_declaration_reader_checks_every_presence_grammar_and_scope() {

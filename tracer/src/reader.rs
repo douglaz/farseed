@@ -826,7 +826,14 @@ fn check_setup(value: &Value) -> Result<(), String> {
     let (kind, body) = object.iter().next().unwrap();
     match kind.as_str() {
         "approval" => {
-            exact(body, &["entries", "monthly_sat", "annual_sat"])?;
+            // `ARC-36a`: the optional conservative-default marker is present only as `true`.
+            let mut core = body.clone();
+            if let (Some(Value::Bool(true)), Some(map)) =
+                (body.get("class_default"), core.as_object_mut())
+            {
+                map.remove("class_default");
+            }
+            exact(&core, &["entries", "monthly_sat", "annual_sat"])?;
             let entries = semantic::result(
                 "reader.semantic.g049",
                 body["entries"]
@@ -2048,7 +2055,8 @@ pub(crate) async fn approve_fixture_contract<S: tau_web::store::Storage>(
     machine: &str,
 ) {
     use tau_web::{declaration::Proposal, dispatch::ClassAnswer, goals::Tool, modes::Mode};
-    if store.dispatch().approved_entries[machine].class.is_none() {
+    let entry = &store.dispatch().approved_entries[machine];
+    if entry.class.is_none() || entry.harness_default() {
         store
             .answer_class(machine.into(), ClassAnswer::No)
             .await
