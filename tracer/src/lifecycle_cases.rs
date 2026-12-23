@@ -227,7 +227,7 @@ pub(super) async fn run(
         case.check("lifecycle_cases.a007", "synthetic account credit neither changes the original tuple nor replenishes observed consumption",run.inspect(worker).await?["sessions"][0]["inference_limits"]==original_limits);
         if iteration == 0 {
             event(run, tab, "freeze").await?;
-            case.check("lifecycle_cases.a008", "actual page shows processed reconciliation while retaining Lock",run.browser.evaluate(&tab.session,"document.getElementById('tau-store-state').textContent.includes('reconciling') && !document.getElementById('tau-lock').hidden").await?==true);
+            case.check("lifecycle_cases.a008", "actual page shows processed reconciliation while retaining Lock",run.browser.evaluate(&tab.session,"document.getElementById('tau-store-state').dataset.lifecycle === 'reconciling' && !document.getElementById('tau-lock').hidden").await?==true);
             let withheld = infer(run, worker).await?;
             case.check(
                 "lifecycle_cases.a009",

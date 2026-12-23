@@ -476,12 +476,16 @@ async fn publications(
             "lifecycle_repairs.a020",
             "actual posted payload contains no stale actionable outcome",
             posted.as_array().is_some_and(|messages| {
-                messages
-                    .iter()
-                    .any(|m| m["store"]["store_state"] == "unlocked")
+                // The worker also answers the page's own checks, which carry no store.
+                let reports: Vec<_> = messages.iter().filter_map(|m| m.get("store")).collect();
+                reports.iter().any(|s| s["store_state"] == "unlocked")
+                    && reports
+                        .iter()
+                        .all(|s| s.get("goal_outcome").is_some() == (kind == "eligible"))
                     && messages
                         .iter()
-                        .all(|m| m["store"].get("goal_outcome").is_some() == (kind == "eligible"))
+                        .filter(|m| m.get("store").is_none())
+                        .all(|m| !m.to_string().contains("goal_outcome"))
             }),
         );
         case.finish(cases);

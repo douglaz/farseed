@@ -42,6 +42,27 @@ async fn click(run: &Run<'_>, tab: &Tab, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Submits a wrong passphrase and waits for the fresh worker's first report. The page shows the
+/// locked store as soon as it retires the refused worker, before the fresh one has said anything:
+/// until then it does not know whether a key is set.
+async fn refused_passphrase(run: &Run<'_>, tab: &Tab) -> Result<(), String> {
+    run.submit(tab, "unlock", WRONG_PASSPHRASE).await?;
+    for _ in 0..600 {
+        let reported = run
+            .browser
+            .evaluate(
+                &tab.session,
+                "document.getElementById('tau-poc-key-status').textContent === 'Key unset.'",
+            )
+            .await?;
+        if reported == true {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err("the fresh worker did not report in 30 s".into())
+}
+
 pub(super) async fn skip(site: &'static str, run: &Run<'_>, tab: &Tab) -> Result<(), String> {
     let _observer = observer::Call::begin(site, "seed.skip", Some(&tab.session), json!({}));
 
@@ -92,6 +113,8 @@ async fn document(run: &Run<'_>, tab: &Tab) -> Result<Value, String> {
 // and every field value: a leftover word changes the document, even in a hidden element.
 // Attribute order is canonicalized because removing/re-adding `hidden` changes that order.
 struct Documents {
+    /// The page as it loads on a locked store, before any unlock.
+    loaded: Value,
     answering: Value,
     locked: Value,
     redisplay: Value,
@@ -116,6 +139,44 @@ fn retained_public_configuration(baseline: &Value, tracer: bool) -> Value {
     }
     expected
 }
+
+/// The home screen behind the ceremony lists the approved machines by their public names.
+fn listed_machines(baseline: &Value) -> Value {
+    let cards: String = ["fixture", "fixture-other"]
+        .iter()
+        .map(|name| {
+            format!(
+                r#"<button class="action-card" data-machine-name="{name}" disabled="" type="button"><strong>{name}<span class="pill" data-tone="rec">Working</span></strong></button>"#
+            )
+        })
+        .collect();
+    let mut html = baseline["html"].as_str().expect("document text").to_owned();
+    for (empty, listed) in [
+        (
+            r#"data-on="home" id="m4-empty-hero">"#,
+            r#"data-on="home" hidden="" id="m4-empty-hero">"#,
+        ),
+        (
+            r#"<div class="home-actions" id="m4-server-choices">"#,
+            r#"<div class="home-actions" hidden="" id="m4-server-choices">"#,
+        ),
+        (
+            r#"data-on="home" hidden="" id="m2-home-machines-card">"#,
+            r#"data-on="home" id="m2-home-machines-card">"#,
+        ),
+        (
+            r#"<div id="m2-home-machines"></div>"#,
+            &format!(r#"<div id="m2-home-machines">{cards}</div>"#),
+        ),
+    ] {
+        assert_eq!(html.matches(empty).count(), 1, "{empty}");
+        html = html.replace(empty, listed);
+    }
+    let mut expected = baseline.clone();
+    expected["html"] = html.into();
+    expected
+}
+
 async fn absent(run: &Run<'_>, tab: &Tab, expected: &Value) -> Result<bool, String> {
     Ok(document(run, tab).await? == *expected)
 }
@@ -152,6 +213,7 @@ async fn collision_controls(
         )
         .await?;
         *worker = run.reload("seed_cases.rs::reload#1", tab, worker).await?;
+        let loaded = document(run, tab).await?;
         run.submit(tab, "unlock", pass).await?;
         case.check(
             "seed_cases.a001",
@@ -266,9 +328,10 @@ async fn collision_controls(
         let old = worker.clone();
         click(run, tab, "redisplay").await?;
         *worker = run.worker(tab, Some(&old), false).await?;
-        run.submit(tab, "unlock", WRONG_PASSPHRASE).await?;
+        refused_passphrase(run, tab).await?;
         let wrong_pass = document(run, tab).await?;
         let documents = Documents {
+            loaded,
             answering,
             locked,
             redisplay,
@@ -282,8 +345,8 @@ async fn collision_controls(
             );
             case.check(
                 "seed_cases.a008",
-                "locked document and fields are identical under different seeds",
-                documents.locked == baseline.locked,
+                "locked document and fields are identical under different seeds, locked or just loaded",
+                documents.locked == baseline.locked && documents.loaded == baseline.loaded,
             );
             case.check(
                 "seed_cases.a009",
@@ -904,12 +967,16 @@ pub(super) async fn run(
                     }
                 }
                 interruption.finish();
+                let locked = match trigger {
+                    "close" | "crash" => &documents.loaded,
+                    _ => &documents.locked,
+                };
                 case.check(
                     "seed_cases.a031",
                     &format!(
                         "{trigger}, answering={answering}: lock removes mnemonic and typed input"
                     ),
-                    absent(run, tab, &documents.locked).await?
+                    absent(run, tab, locked).await?
                         && run
                             .browser
                             .evaluate(
@@ -1033,10 +1100,13 @@ file_inputs::equal_primary("seed_cases.a032.1", "seed_cases.a032", &(store_files
         .await?;
         click(run, tab, "seed-backup-answer").await?;
         wait_stage("seed.redisplay.answering", run, tab, "answering").await?;
-        let expected = retained_public_configuration(&documents.redisplay, tracer);
+        let mut expected = retained_public_configuration(&documents.redisplay, tracer);
+        if tracer {
+            expected = listed_machines(&expected);
+        }
         case.check(
             "seed_cases.a037",
-            "re-display removes words while retaining exactly the admitted public endpoint and model",
+            "re-display removes words while retaining exactly the admitted public endpoint, model and machine names",
             absent(run, tab, &expected).await?,
         );
         refused_dispatch(
@@ -1083,7 +1153,7 @@ file_inputs::equal_primary("seed_cases.a032.1", "seed_cases.a032", &(store_files
         click(run, tab, "redisplay").await?;
         *worker = run.worker(tab, Some(&old), false).await?;
         let persisted = store_files(&run.dump_at("file.seed_cases.dump.016", tab).await?);
-        run.submit(tab, "unlock", WRONG_PASSPHRASE).await?;
+        refused_passphrase(run, tab).await?;
         case.check(
             "seed_cases.a041",
             "wrong passphrase shows no word and journals nothing",

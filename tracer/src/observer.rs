@@ -928,14 +928,17 @@ impl WorkerExclusion {
     fn excludes(&self, worker: &super::Worker, old: Option<&super::Worker>) -> (bool, bool) {
         (Some(worker) != old, self.original(old))
     }
-    /// Evaluate the original full-operand predicate and bind the operand it consumed.
+    /// Evaluate the original full-operand predicate and bind the operand it consumed. `gone` are
+    /// workers of a document the page has left: their detachment may still be on its way.
     pub fn candidate(
         &self,
         run: &super::Run<'_>,
         tab: &super::Tab,
         old: Option<&super::Worker>,
+        gone: &[super::Worker],
     ) -> Option<WorkerCandidate> {
-        let live = run.live_workers(tab);
+        let mut live = run.live_workers(tab);
+        live.retain(|worker| !gone.contains(worker));
         let (candidate, original) = match live.as_slice() {
             [worker] => {
                 let (ready, original) = self.excludes(worker, old);

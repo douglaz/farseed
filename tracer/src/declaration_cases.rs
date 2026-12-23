@@ -357,6 +357,15 @@ pub(super) async fn run(
         case.finish(cases);
         return Ok(());
     }
+    // The page opened on its inference step: the operator's way to this decision is the server's
+    // card on the home screen, which opens the running work.
+    let opened = run
+        .browser
+        .evaluate(
+            &tab.session,
+            "(() => { document.querySelector('#m2-home-machines [data-machine-name=fixture]').click(); return document.body.dataset.screen; })()",
+        )
+        .await?;
     let preview = run
         .browser
         .evaluate(
@@ -390,7 +399,10 @@ pub(super) async fn run(
     case.check(
         "declaration_cases.a002",
         "visible installation preview names every permission, service and limitation with exact declaration Details",
-        preview["visible"] == true && missing.is_empty() && preview["declaration"] == d,
+        opened == "installing"
+            && preview["visible"] == true
+            && missing.is_empty()
+            && preview["declaration"] == d,
     );
     case.check("declaration_cases.a003", "buttons have no selected answer",run.browser.evaluate(&tab.session,"[...document.querySelectorAll('[data-requirements-decision]')].length===2 && [...document.querySelectorAll('[data-requirements-decision]')].every(b=>b.type==='button'&&!b.autofocus&&!b.hasAttribute('checked')&&!b.hasAttribute('selected')&&document.activeElement!==b)").await?==true);
     let before = store_files(&run.dump_at("file.declaration_cases.dump.002", tab).await?);

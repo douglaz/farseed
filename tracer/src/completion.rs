@@ -1154,7 +1154,7 @@ mod tests {
                 "preconditions":{"fresh_profile":true,"serial":true,"local_fixtures":true,"declaration_witnesses":true}},
             "execution_ok":true,"mandatory":{"cleanup":true,"same_browser_policy_command":true},
             "selected":[],"support":[],"cases":[],"domains":{"inference-credentials":{"count":2,"bound":3}},
-            "prerequisite_requests":{"runtime.worker.ready":704,"runtime.store.ready_nontransient":1313,"runtime.store.not_failed":1313,"binding.fixture_class.ready":95,"binding.page.bound":677},"duration_ns":10000,"timings":[
+            "prerequisite_requests":{"runtime.worker.ready":706,"runtime.store.ready_nontransient":1315,"runtime.store.not_failed":1315,"binding.fixture_class.ready":95,"binding.page.bound":677},"duration_ns":10000,"timings":[
                 {"phase":"fixtures","start_ns":0,"end_ns":1},
                 {"phase":"browser","start_ns":1,"end_ns":2},
                 {"phase":"groups","start_ns":2,"end_ns":9998},

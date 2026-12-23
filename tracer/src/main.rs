@@ -577,7 +577,7 @@ const VIEW: &str = "(() => {
     return {
         status: ($('status').dataset.state ?? '').replace('harness-', ''),
         store: $('store').dataset.state ?? '',
-        text: ['store-state', 'store-explanation', 'step-store-error', 'seed-completion'].map(id => $(id).textContent).filter(Boolean).join(' '),
+        text: ['store-state', 'step-store-status', 'store-explanation', 'step-store-error', 'seed-completion'].map(id => $(id).textContent).filter(Boolean).join(' '),
         create: !$('create').hidden,
         unlock: !$('unlock').hidden,
         lock: !$('lock').hidden,
@@ -733,10 +733,54 @@ impl Run<'_> {
         Ok((tab, worker))
     }
 
+    /// Prepares `worker`'s session. The page may retire a worker at any moment, and DevTools then
+    /// leaves what it was asked unanswered: `false` says the worker detached before it was ready.
+    async fn attach(&self, tab: &Tab, worker: &Worker) -> Result<bool, String> {
+        let detached = async {
+            while self.live_workers(tab).contains(worker) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let prepared = async {
+            for (method, params) in [
+                ("Runtime.enable", json!({})),
+                ("Network.enable", json!({})),
+                (
+                    "Network.setBlockedURLs",
+                    json!({"urlPatterns":[
+                        {"urlPattern":"https://127.0.0.1:*/*","block":false},
+                        {"urlPattern":"wss://127.0.0.1:*/*","block":false},
+                        {"urlPattern":"*://*:*/*","block":true},
+                    ]}),
+                ),
+                ("Runtime.runIfWaitingForDebugger", json!({})),
+            ] {
+                let session = Some(worker.session.as_str());
+                self.browser.call(session, method, params).await?;
+            }
+            Ok::<_, String>(())
+        };
+        tokio::select! {
+            biased;
+            result = prepared => match result {
+                Ok(()) => Ok(true),
+                Err(error) if error.contains("Session with given id not found") => Ok(false),
+                Err(error) => Err(error),
+            },
+            () = detached => Ok(false),
+        }
+    }
+
     /// The page's live harness workers, from the attach and detach events of its session.
     fn live_workers(&self, tab: &Tab) -> Vec<Worker> {
+        self.workers_until(tab, usize::MAX)
+    }
+
+    /// The same as of the first `end` events.
+    fn workers_until(&self, tab: &Tab, end: usize) -> Vec<Worker> {
         let mut live = Vec::new();
-        for e in self.browser.events.lock().expect("events lock").iter() {
+        let events = self.browser.events.lock().expect("events lock");
+        for e in events.iter().take(end) {
             if e["sessionId"] != tab.session.as_str() {
                 continue;
             }
@@ -787,37 +831,30 @@ impl Run<'_> {
         old: Option<&Worker>,
         in_use: bool,
     ) -> Result<Worker, String> {
+        self.worker_after(tab, old, in_use, &[]).await
+    }
+
+    /// The same, never choosing one of `gone`.
+    async fn worker_after(
+        &self,
+        tab: &Tab,
+        old: Option<&Worker>,
+        in_use: bool,
+        gone: &[Worker],
+    ) -> Result<Worker, String> {
         let call = history::Call::page("runtime.worker", &tab.session);
         let exclusion = observer::worker_input(call.id(), &tab.session, old, in_use);
         completion::prerequisite_request("runtime.worker.ready");
         let from = self.browser.event_count();
         for poll in 0..300 {
             call.attempt(poll + 1);
-            let candidate = exclusion.candidate(self, tab, old);
+            let candidate = exclusion.candidate(self, tab, old, gone);
             if call.poll(candidate.is_some()) {
                 let worker = candidate.expect("the actual worker-selection predicate passed");
-                if let Err(error) = self
-                    .browser
-                    .call(Some(&worker.session), "Runtime.enable", json!({}))
-                    .await
-                {
-                    if error.contains("Session with given id not found") {
-                        call.observe("retry", json!({}));
-                        continue;
-                    }
-                    return Err(error);
+                if !self.attach(tab, &worker).await? {
+                    call.observe("retry", json!({}));
+                    continue;
                 }
-                self.browser
-                    .call(Some(&worker.session), "Network.enable", json!({}))
-                    .await?;
-                self.browser.call(Some(&worker.session),"Network.setBlockedURLs",json!({"urlPatterns":[{"urlPattern":"https://127.0.0.1:*/*","block":false},{"urlPattern":"wss://127.0.0.1:*/*","block":false},{"urlPattern":"*://*:*/*","block":true}]})).await?;
-                self.browser
-                    .call(
-                        Some(&worker.session),
-                        "Runtime.runIfWaitingForDebugger",
-                        json!({}),
-                    )
-                    .await?;
                 call.select(&worker);
                 self.settled(tab, in_use).await?;
                 completion::prerequisite("runtime.worker.ready", true);
@@ -1037,15 +1074,39 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Waits up to 30 s for the page to commit a new document after its first `from` events; that
+    /// event's position.
+    async fn navigated(&self, tab: &Tab, from: usize) -> Result<usize, String> {
+        for _ in 0..600 {
+            let committed = self.browser.events.lock().expect("events lock")[from..]
+                .iter()
+                .position(|e| {
+                    e["sessionId"] == tab.session.as_str()
+                        && e["method"] == "Page.frameNavigated"
+                        && e["params"]["frame"]["parentId"].is_null()
+                });
+            if let Some(position) = committed {
+                return Ok(from + position);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("{}: no new document in 30 s", tab.origin))
+    }
+
     /// Reloads the page: a new document, so a new harness worker.
     async fn reload(&self, site: &str, tab: &Tab, old: &Worker) -> Result<Worker, String> {
         let operation = state_inputs::Operation::begin(site, "reload", old);
         operation.reload(tab);
         self.collect(tab).await?;
+        let from = self.browser.event_count();
         self.browser
             .call(Some(&tab.session), "Page.reload", json!({}))
             .await?;
-        let worker = self.worker(tab, Some(old), false).await?;
+        // `old` need not be the last worker of the document left: the page replaces one whose
+        // passphrase was refused, and that replacement may attach only now.
+        let committed = self.navigated(tab, from).await?;
+        let gone = self.workers_until(tab, committed);
+        let worker = self.worker_after(tab, Some(old), false, &gone).await?;
         operation.successor(&worker);
         Ok(worker)
     }
@@ -2402,27 +2463,39 @@ async fn run_cases(
         worker = run.reload("main.rs::reload#14", &tab, &worker).await?;
         let view = run.submit(&tab, "unlock", passphrase).await?;
         let after = store_files(&run.dump_at("file.main.dump.014", &tab).await?);
+        // `STA-23`: a refused worker stays closed. Where the cause may be the passphrase, the page
+        // retires it and a fresh one shows the vault locked, for another attempt; a store refused
+        // for what it holds offers none.
+        let (state, offer) = if tag {
+            ("locked", "the page offers Unlock again, and never Create")
+        } else {
+            ("refused", "the page offers neither Create nor Unlock")
+        };
         case.check(
             "main.a079",
-            &format!("{what}: unlock is refused, and the page offers neither Create nor Unlock"),
-            view["store"] == "refused"
+            &format!("{what}: unlock is refused, and {offer}"),
+            view["store"] == state
                 && view["create"] == false
-                && view["unlock"] == false
-                && view["lock"] == false,
+                && view["unlock"] == tag
+                && view["lock"] == false
+                && (!tag
+                    || view["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("Try again."))),
         );
         if tag {
+            let refused = worker.clone();
+            worker = run.worker(&tab, Some(&refused), false).await?;
             case.check(
                 "main.a080",
-                &format!("{what}: the page claims no certainty about the cause"),
-                view["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("wrong passphrase, or the store was modified")),
+                &format!("{what}: the refused worker is retired, and only a fresh one is left"),
+                run.live_workers(&tab) == [worker.clone()] && worker != refused,
             );
         }
         case.check(
             "main.a081",
-            &format!("{what}: a create request creates nothing, and the store stays refused"),
-            run.submit(&tab, "create", PASSPHRASE).await?["store"] == "refused",
+            &format!("{what}: a create request creates nothing, and the store stays {state}"),
+            run.submit(&tab, "create", PASSPHRASE).await?["store"] == state,
         );
         case.check(
             "main.a082",
