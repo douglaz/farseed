@@ -215,6 +215,7 @@ macaroon_file = "{}"
                 "--nocapture",
             ])
             .env("FARSEED_TEST_RELAY_CONFIG", config)
+            .env("SSL_CERT_FILE", &cert)
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(&stdout).unwrap())
             .stderr(std::fs::File::create(&stderr).unwrap())

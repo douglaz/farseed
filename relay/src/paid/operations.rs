@@ -7,23 +7,22 @@ use tokio_rustls::{
     TlsAcceptor,
     rustls::{
         RootCertStore,
-        client::{WebPkiServerVerifier, danger::ServerCertVerifier, verify_server_name},
+        client::{WebPkiServerVerifier, danger::ServerCertVerifier},
         crypto::ring,
         pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
-        server::ParsedCertificate,
     },
 };
 
 struct Certificate {
     acceptor: TlsAcceptor,
     fingerprint: [u8; 32],
-    chain_length: usize,
     until: u64,
 }
 
 pub(crate) struct RotatingTls {
     files: Tls,
     name: ServerName<'static>,
+    verifier: Arc<WebPkiServerVerifier>,
     certificate: Mutex<Certificate>,
 }
 
@@ -44,6 +43,7 @@ impl Certificate {
     fn read(
         files: &Tls,
         name: &ServerName<'_>,
+        verifier: &WebPkiServerVerifier,
         previous: Option<&Self>,
     ) -> Result<Option<Self>, ()> {
         let pem = bounded(File::open(&files.cert).map_err(|_| ())?)?;
@@ -59,9 +59,6 @@ impl Certificate {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| ())?;
         let (leaf, intermediates) = chain.split_first().ok_or(())?;
-        if intermediates.is_empty() && previous.is_some_and(|old| old.chain_length > 1) {
-            return Err(());
-        }
         let now = UnixTime::now();
         let parsed_now = i64::try_from(now.as_secs()).map_err(|_| ())?;
         let mut until = u64::MAX;
@@ -77,28 +74,14 @@ impl Certificate {
             }
             until = until.min(u64::try_from(validity.not_after.timestamp()).map_err(|_| ())?);
         }
-        let leaf_parsed = ParsedCertificate::try_from(leaf).map_err(|_| ())?;
-        verify_server_name(&leaf_parsed, name).map_err(|_| ())?;
-        if let Some(last) = intermediates.last() {
-            let mut roots = RootCertStore::empty();
-            roots.add(last.clone()).map_err(|_| ())?;
-            let verifier = WebPkiServerVerifier::builder_with_provider(
-                Arc::new(roots),
-                Arc::new(ring::default_provider()),
-            )
-            .build()
+        verifier
+            .verify_server_cert(leaf, intermediates, name, &[], now)
             .map_err(|_| ())?;
-            verifier
-                .verify_server_cert(leaf, intermediates, name, &[], now)
-                .map_err(|_| ())?;
-        }
-        let chain_length = chain.len();
         let key = PrivateKeyDer::from_pem_slice(&key).map_err(|_| ())?;
         let acceptor = crate::net::server_acceptor(chain, key).map_err(|_| ())?;
         Ok(Some(Self {
             acceptor,
             fingerprint,
-            chain_length,
             until,
         }))
     }
@@ -106,23 +89,36 @@ impl Certificate {
 
 impl RotatingTls {
     pub(crate) fn new(files: &Tls, url: &str) -> Result<Self, String> {
-        let bad_pair = "paid relay TLS certificate or key is invalid";
+        let roots =
+            crate::net::roots(None).map_err(|_| "paid relay TLS trust bundle unavailable")?;
+        Self::with_roots(files, url, roots)
+    }
+
+    fn with_roots(files: &Tls, url: &str, roots: RootCertStore) -> Result<Self, String> {
+        let bad_pair = "paid relay TLS certificate chain or key is invalid";
         let uri = url.parse::<http::Uri>().map_err(|_| bad_pair)?;
         let host = uri.host().ok_or(bad_pair)?.trim_matches(['[', ']']);
         let name = ServerName::try_from(host.to_string()).map_err(|_| bad_pair)?;
-        let certificate = Certificate::read(files, &name, None)
+        let verifier = WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(ring::default_provider()),
+        )
+        .build()
+        .map_err(|_| bad_pair)?;
+        let certificate = Certificate::read(files, &name, &verifier, None)
             .map_err(|_| bad_pair)?
             .ok_or(bad_pair)?;
         Ok(Self {
             files: files.clone(),
             name,
+            verifier,
             certificate: Mutex::new(certificate),
         })
     }
 
     fn reload(&self) -> bool {
         let mut certificate = self.certificate.lock().unwrap();
-        match Certificate::read(&self.files, &self.name, Some(&certificate)) {
+        match Certificate::read(&self.files, &self.name, &self.verifier, Some(&certificate)) {
             Ok(Some(new)) => {
                 *certificate = new;
                 true
@@ -363,7 +359,31 @@ mod tests {
             cert: settings.state_dir.join("certificate"),
             key: settings.state_dir.join("key"),
         };
-        let fresh = || rcgen::generate_simple_self_signed(vec!["relay.example".into()]).unwrap();
+        let issuer_parameters = |name| {
+            let mut p = rcgen::CertificateParams::default();
+            p.distinguished_name.push(rcgen::DnType::CommonName, name);
+            p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            p
+        };
+        let root = rcgen::CertifiedIssuer::self_signed(
+            issuer_parameters("Example lab root"),
+            rcgen::KeyPair::generate().unwrap(),
+        )
+        .unwrap();
+        let issuer = rcgen::CertifiedIssuer::signed_by(
+            issuer_parameters("Example lab intermediate"),
+            rcgen::KeyPair::generate().unwrap(),
+            &root,
+        )
+        .unwrap();
+        let fresh = || {
+            let signing_key = rcgen::KeyPair::generate().unwrap();
+            let cert = rcgen::CertificateParams::new(vec!["relay.example".into()])
+                .unwrap()
+                .signed_by(&signing_key, &issuer)
+                .unwrap();
+            rcgen::CertifiedKey { cert, signing_key }
+        };
         let first = fresh();
         let second = fresh();
         let pem = |kind: &str, bytes: &[u8]| {
@@ -390,17 +410,24 @@ mod tests {
                     .write_all(pem("PRIVATE KEY", &cert.signing_key.serialize_der()).as_bytes())
                     .unwrap();
             } else {
-                std::fs::write(&tls.cert, pem("CERTIFICATE", cert.cert.der())).unwrap();
+                let chain = pem("CERTIFICATE", cert.cert.der()) + &pem("CERTIFICATE", issuer.der());
+                std::fs::write(&tls.cert, chain).unwrap();
             }
         };
         write(&first, false);
         write(&first, true);
-        let rotating = RotatingTls::new(&tls, "wss://relay.example/").unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(root.der().clone()).unwrap();
+        let rotating = RotatingTls::with_roots(&tls, "wss://relay.example/", roots).unwrap();
         let original = rotating.certificate.lock().unwrap().fingerprint;
         write(&second, false);
         assert!(!rotating.reload());
         assert_eq!(rotating.certificate.lock().unwrap().fingerprint, original);
         write(&second, true);
+        std::fs::write(&tls.cert, pem("CERTIFICATE", second.cert.der())).unwrap();
+        assert!(!rotating.reload());
+        assert_eq!(rotating.certificate.lock().unwrap().fingerprint, original);
+        write(&second, false);
         assert!(rotating.reload());
         assert_ne!(rotating.certificate.lock().unwrap().fingerprint, original);
 

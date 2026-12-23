@@ -120,6 +120,8 @@ Mount a browser-trusted full certificate chain and an owner-only private key.
 Keep both available under the configured paths. The relay checks for a changed pair
 every five seconds and uses a usable pair for new TLS handshakes. Replacing the files
 one at a time keeps the last usable pair during the gap. Existing tunnels continue.
+The relay verifies the full chain against the system trust bundle or the bundle
+specified by `SSL_CERT_FILE`. Use an explicit trust bundle for a private test CA.
 Replace the LND pin and restart the relay when LND rotates its certificate.
 
 ### Destination and visitor policy

@@ -208,6 +208,7 @@
           contents = [ staticRelayAmd64 ];
           config = {
             User = "65532:65532";
+            Env = [ "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt" ];
             WorkingDir = "/run/farseed";
             Entrypoint = [ "${staticRelayAmd64}/bin/farseed-relay" ];
             Cmd = [ "serve" "--config" "/run/farseed/paid.toml" ];
