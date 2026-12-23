@@ -1292,6 +1292,20 @@ impl<S: Storage> Store<S> {
             view["recovered_invoice_deadline_ms"] =
                 json!(deadline.map_or(0, |nanos| nanos.div_ceil(NANOS_PER_MILLI)));
         }
+        // A cutover moved the handed-off server to the active pass's relay: the purchase keeps
+        // what it handed over, and the live handover uses the saved target and the cutover's
+        // durable registration.
+        if let Some(target) = &p.target {
+            if let Some(current) = self.paid_pass_handover_target(&p.machine, target) {
+                view["purchased_relay"] = json!(p.relay);
+                view["purchased_target"] = json!(target);
+                view["relay"] = json!(current.relay);
+                view["target"] = json!(current);
+            }
+            if self.paid_pass_cutover_recorded(&p.machine) {
+                view["relay_recorded"] = json!(true);
+            }
+        }
         view["stop_after"] = json!(stop_after(p).filter(|_| p.vm.is_none()));
         view["can_cancel_unpaid"] = json!(
             p.create.is_none()

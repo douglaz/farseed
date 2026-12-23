@@ -145,6 +145,7 @@ mod journal;
 )]
 mod provider;
 mod sessions;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use journal::journal;
 pub mod devices;
 pub mod held;
@@ -2828,8 +2829,9 @@ impl<S: Storage> Store<S> {
             }
         }
         let previous = hex::encode(self.previous.0);
-        let plaintext =
-            Zeroizing::new(serde_json::to_vec(&journal(event)).expect("an event serializes"));
+        let plaintext = Zeroizing::new(
+            serde_json::to_vec(&journal::versioned(event)).expect("an event serializes"),
+        );
         if self.seed.is_some() {
             let (public, credentials) = journal::public_bytes(event, &plaintext)?;
             self.check_output_bytes_with_credentials(&public, &credentials)

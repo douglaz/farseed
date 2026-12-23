@@ -8,18 +8,69 @@ pub(super) struct Journal<E> {
     pub event: E,
 }
 
-/// The journal version this build writes. 5 is the 1.0 format (`docs/upgrade.md`): version 4 plus
-/// the operator key record. A change an earlier 1.x build cannot read raises it.
+/// The journal version of every record a 1.0 build can read. 5 is the 1.0 format
+/// (`docs/upgrade.md`): version 4 plus the operator key record.
 pub(super) const JOURNAL_VERSION: u64 = 5;
+
+/// The newest journal version this build writes and reads. 6 adds the relay pass renewal records
+/// and the unpaid-order stop, which 1.0 cannot decode. Only those records are written as 6, so a
+/// vault that never uses them stays readable by 1.0, and 1.0 refuses one that does, unchanged.
+pub(super) const NEWEST_JOURNAL_VERSION: u64 = 6;
 
 /// A vault from a later format is refused before anything is written (`docs/upgrade.md`).
 pub(crate) const NEWER: &str = "This vault was saved by a newer version of Farseed, so this \
 version did not open it. Open it with that version or a later one.";
 
+/// The oldest journal version that can carry `event`.
+fn version_of(event: &Event) -> u64 {
+    match event {
+        Event::PaidPass(_)
+        | Event::Procurement(provisioning::Record::PurchaseStopped(provisioning::Stopped {
+            stage: provisioning::StopStage::UnpaidOrder,
+            ..
+        })) => NEWEST_JOURNAL_VERSION,
+        _ => JOURNAL_VERSION,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn journal<E>(event: E) -> Journal<E> {
     Journal {
         journal_version: JOURNAL_VERSION,
         event,
+    }
+}
+
+/// The wrapper a record is written in: the oldest journal version that can carry its event.
+pub(super) fn versioned(event: &Event) -> Journal<&Event> {
+    Journal {
+        journal_version: version_of(event),
+        event,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static READER_NEWEST: std::cell::Cell<u64> = const { std::cell::Cell::new(NEWEST_JOURNAL_VERSION) };
+}
+
+/// Runs `f` as a build whose newest readable journal version is `newest`, such as 1.0's 5.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn as_reader_of<T>(newest: u64, f: impl FnOnce() -> T) -> T {
+    READER_NEWEST.with(|cell| cell.set(newest));
+    let result = f();
+    READER_NEWEST.with(|cell| cell.set(NEWEST_JOURNAL_VERSION));
+    result
+}
+
+fn newest_readable() -> u64 {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    {
+        READER_NEWEST.with(std::cell::Cell::get)
+    }
+    #[cfg(not(all(test, not(target_arch = "wasm32"))))]
+    {
+        NEWEST_JOURNAL_VERSION
     }
 }
 
@@ -198,10 +249,10 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {
         None | Some(1 | 3) => {
             return Err(format!("unsupported earlier journal format. {UNCHANGED}"));
         }
-        Some(2 | 4 | JOURNAL_VERSION) => (),
-        Some(version) if version > JOURNAL_VERSION => {
+        Some(version) if version > newest_readable() => {
             return Err(format!("{NEWER} {UNCHANGED}"));
         }
+        Some(2 | 4 | JOURNAL_VERSION | NEWEST_JOURNAL_VERSION) => (),
         Some(_) => return Err(format!("unknown journal version. {UNCHANGED}")),
     }
     let _: Unique = serde_json::from_slice(bytes)

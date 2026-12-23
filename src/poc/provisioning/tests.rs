@@ -1254,3 +1254,39 @@ fn relay_pass_reply_binds_status_variants_to_requested_operation() {
     let stale_active = json!({"status": "active", "expires": now, "remaining": 2}).to_string();
     assert!(parse_relay_pass_reply("status", 200, &stale_active, now).is_err());
 }
+
+#[test]
+fn relay_pass_reply_reports_an_invoice_lapsed_only_well_past_its_expiry() {
+    let payment = recovered_invoice(7, "1u", Some(3600));
+    let invoice = payment["data"]["lightning"].clone();
+    let Some(terms) = lnvps::lightning_invoice_terms(&payment) else {
+        panic!("fixture invoice parses");
+    };
+    let reply = json!({
+        "status": "pending",
+        "id": payment["id"],
+        "invoice": invoice,
+        "terms": {
+            "operator": "Example relay",
+            "price_sat": terms.amount_millisats / 1000,
+            "length_secs": 86400,
+            "max_destinations": 4
+        }
+    })
+    .to_string();
+    let lapse = crate::store::paid_pass::INVOICE_LAPSE_SECS;
+    // Before expiry the invoice is shown, with its expiry for the journal.
+    let open = parse_relay_pass_reply("buy", 402, &reply, terms.expires - 1).unwrap();
+    assert_eq!(open["status"], "pending");
+    assert_eq!(open["invoice_expires"], terms.expires);
+    // Just past expiry, settlement may still be in flight: the answer proves nothing.
+    assert!(parse_relay_pass_reply("status", 402, &reply, terms.expires).is_err());
+    assert!(parse_relay_pass_reply("status", 402, &reply, terms.expires + lapse - 1).is_err());
+    // Still unpaid well past expiry, it can no longer settle.
+    assert_eq!(
+        parse_relay_pass_reply("status", 402, &reply, terms.expires + lapse).unwrap(),
+        json!({"status": "lapsed"})
+    );
+    // Never for a record or revoke request.
+    assert!(parse_relay_pass_reply("record", 402, &reply, terms.expires + lapse).is_err());
+}

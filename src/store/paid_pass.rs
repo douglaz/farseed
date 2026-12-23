@@ -1,30 +1,145 @@
 //! Durable staged renewal and domain rollover for paid relay passes.
 //!
 //! A replacement pass is reserved under a fresh `Family::Passes` identity while the active pass,
-//! its relay key, and all saved `paid-v2` targets stay intact. Only after every affected server is
-//! recorded on the replacement pass does `Activate` atomically cut over the active pass and update
-//! `paid-v2` target relay locators. Abandoning or failing a renewal leaves the active pass untouched.
+//! its relay key, and all saved `paid-v2` targets stay intact. The holder approves the operator,
+//! origin and affected servers before the replacement is bought. The relay's invoice for it is
+//! journaled before the page can show it, and from then on the renewal can be cancelled only once
+//! the relay reports that the invoice can no longer settle. Each registration is bound to the
+//! replacement identity and to the server's destination at that time. `Activate` cuts over only on
+//! fresh relay evidence that the replacement is active, and only while every affected server still
+//! matches the destination it was registered with.
 use super::*;
-use std::collections::BTreeSet;
+use crate::poc::targets::TargetRecord;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A replacement invoice the relay still reports unpaid this long after its expiry can no longer
+/// settle: the node cancels an expired invoice, and the margin covers clock differences.
+pub(crate) const INVOICE_LAPSE_SECS: u64 = 600;
+
+/// How a pass was chosen: the relay address compiled into the build, or one the holder entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    Publisher,
+    Direct,
+}
+
+impl Route {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Route::Publisher => "publisher",
+            Route::Direct => "direct",
+        }
+    }
+}
+
+/// Where a registered server is reached: the relay records the address, and the port and server
+/// fingerprint pin the rest of the destination the registration was made for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Destination {
+    pub host: String,
+    pub port: u16,
+    pub pin: String,
+}
+
+impl Destination {
+    fn of(target: &TargetRecord) -> Destination {
+        Destination {
+            host: target.host.clone(),
+            port: target.port,
+            pin: target.pin.clone(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum Record {
-    Stage { pass: allocation::PaidPass },
-    HostRecorded { identity: Identity, machine: String },
-    Activate { identity: Identity },
-    Cancel { identity: Identity },
+    /// The route the active pass was bought through.
+    Route {
+        identity: Identity,
+        route: Route,
+    },
+    /// A replacement pass, its route and the servers the holder approved registering on it.
+    Stage {
+        pass: allocation::PaidPass,
+        route: Route,
+        approved: BTreeSet<String>,
+    },
+    /// Further servers approved for registration on the replacement pass.
+    Approve {
+        identity: Identity,
+        machines: BTreeSet<String>,
+    },
+    /// The relay issued an invoice for the replacement pass, expiring at `expires`.
+    InvoiceIssued {
+        identity: Identity,
+        expires: u64,
+    },
+    /// The relay reported that the replacement can no longer be paid or used.
+    InvoiceLapsed {
+        identity: Identity,
+    },
+    /// The relay recorded `machine` at `destination` for the replacement pass's key.
+    HostRecorded {
+        identity: Identity,
+        machine: String,
+        destination: Destination,
+    },
+    Activate {
+        identity: Identity,
+    },
+    Cancel {
+        identity: Identity,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct State {
     pub(crate) pending: Option<Pending>,
+    route: Option<(Identity, Route)>,
+    /// The servers a cutover registered on the pass it activated, with their destinations.
+    cutover: Option<(Identity, BTreeMap<String, Destination>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pending {
     pub(crate) pass: allocation::PaidPass,
-    pub(crate) recorded_machines: BTreeSet<String>,
+    pub(crate) route: Route,
+    pub(crate) approved: BTreeSet<String>,
+    pub(crate) invoice_expires: Option<u64>,
+    pub(crate) lapsed: bool,
+    pub(crate) recorded: BTreeMap<String, Destination>,
+}
+
+impl Pending {
+    /// Cancelling discards the replacement identity, which is safe only while no invoice the
+    /// holder could pay exists for it.
+    pub(crate) fn cancellable(&self) -> bool {
+        self.invoice_expires.is_none() || self.lapsed
+    }
+}
+
+fn staged<'a>(state: &'a mut State, identity: &Identity) -> Result<&'a mut Pending, String> {
+    state
+        .pending
+        .as_mut()
+        .filter(|p| &p.pass.identity == identity)
+        .ok_or_else(|| "No matching pending relay pass renewal.".into())
+}
+
+fn blocked(machines: &[String]) -> String {
+    let (it, uses) = if machines.len() == 1 {
+        ("it", "uses")
+    } else {
+        ("them", "use")
+    };
+    format!(
+        "Renewal would disconnect {}, which {uses} the current relay key without the paid relay \
+         pass. Remove or re-pair {it} before renewing.",
+        machines.join(", ")
+    )
 }
 
 impl<S: Storage> Store<S> {
@@ -32,8 +147,22 @@ impl<S: Storage> Store<S> {
         self.paid_pass.pending.as_ref()
     }
 
+    fn active_paid_pass(&self) -> Option<&allocation::PaidPass> {
+        self.allocation().paid_pass.as_deref()
+    }
+
+    /// How the active pass was chosen, when this vault recorded it.
+    pub(crate) fn paid_pass_route(&self) -> Option<Route> {
+        let pass = self.active_paid_pass()?;
+        self.paid_pass
+            .route
+            .as_ref()
+            .filter(|(identity, _)| identity == &pass.identity)
+            .map(|(_, route)| *route)
+    }
+
     pub(crate) fn paid_v2_machines(&self) -> Vec<String> {
-        let Some(pass) = self.allocation().paid_pass.as_ref() else {
+        let Some(pass) = self.active_paid_pass() else {
             return Vec::new();
         };
         let url = &pass.relay_locator.url;
@@ -47,6 +176,86 @@ impl<S: Storage> Store<S> {
             .collect()
     }
 
+    /// The relay slots the active pass's servers take: servers at one address share a slot.
+    pub(crate) fn paid_v2_destination_count(&self) -> usize {
+        self.paid_v2_machines()
+            .iter()
+            .filter_map(|machine| self.poc_target(machine))
+            .map(|target| target.host.as_str())
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// Saved servers that reach their relay with the vault's relay key but are not registered on
+    /// the paid pass, such as a manually enrolled relay: a cutover would change their key.
+    pub(crate) fn paid_pass_renewal_blockers(&self) -> Vec<String> {
+        let Some(pass) = self.active_paid_pass() else {
+            return Vec::new();
+        };
+        self.poc_targets
+            .values()
+            .filter_map(|record| {
+                let (target, _, _) = record.listed();
+                (target.profile != "paid-v2" || target.relay != pass.relay_locator.url)
+                    .then(|| target.machine.clone())
+            })
+            .collect()
+    }
+
+    fn current_destination(&self, machine: &str) -> Option<Destination> {
+        self.poc_target(machine).map(Destination::of)
+    }
+
+    /// The registrations on the replacement pass that still match their server's destination.
+    pub(crate) fn pending_paid_pass_recorded(&self) -> Vec<String> {
+        let Some(pending) = &self.paid_pass.pending else {
+            return Vec::new();
+        };
+        pending
+            .recorded
+            .iter()
+            .filter(|(machine, destination)| {
+                self.current_destination(machine).as_ref() == Some(*destination)
+            })
+            .map(|(machine, _)| machine.clone())
+            .collect()
+    }
+
+    /// Whether the cutover to the active pass registered `machine` at its current destination.
+    pub(crate) fn paid_pass_cutover_recorded(&self, machine: &str) -> bool {
+        let Some(pass) = self.active_paid_pass() else {
+            return false;
+        };
+        self.paid_pass
+            .cutover
+            .as_ref()
+            .filter(|(identity, _)| identity == &pass.identity)
+            .and_then(|(_, machines)| machines.get(machine))
+            .is_some_and(|destination| {
+                self.current_destination(machine).as_ref() == Some(destination)
+            })
+    }
+
+    /// The saved target a handed-off purchase uses now, when a cutover moved only its relay to
+    /// the active pass's origin. The purchase keeps its own record of the original target.
+    pub(crate) fn paid_pass_handover_target(
+        &self,
+        machine: &str,
+        purchased: &TargetRecord,
+    ) -> Option<&TargetRecord> {
+        let pass = self.active_paid_pass()?;
+        let current = self.poc_target(machine)?;
+        let moved = TargetRecord {
+            relay: current.relay.clone(),
+            ..purchased.clone()
+        };
+        (purchased.profile == "paid-v2"
+            && current != purchased
+            && current.relay == pass.relay_locator.url
+            && &moved == current)
+            .then_some(current)
+    }
+
     pub(crate) fn pending_paid_pass_key(&self) -> Option<crate::credential::RelayKey> {
         let pending = self.paid_pass.pending.as_ref()?;
         let id = &pending.pass.identity;
@@ -57,10 +266,45 @@ impl<S: Storage> Store<S> {
         (hex::encode(key.public_key()) == pending.pass.public_key).then_some(key)
     }
 
+    fn pending_for(&self, url: &str) -> Result<&Pending, String> {
+        self.paid_pass
+            .pending
+            .as_ref()
+            .filter(|p| p.pass.relay_locator.url == url)
+            .ok_or_else(|| "No pending relay pass renewal for this relay.".into())
+    }
+
+    /// Records the route a newly bought pass was chosen through, once per pass.
+    pub(crate) async fn record_paid_pass_route(
+        &mut self,
+        url: &str,
+        route: Route,
+    ) -> Result<(), String> {
+        let Some(pass) = self
+            .active_paid_pass()
+            .filter(|pass| pass.relay_locator.url == url)
+        else {
+            return Ok(());
+        };
+        if self
+            .paid_pass
+            .route
+            .as_ref()
+            .is_some_and(|(identity, _)| identity == &pass.identity)
+        {
+            return Ok(());
+        }
+        let identity = pass.identity.clone();
+        self.commit_paid_pass(Record::Route { identity, route })
+            .await
+    }
+
     pub(crate) async fn stage_paid_pass_renewal(
         &mut self,
         url: &str,
         terms: &allocation::PaidTerms,
+        route: Route,
+        approved: BTreeSet<String>,
     ) -> Result<(), String> {
         if !terms.valid() {
             return Err("Invalid relay terms.".into());
@@ -71,11 +315,39 @@ impl<S: Storage> Store<S> {
         if self.allocation().paid_pass.is_none() {
             return Err("No saved relay pass to renew.".into());
         }
+        let blockers = self.paid_pass_renewal_blockers();
+        if !blockers.is_empty() {
+            return Err(blocked(&blockers));
+        }
+        let affected = self.paid_v2_machines();
+        if affected.iter().any(|machine| !approved.contains(machine)) {
+            return Err(
+                "Approve every affected server for the replacement relay pass first.".into(),
+            );
+        }
+        if self.paid_v2_destination_count() > terms.max_destinations as usize {
+            return Err(
+                "This replacement pass has too few destination slots for the saved servers.".into(),
+            );
+        }
+        let approved: BTreeSet<String> = approved
+            .into_iter()
+            .filter(|machine| affected.contains(machine))
+            .collect();
         if let Some(pending) = &self.paid_pass.pending {
             if pending.pass.relay_locator.url == url
                 && pending.pass.approved_terms.as_ref() == Some(terms)
+                && pending.route == route
             {
-                return Ok(());
+                let machines: BTreeSet<String> =
+                    approved.difference(&pending.approved).cloned().collect();
+                if machines.is_empty() {
+                    return Ok(());
+                }
+                let identity = pending.pass.identity.clone();
+                return self
+                    .commit_paid_pass(Record::Approve { identity, machines })
+                    .await;
             }
             return Err(
                 "Cancel or finish the pending relay pass renewal before starting another.".into(),
@@ -99,40 +371,105 @@ impl<S: Storage> Store<S> {
                 public_key,
                 approved_terms: Some(terms.clone()),
             },
+            route,
+            approved,
         };
         self.commit_paid_pass(record).await
     }
 
+    /// Approves registering further servers on the replacement pass, such as one handed over
+    /// after the replacement was bought.
+    pub(crate) async fn approve_pending_pass_hosts(
+        &mut self,
+        url: &str,
+        machines: BTreeSet<String>,
+    ) -> Result<(), String> {
+        let pending = self.pending_for(url)?;
+        let affected = self.paid_v2_machines();
+        if machines.iter().any(|machine| !affected.contains(machine)) {
+            return Err("Only servers on the current relay pass can be approved.".into());
+        }
+        let machines: BTreeSet<String> = machines.difference(&pending.approved).cloned().collect();
+        if machines.is_empty() {
+            return Ok(());
+        }
+        let identity = pending.pass.identity.clone();
+        self.commit_paid_pass(Record::Approve { identity, machines })
+            .await
+    }
+
+    /// Journals the replacement invoice before the page can show it.
+    pub(crate) async fn record_pending_pass_invoice(
+        &mut self,
+        url: &str,
+        expires: u64,
+    ) -> Result<(), String> {
+        let pending = self.pending_for(url)?;
+        if pending
+            .invoice_expires
+            .is_some_and(|known| known >= expires)
+        {
+            return Ok(());
+        }
+        let identity = pending.pass.identity.clone();
+        self.commit_paid_pass(Record::InvoiceIssued { identity, expires })
+            .await
+    }
+
+    /// Journals relay evidence that the replacement can no longer be paid or used.
+    pub(crate) async fn record_pending_pass_lapsed(&mut self, url: &str) -> Result<(), String> {
+        let pending = self.pending_for(url)?;
+        if pending.lapsed {
+            return Ok(());
+        }
+        let identity = pending.pass.identity.clone();
+        self.commit_paid_pass(Record::InvoiceLapsed { identity })
+            .await
+    }
+
+    /// Journals a relay registration of `machine` for the replacement key. `signed_host` is the
+    /// address the signed request named; a server re-paired since then is not recorded.
     pub(crate) async fn record_pending_pass_host(
         &mut self,
         url: &str,
         machine: &str,
+        signed_host: &str,
     ) -> Result<(), String> {
-        let pending = self
-            .paid_pass
-            .pending
-            .as_ref()
-            .filter(|p| p.pass.relay_locator.url == url)
-            .ok_or("No pending relay pass renewal for this relay.")?;
-        if pending.recorded_machines.contains(machine) {
+        let pending = self.pending_for(url)?;
+        let identity = pending.pass.identity.clone();
+        let known = pending.recorded.get(machine).cloned();
+        let destination = self
+            .current_destination(machine)
+            .ok_or("Server does not use the active paid relay pass.")?;
+        if destination.host != signed_host {
+            return Err(
+                "The server's address changed after it was sent to the relay. Register it again."
+                    .into(),
+            );
+        }
+        if known.as_ref() == Some(&destination) {
             return Ok(());
         }
-        let identity = pending.pass.identity.clone();
         self.commit_paid_pass(Record::HostRecorded {
             identity,
             machine: machine.into(),
+            destination,
         })
         .await
     }
 
-    pub(crate) async fn activate_paid_pass_renewal(&mut self, url: &str) -> Result<(), String> {
-        let pending = self
-            .paid_pass
-            .pending
-            .as_ref()
-            .filter(|p| p.pass.relay_locator.url == url)
-            .ok_or("No pending relay pass renewal for this relay.")?;
-        let identity = pending.pass.identity.clone();
+    /// Cuts over to the replacement pass. `fresh_expires` comes from a relay status reply for the
+    /// replacement key that the caller has just validated.
+    pub(crate) async fn activate_paid_pass_renewal(
+        &mut self,
+        url: &str,
+        fresh_expires: u64,
+        now: u64,
+    ) -> Result<(), String> {
+        let identity = self.pending_for(url)?.pass.identity.clone();
+        if fresh_expires <= now {
+            return Err("The replacement relay pass is not active.".into());
+        }
         self.commit_paid_pass(Record::Activate { identity }).await
     }
 
@@ -161,13 +498,28 @@ impl<S: Storage> Store<S> {
 
     fn validate_paid_pass(&self, record: &Record) -> Result<NextPaidPass, String> {
         let mut allocation = self.allocation().clone();
-        let mut pending = self.paid_pass.pending.clone();
+        let mut state = self.paid_pass.clone();
         let mut migrate = None;
         match record {
-            Record::Stage { pass } => {
+            Record::Route { identity, route } => {
+                if allocation
+                    .paid_pass
+                    .as_ref()
+                    .is_none_or(|pass| &pass.identity != identity)
+                    || state.route.as_ref().is_some_and(|(id, _)| id == identity)
+                {
+                    return Err("Relay pass route could not be recorded.".into());
+                }
+                state.route = Some((identity.clone(), *route));
+            }
+            Record::Stage {
+                pass,
+                route,
+                approved,
+            } => {
                 if self.deployment_relay.is_some()
                     || allocation.paid_pass.is_none()
-                    || pending.is_some()
+                    || state.pending.is_some()
                     || pass.identity.family != Family::Passes
                     || !crate::poc::targets::paid_origin(&pass.relay_locator.url)
                     || !pass
@@ -190,12 +542,32 @@ impl<S: Storage> Store<S> {
                 allocation
                     .apply(&allocation::Event::Reserve(pass.identity.clone()))
                     .map_err(|e| e.to_string())?;
-                pending = Some(Pending {
+                state.pending = Some(Pending {
                     pass: pass.clone(),
-                    recorded_machines: BTreeSet::new(),
+                    route: *route,
+                    approved: approved.clone(),
+                    invoice_expires: None,
+                    lapsed: false,
+                    recorded: BTreeMap::new(),
                 });
             }
-            Record::HostRecorded { identity, machine } => {
+            Record::Approve { identity, machines } => {
+                staged(&mut state, identity)?
+                    .approved
+                    .extend(machines.iter().cloned());
+            }
+            Record::InvoiceIssued { identity, expires } => {
+                let pending = staged(&mut state, identity)?;
+                pending.invoice_expires = pending.invoice_expires.max(Some(*expires));
+            }
+            Record::InvoiceLapsed { identity } => {
+                staged(&mut state, identity)?.lapsed = true;
+            }
+            Record::HostRecorded {
+                identity,
+                machine,
+                destination,
+            } => {
                 let active_url = allocation
                     .paid_pass
                     .as_ref()
@@ -205,12 +577,16 @@ impl<S: Storage> Store<S> {
                     .poc_target(machine)
                     .filter(|t| t.profile == "paid-v2" && t.relay == active_url)
                     .ok_or("Server does not use the active paid relay pass.")?;
-                let _ = target;
-                let staged = pending
-                    .as_mut()
-                    .filter(|p| &p.pass.identity == identity)
-                    .ok_or("No matching pending relay pass renewal.")?;
-                staged.recorded_machines.insert(machine.clone());
+                if &Destination::of(target) != destination {
+                    return Err("The server's destination changed. Register it again.".into());
+                }
+                let pending = staged(&mut state, identity)?;
+                if !pending.approved.contains(machine) {
+                    return Err("Approve this server for the replacement relay pass first.".into());
+                }
+                pending
+                    .recorded
+                    .insert(machine.clone(), destination.clone());
             }
             Record::Activate { identity } => {
                 if self
@@ -223,24 +599,36 @@ impl<S: Storage> Store<S> {
                             .into(),
                     );
                 }
+                let blockers = self.paid_pass_renewal_blockers();
+                if !blockers.is_empty() {
+                    return Err(blocked(&blockers));
+                }
                 let old_pass = allocation
                     .paid_pass
                     .as_ref()
                     .cloned()
                     .ok_or("No saved relay pass.")?;
-                let staged = pending
+                let replacement = state
+                    .pending
                     .take()
                     .filter(|p| &p.pass.identity == identity)
                     .ok_or("No matching pending relay pass renewal.")?;
-                let affected = self.paid_v2_machines();
-                if affected
-                    .iter()
-                    .any(|machine| !staged.recorded_machines.contains(machine))
-                {
-                    return Err(
-                        "Register every affected server on the replacement relay pass before switching."
-                            .into(),
-                    );
+                if replacement.lapsed {
+                    return Err("The replacement relay pass can no longer be used.".into());
+                }
+                let mut registered = BTreeMap::new();
+                for machine in self.paid_v2_machines() {
+                    let current = self.current_destination(&machine);
+                    match replacement.recorded.get(&machine) {
+                        Some(destination) if current.as_ref() == Some(destination) => {
+                            registered.insert(machine, destination.clone());
+                        }
+                        _ => {
+                            return Err(format!(
+                                "Register {machine} at its current address on the replacement relay pass before switching."
+                            ));
+                        }
+                    }
                 }
                 let old_status = allocation
                     .entries()
@@ -264,36 +652,47 @@ impl<S: Storage> Store<S> {
                     _ => return Err("Saved relay pass identity cannot be retired.".into()),
                 }
                 allocation
-                    .apply(&allocation::Event::Created(staged.pass.identity.clone()))
+                    .apply(&allocation::Event::Created(
+                        replacement.pass.identity.clone(),
+                    ))
                     .map_err(|e| e.to_string())?;
-                allocation.paid_pass = Some(Box::new(staged.pass.clone()));
+                allocation.paid_pass = Some(Box::new(replacement.pass.clone()));
+                state.route = Some((replacement.pass.identity.clone(), replacement.route));
+                state.cutover = Some((replacement.pass.identity.clone(), registered));
                 migrate = Some(Migration {
                     old_url: old_pass.relay_locator.url.clone(),
                     old_identity: old_pass.identity.clone(),
-                    new_url: staged.pass.relay_locator.url,
-                    new_identity: staged.pass.identity,
+                    new_url: replacement.pass.relay_locator.url,
+                    new_identity: replacement.pass.identity,
                 });
             }
             Record::Cancel { identity } => {
-                let staged = pending
+                let replacement = state
+                    .pending
                     .take()
                     .filter(|p| &p.pass.identity == identity)
                     .ok_or("No matching pending relay pass renewal.")?;
+                if !replacement.cancellable() {
+                    return Err(
+                        "The replacement invoice may still be paid. Cancel becomes available once the relay reports it expired unpaid; until then the renewal stays saved so a payment is not lost."
+                            .into(),
+                    );
+                }
                 allocation
-                    .apply(&allocation::Event::Failed(staged.pass.identity))
+                    .apply(&allocation::Event::Failed(replacement.pass.identity))
                     .map_err(|e| e.to_string())?;
             }
         }
         Ok(NextPaidPass {
             allocation,
-            pending,
+            state,
             migrate,
         })
     }
 
     fn apply_paid_pass(&mut self, next: NextPaidPass) {
         self.allocation = Some(next.allocation);
-        self.paid_pass.pending = next.pending;
+        self.paid_pass = next.state;
         if let Some(m) = next.migrate {
             for record in self.poc_targets.values_mut() {
                 let (target, _, _) = record.listed();
@@ -309,7 +708,7 @@ impl<S: Storage> Store<S> {
 
 struct NextPaidPass {
     allocation: Metadata,
-    pending: Option<Pending>,
+    state: State,
     migrate: Option<Migration>,
 }
 
@@ -321,265 +720,4 @@ struct Migration {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
-    use crate::dispatch::ClassAnswer;
-    use crate::jobs::Elevation;
-    use crate::poc::targets::TargetRecord;
-
-    struct Fixed;
-    impl Kdf for Fixed {
-        async fn derive(&self, _: LocalPassphrase, _: &Salt) -> Result<WrappingKey, String> {
-            Ok(WrappingKey([7; 32]))
-        }
-    }
-
-    fn pass() -> LocalPassphrase {
-        LocalPassphrase::new(b"paid-pass renewal fixture".to_vec())
-    }
-
-    fn ready() -> Store<MemoryStorage> {
-        let mut s = block_on(create(MemoryStorage::default(), &Fixed, pass())).unwrap();
-        block_on(s.seed_backup(allocation::Completion::Skipped)).unwrap();
-        s
-    }
-
-    fn reopen(s: &Store<MemoryStorage>) -> Store<MemoryStorage> {
-        block_on(unlock(
-            MemoryStorage::with_files(s.storage.files()),
-            &Fixed,
-            pass(),
-        ))
-        .unwrap()
-    }
-
-    fn terms(operator: &str, price_sat: u64, max_destinations: u32) -> allocation::PaidTerms {
-        allocation::PaidTerms {
-            operator: operator.into(),
-            price_sat,
-            length_secs: 30 * 86400,
-            max_destinations,
-        }
-    }
-
-    fn enroll_paid_server(
-        store: &mut Store<MemoryStorage>,
-        machine: &str,
-        relay: &str,
-        host: &str,
-    ) {
-        let target = TargetRecord {
-            machine: machine.into(),
-            relay: relay.into(),
-            profile: "paid-v2".into(),
-            host: host.into(),
-            port: 22,
-            user: "admin".into(),
-            elevation: Elevation::SudoNoninteractive,
-            pin: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
-        };
-        block_on(store.poc_enroll(poc_targets::Enrollment {
-            target,
-            approve_existing: true,
-            class_answer: ClassAnswer::No,
-            approve_maintained_access: true,
-            key_index: None,
-        }))
-        .unwrap();
-    }
-
-    #[test]
-    fn same_relay_in_place_renewal_preserves_active_pass_until_recorded_and_activated() {
-        let url = "wss://relay-a.example/";
-        let mut store = ready();
-        let initial_terms = terms("Operator A", 1000, 4);
-        block_on(store.reserve_paid_pass(url, &initial_terms)).unwrap();
-        enroll_paid_server(&mut store, "srv-1", url, "203.0.113.10");
-
-        let old_key = store.relay_key().unwrap().public_key();
-        let old_id = store
-            .allocation()
-            .paid_pass
-            .as_ref()
-            .unwrap()
-            .identity
-            .clone();
-        let old_target = store.poc_target("srv-1").unwrap().clone();
-
-        let renewal_terms = terms("Operator A", 1200, 6);
-        block_on(store.stage_paid_pass_renewal(url, &renewal_terms)).unwrap();
-        // Idempotent stage for identical URL and terms does not reallocate.
-        block_on(store.stage_paid_pass_renewal(url, &renewal_terms)).unwrap();
-        assert_eq!(store.allocation().next_unused().passes, 2);
-
-        // Active pass, relay key, and server resolution stay completely untouched before activation.
-        assert_eq!(store.relay_key().unwrap().public_key(), old_key);
-        assert_eq!(
-            store.allocation().paid_pass.as_ref().unwrap().identity,
-            old_id
-        );
-        assert_eq!(
-            crate::poc::targets::resolve(&store, "srv-1")
-                .unwrap()
-                .0
-                .relay,
-            url
-        );
-
-        // Negative control: activation before recording affected servers is refused and leaves old pass active.
-        assert!(block_on(store.activate_paid_pass_renewal(url)).is_err());
-        assert_eq!(store.relay_key().unwrap().public_key(), old_key);
-        assert_eq!(
-            store.allocation().paid_pass.as_ref().unwrap().identity,
-            old_id
-        );
-
-        let pending_key = store.pending_paid_pass_key().unwrap().public_key();
-        assert_ne!(pending_key, old_key);
-
-        block_on(store.record_pending_pass_host(url, "srv-1")).unwrap();
-        // Reload mid-renewal retains both active pass and recorded progress.
-        let mut reloaded = reopen(&store);
-        assert_eq!(reloaded.relay_key().unwrap().public_key(), old_key);
-        assert!(
-            reloaded
-                .pending_paid_pass()
-                .unwrap()
-                .recorded_machines
-                .contains("srv-1")
-        );
-
-        block_on(reloaded.activate_paid_pass_renewal(url)).unwrap();
-        assert!(reloaded.pending_paid_pass().is_none());
-        assert_eq!(reloaded.relay_key().unwrap().public_key(), pending_key);
-        assert_eq!(reloaded.poc_target("srv-1").unwrap(), &old_target);
-        assert!(reloaded.poc_public_keys("srv-1").is_ok());
-
-        // Reopen after activation and export/restore server list cleanly.
-        let after = reopen(&reloaded);
-        assert_eq!(after.relay_key().unwrap().public_key(), pending_key);
-        let export = after.server_list().unwrap();
-        let words = after.seed().unwrap().phrase();
-        let restored = block_on(crate::store::restore::restore(
-            MemoryStorage::default(),
-            &Fixed,
-            pass(),
-            zeroize::Zeroizing::new(words.as_bytes().to_vec()),
-            export["code"].as_str().unwrap(),
-        ))
-        .unwrap();
-        assert_eq!(restored.relay_key().unwrap().public_key(), pending_key);
-        assert_eq!(restored.poc_target("srv-1").unwrap(), &old_target);
-    }
-
-    #[test]
-    fn domain_rollover_migrates_paid_servers_atomically_and_keeps_old_pass_until_complete() {
-        let old_url = "wss://old-project.example/";
-        let new_url = "wss://new-project.example/";
-        let mut store = ready();
-        block_on(store.reserve_paid_pass(old_url, &terms("Project Relay", 1000, 4))).unwrap();
-        enroll_paid_server(&mut store, "srv-1", old_url, "203.0.113.11");
-        enroll_paid_server(&mut store, "srv-2", old_url, "203.0.113.12");
-
-        let old_key = store.relay_key().unwrap().public_key();
-        let pin_1 = store.poc_target("srv-1").unwrap().pin.clone();
-        let pin_2 = store.poc_target("srv-2").unwrap().pin.clone();
-
-        block_on(store.stage_paid_pass_renewal(new_url, &terms("Project Relay", 1000, 4))).unwrap();
-        let new_key = store.pending_paid_pass_key().unwrap().public_key();
-
-        // Only recording one of two servers still refuses cutover and keeps old relay active.
-        block_on(store.record_pending_pass_host(new_url, "srv-1")).unwrap();
-        assert!(block_on(store.activate_paid_pass_renewal(new_url)).is_err());
-        assert_eq!(store.relay_key().unwrap().public_key(), old_key);
-        assert_eq!(store.poc_target("srv-1").unwrap().relay, old_url);
-        assert_eq!(store.poc_target("srv-2").unwrap().relay, old_url);
-
-        block_on(store.record_pending_pass_host(new_url, "srv-2")).unwrap();
-        block_on(store.activate_paid_pass_renewal(new_url)).unwrap();
-
-        for s in [&store, &reopen(&store)] {
-            assert_eq!(
-                s.allocation().paid_pass.as_ref().unwrap().relay_locator.url,
-                new_url
-            );
-            assert_eq!(s.relay_key().unwrap().public_key(), new_key);
-            assert_eq!(s.poc_target("srv-1").unwrap().relay, new_url);
-            assert_eq!(s.poc_target("srv-1").unwrap().pin, pin_1);
-            assert_eq!(s.poc_target("srv-2").unwrap().relay, new_url);
-            assert_eq!(s.poc_target("srv-2").unwrap().pin, pin_2);
-            assert_eq!(
-                crate::poc::targets::resolve(s, "srv-1").unwrap().0.relay,
-                new_url
-            );
-            assert_eq!(
-                crate::poc::targets::resolve(s, "srv-2").unwrap().0.relay,
-                new_url
-            );
-        }
-    }
-
-    #[test]
-    fn cancelled_or_unpaid_renewal_never_clobbers_active_pass() {
-        let old_url = "wss://relay-a.example/";
-        let new_url = "wss://relay-b.example/";
-        let mut store = ready();
-        block_on(store.reserve_paid_pass(old_url, &terms("Operator A", 1000, 4))).unwrap();
-        enroll_paid_server(&mut store, "srv-1", old_url, "203.0.113.15");
-        let old_key = store.relay_key().unwrap().public_key();
-        let old_id = store
-            .allocation()
-            .paid_pass
-            .as_ref()
-            .unwrap()
-            .identity
-            .clone();
-
-        block_on(store.stage_paid_pass_renewal(new_url, &terms("Operator B", 1500, 4))).unwrap();
-        // Attempting to stage a different renewal while one is pending is refused.
-        assert!(
-            block_on(
-                store.stage_paid_pass_renewal(
-                    "wss://relay-c.example/",
-                    &terms("Operator C", 1500, 4)
-                )
-            )
-            .is_err()
-        );
-
-        block_on(store.cancel_paid_pass_renewal()).unwrap();
-        let reloaded = reopen(&store);
-        assert!(reloaded.pending_paid_pass().is_none());
-        assert_eq!(
-            reloaded.allocation().paid_pass.as_ref().unwrap().identity,
-            old_id
-        );
-        assert_eq!(
-            reloaded
-                .allocation()
-                .paid_pass
-                .as_ref()
-                .unwrap()
-                .relay_locator
-                .url,
-            old_url
-        );
-        assert_eq!(reloaded.relay_key().unwrap().public_key(), old_key);
-        assert_eq!(
-            crate::poc::targets::resolve(&reloaded, "srv-1")
-                .unwrap()
-                .0
-                .relay,
-            old_url
-        );
-
-        // Cancelled pass index remains consumed (tombstone) and next renewal takes index 2.
-        let mut next_store = reloaded;
-        block_on(next_store.stage_paid_pass_renewal(new_url, &terms("Operator B", 1500, 4)))
-            .unwrap();
-        assert_eq!(
-            next_store.pending_paid_pass().unwrap().pass.identity.index,
-            2
-        );
-    }
-}
+mod tests;

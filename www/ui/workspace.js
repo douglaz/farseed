@@ -233,7 +233,8 @@ function setupTheme() {
 // One local vault per origin. Store only display preferences and derived evidence.
 const fleetKey = 'farseed-servers';
 // `exported` holds the server names in the last server list export, or null before the first.
-const emptyFleet = () => ({removed: new Set(), known: new Map(), exported: null});
+// `exportedPass` is the relay pass that export carries; undefined for an export saved before it was kept.
+const emptyFleet = () => ({removed: new Set(), known: new Map(), exported: null, exportedPass: undefined});
 const toolIds = tools.map(tool => tool.id);
 const counts = ['load1', 'cores', 'mem_total', 'mem_available', 'disk_total', 'disk_available', 'uptime_secs'];
 // The latest health reading of a server, as saved: one per server, never a history.
@@ -270,6 +271,7 @@ function readFleet(vault) {
     }
     for (const name of Array.isArray(saved.removed) ? saved.removed : []) if (typeof name === 'string') fleet.removed.add(name);
     if (Array.isArray(saved.exported)) fleet.exported = new Set(saved.exported.filter(name => typeof name === 'string'));
+    if (typeof saved.exported_pass === 'string' || saved.exported_pass === null) fleet.exportedPass = saved.exported_pass;
     for (const [name, entry] of Object.entries(saved.known ?? {})) {
       const proven = toolIds.filter(id => ['service', 'cli', 'failed'].includes(entry?.tools?.[id])).map(id => [id, entry.tools[id]]);
       fleet.known.set(name, {tools: Object.fromEntries(proven),
@@ -287,6 +289,22 @@ const rentSteps = ['rent-server', 'rent-confirm', 'rent-pay', 'ai-credit', 'inst
 // The first-run path ends on the new server's own page, with its live health card.
 const pairSteps = ['pair-connect', 'pair-confirm', 'machine-detail'];
 const waitingStates = ['suspended', 'reconciling'];
+// The relay pass a server list carries. A cutover to a replacement pass makes the last export stale.
+export const passStamp = store => {
+  const config = store?.provider_configuration;
+  return config?.paid_relay ? `${config.paid_relay_index}@${config.paid_relay}` : null;
+};
+// The home reminder to export the server list: a server it lacks, or a relay pass it no longer matches.
+export function exportReminder({exported, exportedPass, names, pass}) {
+  const unlisted = names.filter(name => !exported?.has(name));
+  if (!exported) return unlisted.length ? 'Export your server list. With your 12 recovery words, it brings these servers back if this phone is lost.' : '';
+  const passChanged = exportedPass !== undefined && exportedPass !== pass;
+  if (unlisted.length) {
+    return `Your exported server list does not include ${unlisted.join(', ')}. Export it again so a lost phone does not cost you ${unlisted.length === 1 ? 'that server' : 'those servers'}.`
+      + (passChanged ? ' It also carries your earlier relay pass.' : '');
+  }
+  return passChanged ? 'Your relay pass changed after you exported your server list. Export it again so a restore uses the new pass.' : '';
+}
 export const creditInvoicePending = invoice => Boolean(invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome));
 export const creditUsdPerSat = credit => {
   const rate = credit?.last_topup?.usd / credit?.last_topup?.sat;
@@ -474,7 +492,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (!vault) return false;
     try {
       localStorage.setItem(fleetKey, JSON.stringify({vault, removed: [...fleet.removed], known: Object.fromEntries(fleet.known),
-        ...(fleet.exported && {exported: [...fleet.exported]})}));
+        ...(fleet.exported && {exported: [...fleet.exported]}),
+        ...(fleet.exported && fleet.exportedPass !== undefined && {exported_pass: fleet.exportedPass})}));
       return true;
     } catch { return false; }
   }
@@ -2106,11 +2125,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m10-restored-note').hidden = !restored;
     id('m2-home-machines-card').hidden = !rows.length;
     // The list a restore came from already names its servers.
-    const unlisted = restored || !ready ? [] : targets().map(server => server.machine).filter(name => !fleet.exported?.has(name));
-    id('m10-export-prompt').hidden = !unlisted.length;
-    id('m10-export-prompt').firstElementChild.textContent = !unlisted.length ? ''
-      : fleet.exported ? `Your exported server list does not include ${unlisted.join(', ')}. Export it again so a lost phone does not cost you ${unlisted.length === 1 ? 'that server' : 'those servers'}.`
-        : 'Export your server list. With your 12 recovery words, it brings these servers back if this phone is lost.';
+    const pass = passStamp(report);
+    // An export saved before the pass was kept predates any cutover: it carries the current pass.
+    if (ready && !restored && fleet.exported && fleet.exportedPass === undefined) {
+      fleet.exportedPass = pass;
+      writeFleet();
+    }
+    const reminder = restored || !ready ? ''
+      : exportReminder({exported: fleet.exported, exportedPass: fleet.exportedPass, names: targets().map(server => server.machine), pass});
+    id('m10-export-prompt').hidden = !reminder;
+    id('m10-export-prompt').firstElementChild.textContent = reminder;
   }
 
   function renderDashboard() {
@@ -2990,8 +3014,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       else tau('poc-relay').value = value;
     },
     // The names in the server list just exported: the home prompt compares saved servers with them.
-    exported(names) {
+    exported(names, pass) {
       fleet.exported = new Set(names);
+      fleet.exportedPass = pass ?? null;
       writeFleet();
       refresh();
     },

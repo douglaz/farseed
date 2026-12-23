@@ -67,11 +67,14 @@ pub fn event(bytes: &[u8]) -> Result<Value, String> {
     if object.len() != 2
         || !matches!(
             object.get("journal_version").and_then(Value::as_u64),
-            Some(2 | 4 | 5)
+            Some(2 | 4 | 5 | 6)
         )
         || !object.contains_key("event")
     {
-        return Err("journal requires the closed version-2, version-4 or version-5 wrapper".into());
+        return Err(
+            "journal requires the closed version-2, version-4, version-5 or version-6 wrapper"
+                .into(),
+        );
     }
     Ok(wrapper["event"].clone())
 }
@@ -87,7 +90,7 @@ mod tests {
     #[test]
     fn poc_reader_supported_wrappers_are_closed_and_reject_nested_duplicate_members() {
         let inner = serde_json::json!({"command":{"machine":"fixture","command":"74727565"}});
-        for version in [2, 4, 5] {
+        for version in [2, 4, 5, 6] {
             let wrapper = serde_json::json!({"journal_version":version,"event":inner});
             assert_eq!(
                 event(&serde_json::to_vec(&wrapper).unwrap()).unwrap(),
@@ -98,7 +101,7 @@ mod tests {
             br#"{"command":{"machine":"fixture","command":"74727565"}}"#.as_slice(),
             br#"{"journal_version":1,"event":{}}"#,
             br#"{"journal_version":3,"event":{}}"#,
-            br#"{"journal_version":6,"event":{}}"#,
+            br#"{"journal_version":7,"event":{}}"#,
             br#"{"journal_version":73,"event":{}}"#,
             br#"{"journal_version":2}"#,
             br#"{"journal_version":2,"event":{},"extra":true}"#,

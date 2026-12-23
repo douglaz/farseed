@@ -1042,7 +1042,8 @@ impl<S: Storage> Store<S> {
         let event = Event::Poc(record.clone());
         self.poc_safe_with(&event, report.as_deref_mut())?;
         let encoded = Zeroizing::new(
-            serde_json::to_vec(&journal(&event)).map_err(|_| crate::poc::wait::TASK_ENCODING)?,
+            serde_json::to_vec(&super::journal::versioned(&event))
+                .map_err(|_| crate::poc::wait::TASK_ENCODING)?,
         );
         let safe = if let Some(report) = report {
             report.check(|held| crate::redaction::redact(&encoded, &[], held))

@@ -25,8 +25,35 @@ route for the relay host, which it cannot manage itself.
    The relay holds the pass. Losing its records cannot be repaired with the words.
 
 A vault currently supports one relay identity. Use a fresh vault for a first paid
-purchase. Switching a paid pass to another operator, renewing it, and replacing
-an exhausted or revoked pass in the same vault are unavailable.
+purchase.
+
+## Renew or replace a pass
+
+The home screen checks the saved pass on its own, whatever relay the order review shows.
+It warns a week before the pass expires, and when it is out of destination slots,
+expired or revoked. **Renew pass** buys a replacement pass under a new key while the
+saved pass keeps working:
+
+1. Review the replacement offer. It names the operator and origin, states what the
+   operator sees, and lists the servers it will register. Approve them, then buy the
+   pass. A pass bought directly renews at the same relay. Only a pass bought through
+   the project route rolls over to a new project relay address in a newer build.
+2. Pay the invoice in your wallet. Once the relay issues it, the renewal stays saved
+   until the relay reports the pass paid or the invoice expired unpaid. Cancel is
+   offered before the invoice exists and after it expires unpaid, never in between.
+3. Farseed registers each server at its current address on the replacement pass. A
+   server added after the purchase needs its own approval. A server re-paired since
+   its registration is registered again.
+4. The switch happens only after the relay reports the replacement active, just
+   then, and every server still matches the address it was registered at. Every
+   server moves to the new key and relay in one step.
+
+Export a fresh server list after the switch. The old list carries the old pass, which
+stops working when it expires. The home screen asks for the new export until you make it.
+
+A server enrolled by hand on your own relay also uses the vault's relay key. Renewal
+would change that key, so it is refused while such a server is saved. Remove or
+re-pair that server first.
 
 ## Build with a fixed publisher relay
 

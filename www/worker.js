@@ -3,7 +3,7 @@
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
 import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details, check_page_aggregate } from './pkg/tau_web.js';
 import { credit_request, leftover_read } from './pkg/tau_web.js';
-import { relay_pass_request, relay_pass_reply, deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
+import { relay_pass_request, relay_pass_reply, relay_pass_settle, deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
 import { poc_held, poc_devices, poc_pairing_keys, poc_trial } from './pkg/tau_web.js';
@@ -518,7 +518,7 @@ onmessage = async ({ data: envelope }) => {
       const prepared = JSON.parse(await relay_pass_request(JSON.stringify(request)));
       if (prepared.local) {
         if (current()) await reportStore(await open(), generation, '', 'machine');
-        reply({status: request.op === 'activate' ? 'activated' : request.op === 'cancel_renewal' ? 'cancelled' : 'recorded'});
+        reply({status: prepared.local});
         return;
       }
       const {body, terms} = prepared;
@@ -535,13 +535,15 @@ onmessage = async ({ data: envelope }) => {
       while (current()) {
         const {done, value} = await reader.read();
         if (done) {
-          const result = JSON.parse(relay_pass_reply(request.op, response.status, text + decoder.decode()));
+          const replyText = text + decoder.decode();
+          // A replacement pass's evidence is journaled by the vault from the reply it validates,
+          // before the page can show or act on it.
+          const result = JSON.parse(request.renewal
+            ? await relay_pass_settle(JSON.stringify(request), body || '', response.status, replyText)
+            : relay_pass_reply(request.op, response.status, replyText));
           if (result.invoice && (!terms || Object.keys(terms).some(k => terms[k] !== result.terms[k])))
             throw Error();
-          if (request.renewal && request.op === 'record' && result.status === 'recorded') {
-            await relay_pass_request(JSON.stringify({url: request.url, op: 'confirm_record', machine: request.machine, renewal: true}));
-            if (current()) await reportStore(await open(), generation, '', 'machine');
-          }
+          if (request.renewal && body && current()) await reportStore(await open(), generation, '', 'machine');
           reply(result);
           return;
         }

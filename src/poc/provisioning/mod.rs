@@ -864,10 +864,23 @@ pub(crate) fn parse_relay_pass_reply(
             }
             let payment = serde_json::json!({"id": v["id"], "data": {"lightning": v["invoice"]}});
             let invoice = lnvps::lightning_invoice_terms(&payment).ok_or(bad)?;
-            if invoice.expires <= now_secs || invoice.amount_millisats != terms.price_sat * 1000 {
+            if invoice.amount_millisats != terms.price_sat * 1000 {
                 return Err(bad);
             }
-            Ok(serde_json::json!({"status": state, "terms": terms, "invoice": v["invoice"]}))
+            if invoice.expires <= now_secs {
+                // Still unpaid well past its expiry, the invoice can no longer settle.
+                let lapsed = crate::store::paid_pass::INVOICE_LAPSE_SECS;
+                if invoice.expires.saturating_add(lapsed) <= now_secs {
+                    return Ok(serde_json::json!({"status": "lapsed"}));
+                }
+                return Err(bad);
+            }
+            Ok(serde_json::json!({
+                "status": state,
+                "terms": terms,
+                "invoice": v["invoice"],
+                "invoice_expires": invoice.expires
+            }))
         }
         ("status" | "buy", 200, "active")
             if v["expires"].as_u64().is_some_and(|t| t > now_secs) =>

@@ -12,7 +12,7 @@ it knows refuses it with a plain message and changes nothing.
 | Format | Where it lives | 1.0 | Rule |
 | --- | --- | --- | --- |
 | Vault envelope | `envelope.json` in the browser's private storage | version 1: purpose `local`, PBKDF2-SHA256 with 600,000 iterations, AES-256-GCM wrapped data key | A later envelope version is refused before the passphrase is tried. |
-| Vault journal | numbered records beside the envelope, each AES-256-GCM sealed and chained to the one before | journal format 5 written; formats 2, 4 and 5 read | A record in a later format stops the unlock with "This vault was saved by a newer version of Farseed" and "Data was left unchanged". A change an earlier 1.x build cannot read raises the format. |
+| Vault journal | numbered records beside the envelope, each AES-256-GCM sealed and chained to the one before | journal format 5 written; formats 2, 4 and 5 read | A record in a later format stops the unlock with "This vault was saved by a newer version of Farseed" and "Data was left unchanged". A change an earlier 1.x build cannot read raises the format. Format 6 carries relay pass renewal records and the unpaid-order stop. Only those records are written as format 6, so a vault that never used them stays readable by 1.0. |
 | Pairing code | pasted or scanned when you pair a server | `farseed-pair-v1:` and `farseed-pair-v2:` | Both stay accepted for all of 1.x. |
 | Server list export | `farseed-servers-v1:` text | v1 | Restore checks it against the vault's seed and refuses another vault's list. |
 | Device access request | `farseed-access-v1:` text | v1 | Read by the device that authorizes the new one. |

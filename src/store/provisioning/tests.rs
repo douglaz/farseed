@@ -7565,8 +7565,15 @@ fn paid_pass_domain_rollover_refuses_activation_during_open_purchase_and_allows_
     ))
     .unwrap();
     // Staging is fine, but activating while an unfinished purchase is open must be refused.
-    block_on(s.stage_paid_pass_renewal(new_url, &terms)).unwrap();
-    assert!(block_on(s.activate_paid_pass_renewal(new_url)).is_err());
+    let now = 1_800_000_000;
+    block_on(s.stage_paid_pass_renewal(
+        new_url,
+        &terms,
+        crate::store::paid_pass::Route::Publisher,
+        Default::default(),
+    ))
+    .unwrap();
+    assert!(block_on(s.activate_paid_pass_renewal(new_url, now + 3600, now)).is_err());
 
     // Complete the purchase through handoff.
     let _ = block_on(s.procurement_resume(&mut api, false));
@@ -7581,10 +7588,31 @@ fn paid_pass_domain_rollover_refuses_activation_during_open_purchase_and_allows_
         .unwrap()
         .to_string();
 
-    // Now record the handed-off server on the replacement pass and activate rollover.
-    block_on(s.record_pending_pass_host(new_url, &machine)).unwrap();
-    block_on(s.activate_paid_pass_renewal(new_url)).unwrap();
+    assert_eq!(s.procurement_current_view()["relay"], old_url);
+    assert!(s.procurement_current_view().get("relay_recorded").is_none());
+
+    // The server handed over after the replacement was bought needs its own approval, then a
+    // registration at its current address, before the rollover activates.
+    let host = s.poc_target(&machine).unwrap().host.clone();
+    assert!(block_on(s.record_pending_pass_host(new_url, &machine, &host)).is_err());
+    block_on(s.approve_pending_pass_hosts(new_url, [machine.clone()].into())).unwrap();
+    block_on(s.record_pending_pass_host(new_url, &machine, &host)).unwrap();
+    block_on(s.activate_paid_pass_renewal(new_url, now + 3600, now)).unwrap();
     assert_eq!(s.poc_target(&machine).unwrap().relay, new_url);
+    // The purchase keeps what it handed over; the live handover follows the cutover and its
+    // durable registration, also after a reload.
+    for view in [
+        s.procurement_current_view(),
+        reopen(&s).procurement_current_view(),
+    ] {
+        assert_eq!(view["phase"], "handed_off");
+        assert_eq!(view["relay"], new_url);
+        assert_eq!(view["target"]["relay"], new_url);
+        assert_eq!(view["target"]["host"], host.as_str());
+        assert_eq!(view["purchased_relay"], old_url);
+        assert_eq!(view["purchased_target"]["relay"], old_url);
+        assert_eq!(view["relay_recorded"], true);
+    }
     assert!(
         s.procurement_can_start(),
         "subsequent purchases remain allowed after domain rollover"

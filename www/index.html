@@ -163,6 +163,8 @@
 <button type="button" id="tau-pass-renew" hidden>Renew pass</button>
 <div id="tau-pass-renewal" hidden>
 <p id="tau-pass-renewal-text" role="status"></p>
+<p id="tau-pass-renewal-disclosure" hidden></p>
+<p id="tau-pass-renewal-approval" hidden><label><input id="tau-pass-renewal-approve" type="checkbox">I approve this operator and relay address, which will see which key reaches these servers and when, and registering the servers named above on the replacement pass.</label></p>
 <button type="button" id="tau-pass-renewal-buy" hidden>Buy replacement pass</button>
 <a id="tau-pass-renewal-wallet" hidden>Pay replacement relay invoice in Lightning wallet</a>
 <button type="button" id="tau-pass-renewal-retry" hidden>Retry renewal step</button>
@@ -313,7 +315,6 @@
 <p id="tau-provider-entered-note" hidden>This provider account may use its saved payment method or credit automatically.</p>
 <div id="tau-provider-stop-notice" hidden></div>
 <button id="tau-provider-stop" type="button" hidden>Stop this purchase</button>
-<p id="tau-provider-delivery-summary" class="hint" role="status" hidden></p>
 <div id="tau-provider-progress" class="step" aria-live="polite"></div>
 <div id="m10-purchase-exit" class="step" hidden>
 <p>The provider holds your payment and the server. Send them these details to keep the server or ask for a refund, then archive this purchase so you can start another.</p>
@@ -330,7 +331,8 @@
 </div>
 </div>
 <button id="tau-provider-cancel-unpaid" type="button" data-on="rent-pay rent-confirm" hidden>Cancel unpaid order</button>
-<div id="tau-pass-handover-box" data-on="rent-pay installing">
+<p id="tau-provider-delivery-summary" class="hint" role="status" data-on="rent-confirm rent-pay ai-credit installing" hidden></p>
+<div id="tau-pass-handover-box" data-on="rent-pay ai-credit installing">
 <p id="tau-pass-progress" role="status"></p>
 <button id="tau-pass-handover-retry" type="button" hidden>Retry handover</button>
 </div>
