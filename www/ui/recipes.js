@@ -513,7 +513,6 @@ export function guidedStepStates({connected, hasTarget, problem, showRestore, re
 }
 
 const rollbackLabels = {
-  held: ['Rollback held', 'rec'],
   pending: ['Rolling back…', 'rec'],
   verified: ['Rolled back · verified', 'ok'],
   partial: ['Rollback partial', 'warn'],
@@ -525,7 +524,6 @@ const rollbackLabels = {
   recommend: ['Action recommended', 'warn'],
 };
 const rollbackTexts = {
-  held: 'Held — sends when you are back online.',
   pending: 'Checking what the last step did on the server…',
   interrupted: 'A rollback was interrupted before it finished. Finish it to leave the server in a known state.',
   unknown: 'The rollback’s result is unknown. Check the server’s health, then roll back again if needed.',
@@ -573,21 +571,22 @@ export function rollbackState(view, request, fresh = true, handled) {
   if (!current) return;
   const {state, point, detail, offer} = current;
   const [label, tone] = rollbackLabels[state];
-  const blocked = interrupted || ['pending', 'held', 'unknown'].includes(request?.state);
+  const blocked = interrupted || state === 'pending';
+  const wait = view?.unsettled ? 'Waiting for the last step to finish.' : view?.relist ? 'Waiting for the restore point list to refresh.' : undefined;
   const prior = warning && !marked && current !== result;
   const text = [current.text ?? rollbackTexts[state], detail,
     interrupted && request && state !== 'pending' && rollbackTexts.interrupted,
     prior && `Last recorded result — ${result.text}`,
-    warning && !marked && !blocked && 'Fix the problem with the usual actions or roll back again, then mark this result as handled.'].filter(Boolean).join(' ');
+    warning && !marked && !blocked && (wait || 'Fix the problem with the usual actions or roll back again, then mark this result as handled.')].filter(Boolean).join(' ');
   return {state, point: interrupted && state !== 'pending' ? interrupted.point : point, label, tone, text, offer,
-    mark: warning && !marked && !blocked && fresh ? view.rollback_at : undefined};
+    mark: warning && !marked && !blocked && !wait && fresh ? view.rollback_at : undefined};
 }
 const offered = ['recommend', 'interrupted', 'incomplete', 'refused', 'not_run', 'unknown'];
 
 // The one-tap rollback card. `rollback` is the server's `rollbackState`. Every rollback names a
 // recorded point: the latest rollback's own point, or the point the run's guided goal is bound to.
 // No other point is ever offered in its place.
-export function rollbackAssessment({task, session, pointsView, rollback, health, checksPassed}) {
+export function rollbackAssessment({task, session, pointsView, readingPoints, rollback, health, checksPassed}) {
   const goal = session?.goal?.text ?? task?.goal;
   const boundName = guidedGoalPoint(goal);
   const loaded = Boolean(pointsView) && pointsView.known !== false;
@@ -611,7 +610,7 @@ export function rollbackAssessment({task, session, pointsView, rollback, health,
   const point = name ? verified.find(item => item.name === name) : undefined;
   const stamp = restoreStamp(point?.created_utc);
   const unavailable = offered.includes(state) && !point
-    ? (!loaded ? 'Reading this server’s restore points…'
+    ? (!loaded ? readingPoints ? 'Reading this server’s restore points…' : 'This server’s restore points could not be read.'
       : `Restore point ${name ?? 'for this run'} is not on this server as a point this phone saved and verified, so one-tap rollback is not available. Use Fix a problem instead.`)
     : undefined;
   const action = offered.includes(state) && point ? {

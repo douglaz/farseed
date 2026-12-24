@@ -521,7 +521,6 @@ const releaseHeld = () => {
   for (const item of heldItems) {
     if (heldReleasing.has(item.id)) continue;
     heldReleasing.add(item.id);
-    if (item.rollback) workspace.releasing(item);
     worker.postMessage({held: {ask: {kind: 'release', id: item.id}}});
   }
 };
@@ -531,14 +530,12 @@ const renderHeld = items => {
   heldItems = Array.isArray(items) ? items.filter(item => typeof item?.id === 'string') : [];
   for (const item of before) {
     if (heldItems.some(held => held.id === item.id)) continue;
-    const released = heldReleasing.delete(item.id);
-    if (item.kind === 'step') workspace.heldSettled(item.machine, released && item.rollback);
+    heldReleasing.delete(item.id);
+    if (item.kind === 'step') workspace.heldSettled(item.machine);
   }
   const list = document.getElementById('m12-held');
-  releaseHeld();
-  const queued = heldItems.filter(item => !item.rollback || !heldReleasing.has(item.id));
-  list.hidden = !queued.length;
-  list.replaceChildren(...queued.map(item => {
+  list.hidden = !heldItems.length;
+  list.replaceChildren(...heldItems.map(item => {
     const row = document.createElement('div');
     row.className = 'held-item';
     row.dataset.held = item.id;
@@ -553,6 +550,7 @@ const renderHeld = items => {
     row.append(text, cancel);
     return row;
   }));
+  releaseHeld();
 };
 const render = (store, forceRender = false) => {
   let report;
@@ -5233,7 +5231,6 @@ $('poc-target-form').addEventListener('submit', event => {
   workspace.connect();
 });
 const workspace = createWorkspace({
-  heldReleasing,
   refresh: () => render(taskDetailsStore ?? {state: 'starting'}, true),
   newestFirst: newerTaskFirst,
   checksPassed: deliveryTaskChecksPassed,
@@ -5615,11 +5612,8 @@ document.addEventListener('resume', () => {
 addEventListener('pagehide', lock);
 addEventListener('online', updateTaskPresence);
 addEventListener('offline', updateTaskPresence);
-addEventListener('online', () => { renderOffline(); renderHeld(heldItems); workspace.render(); });
-addEventListener('offline', () => {
-  renderOffline();
-  for (const item of heldItems) if (!item.rollback) heldReleasing.delete(item.id);
-});
+addEventListener('online', () => { renderOffline(); releaseHeld(); });
+addEventListener('offline', () => { renderOffline(); heldReleasing.clear(); });
 renderOffline();
 addEventListener('pageshow', (event) => {
   if (event.persisted) lock();

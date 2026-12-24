@@ -807,7 +807,7 @@ fn rollback_order_and_answers_survive_reopen_and_short_reports() {
         step: Box::new(next.clone()),
     };
     let id = block_on(store.hold(tap)).unwrap();
-    assert_eq!(reopen(&store).unwrap().held_view()[0]["rollback"], name(1));
+    assert_eq!(reopen(&store).unwrap().held_view()[0]["kind"], "step");
     block_on(store.hold_cancel(&id)).unwrap();
     assert_eq!(journaled(&store)["rollback_at"], first["rollback_at"]);
     let opened = block_on(store.step_open(A, next)).unwrap();

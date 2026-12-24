@@ -299,7 +299,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, openFold, defaultRelay, endSession, post, heldReleasing}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, openFold, defaultRelay, endSession, post}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -516,12 +516,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function rollbackNow(name) {
     const view = points.get(name);
     const saved = known(name);
-    const held = report.held?.find(item => item.machine === name && item.rollback && !heldReleasing.has(item.id));
-    const live = rollbackRequests.get(name);
-    const request = held && live?.state !== 'pending' ? {point: held.rollback, state: 'held'} : live;
     return rollbackState(view ?? {rollback: saved.warning, rollback_at: saved.handled,
-      interrupted: saved.interrupted, unsettled_rollback: saved.unsettled_rollback}, request,
-      Number.isSafeInteger(view?.rollback_at) && view.rollback_at > 0 && freshPoints(name), saved.handled);
+      interrupted: saved.interrupted, unsettled_rollback: saved.unsettled_rollback}, rollbackRequests.get(name),
+      Number.isSafeInteger(view?.rollback_at) && view.rollback_at > 0 && freshPoints(name) && !waiting(), saved.handled);
   }
 
   function markButton(parent, name, at) {
@@ -535,7 +532,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (!ready || vault !== owner || name !== machine || rollbackNow(name)?.mark !== at) return;
       known(name).handled = at;
       rollbackRequests.delete(name);
-      writeFleet();
+      resetHealth(name);
       render();
     });
   }
@@ -1153,8 +1150,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       }
       return;
     }
-    // Once the report arrives, the vault's queue also covers cancellation and reload.
-    for (const [name, request] of rollbackRequests) if (request.state === 'held') rollbackRequests.delete(name);
     remember();
     if (pendingRoute && target(pendingRoute.name)) pendingRoute = undefined;
 
@@ -1353,6 +1348,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     for (const name of names) if (readable(name) && !checking(name) && !stepOpen(name)) healthQueue.push(name);
     pumpHealth();
   }
+  function resetHealth(name) {
+    // A read already in flight still owns the connection, but its answer is too old.
+    for (const item of healthRequests.values()) if (item.machine === name) item.obsolete = true;
+    known(name).health = undefined;
+    attempted.delete(name);
+    writeFleet();
+  }
   function receiveHealth(data) {
     const asked = healthRequests.get(data.request);
     if (!asked || !ready) return;
@@ -1366,7 +1368,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       }
     } else {
       const reading = savedReading(data.health);
-      if (reading && target(asked.machine)) {
+      if (reading && !asked.obsolete && target(asked.machine)) {
         fleet.known.set(asked.machine, {...known(asked.machine), health: reading});
         writeFleet();
       }
@@ -1691,7 +1693,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   // Restore points. Every step that changes a server is shown first on an approval card, runs
   // as a fixed step with no AI request, and its result comes back from the vault's own record.
   const provenIds = name => Object.keys(known(name).tools);
-  const pointsAsked = name => [...pointRequests.values()].some(item => item.machine === name);
+  const pointsAsked = (name, kind) => [...pointRequests.values()].some(item => item.machine === name && (!kind || item.kind === kind));
   const pointsBusy = name => [...pointRequests.values()].some(item => item.machine === name && item.kind !== 'view');
   // A server takes one fixed session at a time: a step waits for a health or log read that is
   // on its way, and health reads wait for a step.
@@ -1791,8 +1793,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       const result = stepResult(data.outcome);
       if (request && kind === 'refused') {
         rollbackRequests.set(name, {...request, state: 'refused', detail: result[2], offer: result[3]});
-      } else if (kind === 'restored') checkHealth([name]);
-      else if (!request && kind !== 'listed') pointResults.set(name, result);
+      } else if (!request && kind !== 'restored' && kind !== 'listed') pointResults.set(name, result);
       else if (pointResults.get(name)?.[0] === '') pointResults.delete(name);
       if (!running) return;
       if (running.kind === 'snapshot' && kind === 'saved' && data.outcome.verified) {
@@ -1842,19 +1843,22 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (view && view.position < before?.position) {
       if (asked.kind === 'run' && request && (data.outcome?.kind === 'refused' || data.settled === 'not_run')) settlePoints(name, data, request);
       else if (approval?.run === data.request || approval?.request === data.request) closeApproval();
+      if (sent?.request === data.request && rollbackRequests.get(name)?.state === 'pending') askPoints(name, {kind: 'view'});
       pumpPoints();
       render();
       return;
     }
     if (view) {
-      if (view.rollback_at > (before?.rollback_at ?? 0)) pointResults.delete(name);
+      if (view.rollback_at > (before?.rollback_at ?? 0)) {
+        pointResults.delete(name);
+        resetHealth(name);
+      }
       points.set(name, view);
       if (stale(name)) viewMissing.add(name);
       else viewMissing.delete(name);
-      if (['pending', 'unknown'].includes(sent?.state) && view.rollback_at > sent.after) rollbackRequests.delete(name);
-      else if (sent?.state === 'pending' && !pointRequests.has(sent.request) && !view.unsettled_rollback &&
-          (!sent.released || asked.sent - sent.released >= 400000)) {
-        rollbackRequests.set(name, {...sent, state: 'unknown'});
+      if (sent?.state === 'pending' && view.rollback_at > sent.after) rollbackRequests.delete(name);
+      else if (sent?.state === 'pending' && !pointRequests.has(sent.request) && freshPoints(name) && !view.unsettled_rollback) {
+        rollbackRequests.set(name, {...sent, state: 'not_run', text: 'The vault has no new result. The rollback did not run or was refused.'});
       }
       remember();
     } else if (asked.kind !== 'preview') viewMissing.add(name);
@@ -1878,7 +1882,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (Math.abs(now - item.sent) <= (['view', 'preview'].includes(item.kind) ? 30000 : 400000)) continue;
       pointRequests.delete(request);
       if ((approval?.state === 'preview' && approval.request === request) || (approval?.state === 'running' && approval.run === request)) {
-        failApproval('No answer yet. The step is checked again when this server is read.');
+        if (approval.run === request && approval.kind === 'restore') closeApproval();
+        else failApproval('No answer yet. The step is checked again when this server is read.');
       }
       if (item.kind === 'view') {
         viewMissing.add(item.machine);
@@ -1886,11 +1891,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       } else if (ready && target(item.machine)) askPoints(item.machine, {kind: 'view'});
     }
     // Reading the vault uses no server connection, even while work is open.
-    const late = new Set(statusNames(view).filter(name => viewMissing.has(name)));
-    for (const [name, sent] of rollbackRequests) {
-      if (sent.released && now - sent.released >= 400000) late.add(name);
-    }
-    if (late.size && Math.abs(now - lastReread) >= 15000) {
+    const late = statusNames(view).filter(name => viewMissing.has(name));
+    if (late.length && Math.abs(now - lastReread) >= 15000) {
       lastReread = now;
       for (const name of late) if (!expired.has(name) && !pointsAsked(name)) askPoints(name, {kind: 'view'});
     }
@@ -1918,15 +1920,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   });
   id('m11-approve-yes').addEventListener('click', () => {
     if (approval?.state !== 'ready' || !readable(approval.machine) || (approval.mandatoryRestore && !approval.consent)) return;
+    if (approval.kind === 'restore' && !navigator.onLine) return;
     rollbackRequests.delete(approval.machine);
     if (!navigator.onLine) {
-      if (approval.kind === 'restore') rollbackRequests.set(approval.machine, {
-        point: approval.name, state: 'held',
-      });
       // Held in the vault and sent once on return; the server's list is read again then.
       post?.({held: {ask: {kind: 'hold', tap: {kind: 'step', machine: approval.machine, step: approval.step}}}});
-      if (approval.kind === 'restore') pointResults.delete(approval.machine);
-      else pointResults.set(approval.machine, ['', 'warn', 'Held — sends when you are back online.']);
+      pointResults.set(approval.machine, ['', 'warn', 'Held — sends when you are back online.']);
       closeApproval();
       render();
       return;
@@ -1961,9 +1960,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function serverStatus(name) {
     const health = healthView(name);
     const status = healthStatus(savedStatus(name), health);
-    if (known(name).handled && health.kind === 'none' && status[0] === 'Healthy') return ['Health not checked', 'rec'];
+    if (points.get(name)?.rollback_at && health.kind === 'none' && status[1] === 'ok') return ['Health not checked', 'rec'];
     if (status[0] !== 'Healthy' || freshPoints(name)) return status;
-    return [...pointRequests.values()].some(item => item.machine === name && item.kind === 'view')
+    return pointsAsked(name, 'view')
       ? ['Checking…', 'rec'] : ['Could not read status', 'warn'];
   }
   // The servers whose status the screen shows: the list, and the switcher on a server's page.
@@ -2317,6 +2316,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       task,
       session,
       pointsView: saved,
+      readingPoints: pointsAsked(machine, 'view') || pointsAsked(machine, 'list'),
       rollback: rollbackNow(machine),
       health: healthView(machine),
       checksPassed,
@@ -2498,7 +2498,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const last = saved?.rollback;
     const undo = id('m11-points-undo');
     undo.hidden = !(fresh && !saved.answered && !saved.interrupted && !saved.unsettled_rollback &&
-      !['pending', 'unknown', 'held'].includes(rollback?.state) && ['verified', 'partial'].includes(last?.verdict?.kind) && rows.some(point => point.name === last.safety && point.verified));
+      rollback?.state !== 'pending' && ['verified', 'partial'].includes(last?.verdict?.kind) && rows.some(point => point.name === last.safety && point.verified));
     undo.disabled = stop;
     const finish = id('m11-points-finish');
     finish.hidden = !saved?.interrupted;
@@ -2509,6 +2509,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m11-points-refresh').disabled = stop;
   }
 
+  addEventListener('online', renderApproval);
+  addEventListener('offline', renderApproval);
   function renderApproval() {
     if (approval && approval.state !== 'running' && (!ready || approval.machine !== machine || !['machine-detail', 'installing', 'ready'].includes(view))) approval = undefined;
     if (!approval) {
@@ -2525,7 +2527,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       lines.replaceChildren();
       for (const line of approval.lines ?? []) appendText(lines, 'li', line);
     }
-    id('m11-approve-state').textContent = state === 'preview' ? 'Preparing the step…'
+    const offline = kind === 'restore' && !navigator.onLine;
+    id('m11-approve-state').textContent = state === 'ready' && offline ? 'A rollback needs a connection because the server may change before you reconnect.'
+      : state === 'preview' ? 'Preparing the step…'
       : state === 'ready' ? `${mandatoryRestore ? 'This copy stays on this server and can include sign-in tokens, API keys and .env files kept in these folders. Rolling back to it later puts the covered settings and units back; it does not uninstall tools that were new. ' : then ? 'If the next change goes wrong, one tap brings this state back. ' : ''}Free: no AI request and no sats.`
       : state === 'running' ? (kind === 'snapshot' ? 'Saving on the server…' : kind === 'restore' ? 'Rolling back on the server. This can take a minute…' : 'Deleting on the server…')
       : approval.error ?? '';
@@ -2533,7 +2537,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     yes.textContent = kind === 'snapshot' ? (then || mandatoryRestore ? 'Save and continue' : 'Save restore point')
       : kind === 'restore' ? (undo ? 'Undo rollback now' : 'Roll back now') : 'Delete old restore points';
     yes.hidden = state === 'failed';
-    yes.disabled = state !== 'ready';
+    yes.disabled = state !== 'ready' || offline;
     const skip = id('m11-approve-skip');
     skip.hidden = !then || Boolean(mandatoryRestore);
     skip.disabled = state === 'running';
@@ -2890,7 +2894,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       homeChecked = true;
       checkHealth(targets().map(server => server.machine));
     }
-    if (screen === 'machine-detail' && navigator.onLine && document.visibilityState === 'visible' && readable(machine) && due(machine)) autoCheck([machine]);
+    if (ready && navigator.onLine && document.visibilityState === 'visible') autoCheck(statusNames(screen).filter(name =>
+      (screen === 'machine-detail' && name === machine && due(name)) || (points.get(name)?.rollback_at && !known(name).health)));
     // What the vault already knows of the restore points of the servers on this screen: nothing is
     // sent to a server. A read that failed is asked for again by the timer.
     for (const name of ready ? statusNames(screen) : []) {
@@ -2941,15 +2946,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   return {
     sync, render, workOutcome, receiveHealth, receivePoints, receiveDevices, workerChanged, tick: tickHealth,
     // A held step was sent or cancelled: the server's restore points are shown from the vault again.
-    releasing: item => {
-      rollbackRequests.set(item.machine, {state: 'pending', point: item.rollback, released: Date.now(),
-        after: Math.max(points.get(item.machine)?.position ?? 0, report.journal_position ?? 0)});
-    },
-    heldSettled: (name, released) => {
-      if (ready && released) {
-        if (rollbackRequests.get(name)?.released) rollbackRequests.delete(name);
-        viewMissing.add(name);
-      }
+    heldSettled: name => {
       if (pointResults.get(name)?.[2] === 'Held — sends when you are back online.') pointResults.delete(name);
       if (ready && target(name)) askPoints(name, {kind: 'view'});
     },
