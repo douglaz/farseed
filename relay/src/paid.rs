@@ -14,7 +14,8 @@ use crate::{
 pub(crate) use ledger::command as admin_command;
 pub(crate) use limits::Guest;
 use lnd::{InvoiceError, Invoices, Lnd};
-use policy::{Pace, timing};
+use policy::Pace;
+pub(crate) use policy::timing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -27,10 +28,6 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 pub(crate) use tunnel::transport;
-
-pub(crate) fn handshake_timeout() -> std::time::Duration {
-    timing().handshake_timeout
-}
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,8 +177,8 @@ pub struct Paid<B = Lnd> {
     config: Settings,
     invoices: B,
     state: Mutex<State>,
-    node: watch::Sender<(NodeState, u64)>,
-    limits: limits::Limits,
+    node: watch::Sender<NodeState>,
+    pub(crate) limits: limits::Limits,
     operations: operations::Operations,
     directory: File,
 }
@@ -192,30 +189,14 @@ impl Paid {
     }
 }
 impl<B: Invoices> Paid<B> {
-    pub(crate) async fn expire_visitor_limits(&self) {
-        self.limits.expire().await;
-    }
     fn load(config: &Settings, invoices: B) -> Result<Self, ()> {
         let dir = &config.state_dir;
         let lock = File::open(dir).map_err(|_| ())?;
         lock.try_lock().map_err(|_| ())?;
-        let path = dir.join("passes.json");
-        let restart = path.try_exists().map_err(|_| ())?;
-        let book: Book = if restart {
-            serde_json::from_reader(crate::config::owner_only(&path).map_err(|_| ())?)
-                .map_err(|_| ())?
-        } else {
-            HashMap::new()
-        };
-        let read = |name: &str| {
-            let path = dir.join(name);
-            if !path.try_exists().map_err(|_| ())? {
-                return Ok(BTreeSet::new());
-            }
-            serde_json::from_reader(crate::config::owner_only(&path).map_err(|_| ())?)
-                .map_err(|_| ())
-        };
-        let blocked: BTreeSet<String> = read("blocked.json")?;
+        let saved = ledger::load::<Book>(dir.join("passes.json"))?;
+        let restart = saved.is_some();
+        let book = saved.unwrap_or_default();
+        let blocked: BTreeSet<String> = ledger::load(dir.join("blocked.json"))?.unwrap_or_default();
         if blocked.iter().any(|host| !policy::canonical(host)) {
             return Err(());
         }
@@ -237,12 +218,12 @@ impl<B: Invoices> Paid<B> {
                 book,
                 durable: true,
                 issuing: BTreeSet::new(),
-                missing: read("missing.json")?,
+                missing: ledger::load(dir.join("missing.json"))?.unwrap_or_default(),
                 blocked,
                 pace: Pace::new(restart),
                 changes: watch::channel(()).0,
             }),
-            node: watch::channel((NodeState::Checking, 0)).0,
+            node: watch::channel(NodeState::Checking).0,
             limits: limits::Limits::new(),
             operations: operations::Operations::default(),
             directory: lock,
@@ -287,39 +268,36 @@ impl<B: Invoices> Paid<B> {
     }
     fn invoice_result<T>(&self, result: Result<T, InvoiceError>) -> Result<T, ()> {
         result.map_err(|err| {
-            // Serialize a wrong-node decision with crediting and quote publication.
+            let node = match err {
+                InvoiceError::WrongNode => NodeState::WrongNode,
+                InvoiceError::Unavailable => NodeState::Unavailable,
+                _ => return,
+            };
             let state = self.state.lock().unwrap();
-            self.node.send_modify(|(node, revision)| {
-                if *node != NodeState::WrongNode {
-                    *node = match err {
-                        InvoiceError::WrongNode => NodeState::WrongNode,
-                        InvoiceError::Unavailable => NodeState::Unavailable,
-                        _ => return,
-                    };
-                    *revision = revision.wrapping_add(1);
+            if !self.wrong_node() {
+                self.node.send_replace(node);
+                if node == NodeState::WrongNode {
+                    state.changes.send_replace(());
                 }
-            });
-            if err == InvoiceError::WrongNode {
-                state.changes.send_replace(());
             }
         })
     }
 
     pub fn wrong_node(&self) -> bool {
-        self.node.borrow().0 == NodeState::WrongNode
+        *self.node.borrow() == NodeState::WrongNode
     }
 
     pub async fn wait_for_wrong_node(&self) {
         let _ = self
             .node
             .subscribe()
-            .wait_for(|(node, _)| *node == NodeState::WrongNode)
+            .wait_for(|n| *n == NodeState::WrongNode)
             .await;
     }
 
     async fn reconcile_once(&self) -> Result<(), ()> {
-        let (node, revision) = *self.node.borrow();
-        if node == NodeState::WrongNode {
+        let observed = self.node.subscribe();
+        if self.wrong_node() {
             return Err(());
         }
         self.invoice_result(self.invoices.verify().await)?;
@@ -333,17 +311,17 @@ impl<B: Invoices> Paid<B> {
         };
         for (key, invoice) in pending {
             let _ = self.settle(&key, &invoice).await;
-            if self.node.borrow().1 != revision {
+            if self.wrong_node() {
                 return Err(());
             }
         }
-        // A newer connection or identity failure wins over this sweep.
-        self.node.send_modify(|(node, version)| {
-            if *version == revision {
-                *node = NodeState::Ready;
-            }
-        });
-        (self.node.borrow().1 == revision).then_some(()).ok_or(())
+        // Serialize with failures. A newer node error wins over this sweep.
+        let _state = self.state.lock().unwrap();
+        if observed.has_changed().unwrap() {
+            return Err(());
+        }
+        self.node.send_replace(NodeState::Ready);
+        Ok(())
     }
 
     pub async fn reconcile(&self) {
@@ -359,8 +337,8 @@ impl<B: Invoices> Paid<B> {
 
     fn sales_open(&self) -> bool {
         self.config.sales_enabled
-            && self.node.borrow().0 == NodeState::Ready
             && self.state.lock().unwrap().durable
+            && *self.node.borrow() == NodeState::Ready
     }
 
     fn offer(&self) -> (u16, Value) {
@@ -382,21 +360,17 @@ impl<B: Invoices> Paid<B> {
             .settlement(&invoice.hash, invoice.sats, &invoice.invoice)
             .await;
         let missing = result == Err(InvoiceError::Missing) && invoice.expired();
-        let settlement = if missing {
-            Some(0)
-        } else {
-            self.invoice_result(result)?
-        };
+        let settlement = self.invoice_result(if missing { Ok(Some(0)) } else { result })?;
         let mut state = self.state.lock().unwrap();
         if !state.durable || self.wrong_node() {
             return Err(());
         }
-        let pass = state.book.get(key).cloned().ok_or(())?;
-        let Some(at) = settlement.filter(|_| {
-            pass.pending
-                .as_ref()
-                .is_some_and(|pending| pending.hash == invoice.hash)
-        }) else {
+        let mut pass = state.book.get(key).cloned().ok_or(())?;
+        let current = pass
+            .pending
+            .as_ref()
+            .is_some_and(|i| i.hash == invoice.hash);
+        let Some(at) = settlement.filter(|_| current) else {
             return Ok(pass);
         };
         if missing {
@@ -407,7 +381,6 @@ impl<B: Invoices> Paid<B> {
             self.directory.sync_all().map_err(|_| ())?;
             state.missing = hashes;
         }
-        let mut pass = pass;
         pass.pending = None;
         pass.bound_invoice = Some(invoice.hash.clone());
         pass.expires = if at == 0 {
@@ -416,10 +389,6 @@ impl<B: Invoices> Paid<B> {
             at.checked_add(invoice.length).ok_or(())?
         };
         self.commit(&mut state, key, pass)
-    }
-
-    pub(crate) async fn admin(&self, listener: tokio::net::UnixListener) {
-        self.admin_loop(listener).await
     }
 
     pub(crate) async fn visitor(
@@ -449,14 +418,6 @@ impl<B: Invoices> Paid<B> {
         .flatten()
     }
 
-    pub(crate) fn slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        self.limits.total.clone().try_acquire_owned().ok()
-    }
-
-    pub(crate) fn handshake_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        self.limits.handshakes.clone().try_acquire_owned().ok()
-    }
-
     pub(crate) fn terms(&self) -> Value {
         json!({"operator":self.config.operator,"price_sat":self.config.price_sat,"length_secs":self.config.length_secs,"max_destinations":timing().max_destinations})
     }
@@ -479,7 +440,7 @@ impl<B: Invoices> Paid<B> {
                 if state.issuing.contains(key) {
                     return Ok(unavailable("payment-check-in-progress"));
                 }
-                if !buy || self.node.borrow().0 != NodeState::Ready {
+                if !buy || *self.node.borrow() != NodeState::Ready {
                     drop(state);
                     return Ok(self.offer());
                 }
@@ -504,23 +465,25 @@ impl<B: Invoices> Paid<B> {
                 return Ok(unavailable("invoice-unconfirmed"));
             };
             let mut state = self.state.lock().unwrap();
-            if !state.durable || self.wrong_node() || state.missing.contains(&hash) {
+            if !state.durable
+                || self.wrong_node()
+                || state.missing.contains(&hash)
+                || state.book.get(key).is_some_and(|p| p.revoked)
+            {
                 return Err(());
             }
-            self.commit(
-                &mut state,
-                key,
-                Pass {
-                    pending: Some(Invoice {
-                        operator: self.config.operator.clone(),
-                        hash,
-                        invoice,
-                        sats,
-                        length: self.config.length_secs,
-                    }),
-                    ..Pass::default()
-                },
-            )?
+            let pending = Some(Invoice {
+                operator: self.config.operator.clone(),
+                hash,
+                invoice,
+                sats,
+                length: self.config.length_secs,
+            });
+            let quote = Pass {
+                pending,
+                ..Pass::default()
+            };
+            self.commit(&mut state, key, quote)?
         };
         if let Some(invoice) = &pass.pending {
             if self.wrong_node() {
@@ -530,6 +493,9 @@ impl<B: Invoices> Paid<B> {
                 return Ok(unavailable("payment-unavailable"));
             };
             pass = updated;
+        }
+        if !buy && !pass.revoked && pass.pending.is_none() && pass.expires == 0 {
+            return Ok(self.offer());
         }
         if let Some(i) = &pass.pending {
             return Ok((

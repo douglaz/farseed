@@ -1,5 +1,5 @@
 use super::*;
-use crate::net::{self, Ws};
+use crate::net::{self, Next, Ws};
 use futures_util::{SinkExt, StreamExt};
 use std::{task::Poll, time::Duration};
 use tokio::{
@@ -33,16 +33,12 @@ async fn end(ws: &mut Ws, code: u16, reason: &'static str) {
 }
 async fn refuse(ws: &mut Ws, r: Refusal) {
     net::send_json(ws, json!({"ok":false,"reason":r.reason()})).await;
-    end(
-        ws,
-        if r == Refusal::Dial { 1011 } else { 1008 },
-        match r {
-            Refusal::Pass => "pass",
-            Refusal::Destination => "destination",
-            _ => "",
-        },
-    )
-    .await;
+    let code = if r == Refusal::Dial { 1011 } else { 1008 };
+    let reason = match r {
+        Refusal::Pass | Refusal::Destination => r.reason(),
+        _ => "",
+    };
+    end(ws, code, reason).await;
 }
 enum Ending {
     ReplyToClose,
@@ -135,30 +131,27 @@ impl<B: Invoices> Paid<B> {
             return Err(Refusal::Port);
         }
         let answers = dns::resolve(host, port).await?;
-        let mut dial = None;
+        let addr = self.config.admit(&answers)?;
+        let connect = TcpStream::connect(addr);
+        tokio::pin!(connect);
+        let mut started = false;
         std::future::poll_fn(|cx| {
             let mut state = self.state.lock().unwrap();
             self.allowed(&state, key, host, None, auth::now())?;
-            if dial.is_none() {
-                let addr = self.config.admit(&answers)?;
-                if answers
-                    .iter()
-                    .any(|a| state.blocked.contains(&a.ip().to_string()))
-                {
-                    return std::task::Poll::Ready(Err(Refusal::Address));
-                }
-                state.pace.start(host, Instant::now())?;
-                dial = Some((Box::pin(TcpStream::connect(addr)), addr.ip()));
-            } else if let Some((_, address)) = &dial
-                && state.blocked.contains(&address.to_string())
+            if answers
+                .iter()
+                .any(|a| state.blocked.contains(&a.ip().to_string()))
             {
-                return std::task::Poll::Ready(Err(Refusal::Address));
+                return Poll::Ready(Err(Refusal::Address));
             }
-            let (connect, address) = dial.as_mut().unwrap();
+            if !started {
+                state.pace.start(host, Instant::now())?;
+                started = true;
+            }
             connect
                 .as_mut()
                 .poll(cx)
-                .map_ok(|tcp| (tcp, *address))
+                .map_ok(|tcp| (tcp, addr.ip()))
                 .map_err(|_| Refusal::Dial)
         })
         .await
@@ -174,17 +167,13 @@ impl<B: Invoices> Paid<B> {
         if self.wrong_node() {
             return Err(Refusal::Pass);
         }
-        let expires = state.allowed(key, host, now).map_err(|reason| {
-            if reason == Refusal::Address {
-                Refusal::Destination
-            } else {
-                reason
-            }
-        })?;
         if address.is_some_and(|ip| state.blocked.contains(&ip.to_string())) {
             return Err(Refusal::Destination);
         }
-        Ok(expires)
+        match state.allowed(key, host, now) {
+            Err(Refusal::Address) => Err(Refusal::Destination),
+            result => result,
+        }
     }
 
     pub(super) async fn terminated(
@@ -227,23 +216,10 @@ impl<B: Invoices> Paid<B> {
         if !net::send_json(&mut ws, json!({"challenge":challenge,"relay":url})).await {
             return;
         }
-        let event = match timeout(timing().auth_timeout, async {
-            loop {
-                match ws.next().await {
-                    Some(Ok(Message::Text(text))) => {
-                        break Ok(serde_json::from_str(text.as_str()).unwrap_or(Value::Null));
-                    }
-                    Some(Ok(Message::Binary(_))) => break Err(Ending::Close(1002, "")),
-                    Some(Ok(Message::Close(_))) => break Err(Ending::ReplyToClose),
-                    Some(Ok(_)) => {}
-                    _ => break Err(Ending::Disconnect),
-                }
-            }
-        })
-        .await
-        {
-            Ok(Ok(event)) => event,
-            Ok(Err(ending)) => return finish(&mut ws, ending, false).await,
+        let event = match timeout(timing().auth_timeout, net::next_text(&mut ws)).await {
+            Ok(Next::Json(event)) => event,
+            Ok(Next::Binary) => return end(&mut ws, 1002, "").await,
+            Ok(Next::Ended) => return finish(&mut ws, Ending::ReplyToClose, false).await,
             Err(_) => return refuse(&mut ws, Refusal::Auth).await,
         };
         let Ok(key) = auth::verify(
@@ -255,9 +231,8 @@ impl<B: Invoices> Paid<B> {
         ) else {
             return refuse(&mut ws, Refusal::Auth).await;
         };
-        if event["tags"]
-            .as_array()
-            .is_none_or(|tags| !tags.contains(&json!(["destination", host, port])))
+        if auth::purpose_tag(&event, "destination")
+            .is_none_or(|tag| tag != ["destination", host, port])
         {
             return refuse(&mut ws, Refusal::Auth).await;
         }
@@ -268,21 +243,18 @@ impl<B: Invoices> Paid<B> {
         let Ok(mut session) = self.limits.session(&key) else {
             return refuse(&mut ws, Refusal::Pace).await;
         };
-        let stop = self.terminated(&key, host, None);
         let deadline = sleep(timing().dial_timeout);
-        let dial = self.dial(&key, host, number);
-        tokio::pin!(stop, deadline, dial);
-        let (tcp, address) = loop {
-            tokio::select! { biased;
-                reason=&mut stop=>return refuse(&mut ws,reason).await,
-                _=&mut deadline=>return refuse(&mut ws,Refusal::Dial).await,
-                frame=ws.next()=>match frame{
-                    Some(Ok(Message::Ping(_)|Message::Pong(_)))=>continue,
-                    Some(Ok(Message::Close(_)))=>return finish(&mut ws, Ending::ReplyToClose, false).await,
-                    Some(Ok(_))=>return end(&mut ws,1002,"").await,
-                    _=>return,
-                },
-                result=&mut dial=>match result{Ok(tcp)=>break tcp,Err(r)=>return refuse(&mut ws,r).await}
+        tokio::pin!(deadline);
+        let (tcp, address) = tokio::select! { biased;
+            reason = self.terminated(&key,host,None) => return refuse(&mut ws,reason).await,
+            _ = &mut deadline => return refuse(&mut ws,Refusal::Dial).await,
+            frame = net::next_text(&mut ws) => match frame {
+                Next::Ended => return finish(&mut ws, Ending::ReplyToClose, false).await,
+                _ => return end(&mut ws,1002,"").await,
+            },
+            result = self.dial(&key,host,number) => match result {
+                Ok(pair) => pair,
+                Err(r) => return refuse(&mut ws,r).await,
             }
         };
         let Ok(tcp) = transport(tcp) else {
@@ -338,14 +310,7 @@ impl<B: Invoices> Paid<B> {
 }
 
 fn policy_close(reason: Refusal) -> Ending {
-    Ending::Close(
-        1008,
-        if reason == Refusal::Destination {
-            "destination"
-        } else {
-            "pass"
-        },
-    )
+    Ending::Close(1008, reason.reason())
 }
 
 #[cfg(test)]

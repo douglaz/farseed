@@ -344,7 +344,7 @@ impl Relay {
                         _ = paid.admin(admin) => {},
                         _ = paid.readiness(ready, tls) => {},
                         _ = paid.refresh(tls) => {},
-                        _ = paid.expire_visitor_limits() => {},
+                        _ = paid.limits.expire() => {},
                         _ = paid.backup() => {},
                     }
                     return;
@@ -362,18 +362,15 @@ impl Relay {
                     continue;
                 };
                 let accepted = tokio::time::Instant::now();
-                let slots = if let Some(paid) = &serving.paid {
-                    paid.slot()
-                        .zip(paid.handshake_slot())
-                        .map(|(total, guest)| (Some(total), guest))
+                let (total, gate) = if let Some(paid) = &serving.paid {
+                    let Ok(slot) = paid.limits.total.clone().try_acquire_owned() else {
+                        continue;
+                    };
+                    (Some(slot), &paid.limits.handshakes)
                 } else {
-                    handshakes
-                        .clone()
-                        .try_acquire_owned()
-                        .ok()
-                        .map(|guest| (None, guest))
+                    (None, &handshakes)
                 };
-                let Some((total, permit)) = slots else {
+                let Ok(permit) = gate.clone().try_acquire_owned() else {
                     continue;
                 };
                 let tls = rotating_tls
@@ -383,21 +380,20 @@ impl Relay {
                 let relay = serving.clone();
                 tokio::spawn(async move {
                     let _total = total;
-                    let (visitor, timeout) = if let Some(paid) = &relay.paid {
+                    let (visitor, timeout, tcp) = if let Some(paid) = &relay.paid {
                         let Some(visitor) = paid.visitor(&mut tcp, peer, accepted).await else {
                             return;
                         };
-                        (Some(visitor), crate::paid::handshake_timeout())
-                    } else {
-                        (None, STEP_TIMEOUT)
-                    };
-                    let tcp: Box<dyn Io> = if visitor.is_some() {
                         let Ok(tcp) = crate::paid::transport(tcp) else {
                             return;
                         };
-                        Box::new(tcp)
+                        (
+                            Some(visitor),
+                            crate::paid::timing().handshake_timeout,
+                            Box::new(tcp) as Box<dyn Io>,
+                        )
                     } else {
-                        Box::new(tcp)
+                        (None, STEP_TIMEOUT, Box::new(tcp) as Box<dyn Io>)
                     };
                     let stream: Box<dyn Io> = match tls {
                         Some(acceptor) => {

@@ -277,7 +277,7 @@ impl<B: Invoices> Paid<B> {
             let state = self.state.lock().unwrap();
             (state.durable, state.missing.len())
         };
-        let node = match self.node.borrow().0 {
+        let node = match *self.node.borrow() {
             NodeState::Checking => "checking",
             NodeState::Unavailable => "unavailable",
             NodeState::Ready => "verified",
@@ -497,6 +497,12 @@ mod tests {
         let (code, health) = paid.health_details(&rotating);
         assert_eq!(code, 200);
         assert_eq!(health["inventory"], "expires within 14 days");
+        assert_eq!(health["missing_invoices"], 0);
+        let hash = "cd".repeat(32);
+        paid.state.lock().unwrap().missing.insert(hash.clone());
+        let (_, health) = paid.health_details(&rotating);
+        assert_eq!(health["missing_invoices"], 1);
+        assert!(!health.to_string().contains(&hash));
         paid.invoice_result::<()>(Err(InvoiceError::Unavailable))
             .unwrap_err();
         let backup = tokio::spawn({

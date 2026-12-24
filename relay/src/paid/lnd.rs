@@ -156,16 +156,23 @@ fn node_key(key: &str) -> Option<[u8; 33]> {
     (matches!(bytes[0], 2 | 3) && k256::PublicKey::from_sec1_bytes(&bytes).is_ok()).then_some(bytes)
 }
 
-fn single<'a>(
-    headers: &'a http::HeaderMap,
-    name: &str,
-) -> Result<Option<&'a http::HeaderValue>, InvoiceError> {
+fn single<'a>(headers: &'a http::HeaderMap, name: &str) -> Result<Option<&'a str>, InvoiceError> {
     let mut values = headers.get_all(name).into_iter();
-    let first = values.next();
-    if values.next().is_some() {
-        return Err(Unavailable);
-    }
-    Ok(first)
+    let value = values
+        .next()
+        .map(|v| v.to_str())
+        .transpose()
+        .map_err(|_| Unavailable)?;
+    values.next().is_none().then_some(value).ok_or(Unavailable)
+}
+
+fn frame(message: impl Message) -> Bytes {
+    let mut frame = vec![0];
+    frame.extend_from_slice(&(message.encoded_len() as u32).to_be_bytes());
+    message
+        .encode(&mut frame)
+        .expect("Vec has room for the message");
+    frame.into()
 }
 
 pub struct Lnd {
@@ -185,8 +192,8 @@ impl Lnd {
             return Err(bad_config.into());
         }
         let authority = match &name {
-            ServerName::IpAddress(ip) if std::net::IpAddr::from(*ip).is_ipv6() => {
-                format!("[{}]:{}", c.lnd_tls_server_name, c.lnd_port)
+            ServerName::IpAddress(ip) => {
+                std::net::SocketAddr::new((*ip).into(), c.lnd_port).to_string()
             }
             _ => format!("{}:{}", c.lnd_tls_server_name, c.lnd_port),
         };
@@ -301,10 +308,7 @@ impl Lnd {
         let (response, mut body) = sender
             .send_request(request, false)
             .map_err(|_| Unavailable)?;
-        let mut frame = vec![0];
-        frame.extend_from_slice(&(message.encoded_len() as u32).to_be_bytes());
-        message.encode(&mut frame).map_err(|_| Unavailable)?;
-        body.send_data(frame.into(), true)
+        body.send_data(frame(message), true)
             .map_err(|_| Unavailable)?;
         let response = response.await.map_err(|_| Unavailable)?;
         let headers = response.headers();
@@ -316,34 +320,19 @@ impl Lnd {
         {
             return Err(Unavailable);
         }
-        let content_length = single(headers, "content-length")?
-            .map(|v| {
-                v.to_str()
-                    .ok()
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .ok_or(Unavailable)
-            })
-            .transpose()?;
-        let missing = |h: &http::HeaderMap| {
-            Ok::<_, InvoiceError>(
-                method == "LookupInvoice"
-                    && single(h, "grpc-status")?.is_some_and(|v| v == "5")
-                    && single(h, "grpc-message")?.is_none_or(|v| !v.is_empty()),
-            )
-        };
-        if headers.contains_key("grpc-status") || headers.contains_key("grpc-message") {
-            return Err(
-                if missing(headers)?
-                    && response.body().is_end_stream()
-                    && content_length.unwrap_or(0) == 0
-                {
-                    InvoiceError::Missing
-                } else {
-                    Unavailable
-                },
-            );
+        let length = single(headers, "content-length")?
+            .map(str::parse::<usize>)
+            .transpose()
+            .map_err(|_| Unavailable)?;
+        // A gRPC error may be trailers-only. Never combine two status blocks.
+        let (parts, mut body) = response.into_parts();
+        let headers = parts.headers;
+        let trailers_only = body.is_end_stream();
+        if !trailers_only
+            && (headers.contains_key("grpc-status") || headers.contains_key("grpc-message"))
+        {
+            return Err(Unavailable);
         }
-        let mut body = response.into_body();
         let mut bytes = Vec::new();
         while let Some(chunk) = body.data().await {
             let chunk = chunk.map_err(|_| Unavailable)?;
@@ -355,30 +344,34 @@ impl Lnd {
                 .release_capacity(chunk.len())
                 .map_err(|_| Unavailable)?;
         }
-        let trailers = body
-            .trailers()
-            .await
-            .map_err(|_| Unavailable)?
-            .ok_or(Unavailable)?;
-        if [
-            "grpc-status-details-bin",
-            "content-type",
-            "content-length",
-            "grpc-encoding",
-        ]
-        .iter()
-        .any(|name| trailers.contains_key(*name))
-            || content_length.is_some_and(|len| len != bytes.len())
+        let status = if trailers_only {
+            headers
+        } else {
+            let trailers = body
+                .trailers()
+                .await
+                .map_err(|_| Unavailable)?
+                .ok_or(Unavailable)?;
+            if ["content-type", "content-length", "grpc-encoding"]
+                .iter()
+                .any(|name| trailers.contains_key(*name))
+            {
+                return Err(Unavailable);
+            }
+            trailers
+        };
+        if length.is_some_and(|n| n != bytes.len())
+            || status.contains_key("grpc-status-details-bin")
         {
             return Err(Unavailable);
         }
-        if bytes.is_empty() && missing(&trailers)? {
-            return Err(InvoiceError::Missing);
-        }
-        if single(&trailers, "grpc-status")?.is_none_or(|v| v != "0")
-            || single(&trailers, "grpc-message")?.is_some_and(|v| !v.is_empty())
-        {
-            return Err(Unavailable);
+        let detail = single(&status, "grpc-message")?.unwrap_or_default();
+        match single(&status, "grpc-status")? {
+            Some("0") if detail.is_empty() => (),
+            Some("5") if method == "LookupInvoice" && bytes.is_empty() => {
+                return Err(InvoiceError::Missing);
+            }
+            _ => return Err(Unavailable),
         }
         let [0, a, b, c, d, message @ ..] = bytes.as_slice() else {
             return Err(Unavailable);
@@ -396,18 +389,20 @@ impl Lnd {
         sats: u64,
         payment: &str,
     ) -> Result<InvoiceStatus, InvoiceError> {
-        let status: InvoiceStatus = self
-            .unary(
-                sender,
-                "LookupInvoice",
-                PaymentHash {
-                    r_hash: hash.to_vec(),
-                },
-            )
-            .await?;
+        let request = PaymentHash {
+            r_hash: hash.to_vec(),
+        };
+        let status: InvoiceStatus = self.unary(sender, "LookupInvoice", request).await?;
         if status.r_hash != hash
             || u64::try_from(status.value) != Ok(sats)
             || status.payment_request != payment
+            || (status.state == 2
+                && [
+                    status.settle_date,
+                    status.amt_paid,
+                    status.amt_paid_sat,
+                    status.amt_paid_msat,
+                ] != [0; 4])
         {
             return Err(Unavailable);
         }
@@ -448,22 +443,14 @@ impl Invoices for Lnd {
         sats: u64,
         payment: &str,
     ) -> Result<Option<u64>, InvoiceError> {
-        let r_hash = hex::decode(hash).map_err(|_| InvoiceError::Invalid)?;
-        if r_hash.len() != 32 {
-            return Err(InvoiceError::Invalid);
-        }
+        let mut r_hash = [0; 32];
+        hex::decode_to_slice(hash, &mut r_hash).map_err(|_| InvoiceError::Invalid)?;
         let v = self
             .checked(async |sender| self.lookup(sender, &r_hash, sats, payment).await)
             .await?;
         match v.state {
             0 | 3 => Ok(None),
-            2 if v.settle_date == 0
-                && v.amt_paid == 0
-                && v.amt_paid_sat == 0
-                && v.amt_paid_msat == 0 =>
-            {
-                Ok(Some(0))
-            }
+            2 => Ok(Some(0)),
             1 if u64::try_from(v.amt_paid_sat).is_ok_and(|paid| paid >= sats) => {
                 u64::try_from(v.settle_date)
                     .ok()
@@ -486,13 +473,6 @@ mod tests {
     };
     use tokio::net::TcpListener;
     use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
-
-    fn frame(message: impl Message) -> Bytes {
-        let mut frame = vec![0];
-        frame.extend_from_slice(&(message.encoded_len() as u32).to_be_bytes());
-        message.encode(&mut frame).unwrap();
-        frame.into()
-    }
 
     #[tokio::test]
     async fn pinned_tls_grpc_checks_identity_and_only_uses_the_three_methods() {

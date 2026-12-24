@@ -11,7 +11,7 @@ use tokio::{
     time::Instant,
 };
 
-pub(super) struct Limits {
+pub(crate) struct Limits {
     pub total: Arc<Semaphore>,
     pub handshakes: Arc<Semaphore>,
     visitors: Mutex<Windows<IpAddr>>,
@@ -96,7 +96,7 @@ impl Limits {
         }
     }
 
-    pub fn session<'a>(&'a self, key: &'a str) -> Result<Session<'a>, Refusal> {
+    pub(super) fn session<'a>(&'a self, key: &'a str) -> Result<Session<'a>, Refusal> {
         let mut sessions = self.sessions.lock().unwrap();
         let count = sessions.entry(key.into()).or_default();
         if *count >= timing().sessions_per_pass {

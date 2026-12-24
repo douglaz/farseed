@@ -22,6 +22,15 @@ pub(super) fn private_dir(path: &Path) -> Result<(), ()> {
     Ok(())
 }
 
+pub(super) fn load<T: serde::de::DeserializeOwned>(path: PathBuf) -> Result<Option<T>, ()> {
+    if !path.try_exists().map_err(|_| ())? {
+        return Ok(None);
+    }
+    serde_json::from_reader(crate::config::owner_only(&path).map_err(|_| ())?)
+        .map(Some)
+        .map_err(|_| ())
+}
+
 pub(super) fn replace(dir: &Path, name: &str, data: &impl Serialize) -> Result<(), ()> {
     let tmp = dir.join(format!("{name}.new"));
     let mut file = File::options()
@@ -151,7 +160,7 @@ impl<B: Invoices> Paid<B> {
         }
     }
 
-    pub(super) async fn admin_loop(&self, listener: UnixListener) {
+    pub(crate) async fn admin(&self, listener: UnixListener) {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
