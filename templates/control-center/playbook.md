@@ -135,9 +135,9 @@ sh <<'STEP'
 R=$(nixos-version --revision 2>/dev/null)
 disk=$(df -B1 --output=avail / | awk 'NR==2{print int($1/1048576)}')
 ram=$(free -m | awk 'NR==2{print $2}')
-# The 2 GiB build VM reported 1966 MiB usable after kernel reservations.
-min_disk=10240
-min_ram=1966
+# The 4 GiB build VM reported 3914 MiB usable after kernel reservations.
+min_disk=12288
+min_ram=3914
 echo "OS $ID $VERSION_ID"; echo "NIXPKGS $R"; echo "LOGIN $(getent passwd 1000 | cut -d: -f1,6)"
 echo "FREE_MIB $disk"; echo "RAM_MIB $ram"; echo "CPUS $(nproc)"
 ip -4 -o addr show scope global | awk '{print "ADDR", $2, $4}'
@@ -147,7 +147,7 @@ if [ "$ID" = nixos ] && echo "$R" | grep -qE '^[0-9a-f]{40}$' && [ "$(id -u)" = 
     exit 0
   fi
   echo "This server has ${disk:-0} MiB free disk and ${ram:-0} MiB usable RAM."
-  echo "The Control center needs $min_disk MiB free disk and $min_ram MiB usable RAM (2 GiB class)."
+  echo "The Control center needs $min_disk MiB free disk and $min_ram MiB usable RAM (4 GiB class)."
 fi
 echo "CHECKS machine FAIL"
 exit 1

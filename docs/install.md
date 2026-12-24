@@ -25,7 +25,7 @@ Arch in throwaway containers and on Docker Compose over loopback
 ## Control center and Bitcoin
 
 The Control center installs on NixOS using the standard NixOS binary cache and pinned upstream
-packages. Setup requires at least 10 GiB of free disk space and 1,966 MiB of usable RAM. The 2 GiB
+packages. Setup requires at least 12 GiB of free disk space and 3,914 MiB of usable RAM. The 4 GiB
 test VM had that much usable memory after kernel reservations. The first build may need to
 compile packages.
 

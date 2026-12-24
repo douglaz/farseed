@@ -88,7 +88,7 @@ verification with a prerequisite for publication.
 | twr-idsmo | P1 | Fixed | A completed rental no longer blocks later purchases when its connection changes. A purchase checks that the server is still the one it handed over by its durable identity, not by comparing its address, relay and host key with the handover. A rental also cannot be paired again now, and one that an earlier build paired again is reached where it was rented. |
 | twr-6e463 | P1 | Fixed | A new pruned Bitcoin node checks for 30 GiB free, then starts from Bitcoin peers. A VM verified startup, low-space refusal and existing data preservation. First sync can take many hours or days. Its duration on a small server has yet to be measured. Balance and Lightning readiness require a current chain tip. |
 | twr-z789o | P2 | Fixed | New Control center installs use the standard NixOS binary cache and pinned upstream packages. The retired cache and its check are gone. |
-| twr-aaphc | P1 | Open | A 1 GiB VM without swap ran out of memory evaluating the pinned Control center system. Setup checks for 1,966 MiB usable RAM (the 2 GiB class) and 10 GiB free disk. The full install on the smallest supported rental still needs verification. |
+| twr-aaphc | P1 | Open | A 1 GiB VM without swap ran out of memory during evaluation. The 2 GiB build timed out compiling the Hermes dashboard. Setup checks for 3,914 MiB usable RAM and 12 GiB free disk. The full install on the smallest supported rental still needs verification. |
 
 Two P0 items are open: `twr-t1rrv`, in a provider path Farseed cannot reach, and `twr-oqhad`, a
 remaining case of a key-list check that 1.0.0 did not have at all.
