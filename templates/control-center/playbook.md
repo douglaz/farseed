@@ -133,19 +133,31 @@ spendable kind, so their paths are not listed.
 sh <<'STEP'
 . /etc/os-release
 R=$(nixos-version --revision 2>/dev/null)
-F=$(df -BG --output=avail / | tail -n 1 | tr -dc 0-9)
+disk=$(df -B1 --output=avail / | awk 'NR==2{print int($1/1048576)}')
+ram=$(free -m | awk 'NR==2{print $2}')
+# The 2 GiB build VM reported 1966 MiB usable after kernel reservations.
+min_disk=10240
+min_ram=1966
 echo "OS $ID $VERSION_ID"; echo "NIXPKGS $R"; echo "LOGIN $(getent passwd 1000 | cut -d: -f1,6)"
-echo "FREE_GB $F"; free -m | awk 'NR==2{print "RAM_MB", $2}'; echo "CPUS $(nproc)"
+echo "FREE_MIB $disk"; echo "RAM_MIB $ram"; echo "CPUS $(nproc)"
 ip -4 -o addr show scope global | awk '{print "ADDR", $2, $4}'
-if [ "$ID" = nixos ] && echo "$R" | grep -qE '^[0-9a-f]{40}$' && [ "$(id -u)" = 0 ] && [ "${F:-0}" -ge 10 ]; then
-  echo "CHECKS machine PASS"; else echo "CHECKS machine FAIL"; fi
+if [ "$ID" = nixos ] && echo "$R" | grep -qE '^[0-9a-f]{40}$' && [ "$(id -u)" = 0 ]; then
+  if [ "${disk:-0}" -ge "$min_disk" ] && [ "${ram:-0}" -ge "$min_ram" ]; then
+    echo "CHECKS machine PASS"
+    exit 0
+  fi
+  echo "This server has ${disk:-0} MiB free disk and ${ram:-0} MiB usable RAM."
+  echo "The Control center needs $min_disk MiB free disk and $min_ram MiB usable RAM (2 GiB class)."
+fi
+echo "CHECKS machine FAIL"
+exit 1
 STEP
 ```
 Expect `CHECKS machine PASS` on the last line.
 
-**If it fails:** if the OS isn't nixos, or NIXPKGS is empty, stop and report "not a supported NixOS image". If
-FREE_GB is below 10, stop and report it. The ADDR may be a private address (10.x, 172.16-31.x, 192.168.x) when the
-provider uses NAT. That's fine: later steps use `MACHINE_ADDRESS` from the facts.
+**If it fails:** stop and report the sizes and requirements printed above. If the OS isn't nixos or NIXPKGS
+is empty, report "not a supported NixOS image". The ADDR may be a private address when the provider uses NAT.
+Later steps use `MACHINE_ADDRESS` from the facts.
 
 ---
 
@@ -854,7 +866,7 @@ Use it when the user asks for a pruned Bitcoin node or for Tailscale.
    other command. Send it in the chat and carry on without waiting for sign-in. The link is also in
    `tailscale status`.
 3. Read `tail -n 5 /var/log/cc-rebuild.log` about once a minute until RESULT. If Core was refused for lack of
-   space, `cat /run/bitcoind-main-check/room` gives the reason. Check Core with
+   space, `cat /run/bitcoind-main-check/room` gives the reason. For Bitcoin, check Core with
    `sh /etc/nixos/recipes/bitcoin-status.sh`. It starts pruned and syncs from Bitcoin peers. First sync takes
    many hours or days, and no time was measured on a small server. Report the current status and offer to check
    progress when asked. End the turn while it syncs.
@@ -968,6 +980,14 @@ room=/run/bitcoind-main-check/room
 unfinished=no
 if [ -d "$data/.snapshot-staging" ] && [ ! -e "$data/.snapshot-complete" ]; then
   unfinished=yes
+fi
+if [ "${1:-}" != prepare ] && [ "$unfinished" = no ]; then
+  # Older imports can keep their index readable only to Core.
+  if systemctl is-active -q bitcoind-main || {
+    [ -e "$data/.snapshot-complete" ] && [ -d "$data/blocks" ] && [ -d "$data/chainstate" ]
+  }; then
+    exit 0
+  fi
 fi
 if [ "$unfinished" = yes ] || [ ! -s "$data/blocks/index/CURRENT" ]; then
   path=$data
@@ -1113,6 +1133,7 @@ To use a stronger model for this agent, follow these steps only when the user as
 To undo: ask the user and wait before applying, delete /etc/nixos/extra/agent-model.nix, then apply and wait for
 `RESULT 0` as in step 3. In a new T3 thread, the agent returns to the set-up model.
 RECIPE
+chmod 0644 /etc/nixos/recipes/bitcoin-room.sh /etc/nixos/recipes/bitcoin-status.sh
 STEP
 ```
 **Do**

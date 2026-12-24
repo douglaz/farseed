@@ -7,11 +7,13 @@ let
       builtins.elemAt (builtins.split "cat > /etc/nixos/recipes/${name} <<'RECIPE'\n" playbook) 2
     )) + "\n"
   );
+  install = pkgs.writeText "install-bitcoin-recipes.sh" (
+    builtins.head (builtins.split "\n```" (builtins.elemAt (builtins.split "[*][*]Recipes[*][*]\n```sh\n" playbook) 2))
+  );
   recipes = pkgs.runCommand "bitcoin-recipes" { } ''
     mkdir -p $out/{extra,recipes}
     cp ${extract "bitcoin-node.nix"} $out/extra/bitcoin-node.nix
     cp ${extract "bitcoin-room.sh"} $out/recipes/bitcoin-room.sh
-    cp ${extract "bitcoin-status.sh"} $out/recipes/bitcoin-status.sh
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -31,8 +33,8 @@ pkgs.testers.runNixOSTest {
   };
   testScript = ''
     data = "/var/lib/bitcoind-main"
-    room = "runuser -u hermes -- sh ${recipes}/recipes/bitcoin-room.sh"
-    status = "sh ${recipes}/recipes/bitcoin-status.sh"
+    room = "runuser -u hermes -- sh /etc/nixos/recipes/bitcoin-room.sh"
+    status = "sh /etc/nixos/recipes/bitcoin-status.sh"
     rpc = f"runuser -u hermes -- bitcoin-cli -datadir={data}"
     unit = "bitcoind-main"
     error = "/run/bitcoind-main-check/room"
@@ -44,6 +46,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(*(f"test -e {data}/{path}" for path in paths))
 
     machine.wait_for_unit("multi-user.target")
+    machine.succeed("umask 077; sh ${install}")
     reserve = "fallocate -l 8G /reserved"
     machine.succeed(reserve)
     with subtest("empty with too little space"):
@@ -58,8 +61,10 @@ pkgs.testers.runNixOSTest {
         message = machine.fail("runuser -u hermes -- " + status + " 2>&1")
         assert "no Bitcoin peers" in message and "latest block is over two hours old" in message
     with subtest("in-progress sync survives a restart under the floor"):
-        machine.succeed(f"touch {data}/blocks/keep {data}/chainstate/keep {data}/keep", reserve, room,
-                        f"systemctl stop {unit}")
+        machine.succeed(f"touch {data}/blocks/keep {data}/chainstate/keep {data}/keep", reserve,
+                        f"chmod 0700 {data}/blocks/index")
+        machine.fail(f"runuser -u hermes -- test -s {data}/blocks/index/CURRENT")
+        machine.succeed(room, f"systemctl stop {unit}")
         start()
         paths_exist("blocks/keep", "chainstate/keep")
     with subtest("unfinished copy is cleaned only after the space check"):
@@ -74,7 +79,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"touch {data}/blocks/keep", f"systemctl restart {unit}", f"test -e {data}/blocks/keep")
     with subtest("completed import is kept even with staging left behind"):
         machine.succeed(f"systemctl stop {unit}", f"touch {data}/.snapshot-complete {data}/chainstate/keep",
-                        f"mkdir {data}/.snapshot-staging", reserve, room)
+                        f"mkdir {data}/.snapshot-staging", f"chmod 0700 {data}/blocks/index", reserve, room)
         start()
         paths_exist(".snapshot-staging", ".snapshot-complete", "blocks/keep", "chainstate/keep", "keep")
     with subtest("freshness and sync each gate reporting"):
