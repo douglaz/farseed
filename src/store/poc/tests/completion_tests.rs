@@ -56,7 +56,12 @@ fn begin(store: &mut Store<MemoryStorage>, checks: Vec<String>) -> Task {
     )
 }
 fn settle(store: &mut Store<MemoryStorage>, task: &Task, exit: u32, output: &str) -> Task {
-    append(store, task, &task.start_session);
+    let session = &task.start_session;
+    let pin = Approval::HarnessPin {
+        machine: task.machine.clone(),
+        fingerprint: store.poc_target(&task.machine).unwrap().pin.clone(),
+    };
+    block_on(store.poc_append(&binding(task, session), &entry(task, session), &pin)).unwrap();
     let task = store.poc_task(&task.id).unwrap();
     evidence(store, &task, record(&task, Some(exit), output));
     change(store, &task, Change::Settle)
@@ -93,6 +98,36 @@ fn measure(
         }
     }
     panic!("bounded read plan did not finish")
+}
+
+pub(in crate::store) fn finish_work(
+    store: &mut Store<MemoryStorage>,
+    mut task: Task,
+    commands: &[(&str, u32)],
+    sockets: &str,
+) -> Task {
+    let machine = task.machine.clone();
+    for &(command, exit) in commands {
+        task = finish_request(
+            store,
+            &task,
+            Tool::Exec {
+                machine: machine.clone(),
+                command: command.into(),
+            },
+        );
+        task = settle(store, &task, exit, "");
+    }
+    task = finish_request(
+        store,
+        &task,
+        Tool::Done {
+            machine,
+            urls: vec![],
+            checks: vec![],
+        },
+    );
+    measure(store, task, "active", "enabled", sockets)
 }
 
 #[test]

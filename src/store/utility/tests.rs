@@ -795,6 +795,14 @@ fn rollback_order_and_answers_survive_reopen_and_short_reports() {
     let next = store
         .rollback_step(A, &name(1), vec![hermes()], 1_800_000_099, [8; 4])
         .unwrap();
+    let tap = crate::store::held::Tap::Step {
+        machine: A.into(),
+        step: Box::new(next.clone()),
+    };
+    let id = block_on(store.hold(tap)).unwrap();
+    assert_eq!(reopen(&store).unwrap().held_view()[0]["rollback"], name(1));
+    block_on(store.hold_cancel(&id)).unwrap();
+    assert_eq!(journaled(&store)["rollback_at"], first["rollback_at"]);
     let opened = block_on(store.step_open(A, next)).unwrap();
     let pending = journaled(&store);
     assert_eq!(pending["unsettled_rollback"], name(1));
@@ -819,89 +827,51 @@ fn rollback_order_and_answers_survive_reopen_and_short_reports() {
     assert_eq!(view["points"][0]["name"], name(2));
     assert!(store.points_view(B)["rollback"].is_null());
 
-    let work = block_on(store.poc_bind(A)).unwrap();
     block_on(
         store.set_inference_account(crate::credential::InferenceAccountCredential::new(
             b"fixture-account-private-value".to_vec(),
         )),
     )
     .unwrap();
-    store.synthetic_confirm_limits(100).unwrap();
-    block_on(store.enter_goal(&work, "repair".into(), None)).unwrap();
-    block_on(store.accept_mode(&work, Mode::NoBrief)).unwrap();
-    let mut task = block_on(store.poc_create(&work)).unwrap();
-    assert_eq!(journaled(&store)["answered"], false);
-    task.status = poc::Status::Complete;
-    task.read_plan = vec![Read::Listeners];
-    let check = poc::Verification {
-        command: Read::Listeners.command(),
-        job: "check".into(),
-        exit_status: Some(0),
-        excerpt: String::new(),
-        observation: Some(Observation::Sockets(vec![])),
-    };
-    let backup = "Back up the settings of the AI tools";
-    for (machine, goal, verdict, complete, repairs) in [
-        (B, "repair", DELIVERED, true, false),
-        (A, "repair", FINDINGS, true, false),
-        (A, "repair", DELIVERED, false, false),
-        (A, backup, DELIVERED, true, false),
-        (
-            A,
-            "Restore the settings of the AI tools",
-            DELIVERED,
-            true,
-            false,
-        ),
-        (A, "repair", DELIVERED, true, true),
-    ] {
-        task.machine = machine.into();
-        task.goal = goal.into();
-        task.verdict = Some(verdict.into());
-        task.verification = if complete {
-            vec![check.clone()]
-        } else {
-            vec![]
-        };
-        store.poc.insert(task.id.clone(), task.clone());
-        for result in [
-            None,
-            Some(Verdict::Incomplete { reverted: true }),
-            Some(Verdict::Partial),
-            Some(Verdict::Verified),
-        ] {
-            store
-                .utility
-                .points
-                .get_mut(A)
-                .unwrap()
-                .rollback
-                .as_mut()
-                .unwrap()
-                .verdict = result;
-            let answered = repairs
-                || (machine == A && matches!(result, Some(Verdict::Verified | Verdict::Partial)));
-            assert_eq!(
-                store.points_view(A)["answered"],
-                answered,
-                "{machine} {goal} {verdict} {result:?}"
-            );
-        }
+    for machine in [A, B] {
+        store.fixture_requirements(machine);
     }
-
-    // Completing work on B moves A's backup from a full card to a summary.
-    block_on(store.end_session(&work)).unwrap();
-    store
-        .utility
-        .points
-        .get_mut(A)
-        .unwrap()
-        .rollback
-        .as_mut()
-        .unwrap()
-        .verdict = None;
-    task.goal = backup.into();
-    store.poc.insert(task.id.clone(), task.clone());
+    let backup = "Back up the settings of the AI tools";
+    let restore = "Restore the settings of the AI tools";
+    let version = ("hermes --version", 0);
+    let config = ("hermes config check", 0);
+    let running = ("systemctl is-active hermes.service", 0);
+    let mut wrong = Vec::new();
+    let mut work = |store: &mut Store<MemoryStorage>,
+                    machine: &str,
+                    goal: &str,
+                    commands: &[(&str, u32)],
+                    verdict: &str,
+                    expected: bool| {
+        let session = block_on(store.poc_bind(machine)).unwrap();
+        store.synthetic_confirm_limits(100).unwrap();
+        block_on(store.enter_goal(&session, goal.into(), None)).unwrap();
+        block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+        let task = block_on(store.poc_create(&session)).unwrap();
+        let view = store.points_view(A);
+        if view["rollback"]["verdict"]["kind"] == "partial" && view["answered"] != false {
+            wrong.push("partial cleared at task creation".to_string());
+        }
+        let sockets = if verdict == FINDINGS {
+            "tcp LISTEN 0 128 192.0.2.1:8080 *:*\n"
+        } else {
+            ""
+        };
+        let task = poc::tests::finish_work(store, task, commands, sockets);
+        assert_eq!(task.verdict.as_deref(), Some(verdict));
+        block_on(store.end_session(&session)).unwrap();
+        let view = journaled(store);
+        if view["answered"] != expected {
+            wrong.push(format!("{machine} {goal} {commands:?} wanted {expected}"));
+        }
+        task.id
+    };
+    let backup_id = work(&mut store, A, backup, &[], DELIVERED, false);
     let mut local = Local::new(store.storage.clone(), Fixed);
     local.state = crate::store::State::Unlocked(Box::new(store));
     let full = local.report(None);
@@ -910,22 +880,141 @@ fn rollback_order_and_answers_survive_reopen_and_short_reports() {
         1
     );
     let store = local.store().unwrap();
-    let before = store.points_view(A);
-    assert_eq!(before["answered"], false);
-    assert_eq!(full["journal_position"], before["position"]);
-    let mut other = task.clone();
-    other.machine = B.into();
-    other.id = "later".into();
-    store.poc_creation_order.push(other.id.clone());
-    store.poc.insert(other.id.clone(), other);
+    assert_eq!(full["journal_position"], store.points_view(A)["position"]);
+    work(
+        store,
+        B,
+        "other",
+        &[version, config, running],
+        DELIVERED,
+        false,
+    );
     let compact = local.report(None);
     let summary = compact["tasks"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["id"] == task.id)
+        .find(|t| t["id"] == backup_id)
         .unwrap();
     assert_eq!(summary["summary"], true);
     assert!(summary.get("verification").is_none());
-    assert_eq!(local.store().unwrap().points_view(A), before);
+    let store = local.store().unwrap();
+    let before = journaled(store);
+    let wrapped = (
+        " sudo -n -u arch -H ~/.local/bin/hermes config check 2>&1 ",
+        0,
+    );
+    let wrong_command = ("hermes config check && true", 0);
+    for (goal, commands, verdict, expected) in [
+        ("fixed reads", &[][..], DELIVERED, false),
+        ("finding", &[version, config, running], FINDINGS, false),
+        (
+            "wrong commands",
+            &[("echo hermes --version", 0), wrong_command, running],
+            DELIVERED,
+            false,
+        ),
+        (
+            "checks",
+            &[version, config, (running.0, 1)],
+            DELIVERED,
+            false,
+        ),
+        ("failed again", &[running, (config.0, 1)], DELIVERED, false),
+        (restore, &[wrapped], DELIVERED, true),
+    ] {
+        work(store, A, goal, commands, verdict, expected);
+    }
+    let after = journaled(store);
+    if let Some(path) = std::env::var_os("ROLLBACK_VIEWS") {
+        std::fs::write(path, json!([before, after]).to_string()).unwrap();
+    }
+
+    save(store, 1, vec![]);
+    for (i, checks) in [
+        json!([]),
+        json!([{"tool":"hermes","command":"hermes config check","passed":false,"required":true}]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        roll_back(store, 1_800_000_200 + i as u64, |safety| {
+            restored(
+                safety,
+                Verdict::Incomplete { reverted: true },
+                checks.clone(),
+                json!([]),
+            )
+        });
+        if i == 0 {
+            work(store, A, "unrelated", &[], DELIVERED, false);
+        }
+        work(store, A, restore, &[config], DELIVERED, i == 1);
+        if i == 0 {
+            work(store, A, "service", &[version, running], DELIVERED, true);
+        }
+    }
+
+    // With no warning a later task still supersedes a verified result.
+    roll_back(store, 1_800_000_210, |safety| {
+        restored(safety, Verdict::Verified, json!([]), json!([]))
+    });
+    work(store, A, "new work", &[], DELIVERED, true);
+
+    let claw = crate::poc::restore_points::shipped().remove(1);
+    let mut saved = point(&name(3), "manual");
+    saved.manifest.tools[0] = serde_json::from_value(json!({"id":"openclaw","archive":"openclaw.tar","sha256":"ab".repeat(32),"bytes":10240,"files":4,
+        "present":["~/.openclaw"],"absent":[],"unit":{"name":"openclaw.service","file":true,"enabled":true,"active":true},
+        "local_bin":null,"npm":{"package":"openclaw","version":"1.2.3"},"version":"1.2.3","checks":[]})).unwrap();
+    let opened = block_on(store.step_open(
+        A,
+        Step::Snapshot {
+            name: name(3),
+            tools: vec![claw.clone()],
+        },
+    ))
+    .unwrap();
+    block_on(store.step_close(
+        &opened,
+        done(Outcome::Saved {
+            name: name(3),
+            verified: true,
+            bytes: 10240,
+            files: 4,
+            listing: listing(vec![saved.clone()]),
+        }),
+    ))
+    .unwrap();
+    let step = store
+        .rollback_step(A, &name(3), vec![claw], 1_800_000_300, [8; 4])
+        .unwrap();
+    let Step::Restore { safety, .. } = &step else {
+        unreachable!()
+    };
+    let result = done(Outcome::Restored {
+        name: name(3),
+        safety: safety.clone(),
+        verdict: Verdict::Partial,
+        checks: vec![],
+        units: vec![],
+        npm: vec![NpmResult {
+            package: "openclaw".into(),
+            version: "1.2.3".into(),
+            installed: false,
+        }],
+        listing: listing(vec![saved]),
+    });
+    let opened = block_on(store.step_open(A, step)).unwrap();
+    block_on(store.step_close(&opened, result)).unwrap();
+    let pass = ("openclaw config validate", 0);
+    let fail = (pass.0, 1);
+    for (goal, commands, expected) in [
+        ("partial without repair", &[][..], false),
+        ("only version", &[("/usr/bin/openclaw --version", 0)], false),
+        ("last failure", &[pass, fail], false),
+        (restore, &[fail, pass], true),
+    ] {
+        work(store, A, goal, commands, DELIVERED, expected);
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

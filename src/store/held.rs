@@ -146,6 +146,7 @@ impl<S: Storage> Store<S> {
                 Tap::Step { machine, step } => json!({
                     "id": id, "kind": "step", "machine": machine,
                     "lines": step.approval(),
+                    "rollback": match step.as_ref() { Step::Restore { name, .. } => Some(name), _ => None },
                 }),
                 Tap::Requirements {
                     session,
