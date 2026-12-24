@@ -82,7 +82,9 @@ const validRelayKey = key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(ke
 const defaultsNotice = detail => { $('defaults-status').textContent = `poc-defaults.json: ${detail}`; };
 // Whether the last read of the deployment defaults failed: a slow or lost connection, not a choice.
 let defaultsFailed = false;
+let defaultsMissing = false;
 const loadDefaults = async () => {
+  defaultsMissing = false;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   const refuse = (detail, retry = false) => {
@@ -92,7 +94,10 @@ const loadDefaults = async () => {
   };
   try {
     const response = await fetch(new URL('poc-defaults.json', location.href), {credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal});
-    if (response.status === 404) return refuse('File missing. To enable renting and prepaid credit, place it beside the app.');
+    if (response.status === 404) {
+      defaultsMissing = true;
+      return refuse('File missing. To enable renting and prepaid credit, place it beside the app.');
+    }
     if (!response.ok || new URL(response.url).origin !== location.origin) {
       return refuse('The settings could not be read. Serve the file from the app’s HTTPS origin and try again.', true);
     }
@@ -4649,6 +4654,7 @@ const renderProvider = (store, enabled) => {
     providerSelectionDirty = true; $('provider-approve-charge').checked = false;
   }
   $('provider-selection-form').hidden = !providerCatalogue;
+  el('m10-provider-missing').hidden = !defaultsMissing || configured || Boolean(providerCatalogue);
   updateProviderResources();
   if (store.provider_selection_reviewed || renewal) providerSelectionDirty = false;
   const selection = $('provider-selection-view'); selection.replaceChildren();

@@ -1429,6 +1429,9 @@ const scenarios = {
     expect('rent-server', 'not configured');
     check(!visible(q('#m10-offers-retry')) && !visible(q('#m10-defaults-retry')) &&
       q('#tau-defaults-status').textContent.startsWith('poc-defaults.json: File missing.'), 'a missing settings file names the file and offers no retry');
+    const note = q('#m10-provider-missing');
+    check(visible(note) && note.textContent.includes('no server provider set up') &&
+      note.textContent.includes('connect a server you already have'), 'the rent screen explains how to continue without a provider');
   },
 
   // Server offers that cannot load say so on the rent screen, and Try again works once the
