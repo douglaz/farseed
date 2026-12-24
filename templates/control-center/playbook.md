@@ -232,7 +232,6 @@ base() {
   t running_is_boot_default test "$(readlink -f /run/current-system)" = "$(readlink -f /nix/var/nix/profiles/system)"
   t tools_on_path sh -c 'command -v wg && command -v jq'
   t port_5355_closed sh -c '! ss -H -n -l -t | grep -q ":5355 "'
-  t binary_cache_configured sh -c 'nix config show 2>/dev/null | grep -E "^(extra-)?substituters" | grep -q app.poc.asf0.org/images/nix-cache'
   if [ -s /etc/nixos/user-ssh-key.pub ]; then
     t user_ssh_key_authorized grep -qxFf /etc/nixos/user-ssh-key.pub "/etc/ssh/authorized_keys.d/$U"
   fi
@@ -339,7 +338,7 @@ STEP
 ```
 **Check** (run it alone, exactly as written; the two scripts must match byte for byte):
 ```sh
-printf '%s  /etc/nixos/cc-rebuild.sh\n%s  /etc/nixos/cc-check.sh\n' 369725dca22aba7edd6ad35a83f9ce5fe1b73ac01ed5b4d3d7e2564d2022839f ea4bc57b6bbb983e9ea836542278b0d0ab405d5063ba7da08edb399f9789591e | sha256sum -c && echo "CHECKS scripts PASS" || echo "CHECKS scripts FAIL"
+printf '%s  /etc/nixos/cc-rebuild.sh\n%s  /etc/nixos/cc-check.sh\n' 369725dca22aba7edd6ad35a83f9ce5fe1b73ac01ed5b4d3d7e2564d2022839f 875cae00d440fb1abd702e7e100c4edfc69fba15bd8073ec13427f8b9510d156 | sha256sum -c && echo "CHECKS scripts PASS" || echo "CHECKS scripts FAIL"
 ```
 Expect `CHECKS scripts PASS`.
 
@@ -406,14 +405,6 @@ in
   environment.systemPackages = with pkgs; [ git curl jq wireguard-tools ];
   # No name-resolution listeners beyond the local DNS stub (127.0.0.53 and 127.0.0.54, port 53).
   services.resolved.settings.Resolve = { LLMNR = false; MulticastDNS = false; };
-  # Farseed's binary cache: Hermes Agent and T3 Code prebuilt for these exact pins, signed with this public key.
-  # If the cache can't be reached, nix builds from source instead (slower, never a failure).
-  nix.settings = {
-    extra-substituters = [ "https://app.poc.asf0.org/images/nix-cache" ];
-    extra-trusted-public-keys = [ "app.poc.asf0.org-cc-cache-1:S7kgCCntlcwvl0ntC6O4duUCc4uaUn9SERTUqA6+7gM=" ];
-    fallback = true;
-    connect-timeout = 10;
-  };
   # Lets the user log in to the machine directly with their own key, next to the keys already there.
   users.users = lib.mkIf (userKey != "") {
     ${loginUser} = {
@@ -508,9 +499,8 @@ running it again is safe.
 ## Step 5: Hermes Agent with its web dashboard
 
 The first two lines take the `AI_BASE_URL` and `AI_MODEL` facts inside their quotes; Farseed fills them in when
-you run the block by name. The first Hermes build downloads and builds a lot: **expect 5 minutes, and up to 40
-on a slow network.** Keep running the Wait block until it says REBUILD OK or REBUILD FAILED. Do nothing else
-meanwhile.
+you run the block by name. The first Hermes build may compile packages and take a while. Keep running the Wait
+block until it says REBUILD OK or REBUILD FAILED.
 
 **Do**
 ```sh
@@ -853,34 +843,28 @@ install -d -m 0755 /etc/nixos/recipes
 cat > /etc/nixos/recipes/bitcoin-node.md <<'RECIPE'
 # Recipe: a pruned Bitcoin node, with Tailscale
 
-Use it when the user asks for a Bitcoin node (this disk only fits a pruned one) or for Tailscale.
+Use it when the user asks for a pruned Bitcoin node or for Tailscale.
 
-1. One rebuild for both. Copy the two module templates unchanged with the shell (don't write your own: tailscaled
-   has no --operator flag; tailscale.nix sets the operator with services.tailscale.extraSetFlags), and apply:
-   `cp /etc/nixos/recipes/bitcoin-node.nix /etc/nixos/recipes/tailscale.nix /etc/nixos/extra/ && systemctl start control-center-apply`
-   - bitcoin-node.nix: Bitcoin Core, pruned, as services.bitcoind.main (data in /var/lib/bitcoind-main). Before its
-     first start, a one-shot service streams the published pruned copy into a staging folder, checks its sha256
-     (both read from https://lnvps.poc.asf0.org/snapshots/latest.json; about 12.5 GB, 5-15 minutes), and only then
-     puts it in place.
-   - tailscale.nix: Tailscale, with you (hermes) as its operator.
-2. The Tailscale sign-in link comes first. Don't wait for the rebuild: every 15 seconds, for up to 3 minutes, run
-   `timeout 20 tailscale up --operator=hermes` (keep the flag: a bare `tailscale up` drops you as operator). As
-   soon as it prints a https://login.tailscale.com/... link, your next message, before any other command, must
-   contain the full link alone in a code block: do
-   not save it for your final reply, and do not send it through a message tool, which hides it in a collapsed
-   card. Then carry on in the same turn. Don't wait for them to sign in; `tailscale status` shows the link again.
-3. Wait for the rebuild: `tail -n 5 /var/log/cc-rebuild.log` about once a minute, until it ends with RESULT. If it
-   failed, read `journalctl -u bitcoind-main-snapshot -n 20 --no-pager`.
-4. Use the node from your own shell: `bitcoin-cli -datadir=/var/lib/bitcoind-main getblockchaininfo`. The module
-   already lets you read its cookie: add no groups or ACLs yourself, and no systemd-run or second rebuild. It catches
-   up from the copy in a few minutes. Check about once a minute until blocks equals headers, then tell the user the
-   latest block (height and time) and that the node is pruned and synced.
+1. For Bitcoin, first run `sh /etc/nixos/recipes/bitcoin-room.sh`. If it fails, report its message and stop
+   before copying or applying anything. On success copy bitcoin-node.nix and tailscale.nix from
+   /etc/nixos/recipes to /etc/nixos/extra unchanged and run `systemctl start control-center-apply`.
+   For Tailscale alone, copy only tailscale.nix and apply.
+2. Every 15 seconds for up to 3 minutes, try `timeout 20 tailscale up --operator=hermes`. Keep the operator flag.
+   When it prints a sign-in link, your next message must contain the full link alone in a code block before any
+   other command. Send it in the chat and carry on without waiting for sign-in. The link is also in
+   `tailscale status`.
+3. Read `tail -n 5 /var/log/cc-rebuild.log` about once a minute until RESULT. If Core was refused for lack of
+   space, `cat /run/bitcoind-main-check/room` gives the reason. Check Core with
+   `sh /etc/nixos/recipes/bitcoin-status.sh`. It starts pruned and syncs from Bitcoin peers. First sync takes
+   many hours or days, and no time was measured on a small server. Report the current status and offer to check
+   progress when asked. End the turn while it syncs.
 RECIPE
 cat > /etc/nixos/recipes/bitcoin-wallet.md <<'RECIPE'
 # Recipe: the balance of a watch-only wallet
 
 Use it when the user gives an xpub (or output descriptors) and asks for its balance. It needs the Bitcoin node
-recipe done and caught up (blocks equals headers). Only public keys: never ask for a seed or an xprv.
+recipe done. Run `sh /etc/nixos/recipes/bitcoin-status.sh` before scanning and again before reporting a
+balance. If it fails, report why and stop. Only public keys: never ask for a seed or an xprv.
 
 - One command: no wallet, no rescan, no keys. It reads Core's set of unspent outputs, takes about 1-3 minutes, and
   only one scan can run at a time:
@@ -896,7 +880,8 @@ cat > /etc/nixos/recipes/lightning-node.md <<'RECIPE'
 # Recipe: a Lightning node (lnd), with a read-only Zeus link over Tailscale
 
 Use it when the user asks for a Lightning node, lnd or a Zeus connection. It needs the Bitcoin node recipe done and
-Tailscale signed in: if `tailscale ip -4` prints no 100.x address, show the user the link from `tailscale status`
+Core caught up. Run `sh /etc/nixos/recipes/bitcoin-status.sh` first. If it fails, report why and stop.
+Tailscale must be signed in: if `tailscale ip -4` prints no 100.x address, show the user the link from `tailscale status`
 and wait for them to sign in.
 
 The node's wallet was made at set-up from a seed that the page handed to the user as a file (lnd-seed-....txt).
@@ -919,7 +904,8 @@ Install nothing else: no QR tools or other extras. The plain-text link is the re
 2. lnd's state, read-only:
    `lncli --tlscertpath=/var/lib/lnd/tls.cert --macaroonpath=/var/lib/lnd-pub/readonly.macaroon getinfo`
    Repeat until synced_to_chain is true (usually under a minute once Core is at the tip). Tell the user the
-   version, the block height and synced_to_chain. synced_to_graph stays false, because the node has no peers.
+   version, height and synced_to_chain only after `sh /etc/nixos/recipes/bitcoin-status.sh` passes again.
+   Otherwise report its reason. synced_to_graph stays false, because lnd has no peers.
 3. The Zeus link, with the read-only macaroon (it can show the node but never spend or receive):
    `lndconnect --lnddir=/var/lib/lnd --configfile=/etc/lnd/lnd.conf --tlscertpath=/var/lib/lnd/tls.cert --readonlymacaroonpath=/var/lib/lnd-pub/readonly.macaroon --readonly --host=$(tailscale ip -4) --port=8080 -j`
    Your next message, before any other command, must contain the full link as plain text in a code block: do not
@@ -941,6 +927,7 @@ Only after the seed file is deleted (the user said "saved"); the module refuses 
    commands: getinfo, newaddress, connect, listpeers, openchannel, closechannel, pendingchannels, listchannels,
    decodepayreq, payinvoice, trackpayment, addinvoice, lookupinvoice, listpayments, listinvoices, walletbalance,
    listchaintxns, sendcoins and estimatefee. Use no other command except the read-only lookup below.
+   Before reporting a balance or readiness, run `sh /etc/nixos/recipes/bitcoin-status.sh` again.
    lnd checks calls, not commands: it refuses calls outside that set, but another command made of the same calls
    still works. Never use closeallchannels,
    which closes every channel at once.
@@ -974,6 +961,58 @@ Only after the seed file is deleted (the user said "saved"); the module refuses 
    lnd answers, revokes every copy of it. If lnd isn't answering at that moment, copies stay valid until they
    expire (at most 2 days), unless payment access is turned on again, which revokes them first.
 RECIPE
+cat > /etc/nixos/recipes/bitcoin-room.sh <<'RECIPE'
+set -eu
+data=/var/lib/bitcoind-main
+room=/run/bitcoind-main-check/room
+unfinished=no
+if [ -d "$data/.snapshot-staging" ] && [ ! -e "$data/.snapshot-complete" ]; then
+  unfinished=yes
+fi
+if [ "$unfinished" = yes ] || [ ! -s "$data/blocks/index/CURRENT" ]; then
+  path=$data
+  [ -d "$path" ] || path=/var/lib
+  free=$(df -B1 --output=avail "$path")
+  free=$(printf '%s\n' "$free" | tail -n 1)
+  need=$((30 * 1024 * 1024 * 1024))
+  if [ "$free" -lt "$need" ]; then
+    message="This server's disk is too small for a Bitcoin node. Free: $((free / 1048576)) MiB. Needed: $((need / 1048576)) MiB."
+    if [ "${1:-}" = prepare ]; then
+      printf '%s\n' "$message" > "$room"
+    fi
+    printf '%s\n' "$message" >&2
+    exit 1
+  fi
+fi
+if [ "${1:-}" = prepare ]; then
+  rm -f /run/bitcoind-main-check/room
+  if [ "$unfinished" = yes ]; then
+    cd "$data"
+    rm -rf blocks chainstate
+    sync -f .
+    rm -rf .snapshot-staging
+  fi
+fi
+RECIPE
+cat > /etc/nixos/recipes/bitcoin-status.sh <<'RECIPE'
+set -eu
+rpc() { bitcoin-cli -datadir=/var/lib/bitcoind-main "$@"; }
+if ! info=$(rpc getblockchaininfo) || ! peers=$(rpc getconnectioncount); then
+  echo "Bitcoin Core RPC is unavailable."
+  exit 1
+fi
+printf '%s\n' "$info" | jq -er --argjson peers "$peers" '
+  [
+    (if .initialblockdownload != false then "first sync is still running" else empty end),
+    (if .blocks != .headers then "blocks \(.blocks) of \(.headers) headers" else empty end),
+    (if $peers < 1 then "no Bitcoin peers" else empty end),
+    (if (.time // 0) < now - 7200 then "latest block is over two hours old" else empty end)
+  ] as $missing |
+  if ($missing | length) > 0 then
+    ("Bitcoin at block \(.blocks): " + ($missing | join("; ")) + ".\n") | halt_error(1)
+  else "Bitcoin is caught up at block \(.blocks) (\(.time | todateiso8601)). Pruned: \(.pruned)."
+  end'
+RECIPE
 cat > /etc/nixos/recipes/bitcoin-node.nix <<'RECIPE'
 { pkgs, ... }:
 {
@@ -993,8 +1032,6 @@ cat > /etc/nixos/recipes/bitcoin-node.nix <<'RECIPE'
     # ZMQ is on from the start, so adding Lightning later never changes Core's config (no restart, no re-check).
     # checklevel=1: the startup check still reads the last 6 blocks and checks their validity, but skips the undo
     # and chainstate-disconnect levels, which on a small machine's disk take many minutes.
-    # addnode: one reliable peer that serves blocks at once (Farseed's own node), so a silent peer can't hold the next
-    # block while the node catches up after the copy.
     extraConfig = ''
       rpccookieperms=group
       listenonion=0
@@ -1002,7 +1039,6 @@ cat > /etc/nixos/recipes/bitcoin-node.nix <<'RECIPE'
       checklevel=1
       zmqpubrawblock=tcp://127.0.0.1:28332
       zmqpubrawtx=tcp://127.0.0.1:28333
-      addnode=65.109.125.160:8333
     '';
   };
 
@@ -1012,10 +1048,16 @@ cat > /etc/nixos/recipes/bitcoin-node.nix <<'RECIPE'
   systemd.services.bitcoind-main.serviceConfig = {
     MemoryHigh = "60%";
     IOWeight = 50;
+    RuntimeDirectory = "bitcoind-main-check";
+    RuntimeDirectoryPreserve = "yes";
     # Before every start, as root ("+"): hermes may enter the data directory, and what Core creates there from now
     # on, the RPC cookie included, is readable (never writable) by hermes and by Core's group (lnd). The cookie
     # stays 0640 (rpccookieperms=group), so no other user can read it.
     ExecStartPre = [
+      "${pkgs.writeShellScript "bitcoin-prepare" ''
+        export PATH=${pkgs.coreutils}/bin
+        ${builtins.readFile ../recipes/bitcoin-room.sh}
+      ''} prepare"
       "+${pkgs.coreutils}/bin/chown bitcoind-main:bitcoind-main /var/lib/bitcoind-main"
       "+${pkgs.acl}/bin/setfacl -m u:hermes:r-x,d:u:hermes:r-x,d:m::r-x /var/lib/bitcoind-main"
     ];
@@ -1023,60 +1065,6 @@ cat > /etc/nixos/recipes/bitcoin-node.nix <<'RECIPE'
 
   # Compressed swap in RAM: idle memory can move there, so the kernel stops evicting program code and file pages.
   zramSwap.enable = true;
-
-  # Before Core's first start: stream the published pruned copy into a staging folder, check its sha256, and only
-  # then move blocks/ and chainstate/ into place and write the completion marker (last). The address and the sha256
-  # come from the manifest at run time. Core requires this unit, so it never starts on an unfinished import; an
-  # unfinished one (no marker) is removed and redone on the next start.
-  systemd.services.bitcoind-main-snapshot = {
-    description = "Seed Bitcoin Core from the published pruned copy";
-    requiredBy = [ "bitcoind-main.service" ];
-    before = [ "bitcoind-main.service" ];
-    wants = [ "network-online.target" ];
-    after = [ "network-online.target" ];
-    unitConfig.ConditionPathExists = "!/var/lib/bitcoind-main/.snapshot-complete";
-    path = with pkgs; [ curl jq zstd gnutar coreutils ];
-    environment.MANIFEST_URL = "https://lnvps.poc.asf0.org/snapshots/latest.json";
-    serviceConfig = {
-      Type = "oneshot";
-      User = "bitcoind-main";
-      StateDirectory = "bitcoind-main";
-      StateDirectoryMode = "0770";
-      PrivateTmp = true;
-      TimeoutStartSec = "infinity";
-      # The 12.5 GB stream must not fill memory with dirty pages or take the whole disk.
-      MemoryHigh = "1G";
-      IOWeight = 50;
-    };
-    script = ''
-      set -euo pipefail
-      cd /var/lib/bitcoind-main
-      # No marker: anything here is an unfinished import. Start clean.
-      rm -rf .snapshot-staging blocks chainstate
-      mkdir .snapshot-staging
-      m=$(curl -fsS --retry 5 --retry-delay 5 --retry-connrefused "$MANIFEST_URL")
-      url=$(printf '%s' "$m" | jq -er .url)
-      want=$(printf '%s' "$m" | jq -er .sha256)
-      echo "snapshot: $url"
-      fifo=$(mktemp -u)
-      mkfifo "$fifo"
-      ( set -o pipefail; zstd -dc < "$fifo" | tar -x -C .snapshot-staging -f - ) &
-      unpack=$!
-      got=$(curl -fsSL "$url" | tee "$fifo" | sha256sum | cut -d' ' -f1)
-      wait "$unpack"
-      if [ "$got" != "$want" ]; then
-        echo "sha256 mismatch: got $got, want $want"
-        rm -rf .snapshot-staging
-        exit 1
-      fi
-      mv .snapshot-staging/blocks .snapshot-staging/chainstate .
-      rm -rf .snapshot-staging
-      sync -f .
-      touch .snapshot-complete
-      sync -f .
-      echo "snapshot ok: sha256 $got"
-    '';
-  };
 }
 RECIPE
 cat > /etc/nixos/recipes/tailscale.nix <<'RECIPE'
@@ -1875,7 +1863,7 @@ STEP
 ```
 **Check** (run it alone, exactly as written; it takes up to 5 minutes: it also checks T3 Connect and visits every address in app-url.txt):
 ```sh
-printf '%s  /etc/nixos/cc-rebuild.sh\n%s  /etc/nixos/cc-check.sh\n' 369725dca22aba7edd6ad35a83f9ce5fe1b73ac01ed5b4d3d7e2564d2022839f ea4bc57b6bbb983e9ea836542278b0d0ab405d5063ba7da08edb399f9789591e | sha256sum -c --quiet && sh /etc/nixos/cc-check.sh done
+printf '%s  /etc/nixos/cc-rebuild.sh\n%s  /etc/nixos/cc-check.sh\n' 369725dca22aba7edd6ad35a83f9ce5fe1b73ac01ed5b4d3d7e2564d2022839f 875cae00d440fb1abd702e7e100c4edfc69fba15bd8073ec13427f8b9510d156 | sha256sum -c --quiet && sh /etc/nixos/cc-check.sh done
 ```
 Expect `CHECKS done PASS`. If only a `visit_` check fails for an onion address, wait 2 minutes and run it again: a
 new onion service can take a few minutes to become reachable.
