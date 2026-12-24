@@ -573,7 +573,8 @@ export function rollbackState(view, request, fresh = true, handled) {
   const [label, tone] = rollbackLabels[state];
   const blocked = interrupted || state === 'pending';
   const wait = view?.unsettled ? 'Waiting for the last step to finish.' : view?.relist ? 'Waiting for the restore point list to refresh.' : undefined;
-  const prior = warning && !marked && current !== result;
+  // A request that changed nothing leaves the last recorded result standing.
+  const prior = current !== result && (warning ? !marked : result && fresh && !interrupted && ['refused', 'not_run'].includes(state));
   const text = [current.text ?? rollbackTexts[state], detail,
     interrupted && request && state !== 'pending' && rollbackTexts.interrupted,
     prior && `Last recorded result — ${result.text}`,
