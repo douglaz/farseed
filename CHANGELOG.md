@@ -41,10 +41,29 @@ what an earlier 1.x build wrote.
   otherwise the edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
-- A rollback to the current task's own restore point that could not reinstall a tool version is
-  labelled "Rollback partial" as a warning once its result is settled, not as verified, and names each
-  tool and version that is missing, also after a reload. Check the restore point list after a rollback:
-  the limits stated for `twr-lqsqr` in `docs/release-notes-1.0.md` remain.
+- A rollback needs a connection because the server could change before you reconnect.
+  You can still cancel a step queued by an earlier build while it remains in the queue.
+- The server's cards show a rollback as the vault recorded it: open, interrupted, or its last result.
+  Once a rollback is open, its window closes and the cards follow it. If it is refused, does not run
+  or gets no answer before that, the approval window says so and stays until you close it. The window
+  also opens for an open rollback that ends without running. The cards keep the last result, its mark
+  and any available Undo.
+  Undo requires a verified safety point on the list. While a rollback is open, its cards also say why
+  the last check of the server failed.
+- If a restore point saved for setup disappears from the server, or is found damaged, before you tap
+  Start, setup asks for another one. The server's list shows the 12 newest points; one that is only
+  left out of it is kept.
+- Both cards keep failed checks and missing versions visible during retries and interruptions.
+  Partial, incomplete and unknown results warn until a new result replaces them or you choose
+  **Mark as handled** after dealing with the problem. Wait for open steps and list updates
+  to finish and complete any interrupted rollback first. This browser remembers the mark for
+  that vault, server and result. The restore point card keeps the result and attempt time.
+  Losing saved page data brings the warning back. While a purchase is open or work is running,
+  the server status names that; both cards keep the warning. If later guided work fails its
+  checks, the one-tap card offers that work's own restore point and keeps the warning with it.
+- A new rollback result or mark discards earlier health readings. The page checks again when
+  the server is free. A reading taken since that result still counts after a reload. Marking cannot
+  verify a rollback or make the server Healthy on its own.
 - After an interruption, "Checking saved work after an interruption…" shows on every screen until the
   check is done. It showed only on the setup screen before.
 - When a vault does not open, the page no longer says that the passphrase is wrong: it may also be

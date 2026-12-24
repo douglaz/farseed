@@ -27,6 +27,7 @@ const safety = {name: '20261223T020000Z-5afe5afe', created_utc: '2026-12-23T02:0
   verified: true, before_rollback: true};
 const fixtures = {
   point, newer, older, safety, delivered,
+  vaultViews: process.env.ROLLBACK_VIEWS && JSON.parse(await readFile(process.env.ROLLBACK_VIEWS, 'utf8')),
   hermesGoal: live.guidedBundleGoal('bundle', ['hermes'], '', {restorePoint: point}),
   newerGoal: live.guidedBundleGoal('bundle', ['hermes', 'claude-code', 'codex'], '', {restorePoint: newer}),
   guidedGoal: live.guidedBundleGoal('bundle', ['hermes', 'claude-code', 'codex'], '', {restorePoint: point}),
@@ -40,7 +41,7 @@ const fixtures = {
 function recipeControls(mod) {
   const {recipes, restoreTools, defaultGuidedBundleIds, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary,
     guidedBundleGoal, guidedGoalPoint, guidedGoalTools, guidedStepStates, restorePointScope, restoreStamp, rollbackScopeText,
-    rollbackAssessment, taskVerification} = mod;
+    rollbackAssessment, rollbackState, taskVerification} = mod;
   const checksPassed = task => Boolean(task?.verdict?.startsWith('Delivered (')) && Array.isArray(task.read_plan) &&
     task.read_plan.length > 0 && task.read_plan.length === task.verification?.length &&
     task.verification.every(item => item.observation?.value === true);
@@ -127,51 +128,88 @@ function recipeControls(mod) {
   assert.equal(recommend.action?.name, point.name, 'the run’s bound point, not the newest one');
   assert.equal(recommend.stamp, '2026-12-22 23:00:05 UTC');
   assert.match(recommend.reason, /^The Standard AI Bundle setup finished, but these checks failed: hermes config check\./);
-  const missing = rollbackAssessment({task: failed, pointsView: {known: true, points: [newer]}, health: {kind: 'ok'}, checksPassed});
-  assert.equal(missing.action, undefined, 'no shortcut without the bound point');
-  assert.match(missing.unavailable, /not on this server/);
-  const pending = rollbackAssessment({task: failed, pointsView: view, outcome: {state: 'pending', point: point.name}, checksPassed});
-  assert.deepEqual([pending.statusLabel, pending.action], ['Rolling back…', undefined]);
-  assert.match(pending.reason, /reads the result by itself/);
-  const verified = rollbackAssessment({task: failed, pointsView: view, outcome: {state: 'verified', point: point.name}, checksPassed});
-  assert.deepEqual([verified.statusLabel, verified.action], ['Rolled back · verified', undefined], 'a verified rollback answers the failed run');
-  const refused = rollbackAssessment({task: failed, pointsView: view, outcome: {state: 'refused', point: point.name, text: 'No.'}, checksPassed});
-  assert.deepEqual([refused.statusLabel, refused.action?.name, refused.detail], ['Rollback refused', point.name, 'No.']);
-  const interrupted = rollbackAssessment({task: guided(passing), pointsView: {...view, interrupted: {point: point.name}}, checksPassed});
+  const unlisted = rollbackAssessment({task: failed, pointsView: {known: true, points: [newer]}, health: {kind: 'ok'}, checksPassed});
+  assert.equal(unlisted.action, undefined, 'no shortcut without the bound point');
+  assert.match(unlisted.unavailable, /not on this server/);
+  const interrupted = rollbackAssessment({task: guided(passing), pointsView: view, rollback: rollbackState({...view, interrupted: {point: point.name}}), checksPassed});
   assert.equal(interrupted.action?.label, 'Finish interrupted rollback');
   assert.equal(rollbackAssessment({task: {...summaryTask, verdict: 'Handed over with findings'}, pointsView: view, checksPassed}).show, false,
     'a manual run is never offered another run’s point');
+  // A warning from before the run stays beside the run's own point. One from after it leads.
+  for (const [kind, words] of [['partial', 'npm could not reinstall'], ['incomplete', 'finished incomplete']]) {
+    const warned = answered => {
+      const seen = {...view, answered, rollback_at: 7, rollback: {name: older.name, safety: safety.name, checks: [], npm: [], verdict: {kind}}};
+      return rollbackAssessment({task: failed, pointsView: seen, rollback: rollbackState(seen), health: {kind: 'ok'}, checksPassed});
+    };
+    const [current, earlier] = [warned(false), warned(true)];
+    assert.deepEqual([current.state, current.pointName, current.mark], [kind, older.name, 7]);
+    assert.deepEqual([earlier.state, earlier.action?.name, earlier.mark], ['recommend', point.name, 7]);
+    assert.match(earlier.reason, /these checks failed: hermes config check\. Last recorded result — /);
+    assert.ok(earlier.reason.includes(words), earlier.reason);
+  }
   const upgrade = {...failed, goal: fixtures.manageGoal};
   assert.match(rollbackAssessment({task: upgrade, pointsView: view, checksPassed}).reason, /^The tool upgrade finished/);
-  // The journal's last rollback counts only for the run whose point it put back.
-  const journal = (name, kind) => ({...view, points: [older, ...view.points],
-    rollback: {name, safety: safety.name, verdict: kind === 'incomplete' ? {kind, reverted: true} : {kind}}});
-  const otherRun = rollbackAssessment({task: failed, pointsView: journal(older.name, 'incomplete'), checksPassed});
-  assert.deepEqual([otherRun.state, otherRun.action?.name], ['recommend', point.name], 'an older run’s rollback does not take over');
-  const journaledOk = rollbackAssessment({task: failed, pointsView: journal(point.name, 'verified'), checksPassed});
-  assert.deepEqual([journaledOk.statusLabel, journaledOk.action], ['Rolled back · verified', undefined], 'the journal keeps a verified result');
-  assert.equal(rollbackAssessment({task: failed, pointsView: journal(point.name, 'partial'), checksPassed}).statusLabel, 'Rollback partial');
-  // Work bound to no point keeps the warning of an incomplete rollback, and nothing else of the journal.
-  const manualRun = {...summaryTask, id: 'm'};
-  const manualOpen = rollbackAssessment({task: manualRun, pointsView: journal(older.name, 'incomplete'), checksPassed});
-  assert.deepEqual([manualOpen.statusLabel, manualOpen.action?.name, manualOpen.boundToRun], ['Rollback incomplete', older.name, false]);
-  for (const kind of ['verified', 'partial']) {
-    assert.equal(rollbackAssessment({task: manualRun, pointsView: journal(older.name, kind), checksPassed}).show, false, `a manual run takes no journaled ${kind}`);
+
+  // One state for both cards and the server summary.
+  const missing = [{package: '@openai/codex', version: '0.46.0', installed: false}];
+  const checks = [{tool: 'hermes', command: 'hermes config check', passed: false, required: true}];
+  const ran = (kind, more = {}) => ({rollback: {name: older.name, safety: safety.name, checks: [], npm: [],
+    verdict: kind && {kind}, ...more}});
+  const ok = ran('verified');
+  const open = {unsettled_rollback: point.name};
+  for (const [view, state, words = []] of [
+    [undefined, undefined],
+    [{}, undefined],
+    [{rollback: null}, undefined],
+    [ok, 'verified'],
+    [{...ok, answered: true}, undefined],
+    [{...ok, saved_since: true}, 'verified'],
+    [ran('partial', {npm: missing}), 'partial', ['@openai/codex@0.46.0']],
+    [{...ran('partial'), answered: true}, 'partial'],
+    [{...ran('partial'), saved_since: true}, 'partial'],
+    [ran('incomplete', {checks, npm: missing}), 'incomplete', ['hermes config check', '@openai/codex@0.46.0']],
+    [ran(null), 'unknown', ['result is unknown']],
+    [{...ok, ...open}, 'pending'],
+    [{...ok, ...open, interrupted: {point: older.name}}, 'pending'],
+    [{...ok, unsettled: 'Saving', unsettled_rollback: null}, 'verified'],
+    [{...ok, interrupted: {point: point.name}}, 'interrupted'],
+  ]) {
+    const result = rollbackState(view);
+    assert.equal(result?.state, state, JSON.stringify(view));
+    for (const word of words) assert.ok(result.text.includes(word), result.text);
+    if (state === 'unknown') assert.doesNotMatch(result.text, /failed|could not be put back/);
   }
-  // A guided run that passed still offers only its own point after a later incomplete rollback to another one.
-  const later = rollbackAssessment({task: guided(passing), pointsView: journal(older.name, 'incomplete'), health: {kind: 'ok'}, checksPassed});
-  assert.deepEqual([later.state, later.action?.name], ['recommend', point.name]);
-  assert.match(later.reason, /finished incomplete/);
-  const before = journal(older.name, 'incomplete');
-  before.rollback.safety = '20261221T130000Z-5afe5afe';
-  assert.equal(rollbackAssessment({task: guided(passing), pointsView: before, health: {kind: 'ok'}, checksPassed}).show, false,
-    'a rollback before this run’s point was saved does not answer it');
-  // Verified means the required checks passed; other reported failures are named and not explained.
-  const still = rollbackAssessment({task: failed, pointsView: view, checksPassed,
-    outcome: {state: 'verified', point: point.name, optionalFailed: ['claude doctor']}});
-  assert.match(still.reason, /the required checks passed/);
-  assert.doesNotMatch(still.reason, /every check|passes again|tools’ checks pass/);
-  assert.equal(still.detail, 'Checks that failed but were not required: claude doctor.');
+  // Result × vault view. An absent view supplies no history. A stale view keeps its recorded result.
+  const interruptedText = 'A rollback was interrupted before it finished. Finish it to leave the server in a known state.';
+  const failedText = 'The rollback finished incomplete. These checks failed: hermes config check. npm could not reinstall @openai/codex@0.46.0.';
+  const history = [
+    ['verified', ok, 'Rolled back · verified', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'],
+    ['partial', ran('partial', {npm: missing}), 'Rollback partial', 'The saved files and services are back and checked, but npm could not reinstall @openai/codex@0.46.0.'],
+    ...[true, false].map(reverted => [reverted ? 'reverted' : 'failed revert',
+      ran('incomplete', {checks, npm: missing, verdict: {kind: 'incomplete', reverted}}), 'Rollback incomplete',
+      failedText + (reverted ? ' The server was put back as it was before the rollback.' : ' The server could not be put back as it was.')]),
+    ['unknown', ran(null), 'Rollback result unknown', 'The rollback’s result is unknown.'],
+  ];
+  const pendingText = 'Checking what the last step did on the server…';
+  for (const [kind, record, label, text] of history) {
+    for (const mode of ['none', 'cached', 'fresh', 'open', 'interrupted', 'marked']) {
+      const view = mode === 'none' ? undefined : {...record, rollback_at: 7, ...(mode === 'open' && open),
+        interrupted: mode === 'interrupted' && {point: older.name, safety: safety.name}};
+      const fresh = !['none', 'cached'].includes(mode);
+      const result = rollbackState(view, fresh, mode === 'marked' ? 7 : undefined);
+      const warn = kind !== 'verified' && mode !== 'marked';
+      const guide = warn && ['cached', 'fresh'].includes(mode);
+      const last = warn && 'Last recorded result — ' + text;
+      const expected = !view || (kind !== 'verified' && mode === 'marked') ? undefined
+        : mode === 'open' ? ['Rolling back…', [pendingText, last].filter(Boolean).join(' ')]
+        : mode === 'interrupted' ? ['Rollback interrupted', [interruptedText, last].filter(Boolean).join(' ')]
+        : [label, [text, guide && 'Fix the problem with the usual actions or roll back again, then mark this result as handled.'].filter(Boolean).join(' ')];
+      const row = [kind, mode].join(' / ');
+      if (process.env.ROLLBACK_TABLE && mod === live) console.log(row, JSON.stringify(expected ?? null));
+      assert.deepEqual(result && [result.label, result.text], expected, row);
+      assert.equal(result?.mark, guide && fresh ? 7 : undefined, row);
+    }
+  }
   const means = rollbackScopeText(restorePointScope(['hermes'])).verifiedMeans;
   assert.match(means, /the required checks passed: those that are not advisory and passed when the point was saved\. Other checks can still fail\./);
   assert.doesNotMatch(means, /every check|passes again|already failed/);
@@ -224,14 +262,16 @@ function pageKit(fixtures) {
     {content: {exit_status, stdout, stderr: '', job: `job-${serial}`}}];
   const service = value => ({read_plan: [{kind: 'running', service: {name: 'hermes'}}],
     verification: [{command: "systemctl is-active -- 'hermes'.service", observation: {kind: 'running', value}}]});
+  const at = id => `s-${(/\d+$/.exec(id)?.[0] ?? 1) * 10}`;
   const task = (id, fields) => ({requests: 2, steps: 4, limits: {requests: 100, steps: 200}, template: null, block_origins: {},
-    cycle_timings: [], findings: [], id, machine: 'box-a', start_session: `s-${id}`, status: 'complete', ...fields});
+    cycle_timings: [], findings: [], id, machine: 'box-a', start_session: at(id), status: 'complete', ...fields});
   const passing = () => [exec('hermes --version', 0, 'hermes 1.4.0'), exec('hermes config check', 0, 'ok'),
     exec('claude --version', 0, '2.1.0 (Claude Code)'), exec('claude doctor', 1, 'advisory warning'), exec('codex --version', 0, 'codex-cli 0.46.0')];
   const failedRun = id => task(id, {verdict: 'Handed over with findings', goal: fixtures.guidedGoal, ...service(true),
     completed: [exec('hermes --version', 0, 'hermes 1.4.0'), exec('hermes config check', 1, 'broken config')]});
-  const points = (list, more = {}) => ({known: true, points: list, more: 0, free_kib: 900000, leftover: 0, interrupted: null,
-    rollback: null, unsettled: null, relist: false, ...more});
+  let position = 0;
+  const points = (list, more = {}) => ({position: ++position, rollback_at: more.rollback ? position : 0, answered: false, known: true, points: list, more: 0, free_kib: 900000, leftover: 0, interrupted: null,
+    rollback: null, unsettled: null, unsettled_rollback: /^Restore (.+)\.$/.exec(more.unsettled)?.[1] ?? null, relist: false, ...more});
   const openList = report => {
     send(report);
     if (screen() === 'ai-chat') q('#v1-chat-typed').click();
@@ -318,9 +358,119 @@ function pageKit(fixtures) {
     verdict: verdict === 'incomplete' ? {kind: verdict, reverted: true} : {kind: verdict},
     checks: [{tool: 'hermes', command: 'hermes config check', passed: verdict !== 'incomplete', required: true}],
     units: [], npm: [], ...extra});
+  // The record of a completed rollback as returned in the view.
+  const journal = ({name, safety, verdict, checks, npm}, session = 'probe-15') => ({rollback: {session, name, safety, verdict,
+    checks: checks.filter(item => !item.passed), npm: npm.filter(item => !item.installed)}});
+  // What a rollback can leave behind, each brought up on box-a's page: `drive` does so, and every place
+  // that shows the state must then read `pill`, `words` and `status`.
+  const missing = [{package: '@openai/codex', version: '0.46.0', installed: false}, {package: 'openclaw', version: '2026.12.1', installed: false}];
+  const versions = ['@openai/codex@0.46.0', 'openclaw@2026.12.1'];
+  const {point, older} = fixtures;
+  const passed = goal => base({tasks: [task('1', {verdict: fixtures.delivered, goal, ...service(true), completed: passing()})]});
+  const reload = (report, view) => {
+    send({...base(), state: 'locked'});
+    openServer(report, view);
+  };
+  const list = [fixtures.safety, point, older];
+  const partial = journal(restored(older.name, 'partial', {npm: missing}));
+  const [incomplete, reverted] = [false, true].map(value => journal(restored(point.name, 'incomplete', {npm: missing, verdict: {kind: 'incomplete', reverted: value}})));
+  const unknown = {rollback: {...partial.rollback, verdict: null, npm: []}};
+  const attention = 'Needs attention';
+  const rollbackCases = [
+    ['work on one point, then a partial rollback to another', () => reload(passed(fixtures.guidedGoal), points(list, partial)),
+      {pill: 'Rollback partial', words: versions, status: attention}],
+    ['manual work, then a partial rollback', () => reload(passed(fixtures.manualGoal), points(list, partial)),
+      {pill: 'Rollback partial', words: versions, status: attention}],
+    ['a verified rollback, then one still open', () => reload(base({tasks: [failedRun('1')]}), points(list, {...journal(restored(point.name, 'verified')),
+      unsettled: `Rolls this server back to the restore point ${point.name}.`, unsettled_rollback: point.name})),
+      {pill: 'Rolling back…', words: ['Checking what the last step did on the server'], status: attention}],
+    ['a failed check and missing versions', () => reload(base({tasks: [failedRun('1')]}), points(list, incomplete)),
+      {pill: 'Rollback incomplete', words: ['hermes config check', ...versions, 'could not be put back'], status: attention}],
+    ['a failed check and missing versions, put back', () => reload(base({tasks: [failedRun('1')]}), points(list, reverted)),
+      {pill: 'Rollback incomplete', words: ['hermes config check', ...versions, 'was put back'], status: attention}],
+    ['two views in reverse journal order', () => {
+      const report = base({tasks: [failedRun('1')]});
+      reload(report, points(list));
+      const run = rollBack(point.name);
+      const verified = restored(point.name, 'verified');
+      const earlier = points(list, journal(verified));
+      const later = points(list, partial);
+      const count = asks('view').length;
+      send({...report, held: [{id: 'held', kind: 'step', machine: 'box-a'}]});
+      send(report);
+      check(asks('view').length > count, 'a separate read is in flight');
+      answer(ask('view'), {view: later});
+      answer(run, {settled: 'done', outcome: verified, view: earlier});
+      health();
+    }, {pill: 'Rollback partial', words: versions, status: attention}],
+    ['an old reply after a newer journal result', () => {
+      reload(base({tasks: [failedRun('1')]}), points(list));
+      answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified'), view: points(list, partial)});
+      health();
+    }, {pill: 'Rollback partial', words: versions, status: attention}],
+    ['an unknown result before the view arrives', () => {
+      reload(passed(fixtures.manualGoal), points(list, unknown));
+      relock(passed(fixtures.manualGoal));
+      q('[data-machine-name="box-a"]').click();
+      health();
+    }, {pill: 'Rollback result unknown', words: ['result is unknown'], status: attention}],
+    ['an unknown result after the read failed', () => answer(asks('view').at(-1), {error: 'The app is busy.'}),
+      {pill: 'Rollback result unknown', words: ['result is unknown'], status: attention}],
+    ['settings backup without proof, shortened on other work', () => {
+      const backup = task('2', {verdict: fixtures.delivered, goal: 'Back up the settings of the AI tools', ...service(true), completed: passing()});
+      reload(base({tasks: [backup]}), points(list, incomplete));
+      check(q('#m2-machine-live').textContent === attention, 'the full report warns');
+      const [box] = base().poc_targets;
+      send(base({poc_targets: [box, {...box, machine: 'box-b'}], tasks: [
+        {...backup, summary: true, completed: undefined, read_plan: undefined, verification: undefined},
+        {...failedRun('3'), machine: 'box-b'}]}));
+      health();
+    }, {pill: 'Rollback incomplete', words: versions, status: attention}],
+    ['refused retry after a save', () => {
+      reload(base({tasks: [failedRun('1')]}), points(list, {...incomplete, saved_since: true}));
+      const run = rollBack(point.name);
+      answer(run, {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}},
+        view: points(list, {saved_since: true, ...incomplete})});
+      check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes('no longer on the server'), 'the window says why');
+      q('#m11-approve-no').click();
+    }, {pill: 'Rollback incomplete', words: versions, status: attention}],
+    ['earlier saved warning before the view', () => {
+      send({...base(), state: 'locked'});
+      localStorage.setItem('farseed-servers', JSON.stringify({vault: base().vault, removed: [], known: {'box-a': {
+        tools: {}, incomplete: {name: point.name, safety: fixtures.safety.name, run: '1|s-10', answered: false}}}}));
+      openList(passed(fixtures.manualGoal));
+      q('[data-machine-name="box-a"]').click();
+      health();
+    }, {pill: 'Rollback result unknown', words: ['result is unknown'], status: attention}],
+    ['earlier saved warning after a failed read', () => answer(asks('view').at(-1), {error: 'Read failed.'}),
+      {pill: 'Rollback result unknown', words: ['result is unknown'], status: attention}],
+    ['safety point dropped, warning retained', () => {
+      reload(passed(fixtures.manualGoal), points([older], partial));
+      check(!visible(q('#m11-points-undo')), 'no undo after the safety point disappears');
+    }, {pill: 'Rollback partial', words: versions, status: attention}],
+    ['unverified safety point', () => {
+      reload(passed(fixtures.manualGoal), points([{...fixtures.safety, verified: false}, older], partial));
+      check(!visible(q('#m11-points-undo')), 'no undo from an unverified safety point');
+    }, {pill: 'Rollback partial', words: versions, status: attention}],
+    ['a verified rollback', () => reload(passed(fixtures.manualGoal), points(list, journal(restored(point.name, 'verified')))),
+      {pill: 'Rolled back · verified', words: [], status: 'Health not checked'}],
+  ];
+  // Runs every case and reads one place after each; all cases that read wrong are named together.
+  const eachRollback = read => {
+    const wrong = [];
+    for (const [what, drive, expected] of rollbackCases) {
+      drive();
+      const problem = read(expected);
+      if (problem) wrong.push(`${what} (${problem})`);
+    }
+    check(!wrong.length, wrong.join('; '));
+  };
+  // What is wrong with a card's pill and text.
+  const misread = (pill, text, expected) => pill !== expected.pill ? `says ${pill}` : expected.words.find(word => !text.includes(word))
+    ? `omits ${expected.words.filter(word => !text.includes(word))}` : expected.pill.includes('unknown') && /checks failed|could not be put back/.test(text) ? `claims ${text}` : '';
   return {q, qa, visible, screen, check, message, posted, asks, ask, answer, send, base, health, exec, service, task, passing,
     failedRun, points, openServer, toHome, card, cardPill, trigger, startButton, startRequest, verifyPill, tick, guard, touch, saveGuided,
-    rollBack, restored, setGeneration, listed, relock};
+    rollBack, restored, setGeneration, listed, relock, at, journal, eachRollback, misread};
 }
 
 const pageControls = {
@@ -373,7 +523,7 @@ const pageControls = {
       `Start's goal names the approved point: ${String(started?.goal).slice(0, 300)}`);
     // Locked and opened again: the saved goal still names its point, never the newer one.
     send({...base(), state: 'locked'});
-    const live = {identity: 's-run', session_state: 'active', bound_set: ['box-a'], goal: {text: started.goal}};
+    const live = {identity: kit.at('run'), session_state: 'active', bound_set: ['box-a'], goal: {text: started.goal}};
     const paused = task('run', {status: 'paused', goal: started.goal, pause_reason: 'Waiting', completed: [], verification: []});
     openServer(base({sessions: [live], tasks: [paused]}), points([newer, point]), 'installing');
     check(card()?.querySelector('[data-rollback-point]')?.dataset.rollbackPoint === point.name, 'the reopened run keeps its point');
@@ -430,30 +580,30 @@ const pageControls = {
     check(cardPill() === 'Rolled back · verified', `the collected result replaces pending: ${cardPill()}`);
   },
 
-  // The card keeps the outcome of its own rollback: verified answers the failed run; refused and
-  // unreadable results stay stated.
+  // The card shows what the vault recorded: verified answers the failed run and an unreadable result
+  // stays stated. A refusal is told in the approval window and leaves the card as it was.
   'rollback-outcome'(kit) {
-    const {q, check, send, base, openServer, failedRun, points, rollBack, answer, cardPill, trigger, restored, card, ask} = kit;
+    const {q, check, send, base, openServer, failedRun, points, rollBack, answer, cardPill, trigger, restored, card, ask, visible, journal: record} = kit;
     const {point, newer, safety} = fixtures;
+    const journal = record(restored(point.name, 'verified'));
     openServer(base({tasks: [failedRun('o1')]}), points([point]));
-    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified'),
-      view: points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}}})});
+    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified'), view: points([safety, point], journal)});
     check(cardPill() === 'Rolled back · verified' && !trigger(), `a verified rollback is not recommended again: ${cardPill()}`);
     check(q('#m2-machine-live').textContent !== 'Needs attention', 'a verified rollback answers the failed run');
     // The next run saved its own point; the journal of the earlier rollback does not answer it.
-    const journal = {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}}};
     send(base({tasks: [{...failedRun('o2'), goal: fixtures.newerGoal}]}));
+    journal.answered = true;
+    journal.rollback_at = 2;
     q('#m11-points-refresh').click();
     kit.health();
     answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([newer, safety, point], journal)});
     answer(rollBack(newer.name), {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}}, view: points([newer, point], journal)});
+    check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes('no longer on the server') &&
+      !visible(q('#m11-approve-yes')), 'the window says why it was refused');
     q('#m11-approve-no').click();
-    check(cardPill() === 'Rollback refused', `a refusal stays on the card: ${cardPill()}`);
-    check(card().querySelector('[data-rollback-failure]')?.textContent.includes('no longer on the server'), 'the refusal says why');
-    q('#m11-points-refresh').click();
-    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([newer, point], journal)});
-    check(cardPill() === 'Rollback refused' && trigger()?.dataset.guidedRollback === newer.name, 'a list refresh keeps the refusal');
-    answer(rollBack(newer.name), {settled: 'done', outcome: {kind: 'failed', why: 'garbled'}, view: points([newer, point], journal)});
+    check(cardPill() === 'Action recommended' && trigger()?.dataset.guidedRollback === newer.name && !card().textContent.includes('refused'),
+      `the card offers the run's own point again: ${cardPill()}`);
+    answer(rollBack(newer.name), {settled: 'done', outcome: {kind: 'failed', why: 'garbled'}, view: points([newer, point], {rollback: {name: newer.name, verdict: null}})});
     q('#m11-approve-no').click();
     check(cardPill() === 'Rollback result unknown', `an unreadable result is stated: ${cardPill()}`);
   },
@@ -530,8 +680,675 @@ const pageControls = {
     check(line.includes('2026-12-22 23:00:05 UTC') && line.includes(fixtures.point.name), `full time and name: ${line}`);
   },
 
-  // The whole path with the real Start and End controls, then a rollback that answers running,
-  // then partial.
+  // The one-tap card, the restore point card and the server summary each show the one state of a
+  // server's latest rollback, in every case.
+  'state-vault-replay'(kit) {
+    const [before, after] = fixtures.vaultViews;
+    const report = kit.base({tasks: [kit.task('1', {goal: fixtures.manualGoal, verdict: fixtures.delivered,
+      ...kit.service(true), completed: kit.passing()})]});
+    kit.openServer(report, before);
+    kit.check(kit.cardPill() === 'Rollback result unknown', 'the actual shortened report still warns');
+    kit.send({...report, journal_position: after.position});
+    kit.answer(kit.ask('view'), {view: after});
+    const line = kit.q('#m11-points-state');
+    kit.check(kit.cardPill() === 'Rollback result unknown' && kit.visible(line) && line.textContent.includes('result is unknown') &&
+      kit.q('#m2-machine-live').textContent === 'Needs attention', 'later work leaves both warnings');
+    line.querySelector('button').click();
+    kit.check(!kit.card() && line.textContent.includes('result unknown · attempt 2027-01-15 08:01:39 UTC · marked as handled'),
+      'mark the actual journal result');
+  },
+  'state-interrupted'(kit) {
+    const {openServer, base, points, journal, restored, check, q, card, trigger, visible} = kit;
+    const {point, safety} = fixtures;
+    const failed = restored(point.name, 'incomplete', {verdict: {kind: 'incomplete', reverted: false},
+      npm: [{package: 'openclaw', version: '1.2.3', installed: false}]});
+    openServer(base(), points([point, safety], {...journal(failed), interrupted: {point: point.name, safety: safety.name}}));
+    for (const node of [card(), q('#m11-points-state')]) {
+      for (const text of ['Rollback interrupted', 'hermes config check', 'openclaw@1.2.3', 'could not be put back']) {
+        check(visible(node) && node.textContent.includes(text), 'interrupted card omits ' + text);
+      }
+    }
+    check(!kit.qa('[data-mark-handled]').some(visible), 'no mark during interruption');
+    check(trigger()?.textContent === 'Finish interrupted rollback' && !trigger().disabled && visible(q('#m11-points-finish')), 'finish on both cards');
+    kit.relock(base());
+    q('[data-machine-name="box-a"]').click();
+    kit.answer(kit.ask('view'), {error: 'Unavailable'});
+    for (const node of [card(), q('#m11-points-state')]) {
+      check(visible(node) && node.textContent.includes('Rollback interrupted') && node.textContent.includes('could not be put back') &&
+        node.textContent.includes('openclaw@1.2.3') && !node.querySelector('[data-mark-handled]'), 'interrupted fallback loses details');
+    }
+  },
+  // An attempt that changed nothing is told in its window. The cards keep the recorded result and Undo.
+  'state-refused'(kit) {
+    const {openServer, base, points, journal, restored, answer, ask, asks, q, health, visible, check, card, cardPill, send, tick} = kit;
+    const {point, older, safety} = fixtures;
+    const list = [point, older, safety];
+    const at = (position, rollback_at) => points(list, {...journal(restored(older.name, 'verified')), position, rollback_at});
+    const request = () => {
+      q(`[data-rollback="${point.name}"]`).click();
+      answer(ask('preview'), {approval: ['Restore'], step: {kind: 'restore', name: point.name}});
+      q('#m11-approve-yes').click();
+      health();
+      return ask('run');
+    };
+    const told = (words, read = true) => {
+      check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes(words) && !visible(q('#m11-approve-yes')) &&
+        q('#m11-approve-no').textContent === 'Close', `the window says ${q('#m11-approve-state').textContent}`);
+      q('#m11-approve-no').click();
+      check(!q('#m11-approve').open, 'the window closes');
+      for (const node of [card(), q('#m11-points-state')]) {
+        check(node.textContent.includes('Rolled back · verified') && !node.textContent.includes(words), 'the cards keep the result: ' + node.textContent);
+      }
+      check(visible(q('#m11-points-undo')) === read && !q('#m11-points-undo').disabled, 'Undo while the view is ' + (read ? 'read' : 'missing'));
+    };
+    const overtake = view => {
+      const count = asks('view').length;
+      send({...base(), held: [{id: 'held', kind: 'step', machine: 'box-a'}]});
+      send(base());
+      check(asks('view').length > count, 'a separate read is in flight');
+      answer(ask('view'), {view});
+    };
+    const refused = {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}}};
+    const gone = 'no longer on the server';
+    openServer(base(), at(1, 1));
+    answer(request(), {...refused, view: at(4, 1)});
+    told(gone);
+    // Another rollback finished first: before the reply, or after it but read earlier.
+    let run = request();
+    overtake(at(10, 10));
+    check(cardPill() === 'Rolled back · verified' && q('#m11-approve').open, 'another result closed this window');
+    answer(run, {...refused, view: at(12, 10)});
+    told(gone);
+    run = request();
+    overtake(at(20, 19));
+    answer(run, {...refused, view: at(15, 10)});
+    told(gone);
+    // An error without a view, a reply that is not final, and no reply at all.
+    run = request();
+    overtake(at(24, 23));
+    answer(run, {error: 'Read this server’s restore points again before changing it.'});
+    told('restore points again before changing it', false);
+    tick(16000);
+    answer(ask('view'), {view: at(25, 23)});
+    answer(request(), {settled: 'waiting', error: 'No answer yet.', view: at(26, 23)});
+    told('No answer yet.');
+    answer(request(), {settled: 'not_run', view: at(27, 23)});
+    told('The rollback did not run, so nothing was changed.');
+    request();
+    tick(401000);
+    answer(ask('view'), {view: at(28, 23)});
+    told('No answer came back.');
+    const views = asks('view').length;
+    tick(401000);
+    check(asks('view').length === views && !card().textContent.includes('Rolling back…'), 'the page still waits for a lost attempt');
+    check(q('#m11-points-prune').hidden, 'control: nothing to delete');
+    answer(request(), {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'low_disk', free_kib: 1024}}, view: at(30, 23)});
+    told('Delete old restore points to make room');
+    check(visible(q('#m11-points-prune')), 'no way to make room');
+    q('#m11-points-undo').click();
+    check(ask('preview').ask.want.name === safety.name, 'Undo targets the verified safety point');
+  },
+  // The reason a rollback's result could not be collected stays on its cards until the step settles.
+  'state-collect-reason'(kit) {
+    const {openServer, base, points, journal, restored, answer, ask, q, health, check, card, cardPill, tick} = kit;
+    const {point, safety} = fixtures;
+    const open = points([point, safety], {unsettled: `Restore ${point.name}.`});
+    openServer(base(), open);
+    const why = 'The server’s host key does not match.';
+    const shown = () => [card(), q('#m11-points-state')].map(node => node.textContent.includes(why));
+    for (const reply of [{error: why}, {settled: 'not_run', error: why}]) {
+      tick(300000);
+      health();
+      answer(ask('recover'), {...reply, view: open});
+      check(cardPill() === 'Rolling back…' && shown().every(Boolean), 'the reason is missing: ' + card().textContent);
+    }
+    tick(300000);
+    health();
+    answer(ask('recover'), {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}},
+      view: {...open, position: 30, unsettled: null, unsettled_rollback: null}});
+    check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes('no longer on the server'), 'the refusal is not told');
+    q('#m11-approve-no').click();
+    check(![card(), q('#m11-points-state')].some(node => kit.visible(node) && node.textContent.includes(why)), 'an old reason outlived its step');
+    openServer(base(), {...open, position: 31});
+    tick(300000);
+    health();
+    answer(ask('recover'), {error: why, view: {...open, position: 31}});
+    tick(61000);
+    kit.send(base({journal_position: 40}));
+    answer(ask('view'), {view: {...points([point, safety], journal(restored(point.name, 'verified'))), position: 40, rollback_at: 39}});
+    check(cardPill() === 'Rolled back · verified' && !shown().some(Boolean), 'an old reason joined the new result');
+    // An unrelated record keeps the reason. One view can also show the first step settled and another open.
+    kit.send({...base(), state: 'locked'});
+    openServer(base(), {...open, position: 41});
+    tick(300000);
+    health();
+    answer(ask('recover'), {error: why, view: {...open, position: 41}});
+    kit.send(base({journal_position: 45}));
+    answer(ask('view'), {view: {...open, position: 45}});
+    check(shown().every(Boolean), 'an unrelated record dropped the reason');
+    kit.send(base({journal_position: 50}));
+    answer(ask('view'), {view: {...open, position: 50, unsettled_rollback: safety.name}});
+    check(cardPill() === 'Rolling back…' && !shown().some(Boolean), 'an old reason joined another rollback');
+  },
+  // Health read since the last recorded result survives a reload. A failed read waits a minute.
+  'state-health-kept'(kit) {
+    const {base, send, task, passing, service, openServer, points, journal, restored, q, check, posted, answer, asks, listed, relock, health, tick} = kit;
+    const {point} = fixtures;
+    const report = base({tasks: [task('1', {goal: fixtures.manualGoal, verdict: fixtures.delivered, ...service(true), completed: passing()})]});
+    const view = {...points([point], journal(restored(point.name, 'verified'))), answered: true};
+    openServer(report, view);
+    health();
+    check(q('#m2-machine-live').textContent === 'Healthy', 'control: ' + q('#m2-machine-live').textContent);
+    relock(report);
+    answer(asks('view').at(-1), {view});
+    check(listed() === 'Healthy', 'a reload dropped a valid reading: ' + listed());
+    relock(report);
+    answer(asks('view').at(-1), {view: {...view, position: 9, rollback_at: 8}});
+    check(listed() === 'Health not checked', 'a reading from before a new result counted: ' + listed());
+    const reads = () => posted().map(item => item?.server_health).filter(Boolean);
+    const fail = () => kit.message({server_health: {generation: '1', request: reads().at(-1).request, error: 'Unreachable.'}});
+    fail();
+    fail();
+    const count = reads().length;
+    for (const step of [16000, 16000]) {
+      tick(step);
+      send(report);
+    }
+    check(reads().length === count, 'a failing read repeats within the minute');
+    tick(31000);
+    send(report);
+    check(reads().length === count + 1, 'a failing read is tried again after a minute');
+  },
+  // The vault refuses every change until the required listing is read, and only the listing is offered.
+  // The saved reply of guided setup can arrive after a view that already lists the point.
+  'late-save'(kit) {
+    const {q, check, base, send, openServer, points, ask, asks, answer, health, startButton} = kit;
+    const {point} = fixtures;
+    const step = {kind: 'snapshot', name: point.name};
+    const overtake = view => {
+      const count = asks('view').length;
+      send({...base(), held: [{id: 'held', kind: 'step', machine: 'box-a'}]});
+      send(base());
+      check(asks('view').length > count, 'a separate read is in flight');
+      answer(ask('view'), {view});
+    };
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    q('#guided-save').click();
+    overtake(points([], {position: 20}));
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step, view: points([], {position: 10})});
+    check(q('#m11-approve').open && !q('#m11-approve-yes').disabled, 'a late preview closed its own dialog');
+    q('#m11-approve-yes').click();
+    health();
+    overtake(points([point], {position: 30}));
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3},
+      view: points([point], {position: 25})});
+    check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'a late save left setup without its point');
+  },
+  // The point is gone in a newer view than the saved reply: setup asks for another save.
+  'late-save-gone'(kit) {
+    const {q, check, base, send, openServer, points, ask, answer, health, startButton} = kit;
+    const {point} = fixtures;
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    q('#guided-save').click();
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: point.name}});
+    q('#m11-approve-yes').click();
+    health();
+    send({...base(), held: [{id: 'held', kind: 'step', machine: 'box-a'}]});
+    send(base());
+    answer(ask('view'), {view: points([], {position: 30})});
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3},
+      view: points([point], {position: 25})});
+    check(!startButton() && q('#m11-approve-state').textContent.includes('not on the server’s list'), 'setup starts without its restore point');
+  },
+  // A record about another server leaves this one's result alone, also when the read fails.
+  'state-stale-verified'(kit) {
+    const {q, check, base, send, openServer, points, journal, restored, ask, answer, cardPill, trigger} = kit;
+    const {point} = fixtures;
+    openServer(base(), points([point], journal(restored(point.name, 'verified'))));
+    kit.health();
+    const kept = when => check(cardPill() === 'Rolled back · verified' && !trigger() &&
+      q('#m11-points-state').textContent.includes('Rolled back · verified'), `${when}: ${cardPill()}`);
+    send(base({journal_position: 9}));
+    kept('while the view is read');
+    check(q('#m2-machine-live').textContent === 'Checking…', 'status before the view: ' + q('#m2-machine-live').textContent);
+    answer(ask('view'), {error: 'The app is busy.'});
+    kept('after a failed read');
+    check(q('#m2-machine-live').textContent === 'Could not read status', 'status after a failed read: ' + q('#m2-machine-live').textContent);
+  },
+  // A rollback followed on the cards ends refused while another window is open or another server is shown.
+  'state-refused-later'(kit) {
+    const {q, check, base, send, openServer, points, ask, asks, answer, health, tick, rollBack, setGeneration, failedRun, task, service, passing, toHome} = kit;
+    const {point} = fixtures;
+    const [box] = base().poc_targets;
+    const report = tasks => base({poc_targets: [box, {...box, machine: 'box-b'}], tasks});
+    const dialog = q('#m11-approve');
+    const refused = {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}}};
+    const open = () => points([point], {unsettled: `Restore ${point.name}.`});
+    const recover = () => {
+      tick(300000);
+      health();
+      return ask('recover');
+    };
+    const told = when => {
+      check(dialog.open && q('#m11-approve-state').textContent.includes('no longer on the server'), `${when}: the refusal is not told`);
+      q('#m11-approve-no').click();
+      check(!dialog.open, `${when}: the window does not close`);
+    };
+    // The worker is replaced: its window waits to be closed first.
+    openServer(report([failedRun('1')]), points([point]));
+    rollBack(point.name);
+    setGeneration('2');
+    send(report([failedRun('1')]));
+    health();
+    answer(asks('view').filter(item => item.machine === 'box-a').at(-1), {view: open()});
+    check(dialog.open && q('#m11-approve-state').textContent.startsWith('The app reopened.'), 'control: the first window');
+    answer(recover(), {...refused, view: points([point])});
+    check(q('#m11-approve-state').textContent.startsWith('The app reopened.'), 'the first window changed under the reader');
+    q('#m11-approve-no').click();
+    // The browser froze the page meanwhile: the unread refusal stays.
+    setGeneration('3');
+    send(report([failedRun('1')]));
+    health();
+    told('after another notice');
+    // Manage tools is open.
+    send({...base(), state: 'locked'});
+    openServer(report([task('1', {goal: fixtures.manualGoal, verdict: fixtures.delivered, ...service(true), completed: passing()})]), open());
+    const asked = recover();
+    q('[data-maintenance="bundle"]').click();
+    check(q('#m2-customize').open, 'control: Manage tools is open');
+    answer(asked, {...refused, view: points([point])});
+    check(!dialog.open, 'a refusal opens over Manage tools');
+    q('#m2-customize').close();
+    tick(5000);
+    told('after Manage tools');
+    // Another server is on screen.
+    send({...base(), state: 'locked'});
+    openServer(report([failedRun('1')]), open());
+    const away = recover();
+    toHome();
+    q('[data-machine-name="box-b"]').click();
+    answer(away, {...refused, view: points([point])});
+    check(!dialog.open, 'a refusal opens on another server');
+    toHome();
+    q('[data-machine-name="box-a"]').click();
+    told('back on its server');
+    // The connection fails once the vault holds the rollback open: the cards follow it and say why.
+    send({...base(), state: 'locked'});
+    openServer(report([failedRun('1')]), points([point]));
+    answer(rollBack(point.name), {settled: 'waiting', error: 'The server did not answer.', view: open()});
+    check(!dialog.open && kit.cardPill() === 'Rolling back…' && kit.card().textContent.includes('The server did not answer.'), 'the cards do not follow the open rollback');
+  },
+  // A long list names only the newest points: a saved one that it leaves out is still there.
+  'long-list'(kit) {
+    const {q, check, base, send, openServer, points, ask, answer, saveGuided, startButton, visible} = kit;
+    const {point} = fixtures;
+    const newest = Array.from({length: 12}, (_, i) => ({...fixtures.newer, name: `20261224T0100${String(59 - i)}Z-0badf00d`}));
+    const cut = (list = newest) => points(list, {more: 1});
+    const read = view => {
+      send(base({journal_position: view.position}));
+      answer(ask('view'), {view});
+    };
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    saveGuided();
+    read(cut());
+    check(startButton() && !startButton().disabled, 'a long list dropped the saved point');
+    // The list names the point and says that it can no longer be used.
+    read(cut([...newest.slice(1), {...point, verified: false}]));
+    check(!startButton() && visible(q('#guided-save')), 'setup starts with a damaged point from a long list');
+    // The vault can use only a listed point: a save under an earlier clock, left out of the list, does not start setup.
+    const again = '20260101T000000Z-c10cbac0';
+    q('#guided-save').click();
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: again}});
+    q('#m11-approve-yes').click();
+    kit.health();
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: again, bytes: 4096, files: 3}, view: cut()});
+    check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes('not on the server’s list'), 'a save outside a long list is not explained');
+    q('#m11-approve-no').click();
+    check(!startButton(), 'setup starts with a point that the vault did not list');
+  },
+  // The saved point disappears before Start: setup asks for another one.
+  'saved-point-lost'(kit) {
+    const {q, check, base, send, openServer, points, ask, answer, saveGuided, startButton, visible} = kit;
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    saveGuided();
+    check(startButton() && !startButton().disabled, 'control: setup can start');
+    const lost = points([fixtures.older]);
+    send(base({journal_position: lost.position}));
+    answer(ask('view'), {view: lost});
+    check(!startButton() && visible(q('#guided-save')) && q('#guided-gate').textContent.includes('no longer on the server'),
+      'setup starts without its restore point');
+    saveGuided();
+    check(startButton() && !startButton().disabled, 'a new save opens setup again');
+  },
+  // Open work names itself in the server status. The cards keep the warning, and the status shows it afterwards.
+  'state-working'(kit) {
+    const {q, check, base, send, openServer, points, journal, restored, task, card, listed, toHome} = kit;
+    const {point} = fixtures;
+    const view = points([point], journal(restored(point.name, 'partial')));
+    const live = {identity: 's-10', session_state: 'active', bound_set: ['box-a'], goal: {text: fixtures.manualGoal}};
+    const work = {goal: fixtures.manualGoal, completed: [], verification: []};
+    openServer(base({sessions: [live], tasks: [task('1', {...work, status: 'running'})]}), view, 'installing');
+    check(card()?.textContent.includes('Rollback partial'), 'open work hides the warning on its card');
+    q('#m4-back').click();
+    check(kit.visible(q('#m11-points-state')) && q('#m11-points-state').textContent.includes('Rollback partial'),
+      'open work hides the warning on the restore point card: ' + kit.screen());
+    toHome();
+    check(listed() === 'Working', 'status during work: ' + listed());
+    send(base({sessions: [{...live, session_state: 'ended'}], tasks: [task('1', {...work, verdict: fixtures.delivered})]}));
+    check(listed() === 'Needs attention', 'the warning did not come back: ' + listed());
+  },
+  async 'state-relist-undo'(kit) {
+    const {base, openServer, points, journal, restored, check, q, qa, visible} = kit;
+    const {point, safety} = fixtures;
+    openServer(base(), points([point, safety], {...journal(restored(point.name, 'verified')), relist: true}));
+    const buttons = [q('#m11-points-undo'), q('#m11-points-save'), ...qa('#m11-points-list [data-rollback]')];
+    check(visible(buttons[0]) && buttons.every(button => button.disabled), 'a change is offered before the listing');
+    check(!q('#m11-points-refresh').disabled, 'the listing itself is withheld');
+    kit.send({...base(), state: 'locked'});
+    openServer(base(), points([], {relist: true}));
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    check(q('#guided-save').disabled, 'guided setup offers a save before the listing');
+    kit.tick(31000);
+    kit.health();
+    kit.answer(kit.ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([])});
+    check(!q('#guided-save').disabled, 'guided setup stays blocked after the listing');
+    const proven = kit.task('m', {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...kit.service(true), completed: kit.passing().slice(0, 2)});
+    kit.send({...base(), state: 'locked'});
+    openServer(base({tasks: [proven]}), points([], {relist: true}));
+    q('[data-maintenance="bundle"]').click();
+    q('#m2-customize button[value="apply"]').click();
+    // The dialog's close event comes as its own task.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const wait = 'Wait for the current restore point check';
+    check(!q('#m11-approve').open && q('#m11-points-state').textContent.includes(wait), 'Manage tools asks for a save before the listing');
+  },
+  'state-marked'(kit) {
+    const {base, openServer, points, journal, restored, check, card, cardPill, q, visible, send, ask, answer, task, service, passing} = kit;
+    const {point, safety} = fixtures;
+    const report = base({tasks: [task('1', {goal: fixtures.manualGoal, verdict: fixtures.delivered, ...service(true), completed: passing()})]});
+    const result = points([point, safety], journal(restored(point.name, 'partial')));
+    const buttons = () => kit.qa('[data-mark-handled]').filter(visible);
+    const line = () => q('#m11-points-state');
+    const reload = (data, view) => {
+      send({...base(), state: 'locked'});
+      openServer(data, view);
+    };
+    const marked = (status = 'Health not checked') => {
+      check(!card() && !buttons().length && visible(line()) && !line().querySelector('.pill') &&
+        line().textContent.includes('Rollback partial · attempt 2026-12-23 02:00:00 UTC · marked as handled') &&
+        q('#m2-machine-live').textContent === status, 'mark only the dated result: ' + line().textContent);
+    };
+    openServer(report, result);
+    const old = buttons()[0];
+    check(buttons().length === 2 && buttons().every(button => button.textContent === 'Mark as handled'), 'one button on each card');
+    for (const node of [card(), line()]) check(node.textContent.includes('roll back again, then mark'), 'missing next step');
+    send({...report, journal_position: 8});
+    check(!buttons().length, 'cached view allowed marking');
+    old.click();
+    answer(ask('view'), {error: 'Unavailable'});
+    check(!buttons().length && cardPill() === 'Rollback partial', 'stale tap hid the warning');
+    kit.tick(16000);
+    answer(ask('view'), {view: {...result, position: 8}});
+    card().querySelector('[data-mark-handled]').click();
+    marked();
+    check(visible(q('#m11-points-undo')), 'mark keeps Undo');
+    // Opening the server again reads its health after the mark.
+    reload(report, {...result, position: 9});
+    marked('Healthy');
+    for (const at of [12, 1]) {
+      send({...report, journal_position: at + 20});
+      answer(ask('view'), {view: {...result, position: at === 12 ? 32 : 40, rollback_at: at}});
+      check(buttons().length === 2 && cardPill() === 'Rollback partial', 'different position hidden: ' + at);
+      if (at === 12) {
+        old.click();
+        check(buttons().length === 2, 'old button marked a different result');
+        line().querySelector('button').click();
+        marked();
+        reload(report, {...result, position: 15, rollback_at: 12});
+      }
+    }
+    line().querySelector('button').click();
+    const [box] = report.poc_targets;
+    send({...report, poc_targets: [box, {...box, machine: 'box-b'}]});
+    answer(ask('view'), {view: result});
+    kit.toHome();
+    q('[data-machine-name="box-b"]').click();
+    check(cardPill() === 'Rollback partial' && buttons().length === 2, 'mark leaked to another server');
+    reload({...report, vault: 'B'.repeat(22)}, result);
+    check(buttons().length === 2, 'mark leaked to another vault');
+    buttons()[0].click();
+    marked();
+    send({...base(), state: 'locked'});
+    localStorage.removeItem('farseed-servers');
+    openServer({...report, vault: 'B'.repeat(22)}, result);
+    check(buttons().length === 2, 'lost preferences must restore the warning');
+    q('#m11-check-now').click();
+    kit.health(false);
+    buttons()[0].click();
+    kit.health(false);
+    check(q('#m2-machine-live').textContent === 'Needs attention', 'mark hid a stopped service');
+    reload(base({tasks: [kit.failedRun('1')]}), result);
+    buttons()[0].click();
+    check(q('#m2-machine-live').textContent === 'Needs attention' && cardPill() === 'Action recommended', 'mark cleared failed tool checks');
+    reload(report, points([], journal(restored(point.name, 'verified'))));
+    check(!buttons().length, 'verified result offers marking');
+  },
+  'state-mark-health'(kit) {
+    const {base, task, passing, service, openServer, points, journal, restored, q, check, health, posted, send, answer, ask} = kit;
+    const {point} = fixtures;
+    const report = base({tasks: [task('1', {goal: fixtures.manualGoal, verdict: fixtures.delivered, ...service(true), completed: passing()})]});
+    const status = () => q('#m2-machine-live').textContent;
+    const reads = () => posted().filter(m => m.server_health).length;
+    openServer(report, points([point]));
+    check(status() === 'Healthy', 'control reading');
+    const count = reads();
+    send({...report, journal_position: 2});
+    answer(ask('view'), {view: points([point], journal(restored(point.name, 'partial')))});
+    const refreshed = reads() > count;
+    health();
+    q('#m11-check-now').click();
+    q('#m11-points-state button').click();
+    check(status() === 'Health not checked', 'mark reused old health: ' + status());
+    check(refreshed, 'new result did not trigger a read');
+    health();
+    check(status() === 'Health not checked', 'late pre-mark reply counted');
+    health();
+    check(status() === 'Healthy', 'a new reading should count');
+  },
+  'state-mark-list'(kit) {
+    const {base, openServer, points, journal, restored, check, card, q, send, answer, ask, tick, health, visible} = kit;
+    const {point, safety} = fixtures;
+    const view = points([point], journal(restored(point.name, null, {verdict: null})));
+    openServer(base(), {...view, unsettled: 'Save a point.'});
+    const waiting = text => [card(), q('#m11-points-state')].every(node =>
+      visible(node) && !node.querySelector('[data-mark-handled]') && node.textContent.includes(text));
+    const open = waiting('last step');
+    send(base({journal_position: 2}));
+    answer(ask('view'), {view: {...view, position: 2, relist: true}});
+    check(waiting('restore point list'), 'mark offered before the listing');
+    check(open, 'mark offered during another open step');
+    send(base({journal_position: 3}));
+    answer(ask('view'), {view: {...view, position: 3}});
+    const marks = () => kit.qa('[data-mark-handled]').filter(visible);
+    check(marks().length === 2, 'control: the mark is offered');
+    const kept = marks()[0];
+    q('#m11-points-refresh').click();
+    check(!marks().length, 'mark offered while a listing is on its way');
+    kept.click();
+    check(q('#m11-points-state').textContent.includes('Rollback result unknown'), 'an old button marked during the listing');
+    health();
+    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: {...view, position: 4}});
+    send(base({journal_position: 4}));
+    send(base({journal_position: 5}));
+    answer(ask('view'), {view: {...view, position: 5, relist: true}});
+    tick(31000);
+    health();
+    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'},
+      view: {...view, position: 6, interrupted: {point: point.name, safety: safety.name}}});
+    check(waiting('Finish it') && visible(q('#m11-points-finish')), 'interruption must be finished first');
+  },
+  'state-legacy-queue'(kit) {
+    const {send, base, openServer, points, posted, check, q, visible, cardPill, answer, ask} = kit;
+    const {point} = fixtures;
+    const held = [{id: '1', kind: 'step', machine: 'box-a', rollback: point.name, lines: ['Restore ' + point.name]}];
+    openServer(base(), points([point]));
+    const reconciling = base({held, lifecycle_state: 'reconciling'});
+    send(reconciling);
+    check(posted().some(m => m.held?.ask.kind === 'release'), 'release was attempted');
+    send(reconciling);
+    const cancel = q('#m12-held button');
+    check(visible(cancel) && !cancel.disabled && cancel.textContent === 'Cancel', 'refused release hid Cancel');
+    cancel.click();
+    check(posted().some(m => m.held?.ask.kind === 'cancel' && m.held.ask.id === '1'), 'cancel the queued tap');
+    send(base());
+    answer(ask('view'), {view: points([point])});
+    check(!cardPill() && !visible(q('#m12-held')), 'cancellation invented a result');
+    send(base({held: [{...held[0], id: '2'}]}));
+    check(!cardPill(), 'release alone is not a pending rollback');
+    send(base());
+    answer(ask('view'), {view: points([point], {unsettled: 'Restore ' + point.name + '.'})});
+    check(cardPill() === 'Rolling back…', 'follow the open step in the vault');
+  },
+  // The record of an earlier failure stays on both cards while another rollback is open.
+  'state-retry-details'(kit) {
+    const {base, openServer, points, journal, restored, answer, check, q, card, rollBack, visible} = kit;
+    const {point} = fixtures;
+    const record = journal(restored(point.name, 'incomplete'));
+    openServer(base(), points([point], record));
+    answer(rollBack(point.name), {settled: 'running', view: points([point], {...record, rollback_at: 1, unsettled: `Restore ${point.name}.`})});
+    for (const node of [card(), q('#m11-points-state')]) {
+      check(visible(node) && node.textContent.includes('Rolling back…') && node.textContent.includes('hermes config check') &&
+        !node.querySelector('[data-mark-handled]'), 'the open rollback hides the failure or allows marking: ' + node.textContent);
+    }
+  },
+  'state-work-refresh'(kit) {
+    const {base, openServer, points, send, asks, ask, answer, tick, check, task, passing, service, q} = kit;
+    const run = task('1', {goal: fixtures.manualGoal, verdict: fixtures.delivered, ...service(true), completed: passing()});
+    const report = base({tasks: [run]});
+    openServer(report, points([]));
+    const session = {identity: run.start_session, session_state: 'active', bound_set: ['box-a'], goal: {text: run.goal}};
+    send({...report, sessions: [session], journal_position: 5});
+    answer(ask('view'), {error: 'Read failed.'});
+    const before = asks('view').length;
+    tick(16000);
+    check(asks('view').length === before + 1, 'view retry blocked by open work');
+    answer(ask('view'), {view: points([], {position: 5})});
+    check(q('#m2-machine-live').textContent === 'Healthy', 'status returns after refresh');
+  },
+  'state-stale-healthy'(kit) {
+    const {base, task, service, passing, openServer, points, send, q, ask, answer, check, listed, toHome} = kit;
+    const report = base({tasks: [task('1', {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing()})]});
+    openServer(report, points([]));
+    const status = () => q('#m2-machine-live').textContent;
+    check(status() === 'Healthy', 'healthy control');
+    send({...report, journal_position: 5});
+    const stale = status();
+    answer(ask('view'), {error: 'Read failed.'});
+    const failed = status();
+    toHome();
+    check(stale === 'Checking…' && [failed, listed()].every(text => text === 'Could not read status'), `cached, failed, list: ${stale}, ${failed}, ${listed()}`);
+    kit.tick(16000);
+    check(listed() === 'Checking…', 'retry in flight');
+    kit.tick(31000);
+    check(listed() === 'Could not read status', 'silent timeout should leave Checking');
+    kit.tick(16000);
+    answer(ask('view'), {view: points([], {position: 5})});
+    check(listed() === 'Healthy', 'retry after a timeout');
+  },
+  // A late answer about an earlier rollback says nothing about the one that is open now.
+  'state-late-recovery'(kit) {
+    const {base, openServer, points, send, tick, health, ask, answer, check, cardPill} = kit;
+    const unsettled = name => points([], {unsettled: 'Restore ' + name + '.'});
+    const report = base();
+    openServer(report, unsettled(fixtures.older.name));
+    tick(30000);
+    health();
+    const recovery = ask('recover');
+    const refusal = points([]);
+    send({...report, held: [{id: '1', kind: 'step', machine: 'box-a'}]});
+    send(report);
+    answer(ask('view'), {view: unsettled(fixtures.point.name)});
+    answer(recovery, {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}}, view: refusal});
+    check(cardPill() === 'Rolling back…' && kit.card().textContent.includes(fixtures.point.name), 'late recovery says ' + cardPill());
+    check(!kit.q('#m11-approve').open, 'a late refusal opens a window over a newer rollback');
+  },
+  'state-offline'(kit) {
+    const {q, base, failedRun, openServer, points, trigger, answer, ask, asks, posted, check} = kit;
+    const {point} = fixtures;
+    const online = value => {
+      Object.defineProperty(navigator, 'onLine', {configurable: true, value});
+      dispatchEvent(new Event(value ? 'online' : 'offline'));
+    };
+    openServer(base({tasks: [failedRun('1')]}), points([point]));
+    trigger().click();
+    answer(ask('preview'), {approval: ['Restore'], step: {kind: 'restore', name: point.name}});
+    online(false);
+    const yes = q('#m11-approve-yes');
+    check(yes.disabled && /needs a connection.*server.*change/i.test(q('#m11-approve-state').textContent), 'offline approval or no reason');
+    yes.dispatchEvent(new Event('click'));
+    check(!posted().some(m => m.held) && !ask('run') && q('#m11-approve').open, 'offline tap escaped');
+    online(true);
+    check(!yes.disabled && !ask('run'), 'return needs an explicit tap');
+    yes.click();
+    check(asks('preview').length === 1 && asks('run').length === 1 && ask('run').ask.step.name === point.name, 'reuse the approved preview');
+  },
+  'state-unavailable'(kit) {
+    const {base, failedRun, relock, q, card, answer, ask, tick, check} = kit;
+    relock(base({tasks: [failedRun('1')]}));
+    q('[data-machine-name="box-a"]').click();
+    const reading = () => card()?.textContent.includes('Reading this server’s restore points…');
+    check(reading(), 'read in flight');
+    answer(ask('view'), {error: 'Unavailable'});
+    check(!reading() && card()?.textContent.includes('could not be read'), 'failed read still in progress');
+    tick(16000);
+    check(reading(), 'read retry in flight');
+  },
+  'state-one-tap-card'(kit) {
+    kit.eachRollback(expected => kit.misread(kit.cardPill(), kit.card()?.textContent ?? '', expected));
+  },
+  'state-restore-point-card'(kit) {
+    const line = kit.q('#m11-points-state');
+    kit.eachRollback(expected => !kit.visible(line) ? 'hidden' :
+      kit.misread(line.querySelector('.pill')?.textContent, line.textContent, expected));
+  },
+  'state-server-summary'(kit) {
+    const {q, eachRollback, toHome, listed} = kit;
+    eachRollback(expected => {
+      const page = q('#m2-machine-live').textContent;
+      toHome();
+      const list = listed();
+      q('[data-machine-name="box-a"]').click();
+      return page === expected.status && list === expected.status ? '' : `says ${page} / ${list}`;
+    });
+  },
+
+  // Two servers keep their own rollback, and its own point.
+  'state-two-servers'(kit) {
+    const {q, check, base, openServer, failedRun, points, asks, answer, journal, restored, cardPill, card, toHome} = kit;
+    const {point, older, safety} = fixtures;
+    const [box] = base().poc_targets;
+    openServer(base({poc_targets: [box, {...box, machine: 'box-b'}], tasks: [failedRun('1'), {...failedRun('2'), machine: 'box-b'}]}),
+      points([safety, point, older], journal(restored(older.name, 'verified'))));
+    answer(asks('view').filter(item => item.machine === 'box-b').at(-1), {view: points([safety, point], {
+      ...journal(restored(point.name, 'verified'), 'probe-25'), unsettled: 'Rolls this server back.', unsettled_rollback: point.name})});
+    // The second server's earlier read goes first.
+    kit.health();
+    kit.health();
+    check(cardPill() === 'Rolled back · verified' && card().textContent.includes(older.name), `box-a keeps its own: ${card()?.textContent}`);
+    toHome();
+    const status = name => q(`#m2-home-machines [data-machine-name="${name}"] .pill`).textContent;
+    check(status('box-a') === 'Healthy' && status('box-b') === 'Needs attention', `each has its own status: ${status('box-a')} / ${status('box-b')}`);
+    q('[data-machine-name="box-b"]').click();
+    check(cardPill() === 'Rolling back…' && card().textContent.includes(point.name), `box-b shows its open one: ${card()?.textContent}`);
+  },
+
   // On return from an interruption the notice shows on every screen, and goes once work is checked.
   'interruption-notice'(kit) {
     const {q, check, send, base, screen, visible, openServer, failedRun, points} = kit;
@@ -557,25 +1374,13 @@ const pageControls = {
     returns(screen(), report);
   },
 
-  // A journaled rollback of another run's point does not take over this run's card.
+  // An earlier rollback to another point does not take over a later run's card.
   'journal-other-run'(kit) {
-    const {check, base, openServer, failedRun, points, trigger, cardPill} = kit;
-    const {point, older, safety} = fixtures;
-    openServer(base({tasks: [failedRun('j')]}), points([older, point],
-      {rollback: {name: older.name, safety: safety.name, verdict: {kind: 'incomplete', reverted: true}}}));
+    const {check, base, openServer, failedRun, points, trigger, cardPill, journal, restored} = kit;
+    const {point, older} = fixtures;
+    openServer(base({tasks: [failedRun('j2')]}), points([older, point], {...journal(restored(older.name, 'verified')), answered: true}));
     check(cardPill() === 'Action recommended' && trigger()?.dataset.guidedRollback === point.name,
       `this run's own point is offered: ${cardPill()} / ${trigger()?.dataset.guidedRollback}`);
-  },
-
-  // A guided run that passed is not healthy once a later rollback to another point finished
-  // incomplete; its card still offers only the run's own point.
-  'journal-later-rollback'(kit) {
-    const {q, check, base, openServer, points, trigger, task, service, passing} = kit;
-    const {point, older, safety} = fixtures;
-    openServer(base({tasks: [task('p', {verdict: fixtures.delivered, goal: fixtures.guidedGoal, ...service(true), completed: passing()})]}),
-      points([older, point], {rollback: {name: older.name, safety: safety.name, verdict: {kind: 'incomplete', reverted: true}}}));
-    check(q('#m2-machine-live').textContent === 'Needs attention' && trigger()?.dataset.guidedRollback === point.name,
-      `a later incomplete rollback warns: ${q('#m2-machine-live').textContent} / ${trigger()?.dataset.guidedRollback}`);
   },
 
   // A run that lacked a decisive check stays unconfirmed when its report becomes a summary; a run
@@ -583,7 +1388,7 @@ const pageControls = {
   'summary-unconfirmed'(kit) {
     const {q, check, send, base, openServer, task, service, exec, points} = kit;
     const goal = fixtures.hermesGoal;
-    const summary = id => ({summary: true, id, revision: 1, start_session: `s-${id}`, machine: 'box-a', status: 'complete', goal,
+    const summary = id => ({summary: true, id, revision: 1, start_session: kit.at(id), machine: 'box-a', status: 'complete', goal,
       pause_reason: null, verdict: fixtures.delivered, delivered_urls: []});
     const live = () => q('#m2-machine-live').textContent;
     openServer(base({tasks: [task('u', {verdict: fixtures.delivered, goal, ...service(true),
@@ -634,14 +1439,15 @@ const pageControls = {
   },
 
   // A manual run binds no point: its incomplete rollback still warns after a lock, also when a retry
-  // is refused, until a later run passes its checks.
+  // is refused and a later run passes its checks.
   'manual-incomplete-after-lock'(kit) {
     const {q, check, send, base, openServer, task, service, passing, points, ask, answer, restored, rollBack, cardPill, trigger} = kit;
     const {point, safety} = fixtures;
     const live = () => q('#m2-machine-live').textContent;
     const manual = id => base({tasks: [task(id, {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing().slice(0, 2)})]});
-    const journal = points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'incomplete', reverted: true}}});
-    openServer(manual('m1'), points([point]));
+    const clean = points([point]);
+    const journal = points([safety, point], kit.journal(restored(point.name, 'incomplete')));
+    openServer(manual('m1'), clean);
     check(live() === 'Healthy' && !cardPill(), `the manual run starts healthy: ${live()}`);
     q(`[data-rollback="${point.name}"]`).click();
     answer(ask('preview'), {approval: ['Restore.'], step: {kind: 'restore', name: point.name}});
@@ -657,11 +1463,16 @@ const pageControls = {
     answer(rollBack(point.name), {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'write_failed'}}, view: journal});
     q('#m11-approve-no').click();
     check(live() === 'Needs attention', `a refused retry keeps the warning: ${live()}`);
-    send(manual('m2'));
-    check(live() === 'Healthy' && !cardPill(), `a later run that passed answers it: ${live()} / ${cardPill()}`);
+    send({...manual('m2'), journal_position: 30});
+    const later = {...journal, position: 30};
+    answer(kit.ask('view'), {view: later});
+    check(cardPill() === 'Rollback incomplete', 'a refused retry replaced the warning');
+    q('#m11-points-state button').click();
+    check(live() === 'Health not checked', 'the mark cannot reuse health');
     send({...base(), state: 'locked'});
-    openServer(manual('m2'), journal);
-    check(live() === 'Healthy' && !cardPill(), `it stays answered after a lock: ${live()} / ${cardPill()}`);
+    openServer(manual('m2'), later);
+    check(live() === 'Healthy' && !cardPill() && q('#m11-points-state').textContent.includes('Rollback incomplete · attempt'),
+      'marking after a refused retry survives a lock');
   },
 
   // The Servers list warns of an incomplete rollback right after an unlock, with no server opened: from
@@ -670,8 +1481,7 @@ const pageControls = {
     const {check, send, base, openServer, task, service, passing, points, asks, answer, toHome, tick, listed, relock} = kit;
     const {point, safety} = fixtures;
     const manual = id => base({tasks: [task(id, {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing().slice(0, 2)})]});
-    const last = verdict => points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict}});
-    const incomplete = last({kind: 'incomplete', reverted: true});
+    const incomplete = points([safety, point], kit.journal(kit.restored(point.name, 'incomplete')));
     openServer(manual('m1'), incomplete);
     toHome();
     check(listed() === 'Needs attention', `the list warns before the lock: ${listed()}`);
@@ -687,20 +1497,18 @@ const pageControls = {
     check(listed() === 'Checking…', `the first paint claims nothing before the vault's view: ${listed()}`);
     check(asks('view').length === views + 1, 'the list asks for the vault’s view once');
     answer(asks('view').at(-1), {error: 'The app is busy.'});
-    check(listed() === 'Checking…', `a failed read claims nothing either: ${listed()}`);
+    check(listed() === 'Could not read status', `a failed read claims nothing either: ${listed()}`);
     check(asks('view').length === views + 1, 'a failed read is not repeated at once');
     tick(16000);
     kit.health();
     check(asks('view').length === views + 2, 'the timer repeats it');
     answer(asks('view').at(-1), {view: incomplete});
     check(listed() === 'Needs attention', `the vault's view alone brings the warning: ${listed()}`);
-    // A later run that passed its checks clears it, and it stays cleared.
-    send(manual('m2'));
-    check(listed() === 'Healthy', `a later run that passed clears the list: ${listed()}`);
-    relock(manual('m2'));
-    check(listed() === 'Checking…', `an answered rollback does not warn after a lock: ${listed()}`);
-    answer(asks('view').at(-1), {view: incomplete});
-    check(listed() === 'Healthy', `the answered journal entry does not warn again: ${listed()}`);
+    const before = asks('view').length;
+    send({...manual('m2'), journal_position: 30});
+    check(asks('view').length === before + 1, 'new work must refresh the view even with a warning');
+    answer(kit.ask('view'), {view: {...incomplete, position: 30}});
+    check(listed() === 'Needs attention', 'later work cannot clear the warning');
   },
 
   // A later verified rollback clears the list's warning too, also after a lock.
@@ -718,7 +1526,11 @@ const pageControls = {
     relock(report);
     check(listed() === 'Checking…', `it stays cleared after a lock: ${listed()}`);
     answer(asks('view').at(-1), {view: last('20261223T030000Z-5afe0002', {kind: 'verified'})});
-    check(listed() === 'Healthy', `the vault's view makes it healthy: ${listed()}`);
+    check(listed() === 'Health not checked', 'a verified result alone cannot make it healthy');
+    kit.health();
+    check(listed() === 'Health not checked', 'reading started before the view');
+    kit.health();
+    check(listed() === 'Healthy', 'fresh health after verification');
   },
 
   // The switcher on a server's page shows the other servers' status under the same rule, and that
@@ -733,7 +1545,7 @@ const pageControls = {
     check(status() === 'Checking…', `the other server waits for its view: ${status()}`);
     const before = others().length;
     answer(others().at(-1), {error: 'The app is busy.'});
-    check(status() === 'Checking…' && others().length === before, `a failed read claims nothing: ${status()}`);
+    check(status() === 'Could not read status' && others().length === before, `a failed read claims nothing: ${status()}`);
     tick(16000);
     health();
     check(others().length === before + 1, 'the page asks for the other server’s view again');
@@ -741,18 +1553,17 @@ const pageControls = {
     check(status() === 'Healthy', `its view makes it healthy: ${status()}`);
   },
 
-  // A rollback on a server whose runs left the report is recorded without one. A repair that starts
-  // later answers it once it passes, not while it runs.
+  // A rollback on a server whose runs left the report is recorded without one. New work leaves it visible.
   'servers-list-aged-out'(kit) {
     const {check, send, base, openServer, task, service, passing, points, toHome, screen, asks, answer, listed, relock} = kit;
     const {point, safety} = fixtures;
     const run = id => task(id, {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing().slice(0, 2)});
     const [box] = base().poc_targets;
-    const aged = base({poc_targets: [{...box, latest_work: {status: 'complete', verdict: fixtures.delivered}}]});
+    const aged = base({poc_targets: [{...box, latest_work: {status: 'complete', verdict: fixtures.delivered, start_session: kit.at('a1')}}]});
     openServer(base({tasks: [run('a1')]}), points([safety, point]));
     toHome();
     relock(aged);
-    const incomplete = points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'incomplete', reverted: true}}});
+    const incomplete = points([safety, point], kit.journal(kit.restored(point.name, 'incomplete')));
     answer(asks('view').at(-1), {view: incomplete});
     check(listed() === 'Needs attention', `the list warns with only a status and verdict: ${listed()}`);
     relock(aged);
@@ -761,23 +1572,27 @@ const pageControls = {
     send(base({tasks: [run('a1')]}));
     check(listed() === 'Needs attention', `an earlier run does not answer it: ${listed()}`);
     relock(aged);
-    const live = {identity: 's-a2', session_state: 'active', bound_set: ['box-a'], goal: {text: fixtures.manualGoal}};
+    const live = {identity: kit.at('a2'), session_state: 'active', bound_set: ['box-a'], goal: {text: fixtures.manualGoal}};
+    // Work that opened and ended with no run does not answer it either.
+    send({...aged, sessions: [live]});
+    send(aged);
+    if (screen() !== 'home') toHome();
+    check(listed() === 'Needs attention', `work without a run does not answer it: ${listed()}`);
     send(base({sessions: [live], tasks: [{...run('a2'), status: 'running', verdict: null}]}));
     send(base({sessions: [live], tasks: [run('a2')]}));
     send(base({tasks: [run('a2')]}));
     if (screen() !== 'home') toHome();
-    check(listed() === 'Checking…', `a later repair that passed ends the warning: ${listed()}`);
-    answer(asks('view').at(-1), {view: incomplete});
-    check(listed() === 'Healthy', `the vault's view does not bring it back: ${listed()}`);
+    answer(asks('view').at(-1), {view: {...incomplete, position: 30}});
+    check(listed() === 'Needs attention', 'the warning survives completed work');
   },
 
-  // A rollback whose reply is lost when the worker is replaced settles from the next fresh view.
+  // A rollback whose reply is lost when the worker is replaced shows with the next fresh view.
   'pending-worker-change'(kit) {
     const {check, send, base, openServer, failedRun, points, rollBack, cardPill, health, asks, answer, setGeneration} = kit;
     const {point, safety} = fixtures;
     openServer(base({tasks: [failedRun('w')]}), points([point]));
     rollBack(point.name);
-    check(cardPill() === 'Rolling back…', `pending while the step runs: ${cardPill()}`);
+    check(kit.q('#m11-approve-state').textContent.startsWith('Rolling back on the server'), 'the window follows the step');
     const views = asks('view').length;
     setGeneration('2');
     send(base({tasks: [failedRun('w')]}));
@@ -787,29 +1602,28 @@ const pageControls = {
     check(cardPill() === 'Rolled back · verified', `the journal's result settles the card: ${cardPill()}`);
   },
 
-  // A worker error without a view leaves the rollback pending. The page then asks for a fresh view by
-  // itself, with no tap, and that view settles the card.
+  // A worker error without a view is told in the window. The page asks for a fresh view by itself.
   'pending-stale-listing'(kit) {
-    const {check, base, openServer, failedRun, points, rollBack, cardPill, trigger, answer, health, asks, tick} = kit;
+    const {q, check, base, openServer, failedRun, points, rollBack, cardPill, trigger, answer, health, asks, tick} = kit;
     const {point} = fixtures;
     openServer(base({tasks: [failedRun('l')]}), points([point]));
     const run = rollBack(point.name);
     const [views, lists] = [asks('view').length, asks('list').length];
     answer(run, {error: 'The app could not save the result.'});
-    check(cardPill() === 'Rolling back…' && !trigger(), `an answer without a view stays pending: ${cardPill()}`);
+    check(q('#m11-approve-state').textContent === 'The app could not save the result. If the rollback started, its cards follow it.', 'the window says what is known');
+    q('#m11-approve-no').click();
     tick(1000);
     health();
     check(asks('view').length === views + 1, 'the page asks for a fresh view by itself');
     tick(1000);
     check(asks('view').length === views + 1, 'one view is asked for at a time');
     answer(asks('view').at(-1), {error: 'The app is busy.'});
-    check(cardPill() === 'Rolling back…', `another error stays pending: ${cardPill()}`);
     tick(16000);
     health();
     check(asks('view').length === views + 2, 'the view is asked for again');
     answer(asks('view').at(-1), {view: points([point])});
-    check(cardPill() === 'Rollback result unknown' && trigger()?.dataset.guidedRollback === point.name && !trigger().disabled,
-      `a fresh view with no result settles it as unknown, with a retry: ${cardPill()}`);
+    check(cardPill() === 'Action recommended' && trigger()?.dataset.guidedRollback === point.name && !trigger().disabled,
+      `the rollback is offered again: ${cardPill()}`);
     check(asks('list').length === lists, 'no listing was asked for by a tap');
   },
 
@@ -854,12 +1668,12 @@ const pageControls = {
     const {q, check, base, openServer, failedRun, points, rollBack, answer, restored, cardPill, card} = kit;
     const {point, safety} = fixtures;
     openServer(base({tasks: [failedRun('f')]}), points([point]));
-    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified', {checks: [
+    const outcome = restored(point.name, 'verified', {checks: [
       {tool: 'hermes', command: 'hermes config check', passed: true, required: true},
-      {tool: 'claude-code', command: 'claude doctor', passed: false, required: false}]}),
-    view: points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}}})});
+      {tool: 'claude-code', command: 'claude doctor', passed: false, required: false}]});
+    answer(rollBack(point.name), {settled: 'done', outcome, view: points([safety, point], kit.journal(outcome))});
     const text = card()?.textContent ?? '';
-    check(cardPill() === 'Rolled back · verified' && text.includes('the required checks passed') && text.includes('not required: claude doctor'),
+    check(cardPill() === 'Rolled back · verified' && text.includes('the required checks passed') && text.includes('Advisory checks that failed: claude doctor'),
       `verified names what failed: ${text.slice(0, 300)}`);
     check(!/every check|passes again|already failed|as when the point was saved/.test(text), `no claim about when it failed: ${text}`);
     const line = q('#m11-points-state').textContent;
@@ -872,9 +1686,9 @@ const pageControls = {
     const {q, visible, check, base, openServer, failedRun, points, rollBack, answer, restored, guard} = kit;
     const {point, safety} = fixtures;
     openServer(base({tasks: [failedRun('p')]}), points([point]));
-    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'partial', {npm: [
-      {package: 'openclaw', version: '2026.12.1', installed: true}, {package: '@openai/codex', version: '0.46.0', installed: false}]}),
-    view: points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'partial'}}})});
+    const outcome = restored(point.name, 'partial', {npm: [
+      {package: 'openclaw', version: '2026.12.1', installed: true}, {package: '@openai/codex', version: '0.46.0', installed: false}]});
+    answer(rollBack(point.name), {settled: 'done', outcome, view: points([safety, point], kit.journal(outcome))});
     const state = q('#m11-points-state');
     const pill = state.querySelector('.pill');
     check(pill?.textContent === 'Rollback partial', `a partial rollback is labelled partial: ${pill?.textContent}`);
@@ -908,10 +1722,10 @@ const pageControls = {
     send({...base(), state: 'locked'});
     openServer(base({tasks: [failedRun('r')]}), journal());
     both(['a recorded tool version'], 'no versions recorded');
-    // A point saved since then is the later step: the list no longer repeats the rollback.
+    // A save alone does not answer a rollback.
     send({...base(), state: 'locked'});
     openServer(base({tasks: [failedRun('r')]}), journal([], {saved_since: true}));
-    check(!list().querySelector('.pill') && cardPill() === 'Rollback partial', `a later save is not answered by the rollback: ${list().textContent}`);
+    check(list().querySelector('.pill')?.textContent === 'Rollback partial' && cardPill() === 'Rollback partial', `a later save is not answered by the rollback: ${list().textContent}`);
   },
 
   // One page: a verified rollback, then a partial one whose reply is lost. Whatever brings the
@@ -920,13 +1734,13 @@ const pageControls = {
     const {q, check, base, openServer, failedRun, points, rollBack, restored, answer, asks, ask, tick, health, card, cardPill} = kit;
     const {point, safety} = fixtures;
     const second = '20261223T030000Z-5afe0002';
-    const verified = points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}, checks: [], npm: []}});
+    const verified = () => points([safety, point], {rollback: {name: point.name, safety: safety.name, verdict: {kind: 'verified'}, checks: [], npm: []}});
     const journal = (safetyName, verdict, version) => points([{...safety, name: safetyName}, safety, point], {rollback: {name: point.name, safety: safetyName, verdict,
       checks: [], npm: version ? [{package: '@openai/codex', version, installed: false}] : []}});
     const list = () => q('#m11-points-state');
     const pill = () => list().querySelector('.pill')?.textContent;
     openServer(base({tasks: [failedRun('v')]}), points([point]));
-    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified'), view: verified});
+    answer(rollBack(point.name), {settled: 'done', outcome: restored(point.name, 'verified'), view: verified()});
     check(cardPill() === 'Rolled back · verified' && pill() === 'Rolled back · verified', `the first rollback is verified: ${cardPill()} / ${pill()}`);
     q(`[data-rollback="${point.name}"]`).click();
     answer(ask('preview'), {approval: ['Restore.'], step: {kind: 'restore', name: point.name}});
@@ -936,7 +1750,8 @@ const pageControls = {
     const views = asks('view').length;
     tick(401000);
     health();
-    check(cardPill() === 'Rolling back…' && !pill(), `nothing is claimed while the result is missing: ${cardPill()} / ${pill()}`);
+    check(q('#m11-approve').open && q('#m11-approve-state').textContent.startsWith('No answer came back.'), 'the window says that the answer is missing');
+    q('#m11-approve-no').click();
     check(asks('view').length > views, 'the page asks the vault how it ended');
     answer(asks('view').at(-1), {view: journal(second, {kind: 'partial'}, '0.46.0')});
     check(cardPill() === 'Rollback partial' && card().textContent.includes('@openai/codex@0.46.0'), `the rollback card reads the journal: ${card()?.textContent}`);
@@ -953,6 +1768,25 @@ const pageControls = {
     check(cardPill() === 'Rollback result unknown' && pill() === 'Rollback result unknown', `an unknown result replaces it too: ${cardPill()} / ${pill()}`);
   },
 
+  // A rollback that ended elsewhere, such as one held while offline, replaces what an earlier save said.
+  'newer-rollback-over-save'(kit) {
+    const {q, check, base, openServer, task, service, passing, points, ask, answer, health, journal, restored} = kit;
+    const {point, safety} = fixtures;
+    const pill = () => q('#m11-points-state .pill')?.textContent;
+    openServer(base({tasks: [task('1', {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing()})]}), points([]));
+    q('#m11-points-save').click();
+    answer(ask('preview'), {approval: ['Saves.'], step: {kind: 'snapshot', name: point.name}});
+    q('#m11-approve-yes').click();
+    health();
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3}, view: points([point])});
+    check(pill() === 'Saved · verified', `the save shows its own result: ${pill()}`);
+    q('#m11-points-refresh').click();
+    health();
+    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([safety, point], journal(restored(point.name, 'partial')))});
+    check(pill() === 'Rollback partial' && !q('#m11-points-state').textContent.includes('Restore point saved'), `the newer rollback replaces it: ${pill()}`);
+  },
+
+  // Start and End, then a rollback that answers running, then partial.
   'start-end-flow'(kit) {
     const {q, qa, check, send, base, openServer, saveGuided, startButton, startRequest, posted, guard, touch, card, cardPill, trigger, task,
       rollBack, answer, points, tick, health, ask, restored} = kit;
@@ -991,15 +1825,16 @@ const pageControls = {
     check(cardPill() === 'Rolling back…', `running stays pending: ${cardPill()}`);
     tick(31000);
     health();
-    answer(ask('recover'), {settled: 'done', outcome: restored(point.name, 'partial',
-      {npm: [{package: '@openai/codex', version: '0.46.0', installed: false}]}), view: points([fixtures.safety, point],
-      {rollback: {name: point.name, safety: fixtures.safety.name, verdict: {kind: 'partial'}}})});
+    const outcome = restored(point.name, 'partial', {npm: [{package: '@openai/codex', version: '0.46.0', installed: false}]});
+    answer(ask('recover'), {settled: 'done', outcome, view: points([fixtures.safety, point], kit.journal(outcome))});
     check(cardPill() === 'Rollback partial' && card().textContent.includes('@openai/codex@0.46.0'), `partial is stated: ${cardPill()}`);
     guard('partial rollback');
   },
 };
 
 // Controls run in both themes; the rest in dark only.
+// Supply the same ROLLBACK_VIEWS file to the native replay test and this offline run.
+if (!fixtures.vaultViews) delete pageControls['state-vault-replay'];
 const bothThemes = new Set(['standard-install-guided', 'start-end-flow']);
 
 async function runPageControls({names = Object.keys(pageControls), sources, each = false} = {}) {
@@ -1074,20 +1909,30 @@ const recipeMutations = {
   'version-check': ['for (const check of item.checks.filter(', 'for (const check of item.checks.slice(1).filter('],
   'step-order': ['${step1}\\n${step2}\\n${step3}', '${step2}\\n${step1}\\n${step3}'],
   'bound-point': ['const point = name ? verified.find(item => item.name === name) : undefined;', 'const point = verified[0];'],
-  'pending-outcome': ["if (record?.state === 'pending') {", 'if (false) {'],
-  'outcome-first': ['} else if (record?.state && rollbackLabels[record.state]) {', '} else if (false) {'],
   'unavailable-evidence': [": !commands || reads === 'unavailable' ? 'unavailable'", ": !commands || reads === 'unavailable' ? 'failed'"],
   'credential-scope': ['including any sign-in tokens, API keys and .env files kept there', 'as they are'],
   'npm-leaves': ['an npm tool that was not installed when the point was saved stays installed', 'nothing'],
+  'open-outranks': ['const open = view?.unsettled_rollback;', 'const open = undefined;'],
+  'open-other-step': ['const open = view?.unsettled_rollback;', 'const open = view?.unsettled_rollback ?? view?.unsettled;'],
+  'answered': ["recorded?.state === 'verified' && view.answered", 'false'],
+  'earlier-warning': ['pointsView?.answered ? rollback : undefined', 'false ? rollback : undefined'],
+  'missing-with-failed': ["      missing.length && `npm could not reinstall ${missing.join(', ')}.`, others", '      others'],
+  'unknown-kept': ["!['verified', 'partial', 'incomplete'].includes(kind) ? 'unknown' : ", ''],
   'full-stamp': ['/^(\\d{4}-\\d\\d-\\d\\d)T(\\d\\d:\\d\\d:\\d\\d)Z$/', '/^(\\d{4}-\\d\\d-\\d\\d)T(\\d\\d:\\d\\d)/'],
-  'journal-run': ['return last && (bound ? last.name === bound : ', 'return last && (bound ? true : '],
-  'manual-journal': ['(bound ? last.name === bound : rollbackLeftOpen(last))', '(bound && last.name === bound)'],
-  'later-rollback': ['String(last.safety).slice(0, 16) > bound.slice(0, 16)', 'true'],
-  'required-only': ['as they were saved, and the required checks passed.\'', "as they were saved, and every check that passed when the point was saved passes again.'"],
-  'neutral-failures': ['Checks that failed but were not required: ', 'Still failing, as when the point was saved: '],
 };
 const pageMutations = {
+  'summary-state': ['state-server-summary', "if (rollback) return rollback.state", "if (false) return rollback.state"],
+  'card-state': ['state-one-tap-card', 'rollback: rollbackNow(machine),', ''],
+  'list-state': ['state-restore-point-card', 'if (!rollback) return own ?? [];', 'return [];'],
   'notice-anywhere': ['interruption-notice', "id('m7-checking').hidden = !waiting();", "id('m7-checking').hidden = !waiting() || view !== 'installing';"],
+  'journal-order': ['state-one-tap-card', 'const late = view && view.position < before?.position;', 'const late = false;'],
+  'legacy-warning': ['state-restore-point-card', 'entry?.rollback ?? entry?.incomplete', 'entry?.rollback'],
+  'keep-refusal': ['state-refused', 'return tell(text);', 'return;'],
+  'refusal-waits': ['state-refused-later', " || document.querySelector('dialog[open]')", ''],
+  'refusal-server': ['state-refused-later', 'approval = untold.get(machine);', "approval = untold.get('box-b');"],
+  'long-list': ['long-list', '?? Boolean(view.more)', '?? false'],
+  'long-list-damaged': ['long-list', '?.verified ?? Boolean(view.more)', '?.verified || Boolean(view.more)'],
+  'keep-unread': ['state-refused-later', "approval && approval.state !== 'failed'", 'approval'],
   'start-gate': ['standard-install-guided', " || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')))", ''],
   'rental-guided': ['standard-install-guided', 'guidedDraft(machine, \'bundle\', selectTools(), custom.value.trim())',
     "{action: 'bundle', machine, tools: selectTools(), extra: custom.value.trim()}"],
@@ -1099,23 +1944,32 @@ const pageMutations = {
   'summary-record': ['summary-unconfirmed', "return run.kind === 'passed' || (!run.guided && run.kind === 'unavailable');", 'return true;'],
   'aged-record': ['aged-out-unconfirmed', 'finished === task ? task : undefined))', 'finished === task ? task : undefined) && finished === task)'],
   'no-record': ['aged-out-unconfirmed', 'if (!run) return provenIds(name).length > 0;', 'if (!run) return true;'],
-  'manual-warning': ['manual-incomplete-after-lock', "['incomplete', 'unreadable'].includes(journaled))", 'false)'],
-  'later-warning': ['journal-later-rollback', 'Boolean(laterOpenRollback(pointsNow(name), currentGoal(name)) ||', 'Boolean('],
-  'saved-warning': ['servers-list-after-lock', 'if (!saved && incomplete && !incomplete.answered) {', 'if (false) {'],
+  'saved-warning': ['servers-list-after-lock', 'const warning = savedWarning(entry);', 'const warning = undefined;'],
   'list-view': ['servers-list-after-lock', "['home', 'machine-detail'].includes(screen) && !waiting() ? targets()", 'false ? targets()'],
-  'list-retry': ['servers-list-after-lock', "viewMissing.has(name) && !pointsAsked(name));", "false);"],
-  'first-paint': ['servers-list-after-lock', "status[0] === 'Healthy' && !points.has(name) ? ['Checking…', 'rec'] : status", 'status'],
-  'switcher-retry': ['switcher-waits-for-view', "(view === 'home' || name !== machine) && viewMissing", "view === 'home' && viewMissing"],
-  'cleared-record': ['servers-list-verified-rollback', "|| !shortText(last.name) || !shortText(last.safety)) return undefined;", '|| !shortText(last.name) || !shortText(last.safety)) return saved;'],
-  'earlier-run': ['servers-list-aged-out', 'if (!saved.run) return {...saved, run: latest};', ''],
-  'answered-rollback': ['manual-incomplete-after-lock', 'return {...saved, answered: true};', 'return saved;'],
-  'scheduled-view': ['pending-stale-listing', "const reread = viewMissing.has(machine) || (!open && rollbackFor(machine)?.state === 'pending');", 'const reread = false;'],
-  'fresh-view': ['pending-stale-listing', "if (entry?.state !== 'pending' || !view ||", "view ??= points.get(name);\n    if (entry?.state !== 'pending' || !view ||"],
-  'journal-reconcile': ['pending-worker-change', 'const settled = last?.name === entry.point && JSON.stringify(last) !== entry.before', 'const settled = false'],
-  'partial-label': ['partial-rollback', "return ['Rollback partial', 'warn',", "return ['Rolled back · verified', 'ok',"],
-  'journal-list': ['partial-after-reload', '? rollbackResult(saved.rollback) : []', '? [] : []'],
-  'kept-result': ['lost-reply-after-verified', '    if (!newer) return;\n', '    return;\n'],
-  'journal-status': ['outcome-after-lock', "if (rollbackState(name) === 'verified') return ['Rolled back · verified', 'ok'];", ''],
+  'list-retry': ['servers-list-after-lock', 'statusNames(view).filter(name => viewMissing.has(name))', '[]'],
+  'first-paint': ['servers-list-after-lock', "if (status[1] !== 'ok' || freshPoints(name))", 'if (true)'],
+  'switcher-retry': ['switcher-waits-for-view', 'statusNames(view).filter', "(view === 'home' ? statusNames(view) : []).filter"],
+  'new-work': ['servers-list-after-lock', '(!points.has(name) || stale(name))', '!points.has(name)'],
+  'scheduled-view': ['pending-stale-listing', 'if (late.length &&', 'if (false &&'],
+  'stale-mark': ['state-marked', 'rollbackNow(name)?.mark !== at', 'false'],
+  'mark-in-flight': ['state-mark-list', 'if (state && pointsBusy(name)) state.mark = undefined;', ''],
+  'collect-reason': ['state-collect-reason', "if (said) pointResults.set(name, ['', 'warn', said]);", ''],
+  'reloaded-health': ['state-health-kept', '(before ?? known(name)).rollback_at', 'before?.rollback_at'],
+  'health-retry': ['state-health-kept', '(attempted.get(name) ?? 0)) >= refreshEvery)', '(attempted.get(name) ?? 0)) >= 0)'],
+  'relist-guided': ['state-relist-undo', 'Boolean(saved?.unsettled || saved?.relist) || !readable(machine);\n    const shown = JSON.stringify([machine, draft', 'Boolean(saved?.unsettled) || !readable(machine);\n    const shown = JSON.stringify([machine, draft'],
+  'other-step-reason': ['state-collect-reason', 'view.unsettled_rollback !== before.unsettled_rollback && pointResults', '!view.unsettled_rollback && pointResults'],
+  'relist-approval': ['state-relist-undo', ' || points.get(machine)?.relist) return false;', ') return false;'],
+  'saved-point-gone': ['late-save-gone', '(data.view ? undefined : {name: data.outcome.name', '(false ? undefined : {name: data.outcome.name'],
+  'late-save': ['late-save', "asked.kind !== 'view' && !(late && asked.kind === 'recover')", "asked.kind !== 'view' && !late"],
+  'relist-stop': ['state-relist-undo', 'const stop = held || Boolean(saved?.relist);', 'const stop = held;'],
+  'late-health': ['state-mark-health', '!asked.obsolete && ', ''],
+  'restore-offline': ['state-offline', "if (approval.kind === 'restore' && !navigator.onLine) return;", ''],
+  'lost-answer': ['state-refused', "approval.kind === 'restore' ? noRollbackAnswer", "approval.kind === 'restore' ? ''"],
+  'late-recovery': ['state-late-recovery', " && !(late && asked.kind === 'recover')", ''],
+  'lost-point': ['saved-point-lost', 'draft = {...draft, restorePoint: undefined};', ''],
+  'make-room': ['state-refused', "if (offer) pointResults.set(name, ['', '', '', true]);", ''],
+  'partial-label': ['partial-rollback', "partial: ['Rollback partial', 'warn'],", "partial: ['Rolled back · verified', 'ok'],"],
+  'kept-result': ['newer-rollback-over-save', 'pointResults.delete(name);\n        resetHealth(name);', 'resetHealth(name);'],
 };
 
 async function runMutations() {

@@ -3449,6 +3449,8 @@ fn poc_requirements_approval_releases_only_its_declaration_pause_and_replays() {
 
 mod completion_tests;
 
+pub(in crate::store) use completion_tests::finish_work;
+
 mod correction_tests;
 
 mod interruption_tests;

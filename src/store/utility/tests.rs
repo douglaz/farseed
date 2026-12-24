@@ -610,9 +610,9 @@ fn the_journal_names_what_the_latest_rollback_did_not_bring_back() {
     });
     let view = journaled(&store);
     assert_eq!(view["rollback"]["checks"], failed);
-    assert_eq!(view["saved_since"], false);
+
     save(&mut store, 2, vec![point(&name(1), "manual")]);
-    assert_eq!(journaled(&store)["saved_since"], true);
+    assert_eq!(journaled(&store)["rollback"], view["rollback"]);
 }
 
 #[test]
@@ -779,4 +779,130 @@ fn a_save_with_a_moved_key_index_is_refused() {
     }))
     .unwrap();
     assert_eq!(store.relay_key().unwrap().public_key(), relay.public_key());
+}
+
+#[test]
+fn rollback_order_and_answers_survive_reopen_and_short_reports() {
+    use crate::poc::completion::DELIVERED;
+    const A: &str = "machine-a";
+    const B: &str = "machine-b";
+    let mut store = paired(&[A, B]);
+    save(&mut store, 1, vec![]);
+    roll_back(&mut store, 1_800_000_100, |safety| {
+        restored(safety, Verdict::Verified, json!([]), json!([]))
+    });
+    let first = journaled(&store);
+    roll_back(&mut store, 1_800_000_101, |_| {
+        done(Outcome::Refused {
+            reason: crate::poc::restore_points::Refusal::NoPoint,
+            listing: None,
+        })
+    });
+    assert_eq!(journaled(&store)["rollback"], first["rollback"]);
+    let next = store
+        .rollback_step(A, &name(1), vec![hermes()], 1_800_000_099, [8; 4])
+        .unwrap();
+    let tap = crate::store::held::Tap::Step {
+        machine: A.into(),
+        step: Box::new(next.clone()),
+    };
+    let id = block_on(store.hold(tap)).unwrap();
+    assert_eq!(reopen(&store).unwrap().held_view()[0]["kind"], "step");
+    block_on(store.hold_cancel(&id)).unwrap();
+    assert_eq!(journaled(&store)["rollback_at"], first["rollback_at"]);
+    let opened = block_on(store.step_open(A, next)).unwrap();
+    let pending = journaled(&store);
+    assert_eq!(pending["unsettled_rollback"], name(1));
+    assert!(pending["position"].as_u64() > first["position"].as_u64());
+    assert!(store.points_view(B)["unsettled_rollback"].is_null());
+    block_on(store.step_close(&opened, Settled::Unknown)).unwrap();
+    let lost = journaled(&store);
+    assert!(lost["rollback_at"].as_u64() > first["rollback_at"].as_u64());
+    let list = block_on(store.step_open(A, Step::List)).unwrap();
+    block_on(store.step_close(
+        &list,
+        done(Outcome::Listed {
+            listing: listing(vec![]),
+        }),
+    ))
+    .unwrap();
+    save(&mut store, 2, vec![]);
+    let view = journaled(&store);
+    assert_eq!(view["rollback"], lost["rollback"]);
+    assert_eq!(view["rollback_at"], lost["rollback_at"]);
+    assert_eq!(view["answered"], false);
+    assert_eq!(view["points"][0]["name"], name(2));
+    assert!(store.points_view(B)["rollback"].is_null());
+
+    block_on(
+        store.set_inference_account(crate::credential::InferenceAccountCredential::new(
+            b"fixture-account-private-value".to_vec(),
+        )),
+    )
+    .unwrap();
+    for machine in [A, B] {
+        store.fixture_requirements(machine);
+    }
+    let work = |store: &mut Store<MemoryStorage>, machine: &str, goal: &str| {
+        let session = block_on(store.poc_bind(machine)).unwrap();
+        store.synthetic_confirm_limits(100).unwrap();
+        block_on(store.enter_goal(&session, goal.into(), None)).unwrap();
+        block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+        let task = block_on(store.poc_create(&session)).unwrap();
+        let task = poc::tests::finish_work(store, task);
+        assert_eq!(task.verdict.as_deref(), Some(DELIVERED));
+        block_on(store.end_session(&session)).unwrap();
+        task.id
+    };
+    let backup_id = work(&mut store, A, "Back up the settings of the AI tools");
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let full = local.report(None);
+    assert_eq!(
+        full["tasks"][0]["verification"].as_array().unwrap().len(),
+        1
+    );
+    let store = local.store().unwrap();
+    assert_eq!(full["journal_position"], store.points_view(A)["position"]);
+    work(store, B, "other");
+    let compact = local.report(None);
+    let summary = compact["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == backup_id)
+        .unwrap();
+    assert_eq!(summary["summary"], true);
+    assert!(summary.get("verification").is_none());
+    let store = local.store().unwrap();
+    let before = journaled(store);
+    assert_eq!(before["rollback"], lost["rollback"]);
+    assert_eq!(before["answered"], true);
+    work(store, A, "Restore the settings of the AI tools");
+    let after = journaled(store);
+    assert_eq!(after["rollback_at"], lost["rollback_at"]);
+    assert_eq!(after["answered"], true);
+    if let Some(path) = std::env::var_os("ROLLBACK_VIEWS") {
+        std::fs::write(path, json!([before, after]).to_string()).unwrap();
+    }
+
+    save(store, 1, vec![]);
+    for (i, verdict) in [
+        Verdict::Partial,
+        Verdict::Incomplete { reverted: true },
+        Verdict::Verified,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        roll_back(store, 1_800_000_200 + i as u64, |safety| {
+            restored(safety, verdict, json!([]), json!([]))
+        });
+        let result = journaled(store);
+        assert_eq!(result["answered"], false);
+        work(store, A, "Check the tools");
+        let later = journaled(store);
+        assert_eq!(later["rollback"], result["rollback"]);
+        assert_eq!(later["answered"], true);
+    }
 }
