@@ -125,6 +125,15 @@ The relay verifies the full chain against the system trust bundle or the bundle
 specified by `SSL_CERT_FILE`. Use an explicit trust bundle for a private test CA.
 Replace the LND pin and restart the relay when LND rotates its certificate.
 
+A purchase reserves the pass key in the ledger before sending AddInvoice.
+The relay looks up the returned hash and checks that the invoice text and
+amount match before storing or returning a quote. If it cannot confirm the
+quote, status reports `invoice-unconfirmed` and the relay will not order
+again for that key. Do not pay without a confirmed quote. Buyers can check
+their own invoice while a background sweep checks others. An empty or
+malformed LND identity pauses sales until identity is verified. A valid
+identity for a different node stops the relay.
+
 ### Destination and visitor policy
 
 Supply `inventory.json` atomically. It contains `valid_until` in Unix seconds,
@@ -155,7 +164,10 @@ Unbound resolves recursively with query-name minimisation and DNSSEC validation.
 DNS travels unencrypted. The name servers for each looked-up domain see a query
 from the relay's address. The read-only image uses a static root trust anchor
 from the pinned root data. Rebuild and roll the resolver image when the anchor
-changes. Unbound keeps a bounded in-memory cache and has no query, reply,
+changes. Unbound returns private addresses intact so the relay can refuse a
+whole answer that mixes eligible and forbidden addresses. The relay considers
+records of the requested class and type along the queried name's CNAME chain,
+up to eight aliases. Unbound keeps a bounded in-memory cache and has no query, reply,
 validation-failure or statistics logging, remote control or cache dump.
 
 Apply an independent workload-selecting egress barrier and verify it in both
@@ -169,31 +181,58 @@ credential for invoice operations. Declare the exact exception, Service CIDR,
 CNI and NAT behavior in deployment evidence. The exception is outside the
 independent barrier.
 
-TLS terminates in the relay. If a layer 4 front sends PROXY v2, list only that
-front's source networks in `proxy_front_networks`. Each connection from one of
-them must begin with a valid TCP PROXY v2 header. Direct clients must begin
-with TLS. The relay reads at most 528 bytes of PROXY header and waits at most two
-seconds. It uses the visitor address only for in-memory admission limits.
+TLS terminates in the relay. Behind a layer 4 front, set
+`proxy_front_networks` to the front's pod network and apply the
+[example ingress policy](../packaging/relay/ingress-network-policy.yaml.example)
+with the actual namespace, pod selector and port. The front's pod IP can
+change on restart. The policy admits only the selected front pods, and the
+relay requires them to send PROXY v2. A direct connection from outside the
+configured networks must begin with TLS. Forwarded IPv4 and IPv6 TCP
+addresses are supported. The relay checks TLV lengths, rejects UNIX and
+other families, and reads at most 528 bytes of header. It accepts
+`LOCAL/UNSPEC` for the front's TLS probe. LOCAL, unspecified sources and
+sources in the front networks all share one visitor quota across front pods.
+The same two-second deadline covers the header and receipt of the first TLS
+byte.
 
 The relay holds up to 128 inbound connections and at most 32 before authentication.
-A pass can hold eight tunnels, enough for two per registered server. Each
-per-address limit keeps the canonical visitor IP, a count and a deadline in
-memory only. Connection admission counts up to 240 connections in 60 seconds
-from the first charged connection. The purchase limit counts up to 30 new
-invoice attempts in ten minutes from the first charged attempt. Refusals at
-the cap do not extend either window. Each table holds at most 8,192 addresses
-and drops its entry at the deadline even without more traffic. These caps
-leave room for shared office or carrier addresses. Payload bandwidth in both
-directions combined is capped at 512 KiB/s
-per session and 8 MiB/s total, with up to one second of burst capacity. An idle
-tunnel closes after two minutes without payload. Apply the 512 MiB workload
-memory limit at runtime.
+One address may hold up to 12 unauthenticated places, including during TLS.
+While the relay waits for a header from a trusted front, the front's IP holds
+the place. Once the relay knows the visitor IP, it charges that IP before
+waiting for TLS. The concurrent limit tracks just the address and the number
+of occupied places, and drops the entry as soon as the last place is freed.
+A pass can hold eight tunnels, enough for two per registered server.
+
+Each per-address rate limit keeps the canonical visitor IP, a count and a
+deadline in memory only. Connection admission counts up to 240 connections
+in 60 seconds from the first charged connection. The purchase limit counts
+up to 30 new invoice attempts in ten minutes from the first charged attempt.
+Refusals at the rate cap do not extend either window. Each table holds at most
+8,192 addresses and drops its entry at the deadline even without more traffic.
+These caps leave room for shared office or carrier addresses.
+
+Payload bandwidth in both directions combined is capped at 512 KiB/s per
+session and 8 MiB/s total, with up to one second of burst capacity. Eligible
+sessions wait for shared bandwidth in arrival order so small frames cannot
+keep passing a waiting large frame. The relay pings every 30 seconds and
+closes after 180 seconds with no WebSocket frame from the peer, including
+Pong. This allows several missed pings during mobile handoffs or brief losses
+of coverage. A quiet SSH command can keep running while the transport answers.
+Apply the 512 MiB workload memory limit at runtime.
+
+Normal TCP EOF forwards any data already read before Close. A normal
+WebSocket Close flushes the queued reply, including an empty Close if the
+client sent one. Revocation, expiry and blocking discard queued payload. If
+the relay cannot send a policy Close without also flushing queued payload,
+it drops the connection.
 
 ### Health, abuse reports and copies
 
 Run `farseed-relay check-config --config paid.toml` before
 `farseed-relay serve --config paid.toml`. Public `GET /healthz` over TLS
-answers liveness. `readiness_listen` must be a loopback socket and serves
+answers liveness while an admission slot is available. At the connection cap
+it gives no answer. Use the local listener for probes. `readiness_listen` must
+be a loopback socket and serves
 `GET /readyz` and `GET /healthz`. For a shell-free container probe use
 `farseed-relay paid-health --config paid.toml --probe ready` or
 `--probe live`. Readiness tracks inventory, ledger and certificate usability

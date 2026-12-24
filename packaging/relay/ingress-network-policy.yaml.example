@@ -1,0 +1,24 @@
+# Example only. Replace both workload selectors, the front namespace and the
+# relay's TLS port with the deployed values. Verify the CNI enforces this policy
+# and that no other ingress policy admits peers selected by this relay policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: paid-relay-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: farseed-paid-relay
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: relay-front
+          podSelector:
+            matchLabels:
+              app: farseed-tcp-front
+      ports:
+        - protocol: TCP
+          port: 8443

@@ -17,6 +17,13 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- Paid relay checkout and status checks can proceed while reconciliation looks up
+  other invoices. Quotes require a matching LND lookup, and uncertain issuance is
+  held to one attempt per pass key.
+- Paid relay tunnels survive periods without payload, reply to a client Close and
+  discard queued data on policy termination. The relay bounds unauthenticated places
+  per visitor, fairly queues shared bandwidth and screens complete DNS answers.
+
 - Rotating a device key no longer deletes a key line because of a mismatched tag: 1.0.0 removed
   the line whose tag named the abandoned key, even when it held the key this device signs in with.
   A rotation removes lines by the key they hold, never by their tag. No edit removes the key it
