@@ -1388,6 +1388,10 @@ const pageControls = {
       ['holding its key', [session('box-a', {session_state: 'waiting',
         readiness_reason: 'Inference key required for another request; existing job collection remains available.'})], [run('box-a', {status: 'running'})],
       'box-a: waiting for you.', ['Resupply the AI connection key to continue. The page can still collect the earlier command’s result.']],
+      ['other AI settings', [session('box-a', {readiness_reason: 'Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.'})], [run('box-a', {status: 'running'})],
+        'box-a: waiting for you.', ['Restore the earlier AI connection settings, or use Resume to approve the settings shown here. The page can still collect the earlier command’s result.']],
+      ['asking', [session('box-a')], [run('box-a', {status: 'running', proposal: {call_id: 'c1', tool: {name: 'ask_operator', arguments: {}}},
+        operator_question: {purpose: 'Approve the login on this page?', choices: ['Done', "Can't"]}})], 'box-a: waiting for you.', ['Approve the login on this page?']],
       ['expired', [], [run('box-a', {pause_reason: 'session expired', session_ended: true})], 'box-a: ended.',
         ['The session has expired. Review the session controls before continuing.', over]],
       ['ended', [], [run('box-a', {status: 'running', session_ended: true})], 'box-a: ended.', [over]],
@@ -1430,6 +1434,12 @@ const pageControls = {
         for (const reason of reasons) check(q('#m2-work').textContent.includes(reason), `${label}: the setup screen does not say ${reason}`);
       }
     }
+    // Drafting another task leaves the ended one named.
+    send({...base(), state: 'locked'});
+    kit.openServer(base({poc_configuration: {}, credit: {}, tasks: [run('box-a', {status: 'running', session_ended: true})]}), kit.points([]));
+    q('[data-maintenance="repair"]').click();
+    check(screen().startsWith('ai-') && visible(notice) && q('#m15-work-state').textContent === 'Work session for box-a: ended.',
+      `after a draft: ${screen()} says ${q('#m15-work-state').textContent}`);
   },
 
   // An earlier rollback to another point does not take over a later run's card.

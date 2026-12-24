@@ -1185,11 +1185,14 @@ const operatorLink = link => {
 // the key (after a reload or unlock). Available credit makes its own key, and a recorded command
 // is collected without one.
 const sessionKeyRequired = 'Inference key required for another request; existing job collection remains available.';
-const awaitingInferenceKey = (task, session, store) => Boolean(session?.readiness_reason === sessionKeyRequired && task.status === 'running'
-  && !task.pending && !task.proposal && !task.verifying && !(session.credit_backed && store.credit?.can_start));
+const aiSettingsChanged = 'Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.';
+const nextAsksAi = task => task.status === 'running' && !task.pending && !task.proposal && !task.verifying;
+const awaitingInferenceKey = (task, session, store) => Boolean(session?.readiness_reason === sessionKeyRequired && nextAsksAi(task)
+  && !(session.credit_backed && store.credit?.can_start));
 const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
 // How the setup screen names a task's state, and why a task without its session cannot go on.
-const taskState = (task, session, store) => awaitingInferenceKey(task, session, store) ? 'waiting for you' : taskStatus(task.status, task);
+const taskState = (task, session, store) => awaitingInferenceKey(task, session, store) || (session?.readiness_reason === aiSettingsChanged && nextAsksAi(task))
+  ? 'waiting for you' : taskStatus(task.status, task);
 const taskSessionEnded = 'This task’s session has ended. Its history stays here, but it cannot continue.';
 const routineTask = task => ['running', 'waiting', 'verifying'].includes(task.status) && !awaitingAiKey(task) && !awaitingOperator(task);
 const providerInvoiceDeadline = purchase => Math.floor(Date.parse(purchase.payment?.expires) / 1000) * 1000;
@@ -1270,8 +1273,8 @@ const plainPause = reason => {
   return 'Farseed stopped this step for a reason it cannot explain yet. Resume checks it again without running anything twice.';
 };
 const sessionWait = reason => {
-  if (reason === 'Inference key required for another request; existing job collection remains available.') return 'Resupply the AI connection key to continue. The page can still collect the earlier command’s result.';
-  if (reason === 'Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.') return 'Restore the earlier AI connection settings, or use Resume to approve the settings shown here. The page can still collect the earlier command’s result.';
+  if (reason === sessionKeyRequired) return 'Resupply the AI connection key to continue. The page can still collect the earlier command’s result.';
+  if (reason === aiSettingsChanged) return 'Restore the earlier AI connection settings, or use Resume to approve the settings shown here. The page can still collect the earlier command’s result.';
   const plain = plainPause(reason);
   return plain !== reason ? plain : `This session needs a check before more work can run. Saved reason: ${shortLine(reason, 160)}. Review this reason and unlock again.`;
 };
@@ -1286,10 +1289,11 @@ const describeWork = ({session, task}, store) => {
   const keyNeeded = !(session.credit_backed && store.credit?.can_start) &&
     (!task || !routineTask(task) || awaitingInferenceKey(task, session, store));
   const wait = task && finished || (session.readiness_reason === sessionKeyRequired && !keyNeeded) ? undefined : session.readiness_reason;
+  const asked = !task ? '' : awaitingAiKey(task) ? 'Create the AI key.' : awaitingOperator(task) ? shortLine(task.operator_question?.purpose, 160) : '';
   return {
     state: task ? taskState(task, session, store) : 'open',
     needs: Boolean(wait) || Boolean(task && !finished && !routineTask(task)),
-    reason: [plainPause(task?.pause_reason), wait && sessionWait(wait)].filter(Boolean).join(' '),
+    reason: [asked, plainPause(task?.pause_reason), wait && sessionWait(wait)].filter(Boolean).join(' '),
   };
 };
 const commandResultWord = result => {
@@ -2665,7 +2669,7 @@ const renderTasks = (store) => {
     const statusArea = document.createElement('div'); statusArea.dataset.taskStatus = '';
     const origin = taskProgressOrigin(task, progress);
     paragraph(statusArea, `${origin?.step && controlCenterLabels.steps[origin.step] ? `Step ${origin.step} of 12 · ${controlCenterLabels.steps[origin.step]} · ` : origin?.step === 0 && origin.block === 'R2' ? 'Fixing a problem · ' : ''}${progress.ran} command${progress.ran === 1 ? '' : 's'} run`);
-    const statusLine = paragraph(statusArea, task.status === 'paused' ? 'Task paused.' : ['complete', 'abandoned'].includes(task.status) ? taskStatus(task.status, task) : awaitingAiKey(task) || awaitingOperator(task) ? 'Waiting for you.' : task.verifying ? 'Checking the machine setup.' : 'Working on your setup.');
+    const statusLine = paragraph(statusArea, task.status === 'paused' ? 'Task paused.' : ['complete', 'abandoned'].includes(task.status) ? taskStatus(task.status, task) : taskState(task, session, store) === 'waiting for you' ? 'Waiting for you.' : task.verifying ? 'Checking the machine setup.' : 'Working on your setup.');
     card.append(statusArea);
     if (keyWait) {
       statusLine.textContent = 'Waiting for you. Enter the AI key again to continue.';

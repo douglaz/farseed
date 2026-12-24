@@ -2980,7 +2980,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   function renderWorkNotice() {
     const names = !ready || waiting() ? [] : [...new Set([...(report.sessions ?? []).flatMap(session => session.bound_set ?? []),
       ...targets().map(server => server.machine)])].filter(name => !removed(name));
-    const works = names.map(name => ({name, ...describeWork(workOutcome(name), report)})).filter(work => work.state);
+    // A drafted task hides the server's earlier one from its page, but not from this notice.
+    const outcome = name => draft?.machine === name && !work(name).session && startAttempt?.machine !== name
+      ? {task: work(name).task ?? target(name)?.latest_work} : workOutcome(name);
+    const works = names.map(name => ({name, ...describeWork(outcome(name), report)})).filter(work => work.state);
     const shown = works.find(work => work.needs && work.state !== 'ended') ?? works.find(work => work.needs) ?? works[0];
     const others = works.length - 1;
     const notice = id('m15-work');
