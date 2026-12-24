@@ -1775,7 +1775,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     for (const name of affected) points.delete(name);
   }
   function openApproval(next) {
-    if (!ready || !readable(machine) || pointsBusy(machine) || points.get(machine)?.unsettled) return false;
+    if (!ready || !readable(machine) || pointsBusy(machine) || points.get(machine)?.unsettled || points.get(machine)?.relist) return false;
     const snapshotIds = next.restoreIds?.length ? next.restoreIds : provenIds(machine);
     const want = next.kind === 'snapshot' ? {kind: 'snapshot', tools: restoreTools(snapshotIds)}
       : next.kind === 'restore' ? {kind: 'restore', name: next.name, tools: restoreTools(tools.map(tool => tool.id))} : {kind: 'prune'};
@@ -1865,7 +1865,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         pointResults.delete(name);
         resetHealth(name);
       }
-      if (before?.unsettled_rollback && !view.unsettled_rollback && pointResults.get(name)?.[0] === '') pointResults.delete(name);
+      // A later record can settle that step and open another: its reason is not carried over.
+      if (before?.unsettled_rollback && view.position !== before.position && pointResults.get(name)?.[0] === '') pointResults.delete(name);
       points.set(name, view);
       if (stale(name)) viewMissing.add(name);
       else viewMissing.delete(name);
@@ -2289,7 +2290,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const selection = getGuided(machine);
     const ids = draft.tools.map(tool => tool.id);
     const summary = guidedBundleSummary(ids, {action: draft.action, proven: provenIds(machine)});
-    const busy = pointsBusy(machine) || Boolean(points.get(machine)?.unsettled) || !readable(machine);
+    const saved = points.get(machine);
+    const busy = pointsBusy(machine) || Boolean(saved?.unsettled || saved?.relist) || !readable(machine);
     const shown = JSON.stringify([machine, draft.action, ids, Boolean(draft.consent), selection.notice, summary.snapshotDisclosure, busy]);
     if (guidedGate.dataset.shown === shown) return;
     guidedGate.dataset.shown = shown;

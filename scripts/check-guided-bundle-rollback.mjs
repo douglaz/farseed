@@ -807,6 +807,16 @@ const pageControls = {
     kit.send(base({journal_position: 40}));
     answer(ask('view'), {view: {...points([point, safety], journal(restored(point.name, 'verified'))), position: 40, rollback_at: 39}});
     check(cardPill() === 'Rolled back · verified' && !shown().some(Boolean), 'an old reason joined the new result');
+    // One view can show the first step settled and another rollback open.
+    kit.send({...base(), state: 'locked'});
+    openServer(base(), {...open, position: 41});
+    tick(300000);
+    health();
+    answer(ask('recover'), {error: why, view: {...open, position: 41}});
+    check(shown().every(Boolean), 'control: the reason shows');
+    kit.send(base({journal_position: 50}));
+    answer(ask('view'), {view: {...open, position: 50, unsettled_rollback: safety.name}});
+    check(cardPill() === 'Rolling back…' && !shown().some(Boolean), 'an old reason joined another rollback');
   },
   // Health read since the last recorded result survives a reload. A failed read waits a minute.
   'state-health-kept'(kit) {
@@ -845,6 +855,15 @@ const pageControls = {
     const buttons = [q('#m11-points-undo'), q('#m11-points-save'), ...qa('#m11-points-list [data-rollback]')];
     check(visible(buttons[0]) && buttons.every(button => button.disabled), 'a change is offered before the listing');
     check(!q('#m11-points-refresh').disabled, 'the listing itself is withheld');
+    kit.send({...base(), state: 'locked'});
+    openServer(base(), points([], {relist: true}));
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    check(q('#guided-save').disabled, 'guided setup offers a save before the listing');
+    kit.tick(31000);
+    kit.health();
+    kit.answer(kit.ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([])});
+    check(!q('#guided-save').disabled, 'guided setup stays blocked after the listing');
   },
   'state-marked'(kit) {
     const {base, openServer, points, journal, restored, check, card, cardPill, q, visible, send, ask, answer, task, service, passing} = kit;
@@ -961,11 +980,14 @@ const pageControls = {
     kept.click();
     check(q('#m11-points-state').textContent.includes('Rollback result unknown'), 'an old button marked during the listing');
     health();
-    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: {...view, position: 4, relist: true}});
+    answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: {...view, position: 4}});
+    send(base({journal_position: 4}));
+    send(base({journal_position: 5}));
+    answer(ask('view'), {view: {...view, position: 5, relist: true}});
     tick(31000);
     health();
     answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'},
-      view: {...view, position: 5, interrupted: {point: point.name, safety: safety.name}}});
+      view: {...view, position: 6, interrupted: {point: point.name, safety: safety.name}}});
     check(waiting('Finish it') && visible(q('#m11-points-finish')), 'interruption must be finished first');
   },
   'state-legacy-queue'(kit) {
@@ -1747,6 +1769,8 @@ const pageMutations = {
   'collect-reason': ['state-collect-reason', "if (said) pointResults.set(name, ['', 'warn', said]);", ''],
   'reloaded-health': ['state-health-kept', '(before ?? known(name)).rollback_at', 'before?.rollback_at'],
   'health-retry': ['state-health-kept', '(attempted.get(name) ?? 0)) >= refreshEvery)', '(attempted.get(name) ?? 0)) >= 0)'],
+  'relist-guided': ['state-relist-undo', 'Boolean(saved?.unsettled || saved?.relist) || !readable(machine);\n    const shown = JSON.stringify([machine, draft', 'Boolean(saved?.unsettled) || !readable(machine);\n    const shown = JSON.stringify([machine, draft'],
+  'other-step-reason': ['state-collect-reason', 'view.position !== before.position && pointResults', '!view.unsettled_rollback && pointResults'],
   'relist-stop': ['state-relist-undo', 'const stop = held || Boolean(saved?.relist);', 'const stop = held;'],
   'late-health': ['state-mark-health', '!asked.obsolete && ', ''],
   'restore-offline': ['state-offline', "if (approval.kind === 'restore' && !navigator.onLine) return;", ''],

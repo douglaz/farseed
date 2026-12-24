@@ -27,6 +27,8 @@ what an earlier 1.x build wrote.
 - If a rollback reply is lost, the page checks the vault for an open step or a new result.
   If it finds neither, it says the rollback did not run or was refused. The previous result,
   its mark and any available Undo remain. Undo requires a verified safety point on the list.
+  Locking or reloading the page forgets an attempt that changed nothing. The vault keeps every
+  open step and every recorded result.
 - A refused rollback shows the last recorded result with it, until a later rollback replaces both.
   While a rollback is still open, its cards also say why the last check of the server failed.
 - Both cards keep failed checks and missing versions visible during retries and interruptions.
@@ -36,8 +38,8 @@ what an earlier 1.x build wrote.
   that vault, server and result. The restore point card keeps the result and attempt time.
   Losing saved page data brings the warning back.
 - A new rollback result or mark discards earlier health readings. The page checks again when
-  the server is free, and tries a failed reading again within a minute. A reading taken since that
-  result still counts after a reload. Marking cannot verify a rollback or make the server Healthy on its own.
+  the server is free. A reading taken since that result still counts after a reload. Marking cannot
+  verify a rollback or make the server Healthy on its own.
 - After an interruption, "Checking saved work after an interruption…" shows on every screen until the
   check is done. It showed only on the setup screen before.
 - When a vault does not open, the page no longer says that the passphrase is wrong: it may also be
