@@ -274,7 +274,7 @@ impl<B: Invoices> Paid<B> {
         use std::sync::atomic::Ordering::Relaxed;
         let inventory = InventoryStatus::read(&self.config.inventory_file, auth::now());
         let durable = self.state.lock().unwrap().durable;
-        let node = match *self.node.borrow() {
+        let node = match self.node.borrow().0 {
             NodeState::Checking => "checking",
             NodeState::Unavailable => "unavailable",
             NodeState::Ready => "verified",

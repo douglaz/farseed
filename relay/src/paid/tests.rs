@@ -20,7 +20,12 @@ impl Invoices for Lab {
         self.1.fetch_add(1, Ordering::Relaxed);
         Ok(("hash".into(), "invoice".into()))
     }
-    async fn settlement(&self, hash: &str, sats: u64) -> Result<Option<u64>, InvoiceError> {
+    async fn settlement(
+        &self,
+        hash: &str,
+        sats: u64,
+        _: &str,
+    ) -> Result<Option<u64>, InvoiceError> {
         assert_eq!((hash, sats), ("hash", 100));
         Ok(self.0.load(Ordering::Relaxed).then(auth::now))
     }
@@ -268,4 +273,228 @@ async fn startup_reconciles_before_reopening_sales_and_sales_off_keeps_paid_acce
     assert!(paid.wrong_node());
     drop(paid);
     std::fs::remove_dir_all(cfg.state_dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_sweep_does_not_serialize_checkout_or_buyer_status() {
+    use std::time::Duration;
+    use tokio::{sync::Notify, time::timeout};
+
+    #[derive(Default)]
+    struct Slow {
+        calls: AtomicUsize,
+        held: Notify,
+        release: Notify,
+        pause: AtomicBool,
+    }
+    impl Invoices for Slow {
+        async fn verify(&self) -> Result<(), InvoiceError> {
+            Ok(())
+        }
+        async fn issue(&self, _: u64) -> Result<(String, String), InvoiceError> {
+            let id = self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok((id.to_string(), "invoice".into()))
+        }
+        async fn settlement(
+            &self,
+            hash: &str,
+            _: u64,
+            _: &str,
+        ) -> Result<Option<u64>, InvoiceError> {
+            if hash == "0" && self.pause.swap(false, Ordering::Relaxed) {
+                self.held.notify_one();
+                self.release.notified().await;
+            }
+            Ok((hash == "0" && self.calls.load(Ordering::Relaxed) > 1).then(auth::now))
+        }
+    }
+    let cfg = fixture();
+    let relay = Paid::load(&cfg, Slow::default()).unwrap();
+    let first = auth::Secret::generate().public_hex();
+    let second = auth::Secret::generate().public_hex();
+    relay.reconcile_once().await.unwrap();
+    assert_eq!(relay.purchase(&first, true, VISITOR).await.unwrap().0, 402);
+    relay.invoices.pause.store(true, Ordering::Relaxed);
+    let sweep = relay.reconcile_once();
+    tokio::pin!(sweep);
+    tokio::select! {
+        result = &mut sweep => panic!("lookup finished early: {result:?}"),
+        _ = relay.invoices.held.notified() => {}
+    }
+    let bounded = Duration::from_millis(500);
+    let (left, right) = timeout(bounded, async {
+        tokio::join!(
+            relay.purchase(&second, true, VISITOR),
+            relay.purchase(&second, true, VISITOR),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(left.unwrap().0, 402);
+    assert_eq!(right.unwrap().0, 402);
+    assert_eq!(relay.invoices.calls.load(Ordering::Relaxed), 2);
+    let result = timeout(bounded, relay.purchase(&first, false, VISITOR))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.1["status"], "active");
+    relay.invoices.release.notify_one();
+    sweep.await.unwrap();
+    assert_eq!(
+        relay.purchase(&first, false, VISITOR).await.unwrap(),
+        result
+    );
+}
+
+#[tokio::test]
+async fn an_uncertain_invoice_is_never_reissued_after_restart() {
+    struct Lost;
+    impl Invoices for Lost {
+        async fn verify(&self) -> Result<(), InvoiceError> {
+            Ok(())
+        }
+        async fn issue(&self, _: u64) -> Result<(String, String), InvoiceError> {
+            Err(InvoiceError::Unavailable)
+        }
+        async fn settlement(&self, _: &str, _: u64, _: &str) -> Result<Option<u64>, InvoiceError> {
+            panic!("an unconfirmed invoice is not eligible for settlement")
+        }
+    }
+    let cfg = fixture();
+    let key = auth::Secret::generate().public_hex();
+    {
+        let relay = Paid::load(&cfg, Lost).unwrap();
+        relay.reconcile_once().await.unwrap();
+        assert_eq!(
+            relay.purchase(&key, true, VISITOR).await.unwrap().1["reason"],
+            "invoice-unconfirmed"
+        );
+    }
+    let relay = Paid::load(&cfg, Lab::default()).unwrap();
+    relay.reconcile_once().await.unwrap();
+    assert_eq!(
+        relay.purchase(&key, true, VISITOR).await.unwrap().1["reason"],
+        "invoice-unconfirmed"
+    );
+    assert_eq!(relay.invoices.1.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_connections_are_charged_at_the_address_and_compete_only_for_its_slots() {
+    use futures_util::FutureExt;
+    use std::time::Duration;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{Instant, timeout};
+
+    let mut cfg = fixture();
+    cfg.proxy_front_networks = vec![policy::Cidr::parse("192.0.2.0/24").unwrap()];
+    let relay = Paid::load(&cfg, Lab::default()).unwrap();
+    let listener = TcpListener::bind((VISITOR, 0)).await.unwrap();
+    let front: SocketAddr = "192.0.2.8:1234".parse().unwrap();
+    let mut guests = Vec::new();
+    let mut peers = Vec::new();
+    for _ in 0..timing().unauthenticated_per_visitor {
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut accepted, _) = listener.accept().await.unwrap();
+        peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x20\x00\x00\x00\x16")
+            .await
+            .unwrap();
+        guests.push(
+            relay
+                .visitor(&mut accepted, front, Instant::now())
+                .await
+                .unwrap(),
+        );
+        peers.push(peer);
+    }
+    let mut peer = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (mut accepted, _) = listener.accept().await.unwrap();
+    peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x20\x00\x00\x00")
+        .await
+        .unwrap();
+    let other_front = "192.0.2.9:1234".parse().unwrap();
+    assert!(
+        timeout(
+            Duration::from_millis(200),
+            relay.visitor(&mut accepted, other_front, Instant::now())
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        relay.limits.handshakes.available_permits(),
+        timing().unauthenticated_connections
+    );
+    assert!(
+        relay
+            .limits
+            .guest("198.51.100.1".parse().unwrap())
+            .is_some()
+    );
+    drop(guests.pop());
+
+    let mut peer = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (mut accepted, _) = listener.accept().await.unwrap();
+    peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x20\x00\x00\x00")
+        .await
+        .unwrap();
+    let start = Instant::now();
+    assert!(
+        relay
+            .visitor(&mut accepted, other_front, start)
+            .await
+            .is_none()
+    );
+    assert_eq!(start.elapsed(), timing().proxy_timeout);
+
+    // A direct connection is charged even when no TLS record ever arrives.
+    for _ in 0..timing().visitor_connections {
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut accepted, socket_peer) = listener.accept().await.unwrap();
+        // These slots release on cancellation, but the rate window must retain the charge.
+        let admit = relay.visitor(&mut accepted, socket_peer, Instant::now());
+        assert!(admit.now_or_never().is_none());
+        drop(client);
+    }
+    assert!(!relay.limits.visitor(VISITOR));
+}
+
+#[tokio::test]
+async fn an_untrusted_proxy_header_cannot_charge_its_claimed_address() {
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::Instant;
+
+    let cfg = fixture();
+    let relay = Paid::load(&cfg, Lab::default()).unwrap();
+    let listener = TcpListener::bind((VISITOR, 0)).await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (mut accepted, socket_peer) = listener.accept().await.unwrap();
+    client
+        .write_all(
+            b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c\xc0\0\x02\x07\xc0\0\x02\x0f\0\x50\x01\xbb\x16",
+        )
+        .await
+        .unwrap();
+    assert!(
+        relay
+            .visitor(&mut accepted, socket_peer, Instant::now())
+            .await
+            .is_none()
+    );
+    let claimed = "192.0.2.7".parse().unwrap();
+    for _ in 0..timing().visitor_connections {
+        assert!(relay.limits.visitor(claimed));
+    }
+    assert!(!relay.limits.visitor(claimed));
 }

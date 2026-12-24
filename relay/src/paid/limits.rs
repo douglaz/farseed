@@ -17,8 +17,9 @@ pub(super) struct Limits {
     visitors: Mutex<Windows<IpAddr>>,
     purchases: Mutex<Windows<IpAddr>>,
     window_opened: Notify,
+    guests: Arc<Mutex<HashMap<IpAddr, usize>>>,
     sessions: Mutex<HashMap<String, usize>>,
-    bandwidth: Mutex<Bucket>,
+    bandwidth: tokio::sync::Mutex<Bucket>,
 }
 
 impl Limits {
@@ -36,13 +37,27 @@ impl Limits {
                 timing.visitor_purchases,
             )),
             window_opened: Notify::new(),
+            guests: Arc::default(),
             sessions: Mutex::new(HashMap::new()),
-            bandwidth: Mutex::new(Bucket::new(timing.total_bytes_per_second)),
+            bandwidth: tokio::sync::Mutex::new(Bucket::new(timing.total_bytes_per_second)),
         }
     }
 
     pub fn visitor(&self, addr: IpAddr) -> bool {
         self.charge(&self.visitors, addr)
+    }
+
+    pub fn guest(&self, address: IpAddr) -> Option<Guest> {
+        let mut guests = self.guests.lock().unwrap();
+        let count = guests.entry(address).or_default();
+        if *count >= timing().unauthenticated_per_visitor {
+            return None;
+        }
+        *count += 1;
+        Some(Guest {
+            guests: self.guests.clone(),
+            address,
+        })
     }
 
     pub fn purchase(&self, addr: IpAddr) -> bool {
@@ -93,6 +108,21 @@ impl Limits {
             key,
             bandwidth: Bucket::new(timing().session_bytes_per_second),
         })
+    }
+}
+
+pub(crate) struct Guest {
+    guests: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    address: IpAddr,
+}
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let mut guests = self.guests.lock().unwrap();
+        let count = guests.get_mut(&self.address).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            guests.remove(&self.address);
+        }
     }
 }
 
@@ -149,20 +179,10 @@ pub(super) struct Session<'a> {
 }
 impl Session<'_> {
     pub async fn transfer(&mut self, bytes: usize) {
-        loop {
-            let wait = {
-                let now = Instant::now();
-                let mut total = self.limits.bandwidth.lock().unwrap();
-                let wait = self.bandwidth.wait(bytes, now).max(total.wait(bytes, now));
-                if wait.is_zero() {
-                    self.bandwidth.available -= bytes as f64;
-                    total.available -= bytes as f64;
-                    return;
-                }
-                wait
-            };
-            tokio::time::sleep(wait).await;
-        }
+        // Wait for local capacity first, then join the FIFO for the shared bucket.
+        // Only the head waits for shared capacity, including for a large frame.
+        self.bandwidth.take(bytes).await;
+        self.limits.bandwidth.lock().await.take(bytes).await;
     }
 }
 
@@ -188,6 +208,19 @@ impl Bucket {
             updated: Instant::now(),
             rate: rate as f64,
             available: rate as f64,
+        }
+    }
+
+    async fn take(&mut self, mut bytes: usize) {
+        while bytes > 0 {
+            let chunk = bytes.min(self.rate as usize);
+            let wait = self.wait(chunk, Instant::now());
+            if wait.is_zero() {
+                self.available -= chunk as f64;
+                bytes -= chunk;
+            } else {
+                tokio::time::sleep(wait).await;
+            }
         }
     }
 
@@ -256,6 +289,27 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(limits.purchases.lock().unwrap().counts.is_empty());
         cleanup.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_small_waiter_cannot_overtake_a_large_frame() {
+        let limits = Limits::new();
+        limits.bandwidth.lock().await.available = 0.0;
+        let mut first = limits.session("large").unwrap();
+        let mut second = limits.session("small").unwrap();
+        let large = first.transfer(65536);
+        tokio::pin!(large);
+        tokio::select! { biased;
+            _ = &mut large => panic!("empty aggregate bucket"),
+            _ = std::future::ready(()) => {}
+        }
+        let small = second.transfer(1024);
+        tokio::pin!(small);
+        tokio::select! { biased;
+            _ = &mut small => panic!("small waiter passed the large frame"),
+            _ = &mut large => {}
+        }
+        small.await;
     }
 
     #[tokio::test(start_paused = true)]

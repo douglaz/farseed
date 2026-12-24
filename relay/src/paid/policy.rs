@@ -28,6 +28,7 @@ pub struct Timing {
     pub settlement_poll: Duration,
     pub total_connections: usize,
     pub unauthenticated_connections: usize,
+    pub unauthenticated_per_visitor: usize,
     pub sessions_per_pass: usize,
     pub visitor_connections: usize,
     #[serde(deserialize_with = "duration")]
@@ -42,7 +43,9 @@ pub struct Timing {
     #[serde(deserialize_with = "duration")]
     pub handshake_timeout: Duration,
     #[serde(deserialize_with = "duration")]
-    pub session_idle: Duration,
+    pub peer_ping: Duration,
+    #[serde(deserialize_with = "duration")]
+    pub peer_timeout: Duration,
     pub session_bytes_per_second: usize,
     pub total_bytes_per_second: usize,
     #[serde(deserialize_with = "duration")]

@@ -3,7 +3,7 @@ use super::{Refusal, policy};
 use hickory_proto::{
     op::{Edns, Message, MessageType, OpCode, Query, ResponseCode},
     rr::{
-        Name, RData, RecordType,
+        Name, RData, Record, RecordType,
         rdata::opt::{EdnsCode, EdnsOption},
     },
 };
@@ -88,24 +88,90 @@ async fn query(resolver: SocketAddr, name: Name, kind: RecordType) -> Result<Vec
     if reply.metadata.response_code != ResponseCode::NoError {
         return Err(Refusal::Lookup);
     }
-    Ok(reply
-        .answers
-        .iter()
-        .filter_map(|record| match &record.data {
-            RData::A(ip) => Some(ip.0.into()),
-            RData::AAAA(ip) => Some(ip.0.into()),
-            _ => None,
-        })
-        .collect())
+    addresses(&request.queries[0], &reply.answers)
+}
+
+fn addresses(question: &Query, records: &[Record]) -> Result<Vec<IpAddr>, Refusal> {
+    const MAX_ALIASES: usize = 8;
+    let mut owner = &question.name;
+    let mut seen = Vec::new();
+    let mut addresses = Vec::new();
+    loop {
+        if seen.contains(&owner) || seen.len() > MAX_ALIASES {
+            return Err(Refusal::Lookup);
+        }
+        seen.push(owner);
+        let mut alias = None;
+        for record in records
+            .iter()
+            .filter(|r| r.name == *owner && r.dns_class == question.query_class())
+        {
+            match (&record.data, question.query_type()) {
+                (RData::A(ip), RecordType::A) => addresses.push(ip.0.into()),
+                (RData::AAAA(ip), RecordType::AAAA) => addresses.push(ip.0.into()),
+                (RData::CNAME(target), _) => {
+                    if alias
+                        .replace(&target.0)
+                        .is_some_and(|previous| previous != &target.0)
+                    {
+                        return Err(Refusal::Lookup);
+                    }
+                }
+                _ => {}
+            }
+        }
+        match alias {
+            Some(target) => owner = target,
+            None => return Ok(addresses),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::paid::{Paid, auth, policy::Cidr, tests::Lab};
-    use hickory_proto::rr::Record;
+    use hickory_proto::rr::{DNSClass, rdata::CNAME};
     use serde_json::json;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn addresses_follow_only_the_question_and_its_bounded_alias_chain() {
+        let name = |label: &str| Name::from_ascii(format!("{label}.example.")).unwrap();
+        let question = Query::query(name("asked"), RecordType::A);
+        let alias = |owner: &str, target: &str| {
+            Record::from_rdata(name(owner), 1, RData::CNAME(CNAME(name(target))))
+        };
+        let a = |owner: &str, ip: [u8; 4]| {
+            Record::from_rdata(name(owner), 1, RData::A(Ipv4Addr::from(ip).into()))
+        };
+        let mut foreign = a("last", [10, 0, 0, 4]);
+        foreign.dns_class = DNSClass::CH;
+        let mut records = vec![
+            a("unrelated", [10, 0, 0, 1]),
+            alias("asked", "next"),
+            alias("next", "last"),
+            a("last", [192, 0, 2, 1]),
+            foreign,
+            Record::from_rdata(
+                name("last"),
+                1,
+                RData::AAAA(std::net::Ipv6Addr::LOCALHOST.into()),
+            ),
+        ];
+        assert_eq!(
+            addresses(&question, &records).unwrap(),
+            vec![IpAddr::from([192, 0, 2, 1])]
+        );
+        records.push(alias("last", "asked"));
+        assert_eq!(addresses(&question, &records), Err(Refusal::Lookup));
+        let chain: Vec<_> = (0..9)
+            .map(|n| alias(&format!("n{n}"), &format!("n{}", n + 1)))
+            .collect();
+        let question = Query::query(name("n0"), RecordType::A);
+        assert!(addresses(&question, &chain[..8]).is_ok());
+        assert_eq!(addresses(&question, &chain), Err(Refusal::Lookup));
+    }
 
     #[tokio::test]
     async fn resolver_refusals_and_payment_routes_fail_closed() {
@@ -135,8 +201,8 @@ mod tests {
                         name if question.query_type() == RecordType::A => {
                             let address = match name {
                                 "private.example." => Ipv4Addr::new(10, 0, 0, 1),
-                                "payment.example." => Ipv4Addr::new(11, 93, 73, 12),
-                                "registered.example." => Ipv4Addr::new(11, 93, 73, 13),
+                                "payment.example." => Ipv4Addr::new(127, 0, 0, 12),
+                                "registered.example." => Ipv4Addr::new(127, 0, 0, 13),
                                 _ => panic!("unexpected fixture query"),
                             };
                             reply.add_answer(Record::from_rdata(
@@ -154,9 +220,25 @@ mod tests {
             }
         });
         let mut settings = crate::paid::tests::fixture();
-        settings.lnd_host = Ipv4Addr::new(11, 93, 73, 12);
-        settings.lnd_service_range = Cidr::parse("11.93.73.0/24").unwrap();
+        settings.lnd_host = Ipv4Addr::new(127, 0, 0, 12);
+        settings.lnd_service_range = Cidr::parse("127.0.0.0/24").unwrap();
         settings.allowed_ports.extend([53, 10009]);
+        // Exercise the specific LND exclusion with otherwise eligible addresses,
+        // using only policy evaluation for these values.
+        let mut public_route = settings.clone();
+        public_route.lnd_host = [11, 93, 73, 12].into();
+        public_route.lnd_service_range = Cidr::parse("11.93.73.0/24").unwrap();
+        for ip in [[11, 93, 73, 12], [11, 93, 73, 13]] {
+            assert_eq!(
+                public_route.admit(&[(Ipv4Addr::from(ip), 10009).into()]),
+                Err(Refusal::Address)
+            );
+        }
+        assert!(
+            public_route
+                .admit(&["11.93.74.12:10009".parse().unwrap()])
+                .is_ok()
+        );
         let key = auth::Secret::generate();
         let public = key.public_hex();
         let literal = settings.lnd_host.to_string();
@@ -169,6 +251,7 @@ mod tests {
                     hosts: Default::default(),
                     pending: None,
                     bound_invoice: None,
+                    purchase_started: false,
                 })
             })
             .unwrap();

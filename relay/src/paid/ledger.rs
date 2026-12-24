@@ -92,7 +92,7 @@ pub(super) fn admin_listener(path: &Path) -> Result<UnixListener, String> {
 }
 
 #[derive(Serialize, Deserialize)]
-enum Admin {
+pub(super) enum Admin {
     Find(String),
     Revoke(String),
     Block(String),
@@ -115,7 +115,7 @@ async fn read<T: serde::de::DeserializeOwned>(
 }
 
 impl<B: Invoices> Paid<B> {
-    fn administer(&self, command: Admin) -> Result<Vec<String>, ()> {
+    pub(super) fn administer(&self, command: Admin) -> Result<Vec<String>, ()> {
         match command {
             Admin::Find(host) if policy::canonical(&host) => {
                 let state = self.state.lock().unwrap();
@@ -232,6 +232,7 @@ mod tests {
                     hosts: BTreeSet::from([destination.into()]),
                     pending: None,
                     bound_invoice: None,
+                    purchase_started: false,
                 })
             })
             .unwrap();

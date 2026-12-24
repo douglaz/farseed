@@ -361,6 +361,7 @@ impl Relay {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
+                let accepted = tokio::time::Instant::now();
                 let slots = if let Some(paid) = &serving.paid {
                     paid.slot()
                         .zip(paid.handshake_slot())
@@ -383,7 +384,7 @@ impl Relay {
                 tokio::spawn(async move {
                     let _total = total;
                     let (visitor, timeout) = if let Some(paid) = &relay.paid {
-                        let Some(visitor) = paid.visitor(&mut tcp, peer).await else {
+                        let Some(visitor) = paid.visitor(&mut tcp, peer, accepted).await else {
                             return;
                         };
                         (Some(visitor), crate::paid::handshake_timeout())
@@ -421,7 +422,7 @@ impl Relay {
         self: Arc<Relay>,
         stream: Box<dyn Io>,
         permit: OwnedSemaphorePermit,
-        visitor: Option<std::net::IpAddr>,
+        visitor: Option<(std::net::IpAddr, crate::paid::Guest)>,
     ) {
         let path = Arc::new(Mutex::new(String::new()));
         let seen_path = path.clone();
@@ -443,7 +444,13 @@ impl Relay {
             Ok(response)
         };
         let accepted = tokio::time::timeout(STEP_TIMEOUT, async {
-            let stream = answer_health(stream, &self.config.prefix, &self, visitor).await?;
+            let stream = answer_health(
+                stream,
+                &self.config.prefix,
+                &self,
+                visitor.as_ref().map(|(ip, _)| *ip),
+            )
+            .await?;
             tokio_tungstenite::accept_hdr_async_with_config(
                 stream,
                 callback,
@@ -471,7 +478,14 @@ impl Relay {
         if let Some(paid) = &self.paid {
             return match parts.as_slice() {
                 ["v2", "tcp", host, port] => {
-                    paid.tunnel(ws, &self.config.url, host, port, permit).await
+                    paid.tunnel(
+                        ws,
+                        &self.config.url,
+                        host,
+                        port,
+                        (permit, visitor.unwrap().1),
+                    )
+                    .await
                 }
                 _ => net::close(&mut ws, 1008).await,
             };

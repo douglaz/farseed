@@ -21,7 +21,12 @@ use tokio_rustls::{
 pub trait Invoices: Send + Sync {
     async fn verify(&self) -> Result<(), InvoiceError>;
     async fn issue(&self, sats: u64) -> Result<(String, String), InvoiceError>;
-    async fn settlement(&self, hash: &str, sats: u64) -> Result<Option<u64>, InvoiceError>;
+    async fn settlement(
+        &self,
+        hash: &str,
+        sats: u64,
+        payment: &str,
+    ) -> Result<Option<u64>, InvoiceError>;
 }
 // LND's default self-signed server certificate has CA:TRUE. Trust the
 // configured certificate as a peer pin, with name, time and handshake checks.
@@ -131,10 +136,30 @@ struct InvoiceStatus {
     value: i64,
     #[prost(int64, tag = "8")]
     settle_date: i64,
+    #[prost(string, tag = "9")]
+    payment_request: String,
     #[prost(int64, tag = "19")]
     amt_paid_sat: i64,
     #[prost(int32, tag = "21")]
     state: i32,
+}
+
+fn node_key(key: &str) -> Option<[u8; 33]> {
+    let mut bytes = [0; 33];
+    hex::decode_to_slice(key, &mut bytes).ok()?;
+    (matches!(bytes[0], 2 | 3) && k256::PublicKey::from_sec1_bytes(&bytes).is_ok()).then_some(bytes)
+}
+
+fn single<'a>(
+    headers: &'a http::HeaderMap,
+    name: &str,
+) -> Result<Option<&'a http::HeaderValue>, InvoiceError> {
+    let mut values = headers.get_all(name).into_iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(Unavailable);
+    }
+    Ok(first)
 }
 
 pub struct Lnd {
@@ -142,7 +167,7 @@ pub struct Lnd {
     address: std::net::SocketAddr,
     name: ServerName<'static>,
     authority: String,
-    expected_node_pubkey: String,
+    expected_node_pubkey: [u8; 33],
     macaroon: http::HeaderValue,
 }
 
@@ -159,13 +184,9 @@ impl Lnd {
             }
             _ => format!("{}:{}", c.lnd_tls_server_name, c.lnd_port),
         };
-        let node =
-            hex::decode(&c.expected_node_pubkey).map_err(|_| "invalid expected_node_pubkey")?;
-        if !matches!(node.as_slice(), [2 | 3, rest @ ..] if rest.len() == 32)
-            || c.expected_node_pubkey != hex::encode(node)
-        {
-            return Err("invalid expected_node_pubkey".into());
-        }
+        let expected_node_pubkey = node_key(&c.expected_node_pubkey)
+            .filter(|bytes| c.expected_node_pubkey == hex::encode(bytes))
+            .ok_or("invalid expected_node_pubkey")?;
         let mut bytes = Vec::new();
         crate::config::paid_secret(&c.macaroon_file)
             .map_err(|_| "invoice authorization unavailable")?
@@ -186,7 +207,7 @@ impl Lnd {
             address: (c.lnd_host, c.lnd_port).into(),
             name,
             authority,
-            expected_node_pubkey: c.expected_node_pubkey.clone(),
+            expected_node_pubkey,
             macaroon,
         })
     }
@@ -231,7 +252,8 @@ impl Lnd {
                 .map_err(|_| Unavailable)?;
             let operation = async {
                 let node: Node = self.unary(sender.clone(), "GetInfo", Empty {}).await?;
-                if node.identity_pubkey != self.expected_node_pubkey {
+                let identity = node_key(&node.identity_pubkey).ok_or(Unavailable)?;
+                if identity != self.expected_node_pubkey {
                     return Err(WrongNode);
                 }
                 call(sender).await
@@ -273,15 +295,25 @@ impl Lnd {
         body.send_data(frame.into(), true)
             .map_err(|_| Unavailable)?;
         let response = response.await.map_err(|_| Unavailable)?;
+        let headers = response.headers();
         if response.status() != http::StatusCode::OK
-            || !response
-                .headers()
-                .get("content-type")
+            || !single(headers, "content-type")?
                 .is_some_and(|v| v == "application/grpc" || v == "application/grpc+proto")
-            || response.headers().contains_key("grpc-status")
+            || single(headers, "grpc-encoding")?.is_some_and(|v| v != "identity")
+            || ["grpc-status", "grpc-message", "grpc-status-details-bin"]
+                .iter()
+                .any(|name| headers.contains_key(*name))
         {
             return Err(Unavailable);
         }
+        let content_length = single(headers, "content-length")?
+            .map(|v| {
+                v.to_str()
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .ok_or(Unavailable)
+            })
+            .transpose()?;
         let mut body = response.into_body();
         let mut bytes = Vec::new();
         while let Some(chunk) = body.data().await {
@@ -299,7 +331,18 @@ impl Lnd {
             .await
             .map_err(|_| Unavailable)?
             .ok_or(Unavailable)?;
-        if trailers.get("grpc-status").is_none_or(|v| v != "0") {
+        if single(&trailers, "grpc-status")?.is_none_or(|v| v != "0")
+            || single(&trailers, "grpc-message")?.is_some_and(|v| !v.is_empty())
+            || [
+                "grpc-status-details-bin",
+                "content-type",
+                "content-length",
+                "grpc-encoding",
+            ]
+            .iter()
+            .any(|name| trailers.contains_key(*name))
+            || content_length.is_some_and(|len| len != bytes.len())
+        {
             return Err(Unavailable);
         }
         let [0, a, b, c, d, message @ ..] = bytes.as_slice() else {
@@ -309,6 +352,31 @@ impl Lnd {
             return Err(Unavailable);
         }
         R::decode(message).map_err(|_| Unavailable)
+    }
+
+    async fn lookup(
+        &self,
+        sender: h2::client::SendRequest<Bytes>,
+        hash: &[u8],
+        sats: u64,
+        payment: &str,
+    ) -> Result<InvoiceStatus, InvoiceError> {
+        let status: InvoiceStatus = self
+            .unary(
+                sender,
+                "LookupInvoice",
+                PaymentHash {
+                    r_hash: hash.to_vec(),
+                },
+            )
+            .await?;
+        if status.r_hash != hash
+            || u64::try_from(status.value) != Ok(sats)
+            || status.payment_request != payment
+        {
+            return Err(Unavailable);
+        }
+        Ok(status)
     }
 }
 
@@ -323,40 +391,35 @@ impl Invoices for Lnd {
             expiry: timing().invoice_lifetime.as_secs() as i64,
             memo: "Farseed relay pass".into(),
         };
-        let issued: Issued = self
-            .checked(async |sender| self.unary(sender, "AddInvoice", invoice).await)
-            .await?;
-        let payment = issued.payment_request;
-        if issued.r_hash.len() != 32
-            || !payment.starts_with("lnbc")
-            || !(101..4096).contains(&payment.len())
-            || !payment.bytes().all(|b| b.is_ascii_alphanumeric())
-        {
-            return Err(Unavailable);
-        }
-        Ok((hex::encode(issued.r_hash), payment))
+        self.checked(async |sender| {
+            let issued: Issued = self.unary(sender.clone(), "AddInvoice", invoice).await?;
+            let payment = issued.payment_request;
+            if issued.r_hash.len() != 32
+                || !payment.starts_with("lnbc")
+                || !(101..4096).contains(&payment.len())
+                || !payment.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                return Err(Unavailable);
+            }
+            let status = self.lookup(sender, &issued.r_hash, sats, &payment).await?;
+            Ok((hex::encode(status.r_hash), payment))
+        })
+        .await
     }
 
-    async fn settlement(&self, hash: &str, sats: u64) -> Result<Option<u64>, InvoiceError> {
+    async fn settlement(
+        &self,
+        hash: &str,
+        sats: u64,
+        payment: &str,
+    ) -> Result<Option<u64>, InvoiceError> {
         let r_hash = hex::decode(hash).map_err(|_| Unavailable)?;
         if r_hash.len() != 32 {
             return Err(Unavailable);
         }
-        let v: InvoiceStatus = self
-            .checked(async |sender| {
-                self.unary(
-                    sender,
-                    "LookupInvoice",
-                    PaymentHash {
-                        r_hash: r_hash.clone(),
-                    },
-                )
-                .await
-            })
+        let v = self
+            .checked(async |sender| self.lookup(sender, &r_hash, sats, payment).await)
             .await?;
-        if v.r_hash != r_hash || u64::try_from(v.value) != Ok(sats) {
-            return Err(Unavailable);
-        }
         match v.state {
             0 | 3 => Ok(None),
             2 => Ok(Some(0)),
@@ -375,7 +438,11 @@ impl Invoices for Lnd {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use k256::elliptic_curve::sec1::ToEncodedPoint;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU8, Ordering},
+    };
     use tokio::net::TcpListener;
     use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
 
@@ -412,7 +479,19 @@ mod tests {
             .unwrap();
         let addr = listener.local_addr().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let expected_node_pubkey = "02".to_owned() + &"ab".repeat(32);
+        let payment = || "lnbcrt".to_owned() + &"t".repeat(106);
+        let fixture_key = |n| {
+            hex::encode(
+                k256::SecretKey::from_slice(&[n; 32])
+                    .unwrap()
+                    .public_key()
+                    .to_encoded_point(true)
+                    .as_bytes(),
+            )
+        };
+        let expected_node_pubkey = fixture_key(1);
+        let fault = Arc::new(AtomicU8::new(0));
+        let faults = fault.clone();
         let actual = expected_node_pubkey.clone();
         let trace = calls.clone();
         let service = tokio::spawn(async move {
@@ -420,6 +499,7 @@ mod tests {
                 let tls = tls.clone();
                 let trace = trace.clone();
                 let identity = actual.clone();
+                let faults = faults.clone();
                 tokio::spawn(async move {
                     let Ok(stream) = tls.accept(tcp).await else {
                         return;
@@ -431,6 +511,7 @@ mod tests {
                         let method = req.uri().path().to_string();
                         trace.lock().unwrap().push(method.clone());
                         let identity = identity.clone();
+                        let fault = faults.load(Ordering::Relaxed);
                         tokio::spawn(async move {
                             let mut body = req.into_body();
                             let mut data = Vec::new();
@@ -441,7 +522,12 @@ mod tests {
                                 "/lnrpc.Lightning/GetInfo" => {
                                     assert_eq!(&data, &[0; 5]);
                                     frame(Node {
-                                        identity_pubkey: identity,
+                                        identity_pubkey: match fault {
+                                            1 => String::new(),
+                                            2 => "02".to_owned() + &"ff".repeat(32),
+                                            7 => identity.to_ascii_uppercase(),
+                                            _ => identity,
+                                        },
                                     })
                                 }
                                 "/lnrpc.Lightning/AddInvoice" => {
@@ -453,7 +539,7 @@ mod tests {
                                     );
                                     frame(Issued {
                                         r_hash: vec![0xcd; 32],
-                                        payment_request: "lnbcrt".to_owned() + &"t".repeat(106),
+                                        payment_request: payment(),
                                     })
                                 }
                                 "/lnrpc.Lightning/LookupInvoice" => {
@@ -461,7 +547,12 @@ mod tests {
                                     assert_eq!(request.r_hash, vec![0xcd; 32]);
                                     frame(InvoiceStatus {
                                         r_hash: request.r_hash,
-                                        value: 5000,
+                                        value: if fault == 6 { 4999 } else { 5000 },
+                                        payment_request: if fault == 5 {
+                                            payment() + "x"
+                                        } else {
+                                            payment()
+                                        },
                                         settle_date: auth::now() as i64,
                                         amt_paid_sat: 5000,
                                         state: 1,
@@ -469,16 +560,25 @@ mod tests {
                                 }
                                 _ => panic!("unexpected RPC"),
                             };
-                            let headers = http::Response::builder()
+                            let lookup = method.ends_with("/LookupInvoice");
+                            let mut headers = http::Response::builder()
                                 .header("content-type", "application/grpc")
                                 .body(())
                                 .unwrap();
+                            if lookup && fault == 4 {
+                                headers
+                                    .headers_mut()
+                                    .append("content-type", "text/plain".parse().unwrap());
+                            }
                             let Ok(mut out) = reply.send_response(headers, false) else {
                                 return;
                             };
                             out.send_data(bytes, false).unwrap();
                             let mut trailers = http::HeaderMap::new();
                             trailers.insert("grpc-status", "0".parse().unwrap());
+                            if lookup && fault == 3 {
+                                trailers.append("grpc-status", "13".parse().unwrap());
+                            }
                             let _ = out.send_trailers(trailers);
                         });
                     }
@@ -490,14 +590,20 @@ mod tests {
             address: addr,
             name: ServerName::try_from(dns).unwrap(),
             authority: dns.into(),
-            expected_node_pubkey,
+            expected_node_pubkey: node_key(&expected_node_pubkey).unwrap(),
             macaroon: "0000".parse().unwrap(),
         };
-        let (hash, _) = client.issue(5000).await.unwrap();
-        assert!(client.settlement(&hash, 5000).await.unwrap().is_some());
-        client.expected_node_pubkey = "different".into();
+        let (hash, quote) = client.issue(5000).await.unwrap();
+        assert!(
+            client
+                .settlement(&hash, 5000, &quote)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        client.expected_node_pubkey = node_key(&fixture_key(2)).unwrap();
         assert_eq!(client.issue(5000).await, Err(WrongNode));
-        assert_eq!(client.settlement(&hash, 5000).await, Err(WrongNode));
+        assert_eq!(client.settlement(&hash, 5000, &quote).await, Err(WrongNode));
         client.name = ServerName::try_from("incorrect.example").unwrap();
         assert_eq!(client.verify().await, Err(Unavailable));
         client.name = ServerName::try_from(dns).unwrap();
@@ -508,12 +614,32 @@ mod tests {
             [
                 "/lnrpc.Lightning/GetInfo",
                 "/lnrpc.Lightning/AddInvoice",
+                "/lnrpc.Lightning/LookupInvoice",
                 "/lnrpc.Lightning/GetInfo",
                 "/lnrpc.Lightning/LookupInvoice",
                 "/lnrpc.Lightning/GetInfo",
                 "/lnrpc.Lightning/GetInfo",
             ]
         );
+        client.expected_node_pubkey = node_key(&fixture_key(1)).unwrap();
+        client.connector = Lnd::pinned(server.cert.der().clone()).unwrap();
+        for invalid in [1, 2] {
+            fault.store(invalid, Ordering::Relaxed);
+            assert_eq!(client.verify().await, Err(Unavailable));
+        }
+        for invalid in [3, 4] {
+            fault.store(invalid, Ordering::Relaxed);
+            assert_eq!(
+                client.settlement(&hash, 5000, &quote).await,
+                Err(Unavailable)
+            );
+        }
+        for invalid in [5, 6] {
+            fault.store(invalid, Ordering::Relaxed);
+            assert_eq!(client.issue(5000).await, Err(Unavailable));
+        }
+        fault.store(7, Ordering::Relaxed);
+        assert_eq!(client.verify().await, Ok(()));
         service.abort();
     }
 }

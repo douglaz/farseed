@@ -23,6 +23,7 @@ settlement_poll = "10s"
 # Paid cluster admission and pacing (per listener unless marked otherwise).
 total_connections = 128
 unauthenticated_connections = 32
+unauthenticated_per_visitor = 12
 sessions_per_pass = 8
 visitor_connections = 240
 visitor_window = "60s"
@@ -32,7 +33,8 @@ visitor_entries = 8192
 paced_destinations = 16384
 proxy_timeout = "2s"
 handshake_timeout = "5s"
-session_idle = "120s"
+peer_ping = "30s"
+peer_timeout = "180s"
 session_bytes_per_second = 524288
 total_bytes_per_second = 8388608
 maintenance_poll = "5s"

@@ -4,12 +4,13 @@ use std::{
     io::Write,
     net::Ipv4Addr,
     os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Instant,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 const COUNT: usize = 128;
 const CHUNK: usize = 16384;
@@ -74,16 +75,26 @@ async fn open(
     port: u16,
 ) -> (net::Ws, Value) {
     let port = port.to_string();
-    let mut ws = net::connect(&format!("{url}v2/tcp/{host}/{port}"), roots)
+    let ws = net::connect(&format!("{url}v2/tcp/{host}/{port}"), roots)
         .await
         .unwrap();
+    authorize(ws, url, key, host, &port).await
+}
+
+async fn authorize(
+    mut ws: net::Ws,
+    url: &str,
+    key: &Secret,
+    host: &str,
+    port: &str,
+) -> (net::Ws, Value) {
     let Next::Json(challenge) = net::next_text(&mut ws).await else {
         panic!("no challenge")
     };
     let event = key.auth(
         url,
         challenge["challenge"].as_str().unwrap(),
-        vec!["destination", host, &port],
+        vec!["destination", host, port],
     );
     assert!(net::send_json(&mut ws, event).await);
     let Next::Json(reply) = net::next_text(&mut ws).await else {
@@ -103,34 +114,45 @@ async fn server_fixture() {
     // conservative pacing barrier before measuring transport against the normal clock.
     tokio::time::advance(Duration::from_secs(15 * 60)).await;
     tokio::time::resume();
-    task.await.unwrap();
+    tokio::select! {
+        _ = async {
+            while !std::path::Path::new(&path).with_extension("snapshot").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(300)).await;
+            tokio::time::resume();
+            std::future::pending::<()>().await;
+        } => unreachable!(),
+        result = task => result.unwrap(),
+    }
 }
 
-#[tokio::test]
-#[ignore = "requires a private network namespace with an isolated public-class route"]
-async fn paid_cluster_load_and_retention() {
-    let start = std::env::var("FARSEED_TEST_TARGET_FIRST").expect("isolated route required");
-    let mut octets = start.parse::<Ipv4Addr>().unwrap().octets();
-    let target_list: Vec<_> = (0..COUNT)
-        .map(|offset| {
-            let mut ip = octets;
-            ip[3] += offset as u8;
-            Ipv4Addr::from(ip).to_string()
-        })
-        .collect();
-    // A separate visitor address keeps the test independent of the synthetic dial targets.
-    octets[3] += COUNT as u8;
-    let unused = Ipv4Addr::from(octets).to_string();
-    let echo = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
-    let target_port = echo.local_addr().unwrap().port();
-    let echo_task = tokio::spawn(async move {
-        while let Ok((mut socket, _)) = echo.accept().await {
-            tokio::spawn(async move {
-                let (mut input, mut output) = socket.split();
-                let _ = tokio::io::copy(&mut input, &mut output).await;
-            });
-        }
-    });
+struct Fixture {
+    process: Process,
+    dir: Directory,
+    addr: std::net::SocketAddr,
+    ready: std::net::SocketAddr,
+    roots: Option<Arc<RootCertStore>>,
+    book: serde_json::Map<String, Value>,
+    clients: Vec<Secret>,
+}
+
+impl Fixture {
+    fn url(&self) -> String {
+        format!("wss://{}/", self.addr)
+    }
+
+    async fn health(&self) -> String {
+        request(self.ready, "/readyz").await
+    }
+
+    fn logs(&self) -> [Vec<u8>; 2] {
+        ["stdout", "stderr"].map(|name| std::fs::read(self.dir.0.join(name)).unwrap())
+    }
+}
+
+async fn fixture(target_list: &[String], target_port: u16, proxy: bool) -> Fixture {
     let (dir, cert, key) =
         certificate_in(std::env::temp_dir().join(&farseed_relay::auth::challenge()[..12]));
     let state = dir.0.join("state");
@@ -139,11 +161,11 @@ async fn paid_cluster_load_and_retention() {
         std::fs::create_dir(folder).unwrap();
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let clients: Vec<_> = (0..COUNT).map(|_| Secret::generate()).collect();
+    let clients: Vec<_> = (0..target_list.len()).map(|_| Secret::generate()).collect();
     let expires = farseed_relay::auth::now() + 1728000;
     let book: serde_json::Map<String, Value> = clients
         .iter()
-        .zip(&target_list)
+        .zip(target_list)
         .map(|(key, target)| {
             (
                 key.public_hex(),
@@ -166,6 +188,7 @@ tls_key = "{}"
 operator = "Example"
 price_sat = 5000
 sales_enabled = false
+proxy_front_networks = {fronts}
 allowed_ports = [{target_port}]
 length_secs = 2592000
 state_dir = "{}"
@@ -176,7 +199,7 @@ lnd_host = "{}"
 lnd_service_range = "127.0.0.0/8"
 lnd_port = {}
 lnd_tls_server_name = "invoices.example"
-expected_node_pubkey = "02{}"
+expected_node_pubkey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
 certificate_file = "{}"
 macaroon_file = "{}"
 "#,
@@ -187,9 +210,9 @@ macaroon_file = "{}"
             dir.0.join("inventory").display(),
             Ipv4Addr::LOCALHOST,
             reserve_port().port(),
-            "aa".repeat(32),
             cert.display(),
-            dir.0.join("authorization").display()
+            dir.0.join("authorization").display(),
+            fronts = if proxy { r#"["127.0.0.1/32"]"# } else { "[]" },
         )
     };
     write_private(&dir.0.join("authorization"), &[0]);
@@ -239,89 +262,170 @@ macaroon_file = "{}"
             std::fs::read_to_string(&stderr).unwrap(),
         )
     });
-    let url = format!("wss://{addr}/");
     let roots = Some(Arc::new(net::roots(Some(&cert)).unwrap()));
-    let endpoint = format!("{url}v2/tcp/{unused}/{target_port}");
-    let mut silent = Vec::new();
-    for _ in 0..32 {
-        silent.push(TcpStream::connect(addr).await.unwrap());
-    }
-    assert!(net::connect(&endpoint, &roots).await.is_err());
-    timeout(Duration::from_secs(5), async {
-        for mut stream in silent {
-            let mut byte = [0];
-            assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+    let fixture = Fixture {
+        process,
+        dir,
+        addr,
+        ready,
+        roots,
+        book,
+        clients,
+    };
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let health = fixture.health().await;
+            if health.contains("\"copies\":\"ok\"") && health.contains("\"lnd\":\"unavailable\"") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
+    fixture
+}
 
-    let mut forged = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
-    forged.extend_from_slice(&[
-        0x21, 0x11, 0, 12, 192, 0, 2, 7, 192, 0, 2, 15, 0, 80, 1, 187,
-    ]);
-    for _ in 0..240 {
-        let mut stream = TcpStream::connect(addr).await.unwrap();
-        stream.write_all(&forged).await.unwrap();
-        let mut response = Vec::new();
-        match stream.read_to_end(&mut response).await {
-            Ok(0) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
-            result => panic!("an untrusted header was not discarded: {result:?}"),
+fn targets() -> (Vec<String>, String) {
+    let start = std::env::var("FARSEED_TEST_TARGET_FIRST").expect("isolated route required");
+    let mut octets = start.parse::<Ipv4Addr>().unwrap().octets();
+    let target_list = (0..COUNT)
+        .map(|offset| {
+            let mut ip = octets;
+            ip[3] += offset as u8;
+            Ipv4Addr::from(ip).to_string()
+        })
+        .collect();
+    octets[3] += COUNT as u8;
+    (target_list, Ipv4Addr::from(octets).to_string())
+}
+
+async fn echo() -> (u16, tokio::task::JoinHandle<()>) {
+    let echo = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+    let port = echo.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = echo.accept().await {
+            tokio::spawn(async move {
+                let (mut input, mut output) = socket.split();
+                let _ = tokio::io::copy(&mut input, &mut output).await;
+            });
+        }
+    });
+    (port, task)
+}
+
+async fn echoed(ws: &mut net::Ws, data: &[u8]) {
+    ws.send(Message::binary(data.to_vec())).await.unwrap();
+    let mut remaining = data;
+    while !remaining.is_empty() {
+        match ws.next().await.unwrap().unwrap() {
+            Message::Binary(frame) => {
+                assert!(remaining.starts_with(&frame));
+                remaining = &remaining[frame.len()..];
+            }
+            Message::Ping(_) => ws.flush().await.unwrap(),
+            frame => panic!("unexpected frame {frame:?}"),
         }
     }
-    let initial_health = request(ready, "/readyz").await;
-    let check = |data: &str| {
-        data.lines()
-            .all(|line| !line.contains("session start") && !line.contains("session end"))
-            && !target_list.iter().any(|target| data.contains(target))
-            && !clients.iter().any(|key| data.contains(&key.public_hex()))
-            && !data.contains(&Ipv4Addr::LOCALHOST.to_string())
-            && !data.contains(&expires.to_string())
-    };
-    let (wrong_port, refusal) =
-        open(&url, &roots, &clients[0], &target_list[0], target_port + 1).await;
-    assert_eq!(refusal["reason"], "port-policy");
-    drop(wrong_port);
-    let (unknown, refusal) = open(&url, &roots, &clients[0], &unused, target_port).await;
-    assert_eq!(refusal["reason"], "destination");
-    drop(unknown);
-    assert!(!check(&format!("session start target={unused}")));
+}
 
+async fn prompt_refusal(addr: std::net::SocketAddr) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut response = [0; 1];
+    match timeout(Duration::from_millis(500), stream.read(&mut response)).await {
+        Ok(Ok(0)) => {}
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        result => panic!("connection limit did not close promptly: {result:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a private network namespace with an isolated public-class route"]
+async fn paid_cluster_load() {
+    let (target_list, _) = targets();
+    let (target_port, echo_task) = echo().await;
+    let fixture = fixture(&target_list, target_port, false).await;
+    let url = fixture.url();
+    let roots = &fixture.roots;
+    let clients = &fixture.clients;
     let mut clients_ws = Vec::new();
     for (key, target) in clients.iter().zip(&target_list) {
-        let (ws, admitted) = open(&url, &roots, key, target, target_port).await;
+        let (ws, admitted) = open(&url, roots, key, target, target_port).await;
         assert_eq!(admitted, json!({"ok":true}));
         clients_ws.push(ws);
     }
+    prompt_refusal(fixture.addr).await;
     assert!(
-        net::connect(&format!("{url}v2/tcp/{unused}/{target_port}"), &roots)
+        request(fixture.ready, "/healthz")
             .await
-            .is_err()
+            .contains("\"alive\":true")
     );
-
-    let (_, cpu_start) = proc_stats(&process);
+    let mut released = clients_ws.pop().unwrap();
+    released.close(None).await.unwrap();
+    assert_eq!(
+        released.next().await.unwrap().unwrap(),
+        Message::Close(None)
+    );
+    drop(released);
+    let last = COUNT - 1;
+    let retry = format!("{url}v2/tcp/{}/{target_port}", target_list[last]);
+    let mut replacement = timeout(Duration::from_secs(1), net::connect(&retry, roots))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        net::next_text(&mut replacement).await,
+        Next::Json(_)
+    ));
+    drop(replacement);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (quiet, admission) =
+        open(&url, roots, &clients[last], &target_list[last], target_port).await;
+    assert_eq!(admission, json!({"ok":true}));
+    let mut quiet = quiet;
+    let quiet_job = tokio::spawn(async move {
+        let start = Instant::now();
+        let mut pings = 0;
+        loop {
+            let message = timeout(Duration::from_secs(40), quiet.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(matches!(message, Message::Ping(_)));
+            quiet.flush().await.unwrap();
+            pings += 1;
+            if pings >= 4 && start.elapsed() >= Duration::from_secs(125) {
+                break;
+            }
+        }
+        timeout(
+            Duration::from_secs(5),
+            echoed(&mut quiet, b"after an idle SSH interval"),
+        )
+        .await
+        .unwrap();
+        println!(
+            "Quiet tunnel echoed after {:.1}s, with {pings} pings and no application traffic",
+            start.elapsed().as_secs_f64()
+        );
+    });
+    let (_, cpu_start) = proc_stats(&fixture.process);
     let start = Instant::now();
     let run = Duration::from_secs(6);
     let deadline = start + run;
     let jobs: Vec<_> = clients_ws
         .into_iter()
-        .map(|mut ws| {
+        .enumerate()
+        .map(|(index, mut ws)| {
             tokio::spawn(async move {
                 let mut bytes = 0;
-                let data = vec![0xab; CHUNK];
+                let data = vec![0xab; if index % 3 == 0 { 1024 } else { CHUNK }];
                 while Instant::now() < deadline {
-                    ws.send(Message::binary(data.clone())).await.unwrap();
-                    let mut received = 0;
-                    while received < data.len() {
-                        let Message::Binary(frame) = ws.next().await.unwrap().unwrap() else {
-                            panic!("unexpected frame")
-                        };
-                        assert!(frame.iter().all(|byte| *byte == 0xab));
-                        received += frame.len();
-                    }
+                    echoed(&mut ws, &data).await;
                     bytes += (2 * data.len()) as u64;
                 }
+                assert!(bytes > 2 * data.len() as u64, "one transfer size starved");
                 bytes
             })
         })
@@ -337,12 +441,12 @@ macaroon_file = "{}"
     }
     bytes.sort_unstable();
     let elapsed = start.elapsed().as_secs_f64();
-    let (peak, cpu_end) = proc_stats(&process);
+    let (peak, cpu_end) = proc_stats(&fixture.process);
     let total = bytes.iter().sum::<u64>();
     assert!(bytes[0] > 0);
     assert!(peak < 512 * 1024);
     assert!(total <= (AGGREGATE_RATE as f64 * (elapsed + 1.0)) as u64);
-    assert!(bytes[COUNT - 1] <= (SESSION_RATE as f64 * (elapsed + 1.0)) as u64);
+    assert!(bytes[bytes.len() - 1] <= (SESSION_RATE as f64 * (elapsed + 1.0)) as u64);
     let hz = std::process::Command::new("getconf")
         .arg("CLK_TCK")
         .output()
@@ -357,28 +461,182 @@ macaroon_file = "{}"
         (cpu_end - cpu_start) as f64 / hz,
         total as f64 / elapsed / 1048576.0,
         bytes[0] as f64 / elapsed / 1024.0,
-        bytes[COUNT / 2] as f64 / elapsed / 1024.0,
-        bytes[COUNT - 1] as f64 / elapsed / 1024.0,
+        bytes[bytes.len() / 2] as f64 / elapsed / 1024.0,
+        bytes[bytes.len() - 1] as f64 / elapsed / 1024.0,
     );
-    let health = request(ready, "/readyz").await;
-    assert!(health.contains("\"sales\":\"off\""));
-    assert!(health.contains("\"lnd\":\"unavailable\""));
-    assert!(check(&health));
-    assert_eq!(health, initial_health, "health changed with traffic");
-    assert!(check(&std::fs::read_to_string(stdout).unwrap()));
-    assert!(check(&std::fs::read_to_string(stderr).unwrap()));
-    let mut snapshots = std::fs::read_dir(copies).unwrap();
-    let saved: Value = serde_json::from_reader(
-        std::fs::File::open(snapshots.next().unwrap().unwrap().path()).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved, json!({"passes":book,"blocked":[]}));
-    assert!(snapshots.next().is_none());
-    for file in std::fs::read_dir(state).unwrap().map(Result::unwrap) {
-        assert!(matches!(
-            file.file_name().to_str(),
-            Some("passes.json" | "admin.sock")
+    timeout(Duration::from_secs(160), quiet_job)
+        .await
+        .unwrap()
+        .unwrap();
+    echo_task.abort();
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    names.sort();
+    names
+}
+
+fn ledger_matches(path: &Path, expected: &Value) -> bool {
+    let content = std::fs::read(path).unwrap();
+    if serde_json::from_slice::<Value>(&content).as_ref().ok() != Some(expected) {
+        return false;
+    }
+    // Count every field and string, including duplicates that a Value parser collapses.
+    let canonical = serde_json::to_vec(expected).unwrap();
+    content.iter().filter(|&&byte| byte == b'"').count()
+        == canonical.iter().filter(|&&byte| byte == b'"').count()
+}
+
+fn observations_match(baseline: &[Vec<u8>; 2], current: &[Vec<u8>; 2], markers: &[String]) -> bool {
+    baseline == current
+        && current.iter().all(|bytes| {
+            let data = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+            markers
+                .iter()
+                .all(|marker| !data.contains(&marker.to_ascii_lowercase()))
+        })
+}
+
+const VISITOR: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
+
+async fn proxy_client(addr: std::net::SocketAddr) -> TcpStream {
+    let mut tcp = TcpStream::connect(addr).await.unwrap();
+    let mut header = b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c".to_vec();
+    header.extend_from_slice(&VISITOR.octets());
+    header.extend_from_slice(&Ipv4Addr::LOCALHOST.octets());
+    header.extend_from_slice(&[0, 80, 1, 187]);
+    tcp.write_all(&header).await.unwrap();
+    tcp
+}
+
+async fn forwarded_tunnel(fixture: &Fixture, host: &str, port: u16) -> (net::Ws, Value) {
+    use tokio_rustls::rustls::{ClientConfig, crypto::ring, pki_types::ServerName};
+    let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(fixture.roots.clone().unwrap())
+        .with_no_client_auth();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(
+            ServerName::try_from("127.0.0.1").unwrap(),
+            proxy_client(fixture.addr).await,
+        )
+        .await
+        .unwrap();
+    let url = fixture.url();
+    let endpoint = format!("{url}v2/tcp/{host}/{port}");
+    let stream: Box<dyn net::Io> = Box::new(tls);
+    let (ws, _) =
+        tokio_tungstenite::client_async_with_config(&endpoint, stream, Some(net::ws_config()))
+            .await
+            .unwrap();
+    authorize(ws, &url, &fixture.clients[0], host, &port.to_string()).await
+}
+
+#[tokio::test]
+#[ignore = "requires a private network namespace with an isolated public-class route"]
+async fn paid_cluster_retention() {
+    let (targets, refused) = targets();
+    let (port, echo_task) = echo().await;
+    for case in ["success", "refusal", "sparse"] {
+        let fixture = fixture(&targets[..1], port, true).await;
+        let key = &fixture.clients[0];
+        let state = fixture.dir.0.join("state");
+        let copies = fixture.dir.0.join("copies");
+        let ledger = state.join("passes.json");
+        let pass = json!(fixture.book);
+        let snapshot = json!({"passes":pass,"blocked":[]});
+        let baseline = fixture.logs();
+        let health = fixture.health().await;
+        let before = farseed_relay::auth::now();
+        match case {
+            "success" => {
+                let (mut ws, admission) = forwarded_tunnel(&fixture, &targets[0], port).await;
+                assert_eq!(admission, json!({"ok":true}));
+                echoed(&mut ws, b"successful retention probe").await;
+                ws.close(None).await.unwrap();
+                assert_eq!(ws.next().await.unwrap().unwrap(), Message::Close(None));
+            }
+            "refusal" => {
+                let (mut ws, response) = forwarded_tunnel(&fixture, &refused, port).await;
+                assert_eq!(response["reason"], "destination");
+                assert!(matches!(
+                    ws.next().await,
+                    Some(Ok(Message::Close(_))) | Some(Err(WsError::ConnectionClosed))
+                ));
+            }
+            "sparse" => drop(proxy_client(fixture.addr).await),
+            _ => unreachable!(),
+        }
+        let after = farseed_relay::auth::now();
+        std::fs::write(fixture.dir.0.join("paid.snapshot"), "").unwrap();
+        timeout(Duration::from_secs(3), async {
+            while !copies.join("ledger-00000000000000000002.json").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let mut markers = vec![
+            targets[0].clone(),
+            refused.clone(),
+            fixture.addr.ip().to_string(),
+            VISITOR.to_string(),
+            fixture.addr.to_string(),
+            "localhost".into(),
+            "relay.example".into(),
+            key.public_hex(),
+            key.to_hex(),
+            pass[key.public_hex()]["expires"].to_string(),
+        ];
+        for second in (before - 2)..=(after + 2) {
+            markers.push(second.to_string()); // includes subsecond Unix values in decimal
+        }
+        // Fixed fields and byte-for-byte stability reject event times in any representation,
+        // including ISO dates, base64 or a numeric time without a label.
+        assert!(observations_match(&baseline, &fixture.logs(), &markers));
+        assert!(observations_match(
+            &[health.as_bytes().to_vec(), vec![]],
+            &[fixture.health().await.into_bytes(), vec![]],
+            &markers
         ));
+        assert_eq!(
+            files(&state),
+            vec![state.join("admin.sock"), ledger.clone()]
+        );
+        assert!(ledger_matches(&ledger, &pass));
+        for (index, copy) in files(&copies).iter().enumerate() {
+            assert_eq!(
+                copy.file_name().unwrap(),
+                format!("ledger-{:020}.json", index + 1).as_str()
+            );
+            assert!(ledger_matches(copy, &snapshot));
+        }
+
+        for planted in [&refused, &VISITOR.to_string(), &after.to_string()] {
+            let mut output = baseline.clone();
+            output[1].extend_from_slice(planted.as_bytes());
+            assert!(!observations_match(&baseline, &output, &markers));
+        }
+        let mut extra_field = pass.clone();
+        extra_field[key.public_hex()]["connected"] = json!(true);
+        let planted = fixture.dir.0.join("planted.json");
+        std::fs::write(&planted, serde_json::to_vec(&extra_field).unwrap()).unwrap();
+        assert!(!ledger_matches(&planted, &pass));
+        std::fs::write(
+            &planted,
+            serde_json::to_vec(&json!({"passes":extra_field,"blocked":[]})).unwrap(),
+        )
+        .unwrap();
+        assert!(!ledger_matches(&planted, &snapshot));
+        println!(
+            "{case}: isolated observations, ledger and copies matched; planted records rejected"
+        );
     }
     echo_task.abort();
 }
