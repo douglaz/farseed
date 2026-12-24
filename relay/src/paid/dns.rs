@@ -109,14 +109,12 @@ fn addresses(question: &Query, records: &[Record]) -> Result<Vec<IpAddr>, Refusa
             match (&record.data, question.query_type()) {
                 (RData::A(ip), RecordType::A) => addresses.push(ip.0.into()),
                 (RData::AAAA(ip), RecordType::AAAA) => addresses.push(ip.0.into()),
-                (RData::CNAME(target), _) => {
-                    if alias
-                        .replace(&target.0)
-                        .is_some_and(|previous| previous != &target.0)
-                    {
-                        return Err(Refusal::Lookup);
-                    }
+                (RData::CNAME(target), _)
+                    if alias.is_some_and(|previous| previous != &target.0) =>
+                {
+                    return Err(Refusal::Lookup);
                 }
+                (RData::CNAME(target), _) => alias = Some(&target.0),
                 _ => {}
             }
         }
