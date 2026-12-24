@@ -97,8 +97,6 @@ struct Points {
     /// Journal position of the result and the first task rank that can answer it.
     rollback_at: u64,
     tasks_before: usize,
-    /// Commands that must pass, even if a later listing drops the point.
-    required: Vec<String>,
     unsettled: Option<Pending>,
     /// A step's outcome is unknown: the next step on this server must be a listing.
     relist: bool,
@@ -113,13 +111,7 @@ impl Points {
             Settled::Done { outcome } => Some(outcome.as_ref()),
         };
         // A refusal leaves the previous result standing. An unreadable result replaces it.
-        if let Some(Step::Restore {
-            name,
-            safety,
-            tools,
-            ..
-        }) = step
-        {
+        if let Some(Step::Restore { name, safety, .. }) = step {
             let (verdict, checks, npm): (_, Vec<_>, Vec<_>) = match outcome {
                 Some(Outcome::Restored {
                     verdict,
@@ -140,28 +132,6 @@ impl Points {
             if !matches!(outcome, Some(Outcome::Refused { .. })) {
                 self.rollback_at = position;
                 self.tasks_before = tasks;
-                // Without a named failure, recheck each recipe and service.
-                let all = verdict != Some(Verdict::Verified) && checks.is_empty() && npm.is_empty();
-                self.required.clear();
-                for check in &checks {
-                    self.required.push(check.command.clone());
-                }
-                for tool in tools {
-                    if all
-                        || npm
-                            .iter()
-                            .any(|item| tool.npm.as_ref() == Some(&item.package))
-                    {
-                        for check in &tool.checks {
-                            if !tool.advisory.contains(check) {
-                                self.required.push(check.clone());
-                            }
-                        }
-                    }
-                    if all && let Some(unit) = &tool.service {
-                        self.required.push(format!("systemctl is-active {unit}"));
-                    }
-                }
                 self.rollback = Some(Rollback {
                     name: name.clone(),
                     safety: safety.clone(),
@@ -209,69 +179,6 @@ impl Points {
             self.listing = Some(listing.clone());
         }
     }
-}
-
-/// The same single-command forms as matchesCheck in recipes.js.
-fn matches_check(command: &str, check: &str) -> bool {
-    fn flags(mut text: &str) -> &str {
-        while text.starts_with("-n ") || text.starts_with("-H ") {
-            text = &text[3..];
-        }
-        text
-    }
-    let command = command.trim();
-    let mut text = command.strip_suffix(" 2>&1").unwrap_or(command);
-    if let Some(rest) = text.strip_prefix("sudo ") {
-        let Some((user, command)) = flags(rest)
-            .strip_prefix("-u ")
-            .and_then(|s| s.split_once(' '))
-        else {
-            return false;
-        };
-        if user.is_empty()
-            || user.starts_with('-')
-            || !user
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-        {
-            return false;
-        }
-        text = flags(command);
-    }
-    text.strip_suffix(check).is_some_and(|path| {
-        path.is_empty()
-            || (path.starts_with(['~', '/'])
-                && path.ends_with('/')
-                && path.len() >= 2
-                && path[1..]
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._/-".contains(&c)))
-    })
-}
-
-/// A fixed service observation comes after the task's commands.
-fn check_passed(task: &poc::Task, check: &str) -> Option<bool> {
-    if let Some(unit) = check.strip_prefix("systemctl is-active ") {
-        for (read, result) in task.read_plan.iter().zip(&task.verification).rev() {
-            if let (Read::Running { service }, Some(Observation::Running(active))) =
-                (read, &result.observation)
-                && (service.name == unit
-                    || Some(service.name.as_str()) == unit.strip_suffix(".service"))
-            {
-                return Some(*active);
-            }
-        }
-    }
-    for (_, tool, output) in task.completed.iter().rev() {
-        if let crate::goals::Tool::Exec { machine, command } = tool
-            && machine == &task.machine
-            && matches_check(command, check)
-            && let Some(exit) = output["content"]["exit_status"].as_i64()
-        {
-            return Some(exit == 0);
-        }
-    }
-    None
 }
 
 /// One health reading, as the asking page receives it. The store keeps none: the page holds
@@ -808,39 +715,6 @@ impl<S: Storage> Store<S> {
         Ok(step)
     }
 
-    /// Only tasks created after the result count. Read the full journal projection even
-    /// when the page has only a summary, or no longer has the task at all.
-    fn rollback_answered(&self, machine: &str, points: &Points) -> bool {
-        let Some(last) = &points.rollback else {
-            return false;
-        };
-        use crate::poc::completion::{DELIVERED, DELIVERED_CONTROL_CENTER, DELIVERED_SIGN_IN};
-        let mut later = self.poc_creation_order[points.tasks_before..]
-            .iter()
-            .rev()
-            .map(|id| &self.poc[id])
-            .filter(|task| task.machine == machine && !crate::poc::key_renewal::is_renewal(task));
-        if last.verdict == Some(Verdict::Verified) {
-            return later.next().is_some();
-        }
-        // Different finished tasks may supply different checks. Findings can withdraw proof.
-        !points.required.is_empty()
-            && points.required.iter().all(|check| {
-                for task in later.clone() {
-                    if task.status == poc::Status::Complete
-                        && let Some(pass) = check_passed(task, check)
-                    {
-                        return pass
-                            && matches!(
-                                task.verdict.as_deref(),
-                                Some(DELIVERED | DELIVERED_SIGN_IN | DELIVERED_CONTROL_CENTER)
-                            );
-                    }
-                }
-                false
-            })
-    }
-
     /// One server's restore points as the page shows them: no archive, hash or path.
     pub fn points_view(&self, machine: &str) -> Value {
         let empty = Points::default();
@@ -854,7 +728,16 @@ impl<S: Storage> Store<S> {
         });
         view["position"] = (self.next - 1).into();
         view["rollback_at"] = points.rollback_at.into();
-        view["answered"] = self.rollback_answered(machine, points).into();
+        // Only a verified result gives way to later work. Warnings remain dated facts.
+        let verified = points.rollback.as_ref().and_then(|r| r.verdict) == Some(Verdict::Verified);
+        view["answered"] = (verified
+            && self.poc_creation_order[points.tasks_before..]
+                .iter()
+                .any(|id| {
+                    let task = &self.poc[id];
+                    task.machine == machine && !crate::poc::key_renewal::is_renewal(task)
+                }))
+        .into();
         view["unsettled_rollback"] = match points.unsettled.as_ref().map(|p| &p.step) {
             Some(Step::Restore { name, .. }) => name.as_str().into(),
             _ => Value::Null,

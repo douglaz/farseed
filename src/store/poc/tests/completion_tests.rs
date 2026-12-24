@@ -100,14 +100,13 @@ fn measure(
     panic!("bounded read plan did not finish")
 }
 
-pub(in crate::store) fn finish_work(
-    store: &mut Store<MemoryStorage>,
-    mut task: Task,
-    commands: &[(&str, u32)],
-    sockets: &str,
-) -> Task {
+pub(in crate::store) fn finish_work(store: &mut Store<MemoryStorage>, mut task: Task) -> Task {
     let machine = task.machine.clone();
-    for &(command, exit) in commands {
+    for command in [
+        "hermes --version",
+        "hermes config check",
+        "systemctl is-active hermes.service",
+    ] {
         task = finish_request(
             store,
             &task,
@@ -116,7 +115,7 @@ pub(in crate::store) fn finish_work(
                 command: command.into(),
             },
         );
-        task = settle(store, &task, exit, "");
+        task = settle(store, &task, 0, "");
     }
     task = finish_request(
         store,
@@ -127,7 +126,7 @@ pub(in crate::store) fn finish_work(
             checks: vec![],
         },
     );
-    measure(store, task, "active", "enabled", sockets)
+    measure(store, task, "active", "enabled", "")
 }
 
 #[test]
