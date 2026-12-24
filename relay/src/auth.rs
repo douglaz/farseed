@@ -61,6 +61,20 @@ impl Refusal {
             Refusal::Dial => "dial",
         }
     }
+
+    /// The word a tunnel sends. `WIR-7` fixes that list, so whatever leaves no address to dial is
+    /// `address` there; recording a destination gives the exact word.
+    pub fn tunnel_reason(self) -> &'static str {
+        match self {
+            Refusal::Port
+            | Refusal::Family
+            | Refusal::ResolverUnavailable
+            | Refusal::ResolverTimeout
+            | Refusal::Dnssec
+            | Refusal::Lookup => Refusal::Address.reason(),
+            other => other.reason(),
+        }
+    }
 }
 
 /// The purpose tag an AUTH must carry exactly once, beside `relay` and `challenge`.

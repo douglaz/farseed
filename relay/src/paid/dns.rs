@@ -39,6 +39,9 @@ async fn resolve_at(
     })
     .await
     .map_err(|_| Refusal::ResolverTimeout)??;
+    if v4.is_empty() && v6.is_empty() {
+        return Err(Refusal::Lookup);
+    }
     Ok(v4
         .into_iter()
         .chain(v6)
@@ -171,6 +174,27 @@ mod tests {
         assert_eq!(addresses(&question, &chain), Err(Refusal::Lookup));
     }
 
+    /// The refusal frame and close code that a tunnel client receives.
+    async fn tunnel_refusal(reason: Refusal) -> (serde_json::Value, u16) {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::{
+            WebSocketStream,
+            tungstenite::{Message, protocol::Role},
+        };
+        let (relay, client) = tokio::io::duplex(1024);
+        let relay: Box<dyn crate::net::Io> = Box::new(relay);
+        let mut relay = WebSocketStream::from_raw_socket(relay, Role::Server, None).await;
+        let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        crate::paid::tunnel::refuse(&mut relay, reason).await;
+        let Message::Text(frame) = client.next().await.unwrap().unwrap() else {
+            panic!("no refusal frame")
+        };
+        let Message::Close(Some(close)) = client.next().await.unwrap().unwrap() else {
+            panic!("no close frame")
+        };
+        (serde_json::from_str(&frame).unwrap(), close.code.into())
+    }
+
     #[tokio::test]
     async fn resolver_refusals_and_payment_routes_fail_closed() {
         use crate::paid::Pass;
@@ -188,6 +212,7 @@ mod tests {
                     reply.add_query(question.clone());
                     match question.name.to_ascii().as_str() {
                         "slow.example." => return tokio::time::sleep(Duration::from_secs(4)).await,
+                        "empty.example." => {}
                         "missing.example." => reply.metadata.response_code = ResponseCode::NXDomain,
                         "bogus.example." => {
                             reply.metadata.response_code = ResponseCode::ServFail;
@@ -252,8 +277,10 @@ mod tests {
                 })
             })
             .unwrap();
+        let address = (json!({"ok":false, "reason":"address"}), 1008);
         for (host, reason) in [
             ("missing.example", Refusal::Lookup),
+            ("empty.example", Refusal::Lookup),
             ("slow.example", Refusal::ResolverTimeout),
             ("bogus.example", Refusal::Dnssec),
             ("private.example", Refusal::Address),
@@ -273,6 +300,7 @@ mod tests {
                 response,
                 (403, json!({"status":"refused", "reason":reason.reason()}))
             );
+            assert_eq!(tunnel_refusal(reason).await, address);
         }
         // Earlier registrations can survive an operator's change to the payment route.
         relay
@@ -288,6 +316,9 @@ mod tests {
             relay.dial(&public, "slow.example", 53).await.unwrap_err(),
             Refusal::Port
         );
+        for reason in [Refusal::Port, Refusal::Family, Refusal::ResolverUnavailable] {
+            assert_eq!(tunnel_refusal(reason).await, address);
+        }
         for host in [literal.as_str(), "payment.example", "registered.example"] {
             assert_eq!(
                 relay.dial(&public, host, 10009).await.unwrap_err(),

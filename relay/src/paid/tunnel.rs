@@ -31,8 +31,8 @@ async fn end(ws: &mut Ws, code: u16, reason: &'static str) {
     };
     let _ = timeout(net::STEP_TIMEOUT, ws.send(Message::Close(Some(frame)))).await;
 }
-async fn refuse(ws: &mut Ws, r: Refusal) {
-    net::send_json(ws, json!({"ok":false,"reason":r.reason()})).await;
+pub(super) async fn refuse(ws: &mut Ws, r: Refusal) {
+    net::send_json(ws, json!({"ok":false,"reason":r.tunnel_reason()})).await;
     let code = if r == Refusal::Dial { 1011 } else { 1008 };
     let reason = match r {
         Refusal::Pass | Refusal::Destination => r.reason(),
@@ -121,13 +121,17 @@ fn poll_ok(
 }
 
 impl<B: Invoices> Paid<B> {
+    fn covers(&self, port: u16) -> bool {
+        port != 53 && self.config.allowed_ports.contains(&port)
+    }
+
     pub(super) async fn dial(
         &self,
         key: &str,
         host: &str,
         port: u16,
     ) -> Result<(TcpStream, IpAddr), Refusal> {
-        if port == 53 || !self.config.allowed_ports.contains(&port) {
+        if !self.covers(port) {
             return Err(Refusal::Port);
         }
         let answers = dns::resolve(host, port).await?;
@@ -239,6 +243,10 @@ impl<B: Invoices> Paid<B> {
         let admitted = self.state.lock().unwrap().allowed(&key, host, auth::now());
         if let Err(r) = admitted {
             return refuse(&mut ws, r).await;
+        }
+        // Before the session limit, so a busy pass is not told to try an uncovered port again.
+        if !self.covers(number) {
+            return refuse(&mut ws, Refusal::Port).await;
         }
         let Ok(mut session) = self.limits.session(&key) else {
             return refuse(&mut ws, Refusal::Pace).await;

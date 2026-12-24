@@ -159,18 +159,19 @@ The inventory producer establishes completeness and refreshes it before changes.
 
 The relay checks every DNS result and dials a checked numeric IPv4 address.
 A blocked answer prevents the dial even when there is an eligible IPv4 answer.
-A public IPv6-only target returns `ipv6-unavailable`. The required
-`allowed_ports` list defaults to port 22 in the example. Requests outside it
-return `port-policy`, which means coverage is unavailable at that port. The
-relay always refuses TCP/53. It excludes the configured LND address and whole
+The relay carries no IPv6. The required `allowed_ports` list defaults to port 22
+in the example. The relay always refuses TCP/53. A tunnel to TCP/53, to a port
+outside `allowed_ports` or to an IPv6-only target is refused with `address`, which
+means that this relay does not cover it, not that the port is closed. It excludes the configured LND address and whole
 Service CIDR at registration and every dial, at every port.
 
 Run the validating Unbound sidecar on the pod's loopback TCP/1053. The relay
 sends only absolute A and AAAA questions to it, with no system resolver or
 fallback. A registered destination given by address needs no lookup. LND
-also needs no lookup. DNS errors return `lookup-failed`, `resolver-unavailable`,
-`resolver-timeout` or `dnssec-failed` without copying resolver details. The
-lookup deadline is three seconds. Existing tunnels continue during a resolver
+also needs no lookup. When a destination is recorded, an IPv6-only name returns
+`ipv6-unavailable` and a DNS error returns `lookup-failed`, `resolver-unavailable`,
+`resolver-timeout` or `dnssec-failed`, without copying resolver details. A tunnel
+refuses the same cases with `address`. The lookup deadline is three seconds. Existing tunnels continue during a resolver
 outage.
 
 Unbound resolves recursively with query-name minimisation and DNSSEC validation.
