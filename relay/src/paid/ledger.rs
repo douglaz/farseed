@@ -64,6 +64,28 @@ fn copies(dir: &Path) -> Result<Vec<(u64, PathBuf)>, ()> {
     Ok(copies)
 }
 
+/// Whether records are missing here that a kept copy holds. Starting would forget them, and the
+/// next copies would replace the good ones.
+pub(super) fn lost(config: &Settings) -> Result<bool, ()> {
+    let absent = |name: &str| {
+        let found = config.state_dir.join(name).try_exists();
+        found.map(|found| !found).map_err(|_| ())
+    };
+    let (passes, blocked) = (absent("passes.json")?, absent("blocked.json")?);
+    if !(passes || blocked) || !config.backup_dir.try_exists().map_err(|_| ())? {
+        return Ok(false);
+    }
+    Ok(copies(&config.backup_dir)?
+        .into_iter()
+        .any(|(_, path)| match load::<Snapshot>(path) {
+            Ok(Some(copy)) => {
+                passes && !copy.passes.is_empty() || blocked && !copy.blocked.is_empty()
+            }
+            // An unreadable copy proves nothing about blocks, but this is not a new relay.
+            _ => passes,
+        }))
+}
+
 pub(super) fn copy(dir: &Path, snapshot: &Snapshot) -> Result<(), ()> {
     let directory = File::open(dir).map_err(|_| ())?;
     let previous = copies(dir)?;
@@ -314,5 +336,50 @@ mod tests {
         );
         drop(restored);
         fs::remove_dir_all(cfg.state_dir).unwrap();
+    }
+
+    #[test]
+    fn missing_records_stop_the_start_while_a_copy_holds_them() {
+        let pass = r#"{"expires":1,"revoked":true,"hosts":[]}"#;
+        let key = auth::Secret::generate().public_hex();
+        let passes = format!(r#"{{"{key}":{pass}}}"#);
+        let full = format!(r#"{{"passes":{passes},"blocked":["blocked.example"]}}"#);
+        let no_blocks = format!(r#"{{"passes":{passes},"blocked":[]}}"#);
+        let empty = r#"{"passes":{},"blocked":[]}"#;
+        let blocks = r#"["blocked.example"]"#;
+        // Kept copies from old to new, passes.json, blocked.json, and whether the relay starts.
+        let cases: [(&[&str], Option<&str>, Option<&str>, bool); 9] = [
+            (&[&full], None, None, false),
+            (&[&full, empty], None, None, false),
+            (&[&full], Some(&passes), None, false),
+            (&[&full], None, Some(blocks), false),
+            (&["{"], None, None, false),
+            (&[&full], Some(&passes), Some(blocks), true),
+            (&[&no_blocks, "{"], Some(&passes), None, true),
+            (&[empty], None, None, true),
+            (&[], None, None, true),
+        ];
+        for (number, (kept, passes, blocked, starts)) in cases.into_iter().enumerate() {
+            let mut cfg = super::super::tests::fixture();
+            cfg.backup_dir = cfg.state_dir.join("copies");
+            fs::create_dir(&cfg.backup_dir).unwrap();
+            let write = |path: PathBuf, text: &str| {
+                fs::write(&path, text).unwrap();
+                fs::set_permissions(path, Permissions::from_mode(0o600)).unwrap();
+            };
+            for (n, text) in kept.iter().enumerate() {
+                write(cfg.backup_dir.join(format!("ledger-{n:020}.json")), text);
+            }
+            for (name, text) in [("passes.json", passes), ("blocked.json", blocked)] {
+                if let Some(text) = text {
+                    write(cfg.state_dir.join(name), text);
+                }
+            }
+            let relay = Paid::load(&cfg, super::super::tests::Lab::default());
+            assert_eq!(relay.is_ok(), starts, "case {number}");
+            assert_eq!(lost(&cfg), Ok(!starts), "case {number}");
+            drop(relay);
+            fs::remove_dir_all(cfg.state_dir).unwrap();
+        }
     }
 }

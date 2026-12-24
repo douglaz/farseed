@@ -277,6 +277,12 @@ It syncs the temporary file, publishes it by rename, syncs the directory and
 keeps the eight newest copies. Copy failures appear in readiness details while
 payments continue.
 
+The relay refuses to start when `passes.json` or `blocked.json` is missing from
+its state directory while a kept copy still holds passes or blocks. It also
+refuses when `passes.json` is missing and a copy cannot be read. An empty volume
+or a half-finished restore therefore never replaces the good copies. To begin
+again without the old records, move the copies to another place first.
+
 To restore, stop the single relay process. Keep the old volume for recovery.
 Take the newest complete `ledger-*.json` from the copy volume and validate its
 JSON. In a fresh owner-only state directory write its `passes` object to

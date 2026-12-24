@@ -40,6 +40,7 @@ verification with a prerequisite for publication.
 
 | Item | Rating | Ruling | Reason |
 | --- | --- | --- | --- |
+| twr-n94jd | P1 | Fixed | The paid relay refuses to start when its pass records are missing while a kept copy still holds them, so an empty volume no longer replaces the good copies. |
 | twr-wywx1 | P1 | Fixed | Custom server offers show ready sizes and quote the selected size before order approval. |
 | twr-uyd | P0 | Fixed | Kept task and delivery details now carry a holdings stamp; the page draws one only while no newer holdings were reported and reads it again otherwise (`docs/output-protection.md`). |
 | twr-t1rrv | P0 | Accepted, not reachable | A saved-card path in the machine provider's own code. Farseed pays by Lightning only, so it never runs this path. Reported to the provider privately; not blocking. |

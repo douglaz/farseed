@@ -184,8 +184,14 @@ pub struct Paid<B = Lnd> {
 }
 impl Paid {
     pub fn open(config: &Settings) -> Result<Self, String> {
-        Self::load(config, config.invoice_client()?)
-            .map_err(|_| "pass storage unavailable, invalid or already in use".into())
+        Self::load(config, config.invoice_client()?).map_err(|_| {
+            if ledger::lost(config) == Ok(true) {
+                "pass records are missing from the state directory, but a copy may still hold them: restore the copy"
+            } else {
+                "pass storage unavailable, invalid or already in use"
+            }
+            .into()
+        })
     }
 }
 impl<B: Invoices> Paid<B> {
@@ -193,6 +199,9 @@ impl<B: Invoices> Paid<B> {
         let dir = &config.state_dir;
         let lock = File::open(dir).map_err(|_| ())?;
         lock.try_lock().map_err(|_| ())?;
+        if ledger::lost(config)? {
+            return Err(());
+        }
         let saved = ledger::load::<Book>(dir.join("passes.json"))?;
         let restart = saved.is_some();
         let book = saved.unwrap_or_default();
