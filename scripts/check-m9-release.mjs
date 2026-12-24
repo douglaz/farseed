@@ -383,8 +383,18 @@ await withScratch(async (scratch, closing) => {
     `a console, policy, browser or uncaught page error: ${JSON.stringify(page.issues)}`);
   assert.equal(await page.evaluate(`document.querySelectorAll('[id^="fixture-"], [data-fixture]').length + Number(document.body.innerText.includes('SYNTHETIC'))`), 0,
     'no fixture control or banner');
+  // The build writes one value into the source: the project relay of the pinned specification.
+  const relay = await readFile(join(root, 'spec/bundle/relay-locator.toml'), 'utf8');
+  const [operator, url] = ['operator', 'url'].map(key => JSON.parse(relay.match(new RegExp(`^${key} = (".*")$`, 'm'))[1]));
   for (const name of (await bundleFiles(bundle)).filter(name => !name.startsWith('pkg/'))) {
-    assert.ok((await readFile(join(bundle, name))).equals(await readFile(join(root, 'www', name))), `${name} is not the source file`);
+    let served = await readFile(join(bundle, name));
+    if (name === 'boot.js') {
+      const text = served.toString();
+      const declared = text.match(/^const publisherRelay = (.*);$/m);
+      assert.deepEqual(JSON.parse(declared[1]), {operator, url}, 'boot.js names another project relay');
+      served = Buffer.from(text.replace(declared[0], 'const publisherRelay = null;'));
+    }
+    assert.ok(served.equals(await readFile(join(root, 'www', name))), `${name} is not the source file`);
   }
   pass(`${phone.requests.length} requests, all to the page's own origin; no redirect, test control or page error`);
 

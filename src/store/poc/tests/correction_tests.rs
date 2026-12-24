@@ -403,7 +403,10 @@ fn correction_request_facts_belong_to_the_exact_task() {
     let request = body(&store, &task);
     assert!(request.contains("current-task-reason"));
     assert!(request.contains("listening before setup: not read"));
-    assert!(!request.contains("other-task-reason") && !request.contains("9876"));
+    // The request carries random identifiers, so look for the port as it is written.
+    for other in ["other-task-reason", "port 9876", "\":9876"] {
+        assert!(!request.contains(other), "{other}");
+    }
     let value: Value = serde_json::from_str(&request).unwrap();
     let facts = value["messages"]
         .as_array()
