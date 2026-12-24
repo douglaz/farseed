@@ -19,8 +19,10 @@ are deferred.
 Fetch offers and images, explicitly choose a fixed or custom offer and unencrypted Arch image,
 and review the normalized provider origin alongside the exact current configuration and charge.
 Changing the configured origin before approval discards the previous selection; approval carries
-the reviewed origin as well as the exact displayed terms. Custom resources use the documented JSON
-fields, with memory/disk in bytes; every requested range is checked against the fetched offer.
+the reviewed origin as well as the exact displayed terms. Custom offers list ready sizes with
+CPU, RAM and disk. Continue requests a quote for the selected size. You can override the size
+under Technical details & custom sizing using the documented JSON fields, with memory and disk in
+bytes. Every requested range is checked against the fetched offer.
 Hourly credit plans and encrypted images are unsupported. Approve the charge, class and maintained
 access, and supply the existing v1 relay URL. Approval re-fetches the offer and price; a change
 requires another review and approval. Approval carries the displayed configuration snapshot;

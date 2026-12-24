@@ -1,6 +1,6 @@
 import {connectionProblem} from './ui/pairing.js';
 import {diagnose} from './ui/diagnostics.js';
-import {createWorkspace, creditInvoicePending, creditUsdPerSat, passStamp} from './ui/workspace.js';
+import {createWorkspace, creditInvoicePending, creditUsdPerSat, passStamp, readySizes, customSizeProblem} from './ui/workspace.js';
 import {createConversation} from './ui/voice.js';
 
 // Fixed publisher locator (CHN-19 amendment), supplied when the web bundle is built.
@@ -3584,7 +3584,10 @@ const providerRequest = action => worker.postMessage({provider_request: action})
 const updateProviderResources = () => {
   const custom = $('provider-offer').value.startsWith('custom:');
   $('provider-resources-field').hidden = !custom;
-  $('provider-resources-field').closest('details').hidden = !custom;
+  const details = el('m2-resources');
+  details.hidden = !custom;
+  if (!custom) details.open = false;
+  $('provider-size-override').hidden = !custom || !$('provider-resources').value.trim();
 };
 const readableMoney = (amount, currency) => {
   const unit = currency === 'BTC' ? 'millisats' : `${currency} cents`;
@@ -4618,25 +4621,41 @@ const renderProvider = (store, enabled) => {
   $('pass-mode').disabled = renewal || (deployed && !saved);
   if (store.provider_catalogue) {
     const previousOffer = $('provider-offer').value;
+    const previousSize = $('provider-offer').selectedOptions[0]?.dataset.resources;
     const previousImage = $('provider-image').value;
     providerCatalogue = store.provider_catalogue;
     const catalogue = $('provider-catalogue-view'); catalogue.replaceChildren();
     const offerSelect = $('provider-offer'); offerSelect.replaceChildren(new Option('Choose a fetched offer', ''));
+    const unavailable = $('provider-no-sizes'); unavailable.replaceChildren();
     for (const [kind, offers] of [['fixed', providerCatalogue.offers.templates], ['custom', providerCatalogue.offers.custom_template ?? []]]) {
       for (const offer of offers) {
         const terms = offer.cost_plan ?? offer;
         const hourly = terms.interval_type === 'hour';
         const label = `${kind === 'fixed' ? `${offer.name}, ${offer.region?.name}: ${readableCpus(offer.cpu)}, ${readableSize(offer.memory)} memory, ${readableSize(offer.disk_size)} disk, ${readableMoney(terms.amount, terms.currency)}` : `Custom size, ${offer.region?.name}: choose resources and request a price,`} ${readableInterval(terms.interval_amount, terms.interval_type)}${hourly ? ' — unsupported credit-only hourly plan' : ''}`;
         paragraph(catalogue, label);
-        const option = new Option(label, `${kind}:${offer.id}`); option.disabled = hourly;
-        option.dataset.title = `${kind === 'fixed' ? offer.name : 'Custom size'}${offer.region?.name ? ` · ${offer.region.name}` : ''}`;
-        option.dataset.price = kind === 'fixed'
-          ? `${shortMoney(terms.amount, terms.currency)} ${shortInterval(terms.interval_amount, terms.interval_type)}`
-          : `Custom ${shortInterval(terms.interval_amount, terms.interval_type)}`;
-        option.dataset.meta = kind === 'fixed'
-          ? `${readableCpus(offer.cpu)} · ${readableSize(offer.memory)} RAM · ${readableSize(offer.disk_size)} disk`
-          : 'Choose custom CPU, RAM, and disk';
-        offerSelect.add(option);
+        const region = offer.region?.name ? ` · ${offer.region.name}` : '';
+        const specs = (cpu, memory, disk) => `${readableCpus(cpu)} · ${readableSize(memory)} RAM · ${readableSize(disk)} disk`;
+        if (kind === 'fixed' || hourly) {
+          const option = new Option(label, `${kind}:${offer.id}`); option.disabled = hourly;
+          option.dataset.title = offer.name + region;
+          if (!hourly) {
+            option.dataset.price = `${shortMoney(terms.amount, terms.currency)} ${shortInterval(terms.interval_amount, terms.interval_type)}`;
+            option.dataset.meta = specs(offer.cpu, offer.memory, offer.disk_size);
+          }
+          offerSelect.add(option);
+        } else {
+          const sizes = readySizes(offer);
+          if (!sizes.length) paragraph(unavailable, `${offer.name}${region} has no size that can run the Standard AI Bundle.`);
+          for (const [index, {name, resources}] of sizes.entries()) {
+            const title = `${name} · ${offer.name}${region}`;
+            const meta = specs(resources.cpu, resources.memory, resources.disk) + ' · Price in the next step';
+            const option = new Option(`${title}: ${meta}`, `custom:${offer.id}${index ? ':' + index : ''}`);
+            option.dataset.title = title;
+            option.dataset.meta = meta;
+            option.dataset.resources = JSON.stringify(resources);
+            offerSelect.add(option);
+          }
+        }
         if (kind === 'custom') { readableFacts(catalogue, offer); rawDetails(catalogue, offer); }
       }
     }
@@ -4650,6 +4669,8 @@ const renderProvider = (store, enabled) => {
       const option = new Option(label, String(image.id)); option.disabled = !recipe || unsupported; images.add(option);
     }
     offerSelect.value = previousOffer;
+    if (offerSelect.selectedOptions[0]?.dataset.resources !== previousSize) offerSelect.value = '';
+    $('provider-size-choice').hidden = ![...offerSelect.options].some(option => option.value && !option.disabled);
     images.value = previousImage;
     providerSelectionDirty = true; $('provider-approve-charge').checked = false;
   }
@@ -4883,18 +4904,40 @@ $('provider-key-form').addEventListener('submit', event => {
 $('provider-catalogue').addEventListener('click', () => providerRequest({action: 'catalogue'}));
 $('provider-selection-form').addEventListener('input', () => {
   updateProviderResources();
+  $('provider-size-error').textContent = '';
   providerSelectionDirty = true; $('provider-approve-charge').checked = false;
   orderBlocked = true;
   for (const control of $('provider-approval-form').elements) control.disabled = true;
 });
 $('provider-selection-form').addEventListener('submit', event => {
   event.preventDefault();
-  try {
-    const [kind, id] = $('provider-offer').value.split(':');
-    const resources = kind === 'custom' ? JSON.parse($('provider-resources').value) : null;
-    workspace.reviewPurchase();
-    providerRequest({action: 'select', choice: {offer_id: Number(id), image_id: Number($('provider-image').value), resources}});
-  } catch { $('step-machine-error').textContent = 'Enter valid custom resource JSON.'; }
+  const option = $('provider-offer').selectedOptions[0];
+  if (!providerCatalogue || !option?.value || option.disabled) return;
+  const [kind, id] = option.value.split(':');
+  const offerId = Number(id);
+  const imageId = Number($('provider-image').value);
+  let resources = null;
+  const error = $('provider-size-error');
+  if (kind === 'custom') {
+    const offer = providerCatalogue.offers.custom_template.find(offer => offer.id === offerId);
+    const image = providerCatalogue.images.find(image => image.id === imageId);
+    try {
+      resources = JSON.parse($('provider-resources').value.trim() || option.dataset.resources);
+    } catch {
+      error.textContent = 'Enter valid custom resource JSON.';
+      return;
+    }
+    const problem = customSizeProblem(offer, resources) ||
+      (offer.cpu_arch && image?.cpu_arch && offer.cpu_arch !== image.cpu_arch
+        ? 'Choose an operating system that supports this server’s CPU architecture.' : '');
+    if (problem) {
+      error.textContent = problem;
+      return;
+    }
+  }
+  error.textContent = '';
+  workspace.reviewPurchase();
+  providerRequest({action: 'select', choice: {offer_id: offerId, image_id: imageId, resources}});
 });
 $('provider-approval-form').addEventListener('submit', event => {
   event.preventDefault(); if (providerSelectionDirty) return;

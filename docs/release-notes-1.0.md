@@ -40,6 +40,7 @@ verification with a prerequisite for publication.
 
 | Item | Rating | Ruling | Reason |
 | --- | --- | --- | --- |
+| twr-wywx1 | P1 | Fixed | Custom server offers show ready sizes and quote the selected size before order approval. |
 | twr-uyd | P0 | Fixed | Kept task and delivery details now carry a holdings stamp; the page draws one only while no newer holdings were reported and reads it again otherwise (`docs/output-protection.md`). |
 | twr-t1rrv | P0 | Accepted, not reachable | A saved-card path in the machine provider's own code. Farseed pays by Lightning only, so it never runs this path. Reported to the provider privately; not blocking. |
 | twr-tbj | P1 | Fixed | The vault keeps an encrypted copy of each own-endpoint key as a held value, so output read after a reload is protected before the key is entered again. |

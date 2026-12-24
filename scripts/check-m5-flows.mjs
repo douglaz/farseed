@@ -1492,6 +1492,62 @@ const scenarios = {
     check(visible(q('#m10-rent-preview')) && q('#m10-rent-preview').textContent.startsWith('Preview:'), 'renting is labelled a preview');
   },
 
+  customSizes({typedEntry, q, send, base, expect, check, tap, posted, visible}) {
+    const GiB = 1024 ** 3;
+    const ssd = {min_disk: 10 * GiB, max_disk: 487346307072, disk_type: 'ssd', disk_interface: 'pcie'};
+    const live = {id: 7, name: 'Custom', region: {name: 'Dublin'}, min_cpu: 1, max_cpu: 9,
+      min_memory: GiB, max_memory: 4739467297, disks: [ssd], interval_amount: 1,
+      interval_type: 'month', network: {min: 1000, max: 1000, default: 1000}};
+    const fixed = {id: 7, name: 'Fixed', cpu: 2, memory: 4 * GiB, disk_size: 20 * GiB,
+      cost_plan: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}};
+    const narrow = {...live, id: 8, region: {name: 'London'}, min_cpu: 3, max_cpu: 3, min_memory: 4 * GiB,
+      max_memory: 4 * GiB, disks: [{...ssd, max_disk: 10 * GiB}, {...ssd, min_disk: 21 * GiB, max_disk: 21 * GiB}],
+      transfer: {min: 200, max: 600, default: 400}};
+    const tooSmall = {...live, id: 9, region: {name: 'Paris'}, max_memory: 3 * GiB};
+    const catalogue = (templates, custom_template) => send({...base(), provider_configuration: {recorded: true},
+      provider_catalogue: {offers: {templates, custom_template},
+        images: [{id: 3, distribution: 'archlinux', default_username: 'arch', encrypted: false}]}});
+    const cards = () => [...q('#m4-offer-cards').querySelectorAll('button')];
+    const requests = () => posted().map(message => message.request?.provider_request).filter(request => request?.action === 'select');
+    const submit = () => tap('#tau-provider-selection-form button[type=submit]');
+    catalogue([], [live]);
+    typedEntry('ai-gate', 'a new vault');
+    tap('#m2-new');
+    expect('rent-server', 'custom catalogue');
+    check(cards().length === 3 && cards().every(card => card.textContent.includes('Price in the next step')), 'three ready sizes defer pricing');
+    tap(cards()[0]);
+    check(!q('#m2-resources').open && cards()[0].getAttribute('aria-pressed') === 'true', 'the selected card is pressed and advanced sizing starts closed');
+    q('#tau-provider-image').value = '3';
+    submit();
+    const choice = requests().at(-1)?.choice;
+    const small = {pricing_id: 7, cpu: 2, memory: 4 * GiB, disk: 20 * GiB, disk_type: 'ssd', disk_interface: 'pcie',
+      ip4_count: 1, ip6_count: 1, network_mbps: 1000};
+    check(choice?.offer_id === 7 && choice.image_id === 3 && Object.keys(choice.resources ?? {}).length === 9 &&
+      Object.entries(small).every(([key, value]) => choice.resources[key] === value), 'the card sends complete resources without transfer');
+    catalogue([fixed], [live, narrow, tooSmall]);
+    expect('rent-server', 'mixed catalogue');
+    check(cards().length === 5 && cards()[0].textContent.includes('Fixed') &&
+      cards().filter(card => card.textContent.includes('London')).length === 1, 'fixed cards stay and duplicate London sizes collapse');
+    check(q('#tau-provider-no-sizes').children.length === 1 && q('#tau-provider-no-sizes').textContent.includes('Paris') &&
+      cards().every(card => !card.textContent.includes('Paris')), 'an undersized offer has one explanation and no card');
+    tap(cards().at(-1));
+    submit();
+    const london = requests().at(-1)?.choice.resources;
+    check(london?.pricing_id === 8 && london.cpu === 3 && london.disk === 21 * GiB && london.transfer_gb === 400, 'the second disk and advertised transfer are selected');
+    tap(q('#m2-resources summary'));
+    const json = q('#tau-provider-resources');
+    const edit = resources => { json.value = JSON.stringify(resources); json.dispatchEvent(new Event('input', {bubbles: true})); };
+    edit({...london, transfer_gb: 601});
+    const before = requests().length;
+    submit();
+    check(requests().length === before && q('#tau-provider-size-error').textContent.includes('200 to 600'), 'a refused size explains the range before any request');
+    edit({...london, transfer_gb: 550});
+    tap(q('#m2-resources summary'));
+    check(visible(q('#tau-provider-size-override')) && !q('#m2-resources').open, 'the override stays visible with the details closed');
+    submit();
+    check(requests().at(-1)?.choice.resources.transfer_gb === 550, 'advanced sizing overrides the card');
+  },
+
   // Stop and Close ask twice; a paid purchase whose server never answered can be handed to the
   // provider and archived.
   async purchaseExits({q, send, base, expect, check, tap, posted, visible}) {

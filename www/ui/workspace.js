@@ -6,6 +6,72 @@ import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js'
 const id = name => document.getElementById(name);
 const tau = name => id('tau-' + name);
 
+const GiB = 1024 ** 3;
+const cpuRange = offer => [offer.min_cpu, Math.min(offer.max_cpu, 256)];
+const memoryRange = offer => [Math.max(offer.min_memory, GiB / 8), Math.min(offer.max_memory, 16 * 1024 * GiB)];
+const diskRange = disk => [Math.max(disk.min_disk, GiB), Math.min(disk.max_disk, 1024 ** 5)];
+const optionalResources = [
+  ['transfer_gb', 'transfer', 'Data transfer in GB'],
+  ['network_mbps', 'network', 'Network speed in Mbps'],
+];
+const inRange = (value, [min, max]) => Number.isSafeInteger(value) && value >= min && value <= max;
+const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
+
+export function readySizes(offer) {
+  // Leave room for the OS and bundle tools on a fresh server.
+  const cpu = cpuRange(offer);
+  const memory = memoryRange(offer);
+  const disk = offer.disks.find(disk => diskRange(disk)[1] >= Math.max(diskRange(disk)[0], 20 * GiB));
+  if (cpu[1] < Math.max(cpu[0], 2) || memory[1] < Math.max(memory[0], 4 * GiB) || !disk) return [];
+
+  const options = [];
+  for (const [name, cores, ram, storage] of [['Small', 2, 4, 20], ['Medium', 4, 8, 40], ['Large', 8, 16, 80]]) {
+    const resources = {
+      pricing_id: offer.id, cpu: clamp(cores, cpu), memory: clamp(ram * GiB, memory),
+      disk: clamp(storage * GiB, diskRange(disk)), disk_type: disk.disk_type, disk_interface: disk.disk_interface,
+      ip4_count: 1, ip6_count: 1,
+    };
+    for (const [field, range] of optionalResources) {
+      if (Object.hasOwn(offer, range)) resources[field] = offer[range].default;
+    }
+    const previous = options.at(-1)?.resources;
+    if (!previous || ['cpu', 'memory', 'disk'].some(field => previous[field] !== resources[field])) {
+      if (!customSizeProblem(offer, resources)) options.push({name, resources});
+    }
+  }
+  return options;
+}
+
+// Give local guidance for custom sizing. The worker still validates the quote request.
+export function customSizeProblem(offer, resources) {
+  if (!resources || typeof resources !== 'object' || Array.isArray(resources)) {
+    return 'Enter the custom size as a JSON object.';
+  }
+  const fields = ['pricing_id', 'cpu', 'memory', 'disk', 'disk_type', 'disk_interface', 'ip4_count', 'ip6_count'];
+  for (const [field, range, label] of optionalResources) {
+    if (Object.hasOwn(offer, range)) {
+      fields.push(field);
+      const {min, max} = offer[range];
+      if (!inRange(resources[field], [min, max])) return `${label} must be a whole number from ${min} to ${max}.`;
+    } else if (Object.hasOwn(resources, field)) {
+      return `Remove ${field}. This offer does not specify ${label.toLowerCase()}.`;
+    }
+  }
+  if (Object.keys(resources).some(field => !fields.includes(field))) return 'Remove unrecognized custom size fields.';
+  if (resources.pricing_id !== offer.id) return `Set pricing_id to ${offer.id} for the selected offer.`;
+  const [minCpu, maxCpu] = cpuRange(offer);
+  if (!inRange(resources.cpu, [minCpu, maxCpu])) return `Choose a whole number of CPUs from ${minCpu} to ${maxCpu}.`;
+  const [minRam, maxRam] = memoryRange(offer);
+  if (!inRange(resources.memory, [minRam, maxRam])) return `Choose ${minRam} to ${maxRam} bytes of RAM.`;
+  const disks = offer.disks.filter(disk => disk.disk_type === resources.disk_type && disk.disk_interface === resources.disk_interface);
+  if (!disks.length) return 'Choose a disk type and interface listed for this offer.';
+  if (!disks.some(disk => inRange(resources.disk, diskRange(disk)))) return 'Choose a disk size in bytes within the range for that disk.';
+  if (resources.ip4_count !== 1 || ![0, 1].includes(resources.ip6_count)) {
+    return 'Choose one IPv4 address and zero or one IPv6 address.';
+  }
+  return '';
+}
+
 function appendText(parent, tag, text) {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -1282,7 +1348,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       button.disabled = select.disabled || Boolean(options.find(option => option.value === button.value)?.disabled);
       button.setAttribute('aria-pressed', String(button.value === select.value));
     }
-    if (view === 'rent-server' && !catalogueRequested && !options.length && !waiting() &&
+    if (view === 'rent-server' && !catalogueRequested && tau('provider-selection-form').hidden && !waiting() &&
         !tau('provider-catalogue').disabled && !tau('provider-catalogue').hidden) {
       catalogueRequested = true;
       tau('provider-catalogue').click();

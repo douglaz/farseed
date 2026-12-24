@@ -241,12 +241,17 @@
 <p id="m10-provider-missing" role="status" hidden>This copy of Farseed has no server provider set up. You can still connect a server you already have.</p>
 <form id="tau-provider-selection-form" hidden>
 <div id="m4-offer-cards" class="stack" aria-label="Server offers"></div>
+<div id="tau-provider-no-sizes" role="status"></div>
+<div id="tau-provider-size-choice">
 <p class="sr-only"><label>Server offer <select id="tau-provider-offer" required><option value="">Choose an offer</option></select></label></p>
 <p><label>Operating system <select id="tau-provider-image" required><option value="">Choose an image</option></select></label></p>
 <details id="m2-resources" hidden><summary>Technical details &amp; custom sizing</summary>
-<p id="tau-provider-resources-field" hidden><label>Custom resources JSON (custom offers only; bytes for memory/disk) <textarea id="tau-provider-resources" autocomplete="off" spellcheck="false">{}</textarea></label></p>
+<p id="tau-provider-resources-field" hidden><label>Custom resources JSON (bytes for memory and disk) <textarea id="tau-provider-resources" autocomplete="off" spellcheck="false"></textarea></label></p>
 </details>
+<p id="tau-provider-size-override" class="hint" role="status" hidden>Your JSON will be used instead of the selected size.</p>
+<p id="tau-provider-size-error" class="step-error" role="status"></p>
 <div class="sticky-cta"><button class="primary" type="submit">Continue</button></div>
+</div>
 </form>
 </div>
 <div id="tau-purchase-review-slot" data-on="rent-confirm">

@@ -136,7 +136,8 @@ if (machineSsh) {
 }
 const lostInvoiceJourney = scenario === 'lost-invoice-quote-reload';
 const invoiceExpiryDisplay = scenario === 'invoice-expiry-display';
-const localJourney = serving || Boolean(upgradeFrom || impaired) || (!layoutProof && (scenario === 'fixed' || scenario === 'restored-rental' || lostInvoiceJourney || invoiceExpiryDisplay));
+const customSizes = scenario === 'custom-sizes';
+const localJourney = customSizes || serving || Boolean(upgradeFrom || impaired) || (!layoutProof && (scenario === 'fixed' || scenario === 'restored-rental' || lostInvoiceJourney || invoiceExpiryDisplay));
 // The Standard AI Bundle in the lab: offline probes stand in for the official installers.
 const distroLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === 'distros';
 const bundleLab = distroLab || (devLab && process.env.TAU_DEV_LAB_BUNDLE === '1');
@@ -244,7 +245,7 @@ const closeScenarios=['close-no-invoice','close-invoice','close-intent','close-s
 const closeCase=closeScenarios.includes(scenario);
 const readinessScenarios=['readiness-wait','readiness-reload','readiness-reordered'];
 const readinessCase=readinessScenarios.includes(scenario);
-const scenarios=['invoice-expiry-display',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','restored-rental','payment-poll','pending-custody','custom','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
+const scenarios=['invoice-expiry-display',...readinessScenarios,...closeScenarios,'account-generated','account-lock','account-no-defaults','account-entered','relay-deployment','origin-entry','custom-origin-entry','origin-stale-review','origin-validation','fixed','restored-rental','payment-poll','pending-custody','custom','custom-sizes','lost-create','empty-create','incomplete-create','multiple-create','lost-invoice','empty-invoice','expired-invoice','publication','pre-send-reload','associated-reload','registration','failed-write','credentials','transport','refusals','mismatched-host','multiple-invoice','incomplete-invoice','conflicting-invoice','conflicting-create','popularity','popularity-lost','mismatched-image','fixed-terms','fixed-terms-reload','fixed-config','custom-terms','custom-terms-reload','custom-config','counter-identical','counter-fresh','lifecycle','fixed-unavailable','custom-unavailable','later-image','fixed-config-reload','custom-config-reload','custom-resource','fixed-cpu-direct','custom-cpu-direct','fixed-cpu-lost','custom-cpu-lost','fixed-cpu-later','custom-cpu-later','clock-ahead','custom-clock-behind','clock-lost-behind','custom-clock-lost-ahead','clock-old-evidence','custom-clock-future-evidence','fixed-eur','custom-usd','existing-paid','existing-unpaid','unknown-quote','quote-change','quote-unavailable','lost-invoice-quote-reload','signature-encodings','approval-authority','custom-caps-mismatched','custom-caps-missing','custom-caps-lost-mismatched','custom-caps-lost-missing','custom-caps-later','custom-caps-matching','custom-caps-network','custom-caps-uncapped','missing-limits','fixed-caps-mismatched','fixed-caps-missing','custom-deadline-headers','custom-deadline-body','custom-deadline-inside','custom-deadline-clock','fixed-transfer-direct','fixed-transfer-lost','fixed-transfer-later','custom-transfer-direct','custom-transfer-lost','custom-transfer-later'];
 if(scenario==='list'){console.log(JSON.stringify(scenarios));process.exit(0);}
 if(!serving && !upgradeFrom && !impaired && !scenarios.includes(scenario))throw Error('unknown provisioning case');
 const deadlineCase=scenario.startsWith('custom-deadline-');
@@ -571,7 +572,15 @@ qualification: try {
       let result;
       const value=body.length?JSON.parse(body):null;
       switch(route){
-        case 'GET /api/v1/vm/templates': result={templates:[{...fixed,cpu:changeConfig?2:fixed.cpu,cost_plan:{...cost,amount:changePrice?2000000:cost.amount}},{...fixed,id:4,name:'Hourly fixture',cost_plan:{...cost,interval_type:'hour'}}],custom_template:serveCustomOffer?[publicCustom,publicCustomHourly]:[{...custom,min_cpu:raiseMinimum?3:custom.min_cpu,max_cpu:changeConfig?7:custom.max_cpu}]};break;
+        case 'GET /api/v1/vm/templates':
+          if (customSizes) {
+            const {transfer, ...offer} = custom;
+            result = {templates: [fixed], custom_template: [{...offer, max_cpu: 9, max_memory: 4739467297,
+              network: {min: 1000, max: 1000, default: 1000},
+              disks: [{...offer.disks[0], max_disk: 487346307072, disk_interface: 'pcie'}]}]};
+            break;
+          }
+          result={templates:[{...fixed,cpu:changeConfig?2:fixed.cpu,cost_plan:{...cost,amount:changePrice?2000000:cost.amount}},{...fixed,id:4,name:'Hourly fixture',cost_plan:{...cost,interval_type:'hour'}}],custom_template:serveCustomOffer?[publicCustom,publicCustomHourly]:[{...custom,min_cpu:raiseMinimum?3:custom.min_cpu,max_cpu:changeConfig?7:custom.max_cpu}]};break;
         case 'GET /api/v1/image': result=[image,{...image,id:4,encrypted:true}];break;
         case 'POST /api/v1/vm/custom-template/price':
           if(serveCustomOffer){result={currency:'EUR',amount:customOfferCents(value),interval_amount:1,interval_type:'month',other_price:[]};break;}
@@ -919,7 +928,7 @@ if (${readinessCase}) {
   const call=(method,params={},sessionId)=>new Promise((resolve,reject)=>{const id=++sequence;calls.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));});
   const {targetId}=await call('Target.createTarget',{url:'about:blank'}),{sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
   await call('Page.enable',{},sessionId);
-  if(layoutProof)await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true},sessionId);
+  if(layoutProof || customSizes)await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true},sessionId);
   await call('Page.addScriptToEvaluateOnNewDocument',{source:`window.reports=[];window.events=[];window.workers=[];window.outputs=[];window.sinkLogs=[];const capture=(kind,values)=>sinkLogs.push({kind,values:values.map(value=>{let json;try{json=JSON.stringify(value);}catch{}return {text:String(value),json};})});for(const kind of ['log','info','warn','error','debug']){const originalConsole=console[kind].bind(console);console[kind]=(...values)=>{capture(kind,values);originalConsole(...values);};}window.addEventListener('error',event=>capture('error',[event.message]));window.addEventListener('unhandledrejection',event=>capture('rejection',[event.reason]));const Original=Worker;window.Worker=class extends Original{constructor(...args){super(...args);workers.push(this);this.addEventListener('error',event=>capture('worker error',[event.message]));this.addEventListener('message',e=>{outputs.push(e.data);if(e.data.fixture_sink)sinkLogs.push(e.data.fixture_sink);if(e.data.store)reports.push(e.data.store);else if(Object.keys(e.data).some(k=>k.startsWith('fixture_'))){events.push(e.data);e.stopImmediatePropagation();}});}};`},sessionId);
   const evaluate=async expression=>{
     const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true},sessionId);
@@ -1034,6 +1043,39 @@ if (${readinessCase}) {
     check(current.provider_configuration.account === account && current.provider_configuration.origin === providerOrigin, 'first provider action records the settings-bound identity');
     assert.equal((await journalMetadata()).providerAccounts, 1, 'exactly one durable generated provider account');
   } else current=await action({action:'catalogue'});
+  if (customSizes) {
+    const GiB = 1024 ** 3;
+    selectedResources = {pricing_id: 2, cpu: 2, memory: 4 * GiB, disk: 20 * GiB, disk_type: 'ssd',
+      disk_interface: 'pcie', ip4_count: 1, ip6_count: 1, network_mbps: 1000};
+    await click('#v1-typed');
+    await click('#m2-new');
+    await wait("document.body.dataset.screen==='rent-server' && document.querySelector('#m4-offer-cards button:nth-child(4):enabled')?.checkVisibility()");
+    const {root: {nodeId: rootId}} = await call('DOM.getDocument', {}, sessionId);
+    for (const [index, title] of [[1, /Small fixed fixture.*RAM.*disk/], [2, /Small.*RAM.*disk.*Price in the next step/]]) {
+      const {nodeId} = await call('DOM.querySelector', {nodeId: rootId, selector: `#m4-offer-cards button:nth-child(${index})`}, sessionId);
+      const {nodes: [button]} = await call('Accessibility.getPartialAXTree', {nodeId}, sessionId);
+      assert.equal(button.role.value, 'button');
+      assert.match(button.name.value, title);
+    }
+    await evaluate("document.querySelector('#m4-offer-cards button').focus()");
+    for (const [key, code] of [['Tab', 9], ['Enter', 13]]) {
+      const event = {key, code: key, windowsVirtualKeyCode: code};
+      await call('Input.dispatchKeyEvent', {...event, type: 'keyDown', text: key === 'Enter' ? '\r' : ''}, sessionId);
+      await call('Input.dispatchKeyEvent', {...event, type: 'keyUp'}, sessionId);
+      check(await evaluate("document.activeElement.matches('#m4-offer-cards button:nth-child(2)')"), `${key} leaves focus on the first ready size`);
+    }
+    check(await evaluate("document.activeElement.matches('#m4-offer-cards button:nth-child(2)[aria-pressed=true]')"), 'Tab and Enter select a ready size');
+    await evaluate("document.querySelector('#tau-provider-image').value='3'");
+    await sleep(1100);
+    await click('#tau-provider-selection-form button[type=submit]');
+    await wait("document.body.dataset.screen==='rent-confirm' && reports.at(-1)?.procurement?.selection");
+    assert.deepEqual((await report()).procurement.selection.resources, selectedResources);
+    assert.equal(count('POST /api/v1/vm/custom-template/price'), 1, 'the ready size reaches the existing quote path once');
+    assert.ok(mutationRoutes.every(route => count(route) === 0), 'review sends no order or invoice');
+    console.log('PASS custom-sizes: keyboard, accessible card names and quote accepted');
+    await closeBrowser(browser, () => call('Browser.close'));
+    break qualification;
+  }
   if(scenario==='missing-limits'){check(current.store_error&&!current.provider_catalogue,'missing limits object refuses catalogue before approval');check(!Object.values(effects).some(Boolean),'missing limits creates no provider effect');missingLimitsRefusals++;fixed.limits={};current=await action({action:'catalogue'});check(current.store_error&&!current.provider_catalogue,'missing custom limits object refuses catalogue before approval');missingLimitsRefusals++;custom.limits={};current=await action({action:'catalogue'});}if(!current.provider_catalogue)throw Error(JSON.stringify({reason:current.store_error,counts,errors}));  check(current.provider_catalogue.offers.templates.length===2,'actual catalogue fetched');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-offer option')].some(o=>o.textContent.includes('London'))"),'London selectable');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-offer option')].find(o=>o.textContent.includes('Hourly')).disabled"),'hourly unsupported before approval');
@@ -1041,10 +1083,10 @@ if (${readinessCase}) {
   if(layoutProof){
     const traffic=Object.values(counts).reduce((a,b)=>a+b,0);
     await invoke(()=>{const fold=document.querySelector('#tau-step-machine-fold');if(fold.open)fold.querySelector('summary').click();document.querySelector('#tau-provider-offer').value='custom:2';document.querySelector('#tau-provider-image').value='3';document.querySelector('#tau-provider-resources').value='{';document.querySelector('#tau-provider-selection-form').requestSubmit();});
-    check(await evaluate("document.querySelector('#tau-step-machine-error').innerText==='Enter valid custom resource JSON.' && !document.querySelector('#tau-step-machine-error').closest('details:not([open])')"),'custom JSON failure stays visible beside Machine');
+    check(await evaluate("document.querySelector('#tau-provider-size-error').innerText==='Enter valid custom resource JSON.' && !document.querySelector('#tau-provider-size-error').closest('details:not([open])')"),'custom JSON failure stays visible beside Machine');
     check(Object.values(counts).reduce((a,b)=>a+b,0)===traffic,'invalid custom JSON sends no request');
     await layout(await report(),'resources-error');
-    await invoke(()=>{const input=document.querySelector('#tau-provider-resources');input.focus();input.setSelectionRange(1,1);});
+    await invoke(()=>{const input=document.querySelector('#tau-provider-resources');input.closest('details').open=true;input.focus();input.setSelectionRange(1,1);});
     const reportsBefore=await evaluate('reports.length');await message({lifecycle:'hidden'});await message({lifecycle:'visible'});await wait(`reports.length>${reportsBefore}`);
     check(await evaluate("document.activeElement.id==='tau-provider-resources' && document.activeElement.selectionStart===1 && document.activeElement.value==='{'"),'ordinary reports keep the edited form and cursor');
   }
