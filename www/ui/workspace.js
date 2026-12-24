@@ -16,6 +16,8 @@ const optionalResources = [
 ];
 const inRange = (value, [min, max]) => Number.isSafeInteger(value) && value >= min && value <= max;
 const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
+// A range can end at an odd byte count. Ready sizes use whole GiB where the range allows it.
+const clampGiB = (value, range) => Math.max(Math.floor(clamp(value, range) / GiB) * GiB, range[0]);
 
 export function readySizes(offer) {
   // Leave room for the OS and bundle tools on a fresh server.
@@ -27,8 +29,8 @@ export function readySizes(offer) {
   const options = [];
   for (const [name, cores, ram, storage] of [['Small', 2, 4, 20], ['Medium', 4, 8, 40], ['Large', 8, 16, 80]]) {
     const resources = {
-      pricing_id: offer.id, cpu: clamp(cores, cpu), memory: clamp(ram * GiB, memory),
-      disk: clamp(storage * GiB, diskRange(disk)), disk_type: disk.disk_type, disk_interface: disk.disk_interface,
+      pricing_id: offer.id, cpu: clamp(cores, cpu), memory: clampGiB(ram * GiB, memory),
+      disk: clampGiB(storage * GiB, diskRange(disk)), disk_type: disk.disk_type, disk_interface: disk.disk_interface,
       ip4_count: 1, ip6_count: 1,
     };
     for (const [field, range] of optionalResources) {

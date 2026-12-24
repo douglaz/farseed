@@ -1515,6 +1515,7 @@ const scenarios = {
     tap('#m2-new');
     expect('rent-server', 'custom catalogue');
     check(cards().length === 3 && cards().every(card => card.textContent.includes('Price in the next step')), 'three ready sizes defer pricing');
+    check(cards().every(card => card.textContent.includes('· 4 GB RAM ·')), 'an odd memory limit is rounded down to whole GB');
     tap(cards()[0]);
     check(!q('#m2-resources').open && cards()[0].getAttribute('aria-pressed') === 'true', 'the selected card is pressed and advanced sizing starts closed');
     q('#tau-provider-image').value = '3';
