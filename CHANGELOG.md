@@ -25,8 +25,10 @@ what an earlier 1.x build wrote.
 - A rollback needs a connection because the server could change before you reconnect.
   You can still cancel a step queued by an earlier build while it remains in the queue.
 - The server's cards show a rollback as the vault recorded it: open, interrupted, or its last result.
-  If the server refuses a rollback, cannot be reached or does not answer, the approval window says
-  so and stays until you close it. The cards keep the last result, its mark and any available Undo.
+  Once a rollback is open, its window closes and the cards follow it. If it is refused, does not run
+  or gets no answer before that, the approval window says so and stays until you close it. The window
+  also opens for an open rollback that ends without running. The cards keep the last result, its mark
+  and any available Undo.
   Undo requires a verified safety point on the list. While a rollback is open, its cards also say why
   the last check of the server failed.
 - If a restore point saved for setup disappears from the server before you tap Start, setup asks for

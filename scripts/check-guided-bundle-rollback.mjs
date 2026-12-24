@@ -773,7 +773,7 @@ const pageControls = {
     answer(request(), {settled: 'waiting', error: 'No answer yet.', view: at(26, 23)});
     told('No answer yet.');
     answer(request(), {settled: 'not_run', view: at(27, 23)});
-    told('The server was not reached');
+    told('The rollback did not run, so nothing was changed.');
     request();
     tick(401000);
     answer(ask('view'), {view: at(28, 23)});
@@ -918,6 +918,89 @@ const pageControls = {
     answer(ask('view'), {error: 'The app is busy.'});
     kept('after a failed read');
     check(q('#m2-machine-live').textContent === 'Could not read status', 'status after a failed read: ' + q('#m2-machine-live').textContent);
+  },
+  // A rollback followed on the cards ends refused while another window is open or another server is shown.
+  'state-refused-later'(kit) {
+    const {q, check, base, send, openServer, points, ask, asks, answer, health, tick, rollBack, setGeneration, failedRun, task, service, passing, toHome} = kit;
+    const {point} = fixtures;
+    const [box] = base().poc_targets;
+    const report = tasks => base({poc_targets: [box, {...box, machine: 'box-b'}], tasks});
+    const dialog = q('#m11-approve');
+    const refused = {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}}};
+    const open = () => points([point], {unsettled: `Restore ${point.name}.`});
+    const recover = () => {
+      tick(300000);
+      health();
+      return ask('recover');
+    };
+    const told = when => {
+      check(dialog.open && q('#m11-approve-state').textContent.includes('no longer on the server'), `${when}: the refusal is not told`);
+      q('#m11-approve-no').click();
+      check(!dialog.open, `${when}: the window does not close`);
+    };
+    // The worker is replaced: its window waits to be closed first.
+    openServer(report([failedRun('1')]), points([point]));
+    rollBack(point.name);
+    setGeneration('2');
+    send(report([failedRun('1')]));
+    health();
+    answer(asks('view').filter(item => item.machine === 'box-a').at(-1), {view: open()});
+    check(dialog.open && q('#m11-approve-state').textContent.startsWith('The app reopened.'), 'control: the first window');
+    answer(recover(), {...refused, view: points([point])});
+    check(q('#m11-approve-state').textContent.startsWith('The app reopened.'), 'the first window changed under the reader');
+    q('#m11-approve-no').click();
+    told('after another notice');
+    // Manage tools is open.
+    send({...base(), state: 'locked'});
+    openServer(report([task('1', {goal: fixtures.manualGoal, verdict: fixtures.delivered, ...service(true), completed: passing()})]), open());
+    const asked = recover();
+    q('[data-maintenance="bundle"]').click();
+    check(q('#m2-customize').open, 'control: Manage tools is open');
+    answer(asked, {...refused, view: points([point])});
+    check(!dialog.open, 'a refusal opens over Manage tools');
+    q('#m2-customize').close();
+    tick(5000);
+    told('after Manage tools');
+    // Another server is on screen.
+    send({...base(), state: 'locked'});
+    openServer(report([failedRun('1')]), open());
+    const away = recover();
+    toHome();
+    q('[data-machine-name="box-b"]').click();
+    answer(away, {...refused, view: points([point])});
+    check(!dialog.open, 'a refusal opens on another server');
+    toHome();
+    q('[data-machine-name="box-a"]').click();
+    told('back on its server');
+    // The connection fails once the vault holds the rollback open: the cards follow it and say why.
+    send({...base(), state: 'locked'});
+    openServer(report([failedRun('1')]), points([point]));
+    answer(rollBack(point.name), {settled: 'waiting', error: 'The server did not answer.', view: open()});
+    check(!dialog.open && kit.cardPill() === 'Rolling back…' && kit.card().textContent.includes('The server did not answer.'), 'the cards do not follow the open rollback');
+  },
+  // A long list names only the newest points: a saved one that it leaves out is still there.
+  'long-list'(kit) {
+    const {q, check, base, send, openServer, points, ask, answer, saveGuided, startButton} = kit;
+    const {point} = fixtures;
+    const newest = Array.from({length: 12}, (_, i) => ({...fixtures.newer, name: `202612240100${String(i).padStart(2, '0')}Z-0badf00d`}));
+    const cut = () => points(newest, {more: 1});
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    saveGuided();
+    const view = cut();
+    send(base({journal_position: view.position}));
+    answer(ask('view'), {view});
+    check(startButton() && !startButton().disabled, 'a long list dropped the saved point');
+    send({...base(), state: 'locked'});
+    openServer(base(), cut());
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    q('#guided-save').click();
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: point.name}});
+    q('#m11-approve-yes').click();
+    kit.health();
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3}, view: cut()});
+    check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'a verified save outside a long list blocks setup');
   },
   // The saved point disappears before Start: setup asks for another one.
   'saved-point-lost'(kit) {
@@ -1836,6 +1919,10 @@ const pageMutations = {
   'journal-order': ['state-one-tap-card', 'const late = view && view.position < before?.position;', 'const late = false;'],
   'legacy-warning': ['state-restore-point-card', 'entry?.rollback ?? entry?.incomplete', 'entry?.rollback'],
   'keep-refusal': ['state-refused', 'return tell(text);', 'return;'],
+  'refusal-waits': ['state-refused-later', " || document.querySelector('dialog[open]')", ''],
+  'refusal-server': ['state-refused-later', 'approval = untold.get(machine);', "approval = untold.get('box-b');"],
+  'long-list': ['long-list', ' && !view.more &&', ' &&'],
+  'long-list-save': ['long-list', 'data.view && !points.get(name)?.more ? undefined', 'data.view ? undefined'],
   'start-gate': ['standard-install-guided', " || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')))", ''],
   'rental-guided': ['standard-install-guided', 'guidedDraft(machine, \'bundle\', selectTools(), custom.value.trim())',
     "{action: 'bundle', machine, tools: selectTools(), extra: custom.value.trim()}"],
@@ -1862,7 +1949,7 @@ const pageMutations = {
   'relist-guided': ['state-relist-undo', 'Boolean(saved?.unsettled || saved?.relist) || !readable(machine);\n    const shown = JSON.stringify([machine, draft', 'Boolean(saved?.unsettled) || !readable(machine);\n    const shown = JSON.stringify([machine, draft'],
   'other-step-reason': ['state-collect-reason', 'view.unsettled_rollback !== before.unsettled_rollback && pointResults', '!view.unsettled_rollback && pointResults'],
   'relist-approval': ['state-relist-undo', ' || points.get(machine)?.relist) return false;', ') return false;'],
-  'saved-point-gone': ['late-save-gone', '(data.view ? undefined : {name: data.outcome.name', '(false ? undefined : {name: data.outcome.name'],
+  'saved-point-gone': ['late-save-gone', '(data.view && !points.get(name)?.more ? undefined : {name: data.outcome.name', '(false ? undefined : {name: data.outcome.name'],
   'late-save': ['late-save', "asked.kind !== 'view' && !(late && asked.kind === 'recover')", "asked.kind !== 'view' && !late"],
   'relist-stop': ['state-relist-undo', 'const stop = held || Boolean(saved?.relist);', 'const stop = held;'],
   'late-health': ['state-mark-health', '!asked.obsolete && ', ''],

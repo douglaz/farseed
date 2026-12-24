@@ -363,6 +363,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   const guidedSelections = new Map();
   // Servers whose last restore point reply came without a view of what the vault knows.
   const viewMissing = new Set();
+  // Rollbacks that ended refused after their window closed, until a window can say so.
+  const untold = new Map();
   const approveDialog = id('m11-approve');
   let approval;
 
@@ -1128,6 +1130,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         pointResults.clear();
         guidedSelections.clear();
         viewMissing.clear();
+        untold.clear();
         for (const card of [rollbackCard, guidedCard, guidedGate, workRollbackCard, readyRollbackCard]) {
           card.hidden = true;
           card.replaceChildren();
@@ -1794,9 +1797,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   function settleRollback(name, data, point, running) {
     const said = typeof data.error === 'string' && data.error.length < 240 ? data.error : undefined;
     const tell = text => {
-      if (!running && (approval || name !== machine)) return;
-      approval = {...(running ?? {kind: 'restore', name: point, machine: name}), state: 'failed', error: text};
-      if (!approveDialog.open) approveDialog.showModal();
+      if (running) failApproval(text);
+      else untold.set(name, {kind: 'restore', name: point, machine: name, state: 'failed', error: text});
     };
     if (data.settled === 'done' && data.outcome) {
       if (data.outcome.kind === 'restored') {
@@ -1813,7 +1815,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (points.get(name)?.unsettled_rollback) {
       if (said) pointResults.set(name, ['', 'warn', said]);
       if (running) closeApproval();
-    } else if (data.settled === 'not_run') tell(said ?? 'The server was not reached, so nothing was changed. Try again.');
+    } else if (data.settled === 'not_run') tell(said ?? 'The rollback did not run, so nothing was changed. Try again.');
     else if (data.settled === 'unknown') tell('The rollback’s result is unknown. The server’s restore points are being read again.');
     else if (running) tell(said ? `${said} If the rollback started, its cards follow it.` : noRollbackAnswer);
   }
@@ -1829,7 +1831,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           return failApproval('The server answered for a different restore point than the one you approved, so setup did not go on. Save the restore point again.');
         }
         const point = (points.get(name)?.points ?? []).find(item => item?.verified && item.name === data.outcome.name)
-          ?? (data.view ? undefined : {name: data.outcome.name, tools: running.restoreIds ?? provenIds(name), verified: true});
+          ?? (data.view && !points.get(name)?.more ? undefined : {name: data.outcome.name, tools: running.restoreIds ?? provenIds(name), verified: true});
         if (!point) return failApproval('The saved restore point is no longer on the server. Save it again.');
         closeApproval();
         if (running.guided) {
@@ -1845,7 +1847,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       return;
     }
     const said = typeof data.error === 'string' && data.error.length < 240 ? data.error : undefined;
-    const text = data.settled === 'not_run' ? said ?? 'The server was not reached, so nothing was changed. Try again.'
+    const text = data.settled === 'not_run' ? said ?? 'The step did not run, so nothing was changed. Try again.'
       : data.settled === 'running' ? 'The step is still running on the server. This page checks again in a moment.'
       : data.settled === 'unknown' ? 'The step’s result is unknown. The server’s restore points are being read again.'
       : said ?? 'No answer yet. This page checks again in a moment.';
@@ -1874,8 +1876,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       points.set(name, view);
       if (stale(name)) viewMissing.add(name);
       else viewMissing.delete(name);
-      // Setup cannot go on with a point that this server no longer lists.
-      if (draft?.guided && draft.machine === name && draft.restorePoint && view.known !== false &&
+      // Setup cannot go on with a point that this server no longer lists. A long list leaves out the oldest.
+      if (draft?.guided && draft.machine === name && draft.restorePoint && view.known !== false && !view.more &&
           !(view.points ?? []).some(item => item?.verified && item.name === draft.restorePoint.name)) {
         draft = {...draft, restorePoint: undefined};
         getGuided(name).notice = 'The saved restore point is no longer on the server. Save it again.';
@@ -2540,7 +2542,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     if (approval && approval.state !== 'running' && (!ready || approval.machine !== machine || !['machine-detail', 'installing', 'ready'].includes(view))) approval = undefined;
     if (!approval) {
       if (approveDialog.open) approveDialog.close();
-      return;
+      // It waits for its own server's page and for any other window to close.
+      if (!ready || !untold.has(machine) || !['machine-detail', 'installing', 'ready'].includes(view) || document.querySelector('dialog[open]')) return;
+      approval = untold.get(machine);
+      untold.delete(machine);
+      approveDialog.showModal();
     }
     const {kind, state, then, undo, mandatoryRestore} = approval;
     id('m11-approve-title').textContent = kind === 'snapshot' ? (then || mandatoryRestore ? 'Save a restore point first' : 'Save a restore point')
