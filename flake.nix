@@ -236,6 +236,20 @@
           };
         };
 
+        relay-resolver-image = pkgs.dockerTools.buildLayeredImage {
+          name = "farseed-relay-resolver";
+          tag = relayVersion;
+          created = "1970-01-01T00:00:01Z";
+          contents = [ (pkgs.runCommand "relay-resolver-config" { } ''
+            install -Dm444 ${./packaging/relay/unbound.conf} "$out/etc/unbound/unbound.conf"
+            install -Dm444 ${pkgs.dns-root-data}/root.key "$out/etc/unbound/root.key"
+          '') ];
+          config = {
+            User = "65532:65532";
+            Entrypoint = [ "${pkgs.unbound}/bin/unbound" "-d" "-c" "/etc/unbound/unbound.conf" ];
+          };
+        };
+
         web-image = pkgs.dockerTools.buildLayeredImage {
           name = "farseed-web";
           tag = relayVersion;

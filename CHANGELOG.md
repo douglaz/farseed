@@ -11,6 +11,9 @@ what an earlier 1.x build wrote.
   destination-port policy, trusted PROXY v2 sources, bounded traffic, certificate rotation,
   private readiness, local pass revocation and blocking, and consistent ledger copies.
 - Shell-free Nix images for the paid relay and the static served app.
+- Paid relay cluster support for projected secret rotation and a validating
+  Unbound sidecar. Visitor limit records expire at their window deadlines,
+  and tunnels exclude the configured LND address and Service range.
 
 ### Fixed
 

@@ -101,13 +101,14 @@ persistent state directory. A restart refuses new dials for one full pacing wind
 
 ### Lightning and serving certificates
 
-Mount an owner-only binary LND macaroon restricted to these exact gRPC methods.
+Mount a binary LND macaroon restricted to these exact gRPC methods.
 
 - `/lnrpc.Lightning/AddInvoice`
 - `/lnrpc.Lightning/LookupInvoice`
 - `/lnrpc.Lightning/GetInfo`
 
-Set `lnd_host` and `lnd_port` to the dial address and `lnd_tls_server_name` to the
+Set `lnd_host` to a fixed IPv4 address, `lnd_port` to its gRPC port,
+`lnd_service_range` to the enclosing Service CIDR, and `lnd_tls_server_name` to the
 certificate name. Provide the exact LND gRPC leaf certificate as the pin and set
 `expected_node_pubkey` to the intended node's compressed public key. The relay
 checks the certificate, validity, name and TLS handshake before sending the macaroon.
@@ -138,9 +139,35 @@ The relay checks every DNS result and dials a checked numeric IPv4 address.
 A blocked answer prevents the dial even when there is an eligible IPv4 answer.
 A public IPv6-only target returns `ipv6-unavailable`. The required
 `allowed_ports` list defaults to port 22 in the example. Requests outside it
-return `port-policy`, which means coverage is unavailable at that port.
-The cluster needs an independent workload-selecting egress barrier in both
-families. An application refusal alone does not demonstrate that barrier.
+return `port-policy`, which means coverage is unavailable at that port. The
+relay always refuses TCP/53. It excludes the configured LND address and whole
+Service CIDR at registration and every dial, at every port.
+
+Run the validating Unbound sidecar on the pod's loopback TCP/1053. The relay
+sends only absolute A and AAAA questions to it, with no system resolver or
+fallback. A registered destination given by address needs no lookup. LND
+also needs no lookup. DNS errors return `lookup-failed`, `resolver-unavailable`,
+`resolver-timeout` or `dnssec-failed` without copying resolver details. The
+lookup deadline is three seconds. Existing tunnels continue during a resolver
+outage.
+
+Unbound resolves recursively with query-name minimisation and DNSSEC validation.
+DNS travels unencrypted. The name servers for each looked-up domain see a query
+from the relay's address. The read-only image uses a static root trust anchor
+from the pinned root data. Rebuild and roll the resolver image when the anchor
+changes. Unbound keeps a bounded in-memory cache and has no query, reply,
+validation-failure or statistics logging, remote control or cache dump.
+
+Apply an independent workload-selecting egress barrier and verify it in both
+families. The [example policy](../packaging/relay/egress-network-policy.yaml.example)
+allows public UDP/53 and TCP/53 for recursion. Public DNS and the loopback
+resolver are outside the independent tunnel-port barrier. The relay's own
+port and address checks protect those routes at the application layer. The
+single relay process also shares the pod's exact LND IPv4/TCP/port exception.
+Reaching that port still requires the pinned TLS peer and the restricted
+credential for invoice operations. Declare the exact exception, Service CIDR,
+CNI and NAT behavior in deployment evidence. The exception is outside the
+independent barrier.
 
 TLS terminates in the relay. If a layer 4 front sends PROXY v2, list only that
 front's source networks in `proxy_front_networks`. Each connection from one of
@@ -149,10 +176,15 @@ with TLS. The relay reads at most 528 bytes of PROXY header and waits at most tw
 seconds. It uses the visitor address only for in-memory admission limits.
 
 The relay holds up to 128 inbound connections and at most 32 before authentication.
-A pass can hold eight tunnels, enough for two per registered server. An address
-can start 240 connections per minute and 30 purchases per ten minutes, leaving
-room for shared office or carrier addresses. The size of the in-memory tables
-is bounded. Payload bandwidth in both directions combined is capped at 512 KiB/s
+A pass can hold eight tunnels, enough for two per registered server. Each
+per-address limit keeps the canonical visitor IP, a count and a deadline in
+memory only. Connection admission counts up to 240 connections in 60 seconds
+from the first charged connection. The purchase limit counts up to 30 new
+invoice attempts in ten minutes from the first charged attempt. Refusals at
+the cap do not extend either window. Each table holds at most 8,192 addresses
+and drops its entry at the deadline even without more traffic. These caps
+leave room for shared office or carrier addresses. Payload bandwidth in both
+directions combined is capped at 512 KiB/s
 per session and 8 MiB/s total, with up to one second of burst capacity. An idle
 tunnel closes after two minutes without payload. Apply the 512 MiB workload
 memory limit at runtime.
@@ -206,18 +238,28 @@ evidence from the effective deployed path.
 
 ### Cluster images
 
-Build the two local archives from the pinned flake.
+Build the three local image archives from the pinned flake.
 
 ```sh
 nix build --no-link .#relay-image
+nix build --no-link .#relay-resolver-image
 nix build --no-link "git+file://$PWD?submodules=1#web-image"
 ```
 
-Both images use UID and GID 65532. Run each with a read-only root filesystem
+All images use UID and GID 65532. Run each with a read-only root filesystem
 and no added capabilities. Mount the relay working directory at `/run/farseed`,
 with configuration and serving files read-only, and mount its state and copy
 directories read-write on their own volumes. Expose the relay's TLS listener
-through L4. Keep the readiness listener inside the workload. The web image
+through L4. Keep the readiness listener inside the workload. Run the resolver
+in the same pod with a 64 MiB memory limit and no writable mount.
+
+Paid secret files may be owner-only or root-owned with mode 0440 and the relay's
+effective group. Mount the serving certificate and key together in the same
+projected volume directory so renewal switches its `..data` symlink atomically.
+The relay reads the pair from one version. It retains the last usable pair if
+the new version disappears, is incomplete or fails validation.
+
+The web image
 serves the static bundle on port 8080 behind the web HTTPS edge and needs no
 writable mount. Its headers include the served content security policy, and its
 server keeps no access log.
@@ -226,7 +268,10 @@ server keeps no access log.
 
 The dedicated listener serves `/v2/tcp/{host}/{port}`. Legacy client and connector
 routes belong on a separate listener. The provisional HTTPS control exchange
-(F2) uses `GET /pass` for terms and `POST /pass` for a signed kind-22242 event.
+(F2) uses the exact URLs `GET /pass` for terms and `POST /pass` for a signed
+kind-22242 event. Pass, invoice and registration data travel in message bodies.
+Keep those values out of HTTP paths and queries to the web app and `/pass`.
+The tunnel path carries the destination inside the relay's own TLS.
 The three tags are the exact relay origin, challenge `pass-control-v1` and a
 `pass` tag with operation `status`, `buy`, `record` or `revoke`. Buy adds
 the compact terms JSON in lexical field order. Record adds the canonical host.
