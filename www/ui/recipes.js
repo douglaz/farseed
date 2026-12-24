@@ -534,7 +534,7 @@ const rollbackTexts = {
 };
 // What the journal keeps of a rollback that ran. A check is required when it is not advisory and
 // passed when the point was saved, so only a check that is not advisory can have failed then too.
-function journaledRollback({name, verdict, checks, npm}, interrupted) {
+function journaledRollback({name, verdict, checks, npm}) {
   const bad = (checks ?? []).filter(check => check && !check.passed);
   const advisory = check => recipes.find(tool => tool.id === check.tool)?.advisory?.includes(check.command);
   const named = keep => bad.filter(keep).map(check => check.command).join(', ');
@@ -546,11 +546,10 @@ function journaledRollback({name, verdict, checks, npm}, interrupted) {
   const kind = verdict?.kind;
   const state = !['verified', 'partial', 'incomplete'].includes(kind) ? 'unknown' : required || kind === 'incomplete' ? 'incomplete' : missing.length ? 'partial' : kind;
   const text = {
-    unknown: [interrupted ? 'The rollback’s result is unknown.' : rollbackTexts.unknown],
+    unknown: ['The rollback’s result is unknown.'],
     incomplete: ['The rollback finished incomplete.', required && `These checks failed: ${required}.`,
       missing.length && `npm could not reinstall ${missing.join(', ')}.`, others && `Checks that failed but were not required: ${others}.`,
-      verdict?.reverted ? 'The server was put back as it was before the rollback.' : verdict?.reverted === false && 'The server could not be put back as it was.',
-      verdict?.reverted === false && !interrupted && 'Use Fix a problem.'],
+      verdict?.reverted ? 'The server was put back as it was before the rollback.' : verdict?.reverted === false && 'The server could not be put back as it was.'],
     // A result that names no version still says that one is missing.
     partial: [`The saved files and services are back and checked, but npm could not reinstall ${missing.join(', ') || 'a recorded tool version'}.`],
     verified: [others ? 'The saved files and services are back as they were when this point was saved, and the required checks passed.'
@@ -558,28 +557,30 @@ function journaledRollback({name, verdict, checks, npm}, interrupted) {
   }[state];
   if (['verified', 'partial'].includes(state)) text.push(stillFailing && `These checks already failed then and still fail: ${stillFailing}.`,
     advised && `Advisory checks that failed: ${advised}.`);
-  return {state, point: name, text: text.filter(Boolean).join(' '), failed: bad.map(check => check.command), missing};
+  return {state, point: name, text: text.filter(Boolean).join(' ')};
 }
 
-// Only the vault can establish a result or say that later work answered it.
-export function rollbackState(view, request, fresh = true) {
-  const say = ({state, detail, ...fields}) => {
-    const [label, tone] = rollbackLabels[state];
-    return {state, label, tone, text: [rollbackTexts[state], detail].filter(Boolean).join(' '), ...fields};
-  };
-  if (view?.unsettled_rollback) return say({state: 'pending', point: view.unsettled_rollback});
-  if (request?.state === 'pending' || request?.state === 'unknown') return say(request);
+// A mark belongs to just one journal position. A request can obscure a success, never a failure.
+export function rollbackState(view, request, fresh = true, handled) {
+  if (view?.unsettled_rollback) request = {state: 'pending', point: view.unsettled_rollback};
   const interrupted = view?.interrupted;
-  const result = view?.rollback && !view.answered ? journaledRollback(view.rollback, interrupted) : undefined;
-  if (request || interrupted) {
-    const state = say(request ?? {state: 'interrupted', point: interrupted.point});
-    if (request && interrupted) state.text += ` ${rollbackTexts.interrupted}`;
-    if (result && result.state !== 'verified') state.text += ` Last recorded result — ${result.text}`;
-    if (interrupted) state.point = interrupted.point;
-    return state;
-  }
-  if (result?.state === 'verified' && !fresh) return say({state: 'unknown', point: result.point});
-  if (result) return say(result);
+  const recorded = view?.rollback && journaledRollback(view.rollback);
+  const result = recorded?.state === 'verified' && view.answered ? undefined : recorded;
+  const warning = result && result.state !== 'verified';
+  const marked = warning && handled && handled === view.rollback_at;
+  const current = request ?? (interrupted ? {state: 'interrupted', point: interrupted.point}
+    : marked ? undefined : !fresh && result?.state === 'verified' ? {state: 'unknown', point: result.point} : result);
+  if (!current) return;
+  const {state, point, detail, offer} = current;
+  const [label, tone] = rollbackLabels[state];
+  const blocked = interrupted || ['pending', 'held', 'unknown'].includes(request?.state);
+  const prior = warning && !marked && current !== result;
+  const text = [current.text ?? rollbackTexts[state], detail,
+    interrupted && request && state !== 'pending' && rollbackTexts.interrupted,
+    prior && `Last recorded result — ${result.text}`,
+    warning && !marked && !blocked && 'Fix the problem with the usual actions or roll back again, then mark this result as handled.'].filter(Boolean).join(' ');
+  return {state, point: interrupted && state !== 'pending' ? interrupted.point : point, label, tone, text, offer,
+    mark: warning && !marked && !blocked && fresh ? view.rollback_at : undefined};
 }
 const offered = ['recommend', 'interrupted', 'incomplete', 'refused', 'not_run', 'unknown'];
 
@@ -624,6 +625,7 @@ export function rollbackAssessment({task, session, pointsView, rollback, health,
     statusLabel,
     tone,
     reason: rollback?.text ?? reason,
+    mark: rollback?.mark,
     pointName: name,
     point,
     stamp,

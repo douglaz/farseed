@@ -521,6 +521,7 @@ const releaseHeld = () => {
   for (const item of heldItems) {
     if (heldReleasing.has(item.id)) continue;
     heldReleasing.add(item.id);
+    if (item.rollback) workspace.releasing(item);
     worker.postMessage({held: {ask: {kind: 'release', id: item.id}}});
   }
 };
@@ -534,8 +535,10 @@ const renderHeld = items => {
     if (item.kind === 'step') workspace.heldSettled(item.machine, released && item.rollback);
   }
   const list = document.getElementById('m12-held');
-  list.hidden = !heldItems.length;
-  list.replaceChildren(...heldItems.map(item => {
+  releaseHeld();
+  const queued = heldItems.filter(item => !item.rollback || !heldReleasing.has(item.id));
+  list.hidden = !queued.length;
+  list.replaceChildren(...queued.map(item => {
     const row = document.createElement('div');
     row.className = 'held-item';
     row.dataset.held = item.id;
@@ -550,7 +553,6 @@ const renderHeld = items => {
     row.append(text, cancel);
     return row;
   }));
-  releaseHeld();
 };
 const render = (store, forceRender = false) => {
   let report;
@@ -5613,8 +5615,11 @@ document.addEventListener('resume', () => {
 addEventListener('pagehide', lock);
 addEventListener('online', updateTaskPresence);
 addEventListener('offline', updateTaskPresence);
-addEventListener('online', () => { renderOffline(); releaseHeld(); workspace.render(); });
-addEventListener('offline', () => { renderOffline(); heldReleasing.clear(); });
+addEventListener('online', () => { renderOffline(); renderHeld(heldItems); workspace.render(); });
+addEventListener('offline', () => {
+  renderOffline();
+  for (const item of heldItems) if (!item.rollback) heldReleasing.delete(item.id);
+});
 renderOffline();
 addEventListener('pageshow', (event) => {
   if (event.persisted) lock();
