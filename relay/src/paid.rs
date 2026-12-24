@@ -1,4 +1,5 @@
 //! Separate HTTPS control plane and /v2/ listener profile for paid relays.
+mod dns;
 pub(crate) mod ingress;
 mod ledger;
 mod limits;
@@ -43,7 +44,8 @@ pub struct Settings {
     pub inventory_file: PathBuf,
     pub backup_dir: PathBuf,
     pub readiness_listen: SocketAddr,
-    pub lnd_host: String,
+    pub lnd_host: std::net::Ipv4Addr,
+    pub lnd_service_range: policy::Cidr,
     pub lnd_port: u16,
     pub lnd_tls_server_name: String,
     pub expected_node_pubkey: String,
@@ -68,6 +70,9 @@ impl Settings {
         }
         if self.allowed_ports.is_empty() || self.allowed_ports.contains(&0) {
             return Err("allowed_ports must list nonzero TCP ports".into());
+        }
+        if !self.lnd_service_range.contains(self.lnd_host.into()) {
+            return Err("lnd_service_range must contain lnd_host".into());
         }
         if !self.readiness_listen.ip().is_loopback() {
             return Err("readiness_listen must use a loopback address".into());
@@ -164,6 +169,9 @@ impl Paid {
     }
 }
 impl<B: Invoices> Paid<B> {
+    pub(crate) async fn expire_visitor_limits(&self) {
+        self.limits.expire().await;
+    }
     fn load(config: &Settings, invoices: B) -> Result<Self, ()> {
         let dir = &config.state_dir;
         let lock = File::open(dir).map_err(|_| ())?;
@@ -522,8 +530,8 @@ impl<B: Invoices> Paid<B> {
                     }
                 }
                 let addresses = async {
-                    let answers = policy::resolve(host, 1).await?;
-                    policy::admit(&self.config.inventory_file, &answers)?;
+                    let answers = dns::resolve(host, 1).await?;
+                    self.config.admit(&answers)?;
                     Ok::<_, Refusal>(answers)
                 }
                 .await;

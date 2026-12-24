@@ -173,6 +173,7 @@ backup_dir = "{}"
 readiness_listen = "{ready}"
 inventory_file = "{}"
 lnd_host = "{}"
+lnd_service_range = "127.0.0.0/8"
 lnd_port = {}
 lnd_tls_server_name = "invoices.example"
 expected_node_pubkey = "02{}"

@@ -18,6 +18,7 @@ inventory_file = "inventory.json"
 backup_dir = "copies"
 readiness_listen = "127.0.0.1:9080"
 lnd_host = "192.0.2.15"
+lnd_service_range = "192.0.2.0/24"
 lnd_tls_server_name = "invoices.example"
 # Replace with the intended node identity from GetInfo.
 expected_node_pubkey = ""

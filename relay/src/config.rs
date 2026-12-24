@@ -92,11 +92,24 @@ pub fn relay_url(text: &str) -> Result<(String, String), String> {
 
 /// Opens a secret's file, refusing one that anyone but its owner can read.
 pub fn owner_only(path: &Path) -> Result<std::fs::File, String> {
-    use std::os::unix::fs::PermissionsExt;
+    secret(path, false)
+}
+
+pub(crate) fn paid_secret(path: &Path) -> Result<std::fs::File, String> {
+    secret(path, true)
+}
+
+fn secret(path: &Path, projected: bool) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::MetadataExt;
     let named = |e: std::io::Error| format!("{}: {e}", path.display());
     let file = std::fs::File::open(path).map_err(named)?;
     let metadata = file.metadata().map_err(named)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+    let mode = metadata.mode() & 0o7777;
+    let group_readable = projected
+        && mode == 0o440
+        && metadata.uid() == 0
+        && metadata.gid() == nix::unistd::Gid::effective().as_raw();
+    if !metadata.is_file() || (mode & 0o077 != 0 && !group_readable) {
         return Err(format!(
             "{} must be a regular file with owner-only permissions (chmod 600)",
             path.display()

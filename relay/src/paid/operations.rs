@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{Tls, owner_only};
+use crate::config::{Tls, paid_secret};
 use sha2::{Digest, Sha256};
 use std::{io::Read, sync::Arc};
 use tokio::net::TcpListener;
@@ -39,6 +39,41 @@ fn bounded(mut input: impl Read) -> Result<Vec<u8>, ()> {
         .ok_or(())
 }
 
+fn pair_paths(files: &Tls) -> std::io::Result<Tls> {
+    let Some(parent) = files
+        .cert
+        .parent()
+        .filter(|p| Some(*p) == files.key.parent())
+    else {
+        return Ok(files.clone());
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let dir = parent.canonicalize()?;
+    let (cert, key) = (files.cert.file_name(), files.key.file_name());
+    let (Some(cert), Some(key)) = (cert, key) else {
+        return Ok(files.clone());
+    };
+    let (cert_link, key_link) = (dir.join(cert), dir.join(key));
+    let projected = |file: &Path, name: &std::ffi::OsStr| {
+        std::fs::read_link(file).is_ok_and(|target| target == Path::new("..data").join(name))
+    };
+    let dir = match (projected(&cert_link, cert), projected(&key_link, key)) {
+        // Kubernetes flips this symlink once, then can unlink the previous directory.
+        // If either open loses that race, the candidate is discarded on this poll.
+        (true, true) => dir.join(std::fs::read_link(dir.join("..data"))?),
+        (false, false) => dir,
+        _ => return Err(std::io::ErrorKind::InvalidData.into()),
+    };
+    Ok(Tls {
+        cert: dir.join(cert),
+        key: dir.join(key),
+    })
+}
+
 impl Certificate {
     fn read(
         files: &Tls,
@@ -46,8 +81,9 @@ impl Certificate {
         verifier: &WebPkiServerVerifier,
         previous: Option<&Self>,
     ) -> Result<Option<Self>, ()> {
+        let files = pair_paths(files).map_err(|_| ())?;
         let pem = bounded(File::open(&files.cert).map_err(|_| ())?)?;
-        let key = bounded(owner_only(&files.key).map_err(|_| ())?)?;
+        let key = bounded(paid_secret(&files.key).map_err(|_| ())?)?;
         let mut digest = Sha256::new();
         digest.update(Sha256::digest(&pem));
         digest.update(Sha256::digest(&key));
@@ -306,7 +342,6 @@ impl<B: Invoices> Paid<B> {
         let mut last = InventoryStatus::Current;
         loop {
             tick.tick().await;
-            self.limits.prune();
             self.state
                 .lock()
                 .unwrap()
@@ -354,6 +389,7 @@ mod tests {
     #[tokio::test]
     async fn new_pair_replaces_only_a_usable_certificate_and_health_is_independent() {
         use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::symlink;
         let settings = super::super::tests::fixture();
         let tls = Tls {
             cert: settings.state_dir.join("certificate"),
@@ -397,7 +433,16 @@ mod tests {
                 .join("\n");
             format!("-----BEGIN {kind}-----\n{lines}\n-----END {kind}-----\n")
         };
-        let write = |cert: &rcgen::CertifiedKey<rcgen::KeyPair>, write_key: bool| {
+        symlink("..data/certificate", &tls.cert).unwrap();
+        symlink("..data/key", &tls.key).unwrap();
+        let publish = |version: &str| {
+            let next = settings.state_dir.join("..next");
+            symlink(version, &next).unwrap();
+            std::fs::rename(next, settings.state_dir.join("..data")).unwrap();
+        };
+        let write = |version: &str, cert: &rcgen::CertifiedKey<rcgen::KeyPair>, write_key: bool| {
+            let dir = settings.state_dir.join(version);
+            std::fs::create_dir_all(&dir).unwrap();
             if write_key {
                 use std::io::Write;
                 File::options()
@@ -405,29 +450,42 @@ mod tests {
                     .truncate(true)
                     .write(true)
                     .mode(0o600)
-                    .open(&tls.key)
+                    .open(dir.join("key"))
                     .unwrap()
                     .write_all(pem("PRIVATE KEY", &cert.signing_key.serialize_der()).as_bytes())
                     .unwrap();
             } else {
                 let chain = pem("CERTIFICATE", cert.cert.der()) + &pem("CERTIFICATE", issuer.der());
-                std::fs::write(&tls.cert, chain).unwrap();
+                std::fs::write(dir.join("certificate"), chain).unwrap();
             }
         };
-        write(&first, false);
-        write(&first, true);
+        write("..first", &first, false);
+        write("..first", &first, true);
+        publish("..first");
         let mut roots = RootCertStore::empty();
         roots.add(root.der().clone()).unwrap();
         let rotating = RotatingTls::with_roots(&tls, "wss://relay.example/", roots).unwrap();
         let original = rotating.certificate.lock().unwrap().fingerprint;
-        write(&second, false);
+        let snapshot = pair_paths(&tls).unwrap();
+        write("..second", &second, false);
+        write("..second", &first, true);
+        publish("..second");
+        assert_eq!(snapshot.key.parent(), snapshot.cert.parent());
+        assert_ne!(snapshot.key, pair_paths(&tls).unwrap().key);
         assert!(!rotating.reload());
         assert_eq!(rotating.certificate.lock().unwrap().fingerprint, original);
-        write(&second, true);
-        std::fs::write(&tls.cert, pem("CERTIFICATE", second.cert.der())).unwrap();
+        write("..incomplete-chain", &second, true);
+        std::fs::write(
+            settings.state_dir.join("..incomplete-chain/certificate"),
+            pem("CERTIFICATE", second.cert.der()),
+        )
+        .unwrap();
+        publish("..incomplete-chain");
         assert!(!rotating.reload());
         assert_eq!(rotating.certificate.lock().unwrap().fingerprint, original);
-        write(&second, false);
+        write("..valid", &second, false);
+        write("..valid", &second, true);
+        publish("..valid");
         assert!(rotating.reload());
         assert_ne!(rotating.certificate.lock().unwrap().fingerprint, original);
 

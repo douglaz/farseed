@@ -1,18 +1,22 @@
 use super::{auth::Refusal, policy::timing};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque, hash_map::Entry},
     hash::Hash,
     net::IpAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{sync::Semaphore, time::Instant};
+use tokio::{
+    sync::{Notify, Semaphore},
+    time::Instant,
+};
 
 pub(super) struct Limits {
     pub total: Arc<Semaphore>,
     pub handshakes: Arc<Semaphore>,
     visitors: Mutex<Windows<IpAddr>>,
     purchases: Mutex<Windows<IpAddr>>,
+    window_opened: Notify,
     sessions: Mutex<HashMap<String, usize>>,
     bandwidth: Mutex<Bucket>,
 }
@@ -31,29 +35,50 @@ impl Limits {
                 timing.purchase_window,
                 timing.visitor_purchases,
             )),
+            window_opened: Notify::new(),
             sessions: Mutex::new(HashMap::new()),
             bandwidth: Mutex::new(Bucket::new(timing.total_bytes_per_second)),
         }
     }
 
     pub fn visitor(&self, addr: IpAddr) -> bool {
-        self.visitors
-            .lock()
-            .unwrap()
-            .take(addr.to_canonical(), Instant::now())
+        self.charge(&self.visitors, addr)
     }
 
     pub fn purchase(&self, addr: IpAddr) -> bool {
-        self.purchases
-            .lock()
-            .unwrap()
-            .take(addr.to_canonical(), Instant::now())
+        self.charge(&self.purchases, addr)
     }
 
-    pub fn prune(&self) {
-        let now = Instant::now();
-        self.visitors.lock().unwrap().prune(now);
-        self.purchases.lock().unwrap().prune(now);
+    fn charge(&self, windows: &Mutex<Windows<IpAddr>>, addr: IpAddr) -> bool {
+        let mut windows = windows.lock().unwrap();
+        let before = windows.deadline();
+        let allowed = windows.take(addr.to_canonical(), Instant::now());
+        if before != windows.deadline() {
+            self.window_opened.notify_one();
+        }
+        allowed
+    }
+
+    pub async fn expire(&self) {
+        loop {
+            let now = Instant::now();
+            let next = [&self.visitors, &self.purchases]
+                .into_iter()
+                .filter_map(|windows| {
+                    let mut windows = windows.lock().unwrap();
+                    windows.prune(now);
+                    windows.deadline()
+                })
+                .min();
+            if let Some(deadline) = next {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {},
+                    _ = self.window_opened.notified() => {},
+                }
+            } else {
+                self.window_opened.notified().await;
+            }
+        }
     }
 
     pub fn session<'a>(&'a self, key: &'a str) -> Result<Session<'a>, Refusal> {
@@ -74,36 +99,45 @@ impl Limits {
 struct Windows<K> {
     length: Duration,
     cap: usize,
-    entries: HashMap<K, (Instant, usize)>,
+    counts: HashMap<K, usize>,
+    expires: VecDeque<(Instant, K)>,
 }
-impl<K: Eq + Hash> Windows<K> {
+impl<K: Copy + Eq + Hash> Windows<K> {
     fn new(length: Duration, cap: usize) -> Self {
         Self {
             length,
             cap,
-            entries: HashMap::new(),
+            counts: HashMap::new(),
+            expires: VecDeque::new(),
         }
     }
 
     fn prune(&mut self, now: Instant) {
-        self.entries.retain(|_, (expires, _)| now < *expires);
+        while self.deadline().is_some_and(|deadline| deadline <= now) {
+            let (_, key) = self.expires.pop_front().unwrap();
+            self.counts.remove(&key);
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.expires.front().map(|(deadline, _)| *deadline)
     }
 
     fn take(&mut self, key: K, now: Instant) -> bool {
-        if self.entries.len() >= timing().visitor_entries {
-            self.prune(now);
-            if self.entries.len() >= timing().visitor_entries && !self.entries.contains_key(&key) {
-                return false;
+        self.prune(now);
+        let full = self.counts.len() >= timing().visitor_entries;
+        let count = match self.counts.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(_) if full => return false,
+            Entry::Vacant(entry) => {
+                self.expires.push_back((now + self.length, key));
+                entry.insert(0)
             }
-        }
-        let entry = self.entries.entry(key).or_insert((now + self.length, 0));
-        if now >= entry.0 {
-            *entry = (now + self.length, 0);
-        }
-        if entry.1 >= self.cap {
+        };
+        if *count >= self.cap {
             return false;
         }
-        entry.1 += 1;
+        *count += 1;
         true
     }
 }
@@ -199,6 +233,29 @@ mod tests {
         }
         assert!(!windows.take(timing().visitor_entries, now));
         assert!(windows.take(timing().visitor_entries, now + Duration::from_secs(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn both_visitor_records_disappear_at_their_own_deadline_without_traffic() {
+        let limits = Arc::new(Limits::new());
+        let cleanup = tokio::spawn({
+            let limits = limits.clone();
+            async move { limits.expire().await }
+        });
+        let address = [192, 0, 2, 1].into();
+        assert!(limits.visitor(address));
+        assert!(limits.purchase(address));
+        tokio::task::yield_now().await;
+        tokio::time::sleep(timing().visitor_window - Duration::from_millis(1)).await;
+        assert_eq!(limits.visitors.lock().unwrap().counts.len(), 1);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(limits.visitors.lock().unwrap().counts.is_empty());
+        assert_eq!(limits.purchases.lock().unwrap().counts.len(), 1);
+        tokio::time::sleep(timing().purchase_window - timing().visitor_window).await;
+        tokio::task::yield_now().await;
+        assert!(limits.purchases.lock().unwrap().counts.is_empty());
+        cleanup.abort();
     }
 
     #[tokio::test(start_paused = true)]

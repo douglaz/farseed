@@ -36,6 +36,10 @@ pub enum Refusal {
     Address,
     Port,
     Family,
+    ResolverUnavailable,
+    ResolverTimeout,
+    Dnssec,
+    Lookup,
     /// The destination could not be reached.
     Dial,
 }
@@ -50,6 +54,10 @@ impl Refusal {
             Refusal::Address => "address",
             Refusal::Port => "port-policy",
             Refusal::Family => "ipv6-unavailable",
+            Refusal::ResolverUnavailable => "resolver-unavailable",
+            Refusal::ResolverTimeout => "resolver-timeout",
+            Refusal::Dnssec => "dnssec-failed",
+            Refusal::Lookup => "lookup-failed",
             Refusal::Dial => "dial",
         }
     }

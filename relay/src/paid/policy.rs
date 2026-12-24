@@ -202,20 +202,16 @@ impl Inventory {
     }
 }
 
-pub fn admit(path: &Path, answers: &[SocketAddr]) -> Result<SocketAddr, Refusal> {
-    Inventory::load(path)?.ipv4(answers, auth::now())
-}
-pub async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
-    if !canonical(host) {
-        return Err(Refusal::Address);
+impl Settings {
+    pub(super) fn admit(&self, answers: &[SocketAddr]) -> Result<SocketAddr, Refusal> {
+        if answers.iter().any(|a| {
+            let ip = a.ip().to_canonical();
+            ip == IpAddr::V4(self.lnd_host) || self.lnd_service_range.contains(ip)
+        }) {
+            return Err(Refusal::Address);
+        }
+        Inventory::load(&self.inventory_file)?.ipv4(answers, auth::now())
     }
-    if let Ok(ip) = host.parse() {
-        return Ok(vec![SocketAddr::new(ip, port)]);
-    }
-    tokio::net::lookup_host((format!("{host}."), port))
-        .await
-        .map(|a| a.collect())
-        .map_err(|_| Refusal::Address)
 }
 
 pub struct Pace {
@@ -423,7 +419,7 @@ mod tests {
             let name = cols.next().unwrap();
             let expectation = cols.next().unwrap();
             let addresses: BTreeSet<_> = cols.map(|ip| ip.parse::<IpAddr>().unwrap()).collect();
-            let answers = resolve(name, 22)
+            let answers = dns::resolve(name, 22)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(

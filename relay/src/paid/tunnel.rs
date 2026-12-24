@@ -58,17 +58,22 @@ async fn bridge(ws: &mut Ws, mut tcp: TcpStream, session: &mut limits::Session<'
     }
 }
 impl<B: Invoices> Paid<B> {
-    async fn dial(&self, key: &str, host: &str, port: u16) -> Result<(TcpStream, IpAddr), Refusal> {
-        if !self.config.allowed_ports.contains(&port) {
+    pub(super) async fn dial(
+        &self,
+        key: &str,
+        host: &str,
+        port: u16,
+    ) -> Result<(TcpStream, IpAddr), Refusal> {
+        if port == 53 || !self.config.allowed_ports.contains(&port) {
             return Err(Refusal::Port);
         }
-        let answers = policy::resolve(host, port).await?;
+        let answers = dns::resolve(host, port).await?;
         let mut dial = None;
         std::future::poll_fn(|cx| {
             let mut state = self.state.lock().unwrap();
             state.allowed(key, host, auth::now())?;
             if dial.is_none() {
-                let addr = policy::admit(&self.config.inventory_file, &answers)?;
+                let addr = self.config.admit(&answers)?;
                 if answers
                     .iter()
                     .any(|a| state.blocked.contains(&a.ip().to_string()))

@@ -30,6 +30,8 @@ x509-parser = "0.18"
 h2 = "0.4"
 http = "1"
 prost = "0.14"
+hickory-proto = "0.26.4"
+nix = { version = "0.31", features = ["user"] }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }

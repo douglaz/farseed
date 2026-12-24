@@ -344,6 +344,7 @@ impl Relay {
                         _ = paid.admin(admin) => {},
                         _ = paid.readiness(ready, tls) => {},
                         _ = paid.refresh(tls) => {},
+                        _ = paid.expire_visitor_limits() => {},
                         _ = paid.backup() => {},
                     }
                     return;

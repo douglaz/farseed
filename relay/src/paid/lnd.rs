@@ -139,8 +139,7 @@ struct InvoiceStatus {
 
 pub struct Lnd {
     connector: TlsConnector,
-    host: String,
-    port: u16,
+    address: std::net::SocketAddr,
     name: ServerName<'static>,
     authority: String,
     expected_node_pubkey: String,
@@ -151,7 +150,7 @@ impl Lnd {
     pub fn open(c: &Settings) -> Result<Self, String> {
         let bad_config = "invalid invoice configuration";
         let name = ServerName::try_from(c.lnd_tls_server_name.clone()).map_err(|_| bad_config)?;
-        if c.lnd_host.is_empty() || c.lnd_port == 0 {
+        if c.lnd_port == 0 {
             return Err(bad_config.into());
         }
         let authority = match &name {
@@ -168,7 +167,7 @@ impl Lnd {
             return Err("invalid expected_node_pubkey".into());
         }
         let mut bytes = Vec::new();
-        crate::config::owner_only(&c.macaroon_file)
+        crate::config::paid_secret(&c.macaroon_file)
             .map_err(|_| "invoice authorization unavailable")?
             .take(4097)
             .read_to_end(&mut bytes)
@@ -184,8 +183,7 @@ impl Lnd {
         ParsedCertificate::try_from(&certificate).map_err(|_| "invalid invoice certificate")?;
         Ok(Self {
             connector: Self::pinned(certificate)?,
-            host: c.lnd_host.clone(),
-            port: c.lnd_port,
+            address: (c.lnd_host, c.lnd_port).into(),
             name,
             authority,
             expected_node_pubkey: c.expected_node_pubkey.clone(),
@@ -215,7 +213,7 @@ impl Lnd {
         call: impl AsyncFnOnce(h2::client::SendRequest<Bytes>) -> Result<R, InvoiceError>,
     ) -> Result<R, InvoiceError> {
         timeout(RPC_TIMEOUT, async {
-            let tcp = tokio::net::TcpStream::connect((self.host.as_str(), self.port))
+            let tcp = tokio::net::TcpStream::connect(self.address)
                 .await
                 .map_err(|_| Unavailable)?;
             let tls = self
@@ -489,8 +487,7 @@ mod tests {
         });
         let mut client = Lnd {
             connector: Lnd::pinned(server.cert.der().clone()).unwrap(),
-            host: addr.ip().to_string(),
-            port: addr.port(),
+            address: addr,
             name: ServerName::try_from(dns).unwrap(),
             authority: dns.into(),
             expected_node_pubkey,
