@@ -73,9 +73,9 @@ url = "wss://relay.farseed.galtland.io/"
 operator = "Galtland"
 ```
 
-Galtland's relay is awaiting deployment. When the status check cannot reach it, the page
-reports that failure, hides the purchase controls for that relay, and lets the user choose
-their own relay. The publisher profile covers SSH over IPv4 (TCP/22). Use a relay with
+Galtland's relay is awaiting deployment. When the status check gets no usable answer, the
+page says so, hides the purchase controls for that relay, and lets the user choose their own
+relay. When the relay answers that its sales are off or paused, the page says that instead. The publisher profile covers SSH over IPv4 (TCP/22). Use a relay with
 the required coverage for another port or IPv6.
 
 Use a canonical lowercase `wss://` origin with a final slash. A nondefault port is

@@ -1420,6 +1420,23 @@ fn relay_pass_reply_binds_status_variants_to_requested_operation() {
     assert!(parse_relay_pass_reply("record", 200, &refused, now).is_err());
     assert!(parse_relay_pass_reply("status", 403, &refused, now).is_err());
 
+    // A relay that sells nothing now is told from one that gives no usable answer.
+    for (sent, shown) in [
+        (json!("sales-off"), "sales-off"),
+        (json!("sales-paused"), "sales-paused"),
+        (json!("<b>"), "other"),
+        (Value::Null, "other"),
+    ] {
+        let closed = json!({"status": "unavailable", "reason": sent}).to_string();
+        for op in ["status", "buy"] {
+            assert_eq!(
+                parse_relay_pass_reply(op, 200, &closed, now).unwrap(),
+                json!({"status": "unavailable", "reason": shown})
+            );
+        }
+        assert!(parse_relay_pass_reply("record", 200, &closed, now).is_err());
+    }
+
     // "none" is valid for "status", never for "buy".
     assert_eq!(
         parse_relay_pass_reply("status", 200, &none, now).unwrap()["status"],

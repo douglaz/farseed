@@ -24,7 +24,7 @@ import {exportReminder, passStamp} from '../www/ui/workspace.js';
 
 const blocked = diagnose({refused: {refused: 'relay', reason: 'address', close_code: 1008}});
 assert.equal(blocked.id, 'relay-address');
-assert.match(blocked.cause, /Reachability is unknown/);
+assert.match(blocked.cause, /does not say whether the server answers/);
 
 const html = readFileSync(new URL('../www/index.html', import.meta.url), 'utf8');
 assert.ok(html.includes('This build does not include the project relay address. Choose your own relay below.'), 'missing locator message');
@@ -1043,7 +1043,7 @@ if (process.argv.length > 2) {
       assert.match($('pass-operator').textContent, /old domain stops serving it, older builds lose access .* until replaced/);
       assert.equal(approvals.length, 0);
       timer();
-      assert.match($('pass-text').textContent, /could not reach the project relay/);
+      assert.match($('pass-text').textContent, /project relay gave no usable answer/);
       assert.equal($('pass-buy').hidden, true);
       assert.equal($('pass-wallet').hidden, true);
       $('pass-buy').click();
@@ -1056,6 +1056,18 @@ if (process.argv.length > 2) {
       assert.equal(requests.length, 1, 'a manual relay requires no project status check');
       $('pass-mode').value = 'publisher';
       $('pass-mode').change();
+      for (const [reply, text] of [
+        [{status: 'unavailable', reason: 'sales-off'}, /not selling passes/],
+        [{status: 'unavailable', reason: 'sales-paused'}, /paused sales/],
+        [{status: 'unavailable', reason: 'other'}, /did not confirm this step/],
+        [{status: 'pending', terms: {...terms, operator: expectedOperator}}, /may still be settling/],
+      ]) {
+        page.receivePass(requests.at(-1).id, reply);
+        assert.match($('pass-text').textContent, text);
+        assert.equal($('pass-buy').hidden, true);
+        assert.equal($('pass-wallet').hidden, true);
+        $('pass-retry').click();
+      }
       page.receivePass(requests.at(-1).id, {status: 'none', terms});
       assert.equal($('pass-buy').hidden, true);
       $('pass-retry').click();

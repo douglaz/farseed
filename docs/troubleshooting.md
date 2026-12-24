@@ -84,13 +84,13 @@ Shown for: relay `destination`.
 
 Lab fault: destination not allowed.
 
-## This relay cannot check the server’s address.
+## This relay does not connect to this server’s address.
 
-The address is excluded or the relay cannot confirm that it is safe to connect. Reachability is unknown.
+The address, its port or IPv6 is outside what this relay covers, or the relay could not check the address. This does not say whether the server answers.
 
-**Next step:** Try again. Check the public address with your provider. Use an independent relay for the relay host itself. If the operator has refreshed the address list, try again.
+**Next step:** Try again. Check the server’s public address and SSH port. A relay can cover less than every port: the project relay reaches only port 22 over IPv4. For another port, for IPv6 or for the relay’s own host, use a relay that covers it.
 
-Details: The relay blocked the address before dialing. A private address, a relay address or a missing or stale address list can cause this refusal.
+Details: Relay refusal "address": the relay refused before dialing. A port or IPv6 it does not cover, a private address, the relay’s own address, a failed name lookup or an outdated address list can cause it.
 
 Shown for: relay `address`.
 

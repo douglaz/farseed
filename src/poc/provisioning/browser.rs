@@ -192,6 +192,9 @@ pub async fn relay_pass_settle(
     let now = (js_sys::Date::now() / 1000.0) as u64;
     let expected = if op == "activate" { "status" } else { &op };
     let mut result = parse_relay_pass_reply(expected, status, &reply, now)?;
+    if result["status"] == "unavailable" {
+        return Err(bad.into());
+    }
     // An unsigned terms answer is a quote: it proves nothing about the replacement.
     if body.is_empty() {
         return Ok(result.to_string());

@@ -205,7 +205,7 @@ pub async fn poc_probe(
 /// What stopped a connection test, as a fixed word the page explains: never the raw reason.
 /// The relay's own refusal word and close code are kept, since the page explains each one.
 pub(crate) fn trial_cause(refusal: &Refusal) -> serde_json::Value {
-    const RELAY_REASONS: [&str; 5] = ["auth", "pass", "destination", "pace", "dial"];
+    const RELAY_REASONS: [&str; 6] = ["auth", "pass", "destination", "address", "pace", "dial"];
     match refusal {
         Refusal::Relay { reason, close_code } => serde_json::json!({
             "cause": "relay",

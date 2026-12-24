@@ -4341,8 +4341,14 @@ function receivePass(id, value) {
   } else if (status === 'unavailable') {
     if (operatorMismatch) {
       output.textContent = 'This relay reported a different operator from the one in this build. Check again before paying.';
-    } else if (projectPass() && passState.op === 'status') {
-      output.textContent = 'Farseed could not reach the project relay for a status check. Check again or choose your own relay.';
+    } else if (value.status === 'pending') {
+      output.textContent = 'The payment link expired on this device, but the relay has not closed it. A payment may still be settling. Check again before paying.';
+    } else if (value.reason === 'sales-off') {
+      output.textContent = 'This relay is not selling passes. Check again later or choose another relay.';
+    } else if (value.reason === 'sales-paused') {
+      output.textContent = 'This relay has paused sales for now. Check again later or choose another relay.';
+    } else if (projectPass() && passState.op === 'status' && !value.reason) {
+      output.textContent = 'The project relay gave no usable answer. It may be offline. Check again or choose your own relay.';
     } else {
       output.textContent = 'The relay did not confirm this step. Check its address and retry before paying again.';
     }
