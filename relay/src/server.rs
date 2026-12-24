@@ -391,6 +391,14 @@ impl Relay {
                     } else {
                         (None, STEP_TIMEOUT)
                     };
+                    let tcp: Box<dyn Io> = if visitor.is_some() {
+                        let Ok(tcp) = crate::paid::transport(tcp) else {
+                            return;
+                        };
+                        Box::new(tcp)
+                    } else {
+                        Box::new(tcp)
+                    };
                     let stream: Box<dyn Io> = match tls {
                         Some(acceptor) => {
                             match tokio::time::timeout(timeout, acceptor.accept(tcp)).await {
@@ -398,7 +406,7 @@ impl Relay {
                                 _ => return,
                             }
                         }
-                        None => Box::new(tcp),
+                        None => tcp,
                     };
                     relay.connection(stream, permit, visitor).await;
                 });

@@ -19,7 +19,6 @@ pub(super) async fn forwarded(tcp: &mut TcpStream, fronts: &[Cidr]) -> Option<Ip
     let mut data = [0; 512];
     let body = data.get_mut(..len)?;
     let address_len = match (header[12], header[13]) {
-        (0x20, 0x00) => 0, // LOCAL/UNSPEC, for the front's own TLS health probe
         (0x21, 0x11) => 12,
         (0x21, 0x21) => 36,
         _ => return None,
@@ -30,8 +29,7 @@ pub(super) async fn forwarded(tcp: &mut TcpStream, fronts: &[Cidr]) -> Option<Ip
     tcp.read_exact(body).await.ok()?;
     let address = match address_len {
         12 => IpAddr::from(<[u8; 4]>::try_from(&body[..4]).ok()?),
-        36 => IpAddr::from(<[u8; 16]>::try_from(&body[..16]).ok()?),
-        _ => SHARED_VISITOR,
+        _ => IpAddr::from(<[u8; 16]>::try_from(&body[..16]).ok()?),
     }
     .to_canonical();
     let mut tlvs = &body[address_len..];
@@ -104,7 +102,7 @@ mod tests {
             address(&header(0x21, 0x21, &body)).await,
             Some(SHARED_VISITOR)
         );
-        assert_eq!(address(&header(0x20, 0, &[])).await, Some(SHARED_VISITOR));
+        assert_eq!(address(&header(0x20, 0, &[])).await, None);
         assert_eq!(address(&header(0x21, 0x31, &[0; 216])).await, None);
         let mut body = v4.to_vec();
         body.extend_from_slice(&[0xe0, 0, 2, 0xab, 0xcd]);

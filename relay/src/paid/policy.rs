@@ -43,9 +43,7 @@ pub struct Timing {
     #[serde(deserialize_with = "duration")]
     pub handshake_timeout: Duration,
     #[serde(deserialize_with = "duration")]
-    pub peer_ping: Duration,
-    #[serde(deserialize_with = "duration")]
-    pub peer_timeout: Duration,
+    pub write_stall: Duration,
     pub session_bytes_per_second: usize,
     pub total_bytes_per_second: usize,
     #[serde(deserialize_with = "duration")]

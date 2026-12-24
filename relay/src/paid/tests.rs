@@ -417,6 +417,20 @@ async fn silent_connections_are_charged_at_the_address_and_compete_only_for_its_
     let relay = Paid::load(&cfg, Lab::default()).unwrap();
     let listener = TcpListener::bind((VISITOR, 0)).await.unwrap();
     let front: SocketAddr = "192.0.2.8:1234".parse().unwrap();
+    let mut probe = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (mut accepted, _) = listener.accept().await.unwrap();
+    probe
+        .write_all(b"\r\n\r\n\0\r\nQUIT\n\x20\0\0\0\x16")
+        .await
+        .unwrap();
+    assert!(
+        relay
+            .visitor(&mut accepted, front, Instant::now())
+            .await
+            .is_none()
+    );
     let mut guests = Vec::new();
     let mut peers = Vec::new();
     for _ in 0..timing().unauthenticated_per_visitor {
@@ -424,7 +438,7 @@ async fn silent_connections_are_charged_at_the_address_and_compete_only_for_its_
             .await
             .unwrap();
         let (mut accepted, _) = listener.accept().await.unwrap();
-        peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x20\x00\x00\x00\x16")
+        peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x21\x11\x00\x0c\0\0\0\0\0\0\0\0\0\0\0\0\x16")
             .await
             .unwrap();
         guests.push(
@@ -439,7 +453,7 @@ async fn silent_connections_are_charged_at_the_address_and_compete_only_for_its_
         .await
         .unwrap();
     let (mut accepted, _) = listener.accept().await.unwrap();
-    peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x20\x00\x00\x00")
+    peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x21\x11\x00\x0c\0\0\0\0\0\0\0\0\0\0\0\0")
         .await
         .unwrap();
     let other_front = "192.0.2.9:1234".parse().unwrap();
@@ -468,7 +482,7 @@ async fn silent_connections_are_charged_at_the_address_and_compete_only_for_its_
         .await
         .unwrap();
     let (mut accepted, _) = listener.accept().await.unwrap();
-    peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x20\x00\x00\x00")
+    peer.write_all(b"\r\n\r\n\0\r\nQUIT\n\x21\x11\x00\x0c\0\0\0\0\0\0\0\0\0\0\0\0")
         .await
         .unwrap();
     let start = Instant::now();

@@ -26,6 +26,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
+pub(crate) use tunnel::transport;
 
 pub(crate) fn handshake_timeout() -> std::time::Duration {
     timing().handshake_timeout
