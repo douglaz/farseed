@@ -60,9 +60,14 @@ await withBundleLab('m10-restore', async lab => {
   const relayHost = new URL(relay.url).host;
   const text = selector => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
   const shown = selector => page.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.checkVisibility())`);
-  const cards = () => page.evaluate(`Object.fromEntries([...document.querySelectorAll('#m2-home-machines [data-machine-name]')].map(card =>
-    [card.dataset.machineName, {health: card.querySelector('.pill').textContent, reach: card.querySelector('[data-server-reach]')?.textContent,
-      tools: card.querySelector('[data-server-tools]')?.textContent}]))`);
+  // Home refreshes each status by itself after an unlock, so read the cards once that has ended.
+  const cards = async () => {
+    await wait(`![...document.querySelectorAll('#m2-home-machines .pill')].some(pill => pill.textContent === 'Checking…')`,
+      'A server kept Checking…');
+    return page.evaluate(`Object.fromEntries([...document.querySelectorAll('#m2-home-machines [data-machine-name]')].map(card =>
+      [card.dataset.machineName, {health: card.querySelector('.pill').textContent, reach: card.querySelector('[data-server-reach]')?.textContent,
+        tools: card.querySelector('[data-server-tools]')?.textContent}]))`);
+  };
   // The vault's files in this browser, or the name of the error that says there are none.
   const storeFiles = () => page.evaluate(`(async () => {
     try {

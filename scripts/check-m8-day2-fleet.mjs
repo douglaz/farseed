@@ -58,9 +58,14 @@ await withBundleLab('m8-day2-fleet', async lab => {
   const read = (machine, path) => machine.inside(['cat', path]) + '\n';
 
   // Each server's card on the home screen: {name: {health, reach, tools, work}}.
-  const cards = () => page.evaluate(`Object.fromEntries([...document.querySelectorAll('#m2-home-machines [data-machine-name]')].map(card =>
-    [card.dataset.machineName, {health: card.querySelector('.pill').textContent, reach: card.querySelector('[data-server-reach]')?.textContent,
-      tools: card.querySelector('[data-server-tools]')?.textContent, work: card.querySelector('[data-server-work]')?.textContent}]))`);
+  // Home refreshes each status by itself after an unlock, so read the cards once that has ended.
+  const cards = async () => {
+    await wait(`![...document.querySelectorAll('#m2-home-machines .pill')].some(pill => pill.textContent === 'Checking…')`,
+      'A server kept Checking…');
+    return page.evaluate(`Object.fromEntries([...document.querySelectorAll('#m2-home-machines [data-machine-name]')].map(card =>
+      [card.dataset.machineName, {health: card.querySelector('.pill').textContent, reach: card.querySelector('[data-server-reach]')?.textContent,
+        tools: card.querySelector('[data-server-tools]')?.textContent, work: card.querySelector('[data-server-work]')?.textContent}]))`);
+  };
   const card = name => `#m2-home-machines [data-machine-name="${name}"]`;
   const healthy = {health: 'Healthy', tools: '5 AI tools verified · Hermes is the default assistant'};
   async function openServer(name) {
