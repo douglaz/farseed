@@ -27,6 +27,7 @@ const safety = {name: '20261223T020000Z-5afe5afe', created_utc: '2026-12-23T02:0
   verified: true, before_rollback: true};
 const fixtures = {
   point, newer, older, safety, delivered,
+  vaultViews: process.env.ROLLBACK_VIEWS && JSON.parse(await readFile(process.env.ROLLBACK_VIEWS, 'utf8')),
   hermesGoal: live.guidedBundleGoal('bundle', ['hermes'], '', {restorePoint: point}),
   newerGoal: live.guidedBundleGoal('bundle', ['hermes', 'claude-code', 'codex'], '', {restorePoint: newer}),
   guidedGoal: live.guidedBundleGoal('bundle', ['hermes', 'claude-code', 'codex'], '', {restorePoint: point}),
@@ -166,6 +167,41 @@ function recipeControls(mod) {
     assert.equal(result?.state, state, JSON.stringify([view, request]));
     for (const word of words) assert.ok(result.text.includes(word), result.text);
     if (state === 'unknown') assert.doesNotMatch(result.text, /failed|could not be put back/);
+  }
+  // Result × live request × vault view. An absent view supplies no history. A stale
+  // success cannot vouch for the server. Refusal, cancellation and holding change no files.
+  const lost = 'The rollback’s result is unknown. Check the server’s health, then roll back again if needed.';
+  const interruptedText = 'A rollback was interrupted before it finished. Finish it to leave the server in a known state.';
+  const failedText = 'The rollback finished incomplete. These checks failed: hermes config check. npm could not reinstall @openai/codex@0.46.0.';
+  const history = [
+    ['verified', ok, 'Rolled back · verified', 'The saved files are back, the services are in their saved state and the tools’ checks pass.'],
+    ['partial', ran('partial', {npm: missing}), 'Rollback partial', 'The saved files and services are back and checked, but npm could not reinstall @openai/codex@0.46.0.'],
+    ...[true, false].map(reverted => [reverted ? 'reverted' : 'failed revert',
+      ran('incomplete', {checks, npm: missing, verdict: {kind: 'incomplete', reverted}}), 'Rollback incomplete',
+      failedText + (reverted ? ' The server was put back as it was before the rollback.' : ' The server could not be put back as it was. Use Fix a problem.')]),
+    ['unknown', ran(null), 'Rollback result unknown', lost],
+  ];
+  const requests = [
+    ['none'], ['held', 'Rollback held', 'Held — sends when you are back online.'],
+    ['pending', 'Rolling back…', 'Checking what the last step did on the server…'],
+    ['refused', 'Rollback refused', 'The server refused the rollback, so it did not run.'],
+    ['not_run', 'Rollback not started', 'The rollback did not run.'],
+  ];
+  for (const [kind, record, label, text] of history) for (const [state, heading, reason] of requests) {
+    for (const mode of ['none', 'cached', 'fresh', 'failed', 'interrupted']) {
+      const marker = mode === 'interrupted';
+      const view = mode === 'none' ? undefined : {...record, interrupted: marker && {point: older.name, safety: safety.name}};
+      const request = heading && {state, point: point.name};
+      const result = rollbackState(view, request, marker || mode === 'fresh');
+      const historyText = marker ? text.replace(' Use Fix a problem.', '').replace(' Check the server’s health, then roll back again if needed.', '') : text;
+      const expected = !heading && !marker
+        ? !view ? undefined : kind === 'verified' && mode !== 'fresh' ? ['Rollback result unknown', lost] : [label, text]
+        : [heading ?? 'Rollback interrupted', [reason, marker && state !== 'pending' && interruptedText,
+          view && kind !== 'verified' && state !== 'pending' && 'Last recorded result — ' + historyText].filter(Boolean).join(' ')];
+      const row = [kind, state, mode].join(' / ');
+      if (process.env.ROLLBACK_TABLE && mod === live) console.log(row, JSON.stringify(expected ?? null));
+      assert.deepEqual(result && [result.label, result.text], expected, row);
+    }
   }
   const means = rollbackScopeText(restorePointScope(['hermes'])).verifiedMeans;
   assert.match(means, /the required checks passed: those that are not advisory and passed when the point was saved\. Other checks can still fail\./);
@@ -639,6 +675,120 @@ const pageControls = {
 
   // The one-tap card, the restore point card and the server summary each show the one state of a
   // server's latest rollback, in every case.
+  'state-vault-replay'(kit) {
+    const [before, after] = fixtures.vaultViews;
+    const report = kit.base({tasks: [kit.task('1', {goal: fixtures.manualGoal, verdict: fixtures.delivered,
+      ...kit.service(true), completed: kit.passing()})]});
+    kit.openServer(report, before);
+    kit.check(kit.cardPill() === 'Rollback result unknown', 'the actual shortened report still warns');
+    kit.send({...report, journal_position: after.position});
+    kit.answer(kit.ask('view'), {view: after});
+    const line = kit.q('#m11-points-state');
+    kit.check(!kit.card() && kit.visible(line) && line.textContent.includes('on this server') &&
+      kit.q('#m2-machine-live').textContent === 'Healthy', 'the journaled repair answers both cards: ' + line.textContent);
+  },
+  'state-interrupted'(kit) {
+    const {openServer, base, points, journal, restored, check, q, card, trigger, visible} = kit;
+    const {point, safety} = fixtures;
+    const failed = restored(point.name, 'incomplete', {verdict: {kind: 'incomplete', reverted: false},
+      npm: [{package: 'openclaw', version: '1.2.3', installed: false}]});
+    openServer(base(), points([point, safety], {...journal(failed), interrupted: {point: point.name, safety: safety.name}}));
+    for (const node of [card(), q('#m11-points-state')]) {
+      for (const text of ['Rollback interrupted', 'hermes config check', 'openclaw@1.2.3', 'could not be put back']) {
+        check(visible(node) && node.textContent.includes(text), 'interrupted card omits ' + text);
+      }
+    }
+    check(trigger()?.textContent === 'Finish interrupted rollback' && !trigger().disabled && visible(q('#m11-points-finish')), 'finish on both cards');
+  },
+  'state-refused-undo'(kit) {
+    const {openServer, base, points, journal, restored, answer, ask, q, health, visible, check, cardPill} = kit;
+    const {point, older, safety} = fixtures;
+    const view = points([point, older, safety], journal(restored(older.name, 'verified')));
+    openServer(base(), view);
+    q(`[data-rollback="${point.name}"]`).click();
+    answer(ask('preview'), {approval: ['Restore'], step: {kind: 'restore', name: point.name}});
+    q('#m11-approve-yes').click();
+    health();
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}}, view: {...view, position: 4}});
+    q('#m11-approve-no').click();
+    const undo = q('#m11-points-undo');
+    check(cardPill() === 'Rollback refused' && visible(undo) && !undo.disabled, 'a refused retry hides Undo');
+    undo.click();
+    check(ask('preview').ask.want.name === safety.name, 'Undo targets the verified safety point');
+  },
+  'state-stale-healthy'(kit) {
+    const {base, task, service, passing, openServer, points, send, q, ask, answer, check, listed, toHome} = kit;
+    const report = base({tasks: [task('1', {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...service(true), completed: passing()})]});
+    openServer(report, points([]));
+    const status = () => q('#m2-machine-live').textContent;
+    check(status() === 'Healthy', 'healthy control');
+    send({...report, journal_position: 5});
+    const stale = status();
+    answer(ask('view'), {error: 'Read failed.'});
+    const failed = status();
+    toHome();
+    check([stale, failed, listed()].every(text => text === 'Checking…'), `cached, failed, list: ${stale}, ${failed}, ${listed()}`);
+  },
+  'state-late-recovery'(kit) {
+    const {base, openServer, points, send, tick, health, ask, answer, check, cardPill} = kit;
+    const unsettled = name => points([], {unsettled: 'Restore ' + name + '.'});
+    const report = base();
+    openServer(report, unsettled(fixtures.older.name));
+    tick(30000);
+    health();
+    const recovery = ask('recover');
+    const refusal = points([]);
+    send({...report, held: [{id: '1', kind: 'step', machine: 'box-a'}]});
+    send(report);
+    answer(ask('view'), {view: unsettled(fixtures.point.name)});
+    answer(recovery, {settled: 'done', outcome: {kind: 'refused', reason: {kind: 'no_point'}}, view: refusal});
+    check(cardPill() === 'Rolling back…' && kit.card().textContent.includes(fixtures.point.name), 'late recovery says ' + cardPill());
+  },
+  'state-offline'(kit) {
+    const {q, base, failedRun, openServer, points, trigger, answer, ask, send, posted, cardPill, check, journal, restored} = kit;
+    const {point, safety} = fixtures;
+    const report = base({tasks: [failedRun('1')]});
+    const held = {...report, held: [{id: '1', kind: 'step', machine: 'box-a', rollback: point.name}]};
+    const online = value => Object.defineProperty(navigator, 'onLine', {configurable: true, value});
+    openServer(report, points([point]));
+    const wrong = [];
+    const expect = text => { if (cardPill() !== text || q('#m11-points-state .pill')?.textContent !== text) wrong.push([text, cardPill()]); };
+    for (const action of ['cancel', 'refused', 'sent']) {
+      const cancel = action === 'cancel';
+      online(false);
+      trigger().click();
+      answer(ask('preview'), {approval: ['Restore'], step: {kind: 'restore', name: point.name}});
+      q('#m11-approve-yes').click();
+      check(posted().at(-1).held?.ask.kind === 'hold', 'held instead of sent');
+      send(held);
+      if (cancel) {
+        send({...base(), state: 'locked'});
+        openServer(held, points([point]));
+      }
+      q('#m11-points-refresh').click();
+      kit.health();
+      answer(ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([point])});
+      expect('Rollback held');
+      if (cancel) q('#m12-held button').click();
+      else { online(true); dispatchEvent(new Event('online')); }
+      check(posted().some(m => m.held?.ask.kind === (cancel ? 'cancel' : 'release')), 'held action posted');
+      if (!cancel) expect('Rolling back…');
+      send(report);
+      // Release returns only a report. A refusal leaves the prior journal result unchanged.
+      answer(ask('view'), {view: points([point], action === 'sent' ? {unsettled: 'Restore ' + point.name + '.'} : {})});
+      if (action !== 'sent') {
+        if (cardPill() !== 'Action recommended' || q('#m11-points-state').textContent.includes('Held')) wrong.push([action, cardPill()]);
+      } else {
+        expect('Rolling back…');
+        kit.tick(31000);
+        kit.health();
+        const outcome = restored(point.name, 'verified');
+        answer(ask('recover'), {settled: 'done', outcome, view: points([safety, point], journal(outcome))});
+        expect('Rolled back · verified');
+      }
+    }
+    check(!wrong.length, JSON.stringify(wrong));
+  },
   'state-one-tap-card'(kit) {
     kit.eachRollback(expected => kit.misread(kit.cardPill(), kit.card()?.textContent ?? '', expected));
   },
@@ -1157,6 +1307,8 @@ const pageControls = {
 };
 
 // Controls run in both themes; the rest in dark only.
+// Supply the same ROLLBACK_VIEWS file to the native replay test and this offline run.
+if (!fixtures.vaultViews) delete pageControls['state-vault-replay'];
 const bothThemes = new Set(['standard-install-guided', 'start-end-flow']);
 
 async function runPageControls({names = Object.keys(pageControls), sources, each = false} = {}) {
@@ -1263,7 +1415,7 @@ const pageMutations = {
   'saved-warning': ['servers-list-after-lock', 'warning: savedWarning(entry)', 'warning: undefined'],
   'list-view': ['servers-list-after-lock', "['home', 'machine-detail'].includes(screen) && !waiting() ? targets()", 'false ? targets()'],
   'list-retry': ['servers-list-after-lock', "viewMissing.has(name) && !pointsAsked(name));", "false);"],
-  'first-paint': ['servers-list-after-lock', "status[0] === 'Healthy' && !points.has(name) ? ['Checking…', 'rec'] : status", 'status'],
+  'first-paint': ['servers-list-after-lock', "status[0] === 'Healthy' && !freshPoints(name) ? ['Checking…', 'rec'] : status", 'status'],
   'switcher-retry': ['switcher-waits-for-view', "(view === 'home' || name !== machine) && viewMissing", "view === 'home' && viewMissing"],
   'new-work': ['servers-list-after-lock', '(!points.has(name) || stale(name))', '!points.has(name)'],
   'scheduled-view': ['pending-stale-listing', 'const reread = viewMissing.has(machine);', 'const reread = false;'],

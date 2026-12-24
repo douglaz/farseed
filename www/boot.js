@@ -530,8 +530,8 @@ const renderHeld = items => {
   heldItems = Array.isArray(items) ? items.filter(item => typeof item?.id === 'string') : [];
   for (const item of before) {
     if (heldItems.some(held => held.id === item.id)) continue;
-    heldReleasing.delete(item.id);
-    if (item.kind === 'step') workspace.heldSettled(item.machine);
+    const released = heldReleasing.delete(item.id);
+    if (item.kind === 'step') workspace.heldSettled(item.machine, released && item.rollback);
   }
   const list = document.getElementById('m12-held');
   list.hidden = !heldItems.length;
@@ -5231,6 +5231,7 @@ $('poc-target-form').addEventListener('submit', event => {
   workspace.connect();
 });
 const workspace = createWorkspace({
+  heldReleasing,
   refresh: () => render(taskDetailsStore ?? {state: 'starting'}, true),
   newestFirst: newerTaskFirst,
   checksPassed: deliveryTaskChecksPassed,
@@ -5612,7 +5613,7 @@ document.addEventListener('resume', () => {
 addEventListener('pagehide', lock);
 addEventListener('online', updateTaskPresence);
 addEventListener('offline', updateTaskPresence);
-addEventListener('online', () => { renderOffline(); releaseHeld(); });
+addEventListener('online', () => { renderOffline(); releaseHeld(); workspace.render(); });
 addEventListener('offline', () => { renderOffline(); heldReleasing.clear(); });
 renderOffline();
 addEventListener('pageshow', (event) => {
