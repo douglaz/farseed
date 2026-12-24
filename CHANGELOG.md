@@ -80,6 +80,9 @@ what an earlier 1.x build wrote.
 
 ### Changed
 
+- The Control center uses the standard NixOS cache and pinned upstream packages. A new pruned Bitcoin
+  node checks for 30 GiB of free space and syncs directly from peers. First sync can take many hours
+  or days. Balance and Lightning readiness checks wait for a current chain tip.
 - A rented server is held to the complete set of host keys its provider published, one each of Ed25519,
   RSA and ECDSA, and may answer with its Ed25519 or its ECDSA P-256 key. Until the provider publishes the
   whole set nothing contacts the server, and a key published later is recorded and never accepted in

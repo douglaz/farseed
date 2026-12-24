@@ -22,6 +22,26 @@ and has not been proven there is under "macOS" below. The install checks run on 
 Arch in throwaway containers and on Docker Compose over loopback
 (`scripts/check-m14-release.mjs`). The project's verification for this release is from that lab.
 
+## Control center and Bitcoin
+
+The Control center installs on a NixOS machine that you bring, using the standard NixOS binary cache
+and pinned upstream packages. Servers rented in the app run Debian, Ubuntu or Arch. Setup requires at
+least 12 GiB of free disk space and 3,914 MiB of usable RAM, which is what a 4 GiB test VM had after
+kernel reservations. That VM built the whole system. Switching to it and the interactive setup have
+not been tested on a machine that small. The first build may need to compile packages.
+
+A new pruned Bitcoin node needs **30 GiB free** on the filesystem that will hold its data. At block
+978514, the chain state occupied 14,144,122,651 bytes and the block index occupied 135,927,090 bytes.
+Allowing 2,000 MiB (2,097,152,000 bytes) for pruned block and undo files gives a total of 16,377,201,741
+bytes, about 15.25 GiB. The 30 GiB floor leaves room for growth, database compaction and other
+services on that filesystem. An existing chain database can restart below the floor.
+
+Core starts pruned and downloads and validates the chain from Bitcoin peers. First sync can take
+many hours or days. Its duration on a small server has yet to be measured. You can come back and
+ask for progress. A current node has finished initial sync, has as many blocks as headers, has at
+least one peer and has a latest block less than two hours old. The balance and Lightning recipes
+check those conditions before reporting a result.
+
 ## Release files
 
 Download the files for your host from the `v1.0.0` release page.

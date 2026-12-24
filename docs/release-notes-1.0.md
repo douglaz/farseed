@@ -34,8 +34,9 @@ Install Farseed `1.0.0` with `docs/install.md`. You build the images and serve t
 ## Security rulings
 
 The table covers P0 and P1 items open at the release base (`main` with M13, `5d9f665`) and open
-items from candidate maintenance. "Fixed" items are closed. "Accepted" items stay open with the
-limit stated, including checks accepted for local verification with a prerequisite for publication.
+items from candidate maintenance, along with the Control center release checks. "Fixed" items are
+closed. "Accepted" items stay open with the limit stated, including checks accepted for local
+verification with a prerequisite for publication.
 
 | Item | Rating | Ruling | Reason |
 | --- | --- | --- | --- |
@@ -85,7 +86,9 @@ limit stated, including checks accepted for local verification with a prerequisi
 | twr-7yzlb | P1 | Fixed | After an interruption the page checks saved work before it goes on. It now says so on every screen; before, only the setup screen did, so the AI connection screen waited without a reason. |
 | twr-3opwk | P1 | Accepted, with the limit stated | When you come back to the AI connection or chat screen, it does not mention an open work session that is paused, holding its key, expired or ended (`STA-23`, `CNF-116`). Limit: open that server's setup screen, or reload the page, to see the session's state and its reason. |
 | twr-idsmo | P1 | Fixed | A completed rental no longer blocks later purchases when its connection changes. A purchase checks that the server is still the one it handed over by its durable identity, not by comparing its address, relay and host key with the handover. A rental also cannot be paired again now, and one that an earlier build paired again is reached where it was rented. |
-| twr-6e463 | P1 | Accepted, with the limit stated | A new Bitcoin node cannot start until its recipe can read the snapshot list at `lnvps.poc.asf0.org`, because Bitcoin Core waits for the copy that list names. One lookup on 2026-12-23 did not resolve that address; whether a rental fails the same way has not been reproduced yet. Limit: a new node may not start while the list cannot be read. The watch-only wallet and Lightning recipes need that node, so on a new machine they can be blocked too. A node that already completed its snapshot is not affected, and the recipe for a stronger model does not need the node. To be settled before the next release. |
+| twr-6e463 | P1 | Fixed | A new pruned Bitcoin node checks for 30 GiB free, then starts from Bitcoin peers. A VM verified startup, low-space refusal and existing data preservation. First sync can take many hours or days. Its duration on a small server has yet to be measured. Balance and Lightning readiness require a current chain tip. |
+| twr-z789o | P2 | Fixed | New Control center installs use the standard NixOS binary cache and pinned upstream packages. The retired cache and its check are gone. |
+| twr-aaphc | P1 | Open | A 1 GiB VM without swap ran out of memory during evaluation. The 2 GiB build timed out compiling the Hermes dashboard. Setup checks for 3,914 MiB usable RAM and 12 GiB free disk. A 4 GiB VM built the system. Switching to it and the interactive setup on a NixOS machine that small still need verification. |
 | twr-8ynem | P1 | Accepted for local verification only | Traefik can log the visitor address, request hostname and time when a request misses the relay TCP route and reaches its HTTP fallback. A matched route with the relay down also logs the backend dial failure and time, without a visitor or hostname. Publisher admission requires evidence that the operated ingress and collectors satisfy OPR-5, including unmatched requests on ports 80 and 443. |
 
 Two P0 items are open: `twr-t1rrv`, in a provider path Farseed cannot reach, and `twr-oqhad`, a
@@ -112,6 +115,8 @@ remaining case of a key-list check that 1.0.0 did not have at all.
 - **Renting a server (preview).** Provider-side repeats and renewal as in the table; returned
   provider credit cannot be used from the app. There is no renew or delete in the app: a rented
   server runs until its paid period ends, and Remove only takes it off this browser's list.
+- **Control center rebuild.** After a server reboots during a rebuild, Wait can keep waiting for the
+  result of a rebuild that has stopped (`twr-m1zi3`).
 - **Report size.** Each report grows by about 750 bytes per server ever saved.
 - **Third-party advisories.** Eleven advisories from the previous build are resolved by library
   updates. The scan still lists two that need a breaking library version to remove:
