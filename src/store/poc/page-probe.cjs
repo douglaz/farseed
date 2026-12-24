@@ -60,6 +60,7 @@ const source = fs.readFileSync('www/boot.js', 'utf8');
 const prefix = source.slice(0, source.indexOf('\nlet worker;'));
 const messages = [];
 const context = { document, payload, messages, AbortController, URL, TextEncoder, performance,
+  addEventListener() {},
   Worker: class { postMessage(value) { messages.push(value); } },
   // This fixture calls the individual renderers. Browser tests exercise mutation delivery.
   MutationObserver: class { observe() {} },
