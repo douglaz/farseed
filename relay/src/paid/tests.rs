@@ -347,35 +347,61 @@ async fn a_slow_sweep_does_not_serialize_checkout_or_buyer_status() {
 }
 
 #[tokio::test]
-async fn an_uncertain_invoice_is_never_reissued_after_restart() {
-    struct Lost;
-    impl Invoices for Lost {
+async fn interrupted_checkout_reuses_the_key_in_memory_and_after_restart() {
+    use futures_util::FutureExt;
+    struct Interrupted(AtomicUsize);
+    impl Invoices for Interrupted {
         async fn verify(&self) -> Result<(), InvoiceError> {
             Ok(())
         }
         async fn issue(&self, _: u64) -> Result<(String, String), InvoiceError> {
-            Err(InvoiceError::Unavailable)
+            match self.0.fetch_add(1, Ordering::Relaxed) {
+                0 => std::future::pending().await,
+                1 => Err(InvoiceError::Unavailable),
+                _ => Ok(("hash".into(), "invoice".into())),
+            }
         }
         async fn settlement(&self, _: &str, _: u64, _: &str) -> Result<Option<u64>, InvoiceError> {
-            panic!("an unconfirmed invoice is not eligible for settlement")
+            Ok(None)
         }
     }
     let cfg = fixture();
     let key = auth::Secret::generate().public_hex();
+    let relay = Paid::load(&cfg, Interrupted(AtomicUsize::new(0))).unwrap();
+    relay.reconcile_once().await.unwrap();
     {
-        let relay = Paid::load(&cfg, Lost).unwrap();
-        relay.reconcile_once().await.unwrap();
+        let request = relay.purchase(&key, true, VISITOR);
+        tokio::pin!(request);
+        assert!(request.as_mut().now_or_never().is_none());
         assert_eq!(
-            relay.purchase(&key, true, VISITOR).await.unwrap().1["reason"],
-            "invoice-unconfirmed"
+            relay.purchase(&key, true, VISITOR).await.unwrap().1["status"],
+            "unavailable"
         );
+        assert_eq!(relay.invoices.0.load(Ordering::Relaxed), 1);
     }
+    assert_eq!(
+        relay.purchase(&key, true, VISITOR).await.unwrap().1["status"],
+        "unavailable"
+    );
+    assert_eq!(relay.invoices.0.load(Ordering::Relaxed), 2);
+    relay.reconcile_once().await.unwrap();
+    let path = cfg.state_dir.join("passes.json.new");
+    std::fs::create_dir(&path).unwrap();
+    assert!(relay.purchase(&key, true, VISITOR).await.is_err());
+    std::fs::remove_dir(path).unwrap();
+    drop(relay);
     let relay = Paid::load(&cfg, Lab::default()).unwrap();
     relay.reconcile_once().await.unwrap();
     assert_eq!(
-        relay.purchase(&key, true, VISITOR).await.unwrap().1["reason"],
-        "invoice-unconfirmed"
+        relay.purchase(&key, false, VISITOR).await.unwrap().1["status"],
+        "none"
     );
+    let quote = relay.purchase(&key, true, VISITOR).await.unwrap();
+    assert_eq!(quote.0, 402);
+    drop(relay);
+    let relay = Paid::load(&cfg, Lab::default()).unwrap();
+    relay.reconcile_once().await.unwrap();
+    assert_eq!(relay.purchase(&key, true, VISITOR).await.unwrap(), quote);
     assert_eq!(relay.invoices.1.load(Ordering::Relaxed), 0);
 }
 

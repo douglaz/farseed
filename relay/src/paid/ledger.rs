@@ -232,7 +232,6 @@ mod tests {
                     hosts: BTreeSet::from([destination.into()]),
                     pending: None,
                     bound_invoice: None,
-                    purchase_started: false,
                 })
             })
             .unwrap();

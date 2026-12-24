@@ -100,7 +100,19 @@ struct Invoice {
     sats: u64,
     length: u64,
 }
-#[derive(Clone, Serialize, Deserialize)]
+impl Invoice {
+    fn expired(&self) -> bool {
+        let network = if self.invoice.starts_with("lnbcrt") {
+            "lnbcrt"
+        } else {
+            "lnbc"
+        };
+        crate::bolt11::terms(&self.invoice, &self.hash, network).is_some_and(|t| {
+            t.expires <= auth::now() && self.sats.checked_mul(1000) == Some(t.amount_millisats)
+        })
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pass {
     expires: u64,
@@ -109,8 +121,6 @@ struct Pass {
     pending: Option<Invoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bound_invoice: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    purchase_started: bool,
 }
 impl Pass {
     fn invoice_hash(&self) -> Option<&str> {
@@ -124,7 +134,8 @@ type Book = HashMap<String, Pass>;
 struct State {
     book: Book,
     durable: bool,
-    issuing: usize,
+    issuing: BTreeSet<String>,
+    missing: BTreeSet<String>,
     blocked: BTreeSet<String>,
     pace: Pace,
     changes: watch::Sender<()>,
@@ -137,7 +148,7 @@ impl State {
         let p = self
             .book
             .get(key)
-            .filter(|p| p.pending.is_none() && !p.purchase_started && !p.revoked && now < p.expires)
+            .filter(|p| p.pending.is_none() && !p.revoked && now < p.expires)
             .ok_or(Refusal::Pass)?;
         if self.blocked.contains(host) {
             return Err(Refusal::Address);
@@ -156,11 +167,11 @@ enum NodeState {
     WrongNode,
 }
 
-struct Issuing<'a>(&'a Mutex<State>);
+struct Issuing<'a>(&'a Mutex<State>, &'a str);
 
 impl Drop for Issuing<'_> {
     fn drop(&mut self) {
-        self.0.lock().unwrap().issuing -= 1;
+        self.0.lock().unwrap().issuing.remove(self.1);
     }
 }
 
@@ -195,25 +206,21 @@ impl<B: Invoices> Paid<B> {
         } else {
             HashMap::new()
         };
-        let block_file = dir.join("blocked.json");
-        let blocked: BTreeSet<String> = if block_file.try_exists().map_err(|_| ())? {
-            serde_json::from_reader(crate::config::owner_only(&block_file).map_err(|_| ())?)
-                .map_err(|_| ())?
-        } else {
-            BTreeSet::new()
+        let read = |name: &str| {
+            let path = dir.join(name);
+            if !path.try_exists().map_err(|_| ())? {
+                return Ok(BTreeSet::new());
+            }
+            serde_json::from_reader(crate::config::owner_only(&path).map_err(|_| ())?)
+                .map_err(|_| ())
         };
+        let blocked: BTreeSet<String> = read("blocked.json")?;
         if blocked.iter().any(|host| !policy::canonical(host)) {
             return Err(());
         }
         let mut invoices_seen = BTreeSet::new();
         for (key, p) in &book {
             if crate::config::public_key(key).is_err()
-                || (p.purchase_started
-                    && (p.pending.is_some()
-                        || p.bound_invoice.is_some()
-                        || p.expires != 0
-                        || p.revoked
-                        || !p.hosts.is_empty()))
                 || p.hosts.len() > timing().max_destinations
                 || p.hosts.iter().any(|h| !policy::canonical(h))
                 || p.invoice_hash()
@@ -228,7 +235,8 @@ impl<B: Invoices> Paid<B> {
             state: Mutex::new(State {
                 book,
                 durable: true,
-                issuing: 0,
+                issuing: BTreeSet::new(),
+                missing: read("missing.json")?,
                 blocked,
                 pace: Pace::new(restart),
                 changes: watch::channel(()).0,
@@ -282,11 +290,12 @@ impl<B: Invoices> Paid<B> {
             let state = self.state.lock().unwrap();
             self.node.send_modify(|(node, revision)| {
                 if *node != NodeState::WrongNode {
-                    *revision = revision.wrapping_add(1);
                     *node = match err {
                         InvoiceError::WrongNode => NodeState::WrongNode,
                         InvoiceError::Unavailable => NodeState::Unavailable,
+                        _ => return,
                     };
+                    *revision = revision.wrapping_add(1);
                 }
             });
             if err == InvoiceError::WrongNode {
@@ -321,26 +330,19 @@ impl<B: Invoices> Paid<B> {
                 .filter_map(|(key, pass)| Some((key.clone(), pass.pending.as_ref()?.clone())))
                 .collect()
         };
-        let mut complete = true;
         for (key, invoice) in pending {
-            complete &= self.settle(&key, &invoice).await.is_ok();
-            if self.wrong_node() {
+            let _ = self.settle(&key, &invoice).await;
+            if self.node.borrow().1 != revision {
                 return Err(());
             }
         }
-        let mut current = false;
-        self.node.send_if_modified(|(node, version)| {
-            current = complete && *version == revision;
-            let next = if current {
-                NodeState::Ready
-            } else if *version == revision && *node == NodeState::Ready {
-                NodeState::Checking
-            } else {
-                *node
-            };
-            std::mem::replace(node, next) != next
+        // A newer connection or identity failure wins over this sweep.
+        self.node.send_modify(|(node, version)| {
+            if *version == revision {
+                *node = NodeState::Ready;
+            }
         });
-        current.then_some(()).ok_or(())
+        (self.node.borrow().1 == revision).then_some(()).ok_or(())
     }
 
     pub async fn reconcile(&self) {
@@ -374,11 +376,16 @@ impl<B: Invoices> Paid<B> {
     }
 
     async fn settle(&self, key: &str, invoice: &Invoice) -> Result<Pass, ()> {
-        let settlement = self.invoice_result(
-            self.invoices
-                .settlement(&invoice.hash, invoice.sats, &invoice.invoice)
-                .await,
-        )?;
+        let result = self
+            .invoices
+            .settlement(&invoice.hash, invoice.sats, &invoice.invoice)
+            .await;
+        let missing = result == Err(InvoiceError::Missing) && invoice.expired();
+        let settlement = if missing {
+            Some(0)
+        } else {
+            self.invoice_result(result)?
+        };
         let mut state = self.state.lock().unwrap();
         if !state.durable || self.wrong_node() {
             return Err(());
@@ -391,6 +398,14 @@ impl<B: Invoices> Paid<B> {
         }) else {
             return Ok(pass);
         };
+        if missing {
+            // Save only the hash for investigation, even if the key buys again.
+            let mut hashes = state.missing.clone();
+            hashes.insert(invoice.hash.clone());
+            ledger::replace(&self.config.state_dir, "missing.json", &hashes)?;
+            self.directory.sync_all().map_err(|_| ())?;
+            state.missing = hashes;
+        }
         let mut pass = pass;
         pass.pending = None;
         pass.bound_invoice = Some(invoice.hash.clone());
@@ -449,93 +464,72 @@ impl<B: Invoices> Paid<B> {
             return Ok(self.offer());
         }
         let unavailable = |reason| (200, json!({"status":"unavailable","reason":reason}));
-        let book_pass = {
-            let state = self.state.lock().unwrap();
+        let existing = {
+            let mut state = self.state.lock().unwrap();
             if !state.durable {
                 return Err(());
             }
-            state.book.get(key).cloned()
-        };
-        let pass = match book_pass {
-            Some(pass) if pass.purchase_started => return Ok(unavailable("invoice-unconfirmed")),
-            Some(pass) if pass.pending.is_some() => {
-                if self.wrong_node() {
+            let pass = state
+                .book
+                .get(key)
+                .filter(|p| p.revoked || p.pending.is_some() || p.expires != 0)
+                .cloned();
+            if pass.is_none() {
+                if state.issuing.contains(key) {
+                    return Ok(unavailable("payment-check-in-progress"));
+                }
+                if !buy || self.node.borrow().0 != NodeState::Ready {
+                    drop(state);
                     return Ok(self.offer());
                 }
-                match self.settle(key, pass.pending.as_ref().unwrap()).await {
-                    Ok(pass) => pass,
-                    Err(()) => return Ok(unavailable("payment-unavailable")),
+                if state.issuing.len() + state.book.values().filter(|p| p.pending.is_some()).count()
+                    >= timing().max_pending
+                {
+                    return Err(());
                 }
-            }
-            Some(pass) => pass,
-            None if !buy || !self.sales_open() => return Ok(self.offer()),
-            None => {
-                let reservation = {
-                    let mut state = self.state.lock().unwrap();
-                    if !state.durable || self.node.borrow().0 != NodeState::Ready {
-                        return Ok(unavailable("sales-paused"));
-                    }
-                    if state.book.contains_key(key) {
-                        return Ok(unavailable("payment-check-in-progress"));
-                    }
-                    if state.issuing + state.book.values().filter(|p| p.pending.is_some()).count()
-                        >= timing().max_pending
-                    {
-                        return Err(());
-                    }
-                    if !self.limits.purchase(visitor) {
-                        return Ok(unavailable("purchase-limit"));
-                    }
-                    // Commit before AddInvoice. A crash or a lost reply cannot trigger a resend.
-                    let pass = self.commit(
-                        &mut state,
-                        key,
-                        Pass {
-                            hosts: BTreeSet::new(),
-                            expires: 0,
-                            revoked: false,
-                            bound_invoice: None,
-                            pending: None,
-                            purchase_started: true,
-                        },
-                    )?;
-                    state.issuing += 1;
-                    pass
-                };
-                let issuing = Issuing(&self.state);
-                let sats = self.config.price_sat;
-                let Ok((hash, invoice)) = self.invoice_result(self.invoices.issue(sats).await)
-                else {
-                    return Ok(unavailable("invoice-unconfirmed"));
-                };
-                let pass = {
-                    let mut state = self.state.lock().unwrap();
-                    if !state.durable || self.wrong_node() {
-                        return Ok(unavailable("invoice-unconfirmed"));
-                    }
-                    self.commit(
-                        &mut state,
-                        key,
-                        Pass {
-                            purchase_started: false,
-                            pending: Some(Invoice {
-                                operator: self.config.operator.clone(),
-                                hash,
-                                invoice,
-                                sats,
-                                length: self.config.length_secs,
-                            }),
-                            ..reservation
-                        },
-                    )?
-                };
-                drop(issuing);
-                match self.settle(key, pass.pending.as_ref().unwrap()).await {
-                    Ok(pass) => pass,
-                    Err(()) => return Ok(unavailable("payment-unavailable")),
+                if !self.limits.purchase(visitor) {
+                    return Ok(unavailable("purchase-limit"));
                 }
+                state.issuing.insert(key.to_owned());
             }
+            pass
         };
+        let mut pass = if let Some(pass) = existing {
+            pass
+        } else {
+            let _guard = Issuing(&self.state, key);
+            let sats = self.config.price_sat;
+            let Ok((hash, invoice)) = self.invoice_result(self.invoices.issue(sats).await) else {
+                return Ok(unavailable("invoice-unconfirmed"));
+            };
+            let mut state = self.state.lock().unwrap();
+            if !state.durable || self.wrong_node() || state.missing.contains(&hash) {
+                return Err(());
+            }
+            self.commit(
+                &mut state,
+                key,
+                Pass {
+                    pending: Some(Invoice {
+                        operator: self.config.operator.clone(),
+                        hash,
+                        invoice,
+                        sats,
+                        length: self.config.length_secs,
+                    }),
+                    ..Pass::default()
+                },
+            )?
+        };
+        if let Some(invoice) = &pass.pending {
+            if self.wrong_node() {
+                return Ok(self.offer());
+            }
+            let Ok(updated) = self.settle(key, invoice).await else {
+                return Ok(unavailable("payment-unavailable"));
+            };
+            pass = updated;
+        }
         if let Some(i) = &pass.pending {
             return Ok((
                 402,
@@ -556,9 +550,7 @@ impl<B: Invoices> Paid<B> {
     }
     fn revoke(&self, key: &str) -> Result<(), ()> {
         self.update(key, |p, _| {
-            let mut p = p
-                .filter(|p| p.pending.is_none() && !p.purchase_started)
-                .ok_or(())?;
+            let mut p = p.filter(|p| p.pending.is_none()).ok_or(())?;
             p.revoked = true;
             Ok(p)
         })
@@ -586,12 +578,8 @@ impl<B: Invoices> Paid<B> {
                 Ok((200, json!({"status":"revoked"})))
             }
             [_, op, host] if op == "record" => {
-                let active = |p: &Pass| {
-                    !p.revoked
-                        && !p.purchase_started
-                        && p.pending.is_none()
-                        && auth::now() < p.expires
-                };
+                let active =
+                    |p: &Pass| !p.revoked && p.pending.is_none() && auth::now() < p.expires;
                 {
                     let state = self.state.lock().unwrap();
                     let p = state.book.get(&key).filter(|p| active(p)).ok_or(())?;

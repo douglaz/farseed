@@ -91,6 +91,8 @@ const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 pub enum InvoiceError {
     Unavailable,
     WrongNode,
+    Invalid,
+    Missing,
 }
 use InvoiceError::{Unavailable, WrongNode};
 
@@ -138,6 +140,10 @@ struct InvoiceStatus {
     settle_date: i64,
     #[prost(string, tag = "9")]
     payment_request: String,
+    #[prost(int64, tag = "18")]
+    amt_paid: i64,
+    #[prost(int64, tag = "20")]
+    amt_paid_msat: i64,
     #[prost(int64, tag = "19")]
     amt_paid_sat: i64,
     #[prost(int32, tag = "21")]
@@ -233,7 +239,8 @@ impl Lnd {
         &self,
         call: impl AsyncFnOnce(h2::client::SendRequest<Bytes>) -> Result<R, InvoiceError>,
     ) -> Result<R, InvoiceError> {
-        timeout(RPC_TIMEOUT, async {
+        let mut verified = false;
+        let result = timeout(RPC_TIMEOUT, async {
             let tcp = tokio::net::TcpStream::connect(self.address)
                 .await
                 .map_err(|_| Unavailable)?;
@@ -256,6 +263,7 @@ impl Lnd {
                 if identity != self.expected_node_pubkey {
                     return Err(WrongNode);
                 }
+                verified = true;
                 call(sender).await
             };
             tokio::select! {
@@ -265,7 +273,11 @@ impl Lnd {
             }
         })
         .await
-        .map_err(|_| Unavailable)?
+        .unwrap_or(Err(Unavailable));
+        match result {
+            Err(Unavailable) if verified => Err(InvoiceError::Invalid),
+            other => other,
+        }
     }
 
     async fn unary<R: Message + Default>(
@@ -300,9 +312,7 @@ impl Lnd {
             || !single(headers, "content-type")?
                 .is_some_and(|v| v == "application/grpc" || v == "application/grpc+proto")
             || single(headers, "grpc-encoding")?.is_some_and(|v| v != "identity")
-            || ["grpc-status", "grpc-message", "grpc-status-details-bin"]
-                .iter()
-                .any(|name| headers.contains_key(*name))
+            || headers.contains_key("grpc-status-details-bin")
         {
             return Err(Unavailable);
         }
@@ -314,6 +324,25 @@ impl Lnd {
                     .ok_or(Unavailable)
             })
             .transpose()?;
+        let missing = |h: &http::HeaderMap| {
+            Ok::<_, InvoiceError>(
+                method == "LookupInvoice"
+                    && single(h, "grpc-status")?.is_some_and(|v| v == "5")
+                    && single(h, "grpc-message")?.is_none_or(|v| !v.is_empty()),
+            )
+        };
+        if headers.contains_key("grpc-status") || headers.contains_key("grpc-message") {
+            return Err(
+                if missing(headers)?
+                    && response.body().is_end_stream()
+                    && content_length.unwrap_or(0) == 0
+                {
+                    InvoiceError::Missing
+                } else {
+                    Unavailable
+                },
+            );
+        }
         let mut body = response.into_body();
         let mut bytes = Vec::new();
         while let Some(chunk) = body.data().await {
@@ -331,17 +360,23 @@ impl Lnd {
             .await
             .map_err(|_| Unavailable)?
             .ok_or(Unavailable)?;
+        if [
+            "grpc-status-details-bin",
+            "content-type",
+            "content-length",
+            "grpc-encoding",
+        ]
+        .iter()
+        .any(|name| trailers.contains_key(*name))
+            || content_length.is_some_and(|len| len != bytes.len())
+        {
+            return Err(Unavailable);
+        }
+        if bytes.is_empty() && missing(&trailers)? {
+            return Err(InvoiceError::Missing);
+        }
         if single(&trailers, "grpc-status")?.is_none_or(|v| v != "0")
             || single(&trailers, "grpc-message")?.is_some_and(|v| !v.is_empty())
-            || [
-                "grpc-status-details-bin",
-                "content-type",
-                "content-length",
-                "grpc-encoding",
-            ]
-            .iter()
-            .any(|name| trailers.contains_key(*name))
-            || content_length.is_some_and(|len| len != bytes.len())
         {
             return Err(Unavailable);
         }
@@ -413,24 +448,30 @@ impl Invoices for Lnd {
         sats: u64,
         payment: &str,
     ) -> Result<Option<u64>, InvoiceError> {
-        let r_hash = hex::decode(hash).map_err(|_| Unavailable)?;
+        let r_hash = hex::decode(hash).map_err(|_| InvoiceError::Invalid)?;
         if r_hash.len() != 32 {
-            return Err(Unavailable);
+            return Err(InvoiceError::Invalid);
         }
         let v = self
             .checked(async |sender| self.lookup(sender, &r_hash, sats, payment).await)
             .await?;
         match v.state {
             0 | 3 => Ok(None),
-            2 => Ok(Some(0)),
+            2 if v.settle_date == 0
+                && v.amt_paid == 0
+                && v.amt_paid_sat == 0
+                && v.amt_paid_msat == 0 =>
+            {
+                Ok(Some(0))
+            }
             1 if u64::try_from(v.amt_paid_sat).is_ok_and(|paid| paid >= sats) => {
                 u64::try_from(v.settle_date)
                     .ok()
                     .filter(|t| *t > 0 && *t <= auth::now())
                     .map(Some)
-                    .ok_or(Unavailable)
+                    .ok_or(InvoiceError::Invalid)
             }
-            _ => Err(Unavailable),
+            _ => Err(InvoiceError::Invalid),
         }
     }
 }
@@ -479,7 +520,10 @@ mod tests {
             .unwrap();
         let addr = listener.local_addr().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let payment = || "lnbcrt".to_owned() + &"t".repeat(106);
+        // Synthetic BOLT11 for the fixture hash, with expiry in the future.
+        let payment = || {
+            "lnbc50u1rhxk2qqpp5ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxsxqppqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4plskx".to_owned()
+        };
         let fixture_key = |n| {
             hex::encode(
                 k256::SecretKey::from_slice(&[n; 32])
@@ -553,9 +597,25 @@ mod tests {
                                         } else {
                                             payment()
                                         },
-                                        settle_date: auth::now() as i64,
-                                        amt_paid_sat: 5000,
-                                        state: 1,
+                                        settle_date: if matches!(fault, 9 | 11 | 12) {
+                                            0
+                                        } else {
+                                            auth::now() as i64
+                                        },
+                                        amt_paid_sat: if matches!(fault, 8 | 11 | 12) {
+                                            0
+                                        } else {
+                                            5000
+                                        },
+                                        amt_paid_msat: i64::from(fault == 11),
+                                        amt_paid: i64::from(fault == 12),
+                                        state: if fault >= 8 {
+                                            2
+                                        } else if fault == 0 {
+                                            0
+                                        } else {
+                                            1
+                                        },
                                     })
                                 }
                                 _ => panic!("unexpected RPC"),
@@ -569,6 +629,13 @@ mod tests {
                                 headers
                                     .headers_mut()
                                     .append("content-type", "text/plain".parse().unwrap());
+                            }
+                            if lookup && fault == 10 {
+                                headers
+                                    .headers_mut()
+                                    .insert("grpc-status", "5".parse().unwrap());
+                                let _ = reply.send_response(headers, true);
+                                return;
                             }
                             let Ok(mut out) = reply.send_response(headers, false) else {
                                 return;
@@ -593,6 +660,7 @@ mod tests {
             expected_node_pubkey: node_key(&expected_node_pubkey).unwrap(),
             macaroon: "0000".parse().unwrap(),
         };
+        fault.store(7, Ordering::Relaxed);
         let (hash, quote) = client.issue(5000).await.unwrap();
         assert!(
             client
@@ -631,15 +699,82 @@ mod tests {
             fault.store(invalid, Ordering::Relaxed);
             assert_eq!(
                 client.settlement(&hash, 5000, &quote).await,
-                Err(Unavailable)
+                Err(InvoiceError::Invalid)
             );
         }
         for invalid in [5, 6] {
             fault.store(invalid, Ordering::Relaxed);
-            assert_eq!(client.issue(5000).await, Err(Unavailable));
+            assert_eq!(client.issue(5000).await, Err(InvoiceError::Invalid));
         }
         fault.store(7, Ordering::Relaxed);
         assert_eq!(client.verify().await, Ok(()));
+        use crate::paid::{Paid, tests::fixture};
+        let mut cfg = fixture();
+        cfg.price_sat = 5000;
+        fault.store(0, Ordering::Relaxed);
+        let paid = Paid::load(&cfg, client).unwrap();
+        paid.reconcile_once().await.unwrap();
+        let key = crate::auth::Secret::generate().public_hex();
+        assert_eq!(
+            paid.purchase(&key, true, std::net::Ipv4Addr::LOCALHOST.into())
+                .await
+                .unwrap()
+                .0,
+            402
+        );
+        for mode in [10, 8, 9, 11, 12] {
+            fault.store(mode, Ordering::Relaxed);
+            let reply = paid
+                .purchase(&key, true, std::net::Ipv4Addr::LOCALHOST.into())
+                .await
+                .unwrap();
+            assert_eq!(reply.1["status"], "unavailable", "fault {mode}");
+            paid.reconcile_once().await.unwrap();
+            assert!(paid.sales_open());
+            assert!(paid.state.lock().unwrap().book[&key].pending.is_some());
+        }
+        fault.store(7, Ordering::Relaxed);
+        paid.reconcile_once().await.unwrap();
+        assert!(paid.state.lock().unwrap().book[&key].expires > auth::now());
+        // Only an explicit absence after expiry frees the key. A malformed
+        // response after expiry still leaves the invoice pending.
+        let lost = crate::auth::Secret::generate().public_hex();
+        let expired = "lnbc50u1qae4jsqpp5ehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxsxqppqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq8u09ej";
+        let cfg2 = fixture();
+        let paid = Paid::load(&cfg2, paid.invoices).unwrap();
+        paid.update(&lost, |_, _| {
+            Ok(super::super::Pass {
+                pending: Some(super::super::Invoice {
+                    operator: cfg.operator.clone(),
+                    hash: hash.clone(),
+                    invoice: expired.into(),
+                    sats: 5000,
+                    length: cfg.length_secs,
+                }),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        fault.store(3, Ordering::Relaxed);
+        paid.reconcile_once().await.unwrap();
+        assert!(paid.state.lock().unwrap().book[&lost].pending.is_some());
+        fault.store(10, Ordering::Relaxed);
+        paid.reconcile_once().await.unwrap();
+        drop(paid);
+        let relay = Paid::load(&cfg2, super::super::tests::Lab::default()).unwrap();
+        relay.reconcile_once().await.unwrap();
+        assert_eq!(
+            relay.state.lock().unwrap().missing,
+            std::collections::BTreeSet::from([hash])
+        );
+        assert_eq!(
+            relay
+                .purchase(&lost, true, std::net::Ipv4Addr::LOCALHOST.into())
+                .await
+                .unwrap()
+                .0,
+            402
+        );
         service.abort();
     }
 }

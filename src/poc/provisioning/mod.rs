@@ -739,10 +739,7 @@ pub struct BillingTerms {
     pub time: u64,
 }
 
-pub(crate) struct LightningInvoiceTerms {
-    pub amount_millisats: u64,
-    pub expires: u64,
-}
+use crate::bolt11::LightningInvoiceTerms;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser;

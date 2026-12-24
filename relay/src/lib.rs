@@ -3,6 +3,8 @@
 
 pub mod agent;
 pub mod auth;
+#[path = "../../src/bolt11.rs"]
+mod bolt11;
 pub mod config;
 pub mod net;
 mod paid;

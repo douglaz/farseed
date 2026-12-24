@@ -273,7 +273,10 @@ impl<B: Invoices> Paid<B> {
     fn health_details(&self, tls: &RotatingTls) -> (u16, Value) {
         use std::sync::atomic::Ordering::Relaxed;
         let inventory = InventoryStatus::read(&self.config.inventory_file, auth::now());
-        let durable = self.state.lock().unwrap().durable;
+        let (durable, missing) = {
+            let state = self.state.lock().unwrap();
+            (state.durable, state.missing.len())
+        };
         let node = match self.node.borrow().0 {
             NodeState::Checking => "checking",
             NodeState::Unavailable => "unavailable",
@@ -301,6 +304,7 @@ impl<B: Invoices> Paid<B> {
                 "copies": backup,
                 "inventory": inventory.message(),
                 "lnd": node,
+                "missing_invoices": missing,
                 "sales": if self.sales_open() { "open" } else if self.config.sales_enabled { "paused" } else { "off" },
                 "tls": if !tls_valid { "expired" } else if self.operations.tls_reload_failed.load(Relaxed) { "retained previous pair" } else { "ok" }
             }),

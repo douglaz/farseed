@@ -249,7 +249,6 @@ mod tests {
                     hosts: Default::default(),
                     pending: None,
                     bound_invoice: None,
-                    purchase_started: false,
                 })
             })
             .unwrap();

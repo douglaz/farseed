@@ -8,6 +8,7 @@
 
 pub mod allocation;
 pub mod binding;
+mod bolt11;
 pub mod clock;
 pub mod credential;
 pub mod declaration;
