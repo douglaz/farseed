@@ -1,6 +1,6 @@
 # Licence of the specification in `spec/`
 
-The specification at [`f45954f63a0daac7a7dcdada01843e12511c1780`](https://github.com/douglaz/farseed-spec/tree/f45954f63a0daac7a7dcdada01843e12511c1780)
+The specification at [`d4de08074bde503414a6ecb48c8a3440f6bc18c7`](https://github.com/douglaz/farseed-spec/tree/d4de08074bde503414a6ecb48c8a3440f6bc18c7)
 is offered under either the MIT licence or Apache-2.0, at your option. The current texts are in
 [`spec/LICENSE-MIT`](spec/LICENSE-MIT) and [`spec/LICENSE-APACHE`](spec/LICENSE-APACHE).
 

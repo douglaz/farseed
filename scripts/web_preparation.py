@@ -264,8 +264,8 @@ def main():
         root = Path(__file__).resolve().parent.parent
         with preparation_lock(root, inherited=True) as lock:
             # CHN-19 requires a conforming publisher-default build to select one mode and, in
-            # fixed mode, this locator file. Its absence at the pin builds for local
-            # verification only, reporting the production locator absent (twr-86ofq).
+            # fixed mode, this locator file. Pins without the file still build for
+            # local verification and report the project relay as unavailable.
             locator = publisher_relay(root / "spec" / LOCATOR, root / "spec-tree.sha256")
             build(root, variant, lock, locator)
         code = 0

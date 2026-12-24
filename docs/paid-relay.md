@@ -66,25 +66,24 @@ re-pair that server first.
 
 `CHN-19` requires a conforming build to select exactly one publisher-default mode: a fixed
 publisher locator or publisher-signed relay discovery. In fixed mode, `bundle/relay-locator.toml`
-at the pinned specification is required. The `f45954f` bundle has neither file, so a build from
-it selects no publisher default and is not a conforming publisher-default build. The loader still
-builds it for local verification only, reporting the production locator absent (`twr-86ofq` in
-`docs/release-notes-1.0.md`). When the file is present, the build reads it. The file contains two
-strings.
-For example, replace these illustrative values with the publisher's chosen endpoint and
-the exact operator name served in the relay's paid terms.
+at the pinned specification supplies the URL and operator. The `d4de080` pin contains:
 
 ```toml
-url = "wss://relay.example/"
-operator = "Example Relay Operator"
+url = "wss://relay.farseed.galtland.io/"
+operator = "Galtland"
 ```
+
+Galtland's relay is awaiting deployment. When the status check cannot reach it, the page
+reports that failure, hides the purchase controls for that relay, and lets the user choose
+their own relay. The publisher profile covers SSH over IPv4 (TCP/22). Use a relay with
+the required coverage for another port or IPv6.
 
 Use a canonical lowercase `wss://` origin with a final slash. A nondefault port is
 optional. The origin cannot include credentials, a path beyond the root slash, a query
 or a fragment. The operator name must be nonempty and fit the paid terms.
 
-After pinning the specification that supplies the file, run `scripts/build-web.sh served`.
-The build reports whether it includes the locator. The trust display uses the compiled
+Run `scripts/build-web.sh served` to build with the locator. The build reports its inclusion.
+The trust display uses the compiled
 operator name and identifies the address as compiled into the build (`TRU-A2`). A domain
 move requires a new build. If the old domain stops serving the relay, older builds lose
 access to the project default until replaced. The fixed locator has no signed continuity

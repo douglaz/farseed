@@ -8,7 +8,7 @@ Farseed was called tau-web until November 2026. The crate, the store, the on-dis
 most of this document still use the old name.
 
 **The specification lives in [`douglaz/farseed-spec`](https://github.com/douglaz/farseed-spec)
-and is vendored here at `spec/`, pinned to an exact commit, today `f45954f`** (spec ADR-0031).
+and is vendored here at `spec/`, pinned to an exact commit, today `d4de080`** (spec ADR-0031).
 The build refuses to run if the checked-out tree does not match the pin, and every release
 records the spec commit it was built from. What the build compiles in from the pin:
 
@@ -874,7 +874,7 @@ dispatch companion comparison: passed
   pair: TauWeb.Dispatch.closed_connection_refused refused matched; TauWeb.Dispatch.closed_connection_admitted admitted differed at step 2
   pair: TauWeb.Dispatch.deleted_index_refused refused matched; TauWeb.Dispatch.deleted_index_admitted admitted differed at step 2
   pair: TauWeb.Dispatch.missing_contact_refused refused matched; TauWeb.Dispatch.missing_contact_admitted admitted differed at step 1
-  spec commit: f45954f63a0daac7a7dcdada01843e12511c1780
+  spec commit: d4de08074bde503414a6ecb48c8a3440f6bc18c7
   implementation revision: the commit the test ran at
 ```
 
@@ -1863,7 +1863,7 @@ allocation companion comparison: passed
   pair: TauWeb.Allocation.stale_sheet_refused matched; TauWeb.Allocation.stale_sheet_admitted differed at step 8
   pair: TauWeb.Allocation.terminal_intent_refused matched; TauWeb.Allocation.terminal_intent_admitted differed at step 4
   pair: TauWeb.Allocation.terminal_sender_refused matched; TauWeb.Allocation.terminal_sender_admitted differed at step 5
-  spec commit: f45954f63a0daac7a7dcdada01843e12511c1780
+  spec commit: d4de08074bde503414a6ecb48c8a3440f6bc18c7
 ```
 
 A pass is evidence about harness knowledge alone: never about external state, about whether an

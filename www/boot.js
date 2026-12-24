@@ -4339,9 +4339,13 @@ function receivePass(id, value) {
     output.textContent = 'Pass active until ' + until + '. ' + value.remaining + ' destinations left.'
       + (expiringSoon ? ' Expiring soon — renew pass before servers lose relay access.' : '');
   } else if (status === 'unavailable') {
-    output.textContent = operatorMismatch
-      ? 'This relay reported a different operator from the one in this build. Check again before paying.'
-      : 'The relay did not confirm this step. Check its address and retry before paying again.';
+    if (operatorMismatch) {
+      output.textContent = 'This relay reported a different operator from the one in this build. Check again before paying.';
+    } else if (projectPass() && passState.op === 'status') {
+      output.textContent = 'Farseed could not reach the project relay for a status check. Check again or choose your own relay.';
+    } else {
+      output.textContent = 'The relay did not confirm this step. Check its address and retry before paying again.';
+    }
   } else {
     passState.status = 'blocked';
     passState.reason = status === 'active' ? 'full' : status;
