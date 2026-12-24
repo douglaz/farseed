@@ -1000,12 +1000,13 @@ const pageControls = {
     // The list names the point and says that it can no longer be used.
     read(cut([...newest.slice(1), {...point, verified: false}]));
     check(!startButton() && visible(q('#guided-save')), 'setup starts with a damaged point from a long list');
-    // The vault can use only a listed point: a new save that the list leaves out does not start setup.
+    // The vault can use only a listed point: a save under an earlier clock, left out of the list, does not start setup.
+    const again = '20260101T000000Z-c10cbac0';
     q('#guided-save').click();
-    answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: point.name}});
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: again}});
     q('#m11-approve-yes').click();
     kit.health();
-    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3}, view: cut()});
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: again, bytes: 4096, files: 3}, view: cut()});
     check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes('not on the server’s list'), 'a save outside a long list is not explained');
     q('#m11-approve-no').click();
     check(!startButton(), 'setup starts with a point that the vault did not list');
