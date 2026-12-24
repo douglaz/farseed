@@ -567,19 +567,19 @@ export function rollbackState(view, request, fresh = true, handled) {
   const warning = result && result.state !== 'verified';
   const marked = warning && handled && handled === view.rollback_at;
   const current = request ?? (interrupted ? {state: 'interrupted', point: interrupted.point}
-    : marked ? undefined : !fresh && result?.state === 'verified' ? {state: 'unknown', point: result.point} : result);
+    : marked ? undefined : result);
   if (!current) return;
   const {state, point, detail, offer} = current;
   const [label, tone] = rollbackLabels[state];
   const blocked = interrupted || state === 'pending';
   const wait = view?.unsettled ? 'Waiting for the last step to finish.' : view?.relist ? 'Waiting for the restore point list to refresh.' : undefined;
   // A request that changed nothing leaves the last recorded result standing.
-  const prior = current !== result && (warning ? !marked : result && fresh && !interrupted && ['refused', 'not_run'].includes(state));
+  const prior = current !== result && (warning ? !marked : result && !interrupted && ['refused', 'not_run'].includes(state));
   const text = [current.text ?? rollbackTexts[state], detail,
     interrupted && request && state !== 'pending' && rollbackTexts.interrupted,
     prior && `Last recorded result — ${result.text}`,
     warning && !marked && !blocked && (wait || 'Fix the problem with the usual actions or roll back again, then mark this result as handled.')].filter(Boolean).join(' ');
-  return {state, point: interrupted && state !== 'pending' ? interrupted.point : point, label, tone, text, offer,
+  return {recorded: current === result, state, point: interrupted && state !== 'pending' ? interrupted.point : point, label, tone, text, offer,
     mark: warning && !marked && !blocked && !wait && fresh ? view.rollback_at : undefined};
 }
 const offered = ['recommend', 'interrupted', 'incomplete', 'refused', 'not_run', 'unknown'];
@@ -592,8 +592,10 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
   const boundName = guidedGoalPoint(goal);
   const loaded = Boolean(pointsView) && pointsView.known !== false;
   const verified = (pointsView?.points ?? []).filter(point => point?.verified);
+  // A warning from before this run stays beside the run's own rollback and never replaces it.
+  const earlier = rollback?.recorded && rollback.state !== 'verified' && pointsView?.answered ? rollback : undefined;
   let reason;
-  if (!rollback && boundName) {
+  if ((!rollback || earlier) && boundName) {
     const check = taskVerification(task, checksPassed);
     const what = guidedGoalMode(goal) === 'manage' ? 'The tool upgrade' : 'The Standard AI Bundle setup';
     if (task && !task.verdict && task.status === 'paused') reason = `${what} paused before it finished.`;
@@ -606,8 +608,10 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
     }
   }
   if (!rollback && !reason) return {show: false};
-  const state = rollback?.state ?? 'recommend';
-  const name = rollback ? rollback.point : boundName;
+  const own = Boolean(reason);
+  if (own && earlier) reason += ` Last recorded result — ${earlier.text}`;
+  const state = own ? 'recommend' : rollback.state;
+  const name = own ? boundName : rollback.point;
   const point = name ? verified.find(item => item.name === name) : undefined;
   const stamp = restoreStamp(point?.created_utc);
   const unavailable = offered.includes(state) && !point
@@ -624,7 +628,7 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
     state,
     statusLabel,
     tone,
-    reason: rollback?.text ?? reason,
+    reason: reason ?? rollback.text,
     mark: rollback?.mark,
     pointName: name,
     point,

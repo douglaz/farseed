@@ -1809,7 +1809,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           return failApproval('The server answered for a different restore point than the one you approved, so setup did not go on. Save the restore point again.');
         }
         const point = (points.get(name)?.points ?? []).find(item => item?.verified && item.name === data.outcome.name)
-          ?? {name: data.outcome.name, tools: running.restoreIds ?? provenIds(name), verified: true};
+          ?? (data.view ? undefined : {name: data.outcome.name, tools: running.restoreIds ?? provenIds(name), verified: true});
+        if (!point) return failApproval('The saved restore point is no longer on the server. Save it again.');
         closeApproval();
         if (running.guided) {
           if (draft?.guided && draft.machine === name) draft = {...draft, restorePoint: point};
@@ -1837,6 +1838,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (said) pointResults.set(name, ['', 'warn', said]);
     } else if (request && data.settled === 'not_run') rollbackRequests.set(name, {...request, state: 'not_run', detail: text});
     else if (!request) pointResults.set(name, ['', 'warn', text]);
+    else if (said) rollbackRequests.set(name, {...request, detail: said});
   }
   function receivePoints(data) {
     const asked = pointRequests.get(data.request);
@@ -1863,7 +1865,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       points.set(name, view);
       if (stale(name)) viewMissing.add(name);
       else viewMissing.delete(name);
-      if (sent && view.rollback_at > sent.after) rollbackRequests.delete(name);
+      // Until its own reply is here, a result can belong to a rollback that ran before it.
+      if (sent && !pointRequests.has(sent.request) && view.rollback_at > sent.after) rollbackRequests.delete(name);
       else if (sent?.state === 'pending' && !pointRequests.has(sent.request) && freshPoints(name) && !view.unsettled_rollback) {
         rollbackRequests.set(name, {...sent, state: 'not_run', text: 'The vault has no new result. The rollback did not run or was refused.'});
       }
@@ -1871,7 +1874,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     } else if (!late && asked.kind !== 'preview') viewMissing.add(name);
     const running = approval?.run === data.request;
     if (late && (request || (running && approval.kind === 'restore'))) {
-      if (asked.kind === 'run' && request && (data.outcome?.kind === 'refused' || data.settled === 'not_run')) settlePoints(name, data, request);
+      const refused = data.outcome?.kind === 'refused' || data.settled === 'not_run';
+      const replaced = asked.kind === 'run' && request && before.rollback_at > (refused ? request.after : sent.after);
+      if (replaced) rollbackRequests.delete(name);
+      if (asked.kind === 'run' && request && refused && !replaced) settlePoints(name, data, request);
       else if (running) closeApproval();
       if (sent?.request === data.request && rollbackRequests.get(name)?.state === 'pending') askPoints(name, {kind: 'view'});
     } else if (asked.kind === 'preview') {
@@ -1973,7 +1979,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     const health = healthView(name);
     const status = healthStatus(savedStatus(name), health);
     if (points.get(name)?.rollback_at && health.kind === 'none' && status[1] === 'ok') return ['Health not checked', 'rec'];
-    if (status[0] !== 'Healthy' || freshPoints(name)) return status;
+    if (status[1] !== 'ok' || freshPoints(name)) return status;
     return pointsAsked(name, 'view')
       ? ['Checking…', 'rec'] : ['Could not read status', 'warn'];
   }
@@ -2512,7 +2518,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     id('m11-points-save').disabled = stop || !proven.length;
     const last = saved?.rollback;
     const undo = id('m11-points-undo');
-    undo.hidden = !(fresh && !saved.answered && !saved.interrupted && !saved.unsettled_rollback &&
+    undo.hidden = !(fresh && !(saved.answered && last?.verdict?.kind === 'verified') && !saved.interrupted && !saved.unsettled_rollback &&
       rollback?.state !== 'pending' && ['verified', 'partial'].includes(last?.verdict?.kind) && rows.some(point => point.name === last.safety && point.verified));
     undo.disabled = stop;
     const finish = id('m11-points-finish');

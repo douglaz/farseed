@@ -728,9 +728,9 @@ impl<S: Storage> Store<S> {
         });
         view["position"] = (self.next - 1).into();
         view["rollback_at"] = points.rollback_at.into();
-        // Only a verified result gives way to later work. Warnings remain dated facts.
-        let verified = points.rollback.as_ref().and_then(|r| r.verdict) == Some(Verdict::Verified);
-        view["answered"] = (verified
+        // Whether other work started here since the result. The page lets only a verified result
+        // give way to it; a warning stays beside what that work needs.
+        view["answered"] = (points.rollback.is_some()
             && self.poc_creation_order[points.tasks_before..]
                 .iter()
                 .any(|id| {

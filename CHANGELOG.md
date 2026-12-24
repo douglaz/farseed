@@ -29,15 +29,17 @@ what an earlier 1.x build wrote.
   its mark and any available Undo remain. Undo requires a verified safety point on the list.
   Locking or reloading the page forgets an attempt that changed nothing. The vault keeps every
   open step and every recorded result.
-- A refused rollback shows the last recorded result with it, until a later rollback replaces both.
+- A refused rollback shows the last recorded result with it. The refusal goes when a later rollback
+  is recorded, when you approve another step, start work or mark a result, and on a lock or reload.
   While a rollback is still open, its cards also say why the last check of the server failed.
 - Both cards keep failed checks and missing versions visible during retries and interruptions.
   Partial, incomplete and unknown results warn until a new result replaces them or you choose
   **Mark as handled** after dealing with the problem. Wait for open steps and list updates
   to finish and complete any interrupted rollback first. This browser remembers the mark for
   that vault, server and result. The restore point card keeps the result and attempt time.
-  Losing saved page data brings the warning back. While a purchase or work session is open, the
-  server status names that; both cards keep the warning.
+  Losing saved page data brings the warning back. While a purchase is open or work is running,
+  the server status names that; both cards keep the warning. If later guided work fails its
+  checks, the one-tap card offers that work's own restore point and keeps the warning with it.
 - A new rollback result or mark discards earlier health readings. The page checks again when
   the server is free. A reading taken since that result still counts after a reload. Marking cannot
   verify a rollback or make the server Healthy on its own.
