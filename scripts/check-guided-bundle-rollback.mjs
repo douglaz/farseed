@@ -340,7 +340,7 @@ function pageKit(fixtures) {
       {pill: 'Rollback partial', words: versions, status: attention}],
     ['a verified rollback, then one still open', () => reload(base({tasks: [failedRun('1')]}), points(list, {...journal(restored(point.name, 'verified')),
       unsettled: `Rolls this server back to the restore point ${point.name}.`, unsettled_rollback: point.name})),
-      {pill: 'Rolling back…', words: [], status: attention}],
+      {pill: 'Rolling back…', words: ['Checking what the last step did on the server'], status: attention}],
     ['a failed check and missing versions', () => reload(base({tasks: [failedRun('1')]}), points(list, incomplete)),
       {pill: 'Rollback incomplete', words: ['hermes config check', ...versions, 'could not be put back'], status: attention}],
     ['a failed check and missing versions, put back', () => reload(base({tasks: [failedRun('1')]}), points(list, reverted)),

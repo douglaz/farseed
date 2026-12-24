@@ -524,7 +524,7 @@ const rollbackLabels = {
   recommend: ['Action recommended', 'warn'],
 };
 const rollbackTexts = {
-  pending: 'Checking how the rollback ended…',
+  pending: 'Checking what the last step did on the server…',
   interrupted: 'A rollback was interrupted before it finished. Finish it to leave the server in a known state.',
   unknown: 'The rollback’s result is unknown. Check the server’s health, then roll back again if needed.',
   refused: 'The server refused the rollback, so it did not run.',
