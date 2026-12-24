@@ -22,10 +22,15 @@ what an earlier 1.x build wrote.
   otherwise the edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
-- Both rollback cards now show the latest rollback for that server, including failed checks and
-  missing tool versions. A second rollback still being checked hides the earlier success. The
-  server summary also warns on partial results. A list refresh keeps a refusal visible, and
-  a warning saved without an exact result reads as unknown until the vault answers.
+- Both rollback cards show failed checks and missing versions even when a rollback still needs
+  finishing. A queued rollback stays held until sent or cancelled. A refused retry leaves Undo
+  available for a listed, verified safety point. The server summary waits for a fresh vault view
+  before showing Healthy.
+- A newer rollback replaces the previous result. Otherwise, warnings clear when later finished
+  work on that server passes the affected checks, including after a settings restore. Each
+  missing package needs its tool’s checks to pass, even if the installed version differs. For
+  an unknown result or a failure with no details, every covered tool must pass its required
+  checks and its service must run. Findings cannot establish a repair.
 - After an interruption, "Checking saved work after an interruption…" shows on every screen until the
   check is done. It showed only on the setup screen before.
 - When a vault does not open, the page no longer says that the passphrase is wrong: it may also be
