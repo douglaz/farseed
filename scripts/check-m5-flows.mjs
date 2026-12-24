@@ -1547,6 +1547,9 @@ const scenarios = {
     check(visible(q('#tau-provider-size-override')) && !q('#m2-resources').open, 'the override stays visible with the details closed');
     submit();
     check(requests().at(-1)?.choice.resources.transfer_gb === 550, 'advanced sizing overrides the card');
+    tap(cards()[1]);
+    submit();
+    check(!visible(q('#tau-provider-size-override')) && requests().at(-1)?.choice.resources.pricing_id === 7, 'picking another size drops the typed one');
   },
 
   // Stop and Close ask twice; a paid purchase whose server never answered can be handed to the

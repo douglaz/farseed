@@ -4902,7 +4902,9 @@ $('provider-key-form').addEventListener('submit', event => {
   $('provider-key').value = '';
 });
 $('provider-catalogue').addEventListener('click', () => providerRequest({action: 'catalogue'}));
-$('provider-selection-form').addEventListener('input', () => {
+$('provider-selection-form').addEventListener('input', event => {
+  // Picking a size replaces one typed earlier, which may belong to another offer.
+  if (event.target === $('provider-offer')) $('provider-resources').value = '';
   updateProviderResources();
   $('provider-size-error').textContent = '';
   providerSelectionDirty = true; $('provider-approve-charge').checked = false;
