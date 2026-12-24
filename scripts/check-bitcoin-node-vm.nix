@@ -64,7 +64,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"touch {data}/blocks/keep {data}/chainstate/keep {data}/keep", reserve,
                         f"chmod 0700 {data}/blocks/index")
         machine.fail(f"runuser -u hermes -- test -s {data}/blocks/index/CURRENT")
-        machine.succeed(room, f"systemctl stop {unit}")
+        machine.succeed(room, f"systemctl stop {unit}", room)
         start()
         paths_exist("blocks/keep", "chainstate/keep")
     with subtest("unfinished copy is cleaned only after the space check"):

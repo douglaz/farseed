@@ -133,7 +133,7 @@ spendable kind, so their paths are not listed.
 sh <<'STEP'
 . /etc/os-release
 R=$(nixos-version --revision 2>/dev/null)
-disk=$(df -B1 --output=avail / | awk 'NR==2{print int($1/1048576)}')
+disk=$(df -B1 --output=avail /nix/store | awk 'NR==2{print int($1/1048576)}')
 ram=$(free -m | awk 'NR==2{print $2}')
 # The 4 GiB build VM reported 3914 MiB usable after kernel reservations.
 min_disk=12288
@@ -882,8 +882,8 @@ balance. If it fails, report why and stop. Only public keys: never ask for a see
   only one scan can run at a time:
   `bitcoin-cli -datadir=/var/lib/bitcoind-main scantxoutset start '[{"desc":"wpkh(<xpub>/0/*)","range":[0,1999]},{"desc":"wpkh(<xpub>/1/*)","range":[0,1999]}]'`
   Put the user's xpub in place of `<xpub>`. Report total_amount in sats (BTC x 100,000,000) as the balance of the
-  wallet's first 2,000 receive and 2,000 change addresses, with the number of unspent outputs and their block
-  heights.
+  wallet's first 2,000 receive and 2,000 change addresses at the block in the scan's `height`, with the number of
+  unspent outputs and their block heights.
 - Phone wallets mostly use native segwit (wpkh). If the total is 0 but the user expects funds, try the same with
   sh(wpkh(...)) and with pkh(...), or the descriptors the user gives. Core reads xpub keys only: for a zpub or a
   ypub, ask the user for the wallet's xpub or its descriptors.
@@ -916,7 +916,8 @@ Install nothing else: no QR tools or other extras. The plain-text link is the re
 2. lnd's state, read-only:
    `lncli --tlscertpath=/var/lib/lnd/tls.cert --macaroonpath=/var/lib/lnd-pub/readonly.macaroon getinfo`
    Repeat until synced_to_chain is true (usually under a minute once Core is at the tip). Tell the user the
-   version, height and synced_to_chain only after `sh /etc/nixos/recipes/bitcoin-status.sh` passes again.
+   version and that lnd is synced as of the `block_height` it printed, only after
+   `sh /etc/nixos/recipes/bitcoin-status.sh` passes again.
    Otherwise report its reason. synced_to_graph stays false, because lnd has no peers.
 3. The Zeus link, with the read-only macaroon (it can show the node but never spend or receive):
    `lndconnect --lnddir=/var/lib/lnd --configfile=/etc/lnd/lnd.conf --tlscertpath=/var/lib/lnd/tls.cert --readonlymacaroonpath=/var/lib/lnd-pub/readonly.macaroon --readonly --host=$(tailscale ip -4) --port=8080 -j`
@@ -939,7 +940,8 @@ Only after the seed file is deleted (the user said "saved"); the module refuses 
    commands: getinfo, newaddress, connect, listpeers, openchannel, closechannel, pendingchannels, listchannels,
    decodepayreq, payinvoice, trackpayment, addinvoice, lookupinvoice, listpayments, listinvoices, walletbalance,
    listchaintxns, sendcoins and estimatefee. Use no other command except the read-only lookup below.
-   Before reporting a balance or readiness, run `sh /etc/nixos/recipes/bitcoin-status.sh` again.
+   Before reporting a balance or readiness, run `sh /etc/nixos/recipes/bitcoin-status.sh` again. If it fails,
+   report why, and no balance or readiness.
    lnd checks calls, not commands: it refuses calls outside that set, but another command made of the same calls
    still works. Never use closeallchannels,
    which closes every channel at once.
@@ -982,10 +984,10 @@ if [ -d "$data/.snapshot-staging" ] && [ ! -e "$data/.snapshot-complete" ]; then
   unfinished=yes
 fi
 if [ "${1:-}" != prepare ] && [ "$unfinished" = no ]; then
-  # Older imports can keep their index readable only to Core.
+  # An index can be readable only to Core, which checks it again before it starts.
   if systemctl is-active -q bitcoind-main || {
     [ -e "$data/.snapshot-complete" ] && [ -d "$data/blocks" ] && [ -d "$data/chainstate" ]
-  }; then
+  } || { [ -d "$data/blocks/index" ] && [ ! -x "$data/blocks/index" ]; }; then
     exit 0
   fi
 fi
