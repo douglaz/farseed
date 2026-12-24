@@ -610,9 +610,9 @@ fn the_journal_names_what_the_latest_rollback_did_not_bring_back() {
     });
     let view = journaled(&store);
     assert_eq!(view["rollback"]["checks"], failed);
-    assert_eq!(view["saved_since"], false);
+
     save(&mut store, 2, vec![point(&name(1), "manual")]);
-    assert_eq!(journaled(&store)["saved_since"], true);
+    assert_eq!(journaled(&store)["rollback"], view["rollback"]);
 }
 
 #[test]
@@ -779,4 +779,153 @@ fn a_save_with_a_moved_key_index_is_refused() {
     }))
     .unwrap();
     assert_eq!(store.relay_key().unwrap().public_key(), relay.public_key());
+}
+
+#[test]
+fn rollback_order_and_answers_survive_reopen_and_short_reports() {
+    use crate::poc::completion::{DELIVERED, FINDINGS};
+    const A: &str = "machine-a";
+    const B: &str = "machine-b";
+    let mut store = paired(&[A, B]);
+    save(&mut store, 1, vec![]);
+    roll_back(&mut store, 1_800_000_100, |safety| {
+        restored(safety, Verdict::Verified, json!([]), json!([]))
+    });
+    let first = journaled(&store);
+    let next = store
+        .rollback_step(A, &name(1), vec![hermes()], 1_800_000_099, [8; 4])
+        .unwrap();
+    let opened = block_on(store.step_open(A, next)).unwrap();
+    let pending = journaled(&store);
+    assert_eq!(pending["unsettled_rollback"], name(1));
+    assert!(pending["position"].as_u64() > first["position"].as_u64());
+    assert!(store.points_view(B)["unsettled_rollback"].is_null());
+    block_on(store.step_close(&opened, Settled::Unknown)).unwrap();
+    let lost = journaled(&store);
+    assert!(lost["rollback_at"].as_u64() > first["rollback_at"].as_u64());
+    let list = block_on(store.step_open(A, Step::List)).unwrap();
+    block_on(store.step_close(
+        &list,
+        done(Outcome::Listed {
+            listing: listing(vec![]),
+        }),
+    ))
+    .unwrap();
+    save(&mut store, 2, vec![]);
+    let view = journaled(&store);
+    assert_eq!(view["rollback"], lost["rollback"]);
+    assert_eq!(view["rollback_at"], lost["rollback_at"]);
+    assert_eq!(view["answered"], false);
+    assert_eq!(view["points"][0]["name"], name(2));
+    assert!(store.points_view(B)["rollback"].is_null());
+
+    let work = block_on(store.poc_bind(A)).unwrap();
+    block_on(
+        store.set_inference_account(crate::credential::InferenceAccountCredential::new(
+            b"fixture-account-private-value".to_vec(),
+        )),
+    )
+    .unwrap();
+    store.synthetic_confirm_limits(100).unwrap();
+    block_on(store.enter_goal(&work, "repair".into(), None)).unwrap();
+    block_on(store.accept_mode(&work, Mode::NoBrief)).unwrap();
+    let mut task = block_on(store.poc_create(&work)).unwrap();
+    assert_eq!(journaled(&store)["answered"], false);
+    task.status = poc::Status::Complete;
+    task.read_plan = vec![Read::Listeners];
+    let check = poc::Verification {
+        command: Read::Listeners.command(),
+        job: "check".into(),
+        exit_status: Some(0),
+        excerpt: String::new(),
+        observation: Some(Observation::Sockets(vec![])),
+    };
+    let backup = "Back up the settings of the AI tools";
+    for (machine, goal, verdict, complete, repairs) in [
+        (B, "repair", DELIVERED, true, false),
+        (A, "repair", FINDINGS, true, false),
+        (A, "repair", DELIVERED, false, false),
+        (A, backup, DELIVERED, true, false),
+        (
+            A,
+            "Restore the settings of the AI tools",
+            DELIVERED,
+            true,
+            false,
+        ),
+        (A, "repair", DELIVERED, true, true),
+    ] {
+        task.machine = machine.into();
+        task.goal = goal.into();
+        task.verdict = Some(verdict.into());
+        task.verification = if complete {
+            vec![check.clone()]
+        } else {
+            vec![]
+        };
+        store.poc.insert(task.id.clone(), task.clone());
+        for result in [
+            None,
+            Some(Verdict::Incomplete { reverted: true }),
+            Some(Verdict::Partial),
+            Some(Verdict::Verified),
+        ] {
+            store
+                .utility
+                .points
+                .get_mut(A)
+                .unwrap()
+                .rollback
+                .as_mut()
+                .unwrap()
+                .verdict = result;
+            let answered = repairs
+                || (machine == A && matches!(result, Some(Verdict::Verified | Verdict::Partial)));
+            assert_eq!(
+                store.points_view(A)["answered"],
+                answered,
+                "{machine} {goal} {verdict} {result:?}"
+            );
+        }
+    }
+
+    // Completing work on B moves A's backup from a full card to a summary.
+    block_on(store.end_session(&work)).unwrap();
+    store
+        .utility
+        .points
+        .get_mut(A)
+        .unwrap()
+        .rollback
+        .as_mut()
+        .unwrap()
+        .verdict = None;
+    task.goal = backup.into();
+    store.poc.insert(task.id.clone(), task.clone());
+    let mut local = Local::new(store.storage.clone(), Fixed);
+    local.state = crate::store::State::Unlocked(Box::new(store));
+    let full = local.report(None);
+    assert_eq!(
+        full["tasks"][0]["verification"].as_array().unwrap().len(),
+        1
+    );
+    let store = local.store().unwrap();
+    let before = store.points_view(A);
+    assert_eq!(before["answered"], false);
+    assert_eq!(full["journal_position"], before["position"]);
+    let mut other = task.clone();
+    other.machine = B.into();
+    other.id = "later".into();
+    store.poc_creation_order.push(other.id.clone());
+    store.poc.insert(other.id.clone(), other);
+    let compact = local.report(None);
+    let summary = compact["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == task.id)
+        .unwrap();
+    assert_eq!(summary["summary"], true);
+    assert!(summary.get("verification").is_none());
+    assert_eq!(local.store().unwrap().points_view(A), before);
 }

@@ -94,8 +94,9 @@ struct Points {
     /// its manifest from here, never from a later listing.
     recorded: BTreeMap<String, Manifest>,
     rollback: Option<Rollback>,
-    /// A restore point was saved after that rollback.
-    saved_since: bool,
+    /// Journal position of the result and the first task rank that can answer it.
+    rollback_at: u64,
+    tasks_before: usize,
     unsettled: Option<Pending>,
     /// A step's outcome is unknown: the next step on this server must be a listing.
     relist: bool,
@@ -103,34 +104,48 @@ struct Points {
 
 impl Points {
     /// `step` is the settled step that changed the server; a listing has none.
-    fn apply(&mut self, step: Option<&Step>, result: &Settled) {
-        // A rollback with no readable result still replaces the one before it.
+    fn apply(&mut self, step: Option<&Step>, result: &Settled, position: u64, tasks: usize) {
+        let outcome = match result {
+            Settled::NotRun => return,
+            Settled::Unknown => None,
+            Settled::Done { outcome } => Some(outcome.as_ref()),
+        };
+        // A refusal leaves the previous result standing. An unreadable result replaces it.
         if let Some(Step::Restore { name, safety, .. }) = step {
-            let unreadable = match result {
-                Settled::Done { outcome } => matches!(outcome.as_ref(), Outcome::Failed { .. }),
-                Settled::NotRun => false,
-                Settled::Unknown => true,
+            let (verdict, checks, npm) = match outcome {
+                Some(Outcome::Restored {
+                    verdict,
+                    checks,
+                    npm,
+                    ..
+                }) => (
+                    Some(*verdict),
+                    checks
+                        .iter()
+                        .filter(|check| !check.passed)
+                        .cloned()
+                        .collect(),
+                    npm.iter().filter(|tool| !tool.installed).cloned().collect(),
+                ),
+                _ => (None, Vec::new(), Vec::new()),
             };
-            if unreadable {
+            if !matches!(outcome, Some(Outcome::Refused { .. })) {
+                self.rollback_at = position;
+                self.tasks_before = tasks;
                 self.rollback = Some(Rollback {
                     name: name.clone(),
                     safety: safety.clone(),
-                    verdict: None,
-                    checks: Vec::new(),
-                    npm: Vec::new(),
+                    verdict,
+                    checks,
+                    npm,
                 });
-                self.saved_since = false;
             }
         }
-        let outcome = match result {
-            Settled::Done { outcome } => outcome,
-            Settled::NotRun => return,
-            Settled::Unknown => {
-                self.relist = true;
-                return;
-            }
+        let Some(outcome) = outcome else {
+            self.relist = true;
+            return;
         };
-        match outcome.as_ref() {
+        match outcome {
             Outcome::Listed { .. } => self.relist = false,
             Outcome::Saved {
                 name,
@@ -144,52 +159,49 @@ impl Points {
                 {
                     self.recorded.insert(name.clone(), point.manifest.clone());
                 }
-                self.saved_since = true;
             }
             Outcome::Restored {
-                name,
-                safety,
-                verdict,
-                checks,
-                npm,
-                listing,
-                ..
+                safety, listing, ..
             } => {
-                // The safety point is this vault's own too, so the rollback can be undone.
                 if let Some(point) = listing.point(safety).filter(|point| point.verified) {
                     self.recorded.insert(safety.clone(), point.manifest.clone());
                 }
-                self.rollback = Some(Rollback {
-                    name: name.clone(),
-                    safety: safety.clone(),
-                    verdict: Some(*verdict),
-                    checks: checks
-                        .iter()
-                        .filter(|check| !check.passed)
-                        .cloned()
-                        .collect(),
-                    npm: npm.iter().filter(|tool| !tool.installed).cloned().collect(),
-                });
-                self.saved_since = false;
             }
             Outcome::Pruned { .. } | Outcome::Refused { .. } => {}
             Outcome::Failed { .. } => self.relist = true,
         }
         if let Some(listing) = outcome.listing() {
-            // A point the server no longer lists is gone, and so is its undo. A server that lists
-            // neither point of the last rollback is not the one it ran on, or has moved on.
+            // Removing a point withdraws the ability to use it, never the result of a rollback.
             if listing.more == 0 {
                 self.recorded
                     .retain(|name, _| listing.point(name).is_some());
-                if self.rollback.as_ref().is_some_and(|last| {
-                    listing.point(&last.name).is_none() && listing.point(&last.safety).is_none()
-                }) {
-                    self.rollback = None;
-                }
             }
             self.listing = Some(listing.clone());
         }
     }
+}
+
+/// A settings copy does not establish recovery. For other work the vault's delivery
+/// verdict must be backed by a complete set of recorded verification reads.
+fn verified_work(task: &poc::Task) -> bool {
+    use crate::poc::completion::{DELIVERED, DELIVERED_CONTROL_CENTER, DELIVERED_SIGN_IN};
+    task.status == poc::Status::Complete
+        && matches!(
+            task.verdict.as_deref(),
+            Some(DELIVERED | DELIVERED_SIGN_IN | DELIVERED_CONTROL_CENTER)
+        )
+        && !task
+            .goal
+            .starts_with("Back up the settings of the AI tools")
+        && !task
+            .goal
+            .starts_with("Restore the settings of the AI tools")
+        && !task.read_plan.is_empty()
+        && task.read_plan.len() == task.verification.len()
+        && task
+            .verification
+            .iter()
+            .all(|read| read.observation.is_some())
 }
 
 /// One health reading, as the asking page receives it. The store keeps none: the page holds
@@ -400,7 +412,12 @@ impl<S: Storage> Store<S> {
                 } else {
                     None
                 };
-                points.apply(step.as_ref(), result);
+                points.apply(
+                    step.as_ref(),
+                    result,
+                    self.next,
+                    self.poc_creation_order.len(),
+                );
                 Ok(())
             }
         }
@@ -652,7 +669,12 @@ impl<S: Storage> Store<S> {
         } else {
             points.unsettled.take().map(|pending| pending.step)
         };
-        points.apply(step.as_ref(), &result);
+        points.apply(
+            step.as_ref(),
+            &result,
+            self.next - 1,
+            self.poc_creation_order.len(),
+        );
         self.end_utility(&machine);
         Ok(())
     }
@@ -716,31 +738,60 @@ impl<S: Storage> Store<S> {
         Ok(step)
     }
 
+    /// Only tasks created after the result count. Read the full journal projection even
+    /// when the page has only a summary, or no longer has the task at all.
+    fn rollback_answered(&self, machine: &str, points: &Points) -> bool {
+        let Some(last) = &points.rollback else {
+            return false;
+        };
+        let checked = matches!(last.verdict, Some(Verdict::Verified | Verdict::Partial));
+        self.poc_creation_order[points.tasks_before..]
+            .iter()
+            .any(|id| {
+                let task = &self.poc[id];
+                task.machine == machine
+                    && !crate::poc::key_renewal::is_renewal(task)
+                    && (checked || verified_work(task))
+            })
+    }
+
     /// One server's restore points as the page shows them: no archive, hash or path.
     pub fn points_view(&self, machine: &str) -> Value {
         let empty = Points::default();
         let points = self.utility.points.get(machine).unwrap_or(&empty);
         let listing = points.listing.as_ref();
-        json!({
+        let mut view = json!({
             "known": listing.is_some(),
-            "points": listing.map_or(Vec::new(), |listing| listing.points.iter().map(|point| json!({
-                "name": point.manifest.name,
-                "created_utc": point.manifest.created_utc,
-                "before_rollback": point.manifest.kind == Kind::PreRollback,
-                "tools": point.manifest.tools.iter().map(|tool| tool.id.as_str()).collect::<Vec<_>>(),
-                "bytes": point.bytes,
-                // Only a point this vault saved and saw verified can be rolled back to.
-                "verified": point.verified && points.recorded.get(&point.manifest.name) == Some(&point.manifest),
-            })).collect()),
-            "more": listing.map_or(0, |listing| listing.more),
-            "free_kib": listing.map(|listing| listing.free_kib),
-            "leftover": listing.map_or(0, |listing| listing.leftover),
-            "interrupted": listing.and_then(|listing| listing.interrupted.as_ref()).map(|state| json!({"point": state.point, "safety": state.safety})),
             "rollback": points.rollback,
-            "saved_since": points.saved_since,
             "unsettled": points.unsettled.as_ref().map(|pending| pending.step.approval().first().cloned()),
             "relist": points.relist,
-        })
+        });
+        view["position"] = (self.next - 1).into();
+        view["rollback_at"] = points.rollback_at.into();
+        view["answered"] = self.rollback_answered(machine, points).into();
+        view["unsettled_rollback"] = match points.unsettled.as_ref().map(|p| &p.step) {
+            Some(Step::Restore { name, .. }) => name.as_str().into(),
+            _ => Value::Null,
+        };
+        view["more"] = listing.map_or(0, |l| l.more).into();
+        view["free_kib"] = listing.map(|l| l.free_kib).into();
+        view["leftover"] = listing.map_or(0, |l| l.leftover).into();
+        view["interrupted"] = listing
+            .and_then(|l| l.interrupted.as_ref())
+            .map(|state| json!({"point": state.point, "safety": state.safety}))
+            .into();
+        view["points"] = Value::Array(listing.into_iter().flat_map(|l| &l.points).map(|point| {
+            let manifest = &point.manifest;
+            json!({
+                "name": manifest.name,
+                "created_utc": manifest.created_utc,
+                "before_rollback": manifest.kind == Kind::PreRollback,
+                "tools": manifest.tools.iter().map(|tool| tool.id.as_str()).collect::<Vec<_>>(),
+                "bytes": point.bytes,
+                "verified": point.verified && points.recorded.get(&manifest.name) == Some(manifest),
+            })
+        }).collect());
+        view
     }
 
     /// Ends the session and its key holding.

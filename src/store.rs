@@ -3743,6 +3743,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
             };
         }
         if !store.poc_targets.is_empty() {
+            report["journal_position"] = (store.next - 1).into();
             report["poc_targets"] = if include_history {
                 store.poc_targets_view_with_history(true)
             } else {
