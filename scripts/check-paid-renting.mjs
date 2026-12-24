@@ -188,7 +188,7 @@ if (process.argv.length > 2) {
   const page = vm.createContext({...context, structuredClone, Option: function () {},
     setTimeout: callback => { timer = callback; }, clearTimeout: () => { timer = undefined; },
     providerSelectionDirty: false, providerConfigured: true, providerCompletedMachine: null,
-    providerReviewToken: null, providerMachineTyped: false, providerCatalogue: null, defaultsFailed: false,
+    providerReviewToken: null, providerMachineTyped: false, providerCatalogue: null, defaultsFailed: false, defaultsMissing: false,
     providerStopStage: null,
     providerCloseState: null, providerDisplayedBilling: null, refreshProviderInvoice: null,
     snapshotWorker: noop, updateProviderResources: noop, updateProviderClose: noop,
