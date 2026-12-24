@@ -22,15 +22,15 @@ what an earlier 1.x build wrote.
   otherwise the edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
-- Both rollback cards show failed checks and missing versions even when a rollback still needs
-  finishing. A queued rollback stays held until sent or cancelled. A refused retry leaves Undo
-  available for a listed, verified safety point. The server summary waits for a fresh vault view
-  before showing Healthy.
-- A newer rollback replaces the previous result. Otherwise, warnings clear when later finished
-  work on that server passes the affected checks, including after a settings restore. Each
-  missing package needs its tool’s checks to pass, even if the installed version differs. For
-  an unknown result or a failure with no details, every covered tool must pass its required
-  checks and its service must run. Findings cannot establish a repair.
+- Partial, incomplete and unknown rollbacks keep warning after later work. A new rollback
+  result replaces the previous one. After dealing with the problem, choose **Mark as handled**
+  on either card. This browser remembers the mark for that result, server and vault. The
+  restore point card keeps the result and attempt time. Losing saved page data brings the
+  warning back. Marking does not verify a rollback or change the server’s health checks.
+- Both cards keep failed checks and missing versions visible during a retry or interruption.
+  A queued rollback can be cancelled before it is sent. If the release reply is lost, the page
+  checks the vault again. A refused retry leaves Undo available for a listed, verified safety
+  point. A failed status read is retried, even with work open. Healthy needs a fresh vault view.
 - After an interruption, "Checking saved work after an interruption…" shows on every screen until the
   check is done. It showed only on the setup screen before.
 - When a vault does not open, the page no longer says that the passphrase is wrong: it may also be
