@@ -24,14 +24,13 @@ what an earlier 1.x build wrote.
   with the key list read once afterwards, until you act.
 - A rollback needs a connection because the server could change before you reconnect.
   You can still cancel a step queued by an earlier build while it remains in the queue.
-- If a rollback reply is lost, the page checks the vault for an open step or a new result.
-  If it finds neither, it says the rollback did not run or was refused. The previous result,
-  its mark and any available Undo remain. Undo requires a verified safety point on the list.
-  Locking or reloading the page forgets an attempt that changed nothing. The vault keeps every
-  open step and every recorded result.
-- A refused rollback shows the last recorded result with it. The refusal goes when a later rollback
-  is recorded, when you approve another step, start work or mark a result, and on a lock or reload.
-  While a rollback is still open, its cards also say why the last check of the server failed.
+- The server's cards show a rollback as the vault recorded it: open, interrupted, or its last result.
+  If the server refuses a rollback, cannot be reached or does not answer, the approval window says
+  so and stays until you close it. The cards keep the last result, its mark and any available Undo.
+  Undo requires a verified safety point on the list. While a rollback is open, its cards also say why
+  the last check of the server failed.
+- If a restore point saved for setup disappears from the server before you tap Start, setup asks for
+  another one.
 - Both cards keep failed checks and missing versions visible during retries and interruptions.
   Partial, incomplete and unknown results warn until a new result replaces them or you choose
   **Mark as handled** after dealing with the problem. Wait for open steps and list updates
