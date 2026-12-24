@@ -559,7 +559,15 @@ if (process.argv.length > 2) {
       assert.equal(renewBuy.request.route, 'publisher');
       assert.deepEqual(renewBuy.request.machines, ['srv-1', 'srv-2']);
       publish(staged(['srv-1', 'srv-2'], {pending_paid_relay_cancellable: false}));
-      page.receivePass(renewBuy.id, {status: 'pending', invoice: 'lnbc200n1renew', terms: renewalTerms});
+      page.receivePass(renewBuy.id, {status: 'unavailable'});
+      assert.equal($('pass-renewal-retry').hidden, false);
+      $('pass-renewal-retry').click();
+      assert.equal(requests.at(-1).request.op, 'status');
+      page.receivePass(requests.at(-1).id, {status: 'none', terms: renewalTerms});
+      approveRenewal();
+      $('pass-renewal-buy').click();
+      assert.deepEqual(requests.at(-1).request, renewBuy.request);
+      page.receivePass(requests.at(-1).id, {status: 'pending', invoice: 'lnbc200n1renew', terms: renewalTerms});
       assert.equal($('pass-renewal-wallet').href, 'lightning:lnbc200n1renew');
       assert.equal($('pass-renewal-cancel').hidden, true, 'no cancel while the invoice may be paid');
       timer();

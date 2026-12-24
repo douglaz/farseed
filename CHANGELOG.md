@@ -18,10 +18,12 @@ what an earlier 1.x build wrote.
 ### Fixed
 
 - Paid relay checkout and status checks can proceed while reconciliation looks up
-  other invoices. Quotes require a matching LND lookup, and uncertain issuance is
-  held to one attempt per pass key.
+  other invoices. An interrupted checkout can retry with the same key until a
+  verified quote is saved. Missing invoices and conflicting cancellation replies
+  no longer prevent unrelated purchases.
 - Paid relay tunnels survive periods without payload, reply to a client Close and
-  discard queued data on policy termination. The relay bounds unauthenticated places
+  discard queued data on policy termination. TCP keepalive and a write stall limit
+  release dead connections. The relay bounds unauthenticated places
   per visitor, fairly queues shared bandwidth and screens complete DNS answers.
 
 - Rotating a device key no longer deletes a key line because of a mismatched tag: 1.0.0 removed

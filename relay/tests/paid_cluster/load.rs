@@ -320,7 +320,7 @@ async fn echoed(ws: &mut net::Ws, data: &[u8]) {
     while !remaining.is_empty() {
         match ws.next().await.unwrap().unwrap() {
             Message::Binary(frame) => {
-                assert!(remaining.starts_with(&frame));
+                assert!(!frame.is_empty() && remaining.starts_with(&frame));
                 remaining = &remaining[frame.len()..];
             }
             Message::Ping(_) => ws.flush().await.unwrap(),
@@ -382,34 +382,7 @@ async fn paid_cluster_load() {
     let (quiet, admission) =
         open(&url, roots, &clients[last], &target_list[last], target_port).await;
     assert_eq!(admission, json!({"ok":true}));
-    let mut quiet = quiet;
-    let quiet_job = tokio::spawn(async move {
-        let start = Instant::now();
-        let mut pings = 0;
-        loop {
-            let message = timeout(Duration::from_secs(40), quiet.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            assert!(matches!(message, Message::Ping(_)));
-            quiet.flush().await.unwrap();
-            pings += 1;
-            if pings >= 4 && start.elapsed() >= Duration::from_secs(125) {
-                break;
-            }
-        }
-        timeout(
-            Duration::from_secs(5),
-            echoed(&mut quiet, b"after an idle SSH interval"),
-        )
-        .await
-        .unwrap();
-        println!(
-            "Quiet tunnel echoed after {:.1}s, with {pings} pings and no application traffic",
-            start.elapsed().as_secs_f64()
-        );
-    });
+    clients_ws.push(quiet);
     let (_, cpu_start) = proc_stats(&fixture.process);
     let start = Instant::now();
     let run = Duration::from_secs(6);
@@ -419,25 +392,30 @@ async fn paid_cluster_load() {
         .enumerate()
         .map(|(index, mut ws)| {
             tokio::spawn(async move {
-                let mut bytes = 0;
-                let data = vec![0xab; if index % 3 == 0 { 1024 } else { CHUNK }];
+                let mut bytes = 0u64;
+                let mut data = vec![0; if index % 3 == 0 { 1024 } else { CHUNK }];
                 while Instant::now() < deadline {
-                    echoed(&mut ws, &data).await;
+                    // High byte identifies the tunnel, low bits the absolute word offset.
+                    for (word, chunk) in data.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                        let seq = ((index as u64) << 56) | (bytes / 16 + word as u64);
+                        *chunk = seq.to_be_bytes();
+                    }
+                    timeout(Duration::from_secs(2), echoed(&mut ws, &data))
+                        .await
+                        .expect("stalled echo");
                     bytes += (2 * data.len()) as u64;
                 }
                 assert!(bytes > 2 * data.len() as u64, "one transfer size starved");
-                bytes
+                (bytes, ws)
             })
         })
         .collect();
     let mut bytes = Vec::new();
+    let mut quiet = None;
     for job in jobs {
-        bytes.push(
-            timeout(Duration::from_secs(15), job)
-                .await
-                .unwrap()
-                .unwrap(),
-        );
+        let (count, ws) = job.await.unwrap();
+        bytes.push(count);
+        quiet = Some(ws);
     }
     bytes.sort_unstable();
     let elapsed = start.elapsed().as_secs_f64();
@@ -464,10 +442,16 @@ async fn paid_cluster_load() {
         bytes[bytes.len() / 2] as f64 / elapsed / 1024.0,
         bytes[bytes.len() - 1] as f64 / elapsed / 1024.0,
     );
-    timeout(Duration::from_secs(160), quiet_job)
+    let mut quiet = quiet.unwrap();
+    assert!(
+        timeout(Duration::from_secs(190), quiet.next())
+            .await
+            .is_err()
+    );
+    timeout(Duration::from_secs(5), echoed(&mut quiet, b"after quiet"))
         .await
-        .unwrap()
         .unwrap();
+    println!("Quiet tunnel echoed after 190 seconds without any WebSocket frames");
     echo_task.abort();
 }
 
@@ -478,6 +462,24 @@ fn files(dir: &Path) -> Vec<PathBuf> {
         .collect();
     names.sort();
     names
+}
+
+type Tree = std::collections::BTreeMap<PathBuf, Vec<u8>>;
+
+fn snapshot_tree(root: &Path) -> Tree {
+    use std::os::unix::fs::FileTypeExt;
+    let mut tree = Tree::new();
+    for path in files(root) {
+        let kind = path.symlink_metadata().unwrap().file_type();
+        if kind.is_dir() {
+            tree.extend(snapshot_tree(&path));
+        } else if kind.is_file() {
+            tree.insert(path.clone(), std::fs::read(path).unwrap());
+        } else {
+            assert!(kind.is_socket() && path.ends_with("state/admin.sock"));
+        }
+    }
+    tree
 }
 
 fn ledger_matches(path: &Path, expected: &Value) -> bool {
@@ -513,7 +515,7 @@ async fn proxy_client(addr: std::net::SocketAddr) -> TcpStream {
     tcp
 }
 
-async fn forwarded_tunnel(fixture: &Fixture, host: &str, port: u16) -> (net::Ws, Value) {
+async fn front_tls(fixture: &Fixture) -> Box<dyn net::Io> {
     use tokio_rustls::rustls::{ClientConfig, crypto::ring, pki_types::ServerName};
     let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_safe_default_protocol_versions()
@@ -527,9 +529,24 @@ async fn forwarded_tunnel(fixture: &Fixture, host: &str, port: u16) -> (net::Ws,
         )
         .await
         .unwrap();
+    Box::new(tls)
+}
+
+async fn health_replies(fixture: &Fixture) -> [Vec<u8>; 2] {
+    let mut tls = front_tls(fixture).await;
+    tls.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut public = Vec::new();
+    tls.read_to_end(&mut public).await.unwrap();
+    assert!(public.starts_with(b"HTTP/1.1 200 ") && public.ends_with(br#"{"alive":true}"#));
+    [fixture.health().await.into_bytes(), public]
+}
+
+async fn forwarded_tunnel(fixture: &Fixture, host: &str, port: u16) -> (net::Ws, Value) {
     let url = fixture.url();
     let endpoint = format!("{url}v2/tcp/{host}/{port}");
-    let stream: Box<dyn net::Io> = Box::new(tls);
+    let stream = front_tls(fixture).await;
     let (ws, _) =
         tokio_tungstenite::client_async_with_config(&endpoint, stream, Some(net::ws_config()))
             .await
@@ -551,7 +568,10 @@ async fn paid_cluster_retention() {
         let pass = json!(fixture.book);
         let snapshot = json!({"passes":pass,"blocked":[]});
         let baseline = fixture.logs();
-        let health = fixture.health().await;
+        let health = health_replies(&fixture).await;
+        let root = &fixture.dir.0;
+        let mut expected = snapshot_tree(root);
+        expected.insert(root.join("paid.snapshot"), vec![]);
         let before = farseed_relay::auth::now();
         match case {
             "success" => {
@@ -601,8 +621,8 @@ async fn paid_cluster_retention() {
         // including ISO dates, base64 or a numeric time without a label.
         assert!(observations_match(&baseline, &fixture.logs(), &markers));
         assert!(observations_match(
-            &[health.as_bytes().to_vec(), vec![]],
-            &[fixture.health().await.into_bytes(), vec![]],
+            &health,
+            &health_replies(&fixture).await,
             &markers
         ));
         assert_eq!(
@@ -610,6 +630,9 @@ async fn paid_cluster_retention() {
             vec![state.join("admin.sock"), ledger.clone()]
         );
         assert!(ledger_matches(&ledger, &pass));
+        let second = copies.join("ledger-00000000000000000002.json");
+        expected.insert(second.clone(), std::fs::read(second).unwrap());
+        assert!(snapshot_tree(root) == expected, "fixture files changed");
         for (index, copy) in files(&copies).iter().enumerate() {
             assert_eq!(
                 copy.file_name().unwrap(),
@@ -623,6 +646,21 @@ async fn paid_cluster_retention() {
             output[1].extend_from_slice(planted.as_bytes());
             assert!(!observations_match(&baseline, &output, &markers));
         }
+        for slot in 0..2 {
+            let mut planted = health.clone();
+            planted[slot].extend_from_slice(VISITOR.to_string().as_bytes());
+            assert!(!observations_match(&health, &planted, &markers));
+        }
+        let mut modified = std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("paid.toml"))
+            .unwrap();
+        modified.write_all(b"# connection").unwrap();
+        assert!(snapshot_tree(root) != expected);
+        expected = snapshot_tree(root);
+        std::fs::create_dir(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested/extra.log"), VISITOR.to_string()).unwrap();
+        assert!(snapshot_tree(root) != expected);
         let mut extra_field = pass.clone();
         extra_field[key.public_hex()]["connected"] = json!(true);
         let planted = fixture.dir.0.join("planted.json");
@@ -635,7 +673,7 @@ async fn paid_cluster_retention() {
         .unwrap();
         assert!(!ledger_matches(&planted, &snapshot));
         println!(
-            "{case}: isolated observations, ledger and copies matched; planted records rejected"
+            "{case}: tree, ledger, copies, both health replies and logs matched; planted records rejected"
         );
     }
     echo_task.abort();

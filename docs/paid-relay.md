@@ -125,14 +125,27 @@ The relay verifies the full chain against the system trust bundle or the bundle
 specified by `SSL_CERT_FILE`. Use an explicit trust bundle for a private test CA.
 Replace the LND pin and restart the relay when LND rotates its certificate.
 
-A purchase reserves the pass key in the ledger before sending AddInvoice.
-The relay looks up the returned hash and checks that the invoice text and
-amount match before storing or returning a quote. If it cannot confirm the
-quote, status reports `invoice-unconfirmed` and the relay will not order
-again for that key. Do not pay without a confirmed quote. Buyers can check
-their own invoice while a background sweep checks others. An empty or
-malformed LND identity pauses sales until identity is verified. A valid
-identity for a different node stops the relay.
+The relay allows one purchase in progress per key in memory. It checks the
+invoice hash, text and amount with LND and saves the quote before showing it.
+If the attempt fails before that save, Retry checks the same key. Review the
+terms and press Buy again. This also works after reloading the page or
+restarting the relay. LND may have created an unseen invoice. Once a quote
+is saved, retries recover that quote until it settles or is cancelled.
+
+An empty or malformed node identity pauses sales. An error looking up one
+invoice leaves that quote pending and other buyers can still buy. The relay
+retries every sweep and on status checks. It ignores cancellation with a
+settlement date or any amount paid. If the verified node explicitly reports
+an invoice missing, the relay waits until its BOLT11 lifetime has ended
+before treating it as cancelled. It checks the encoded amount, payment hash
+and checksum first. The buyer can then buy again. A timeout alone never
+releases an invoice.
+
+Only private readiness reports the count in `missing_invoices`. Investigate
+those payment hashes in the owner-only `missing.json` in the state directory.
+This file survives a restart and a new purchase. It is separate from the
+pass ledger and its periodic copies. Preserve it separately during restore
+to keep the investigation history.
 
 ### Destination and visitor policy
 
@@ -189,9 +202,12 @@ change on restart. The policy admits only the selected front pods, and the
 relay requires them to send PROXY v2. A direct connection from outside the
 configured networks must begin with TLS. Forwarded IPv4 and IPv6 TCP
 addresses are supported. The relay checks TLV lengths, rejects UNIX and
-other families, and reads at most 528 bytes of header. It accepts
-`LOCAL/UNSPEC` for the front's TLS probe. LOCAL, unspecified sources and
-sources in the front networks all share one visitor quota across front pods.
+other families, and reads at most 528 bytes of header. The relay closes
+`LOCAL` probes before charging a visitor. Use the loopback health listener
+for readiness. Unspecified and front-local source addresses in a PROXY
+header share one visitor quota across front pods. If the trusted front
+sometimes loses the source address, a visitor may use two allowances, one
+under the real address and one shared. The total cap still applies.
 The same two-second deadline covers the header and receipt of the first TLS
 byte.
 
@@ -214,10 +230,15 @@ These caps leave room for shared office or carrier addresses.
 Payload bandwidth in both directions combined is capped at 512 KiB/s per
 session and 8 MiB/s total, with up to one second of burst capacity. Eligible
 sessions wait for shared bandwidth in arrival order so small frames cannot
-keep passing a waiting large frame. The relay pings every 30 seconds and
-closes after 180 seconds with no WebSocket frame from the peer, including
-Pong. This allows several missed pings during mobile handoffs or brief losses
-of coverage. A quiet SSH command can keep running while the transport answers.
+keep passing a waiting large frame.
+
+A quiet tunnel has no idle deadline or WebSocket ping schedule. On both
+TCP sockets the kernel starts keepalive after 90 quiet seconds and sends up
+to six unanswered probes 15 seconds apart. This allows about three minutes
+for a peer to recover. Behind a TCP front, the relay probes the front and
+the destination. The front must run keepalive on its own connection to the
+phone and allow quiet connections. A pending write with no progress for
+60 seconds ends the tunnel. Each partial socket write resets that bound.
 Apply the 512 MiB workload memory limit at runtime.
 
 Normal TCP EOF forwards any data already read before Close. A normal
@@ -268,10 +289,14 @@ missing. Invoices absent from the copy cannot be credited automatically because
 the pass association is gone. Restore any known revocations and blocks before
 making the relay available.
 
-The relay records passes and explicit destination blocks. Keep traffic logs
+The relay records passes, missing payment hashes and explicit destination blocks. Keep traffic logs
 and traffic-derived metrics disabled across ingress, resolvers, nodes,
 collectors and copies. Declare the operated path and outside observers before
-publisher admission. A port restriction and IPv4-only hosting change coverage
+publisher admission. Even for a matched route, a failed backend dial can
+produce a timestamped error with the backend address but no visitor or
+hostname. Check error logs as well as fallback HTTP access logs.
+
+A port restriction and IPv4-only hosting change coverage
 under `DST-2`, `DST-7` and `CHN-11`. Admission under `CNF-113` needs
 evidence from the effective deployed path.
 
