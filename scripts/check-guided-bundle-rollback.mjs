@@ -1374,6 +1374,64 @@ const pageControls = {
     returns(screen(), report);
   },
 
+  // The AI screens name the work session that needs the person, in the words of its setup screen.
+  'work-notice'(kit) {
+    const {q, check, send, base, screen, visible, task, guard, touch, message} = kit;
+    message({harness_ready: 'notice'});
+    const session = (machine, more) => ({identity: `s-${machine}`, session_state: 'running', bound_set: [machine], goal: {text: 'Install Hermes'}, ...more});
+    const run = (machine, more) => task(machine, {machine, start_session: `s-${machine}`, status: 'paused', goal: 'Install Hermes', completed: [], verification: [], ...more});
+    const pin = {pause_reason: 'trusted host pin missing; configure it before Resume'};
+    const pinWords = 'The machine’s trusted host key is missing. Configure it before Resume.';
+    const over = 'This task’s session has ended. Its history stays here, but it cannot continue.';
+    const cases = [
+      ['paused', [session('box-a')], [run('box-a', pin)], 'box-a: paused.', [pinWords]],
+      ['holding its key', [session('box-a', {session_state: 'waiting',
+        readiness_reason: 'Inference key required for another request; existing job collection remains available.'})], [run('box-a', {status: 'running'})],
+      'box-a: waiting for you.', ['Resupply the AI connection key to continue. The page can still collect the earlier command’s result.']],
+      ['expired', [], [run('box-a', {pause_reason: 'session expired', session_ended: true})], 'box-a: ended.',
+        ['The session has expired. Review the session controls before continuing.', over]],
+      ['ended', [], [run('box-a', {status: 'running', session_ended: true})], 'box-a: ended.', [over]],
+      ['none', [], [run('box-a', {status: 'complete', verdict: fixtures.delivered, session_ended: true})]],
+      ['several', [session('box-a'), session('box-b')], [run('box-a', {status: 'running'}), run('box-b', pin), run('box-c', {session_ended: true})],
+        'box-b: paused.', [pinWords], '2 other servers have work sessions too.'],
+    ];
+    const [box] = base().poc_targets;
+    const notice = q('#m15-work');
+    check(notice, 'the page has no work notice');
+    for (const [name, ai] of [['ai-gate', {poc_configuration: {}, credit: {}}], ['ai-chat', {}]]) {
+      for (const [what, sessions, tasks, state, reasons, others = ''] of cases) {
+        const label = `${name}, ${what}`;
+        // The page is on the screen before the interruption, and the report after it brings the session.
+        send({...base(), state: 'locked'});
+        send(base({...ai, poc_targets: []}));
+        check(screen() === name && !visible(notice), `${label}: starts without a notice, on ${screen()}`);
+        const report = base({...ai, sessions, tasks, poc_targets: ['box-a', 'box-b', 'box-c'].map(machine => ({...box, machine})),
+          setup: ['box-a', 'box-b', 'box-c'].map(machine => ({entry: {machine, vendor: 'own', product: 'server', region: 'home', cost: {amount: '0', unit: 'sat', period: 'month'}}}))});
+        send(report);
+        check(screen() === name && visible(notice) === Boolean(state), `${label}: notice ${visible(notice)} on ${screen()}`);
+        if (!state) continue;
+        check(q('#m15-work-state').textContent === `Work session for ${state}`, `${label}: says ${q('#m15-work-state').textContent}`);
+        check(q('#m15-work-reason').textContent === reasons.join(' '), `${label}: gives ${q('#m15-work-reason').textContent}`);
+        check(q('#m15-work-others').textContent === others, `${label}: counts ${q('#m15-work-others').textContent}`);
+        const open = q('#m15-work-open');
+        const machine = state.split(':')[0];
+        check(notice.getAttribute('aria-label') === 'Work session' && open.getAttribute('aria-label') === `Open setup for ${machine}`, `${label}: names`);
+        touch(open, label);
+        guard(label);
+        for (const gone of ['locked', 'in-use', 'lost']) {
+          send({state: gone});
+          check(!visible(notice) && !notice.textContent.includes('box-'), `${label}: the ${gone} screen shows no session`);
+        }
+        send(base({...ai, poc_targets: []}));
+        send(report);
+        open.click();
+        check(screen() === 'installing' && q('#m2-plan-approvals').textContent === machine, `${label}: opens ${screen()}`);
+        if (sessions.length) check(q('#m2-work').textContent.includes(`Setting up ${state}`), `${label}: the setup screen gives another state`);
+        for (const reason of reasons) check(q('#m2-work').textContent.includes(reason), `${label}: the setup screen does not say ${reason}`);
+      }
+    }
+  },
+
   // An earlier rollback to another point does not take over a later run's card.
   'journal-other-run'(kit) {
     const {check, base, openServer, failedRun, points, trigger, cardPill, journal, restored} = kit;
@@ -1835,7 +1893,7 @@ const pageControls = {
 // Controls run in both themes; the rest in dark only.
 // Supply the same ROLLBACK_VIEWS file to the native replay test and this offline run.
 if (!fixtures.vaultViews) delete pageControls['state-vault-replay'];
-const bothThemes = new Set(['standard-install-guided', 'start-end-flow']);
+const bothThemes = new Set(['standard-install-guided', 'start-end-flow', 'work-notice']);
 
 async function runPageControls({names = Object.keys(pageControls), sources, each = false} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'guided-bundle-'));
@@ -1925,6 +1983,7 @@ const pageMutations = {
   'card-state': ['state-one-tap-card', 'rollback: rollbackNow(machine),', ''],
   'list-state': ['state-restore-point-card', 'if (!rollback) return own ?? [];', 'return [];'],
   'notice-anywhere': ['interruption-notice', "id('m7-checking').hidden = !waiting();", "id('m7-checking').hidden = !waiting() || view !== 'installing';"],
+  'notice-needs': ['work-notice', "works.find(work => work.needs && work.state !== 'ended') ?? works.find(work => work.needs) ?? works[0]", 'works[0]'],
   'journal-order': ['state-one-tap-card', 'const late = view && view.position < before?.position;', 'const late = false;'],
   'legacy-warning': ['state-restore-point-card', 'entry?.rollback ?? entry?.incomplete', 'entry?.rollback'],
   'keep-refusal': ['state-refused', 'return tell(text);', 'return;'],

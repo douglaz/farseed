@@ -66,6 +66,9 @@ what an earlier 1.x build wrote.
   verify a rollback or make the server Healthy on its own.
 - After an interruption, "Checking saved work after an interruption…" shows on every screen until the
   check is done. It showed only on the setup screen before.
+- The AI connection and chat screens name an open work session, say whether it is running, paused,
+  waiting for you or ended, with the setup screen's reason, and open that screen. They did not
+  mention it before.
 - When a vault does not open, the page no longer says that the passphrase is wrong: it may also be
   that the saved vault was changed, and the two look the same.
 - Setup, a one-machine rental and pairing an existing server no longer ask who will use the

@@ -368,7 +368,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, openFold, defaultRelay, endSession, post}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, endSession, post}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -686,7 +686,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
   }
 
-  function showServer(name) {
+  // `setup` opens the setup screen also when the server's session has ended.
+  function showServer(name, setup = false) {
     installAfterAi = undefined;
     machine = name;
     followServer();
@@ -701,7 +702,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     const {session, task} = work(name);
     path = undefined;
-    if (session && !task?.verdict) {
+    if (setup || (session && !task?.verdict)) {
       go('installing');
     } else go('machine-detail');
   }
@@ -777,6 +778,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
   id('m2-existing').addEventListener('click', () => start('pair'));
   id('m4-edit-bundle').addEventListener('click', () => bundleDialog.showModal());
   id('m4-open-server').addEventListener('click', () => showServer(machine));
+  id('m15-work-open').addEventListener('click', event => {
+    gateFlow = null;
+    reviewingKeys = false;
+    showServer(event.currentTarget.dataset.workServer, true);
+  });
   id('m2-continue').addEventListener('click', () => {
     draft = undefined;
     startAttempt = undefined;
@@ -2970,6 +2976,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
   }
 
+  // The work session that needs the person, named on the AI screens in the setup screen's words.
+  function renderWorkNotice() {
+    const names = !ready || waiting() ? [] : [...new Set([...(report.sessions ?? []).flatMap(session => session.bound_set ?? []),
+      ...targets().map(server => server.machine)])].filter(name => !removed(name));
+    const works = names.map(name => ({name, ...describeWork(workOutcome(name), report)})).filter(work => work.state);
+    const shown = works.find(work => work.needs && work.state !== 'ended') ?? works.find(work => work.needs) ?? works[0];
+    const others = works.length - 1;
+    const notice = id('m15-work');
+    notice.hidden = !shown;
+    notice.classList.toggle('needs-you', Boolean(shown?.needs));
+    const say = (node, text) => { if (id(node).textContent !== text) id(node).textContent = text; };
+    say('m15-work-state', shown ? `Work session for ${shown.name}: ${shown.state}.` : '');
+    say('m15-work-reason', shown?.reason ?? '');
+    say('m15-work-others', others > 0 ? `${others} other server${others === 1 ? ' has a work session' : 's have work sessions'} too.` : '');
+    id('m15-work-open').dataset.workServer = shown?.name ?? '';
+    id('m15-work-open').setAttribute('aria-label', shown ? `Open setup for ${shown.name}` : 'Open setup');
+  }
+
   function render() {
     const screen = ceremony ? 'vault-seed' : ready ? view : report.state === 'none' ? 'vault-create' : 'vault-unlock';
     const changed = body.dataset.screen !== screen;
@@ -2978,6 +3002,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     }
     body.dataset.screen = screen;
     id('m7-checking').hidden = !waiting();
+    renderWorkNotice();
     body.dataset.vaultState = ready ? 'open' : ceremony ? 'ceremony' : report.state ?? 'starting';
     tau('store-state').textContent = ready ? 'Vault open' : ceremony ? 'Back up vault'
       : report.state === 'locked' ? 'Vault locked' : report.state === 'none' ? 'Set up vault' : 'Opening vault';

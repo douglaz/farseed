@@ -297,7 +297,7 @@ const renderSteps = store => {
     store: texts[store.state] ?? store.state,
     credit: store.credit_error || creditBalanceText(store.credit) || (!store.credit?.account ? 'No inference credit yet.' : 'Inference credit balance not read yet.'),
     machine: machineStepStatus(store),
-    task: store.tasks?.map(task => `${task.machine}: ${awaitingInferenceKey(task, sessions.find(s => s.identity === task.start_session), store) ? 'waiting for you' : taskStatus(task.status, task)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
+    task: store.tasks?.map(task => `${task.machine}: ${taskState(task, sessions.find(s => s.identity === task.start_session), store)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
   };
   if (!active) for (const name of ['credit', 'machine', 'task'].filter(name => name !== 'credit' || !unlocked)) messages[name] = unlocked ? 'Record the seed backup to continue.' : name === 'machine' && store.state === 'locked' ? 'Unlock to continue checking the machine.' : 'Open the local store to view this step.';
   for (const name of stepNames) {
@@ -1188,6 +1188,9 @@ const sessionKeyRequired = 'Inference key required for another request; existing
 const awaitingInferenceKey = (task, session, store) => Boolean(session?.readiness_reason === sessionKeyRequired && task.status === 'running'
   && !task.pending && !task.proposal && !task.verifying && !(session.credit_backed && store.credit?.can_start));
 const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
+// How the setup screen names a task's state, and why a task without its session cannot go on.
+const taskState = (task, session, store) => awaitingInferenceKey(task, session, store) ? 'waiting for you' : taskStatus(task.status, task);
+const taskSessionEnded = 'This task’s session has ended. Its history stays here, but it cannot continue.';
 const routineTask = task => ['running', 'waiting', 'verifying'].includes(task.status) && !awaitingAiKey(task) && !awaitingOperator(task);
 const providerInvoiceDeadline = purchase => Math.floor(Date.parse(purchase.payment?.expires) / 1000) * 1000;
 const invoiceDeadline = purchase => purchase.recovered_invoice_deadline_ms ?? providerInvoiceDeadline(purchase);
@@ -1271,6 +1274,23 @@ const sessionWait = reason => {
   if (reason === 'Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.') return 'Restore the earlier AI connection settings, or use Resume to approve the settings shown here. The page can still collect the earlier command’s result.';
   const plain = plainPause(reason);
   return plain !== reason ? plain : `This session needs a check before more work can run. Saved reason: ${shortLine(reason, 160)}. Review this reason and unlock again.`;
+};
+// A server's work session in the setup screen's words, for the notice on the AI screens. `needs`
+// is whether it waits for the person. Undefined: no session is open and no work was cut off.
+const describeWork = ({session, task}, store) => {
+  const finished = !task || Boolean(task.verdict) || ['complete', 'abandoned'].includes(task.status);
+  if (!session) {
+    return finished ? undefined : {state: 'ended', needs: true, reason: [plainPause(task.pause_reason), taskSessionEnded].filter(Boolean).join(' ')};
+  }
+  // A key is missing only when the next step asks the AI and credit cannot make one.
+  const keyNeeded = !(session.credit_backed && store.credit?.can_start) &&
+    (!task || !routineTask(task) || awaitingInferenceKey(task, session, store));
+  const wait = task && finished || (session.readiness_reason === sessionKeyRequired && !keyNeeded) ? undefined : session.readiness_reason;
+  return {
+    state: task ? taskState(task, session, store) : 'open',
+    needs: Boolean(wait) || Boolean(task && !finished && !routineTask(task)),
+    reason: [plainPause(task?.pause_reason), wait && sessionWait(wait)].filter(Boolean).join(' '),
+  };
 };
 const commandResultWord = result => {
   const content = result?.content ?? result;
@@ -2621,13 +2641,13 @@ const renderTasks = (store) => {
     heading.dataset.taskHeading = `Setting up ${task.machine}: waiting for the machine.`;
     const headingText = document.createElement('span');
     const keyWait = awaitingInferenceKey(task, session, store);
-    headingText.textContent = `Setting up ${task.machine}: ${keyWait ? 'waiting for you' : taskStatus(task.status, task)}.`;
+    headingText.textContent = `Setting up ${task.machine}: ${taskState(task, session, store)}.`;
     heading.append(headingText);
     if (open) card.append(open);
     if (task.summary) {
       paragraph(card, shortLine(task.goal, 120));
       if (task.verdict) paragraph(card, task.verdict);
-      if (!session && !['complete', 'abandoned'].includes(task.status)) paragraph(card, 'This task’s session has ended. Its history stays here, but it cannot continue.');
+      if (!session && !['complete', 'abandoned'].includes(task.status)) paragraph(card, taskSessionEnded);
       showDetailsState();
       slot.append(card);
       continue;
@@ -2852,7 +2872,7 @@ const renderTasks = (store) => {
     };
     if (session && store.lifecycle_state !== 'ended' && !awaitingAiKey(task) && !awaitingOperator(task)) {
       action('Resume', { action: 'resume', session: session.identity });
-    } else if (entry.summary || task.session_ended === true && store.lifecycle_state !== 'ended') paragraph(card, 'This task’s session has ended. Its history stays here, but it cannot continue.');
+    } else if (entry.summary || task.session_ended === true && store.lifecycle_state !== 'ended') paragraph(card, taskSessionEnded);
     else if (!session) paragraph(card, 'Unlock to restore this task’s session.');
     if (session && task.verifying && task.status === 'paused' && !task.pending) {
       action('Prepare complete re-check', { action: 'retry-checks', session: session.identity });
@@ -5295,6 +5315,7 @@ const workspace = createWorkspace({
   refresh: () => render(taskDetailsStore ?? {state: 'starting'}, true),
   newestFirst: newerTaskFirst,
   checksPassed: deliveryTaskChecksPassed,
+  describeWork,
   openFold: (name, open) => {
     foldChoices.set(name, open);
     $(`step-${name}-fold`).open = open;

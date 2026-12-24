@@ -286,6 +286,13 @@ button[data-armed] { border-color: var(--warn); color: var(--warn); }
 .device-server { border-top: 1px solid var(--border); padding: 8px 0; }
 .device-server li { overflow-wrap: anywhere; }
 
+/* An open work session, named on the AI screens. */
+#m15-work { overflow-wrap: anywhere; }
+#m15-work.needs-you { background: var(--warn-soft); border-color: var(--warn); }
+#m15-work p { margin: 6px 0; }
+#m15-work p:empty { display: none; }
+#m15-work-open { min-height: 48px; margin: 6px 0 0; }
+
 /* The AI gate: one card, two choices, then the conversation. */
 .gate-card { margin-top: clamp(16px, 6dvh, 60px); padding: 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
 .gate-choices { display: grid; gap: 4px; margin-block: 14px; }
