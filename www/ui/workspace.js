@@ -1850,23 +1850,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     // A refusal is as recent as the view that came with it: a later rollback result replaces it.
     const request = sent?.request === data.request ? {...sent, after: Math.max(sent.after, view?.position ?? 0)} : asked.kind === 'recover' && before?.unsettled_rollback
       ? {point: before.unsettled_rollback, state: 'pending', after: before.position} : undefined;
-    // A late reply may finish its dialog, but cannot replace a later journal view.
-    if (view && view.position < before?.position) {
-      if (asked.kind === 'run' && request && (data.outcome?.kind === 'refused' || data.settled === 'not_run')) settlePoints(name, data, request);
-      else if (approval?.run === data.request || approval?.request === data.request) closeApproval();
-      if (sent?.request === data.request && rollbackRequests.get(name)?.state === 'pending') askPoints(name, {kind: 'view'});
-      pumpPoints();
-      render();
-      return;
-    }
-    if (view) {
+    // A late reply still finishes its own step, but cannot replace a later journal view.
+    const late = view && view.position < before?.position;
+    if (view && !late) {
       // Health read since the last result this phone recorded still counts after a reload.
       if ((view.rollback_at ?? 0) !== ((before ?? known(name)).rollback_at ?? 0)) {
         pointResults.delete(name);
         resetHealth(name);
       }
-      // A later record can settle that step and open another: its reason is not carried over.
-      if (before?.unsettled_rollback && view.position !== before.position && pointResults.get(name)?.[0] === '') pointResults.delete(name);
+      // The reason of an open rollback goes with it, also when another one is open by now.
+      if (before?.unsettled_rollback && view.unsettled_rollback !== before.unsettled_rollback && pointResults.get(name)?.[0] === '') pointResults.delete(name);
       points.set(name, view);
       if (stale(name)) viewMissing.add(name);
       else viewMissing.delete(name);
@@ -1875,14 +1868,19 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
         rollbackRequests.set(name, {...sent, state: 'not_run', text: 'The vault has no new result. The rollback did not run or was refused.'});
       }
       remember();
-    } else if (asked.kind !== 'preview') viewMissing.add(name);
-    if (asked.kind === 'preview') {
+    } else if (!late && asked.kind !== 'preview') viewMissing.add(name);
+    const running = approval?.run === data.request;
+    if (late && (request || (running && approval.kind === 'restore'))) {
+      if (asked.kind === 'run' && request && (data.outcome?.kind === 'refused' || data.settled === 'not_run')) settlePoints(name, data, request);
+      else if (running) closeApproval();
+      if (sent?.request === data.request && rollbackRequests.get(name)?.state === 'pending') askPoints(name, {kind: 'view'});
+    } else if (asked.kind === 'preview') {
       if (approval?.request === data.request) {
         approval = Array.isArray(data.approval) && data.step
           ? {...approval, state: 'ready', step: data.step, lines: data.approval.filter(line => typeof line === 'string')}
           : {...approval, state: 'failed', error: typeof data.error === 'string' && data.error.length < 240 ? data.error : 'This step could not be prepared.'};
       }
-    } else if (asked.kind !== 'view') settlePoints(name, data, request);
+    } else if (asked.kind !== 'view' && !(late && asked.kind === 'recover')) settlePoints(name, data, request);
     pumpPoints();
     render();
   }

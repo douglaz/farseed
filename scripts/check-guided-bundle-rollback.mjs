@@ -807,13 +807,15 @@ const pageControls = {
     kit.send(base({journal_position: 40}));
     answer(ask('view'), {view: {...points([point, safety], journal(restored(point.name, 'verified'))), position: 40, rollback_at: 39}});
     check(cardPill() === 'Rolled back · verified' && !shown().some(Boolean), 'an old reason joined the new result');
-    // One view can show the first step settled and another rollback open.
+    // An unrelated record keeps the reason. One view can also show the first step settled and another open.
     kit.send({...base(), state: 'locked'});
     openServer(base(), {...open, position: 41});
     tick(300000);
     health();
     answer(ask('recover'), {error: why, view: {...open, position: 41}});
-    check(shown().every(Boolean), 'control: the reason shows');
+    kit.send(base({journal_position: 45}));
+    answer(ask('view'), {view: {...open, position: 45}});
+    check(shown().every(Boolean), 'an unrelated record dropped the reason');
     kit.send(base({journal_position: 50}));
     answer(ask('view'), {view: {...open, position: 50, unsettled_rollback: safety.name}});
     check(cardPill() === 'Rolling back…' && !shown().some(Boolean), 'an old reason joined another rollback');
@@ -848,7 +850,47 @@ const pageControls = {
     check(reads().length === count + 1, 'a failing read is tried again after a minute');
   },
   // The vault refuses every change until the required listing is read, and only the listing is offered.
-  'state-relist-undo'(kit) {
+  // The saved reply of guided setup can arrive after a view that already lists the point.
+  'late-save'(kit) {
+    const {q, check, base, send, openServer, points, ask, asks, answer, health, startButton} = kit;
+    const {point} = fixtures;
+    const step = {kind: 'snapshot', name: point.name};
+    const overtake = view => {
+      const count = asks('view').length;
+      send({...base(), held: [{id: 'held', kind: 'step', machine: 'box-a'}]});
+      send(base());
+      check(asks('view').length > count, 'a separate read is in flight');
+      answer(ask('view'), {view});
+    };
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    q('#guided-save').click();
+    overtake(points([], {position: 20}));
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step, view: points([], {position: 10})});
+    check(q('#m11-approve').open && !q('#m11-approve-yes').disabled, 'a late preview closed its own dialog');
+    q('#m11-approve-yes').click();
+    health();
+    overtake(points([point], {position: 30}));
+    answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3},
+      view: points([point], {position: 25})});
+    check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'a late save left setup without its point');
+  },
+  // Open work names itself in the server status. The cards keep the warning, and the status shows it afterwards.
+  'state-working'(kit) {
+    const {q, check, base, send, openServer, points, journal, restored, task, card, listed, toHome} = kit;
+    const {point} = fixtures;
+    const view = points([point], journal(restored(point.name, 'partial')));
+    const live = {identity: 's-10', session_state: 'active', bound_set: ['box-a'], goal: {text: fixtures.manualGoal}};
+    const work = {goal: fixtures.manualGoal, completed: [], verification: []};
+    openServer(base({sessions: [live], tasks: [task('1', {...work, status: 'running'})]}), view, 'installing');
+    check(card()?.textContent.includes('Rollback partial'), 'open work hides the warning on its card');
+    toHome();
+    check(listed() === 'Working', 'status during work: ' + listed());
+    send(base({sessions: [{...live, session_state: 'ended'}], tasks: [task('1', {...work, verdict: fixtures.delivered})]}));
+    check(listed() === 'Needs attention', 'the warning did not come back: ' + listed());
+  },
+  async 'state-relist-undo'(kit) {
     const {base, openServer, points, journal, restored, check, q, qa, visible} = kit;
     const {point, safety} = fixtures;
     openServer(base(), points([point, safety], {...journal(restored(point.name, 'verified')), relist: true}));
@@ -864,6 +906,15 @@ const pageControls = {
     kit.health();
     kit.answer(kit.ask('list'), {settled: 'done', outcome: {kind: 'listed'}, view: points([])});
     check(!q('#guided-save').disabled, 'guided setup stays blocked after the listing');
+    const proven = kit.task('m', {verdict: fixtures.delivered, goal: fixtures.manualGoal, ...kit.service(true), completed: kit.passing().slice(0, 2)});
+    kit.send({...base(), state: 'locked'});
+    openServer(base({tasks: [proven]}), points([], {relist: true}));
+    q('[data-maintenance="bundle"]').click();
+    q('#m2-customize button[value="apply"]').click();
+    // The dialog's close event comes as its own task.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const wait = 'Wait for the current restore point check';
+    check(!q('#m11-approve').open && q('#m11-points-state').textContent.includes(wait), 'Manage tools asks for a save before the listing');
   },
   'state-marked'(kit) {
     const {base, openServer, points, journal, restored, check, card, cardPill, q, visible, send, ask, answer, task, service, passing} = kit;
@@ -1741,7 +1792,7 @@ const pageMutations = {
   'card-state': ['state-one-tap-card', 'rollback: rollbackNow(machine),', ''],
   'list-state': ['state-restore-point-card', 'if (!rollback) return own ?? [];', 'return [];'],
   'notice-anywhere': ['interruption-notice', "id('m7-checking').hidden = !waiting();", "id('m7-checking').hidden = !waiting() || view !== 'installing';"],
-  'journal-order': ['state-one-tap-card', 'if (view && view.position < before?.position)', 'if (false)'],
+  'journal-order': ['state-one-tap-card', 'const late = view && view.position < before?.position;', 'const late = false;'],
   'legacy-warning': ['state-restore-point-card', 'entry?.rollback ?? entry?.incomplete', 'entry?.rollback'],
   'keep-refusal': ['state-restore-point-card', "if (request && kind === 'refused')", 'if (false)'],
   'start-gate': ['standard-install-guided', " || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')))", ''],
@@ -1770,7 +1821,9 @@ const pageMutations = {
   'reloaded-health': ['state-health-kept', '(before ?? known(name)).rollback_at', 'before?.rollback_at'],
   'health-retry': ['state-health-kept', '(attempted.get(name) ?? 0)) >= refreshEvery)', '(attempted.get(name) ?? 0)) >= 0)'],
   'relist-guided': ['state-relist-undo', 'Boolean(saved?.unsettled || saved?.relist) || !readable(machine);\n    const shown = JSON.stringify([machine, draft', 'Boolean(saved?.unsettled) || !readable(machine);\n    const shown = JSON.stringify([machine, draft'],
-  'other-step-reason': ['state-collect-reason', 'view.position !== before.position && pointResults', '!view.unsettled_rollback && pointResults'],
+  'other-step-reason': ['state-collect-reason', 'view.unsettled_rollback !== before.unsettled_rollback && pointResults', '!view.unsettled_rollback && pointResults'],
+  'relist-approval': ['state-relist-undo', ' || points.get(machine)?.relist) return false;', ') return false;'],
+  'late-save': ['late-save', "if (late && (request || (running && approval.kind === 'restore')))", 'if (late)'],
   'relist-stop': ['state-relist-undo', 'const stop = held || Boolean(saved?.relist);', 'const stop = held;'],
   'late-health': ['state-mark-health', '!asked.obsolete && ', ''],
   'restore-offline': ['state-offline', "if (approval.kind === 'restore' && !navigator.onLine) return;", ''],

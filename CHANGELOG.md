@@ -36,7 +36,8 @@ what an earlier 1.x build wrote.
   **Mark as handled** after dealing with the problem. Wait for open steps and list updates
   to finish and complete any interrupted rollback first. This browser remembers the mark for
   that vault, server and result. The restore point card keeps the result and attempt time.
-  Losing saved page data brings the warning back.
+  Losing saved page data brings the warning back. While a purchase or work session is open, the
+  server status names that; both cards keep the warning.
 - A new rollback result or mark discards earlier health readings. The page checks again when
   the server is free. A reading taken since that result still counts after a reload. Marking cannot
   verify a rollback or make the server Healthy on its own.
