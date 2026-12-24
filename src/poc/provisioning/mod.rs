@@ -892,10 +892,10 @@ pub(crate) fn parse_relay_pass_reply(
         ("status" | "buy" | "revoke", 200, "revoked") => Ok(serde_json::json!({"status": state})),
         // The relay answered and offers nothing now. The page explains the reasons it knows.
         ("status" | "buy", 200, "unavailable") => {
-            let reason = match v["reason"].as_str() {
-                Some(reason @ ("sales-off" | "sales-paused")) => reason,
-                _ => "other",
-            };
+            let reason = v["reason"]
+                .as_str()
+                .filter(|reason| matches!(*reason, "sales-off" | "sales-paused"))
+                .unwrap_or("other");
             Ok(serde_json::json!({"status": state, "reason": reason}))
         }
         ("record", 200, "recorded") | ("record", 403, "refused") => {
