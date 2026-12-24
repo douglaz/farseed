@@ -64,14 +64,13 @@ fn copies(dir: &Path) -> Result<Vec<(u64, PathBuf)>, ()> {
     Ok(copies)
 }
 
-/// Whether records are missing here that a kept copy holds. Starting would forget them, and the
-/// next copies would replace the good ones.
+/// Whether passes or blocks are missing here that a kept copy holds or may hold. Starting would
+/// forget them, and the next copies would replace the good ones. The relay never removes either
+/// kind of record, so an empty file counts as missing.
 pub(super) fn lost(config: &Settings) -> Result<bool, ()> {
-    let absent = |name: &str| {
-        let found = config.state_dir.join(name).try_exists();
-        found.map(|found| !found).map_err(|_| ())
-    };
-    let (passes, blocked) = (absent("passes.json")?, absent("blocked.json")?);
+    let passes = load::<Book>(config.state_dir.join("passes.json"))?.is_none_or(|p| p.is_empty());
+    let blocked = load::<BTreeSet<String>>(config.state_dir.join("blocked.json"))?
+        .is_none_or(|b| b.is_empty());
     if !(passes || blocked) || !config.backup_dir.try_exists().map_err(|_| ())? {
         return Ok(false);
     }
@@ -81,8 +80,7 @@ pub(super) fn lost(config: &Settings) -> Result<bool, ()> {
             Ok(Some(copy)) => {
                 passes && !copy.passes.is_empty() || blocked && !copy.blocked.is_empty()
             }
-            // An unreadable copy proves nothing about blocks, but this is not a new relay.
-            _ => passes,
+            _ => true,
         }))
 }
 
@@ -348,15 +346,20 @@ mod tests {
         let empty = r#"{"passes":{},"blocked":[]}"#;
         let blocks = r#"["blocked.example"]"#;
         // Kept copies from old to new, passes.json, blocked.json, and whether the relay starts.
-        let cases: [(&[&str], Option<&str>, Option<&str>, bool); 9] = [
+        type Case<'a> = (&'a [&'a str], Option<&'a str>, Option<&'a str>, bool);
+        let cases: [Case; 13] = [
             (&[&full], None, None, false),
             (&[&full, empty], None, None, false),
             (&[&full], Some(&passes), None, false),
             (&[&full], None, Some(blocks), false),
+            (&[&full], Some("{}"), Some(blocks), false),
+            (&[&full], Some(&passes), Some("[]"), false),
             (&["{"], None, None, false),
+            (&[&no_blocks, "{"], Some(&passes), None, false),
             (&[&full], Some(&passes), Some(blocks), true),
-            (&[&no_blocks, "{"], Some(&passes), None, true),
-            (&[empty], None, None, true),
+            (&["{"], Some(&passes), Some(blocks), true),
+            (&[&no_blocks], Some(&passes), None, true),
+            (&[empty], Some("{}"), None, true),
             (&[], None, None, true),
         ];
         for (number, (kept, passes, blocked, starts)) in cases.into_iter().enumerate() {
