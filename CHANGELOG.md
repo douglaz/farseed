@@ -22,10 +22,10 @@ what an earlier 1.x build wrote.
   otherwise the edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
-- A rollback to the current task's own restore point that could not reinstall a tool version is
-  labelled "Rollback partial" as a warning once its result is settled, not as verified, and names each
-  tool and version that is missing, also after a reload. Check the restore point list after a rollback:
-  the limits stated for `twr-lqsqr` in `docs/release-notes-1.0.md` remain.
+- Both rollback cards now show the latest rollback for that server, including failed checks and
+  missing tool versions. A second rollback still being checked hides the earlier success. The
+  server summary also warns on partial results. A list refresh keeps a refusal visible, and
+  a warning saved without an exact result reads as unknown until the vault answers.
 - After an interruption, "Checking saved work after an interruption…" shows on every screen until the
   check is done. It showed only on the setup screen before.
 - When a vault does not open, the page no longer says that the passphrase is wrong: it may also be
