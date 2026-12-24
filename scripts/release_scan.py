@@ -30,7 +30,7 @@ RULES = (
         r'|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|tskey-[a-z]+-[A-Za-z0-9-]{10,}|nsec1[02-9ac-hj-np-z]{58})\b')),
 )
 
-# Existing private-address examples, pinned by file and full line (128 bits of SHA-256).
+# Private-address examples and standard deny ranges, pinned by file and full line.
 # Counts allow identical template lines without exempting copies elsewhere in the file.
 ALLOWED = {
     'templates/control-center/playbook.md': {
@@ -56,6 +56,18 @@ ALLOWED = {
     'scripts/test_reproduce_local.py': {
         'a02112062a1aaf98e1cff7ca26114086': 1,
         'cf868156f67721ac2bc73e6c59410536': 1,
+    },
+    'packaging/relay/egress-network-policy.yaml.example': {
+        'ed1d4f50fff0f43735c3cb217904bcbf': 1,
+        '43a088ea31aa574d23c04045410730b3': 1,
+        'cd4d42e76b18559007bc6af837f2d0fe': 1,
+        '305c94d35d7789f03c51bcb80dd63f29': 1,
+    },
+    'packaging/relay/unbound.conf': {
+        'd56395b64ada0a0adfa0badfd93dcc93': 1,
+        '9450614bf25aa1c0402eecca96f19878': 1,
+        'c1e7f5fd1ce320cf4384a1f67975b21a': 1,
+        '4bc5631fba5c7e6b8e1e49bd91982b2a': 1,
     },
     'src/local_network.rs': {
         '252e34f53cb814be31a7d5aab82302ee': 1,
