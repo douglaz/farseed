@@ -902,7 +902,7 @@ const pageControls = {
     answer(ask('view'), {view: points([], {position: 30})});
     answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3},
       view: points([point], {position: 25})});
-    check(!startButton() && q('#m11-approve-state').textContent.includes('no longer on the server'), 'setup starts without its restore point');
+    check(!startButton() && q('#m11-approve-state').textContent.includes('not on the server’s list'), 'setup starts without its restore point');
   },
   // A record about another server leaves this one's result alone, also when the read fails.
   'state-stale-verified'(kit) {
@@ -949,6 +949,10 @@ const pageControls = {
     answer(recover(), {...refused, view: points([point])});
     check(q('#m11-approve-state').textContent.startsWith('The app reopened.'), 'the first window changed under the reader');
     q('#m11-approve-no').click();
+    // The browser froze the page meanwhile: the unread refusal stays.
+    setGeneration('3');
+    send(report([failedRun('1')]));
+    health();
     told('after another notice');
     // Manage tools is open.
     send({...base(), state: 'locked'});
@@ -980,27 +984,31 @@ const pageControls = {
   },
   // A long list names only the newest points: a saved one that it leaves out is still there.
   'long-list'(kit) {
-    const {q, check, base, send, openServer, points, ask, answer, saveGuided, startButton} = kit;
+    const {q, check, base, send, openServer, points, ask, answer, saveGuided, startButton, visible} = kit;
     const {point} = fixtures;
-    const newest = Array.from({length: 12}, (_, i) => ({...fixtures.newer, name: `202612240100${String(i).padStart(2, '0')}Z-0badf00d`}));
-    const cut = () => points(newest, {more: 1});
+    const newest = Array.from({length: 12}, (_, i) => ({...fixtures.newer, name: `20261224T0100${String(59 - i)}Z-0badf00d`}));
+    const cut = (list = newest) => points(list, {more: 1});
+    const read = view => {
+      send(base({journal_position: view.position}));
+      answer(ask('view'), {view});
+    };
     openServer(base(), points([]));
     q('#m2-continue').click();
     saveGuided();
-    const view = cut();
-    send(base({journal_position: view.position}));
-    answer(ask('view'), {view});
+    read(cut());
     check(startButton() && !startButton().disabled, 'a long list dropped the saved point');
-    send({...base(), state: 'locked'});
-    openServer(base(), cut());
-    q('#m2-continue').click();
-    q('[data-guided-consent]').click();
+    // The list names the point and says that it can no longer be used.
+    read(cut([...newest.slice(1), {...point, verified: false}]));
+    check(!startButton() && visible(q('#guided-save')), 'setup starts with a damaged point from a long list');
+    // The vault can use only a listed point: a new save that the list leaves out does not start setup.
     q('#guided-save').click();
     answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: point.name}});
     q('#m11-approve-yes').click();
     kit.health();
     answer(ask('run'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3}, view: cut()});
-    check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'a verified save outside a long list blocks setup');
+    check(q('#m11-approve').open && q('#m11-approve-state').textContent.includes('not on the server’s list'), 'a save outside a long list is not explained');
+    q('#m11-approve-no').click();
+    check(!startButton(), 'setup starts with a point that the vault did not list');
   },
   // The saved point disappears before Start: setup asks for another one.
   'saved-point-lost'(kit) {
@@ -1921,8 +1929,9 @@ const pageMutations = {
   'keep-refusal': ['state-refused', 'return tell(text);', 'return;'],
   'refusal-waits': ['state-refused-later', " || document.querySelector('dialog[open]')", ''],
   'refusal-server': ['state-refused-later', 'approval = untold.get(machine);', "approval = untold.get('box-b');"],
-  'long-list': ['long-list', ' && !view.more &&', ' &&'],
-  'long-list-save': ['long-list', 'data.view && !points.get(name)?.more ? undefined', 'data.view ? undefined'],
+  'long-list': ['long-list', '?? Boolean(view.more)', '?? false'],
+  'long-list-damaged': ['long-list', '?.verified ?? Boolean(view.more)', '?.verified || Boolean(view.more)'],
+  'keep-unread': ['state-refused-later', "approval && approval.state !== 'failed'", 'approval'],
   'start-gate': ['standard-install-guided', " || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')))", ''],
   'rental-guided': ['standard-install-guided', 'guidedDraft(machine, \'bundle\', selectTools(), custom.value.trim())',
     "{action: 'bundle', machine, tools: selectTools(), extra: custom.value.trim()}"],
@@ -1949,7 +1958,7 @@ const pageMutations = {
   'relist-guided': ['state-relist-undo', 'Boolean(saved?.unsettled || saved?.relist) || !readable(machine);\n    const shown = JSON.stringify([machine, draft', 'Boolean(saved?.unsettled) || !readable(machine);\n    const shown = JSON.stringify([machine, draft'],
   'other-step-reason': ['state-collect-reason', 'view.unsettled_rollback !== before.unsettled_rollback && pointResults', '!view.unsettled_rollback && pointResults'],
   'relist-approval': ['state-relist-undo', ' || points.get(machine)?.relist) return false;', ') return false;'],
-  'saved-point-gone': ['late-save-gone', '(data.view && !points.get(name)?.more ? undefined : {name: data.outcome.name', '(false ? undefined : {name: data.outcome.name'],
+  'saved-point-gone': ['late-save-gone', '(data.view ? undefined : {name: data.outcome.name', '(false ? undefined : {name: data.outcome.name'],
   'late-save': ['late-save', "asked.kind !== 'view' && !(late && asked.kind === 'recover')", "asked.kind !== 'view' && !late"],
   'relist-stop': ['state-relist-undo', 'const stop = held || Boolean(saved?.relist);', 'const stop = held;'],
   'late-health': ['state-mark-health', '!asked.obsolete && ', ''],

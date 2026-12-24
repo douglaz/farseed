@@ -1771,7 +1771,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
     deviceRequests.clear();
     healthRequests.clear();
     if (log?.pending) log = {...log, pending: false, waiting: false, error: 'The log could not be read. Try again.'};
-    if (approval) failApproval('The app reopened. It checks the server for the last step before you can try again.');
+    // A result that is still unread stays.
+    if (approval && approval.state !== 'failed') failApproval('The app reopened. It checks the server for the last step before you can try again.');
     for (const name of affected) points.delete(name);
   }
   function openApproval(next) {
@@ -1831,8 +1832,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
           return failApproval('The server answered for a different restore point than the one you approved, so setup did not go on. Save the restore point again.');
         }
         const point = (points.get(name)?.points ?? []).find(item => item?.verified && item.name === data.outcome.name)
-          ?? (data.view && !points.get(name)?.more ? undefined : {name: data.outcome.name, tools: running.restoreIds ?? provenIds(name), verified: true});
-        if (!point) return failApproval('The saved restore point is no longer on the server. Save it again.');
+          ?? (data.view ? undefined : {name: data.outcome.name, tools: running.restoreIds ?? provenIds(name), verified: true});
+        if (!point) return failApproval('The saved restore point is not on the server’s list, so setup did not go on. Save it again.');
         closeApproval();
         if (running.guided) {
           if (draft?.guided && draft.machine === name) draft = {...draft, restorePoint: point};
@@ -1877,8 +1878,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, openFold, d
       if (stale(name)) viewMissing.add(name);
       else viewMissing.delete(name);
       // Setup cannot go on with a point that this server no longer lists. A long list leaves out the oldest.
-      if (draft?.guided && draft.machine === name && draft.restorePoint && view.known !== false && !view.more &&
-          !(view.points ?? []).some(item => item?.verified && item.name === draft.restorePoint.name)) {
+      if (draft?.guided && draft.machine === name && draft.restorePoint && view.known !== false &&
+          !((view.points ?? []).find(item => item?.name === draft.restorePoint.name)?.verified ?? Boolean(view.more))) {
         draft = {...draft, restorePoint: undefined};
         getGuided(name).notice = 'The saved restore point is no longer on the server. Save it again.';
       }

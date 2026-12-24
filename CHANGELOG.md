@@ -31,8 +31,9 @@ what an earlier 1.x build wrote.
   and any available Undo.
   Undo requires a verified safety point on the list. While a rollback is open, its cards also say why
   the last check of the server failed.
-- If a restore point saved for setup disappears from the server before you tap Start, setup asks for
-  another one.
+- If a restore point saved for setup disappears from the server, or is found damaged, before you tap
+  Start, setup asks for another one. The server's list shows the 12 newest points; one that is only
+  left out of it is kept.
 - Both cards keep failed checks and missing versions visible during retries and interruptions.
   Partial, incomplete and unknown results warn until a new result replaces them or you choose
   **Mark as handled** after dealing with the problem. Wait for open steps and list updates
