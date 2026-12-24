@@ -22,15 +22,19 @@ what an earlier 1.x build wrote.
   otherwise the edit is reported as unconfirmed, never as done.
 - A device-key edit whose answer is lost is never sent again. The page shows it as unconfirmed,
   with the key list read once afterwards, until you act.
-- Partial, incomplete and unknown rollbacks keep warning after later work. A new rollback
-  result replaces the previous one. After dealing with the problem, choose **Mark as handled**
-  on either card. This browser remembers the mark for that result, server and vault. The
-  restore point card keeps the result and attempt time. Losing saved page data brings the
-  warning back. Marking does not verify a rollback or change the server’s health checks.
-- Both cards keep failed checks and missing versions visible during a retry or interruption.
-  A queued rollback can be cancelled before it is sent. If the release reply is lost, the page
-  checks the vault again. A refused retry leaves Undo available for a listed, verified safety
-  point. A failed status read is retried, even with work open. Healthy needs a fresh vault view.
+- A rollback needs a connection because the server could change before you reconnect.
+  You can still cancel a step queued by an earlier build while it remains in the queue.
+- If a rollback reply is lost, the page checks the vault for an open step or a new result.
+  If it finds neither, it says the rollback did not run or was refused. The previous result,
+  its mark and any available Undo remain. Undo requires a verified safety point on the list.
+- Both cards keep failed checks and missing versions visible during retries and interruptions.
+  Partial, incomplete and unknown results warn until a new result replaces them or you choose
+  **Mark as handled** after dealing with the problem. Wait for open steps and list updates
+  to finish and complete any interrupted rollback first. This browser remembers the mark for
+  that vault, server and result. The restore point card keeps the result and attempt time.
+  Losing saved page data brings the warning back.
+- A new rollback result or mark discards earlier health readings. The page checks again when
+  the server is free. Marking cannot verify a rollback or make the server Healthy on its own.
 - After an interruption, "Checking saved work after an interruption…" shows on every screen until the
   check is done. It showed only on the setup screen before.
 - When a vault does not open, the page no longer says that the passphrase is wrong: it may also be
