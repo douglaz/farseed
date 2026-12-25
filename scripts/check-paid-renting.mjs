@@ -1048,7 +1048,7 @@ if (process.argv.length > 2) {
       assert.equal(approvals.length, 0);
       // One unanswered check asks again by itself; only the last one says the relay may be offline.
       // The order button waits for the whole check and comes back also when it fails.
-      vm.runInContext('orderBlocked = false; showApprovalHold();', page);
+      vm.runInContext("renderedReport = {...renderedReport, state: 'unlocked'}; orderBlocked = false; showApprovalHold();", page);
       const order = $('provider-order');
       for (const count of [2, 3]) {
         assert.deepEqual([order.disabled, order.textContent], [true, 'Checking the relay…']);
