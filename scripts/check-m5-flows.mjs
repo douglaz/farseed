@@ -377,6 +377,9 @@ const scenarios = {
     const card = () => q('[data-task="std-task"]');
     check(card().innerText.includes('3 of 15 setup steps done · now OpenClaw: install') && !/credit|AI key/i.test(card().innerText)
       && !visible(q('#m4-restore-inference')), `progress names the step and asks for no AI: ${card().innerText.slice(0, 300)}`);
+    // A phone with no credit account at all draws the same work.
+    send({...report, credit: undefined});
+    check(card().innerText.includes('3 of 15 setup steps done') && q('#tau-poc-targets').textContent.includes('A session is running for rented-a.'), 'the setup is drawn without a credit account');
     // A failed step says which, what the server said, and waits for one of two presses.
     const failed = {...report, tasks: [{...task, status: 'paused', pause_reason: 'OpenClaw: install did not work.',
       standard_setup: {...setup, failed: true, detail: 'npm error network timeout'}}]};
@@ -391,6 +394,16 @@ const scenarios = {
     fix = group('OpenClaw: install did not work');
     tap(button(fix, 'Let the AI look at it'));
     check(asked()?.action === 'fixed-help' && asked().revision === 7, `the AI is asked only by that press: ${JSON.stringify(asked())}`);
+    // The server restarted under a step: its result is lost, and one press runs it again.
+    const offer = {task: 'std-task', revision: 9, read: 'ended', remaining: [], pending: {call: 60, job: 'ab'}};
+    send({...report, tasks: [{...task, revision: 9, status: 'paused', pending: offer.pending, disposition_offer: offer,
+      proposal: {call_id: '$fixed:openclaw:install:4', tool: {name: 'exec', arguments: {machine: 'rented-a', command: 'x'}}, check: null, report: null},
+      pause_reason: 'collection recorded process ended without a trustworthy exit status for pending call 60 job ab; pending identity retained'}]});
+    fix = group('OpenClaw: install was cut off');
+    check(fix && !button(card(), 'Resume') && !card().querySelector('[data-pending-assumption]') && !/could not establish|without running it twice/.test(card().innerText),
+      `a step cut by a restart has one plain way on: ${card().innerText.slice(0, 500)}`);
+    tap(button(fix, 'Try again'));
+    check(asked()?.action === 'dispose-pending' && asked().continuation === 'as_if_not_done' && asked().confirmation.revision === 9, `Try again after the cut: ${JSON.stringify(asked())}`);
     // Delivered without the tool this server cannot run, which is named as that and not as working.
     const unsupported = [{id: 'antigravity', name: 'Antigravity', reason: 'its processor has no pclmulqdq instruction'}];
     const ran = (command, stdout) => [`$fixed:${command}`, {name: 'exec', arguments: {machine: 'rented-a', command}}, {content: {exit_status: 0, stdout, stderr: ''}}];

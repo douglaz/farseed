@@ -1190,6 +1190,10 @@ const sessionKeyRequired = 'Inference key required for another request; existing
 const aiSettingsChanged = 'Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.';
 // The standard setup's fixed steps need no AI until the person asks for its help.
 const fixedSteps = task => Boolean(task?.standard_setup && task.standard_setup.help === null);
+// A fixed step whose result was lost, as when the server restarted under it. Each step does only what
+// is not done yet, so it can simply run again; nothing else on the server waits for a result.
+const cutStep = task => Boolean(fixedSteps(task) && task.status === 'paused' && task.pending && task.disposition_offer &&
+  !task.disposition_offer.remaining.length && task.proposal?.call_id.startsWith('$fixed:'));
 const nextAsksAi = task => !fixedSteps(task) && task.status === 'running' && !task.pending && !task.proposal && !task.verifying;
 const awaitingInferenceKey = (task, session, store) => Boolean(session?.readiness_reason === sessionKeyRequired && nextAsksAi(task)
   && !(session.credit_backed && store.credit?.can_start));
@@ -2541,7 +2545,8 @@ const renderPlacementDisposition = (card, task, id, outcome) => {
 const creditUsedUp = 'Inference credit used up.';
 const keyLimitReached = 'This session\u2019s AI key reached its 1 USD limit.';
 const taskFix = (task, session, store, worker) => {
-  if (task.status !== 'paused' || task.pending || awaitingAiKey(task) || awaitingOperator(task)) return;
+  const cut = cutStep(task);
+  if (task.status !== 'paused' || (task.pending && !cut) || awaitingAiKey(task) || awaitingOperator(task)) return;
   const setup = task.standard_setup;
   const reason = (task.pause_reason ?? '').replaceAll("'", '\u2019');
   const section = document.createElement('section');
@@ -2559,7 +2564,11 @@ const taskFix = (task, session, store, worker) => {
   const findings = Boolean(setup) && task.verifying && task.pause_reason === 'Handed over with findings';
   const title = text => { const node = document.createElement('strong'); node.textContent = text; section.append(node); section.setAttribute('role', 'group'); section.setAttribute('aria-label', text); };
   const back = () => { if (helping) add('Go back to the fixed steps', () => send({action: 'fixed-steps', revision: task.revision})); };
-  if (session.credit_backed && reason.includes(creditUsedUp)) {
+  if (cut) {
+    title(`${setup.step} was cut off`);
+    paragraph(section, 'The server has no result for this step, as after a restart. Trying again is safe: it does only what is not done yet, and what was finished before stays.');
+    add('Try again', () => send({action: 'dispose-pending', confirmation: structuredClone(task.disposition_offer), continuation: 'as_if_not_done'}), true);
+  } else if (session.credit_backed && reason.includes(creditUsedUp)) {
     title('Your AI credit is used up');
     paragraph(section, 'Add credit and this task goes on from here. Nothing on the server is lost.');
     add('Add AI credit', () => workspace.addCredit(task.machine, () => send({action: 'resume'})), true);
@@ -2849,7 +2858,7 @@ const renderTasks = (store) => {
       rawDetails(card, task.proposal.tool, ['task', task.id, 'proposal', task.proposal.call_id]);
     }
     if (task.pending && task.proposal?.report == null) {
-      if (!missingRecord && !(task.proposal?.call_id.startsWith('$rerun:') && task.disposition_offer)) {
+      if (!missingRecord && !cutStep(task) && !(task.proposal?.call_id.startsWith('$rerun:') && task.disposition_offer)) {
         if (task.proposal?.call_id.startsWith('$rerun:')) statusLine.textContent += ' Waiting for the re-issued command. Resume checks its result without running it twice.';
         else statusLine.textContent = 'Waiting for the earlier command. Resume checks its result without running it twice.';
       }
@@ -2857,7 +2866,7 @@ const renderTasks = (store) => {
     }
     if (task.pause_reason) {
       if (routineTask(task)) statusLine.textContent = plainPause(task.pause_reason);
-      else paragraph(card, plainPause(task.pause_reason));
+      else if (!cutStep(task)) paragraph(card, plainPause(task.pause_reason));
       rawDetails(card, {reason: task.pause_reason}, ['task', task.id, 'pause']);
     }
     for (const check of task.verification) {
@@ -2965,7 +2974,7 @@ const renderTasks = (store) => {
         card.append(decision);
       }
     }
-    if (session && store.lifecycle_state !== 'ended' && task.disposition_offer) {
+    if (session && store.lifecycle_state !== 'ended' && task.disposition_offer && !cutStep(task)) {
       const offer = task.disposition_offer;
       if (missingRecord) {
         taskDispositionDrafts.delete(task.id);
@@ -5259,7 +5268,8 @@ const renderPoc = (store) => {
     const defaultTemplateSelected = store.procurement?.machine === target.machine &&
       store.procurement?.approved_selection?.image?.distribution === 'nixos' && !target.control_center_started;
     const inputs = liveSession ? null : startInputs(row, target.machine, '', !useCredit, useCredit, store.goal_templates, defaultTemplateSelected, target.control_center_started);
-    if (liveSession && creditSession) {
+    // The standard setup's session needs no credit account; there is nothing to tell about one then.
+    if (liveSession && creditSession && (store.credit || !creditChoice)) {
       paragraph(row, creditChoice ? store.credit.disclosure : 'Inference uses your own AI key. Your provider sets the billing limits.');
       if (store.credit_error) paragraph(row, store.credit_error);
       paragraph(row, 'Use New key if the session’s AI key runs out or to switch back to the session’s credit configuration.');

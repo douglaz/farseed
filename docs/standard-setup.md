@@ -44,6 +44,9 @@ The setup stops and names the tool, the step and the server's message. Nothing g
   can run commands and ask you questions, and nothing else. When it says it is done, or the replies
   are used, Farseed's own step runs again and decides. This needs an AI connection or AI credit.
 
+When the server restarts during a step, that step's result is lost. The setup says that the step was
+cut off, and **Try again** runs it again; what was finished before stays.
+
 ## Finishing a setup an AI began
 
 An unfinished bundle setup shows **Finish with the standard setup**. It ends the open work session

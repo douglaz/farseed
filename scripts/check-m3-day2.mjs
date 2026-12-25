@@ -34,6 +34,8 @@ async function browserCheck() {
   const script = await readFile(join(root, 'scripts/pair-machine.sh'));
   // A server's public host key is readable by its logins, who run the pairing command.
   inside(['chmod', '755', '/run/dev-lab']);
+  // The service the repair is about already runs, so the setup declares its port as it is.
+  inside(['systemctl', 'enable', '--now', 'demo-harness.service']);
   // The pairing command as the login runs it, with this phone's tagged line when given.
   const pair = (...args) => command('docker', [...docker, 'exec', '-i', '--user', 'farseed', '--env', 'HOME=/home/farseed', fixture.container,
     'sh', '-s', '--', '--host', '192.0.2.10', '--host-key', '/run/dev-lab/host_key.pub', ...args], script);
@@ -87,16 +89,6 @@ async function browserCheck() {
       'Existing machine was not saved');
     await page.screen('machine-detail');
     await page.tap('#m2-continue');
-    await page.screen('ai-gate');
-    await page.tap('#v1-choose-own');
-    await page.screen('ai-own');
-    await page.invoke((url, value) => {
-      document.querySelector('#tau-poc-endpoint').value = url;
-      document.querySelector('#tau-poc-model').value = 'fixture-a';
-      document.querySelector('#tau-poc-key').value = value;
-      document.querySelector('#tau-poc-inference-form').requestSubmit();
-    }, fixture.settings.chat_endpoint, fixture.inference);
-    await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
     await page.screen('installing');
     await saveGuidedPoint(page, 'machine-a');
     await page.tap(start);
@@ -116,9 +108,21 @@ async function browserCheck() {
     fault('break-config');
     await page.screen('machine-detail');
     await page.tap('[data-maintenance=repair]');
+    await page.tap('#m11-approve-skip');
+    // The setup needed no AI; the repair does.
+    await page.screen('ai-gate');
+    await page.tap('#v1-choose-own');
+    await page.screen('ai-own');
+    await page.invoke((url, value) => {
+      document.querySelector('#tau-poc-endpoint').value = url;
+      document.querySelector('#tau-poc-model').value = 'fixture-a';
+      document.querySelector('#tau-poc-key').value = value;
+      document.querySelector('#tau-poc-inference-form').requestSubmit();
+    }, fixture.settings.chat_endpoint, fixture.inference);
+    await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
+    await page.screen('installing');
     assert.match(await page.evaluate("document.querySelector('#m2-goal-text').textContent"), /approve the exact change/);
     assert.equal(await page.evaluate("document.querySelector('#m2-progress li:last-child span').textContent"), 'To do');
-    await page.screen('installing');
     await page.tap(start);
     const approve = '[data-operator-choice][data-choice="Approve repair"]';
     await wait(`document.querySelector(${JSON.stringify(approve)})?.checkVisibility()`, 'Repair approval was not offered');

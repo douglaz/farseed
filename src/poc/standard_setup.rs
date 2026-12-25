@@ -176,19 +176,19 @@ apt apt-get install -y nodejs
 fi
 ;;
 *' arch '*)
-w='curl ca-certificates git'
-[ $N = 0 ] || w="$w nodejs npm"
-if pacman -T $w >/dev/null 2>&1 && nodeok; then end same; fi
+need='curl ca-certificates git'
+[ $N = 0 ] || need="$need nodejs npm"
+if pacman -T $need >/dev/null 2>&1 && nodeok; then end same; fi
 i=0
 while pgrep -x pacman >/dev/null; do
 i=$((i+1)); [ $i -lt 60 ] || no 1 "Another package job is still running."
 sleep 5
 done
 rm -f /var/lib/pacman/db.lck
-if ! timeout -k 10 900 pacman --noconfirm -S --needed $w >>"$L" 2>&1 </dev/null || ! nodeok; then
+if ! timeout -k 10 900 pacman --noconfirm -S --needed $need >>"$L" 2>&1 </dev/null || ! nodeok; then
 # Old package lists: Arch supports only a full upgrade together with new lists.
 run 300 "The package lists could not be refreshed." pacman --noconfirm -Sy --needed archlinux-keyring
-run 1800 "The system packages could not be installed." pacman --noconfirm -Su --needed $w
+run 1800 "The system packages could not be installed." pacman --noconfirm -Su --needed $need
 fi
 ;;
 *) no 1 "The standard setup knows Debian, Ubuntu and Arch Linux only." ;;
@@ -945,9 +945,12 @@ mod tests {
         assert_eq!(running(&completed), ("ab12".into(), 77));
         completed.push((
             call(6),
-            tool,
+            tool.clone(),
             json!({"content":{"exit_status":0,"stdout":"x\nfixed ok\n"}}),
         ));
         assert!(matches!(state(&completed, &step), State::Done));
+        // A step whose result was lost with the server, and that the person tries again, runs again.
+        completed.push((call(7), tool, json!({"content":{"outcome":"unknown"}})));
+        assert!(matches!(state(&completed, &step), State::Failed));
     }
 }

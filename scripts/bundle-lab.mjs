@@ -454,7 +454,6 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await pair(code, machine, relayUrl);
     if (!(await page.evaluate('Boolean(reports.at(-1)?.poc_configuration?.key_set)'))) {
       await page.tap('[data-maintenance=repair]');
-      await page.tap('#m11-approve-skip');
       await enterInferenceKey();
       await page.tap('#m4-back');
       if (await page.evaluate("document.body.dataset.screen === 'home'")) await page.tap(`[data-machine-name="${machine}"]`);

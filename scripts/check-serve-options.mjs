@@ -200,6 +200,8 @@ async function purchase(page, serve, custom = null) {
   await page.wait("!document.querySelector('#tau-seed-backup-answer').disabled");await page.click('#tau-seed-backup-answer');
   await page.wait("!document.querySelector('#tau-seed-backup-skip').disabled");await page.click('#tau-seed-backup-skip');
   await page.wait("!document.querySelector('#tau-provider-catalogue').disabled");
+  // Written instructions make the setup the AI's work, which the model script answers.
+  await page.evaluate("document.querySelector('#m2-custom-goal').value = 'Follow the fixture.'");
   const step = async (act, label) => {
     await sleep(1100);
     const before = await page.evaluate('reports.length');
