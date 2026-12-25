@@ -638,8 +638,14 @@ impl Runtime for Fixture {
             let start = proposal.check.unwrap();
             let end = proposal.check_batch_end(pending.checks.len());
             for (index, read) in (start..end).zip(&pending.read_plan[start..end]) {
-                assert!(matches!(read, crate::poc::completion::Read::Listeners));
-                crate::poc::check_batch::frame(&mut output, index, self.exit, b"");
+                use crate::poc::completion::Read;
+                let answer: &[u8] = match read {
+                    Read::Running { .. } => b"active",
+                    Read::Enabled { .. } => b"enabled",
+                    Read::Listeners => b"",
+                    _ => panic!("no answer for {read:?}"),
+                };
+                crate::poc::check_batch::frame(&mut output, index, self.exit, answer);
             }
             (0, String::from_utf8(output).unwrap())
         } else if proposal.check.is_some() || pending.preparing_read() {

@@ -3,9 +3,12 @@ use crate::poc::standard_setup::{HELP_REPLIES, ID};
 
 /// A session whose goal is the standard setup of Codex and Antigravity, with nothing approved yet.
 fn standard() -> (Fixture, Task, String) {
+    setup_of(&["codex", "antigravity"])
+}
+fn setup_of(tools: &[&str]) -> (Fixture, Task, String) {
     let mut store = enrolled();
     let session = store.sessions[0].identity.clone();
-    let options = ["codex", "antigravity"].map(|id| (id.to_owned(), true));
+    let options = tools.iter().map(|id| ((*id).to_owned(), true)).collect();
     let goal = "Install Codex, Antigravity.".to_owned();
     for wrong in [vec![], vec![("bash".to_owned(), true)]] {
         let wrong = Some(wrong.into_iter().collect());
@@ -22,15 +25,8 @@ fn standard() -> (Fixture, Task, String) {
             "only shipped tools can be named"
         );
     }
-    block_on(store.enter_template_goal(
-        &session,
-        goal,
-        None,
-        Some(ID.into()),
-        Some(options.into()),
-        None,
-    ))
-    .unwrap();
+    block_on(store.enter_template_goal(&session, goal, None, Some(ID.into()), Some(options), None))
+        .unwrap();
     block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
     Fixture::with_store(store, Limits::default())
 }
@@ -89,6 +85,30 @@ fn standard_setup_delivers_without_the_ai_and_names_an_unsupported_tool() {
         reopen(&fixture.store.borrow()).poc_task(&task.id).unwrap(),
         finished
     );
+}
+
+#[test]
+fn a_delivered_setup_with_a_gateway_counts_every_step_as_done() {
+    let (mut fixture, task, session) = setup_of(&["hermes"]);
+    let mut model = Script::default();
+    let _ = block_on(run::drive(&mut fixture, &mut model, &task.id, &session));
+    approve(&fixture, &session);
+    fixture.fixed.borrow_mut().extend([(0, "fixed ok"); 8]);
+    let finished = drive(&mut fixture, &mut model, &task, &session);
+    let shown = |task: &Task| {
+        let view = crate::poc::standard_setup::view(task);
+        (view["done"] == view["total"], view["step"].is_null())
+    };
+    assert_eq!(
+        finished.status,
+        Status::Complete,
+        "{:?}",
+        finished.pause_reason
+    );
+    assert_eq!(shown(&finished), (true, true), "delivered");
+    let mut checking = finished;
+    (checking.status, checking.verifying) = (Status::Verifying, true);
+    assert_eq!(shown(&checking), (true, true), "during the final checks");
 }
 
 #[test]

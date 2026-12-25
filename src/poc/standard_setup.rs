@@ -8,7 +8,7 @@ use crate::declaration::{
     Declaration, Field, From, Inbound, Lifecycle, Outbound, Protocol, Scope, Service,
 };
 use crate::goals::Tool;
-use crate::store::poc::Task;
+use crate::store::poc::{Status, Task};
 use serde_json::{Value, json};
 
 pub(crate) const ID: &str = "standard-bundle@1";
@@ -937,7 +937,11 @@ pub(crate) fn help_goal(task: &Task) -> String {
 
 /// The page's view of the setup.
 pub(crate) fn view(task: &Task) -> Value {
-    let progress = progress(task);
+    let mut progress = progress(task);
+    // The final checks start only after every step. A new last look is due only if they stop the setup.
+    if task.verifying || task.status == Status::Complete {
+        (progress.done, progress.next) = (progress.total, None);
+    }
     let failed = matches!(progress.next, Some((_, State::Failed)));
     let detail = progress
         .next
