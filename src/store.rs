@@ -1427,6 +1427,9 @@ impl<S: Storage> Store<S> {
             serde_json::to_value(self.session_configuration(&s.identity).ok())
                 .expect("configuration serializes");
         view["inference_limits"] = self.limit_state(&s.identity);
+        if self.check_ai_connection(&s.identity).is_err() {
+            view["no_ai"] = true.into();
+        }
         if self.credit_session(&s.identity) {
             view["credit_backed"] = true.into();
         }

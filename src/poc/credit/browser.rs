@@ -1148,6 +1148,7 @@ async fn mint_inner(session: &str, source: MintSource<'_>, parent: &Fence) -> Re
             return Err(MINT_FAILED.into());
         }
         source.check(store, session)?;
+        store.check_ai_connection(session)?;
         let config = store.session_configuration(session)?;
         crate::poc::inference::restore_credit(config);
         SELECTED.set(true);

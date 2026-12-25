@@ -163,3 +163,29 @@ fn a_failed_step_waits_for_the_person_and_bounds_the_ai_to_it() {
     assert_eq!(stopped.requests, 3 + HELP_REPLIES);
     assert_eq!((stopped.status, stopped.help), (Status::Paused, None));
 }
+
+#[test]
+fn a_session_begun_without_an_ai_connection_never_gets_one() {
+    let mut store = enrolled();
+    let approval = |configuration| crate::binding::InferenceApproval {
+        approved: true,
+        configuration,
+    };
+    let none = crate::poc::inference::Configuration::none();
+    let real = store
+        .session_configuration(&store.sessions[0].identity)
+        .unwrap();
+    for (configuration, refused) in [(none, true), (real, false)] {
+        let live = store.sessions.last().unwrap().identity.clone();
+        block_on(store.end_session(&live)).unwrap();
+        let session =
+            block_on(store.admit_unfunded("fixture", &[], approval(configuration), true)).unwrap();
+        // Both the AI's help and a key paid from credit ask this first.
+        assert_eq!(store.check_ai_connection(&session).is_err(), refused);
+        let view = store.sessions();
+        let view = view
+            .iter()
+            .find(|view| view["identity"] == session.as_str());
+        assert_eq!(view.unwrap()["no_ai"] == true, refused);
+    }
+}

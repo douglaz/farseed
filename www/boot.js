@@ -2582,11 +2582,13 @@ const taskFix = (task, session, store, worker) => {
   } else if (failed || findings) {
     title(failed ? `${setup.step} did not work` : 'The final checks found a difference');
     if (failed && setup.detail) paragraph(section, `The server said: ${shortLine(setup.detail, 240)}`);
-    paragraph(section, 'Trying again repeats only what is not done yet. The AI would see this step\u2019s name and output, use at most 15 replies from your AI credit, and then Farseed\u2019s own steps go on.');
+    paragraph(section, `Trying again repeats only what is not done yet. ${session.no_ai ? 'This setup was started without an AI connection, so the AI cannot look at this step. For its help, end this session, turn on \u201cUse my own AI\u201d, then press \u201cFinish with the standard setup\u201d on this server\u2019s page. What is done stays.' : 'The AI would see this step\u2019s name and output, use at most 15 replies from your AI credit, and then Farseed\u2019s own steps go on.'}`);
     if (failed) add('Try again', () => send({action: 'resume'}), true);
     else add('Check again', () => send({action: 'resume'}), true);
     const help = () => send({action: 'fixed-help', revision: task.revision});
-    add('Let the AI look at it', () => {
+    // This session cannot use an AI, so no key and no credit is offered in it.
+    if (session.no_ai) add('End this session', () => worker.postMessage({task: {action: 'end-session', session: session.identity}}));
+    else add('Let the AI look at it', () => {
       if (session.credit_backed && !store.credit?.can_start && !store.poc_configuration?.key_set) workspace.addCredit(task.machine, help);
       else help();
     });
@@ -5203,7 +5205,7 @@ const renderPoc = (store) => {
   }
   renderProvider(store, enabled);
   renderCredit(store, enabled);
-  const restored = (store.sessions ?? []).find(s => s.session_state !== 'ended')?.inference_configuration;
+  const restored = (store.sessions ?? []).find(s => s.session_state !== 'ended' && !s.no_ai)?.inference_configuration;
   if (restored && store.poc_configuration?.key_set !== true) { $('poc-endpoint').value = restored.endpoint; $('poc-model').value = restored.model; }
   if (['locked', 'none', 'refused', 'lost', 'starting'].includes(store.state) || store.lifecycle_state === 'ended') clearPocInputs();
   renderPocKeyStatus(store);

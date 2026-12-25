@@ -207,8 +207,7 @@ impl Configuration {
         Ok(Self { endpoint, model })
     }
     /// The standard setup on a page with no AI connection at all: a reserved name that reaches
-    /// nothing. AI help for a failed step then needs a connection the person enters.
-    #[cfg(any(target_arch = "wasm32", test))]
+    /// nothing. A session keeps the connection it began with, so this one never gets AI help.
     pub fn none() -> Self {
         Self {
             endpoint: "https://no-ai.invalid/v1/chat/completions".into(),

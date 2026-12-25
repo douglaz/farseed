@@ -1379,6 +1379,9 @@ async fn request_with_mode(
                         return Err("The failed step changed; look at it again.".into());
                     }
                     let help = request.action == "fixed-help";
+                    if help {
+                        store.check_ai_connection(session)?;
+                    }
                     if help
                         && crate::poc::inference::uses_credit(store.credit_session(session))
                         && !crate::poc::credit::browser::has_key(session)

@@ -394,6 +394,17 @@ const scenarios = {
     fix = group('OpenClaw: install did not work');
     tap(button(fix, 'Let the AI look at it'));
     check(asked()?.action === 'fixed-help' && asked().revision === 7, `the AI is asked only by that press: ${JSON.stringify(asked())}`);
+    // A setup started with no AI connection cannot use credit: it says so and offers no purchase.
+    const unconnected = {...live, no_ai: true, inference_configuration: {endpoint: 'https://no-ai.invalid/v1/chat/completions', model: 'none'}};
+    q('#tau-poc-endpoint').value = '';
+    send({...failed, sessions: [unconnected]});
+    fix = group('OpenClaw: install did not work');
+    check(!/credit/i.test([...document.querySelectorAll('button')].filter(visible).map(node => node.textContent).join()) && !button(fix, 'Let the AI look at it')
+      && visible(button(fix, 'Try again')) && fix.innerText.includes('started without an AI connection') && fix.innerText.includes('Use my own AI'),
+      `no AI help and no purchase without a connection: ${fix.innerText}`);
+    check(q('#tau-poc-endpoint').value === '', 'the stand-in address never reaches the connection form');
+    tap(button(fix, 'End this session'));
+    check(asked()?.action === 'end-session' && asked().session === 'std', `the way on ends the session: ${JSON.stringify(asked())}`);
     // The server restarted under a step: its result is lost, and one press runs it again.
     const offer = {task: 'std-task', revision: 9, read: 'ended', remaining: [], pending: {call: 60, job: 'ab'}};
     send({...report, tasks: [{...task, revision: 9, status: 'paused', pending: offer.pending, disposition_offer: offer,

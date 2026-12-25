@@ -63,6 +63,13 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
 
+    /// A setup begun with no AI connection keeps none: no key and no credit can serve it.
+    pub(crate) fn check_ai_connection(&self, session: &str) -> Result<(), String> {
+        if self.session_configuration(session) == Ok(crate::poc::inference::Configuration::none()) {
+            return Err("This session was started without an AI connection, so no AI and no credit can be used in it. End it, turn on an AI, then finish the setup.".into());
+        }
+        Ok(())
+    }
     pub fn session_configuration(
         &self,
         session: &str,
