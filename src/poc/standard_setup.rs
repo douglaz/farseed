@@ -97,6 +97,18 @@ const SETUPS: &[Setup] = &[
     },
 ];
 
+// One changing step at a time on a server, also when the page lost sight of the earlier one. Only this
+// shell holds the lock: the step runs in a subshell without it, so no service and no process that an
+// installer leaves behind can keep it.
+const ALONE: &str = r#"if [ "$(id -u)" = 0 ]; then
+exec 9>>/run/farseed-setup.lock
+flock -n 9 || { echo 'An earlier step of this setup still runs on this server. Try again when it has ended.' >&2; exit 1; }
+fi
+(
+@STEP@) 9>&-
+exit $?
+"#;
+
 // Every step starts with this. `run` keeps a command's output in a log and, when the command
 // fails, ends the step with one plain sentence, the end of that log and the command's own exit
 // code. The runner cannot record a code above 128. `ver` is the tool's own version check.
@@ -178,17 +190,23 @@ fi
 *' arch '*)
 need='curl ca-certificates git'
 [ $N = 0 ] || need="$need nodejs npm"
-if pacman -T $need >/dev/null 2>&1 && nodeok; then end same; fi
+# There from before a refresh of the package lists until the full upgrade that belongs to it is done.
+G=/var/lib/tau-web/full-upgrade
+if [ ! -e "$G" ] && pacman -T $need >/dev/null 2>&1 && nodeok; then end same; fi
+# A cut run leaves its lock file. It goes only when no process has it open.
+K=/var/lib/pacman/db.lck
 i=0
-while pgrep -x pacman >/dev/null; do
+while pgrep -x pacman >/dev/null || find /proc/ -maxdepth 3 -path '/proc/[0-9]*/fd/*' -lname "$K" 2>/dev/null | grep -q .; do
 i=$((i+1)); [ $i -lt 60 ] || no 1 "Another package job is still running."
 sleep 5
 done
-rm -f /var/lib/pacman/db.lck
-if ! timeout -k 10 900 pacman --noconfirm -S --needed $need >>"$L" 2>&1 </dev/null || ! nodeok; then
-# Old package lists: Arch supports only a full upgrade together with new lists.
+rm -f "$K"
+if [ -e "$G" ] || ! timeout -k 10 900 pacman --noconfirm -S --needed $need >>"$L" 2>&1 </dev/null || ! nodeok; then
+# Old package lists: Arch supports only a full upgrade together with new lists, also after a cut.
+: >"$G" || no 1 "The start of the system upgrade could not be recorded."
 run 300 "The package lists could not be refreshed." pacman --noconfirm -Sy --needed archlinux-keyring
 run 1800 "The system packages could not be installed." pacman --noconfirm -Su --needed $need
+rm -f "$G"
 fi
 ;;
 *) no 1 "The standard setup knows Debian, Ubuntu and Arch Linux only." ;;
@@ -279,7 +297,8 @@ end ok
 "#;
 
 // `inside` tells whether the unit's own processes, and nothing else, listen on the port, and only
-// on loopback addresses.
+// on loopback addresses. `open` names every other address where they listen, on any port; `shut`
+// stops a service that has one, and disables it when this step enabled it.
 const LISTENING: &str = r#"X=@UNIT@
 N=@PORT@
 addresses() { ss -Hltn "sport = :$N" | tr -s ' ' | cut -d' ' -f4; }
@@ -291,7 +310,28 @@ a=$(addresses)
 for e in $a; do case $e in 127.*:*|'[::1]:'*|'[::ffff:127.'*) ;; *) return 1 ;; esac; done
 for e in $(holders); do mine "$e" || return 1; done
 }
-live() { systemctl is-active --quiet $X && inside; }
+open() {
+ss -Hltnp | tr -s ' ' | while read -r x x x a x e; do
+case $a in 127.*:*|'[::1]:'*|'[::ffff:127.'*) continue ;; esac
+for p in $(echo "$e" | grep -o 'pid=[0-9]*' | cut -d= -f2); do
+if mine "$p"; then echo "$a"; break; fi
+done
+done
+}
+shut() {
+a=$(open | sort -u | head -n 3 | tr '\n' ' ')
+[ -n "$a" ] || return 0
+run 120 "The service $X listens on ${a% }, which other computers can reach, and it could not be stopped." systemctl stop $X
+[ "$1" = 0 ] || systemctl disable $X >>"$L" 2>&1
+no 1 "The service $X listened on ${a% }, which other computers can reach, so it was stopped. Its settings or a unit drop-in must name a loopback address only."
+}
+live() { systemctl is-active --quiet $X && inside && [ -z "$(open)" ]; }
+"#;
+
+// The last look at a gateway, after every other step.
+const LAST: &str = r#"shut 0
+if live; then end ok; fi
+no 1 "The service $X no longer runs, or not alone on this server's own port $N."
 "#;
 
 const UNIT: &str = r#"adm
@@ -330,17 +370,25 @@ if [ "$(systemctl show -p NeedDaemonReload --value $X)" = yes ]; then
 systemctl daemon-reload
 systemctl try-restart $X >>"$L" 2>&1
 fi
-if systemctl is-enabled --quiet $X 2>/dev/null && live; then end same; fi
-# A gateway left over from an earlier attempt, outside every service and container, holds the
-# port and the tool's lock files.
+new=1
+if systemctl is-enabled --quiet $X 2>/dev/null; then new=0; fi
+shut 0
+if [ $new = 0 ] && live; then end same; fi
+# A gateway of this tool, run by the login user or root, outside this service and every container.
+gate() {
+if mine "$1"; then return 1; fi
+u=$(stat -c %U "/proc/$1" 2>/dev/null)
+[ "$u" = "$U" ] || [ "$u" = root ] || return 1
+case $(cat "/proc/$1/cgroup" 2>/dev/null) in *docker*|*containerd*|*libpod*|*lxc*|*machine.slice*) return 1 ;; esac
+v=$(tr '\n\0' ' \n' <"/proc/$1/cmdline" 2>/dev/null)
+printf '%s\n' "$v" | grep -qx gateway || return 1
+[ "$(cat "/proc/$1/comm" 2>/dev/null)" = @BIN@ ] || printf '%s\n' "$v" | grep -qx '.*/@BIN@\|@BIN@'
+}
+# One left over from an earlier attempt holds this step's own port, and no service runs it.
 stray() {
-for e in $(pgrep -f gateway); do
-u=$(stat -c %U "/proc/$e" 2>/dev/null)
-[ "$u" = "$U" ] || [ "$u" = root ] || continue
-case $(cat "/proc/$e/cgroup" 2>/dev/null) in *.service*|*docker*|*containerd*|*libpod*|*lxc*|*machine.slice*) continue ;; esac
-v=$(tr '\n\0' ' \n' <"/proc/$e/cmdline" 2>/dev/null)
-printf '%s\n' "$v" | grep -qx gateway || continue
-[ "$(cat "/proc/$e/comm" 2>/dev/null)" = @BIN@ ] || printf '%s\n' "$v" | grep -qx '.*/@BIN@\|@BIN@' || continue
+for e in $(holders); do
+gate "$e" || continue
+case $(cat "/proc/$e/cgroup" 2>/dev/null) in *.service*) continue ;; esac
 kill "-$1" "$e" 2>/dev/null
 echo "$e"
 done
@@ -360,11 +408,14 @@ timeout -k 10 120 systemctl start $X >>"$L" 2>&1 </dev/null
 c=$?
 [ $c = 0 ] || [ $c -ge 124 ] || no $c "The service $X could not be started."
 i=0
-while ! live; do
+while shut $new; ! live; do
 i=$((i+1))
 [ $i != 40 ] || systemctl restart $X >>"$L" 2>&1
 if [ $i = 80 ]; then
 journalctl -u $X -n 30 --no-pager -o cat >>"$L" 2>&1
+for e in $(pgrep -f gateway); do
+! gate "$e" || no 1 "The service $X does not start while another @NAME@ gateway runs: $(tr -cd 'A-Za-z0-9._-' <"/proc/$e/comm"), process $e. It is not part of this setup and was left alone. Stop it, then try again."
+done
 no 1 "The service $X does not listen on this server's own port $N."
 fi
 sleep 3
@@ -372,11 +423,27 @@ done
 end ok
 "#;
 
-// Collects a step that outlived the runner's five minutes. The step's own time limits end it.
-const WAIT: &str = r#"d=/var/lib/tau-web/jobs/@JOB@
+// Collects a step that outlived the runner's five minutes. The step's own time limits end it. The
+// step is its command or the process that records its end, as the runner noted them: a process with
+// the same number is another one when the server or that process started at another time.
+const WAIT_FOR: &str = "d=/var/lib/tau-web/jobs/";
+const WAIT: &str = r#"@JOB@
+runs() {
+[ "$(cat "$d/boot")" = "$(cat /proc/sys/kernel/random/boot_id)" ] || return 1
+for f in pid group; do
+read -r p s <"$d/$f" || continue
+read -r l <"/proc/$p/stat" || continue
+l=${l##*) }
+case $l in Z*|X*) continue ;; esac
+set -- $l
+shift 19
+[ "$1" != "$s" ] || return 0
+done
+return 1
+}
 i=0
 while [ ! -f "$d/result" ]; do
-kill -0 @PID@ 2>/dev/null || { sleep 3; [ -f "$d/result" ] || { echo 'The step was cut off.' >&2; exit 1; }; }
+runs 2>/dev/null || { sleep 3; [ -f "$d/result" ] || { echo 'The step was cut off.' >&2; exit 1; }; }
 i=$((i+1))
 [ $i -lt 90 ] || { echo 'fixed waiting'; exit 0; }
 sleep 3
@@ -397,6 +464,7 @@ enum Phase {
     Unit,
     Start,
     Check(usize),
+    Last,
 }
 
 /// One fixed step: the server's own preparation, or one phase of one tool.
@@ -435,6 +503,7 @@ impl Step {
             Phase::Unit => "unit".into(),
             Phase::Start => "start".into(),
             Phase::Check(index) => format!("check-{index}"),
+            Phase::Last => "last".into(),
         };
         format!("{}:{phase}", self.setup.map_or("system", |tool| tool.id))
     }
@@ -451,6 +520,7 @@ impl Step {
                 self.setup
                     .map_or_else(String::new, |tool| commands(tool)[index].0.clone())
             ),
+            Phase::Last => format!("{name}: last look at its service"),
         }
     }
     fn advisory(&self) -> bool {
@@ -476,6 +546,7 @@ impl Step {
             Phase::Settings => SETTINGS.to_owned(),
             Phase::Unit => LISTENING.to_owned() + UNIT,
             Phase::Start => LISTENING.to_owned() + ENABLE,
+            Phase::Last => LISTENING.to_owned() + LAST,
             Phase::Check(_) => unreachable!("checks return above"),
         };
         let mut text =
@@ -502,7 +573,7 @@ impl Step {
                 text = text.replace(name, value);
             }
         }
-        text
+        ALONE.replace("@STEP@", &text)
     }
 }
 /// The chosen tools, in recipe order.
@@ -543,6 +614,16 @@ fn steps(chosen: &[&'static Setup]) -> Vec<Step> {
         }
         (0..commands(setup).len()).for_each(|index| add(Phase::Check(index)));
     }
+    // What was delivered first ran unwatched while the other tools were set up.
+    steps.extend(
+        chosen
+            .iter()
+            .filter(|setup| setup.gateway.is_some())
+            .map(|setup| Step {
+                setup: Some(setup),
+                phase: Phase::Last,
+            }),
+    );
     steps
 }
 
@@ -551,8 +632,8 @@ enum State {
     Todo,
     Done,
     Unsupported(String),
-    /// Its job, and the process that runs it, outlived the runner's observation.
-    Running(String, u64),
+    /// Its job outlived the runner's observation.
+    Running(String),
     Failed,
 }
 fn call_step(call: &str) -> Option<&str> {
@@ -562,28 +643,28 @@ fn call_step(call: &str) -> Option<&str> {
 }
 fn state(completed: &[crate::store::poc::Step], step: &Step) -> State {
     let key = step.key();
-    let mut records = completed
+    let Some(at) = completed
         .iter()
-        .rev()
-        .filter(|(call, _, _)| call_step(call) == Some(&key));
-    let Some((_, _, newest)) = records.next() else {
+        .rposition(|(call, _, _)| call_step(call) == Some(&key))
+    else {
         return State::Todo;
     };
-    let job = |outcome: &Value| {
-        let outcome = &outcome["content"];
-        (outcome["outcome"] == "still_running").then(|| {
-            (
-                outcome["job"].as_str().unwrap_or_default().to_owned(),
-                outcome["background"]["pid"].as_u64().unwrap_or_default(),
-            )
-        })
+    let (_, tool, newest) = &completed[at];
+    // Whatever became of a wait, the step is still the job it waited for.
+    let waited = match tool {
+        Tool::Exec { command, .. } => command
+            .strip_prefix(WAIT_FOR)
+            .and_then(|rest| rest.lines().next()),
+        _ => None,
     };
-    if let Some((job, pid)) = job(newest) {
-        return State::Running(job, pid);
-    }
+    let running =
+        |job: Option<&str>| job.map_or(State::Failed, |job| State::Running(job.to_owned()));
     let outcome = &newest["content"];
+    if outcome["outcome"] == "still_running" {
+        return running(waited.or(outcome["job"].as_str()));
+    }
     let Some(exit) = outcome["exit_status"].as_u64() else {
-        return State::Failed;
+        return running(waited);
     };
     if matches!(step.phase, Phase::Check(_)) {
         return if exit == 0 || step.advisory() {
@@ -598,10 +679,17 @@ fn state(completed: &[crate::store::poc::Step], step: &Step) -> State {
         .and_then(|line| line.strip_prefix("fixed "))
         .unwrap_or_default();
     match (exit, last) {
+        // The last look is an old one once anything but Farseed's own steps ran after it.
+        (0, "ok" | "same")
+            if step.phase == Phase::Last
+                && !completed[at..]
+                    .iter()
+                    .all(|(call, _, _)| call.starts_with(PREFIX)) =>
+        {
+            State::Todo
+        }
         (0, "ok" | "same") => State::Done,
-        (0, "waiting") => records
-            .find_map(|(_, _, outcome)| job(outcome))
-            .map_or(State::Failed, |(job, pid)| State::Running(job, pid)),
+        (0, "waiting") => running(waited),
         (0, last) => last
             .strip_prefix("unsupported ")
             .map_or(State::Failed, |why| State::Unsupported(why.into())),
@@ -703,10 +791,16 @@ pub(crate) fn next(
         ));
     };
     let command = match state {
-        State::Running(job, pid) => WAIT
-            .replace("@JOB@", &job)
-            .replace("@PID@", &pid.to_string()),
-        _ => step.command(
+        State::Running(job) => WAIT_FOR.to_owned() + &WAIT.replace("@JOB@", &job),
+        // After a last look that failed, another try starts the service again.
+        state => Step {
+            phase: match (step.phase, state) {
+                (Phase::Last, State::Failed) => Phase::Start,
+                (phase, _) => phase,
+            },
+            ..step
+        }
+        .command(
             user,
             sudo,
             chosen(task.options.as_ref())
@@ -925,6 +1019,398 @@ mod tests {
         let none = Configuration::none();
         assert!(Configuration::new(none.endpoint.clone(), none.model.clone()) == Ok(none));
     }
+    /// A server made of stand-ins: `id` says root, `ss`, `pgrep`, `systemctl` and `pacman` read and
+    /// write files here, and `/proc`, `/run`, `/var/lib` and the unit folder are folders here.
+    struct Host(std::path::PathBuf);
+    const STUBS: &[(&str, &str)] = &[
+        (
+            "id",
+            r#"PATH=${PATH#*:}; [ "$*" != -u ] || { echo 0; exit; }; exec id "$@""#,
+        ),
+        ("getent", r#"echo "x:x:1:1::$ROOT/home:/bin/sh""#),
+        ("sleep", ":"),
+        ("journalctl", ":"),
+        (
+            "pgrep",
+            r#"[ "$1" != -x ] || exit 1
+while read -r n; do kill -0 "$n" 2>/dev/null && echo "$n"; done <"$ROOT/pgrep""#,
+        ),
+        // Only listeners whose process is still there, and only on the port that is asked for.
+        (
+            "ss",
+            r#"p=${2:-:}; p=${p##*:}
+while read -r l; do n=${l##*pid=}; n=${n%%,*}
+[ "$n" -gt 9000000 ] || kill -0 "$n" 2>/dev/null || continue
+case $l in *":$p "*) echo "$l" ;; *) [ -n "$p" ] || echo "$l" ;; esac; done <"$ROOT/ss""#,
+        ),
+        (
+            "systemctl",
+            r#"echo "$*" >>"$ROOT/calls"
+case $1 in
+show) echo no ;;
+is-enabled) [ -f "$ROOT/enabled" ] ;;
+is-active) [ -f "$ROOT/active" ] ;;
+enable) : >"$ROOT/enabled" ;;
+disable) rm -f "$ROOT/enabled" ;;
+stop) rm -f "$ROOT/active"; : >"$ROOT/ss" ;;
+start) : >"$ROOT/active"; cat "$ROOT/listen" >>"$ROOT/ss"
+if [ -f "$ROOT/hold" ]; then tail -f /dev/null & echo $! >"$ROOT/left"; while [ -f "$ROOT/hold" ]; do :; done; fi ;;
+esac"#,
+        ),
+        ("node", "echo v24.1.0"),
+        ("npm", "echo 11.0.0"),
+        (
+            "pacman",
+            r#"echo "$*" >>"$ROOT/calls"
+case " $* " in
+*' -T '*) false ;;
+*' -Sy '*) : >"$ROOT/lists" ;;
+*' -Su '*) [ ! -f "$ROOT/cut" ] ;;
+*' -S '*) [ -f "$ROOT/lists" ] ;;
+esac"#,
+        ),
+    ];
+    const SERVICE: u32 = 9_000_001;
+    impl Host {
+        fn new(case: &str) -> Host {
+            use std::os::unix::fs::PermissionsExt;
+            let root =
+                std::env::temp_dir().join(format!("farseed-st-{}-{case}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let host = Host(root);
+            for folder in [
+                "stub",
+                "home/.local/bin",
+                "run",
+                "var/lib/tau-web/jobs/ab",
+                "var/lib/pacman",
+                "units",
+            ] {
+                std::fs::create_dir_all(host.0.join(folder)).unwrap();
+            }
+            for file in ["ss", "pgrep", "calls", "listen"] {
+                host.write(file, "");
+            }
+            host.write("os-release", "ID=arch\n");
+            for (name, text) in STUBS {
+                let path = host.0.join("stub").join(name);
+                std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            host.process(SERVICE, "/system.slice/hermes.service");
+            host
+        }
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.0.join(name), text).unwrap();
+        }
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
+        }
+        fn has(&self, name: &str) -> bool {
+            self.0.join(name).exists()
+        }
+        /// What `/proc` says of a Hermes gateway with this number.
+        fn process(&self, pid: u32, cgroup: &str) {
+            let folder = format!("proc/{pid}");
+            std::fs::create_dir_all(self.0.join(&folder)).unwrap();
+            self.write(&format!("{folder}/cgroup"), &format!("0::{cgroup}\n"));
+            self.write(&format!("{folder}/comm"), "hermes\n");
+            self.write(
+                &format!("{folder}/cmdline"),
+                "python3\0/home/x/.local/bin/hermes\0gateway\0run\0",
+            );
+        }
+        /// A real process, started outside every service, that listens on `port` as a gateway.
+        fn gateway(&self, port: u16) -> u32 {
+            let out = std::process::Command::new("sh")
+                .args(["-c", "tail -f /dev/null >/dev/null 2>&1 & echo $!"])
+                .output()
+                .unwrap();
+            let pid = String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            self.process(pid, "/user.slice/user-1.slice/session-1.scope");
+            self.write("ss", &(self.read("ss") + &listener("127.0.0.1", port, pid)));
+            self.write("pgrep", &format!("{}{pid}\n", self.read("pgrep")));
+            pid
+        }
+        fn shell(&self, text: &str) -> std::process::Command {
+            let root = self.0.display();
+            let mut text = text.to_owned();
+            for (there, here) in [
+                ("/proc/", "proc/"),
+                ("/run/", "run/"),
+                ("/var/lib/", "var/lib/"),
+                ("/etc/systemd/system", "units"),
+                ("/etc/os-release", "os-release"),
+            ] {
+                text = text.replace(there, &format!("{root}/{here}"));
+            }
+            self.write("step", &text);
+            let mut shell = std::process::Command::new("sh");
+            shell
+                .arg(self.0.join("step"))
+                .env("ROOT", &self.0)
+                .env_remove("SUDO_USER")
+                .env(
+                    "PATH",
+                    format!("{root}/stub:{}", std::env::var("PATH").unwrap()),
+                );
+            shell
+        }
+        /// The exit code of this phase of Hermes, and everything it said.
+        fn run(&self, phase: Phase) -> (i32, String) {
+            let setup = (phase != Phase::Prerequisites).then_some(&SETUPS[0]);
+            ended(self.shell(&Step { setup, phase }.command("x", true, true)))
+        }
+    }
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn ended(mut command: std::process::Command) -> (i32, String) {
+        let out = command.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        (out.status.code().unwrap_or(-1), said.into_owned())
+    }
+    fn listener(address: &str, port: u16, pid: u32) -> String {
+        format!("LISTEN 0 128 {address}:{port} 0.0.0.0:* users:((\"hermes\",pid={pid},fd=3))\n")
+    }
+    fn alive(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    fn stop(pid: u32) {
+        let _ = std::process::Command::new("kill")
+            .arg(pid.to_string())
+            .output();
+    }
+
+    #[test]
+    fn only_a_gateway_on_this_port_is_ended_and_one_that_blocks_the_start_is_named() {
+        let host = Host::new("stray");
+        host.write("listen", &listener("127.0.0.1", 8787, SERVICE));
+        let (old, other) = (host.gateway(8787), host.gateway(9999));
+        let (exit, said) = host.run(Phase::Start);
+        let left = (alive(old), alive(other));
+        // Its lock keeps the service from starting: it is named and still left alone.
+        host.write("listen", "");
+        host.write("ss", &listener("127.0.0.1", 9999, other));
+        std::fs::remove_file(host.0.join("active")).unwrap();
+        let (blocked, why) = host.run(Phase::Start);
+        let kept = alive(other);
+        stop(old);
+        stop(other);
+        assert_eq!((exit, left), (0, (false, true)), "{said}");
+        assert!(blocked != 0 && kept, "{why}");
+        assert!(
+            why.contains(&format!("process {other}")) && why.contains("hermes"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_gateway_the_outside_can_reach_is_stopped_at_the_first_look() {
+        for (address, port, enabled) in [
+            ("0.0.0.0", 8787, false),
+            ("[::]", 8787, true),
+            ("192.0.2.7", 9119, false),
+        ] {
+            let host = Host::new("open");
+            if enabled {
+                host.write("enabled", "");
+            }
+            let own = if port == 8787 {
+                String::new()
+            } else {
+                listener("127.0.0.1", 8787, SERVICE)
+            };
+            host.write("listen", &(own + &listener(address, port, SERVICE)));
+            let (exit, said) = host.run(Phase::Start);
+            assert!(
+                exit != 0 && said.contains(&format!("{address}:{port}")),
+                "{exit} {said}"
+            );
+            assert_eq!(
+                (host.has("active"), host.has("enabled")),
+                (false, enabled),
+                "{said}"
+            );
+            assert_eq!(
+                host.read("calls").matches("restart").count(),
+                0,
+                "not only after a long wait"
+            );
+        }
+    }
+
+    #[test]
+    fn the_end_rests_on_a_fresh_look_at_every_gateway() {
+        let last = *steps(&[&SETUPS[0], &SETUPS[3]]).last().unwrap();
+        assert!(last.label().starts_with("Hermes: "), "{}", last.label());
+        let host = Host::new("last");
+        host.write("active", "");
+        host.write("ss", &listener("127.0.0.1", 8787, SERVICE));
+        assert_eq!(host.run(last.phase).0, 0);
+        host.write(
+            "ss",
+            &(listener("127.0.0.1", 8787, SERVICE)
+                + &listener("127.0.0.1", 8787, std::process::id())),
+        );
+        host.process(std::process::id(), "/user.slice");
+        assert_ne!(
+            host.run(last.phase).0,
+            0,
+            "another program listens there too"
+        );
+        host.write("ss", &listener("0.0.0.0", 8787, SERVICE));
+        assert_ne!(host.run(last.phase).0, 0, "open to the outside");
+        std::fs::remove_file(host.0.join("active")).ok();
+        assert_ne!(host.run(last.phase).0, 0, "stopped");
+        // Whatever the AI ran later makes that look an old one.
+        let tool = || Tool::Exec {
+            machine: "m".into(),
+            command: "x".into(),
+        };
+        let ok = || json!({"content":{"exit_status":0,"stdout":"fixed ok\n"}});
+        let mut completed = vec![(format!("{PREFIX}{}:9", last.key()), tool(), ok())];
+        assert!(matches!(state(&completed, &last), State::Done));
+        completed.push(("call_1".into(), tool(), ok()));
+        assert!(matches!(state(&completed, &last), State::Todo));
+    }
+
+    #[test]
+    fn a_step_does_not_start_beside_an_earlier_one_and_what_it_leaves_holds_nothing() {
+        let host = Host::new("lock");
+        host.write("listen", &listener("127.0.0.1", 8787, SERVICE));
+        host.write("hold", "");
+        let step = Step {
+            setup: Some(&SETUPS[0]),
+            phase: Phase::Start,
+        }
+        .command("x", true, true);
+        let mut first = host
+            .shell(&step)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let waited = std::time::Instant::now();
+        while host.read("left").trim().is_empty() && waited.elapsed().as_secs() < 20 {
+            std::thread::yield_now();
+        }
+        let left = host.read("left").trim().parse().unwrap();
+        let calls = host.read("calls");
+        let (exit, said) = host.run(Phase::Start);
+        let beside = host.read("calls") != calls;
+        std::fs::remove_file(host.0.join("hold")).unwrap();
+        let finished = first.wait().unwrap().success();
+        let after = host.run(Phase::Start);
+        let leftover = alive(left);
+        stop(left);
+        assert!(
+            exit != 0 && !beside,
+            "a second one ran beside the first: {said}"
+        );
+        assert!(said.contains("earlier step"), "{said}");
+        assert!(finished && leftover);
+        assert_eq!(after.0, 0, "{}", after.1);
+    }
+
+    #[test]
+    fn waiting_ends_when_the_number_belongs_to_another_process_or_another_start() {
+        let host = Host::new("wait");
+        let job = "var/lib/tau-web/jobs/ab";
+        let own = std::process::id();
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let start = stat
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split(' ')
+            .nth(19)
+            .unwrap()
+            .to_owned();
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+        let wait = |boot: &str, start: &str| {
+            host.write(&format!("{job}/boot"), boot);
+            host.write(&format!("{job}/pid"), &format!("{own} {start}\n"));
+            host.write(&format!("{job}/group"), &format!("{own} {start}\n"));
+            let text = WAIT_FOR.to_owned() + &WAIT.replace("@JOB@", "ab");
+            // The real /proc: only the record's own folder is a stand-in.
+            let mut shell = host.shell("");
+            host.write(
+                "step",
+                &text.replace("/var/lib/", &format!("{}/var/lib/", host.0.display())),
+            );
+            shell.env("ROOT", &host.0);
+            ended(shell)
+        };
+        assert_eq!(wait(&boot, &start), (0, "fixed waiting\n".into()));
+        for (boot, start) in [(boot.as_str(), "1"), ("an-earlier-start\n", &start)] {
+            assert_eq!(wait(boot, start), (1, "The step was cut off.\n".into()));
+        }
+        for (file, text) in [
+            ("result", "exit 3\n"),
+            ("exit", "3\n"),
+            ("stdout", "a\n"),
+            ("stderr", "b\n"),
+        ] {
+            host.write(&format!("{job}/{file}"), text);
+        }
+        assert_eq!(wait(&boot, "1"), (3, "a\nb\n".into()));
+    }
+
+    #[test]
+    fn a_lost_wait_leads_back_to_the_step_it_waited_for() {
+        let step = steps(&[&SETUPS[0]])[1];
+        let call = |n| format!("{PREFIX}{}:{n}", step.key());
+        let exec = |command: &str| Tool::Exec {
+            machine: "m".into(),
+            command: command.into(),
+        };
+        let wait = exec(&(WAIT_FOR.to_owned() + &WAIT.replace("@JOB@", "ab12")));
+        let running = |job: &str| json!({"content":{"outcome":"still_running","job":job,"background":{"pid":77}}});
+        let mut completed = vec![(call(4), exec("x"), running("ab12"))];
+        // Its result was lost, or it outlived the observer itself: the step is still the first job.
+        for lost in [
+            json!({"content":{"outcome":"unknown"}}),
+            running("cd34"),
+            json!({"content":{"exit_status":0,"stdout":"fixed waiting\n"}}),
+        ] {
+            completed.push((call(completed.len() + 4), wait.clone(), lost));
+            assert!(matches!(state(&completed, &step), State::Running(job, ..) if job == "ab12"));
+        }
+    }
+
+    #[test]
+    fn a_retry_on_arch_goes_on_with_the_full_upgrade_and_keeps_a_lock_in_use() {
+        let host = Host::new("arch");
+        host.write("cut", "");
+        assert_ne!(host.run(Phase::Prerequisites).0, 0);
+        assert!(host.has("lists"));
+        std::fs::remove_file(host.0.join("cut")).unwrap();
+        host.write("calls", "");
+        let (exit, said) = host.run(Phase::Prerequisites);
+        let calls = host.read("calls");
+        assert_eq!(exit, 0, "{said}");
+        assert!(
+            calls.contains(" -Su ") && !calls.contains(" -S "),
+            "{calls}"
+        );
+        // A lock that a process has open stays, and so does its work.
+        host.write("var/lib/pacman/db.lck", "");
+        std::fs::create_dir_all(host.0.join("proc/77/fd")).unwrap();
+        std::os::unix::fs::symlink(
+            host.0.join("var/lib/pacman/db.lck"),
+            host.0.join("proc/77/fd/4"),
+        )
+        .unwrap();
+        assert_ne!(host.run(Phase::Prerequisites).0, 0);
+        assert!(host.has("var/lib/pacman/db.lck"));
+    }
+
     fn placeholder(text: &str) -> bool {
         text.split('@').skip(1).any(|part| {
             part.len() > 1 && part.len() < 12 && part.bytes().all(|byte| byte.is_ascii_uppercase())
@@ -945,16 +1431,20 @@ mod tests {
             json!({"content":{"outcome":"still_running","job":"ab12","background":{"pid":77}}}),
         )];
         let running = |completed: &[crate::store::poc::Step]| match state(completed, &step) {
-            State::Running(job, pid) => (job, pid),
+            State::Running(job) => job,
             _ => panic!("the first job is still the step's own"),
         };
-        assert_eq!(running(&completed), ("ab12".into(), 77));
+        assert_eq!(running(&completed), "ab12");
+        let wait = Tool::Exec {
+            machine: "m".into(),
+            command: WAIT_FOR.to_owned() + &WAIT.replace("@JOB@", "ab12"),
+        };
         completed.push((
             call(5),
-            tool.clone(),
+            wait,
             json!({"content":{"exit_status":0,"stdout":"fixed waiting\n"}}),
         ));
-        assert_eq!(running(&completed), ("ab12".into(), 77));
+        assert_eq!(running(&completed), "ab12");
         completed.push((
             call(6),
             tool.clone(),
