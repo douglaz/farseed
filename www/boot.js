@@ -938,6 +938,7 @@ const renderProgress = (store) => {
         : awaitsDecision(task, session) ? 'Waiting for you: approve what the setup needs below.'
         : task.status === 'paused' ? 'Waiting for you: the setup is paused. The reason, and how to continue, are below.'
         : task.inference_retry ? 'Waiting to try the AI connection again; nothing to press.'
+        : fixedSteps(task) ? 'The setup is working; nothing to press.'
         : task.status === 'waiting' ? 'Waiting for the machine to answer; nothing to press.'
         : 'The AI is working; nothing to press.';
       if (task && routineTask(task)) sizingLine = 'Waiting for the machine to answer; nothing to press.';
@@ -1243,6 +1244,8 @@ const sessionKeyRequired = 'Inference key required for another request; existing
 const aiSettingsChanged = 'Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.';
 // The standard setup's fixed steps need no AI until the person asks for its help.
 const fixedSteps = task => Boolean(task?.standard_setup && task.standard_setup.help === null);
+// Work of the fixed steps alone: no AI replied in it, so no text may speak of one.
+const withoutAi = task => fixedSteps(task) && !task.requests;
 // A fixed step whose result was lost, as when the server restarted under it. Each step does only what
 // is not done yet, so it can simply run again; nothing else on the server waits for a result.
 const cutStep = task => Boolean(fixedSteps(task) && task.status === 'paused' && task.pending && task.disposition_offer &&
@@ -1250,7 +1253,7 @@ const cutStep = task => Boolean(fixedSteps(task) && task.status === 'paused' && 
 const nextAsksAi = task => !fixedSteps(task) && task.status === 'running' && !task.pending && !task.proposal && !task.verifying;
 const awaitingInferenceKey = (task, session, store) => Boolean(session?.readiness_reason === sessionKeyRequired && nextAsksAi(task)
   && !(session.credit_backed && store.credit?.can_start));
-const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
+const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:fixedSteps(task) ? 'working' : 'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
 // How the setup screen names a task's state, and why a task without its session cannot go on.
 const taskState = (task, session, store) => awaitsDecision(task, session) || awaitingInferenceKey(task, session, store) || (session?.readiness_reason === aiSettingsChanged && nextAsksAi(task))
   ? 'waiting for you' : taskStatus(task.status, task);
@@ -1725,7 +1728,7 @@ const renderSetup = (store) => {
         paragraph(section, sessionWait(session.readiness_reason));
         rawDetails(section, {reason: session.readiness_reason}, ['session-wait', session.identity]);
       }
-      paragraph(section, `AI connection selected for ${machine.entry.machine}.`);
+      if (!(store.tasks ?? []).some(task => task.start_session === session.identity && withoutAi(task))) paragraph(section, `AI connection selected for ${machine.entry.machine}.`);
       addEnd(session.identity);
       const limits = session.inference_limits;
       if (limits && !session.credit_backed) {
@@ -2829,7 +2832,7 @@ const renderTasks = (store) => {
       statusLine.textContent = 'Waiting before trying the AI connection again.';
       rawDetails(card, {retry: task.inference_retry}, ['task', task.id, 'retry']);
     }
-    paragraph(card, `${task.requests} of ${task.limits.requests} AI replies used; ${task.steps} of ${task.limits.steps} steps used.`);
+    if (!withoutAi(task)) paragraph(card, `${task.requests} of ${task.limits.requests} AI replies used; ${task.steps} of ${task.limits.steps} steps used.`);
     const completedSteps = detailFold(card, 'Completed steps', ['task', task.id, 'completed-steps']);
     const stepLines = new Map();
     for (const [step, result] of [...progress.steps].sort(([a], [b]) => a - b)) {
@@ -2853,7 +2856,7 @@ const renderTasks = (store) => {
     }
     if (progress.failed) {
       const [id, tool, outcome] = task.completed[progress.lastFailure];
-      paragraph(card, progress.continued ? `${progress.failed} command${progress.failed === 1 ? '' : 's'} failed; the AI went on.` : `Failed: ${playbookCommand(controlCenterOrigin(task, id)) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)}).`);
+      paragraph(card, progress.continued ? `${progress.failed} command${progress.failed === 1 ? '' : 's'} failed; the ${withoutAi(task) ? 'setup' : 'AI'} went on.` : `Failed: ${playbookCommand(controlCenterOrigin(task, id)) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)}).`);
     }
     if (progress.refusedCheck !== undefined && !choices.commands) {
       const outcome = task.completed[progress.refusedCheck][2];
@@ -2927,13 +2930,14 @@ const renderTasks = (store) => {
         const label = task.pending ? task.status === 'paused' ? 'Re-issued command' : 'Running again' : 'Ready to send once more';
         statusLine.textContent = `${label}: ${commandSummary(task.proposal.tool.arguments.command)}`;
         paragraph(card, statusLine.textContent).hidden = true;
-      } else if (!missingRecord) statusLine.textContent = (task.proposal.call_id.startsWith('$before:') ? 'Next: read the listening ports before setup.' : task.proposal.call_id.startsWith('$verify:') || task.proposal.call_id.startsWith('$verify-batch') ? 'Next: check the machine setup.' : setup && task.proposal.call_id.startsWith('$fixed:') ? (task.proposal.tool.name === 'propose_declaration' ? 'Next: your approval of what the standard setup needs.' : `Now: ${setup.step}`) : task.proposal.tool.name === 'exec' ? `Next: ${playbookCommand(controlCenterOrigin(task, task.proposal.call_id)) || commandSummary(task.proposal.tool.arguments.command)}` : task.proposal.tool.name === 'propose_declaration' ? 'Next: a requirements proposal from the AI.' : task.proposal.tool.name === 'done' ? 'Next: the handover from the AI.' : task.proposal.tool.name === 'request_ai_key' ? `Creating an AI key for ${shortLine(task.proposal.tool.arguments.application, 64)} and saving it on the machine.` : 'Next: a step.');
+      } else if (!missingRecord) statusLine.textContent = (task.proposal.call_id.startsWith('$before:') ? 'Next: read the listening ports before setup.' : task.proposal.call_id.startsWith('$verify:') || task.proposal.call_id.startsWith('$verify-batch') ? 'Next: check the machine setup.' : setup && task.proposal.call_id.startsWith('$fixed:') ? (task.proposal.tool.name === 'propose_declaration' ? 'Next: your approval of what the standard setup needs.' : setup.step ? `Now: ${setup.step}` : 'Next: the final checks.') : task.proposal.tool.name === 'exec' ? `Next: ${playbookCommand(controlCenterOrigin(task, task.proposal.call_id)) || commandSummary(task.proposal.tool.arguments.command)}` : task.proposal.tool.name === 'propose_declaration' ? 'Next: a requirements proposal from the AI.' : task.proposal.tool.name === 'done' ? 'Next: the handover from the AI.' : task.proposal.tool.name === 'request_ai_key' ? `Creating an AI key for ${shortLine(task.proposal.tool.arguments.application, 64)} and saving it on the machine.` : 'Next: a step.');
       rawDetails(card, task.proposal.tool, ['task', task.id, 'proposal', task.proposal.call_id]);
     }
     if (task.pending && task.proposal?.report == null) {
       if (!missingRecord && !cutStep(task) && !(task.proposal?.call_id.startsWith('$rerun:') && task.disposition_offer)) {
         if (task.proposal?.call_id.startsWith('$rerun:')) statusLine.textContent += ' Waiting for the re-issued command. Resume checks its result without running it twice.';
-        else statusLine.textContent = 'Waiting for the earlier command. Resume checks its result without running it twice.';
+        // A step of the standard setup is collected by itself, however long it takes.
+        else if (!(fixedSteps(task) && routineTask(task))) statusLine.textContent = 'Waiting for the earlier command. Resume checks its result without running it twice.';
       }
       rawDetails(card, task.pending, ['task', task.id, 'pending']);
     }
@@ -2995,7 +2999,7 @@ const renderTasks = (store) => {
       }
     }
     if (task.status === 'complete' && task.verdict && session && store.lifecycle_state !== 'ended') {
-      paragraph(card, "Finished? End session stops Farseed's AI and cancels its session key. The server keeps running. A rented server runs until its paid period ends; nothing is cancelled with the provider.");
+      paragraph(card, `Finished? End session ${withoutAi(task) ? 'closes this work' : "stops Farseed's AI and cancels its session key"}. The server keeps running. A rented server runs until its paid period ends; nothing is cancelled with the provider.`);
       for (const {index} of progress.keys) {
         const [, tool, outcome] = task.completed[index];
         if (tool.name === 'request_ai_key' && outcome?.content?.status === 'created') paragraph(card, `The AI key for ${shortLine(tool.arguments.application, 64)} was issued for use with available credit, up to its limit, ${outcome.content.reset_period === 'monthly' ? 'with no expiry, until revoked' : 'until expiry or revocation'}.`);
@@ -3016,16 +3020,19 @@ const renderTasks = (store) => {
       paragraph(card, 'Unlock and enter any key the page asks for. Work that can continue picks up then. The task keeps the same session, machine, approvals and limits. If it stays paused, press Resume.');
       paragraph(card, 'To lock the page, go Back to Home and tap Lock. The work picks up again when you unlock.');
     }
-    const action = (text, request) => {
+    const action = (text, request, parent = card) => {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = text;
       button.addEventListener('click', () => { button.disabled = true; worker.postMessage({ task: { id: task.id, ...request } }); });
-      card.append(button);
+      parent.append(button);
     };
     const live = session && store.lifecycle_state !== 'ended';
+    let byHand = false;
     const fix = live ? taskFix(task, session, store, worker) : undefined;
     if (fix) card.append(fix);
     else if (live && awaitsDecision(task, session)) { /* The decision goes on; Resume would only pause again. */ }
+    // The fixed steps go on by themselves; a hand on them stays in the details below.
+    else if (live && fixedSteps(task) && routineTask(task) && !session.readiness_reason) byHand = true;
     else if (live) {
       action('Resume', { action: 'resume', session: session.identity });
     } else if (workspace.unfinished(entry)) paragraph(card, 'This task\u2019s session has ended. The standard setup can still finish its work.');
@@ -3096,9 +3103,11 @@ const renderTasks = (store) => {
     const raise = document.createElement('button'); raise.type = 'button'; raise.textContent = 'Raise limits';
     raise.addEventListener('click', () => { raise.disabled = true; worker.postMessage({ task: { action: 'raise', id: task.id, limits: { requests: Number(requests.value), steps: Number(steps.value) } } }); });
     const requestLabel = document.createElement('label'); requestLabel.textContent = 'AI reply limit'; requestLabel.append(requests);
+    requestLabel.hidden = withoutAi(task);
     const stepLabel = document.createElement('label'); stepLabel.textContent = 'Step limit'; stepLabel.append(steps);
     const details = document.createElement('details'); details.dataset.taskDetails = task.id; details.dataset.foldKey = JSON.stringify(['task',task.id,'limits']);
     const summary = document.createElement('summary'); summary.textContent = 'Task details'; details.append(summary, requestLabel, stepLabel, raise); card.append(details);
+    if (byHand) action('Resume', { action: 'resume', session: session.identity }, details);
     slot.append(card);
   }
 };
@@ -3172,9 +3181,10 @@ const renderDelivery = (section, machine, store) => {
     checked.dataset.deliveryChecked = machine;
     if (deliveryTaskChecksPassed(task)) {
       const count = task.read_plan.length;
+      const when = withoutAi(task) ? 'After its last step' : 'When the AI handed the setup over';
       paragraph(checked, count === 1
-        ? 'When the AI handed the setup over, Farseed ran 1 check on this machine itself. It passed:'
-        : `When the AI handed the setup over, Farseed ran ${count} checks on this machine itself. All ${count} passed:`);
+        ? `${when}, Farseed ran 1 check on this machine itself. It passed:`
+        : `${when}, Farseed ran ${count} checks on this machine itself. All ${count} passed:`);
       const list = document.createElement('ul');
       for (const [index, read] of task.read_plan.entries()) {
         const item = document.createElement('li');

@@ -546,6 +546,23 @@ const scenarios = {
     const card = () => q('[data-task="std-task"]');
     check(card().innerText.includes('3 of 15 setup steps done · now OpenClaw: install') && !/credit|AI key/i.test(card().innerText)
       && !visible(q('#m4-restore-inference')), `progress names the step and asks for no AI: ${card().innerText.slice(0, 300)}`);
+    // The step and its number stand in the first view of a phone.
+    const now = q('#m2-setup-step');
+    check(visible(now) && now.innerText.includes('3 of 15') && now.innerText.includes('OpenClaw: install') && now.getBoundingClientRect().bottom + scrollY < innerHeight,
+      `the running step without scrolling: ${now?.innerText} at ${now?.getBoundingClientRect().bottom}`);
+    // Between two steps nothing asks for a press or says that it waits, and no words speak of an AI at work.
+    const calm = (label, tasks, step) => {
+      send({...report, tasks});
+      const said = q('#tau-step-task-status').textContent + q('#m2-work').innerText;
+      const found = /.*(\bResume\b|waiting for|Waiting for|: null|AI repl|the AI (wrote|went on|handed)|handover from the AI|AI connection selected|AI is working|Farseed's AI).*/.exec(said);
+      check(!found && (!step || card().innerText.includes(step)), `${label}: ${found?.[0] ?? card().innerText.slice(0, 300)}`);
+    };
+    calm('a step at work', [{...task, status: 'waiting', pending: {call: 5, job: 'ab'},
+      proposal: {call_id: '$fixed:openclaw:install:4', tool: {name: 'exec', arguments: {machine: 'rented-a', command: 'x'}}, check: null, report: null}}], 'Now: OpenClaw: install');
+    calm('the last look', [{...task, standard_setup: {...setup, done: 15, step: null},
+      proposal: {call_id: '$fixed:done', tool: {name: 'done', arguments: {}}, check: null, report: null}}], 'Next: the final checks.');
+    calm('the checks', [{...task, status: 'verifying', verifying: true, standard_setup: {...setup, done: 15, step: null}}]);
+    send(report);
     // A phone with no credit account at all draws the same work.
     send({...report, credit: undefined});
     check(card().innerText.includes('3 of 15 setup steps done') && q('#tau-poc-targets').textContent.includes('A session is running for rented-a.'), 'the setup is drawn without a credit account');
@@ -595,6 +612,8 @@ const scenarios = {
         ran('sudo -n -u farseed timeout 60 /home/farseed/.local/bin/claude --version', '2.0.14 (Claude Code)'),
         ran('sudo -n -u farseed timeout 60 /home/farseed/.local/bin/codex --version', 'codex-cli 0.46.0')]}]});
     expect('ready', 'delivered without the unsupported tool');
+    const spoken = /.*(AI repl|the AI (wrote|went on|handed)|AI connection selected|stops Farseed's AI).*/.exec(q('main').textContent);
+    check(!spoken, `no AI took part, and none is named: ${spoken?.[0]?.slice(0, 200)}`);
     const line = q('li[data-unsupported-tool="antigravity"]');
     check(visible(line) && line.innerText.includes('not supported on this server') && line.innerText.includes('pclmulqdq'), `the result says it honestly: ${line?.innerText}`);
     const working = [...line.parentElement.querySelectorAll('li:not([data-unsupported-tool])')].map(node => node.innerText).join(' ');
@@ -613,6 +632,8 @@ const scenarios = {
     // The tool this server cannot run reads so on every screen, also once the report keeps only a summary; no picker preselects it.
     const over = {...task, status: 'complete', verdict: delivered, session_ended: true, summary: true, standard_setup: undefined};
     send({...report, sessions: [], tasks: [over]});
+    check(q('#m4-step').textContent === '' && !visible(q('#m4-wizard-progress')), `no step counter on a finished server: ${q('#m4-step').textContent}`);
+    check(q('#guided-start')?.textContent !== 'Start the standard setup', 'no standard setup is offered for tools it has');
     const unsupportedPill = () => q('#m2-machine-tools [data-tool="antigravity"]').innerText;
     const pick = () => q('#guided-bundle [data-guided-tool="antigravity"]') ?? q('[data-guided-tool="antigravity"]');
     check(unsupportedPill().includes('Not supported on this server'), `the server page: ${unsupportedPill()}`);

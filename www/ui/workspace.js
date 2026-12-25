@@ -3044,6 +3044,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const fixed = latest?.standard_setup && latest.standard_setup.help === null;
     id('m4-restore-inference').hidden = !session || inferenceReady || Boolean(fixed) || Boolean(left && session.credit_backed);
     renderFinishSetup(session, latest);
+    // Which step runs and how many are left, in the first view of a phone.
+    const steps = fixed && session && !latest.verdict ? latest.standard_setup : undefined;
+    id('m2-setup-step').hidden = !steps || Boolean(doing);
+    id('m2-setup-step').textContent = steps ? `${steps.done} of ${steps.total} steps done${steps.step ? ` · ${latest.status === 'paused' ? 'stopped at' : 'now'} ${steps.step}` : ' · final checks'}` : '';
     id('m2-plan-approvals').textContent = machine ?? '';
     // A request from the chat is shown in its own editable box below.
     id('m2-plan-goal').hidden = !goal || (!session && requestFor(machine) !== undefined);
@@ -3322,7 +3326,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     renderApproval();
     if (screen === 'home') renderDevices();
     // The standard setup skips the credit step.
-    const steps = path === 'rent' ? rentSteps.filter(name => name !== 'ai-credit' || !standardDraft() || screen === name) : pairSteps;
+    const steps = path === 'rent' ? rentSteps.filter(name => name !== 'ai-credit' || !standardDraft() || screen === name) : path === 'pair' && !(screen === 'machine-detail' && !needsInitialGoal()) ? pairSteps : [];
     const step = steps.indexOf(screen) + 1;
     id('m4-step').textContent = step ? `Step ${step} of ${steps.length}` : '';
     const meter = id('m4-wizard-progress');

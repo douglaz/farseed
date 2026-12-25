@@ -27,6 +27,10 @@ You approve once what the setup needs: the two services, their ports, the ports 
 server, and outgoing web and name-lookup connections. A restore point is saved before the first
 step, and rolling back to it works as for every other change.
 
+While the steps run, the setup screen says at its top which one runs and how many are done. They go
+on by themselves: between two steps nothing asks for a press. A setup in which no AI replied never
+speaks of one.
+
 Delivery is decided by the same checks as for any other work. The steps cannot deliver anything
 by themselves.
 
