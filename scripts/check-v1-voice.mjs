@@ -231,7 +231,7 @@ try {
   await providerTap('#tau-provider-invoice');
   await b.page.wait('reports.at(-1)?.procurement?.payment?.data?.lightning');
   await b.page.tap('#fixture-pay');
-  await b.page.screen('ai-credit');
+  await b.page.screen('installing');
   await b.page.wait("reports.at(-1)?.poc_targets?.some(target => target.machine === 'machine-v')");
   await b.page.tap('#m4-back');
   await b.page.screen('home');
