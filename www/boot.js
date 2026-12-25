@@ -1,7 +1,7 @@
 import {connectionProblem} from './ui/pairing.js';
 import {diagnose} from './ui/diagnostics.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat, estimatedUsd, orderStepText, passStamp, readySizes, customSizeProblem} from './ui/workspace.js';
-import {awaitsDecision, recipes, standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
+import {awaitsDecision, checkedText, recipes, standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
 import {createConversation} from './ui/voice.js';
 
 // Fixed publisher locator (CHN-19 amendment), supplied when the web bundle is built.
@@ -2949,6 +2949,7 @@ const renderTasks = (store) => {
     }
     if (task.verdict) {
       paragraph(card, task.verdict);
+      if (checkedText(task.verdict)) paragraph(card, checkedText(task.verdict));
       renderDeliveredUrls(card, taskDeliveredUrls(task));
     }
     for (const finding of task.findings ?? []) {

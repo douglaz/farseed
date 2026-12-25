@@ -30,6 +30,18 @@ step, and rolling back to it works as for every other change.
 Delivery is decided by the same checks as for any other work. The steps cannot deliver anything
 by themselves.
 
+## When it is ready
+
+The setup installs the tools and starts the two services. It signs in nowhere and enters no key, so
+no tool can use an AI yet. The result and the server's page say for each tool what it is, what it
+still needs, and the two commands that connect and open it. The words and commands are data in
+`www/ui/recipes.js` and follow each tool's own help. The commands are typed in a terminal on the
+server; Farseed has none. A rented server lets in only the devices added to Farseed. Hermes can also
+get its AI connection through Farseed's AI, which asks before it makes a key that the AI credit pays.
+
+Beside the result the page says what was checked: that the approved services run and that no other
+ports are open. A sign-in, an AI answer and a restart of the server are not tried.
+
 ## A tool this server cannot run
 
 Antigravity's build needs a processor feature (`pclmulqdq`) that some rented servers do not have.

@@ -6,12 +6,18 @@
 // `localBin` is a command its installer puts in the login user's ~/.local/bin; `npm` tools need Node.
 // `settings` are the paths in the login user's home that a settings backup copies.
 // `npmPackage` is the package an npm tool is installed from.
+// `use` tells a person what the tool is and what it still needs, `start` is the command that connects
+// it, what that does, and the command that opens it; `ask` is a way to connect it without a terminal.
+// They come from each tool's own help; a changed command changes here.
 
 const recipeApprovals = 'Ask the operator before any sign-in, API key or credential entry, subscription or paid action; never read, print or copy secrets.';
 
 export const recipes = [
   {
     id: 'hermes', name: 'Hermes', role: 'default mobile assistant',
+    use: 'An AI assistant that runs on this server all the time. Before it can answer it needs its own AI connection, and to write to it from your phone also a chat app such as Telegram.',
+    start: ['hermes setup', 'to connect both', 'hermes'],
+    ask: 'Farseed’s AI can also connect Hermes: press “Talk to the AI” on the first screen and ask for it. It asks you before it makes an AI key, which your AI credit pays.',
     docs: 'https://hermes-agent.nousresearch.com/docs/getting-started/installation',
     install: 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash',
     configure: 'Run its gateway as the login user with hermes gateway run --listen 127.0.0.1:8787 under the system unit hermes.service, enabled at boot; it listens on this server only, on port 8787. Use the absolute path to the login user’s hermes executable in ExecStart. Change settings with hermes config set; keys belong in ~/.hermes/.env only after operator approval.',
@@ -22,6 +28,8 @@ export const recipes = [
   },
   {
     id: 'openclaw', name: 'OpenClaw', role: 'messaging gateway assistant',
+    use: 'An AI assistant you write to from your messaging apps; it runs on this server all the time. Before it can answer it needs its own AI sign-in or key, and a messaging app connected to it.',
+    start: ['openclaw configure', 'to connect both', 'openclaw tui'],
     docs: 'https://docs.openclaw.ai/install',
     install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard', npm: true, npmPackage: 'openclaw',
     configure: 'Run its gateway as the login user with openclaw gateway run under the system unit openclaw.service, enabled at boot. Set gateway.mode to local, gateway.bind to loopback and gateway.port to 18789 in openclaw.json; it listens on this server only, on port 18789. Use the absolute path to the login user’s openclaw executable in ExecStart.',
@@ -32,6 +40,8 @@ export const recipes = [
   },
   {
     id: 'claude-code', name: 'Claude Code', role: 'coding agent CLI',
+    use: 'A helper that writes and changes software, used by typing in a terminal. It needs your own Anthropic account.',
+    start: ['claude auth login', 'to sign in', 'claude'],
     docs: 'https://docs.claude.com/en/docs/claude-code/setup',
     install: 'curl -fsSL https://claude.ai/install.sh | bash',
     configure: 'Install for the login user; leave sign-in to the operator.',
@@ -41,6 +51,8 @@ export const recipes = [
   },
   {
     id: 'codex', name: 'Codex', role: 'coding agent CLI',
+    use: 'A helper that writes and changes software, used by typing in a terminal. It needs your own OpenAI account.',
+    start: ['codex login --device-auth', 'to sign in', 'codex'],
     docs: 'https://developers.openai.com/codex/cli',
     install: 'npm install -g @openai/codex', npm: true, npmPackage: '@openai/codex',
     configure: 'Install for the login user; leave sign-in to the operator.',
@@ -50,6 +62,8 @@ export const recipes = [
   },
   {
     id: 'antigravity', name: 'Antigravity', role: 'agent CLI, command agy',
+    use: 'An AI helper for work on software, used by typing in a terminal. It needs your own account for it.',
+    start: ['agy login', 'to sign in', 'agy'],
     docs: 'https://antigravity.google/docs/cli/install',
     install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash (installs agy to ~/.local/bin)',
     configure: 'Install for the login user; leave sign-in to the operator.',
@@ -461,6 +475,10 @@ function toolCheckResults(task, item) {
 // The tools the standard setup found it cannot run on this server, each {id, name, reason}.
 export const unsupportedTools = task => task?.standard_setup?.unsupported ?? [];
 export const unsupportedText = tool => `${tool.name} is not supported on this server: ${tool.reason}. It was left out; the other tools do not need it.`;
+
+// What a plain delivery stands for, in words for a person.
+export const checkedText = verdict => verdict === 'Delivered (service and TCP checks only)'
+  ? 'Farseed checked on the server that the approved services run and that no other ports are open. It did not try a sign-in, an AI answer or a restart of the server.' : '';
 
 // What a finished task's evidence says. `kind` is 'none' (not finished), 'failed', 'unconfirmed'
 // (a guided run without a result for one of its tools' checks), 'unavailable' (the report holds no

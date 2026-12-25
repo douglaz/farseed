@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {awaitsDecision, defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, standardSetup, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
+import {awaitsDecision, checkedText, defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, standardSetup, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -489,7 +489,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   readyRollbackCard.className = 'step rollback-card';
   readyRollbackCard.setAttribute('aria-label', 'One-tap rollback');
   readyRollbackCard.hidden = true;
-  place(id('m4-verified-tools'), 'after', readyRollbackCard);
+  place(id('m4-tool-notes'), 'after', readyRollbackCard);
 
   const restoreProgressRow = document.createElement('li');
   restoreProgressRow.dataset.guidedStep = 'restore-point';
@@ -2355,8 +2355,32 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       row.dataset.verified = verified;
       pill(appendText(row, 'span', ''), text, tone);
     }
+    renderToolNotes('m2-tool-notes', server, states(machine).filter(tool => ['service', 'cli'].includes(tool.how)));
     if (initial || session || left) return resume;
     if (maintenance) return needsRepair ? repair : health;
+  }
+
+  // For each tool that works: what it is, what it still needs, and how to start using it.
+  function renderToolNotes(name, server, found) {
+    const slot = id(name);
+    slot.replaceChildren();
+    slot.hidden = !server || !found.length;
+    if (slot.hidden) return;
+    appendText(slot, 'h3', 'How to start using them');
+    for (const tool of recipes.filter(item => found.some(({id}) => id === item.id))) {
+      const note = appendText(slot, 'p', '');
+      note.dataset.toolNote = tool.id;
+      appendText(note, 'strong', tool.name);
+      const [connect, purpose, open] = tool.start;
+      note.append(`: ${tool.use}`);
+      const how = appendText(slot, 'p', 'Type ');
+      appendText(how, 'code', connect);
+      how.append(` ${purpose}, then `);
+      appendText(how, 'code', open);
+      how.append(` to open it.${tool.ask ? ` ${tool.ask}` : ''}`);
+    }
+    appendText(slot, 'p', `The commands are typed in a terminal on this server${server.user ? `, signed in as ${server.user}` : ''}. Farseed has no terminal of its own, and it never asks for these sign-ins or keys.${
+      rented(machine) ? ' This server lets in only the devices you added to Farseed; there is no button yet that lets another computer in.' : ''}`).className = 'hint';
   }
 
   // Show the default tool first.
@@ -3010,10 +3034,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     pill(id('m4-verdict'), issue ?? plain ?? latest?.verdict ?? '', issue || !passed ? 'warn' : 'ok');
     id('m13-verdict-fold').hidden = !plain;
     id('m13-verdict-details').textContent = plain ? latest.verdict : '';
+    id('m4-checked').textContent = passed ? checkedText(latest.verdict) : '';
+    id('m4-checked').hidden = !id('m4-checked').textContent;
     const verified = id('m4-verified-tools');
     if (view === 'ready') {
       verified.replaceChildren();
-      for (const tool of provenTools(latest ? [latest] : [], checksPassed)) pill(appendText(verified, 'li', ''), tool.name, 'ok');
+      const proven = provenTools(latest ? [latest] : [], checksPassed);
+      renderToolNotes('m4-tool-notes', server, passed ? proven : []);
+      for (const tool of proven) pill(appendText(verified, 'li', ''), tool.name, 'ok');
       for (const tool of unsupportedTools(latest)) {
         const item = appendText(verified, 'li', '');
         item.dataset.unsupportedTool = tool.id;

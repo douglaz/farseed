@@ -599,6 +599,17 @@ const scenarios = {
     check(visible(line) && line.innerText.includes('not supported on this server') && line.innerText.includes('pclmulqdq'), `the result says it honestly: ${line?.innerText}`);
     const working = [...line.parentElement.querySelectorAll('li:not([data-unsupported-tool])')].map(node => node.innerText).join(' ');
     check(working.includes('Codex') && !working.includes('Antigravity'), `it is not counted as working: ${working}`);
+    // What each delivered tool is, what it still needs and how to start it: here and on the server page, and no secret is asked for.
+    const guide = (root, where) => {
+      check(visible(root) && ['Hermes', 'OpenClaw', 'Claude Code', 'Codex'].every(name => root.innerText.includes(name)) && !root.innerText.includes('Antigravity')
+        && ['its own AI connection', 'hermes setup', 'openclaw configure', 'claude auth login', 'codex login --device-auth', 'no terminal of its own'].every(word => root.innerText.includes(word))
+        && !root.querySelector('input, textarea'), `${where} says how to start: ${root?.innerText}`);
+    };
+    guide(q('#m4-tool-notes'), 'the result');
+    check(visible(q('#m4-checked')) && q('#m4-checked').innerText.includes('did not try a sign-in, an AI answer or a restart') && q('#m13-verdict-details').textContent === delivered,
+      `what was checked, in plain words beside the verdict: ${q('#m4-checked')?.innerText}`);
+    tap('#m4-open-server');
+    guide(q('#m2-tool-notes'), 'the server page');
     backToHome('standard setup');
   },
 
