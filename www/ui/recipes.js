@@ -14,7 +14,7 @@ export const recipes = [
     id: 'hermes', name: 'Hermes', role: 'default mobile assistant',
     docs: 'https://hermes-agent.nousresearch.com/docs/getting-started/installation',
     install: 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash',
-    configure: 'Run its gateway as the login user with hermes gateway run under the system unit hermes.service, enabled at boot. Use the absolute path to the login user’s hermes executable in ExecStart. Change settings with hermes config set; keys belong in ~/.hermes/.env only after operator approval.',
+    configure: 'Run its gateway as the login user with hermes gateway run --listen 127.0.0.1:8787 under the system unit hermes.service, enabled at boot; it listens on this server only, on port 8787. Use the absolute path to the login user’s hermes executable in ExecStart. Change settings with hermes config set; keys belong in ~/.hermes/.env only after operator approval.',
     upgrade: 'hermes update, then hermes config check and hermes config migrate if the check asks for it.',
     preserve: ['~/.hermes/config.yaml', '~/.hermes/.env', '~/.hermes/'], settings: ['~/.hermes/'],
     service: 'hermes.service', localBin: 'hermes',
@@ -24,7 +24,7 @@ export const recipes = [
     id: 'openclaw', name: 'OpenClaw', role: 'messaging gateway assistant',
     docs: 'https://docs.openclaw.ai/install',
     install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard', npm: true, npmPackage: 'openclaw',
-    configure: 'Run its gateway as the login user with openclaw gateway run under the system unit openclaw.service, enabled at boot. Set gateway.mode to local and gateway.bind to loopback in openclaw.json. Use the absolute path to the login user’s openclaw executable in ExecStart.',
+    configure: 'Run its gateway as the login user with openclaw gateway run under the system unit openclaw.service, enabled at boot. Set gateway.mode to local, gateway.bind to loopback and gateway.port to 18789 in openclaw.json; it listens on this server only, on port 18789. Use the absolute path to the login user’s openclaw executable in ExecStart.',
     upgrade: 'npm install -g openclaw@latest, then openclaw config validate.',
     preserve: ['~/.openclaw/openclaw.json', '~/.openclaw/workspace/', '~/.openclaw/'], settings: ['~/.openclaw/'],
     service: 'openclaw.service',
@@ -200,12 +200,13 @@ export function latestBackup(tasks) {
 const versionOutput = /\b\d+\.\d+(?:\.\d+)?\b/;
 
 // A check command as the model may run it: the exact recipe command, optionally through sudo as the
-// login user, an absolute or home-relative path to the binary, and stderr folded into stdout.
+// login user, an absolute or home-relative path to the binary, and stderr folded into stdout. The
+// standard setup's own steps put a time limit before the same command.
 function matchesCheck(command, check) {
   if (typeof command !== 'string') return false;
   const [binary, ...rest] = check.split(' ');
   const escaped = rest.map(word => word.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join(' ');
-  return new RegExp(`^(?:sudo (?:-[nH] )*-u [A-Za-z0-9_][A-Za-z0-9_-]* (?:-[nH] )*)?(?:(?:~|/)[A-Za-z0-9._/-]*/)?${binary} ${escaped}(?: 2>&1)?$`)
+  return new RegExp(`^(?:sudo (?:-[nH] )*-u [A-Za-z0-9_][A-Za-z0-9_-]* (?:-[nH] )*)?(?:timeout \\d+ )?(?:(?:~|/)[A-Za-z0-9._/-]*/)?${binary} ${escaped}(?: 2>&1)?$`)
     .test(command.trim());
 }
 
@@ -337,7 +338,7 @@ export function snapshotDisclosure(scope) {
 
 export const snapshotConsent = 'I agree to save this copy on the server, including any keys and credential files kept in these folders.';
 
-export function guidedBundleSummary(selectedIds = defaultGuidedBundleIds, {action = 'bundle', proven = []} = {}) {
+export function guidedBundleSummary(selectedIds = defaultGuidedBundleIds, {action = 'bundle', proven = [], standard = false} = {}) {
   const chosen = guidedBundleSelection(selectedIds);
   const ids = chosen.map(item => item.id);
   const names = chosen.map(item => item.name);
@@ -356,7 +357,9 @@ export function guidedBundleSummary(selectedIds = defaultGuidedBundleIds, {actio
   const restorePointSummary = `Before any change, a verified restore point covering ${scope.tools.join(', ')} is saved on this server. ` +
     'Rolling back to it later puts the covered settings, service units and saved commands back and returns npm tools to their recorded versions. ' +
     'It does not uninstall an npm tool that was new, or remove files written outside those paths. SSH, network and firewall settings are not touched.';
-  const approvalSummary = 'Signing in, entering API keys or other credentials, subscriptions and paid actions each wait for your separate approval during setup. The AI is told not to read, print or copy secrets.';
+  const approvalSummary = standard
+    ? 'Farseed runs its own fixed steps. The standard setup needs no AI credit: an AI takes part only if a step fails and you ask for it. Signing in to a tool or giving it an API key is yours to do later.'
+    : 'Signing in, entering API keys or other credentials, subscriptions and paid actions each wait for your separate approval during setup. The AI is told not to read, print or copy secrets.';
   const steps = [
     'Save a verified pre-change restore point before modifying settings or units.',
     action === 'manage'
@@ -379,13 +382,17 @@ export function guidedBundleSummary(selectedIds = defaultGuidedBundleIds, {actio
   };
 }
 
+// The standard setup's fixed steps: the template they run under, and the tools they set up.
+export const standardSetup = 'standard-bundle@1';
+export const standardOptions = ids => Object.fromEntries(ids.map(id => [id, true]));
+
 const guidedStep1 = 'Step 1 (Pre-change restore point):';
 const guidedOpenings = {
   bundle: 'Install and configure these selected tools on this machine: ',
   manage: 'Review these tools already on this machine: ',
 };
 
-export function guidedBundleGoal(action = 'bundle', selectedIds = defaultGuidedBundleIds, extra = '', {restorePoint} = {}) {
+export function guidedBundleGoal(action = 'bundle', selectedIds = defaultGuidedBundleIds, extra = '', {restorePoint, standard} = {}) {
   const mode = action === 'manage' ? 'manage' : 'bundle';
   const chosen = guidedBundleSelection(selectedIds);
   const names = chosen.map(item => item.name).join(', ');
@@ -398,6 +405,9 @@ export function guidedBundleGoal(action = 'bundle', selectedIds = defaultGuidedB
   const step1 = rpName
     ? `${guidedStep1} Verified restore point ${rpName}${rpWhen ? ` (${rpWhen})` : ''} was saved on this server before this change; keep it untouched. Preserve ${preserve}.`
     : `${guidedStep1} Before installing, upgrading or editing any existing configuration or unit file, create a pre-change restore point preserving ${preserve}.`;
+  if (standard) {
+    return `${opening}\n${step1}\nStep 2 (Fixed steps): Farseed installs each tool from its official source, writes its settings and service, and starts it. No AI takes part unless a step fails and you ask for it.\nStep 3 (Verify checks and services): Every check of each tool runs, and every service must be active.`;
+  }
   const step2 = mode === 'manage'
     ? `Step 2 (Review and upgrade): Check current versions and health first, then propose any needed install, upgrade or configuration changes for operator approval before applying them. Preserve existing data and configuration. ${recipeApprovals}`
     : `Step 2 (Install and configure): Use the official installation instructions for each selected tool. Preserve existing data and configuration. ${recipeApprovals}`;
@@ -448,6 +458,10 @@ function toolCheckResults(task, item) {
   return {failed, missing};
 }
 
+// The tools the standard setup found it cannot run on this server, each {id, name, reason}.
+export const unsupportedTools = task => task?.standard_setup?.unsupported ?? [];
+export const unsupportedText = tool => `${tool.name} is not supported on this server: ${tool.reason}. It was left out; the other tools do not need it.`;
+
 // What a finished task's evidence says. `kind` is 'none' (not finished), 'failed', 'unconfirmed'
 // (a guided run without a result for one of its tools' checks), 'unavailable' (the report holds no
 // command or delivery evidence, such as a task summary) or 'passed'. A guided run requires a
@@ -464,7 +478,9 @@ export function taskVerification(task, checksPassed) {
   const failedChecks = [];
   const missingChecks = [];
   if (commands) {
-    const selected = guided ? guidedGoalTools(task.goal) : [];
+    // A tool that cannot run on this server is named as that on the result, never as working.
+    const unsupported = unsupportedTools(task).map(tool => tool.id);
+    const selected = guided ? guidedGoalTools(task.goal).filter(id => !unsupported.includes(id)) : [];
     for (const item of recipes) {
       const {failed, missing} = toolCheckResults(task, item);
       if (selected.includes(item.id)) {

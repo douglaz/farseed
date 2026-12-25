@@ -445,15 +445,23 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await page.tap('#m2-existing');
   }
 
-  // A paired machine ready to start its first goal; the first one turns on the operator's own AI,
-  // which the page tests with one model turn (`keyTests` counts them). The whole bundle is picked and
-  // the restore point required before setup is saved.
+  // A paired machine ready to start the standard setup, which needs no AI. The first one turns on the
+  // operator's own AI for the work after it, from a repair's AI gate; the page tests that with one
+  // model turn (`keyTests` counts them). The whole bundle is picked and the restore point required
+  // before setup is saved.
   async function addMachine(code, machine, relayUrl) {
     await connectScreen();
     await pair(code, machine, relayUrl);
+    if (!(await page.evaluate('Boolean(reports.at(-1)?.poc_configuration?.key_set)'))) {
+      await page.tap('[data-maintenance=repair]');
+      await page.tap('#m11-approve-skip');
+      await enterInferenceKey();
+      await page.tap('#m4-back');
+      if (await page.evaluate("document.body.dataset.screen === 'home'")) await page.tap(`[data-machine-name="${machine}"]`);
+      await page.screen('machine-detail');
+    }
     await page.tap('#m2-continue');
-    if (await page.evaluate('Boolean(reports.at(-1)?.poc_configuration?.key_set)')) await page.screen('installing');
-    else await enterInferenceKey();
+    await page.screen('installing');
     await saveGuidedPoint(page, machine, ['hermes', 'openclaw', 'claude-code', 'codex', 'antigravity']);
   }
 

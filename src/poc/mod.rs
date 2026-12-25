@@ -38,6 +38,7 @@ pub mod restore_points;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod rollback;
 pub mod run;
+pub(crate) mod standard_setup;
 pub mod targets;
 pub mod template;
 #[cfg(target_arch = "wasm32")]

@@ -40,7 +40,8 @@ The [Docker guide](packaging/docker/README.md) explains its mounts and settings.
 3. Tap **I already have a server**. Run the pairing command from a trusted server console, paste
    its code, authorize this browser on the relay, and compare the SSH fingerprint before tapping
    **Connect server**. The live health card appears after sign-in.
-4. Choose an inference endpoint or prepaid credit, then tell Farseed what to install or fix.
+4. Start the standard setup, which needs no AI. For other work, choose an inference endpoint or
+   prepaid credit and tell Farseed what to install or fix.
    Approve the proposed work. If interrupted, reopen the same vault and resume the saved task.
 
 ## Security and limits
@@ -64,7 +65,7 @@ and Firefox still need validation. See [the complete release limits](docs/releas
 | --- | --- |
 | Set up and pair | [Quick start](QUICKSTART.md), [install guide](docs/install.md), [troubleshooting](docs/troubleshooting.md) |
 | Operate or upgrade the relay | [Relay and reverse connector](docs/open-relay.md), [upgrade guide](docs/upgrade.md) |
-| Work and recover | [Same-session resume](docs/same-session-resume.md), [output protection](docs/output-protection.md), [control center playbook](templates/control-center/playbook.md) |
+| Work and recover | [Standard setup](docs/standard-setup.md), [same-session resume](docs/same-session-resume.md), [output protection](docs/output-protection.md), [control center playbook](templates/control-center/playbook.md) |
 | Inference and renting | [Prepaid credit](docs/inference-credit.md), [provisioning](docs/provisioning.md) |
 | Releases | [Changelog](CHANGELOG.md), [release notes](docs/release-notes-1.0.md), [release runbook](docs/release-runbook.md) |
 | Reproduce and verify | [Local provider lab](docs/local-provider-lab.md). In the repository, see the [local browser journey](docs/reproduce.md), [internals and checks](docs/internals/README.md) and [edit checks](AGENTS.md). |

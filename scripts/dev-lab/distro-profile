@@ -19,6 +19,6 @@ case "$1" in
 esac
 case "$1" in
     arch) ln -s "$lab/packages" /usr/bin/pacman ;;
-    *) ln -s "$lab/packages" /usr/bin/apt-get; ln -s "$lab/packages" /usr/bin/dpkg ;;
+    *) for command in apt-get dpkg dpkg-query; do ln -s "$lab/packages" "/usr/bin/$command"; done ;;
 esac
 mkdir -p /var/lib/farseed-lab

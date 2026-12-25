@@ -77,6 +77,7 @@ const page = new vm.SourceTextModule(`${prefix}\nconst worker = firstWorker; ren
 const uiModules = new Map([
   ['./ui/pairing.js', 'www/ui/pairing.js'],
   ['./ui/workspace.js', 'www/ui/workspace.js'],
+  ['./ui/recipes.js', 'www/ui/recipes.js'],
   ['./ui/voice.js', 'www/ui/voice.js'],
   ['./ui/diagnostics.js', 'www/ui/diagnostics.js'],
   ['./diagnostics.js', 'www/ui/diagnostics.js'],

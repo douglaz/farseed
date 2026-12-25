@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import sys
 import time
 import tomllib
@@ -44,9 +45,36 @@ def config_ok(command, path):
     return True, f'{path} present'
 
 
-def serve(command, path):
+def setting(words, path):
+    """`config get KEY` and `config set KEY VALUE [--strict-json]` of OpenClaw's settings."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    section, key = words[2].split('.')
+    group = data.get(section)
+    if words[1] == 'get':
+        found = isinstance(group, dict) and key in group
+        print(group[key] if found else f'{words[2]} is not set')
+        return 0 if found else 1
+    data[section] = {**(group if isinstance(group, dict) else {}), key: json.loads(words[3]) if '--strict-json' in words else words[3]}
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(json.dumps(data) + '\n')
+    return 0
+
+
+def port_of(command, path, words):
+    """The loopback port the standard setup asks for, or none for a gateway set up any other way."""
+    if words:
+        return int(words[1].rpartition(':')[2])
+    return json.loads(path.read_text())['gateway'].get('port') if command == 'openclaw' and config_ok(command, path)[0] else None
+
+
+def serve(command, path, words):
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    port = port_of(command, path, words)
+    listener = socket.create_server(('127.0.0.1', port)) if port else None
     while not stop:
         ok, why = config_ok(command, path)
         if not ok:
@@ -71,8 +99,10 @@ def main(argv):
         ok, why = config_ok(command, path)
         print(('ok: ' if ok else 'problem: ') + why)
         return 0 if ok else 1
-    if command in ('hermes', 'openclaw') and words == ['gateway', 'run']:
-        return serve(command, path)
+    if command == 'openclaw' and words[:1] == ['config'] and words[1:2] in (['get'], ['set']) and len(words) > 2:
+        return setting(words, path)
+    if command in ('hermes', 'openclaw') and words[:2] == ['gateway', 'run'] and (len(words) == 2 or words[2] == '--listen'):
+        return serve(command, path, words[2:])
     print(f'{command}: the offline lab probe supports --version, its health check and gateway run', file=sys.stderr)
     return 2
 

@@ -198,6 +198,13 @@ impl<S: Storage> Store<S> {
         machine: Option<&str>,
         goal: &mut Goal,
     ) -> Result<(), String> {
+        if goal.template.as_deref() == Some(crate::poc::standard_setup::ID) {
+            return if goal.text.len() <= 64 * 1024 && goal.valid() {
+                Ok(())
+            } else {
+                Err("invalid goal template".into())
+            };
+        }
         if !crate::poc::template::valid_options(goal.options.as_ref())
             || (goal.template.is_none() && (goal.options.is_some() || goal.inputs.is_some()))
         {

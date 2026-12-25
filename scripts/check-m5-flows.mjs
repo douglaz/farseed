@@ -138,13 +138,22 @@ function flowKit() {
     }
     return seen;
   };
+  // A rented server handed over with written instructions: the AI does that setup, so credit comes first.
+  const writtenHandover = report => {
+    send({...report, poc_targets: [], procurement: {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, payment: {id: 8, vm_id: 7, is_paid: false,
+      expires: new Date(Date.now() + 900000).toISOString(), amount: 100000, tax: 0, processing_fee: 0, currency: 'BTC', data: {lightning: 'lnbc1000synthetic'}}}});
+    tap('[data-machine-name="rented-a"]');
+    expect('rent-pay', 'the rental with written instructions waits for payment');
+    q('#m2-custom-goal').value = 'Also set the time zone.';
+    send(report);
+  };
   const payControls = root => root.querySelectorAll('.invoice-qr, a[href^="lightning:"], [aria-label="Copy invoice"], [data-invoice-expires]').length
     + [...root.querySelectorAll('button')].filter(button => button.textContent === 'Copy').length;
 
   // The stand-in worker reports a loaded harness, as the real one does before any store.
   message({harness_ready: 'flows'});
   return {q, visible, screen, check, fail, guard, expect, typedEntry, tap, tapText, send, message, posted, base, bundleTask, session, exec,
-    backToHome, payControls, delivered, expiry, log, relock, settled, answerPoints, pin};
+    backToHome, writtenHandover, payControls, delivered, expiry, log, relock, settled, answerPoints, pin};
 }
 
 // Each scenario receives the kit; it runs in the page after the boot code.
@@ -202,12 +211,12 @@ const scenarios = {
     expect('rent-pay', 'purchase invoice expired');
     check(progress.innerText.includes('Invoice expired') && payControls(progress) === 0, 'an expired purchase invoice has no pay controls');
     send({...report, procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a', host: '192.0.2.10', port: 22, user: 'arch', pin: 'SHA256:' + 'A'.repeat(43)}]});
-    expect('ai-credit', 'a handed-off purchase continues to AI credit');
-    backToHome('credit');
+    expect('installing', 'a handed-off purchase continues to the standard setup, with no credit step');
+    backToHome('standard setup');
     tap('[data-machine-name="rented-a"]');
     expect('machine-detail', 'purchased machine');
     tap('#m2-continue');
-    expect('ai-credit', 'purchased machine resumes at AI credit');
+    expect('installing', 'purchased machine resumes at the standard setup');
   },
 
   // What the user asks in the chat becomes the suggested goal, editable, for the server it leads to.
@@ -265,11 +274,11 @@ const scenarios = {
   },
 
   // AI credit: a pending invoice's QR, then payment advances to setup by itself.
-  creditPending({q, send, base, expect, check, tap, expiry, visible}) {
+  creditPending({typedEntry, writtenHandover, q, send, base, expect, check, expiry, visible}) {
     const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}]};
-    send(report);
-    tap('[data-machine-name="rented-a"]');
-    tap('#m2-continue');
+    send(base());
+    typedEntry('ai-gate', 'no credit yet');
+    writtenHandover(report);
     expect('ai-credit', 'credit needed');
     const pending = {id: 'pending', outcome: 'pending', amount_sat: 1000, bolt11: 'lnbc10u1fixtureinvoice', expires_at: expiry()};
     send({...report, credit: {account: true, can_start: false, invoices: [pending]}});
@@ -308,13 +317,13 @@ const scenarios = {
   },
 
   // A paid invoice whose balance is unread asks for Check now; a top-up ends with Done.
-  creditTopUp({typedEntry, q, send, base, expect, check, tap, expiry, bundleTask, visible}) {
+  creditTopUp({typedEntry, writtenHandover, q, send, base, expect, check, tap, expiry, bundleTask, visible}) {
     const paid = {id: 'paid-unread', outcome: 'paid', amount_sat: 800, bolt11: 'lnbc8u1fixture', expires_at: expiry()};
     const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}]};
-    send({...report, credit: {account: true, can_start: false, balance: null, invoices: [paid]}});
-    typedEntry('ai-chat', 'a server and AI credit');
-    tap('[data-machine-name="rented-a"]');
-    tap('#m2-continue');
+    const unread = {account: true, can_start: false, balance: null, invoices: [paid]};
+    send({...base(), credit: unread});
+    typedEntry('ai-chat', 'AI credit');
+    writtenHandover({...report, credit: unread});
     expect('ai-credit', 'paid, balance unread');
     check(q('#m4-credit-note').textContent.includes('Check now') && visible(q('#tau-credit-check')) && !q('#tau-credit-check').disabled,
       'unread balance asks to Check now');
@@ -338,7 +347,70 @@ const scenarios = {
     expect('machine-detail', 'back to the server');
   },
 
-  // AI work that stopped for credit or for the key's own limit has its way on beside the reason.
+  // The standard setup on a server: what it needs is approved once, a failed step waits for the
+  // person, and the result names a tool the server cannot run. No step of it needs AI credit.
+  standardSetup({q, send, base, expect, check, posted, visible, delivered, backToHome, tap}) {
+    const ids = ['hermes', 'openclaw', 'claude-code', 'codex', 'antigravity'];
+    const goal = {text: 'Install and configure these selected tools on this machine: Hermes, OpenClaw, Claude Code, Codex, Antigravity.',
+      template: 'standard-bundle@1', options: Object.fromEntries(ids.map(id => [id, true]))};
+    const live = {identity: 'std', session_state: 'active', bound_set: ['rented-a'], credit_backed: true, standing_modes: [], goal};
+    const setup = {done: 3, total: 15, step: 'OpenClaw: install', failed: false, detail: null, help: null, unsupported: []};
+    const task = {id: 'std-task', revision: 7, machine: 'rented-a', start_session: 'std', status: 'running', goal: goal.text, requests: 0, steps: 4,
+      limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: [], standard_setup: setup};
+    const report = {...base(), credit: {account: true, can_start: false, balance: 0}, poc_targets: [{machine: 'rented-a'}], sessions: [live], tasks: [task]};
+    const group = name => [...document.querySelectorAll('[data-task] [role=group]')].find(node => visible(node) && node.getAttribute('aria-label') === name);
+    const button = (root, text) => [...root.querySelectorAll('button')].find(node => node.textContent === text);
+    const asked = () => posted().map(item => (item?.request ?? item)?.task).filter(Boolean).at(-1);
+    const port = (number, from) => ({proto: 'tcp', port: number, from});
+    const entry = {machine: 'rented-a', vendor: 'fixture', product: 'vm', region: 'r', cost: {amount: '1', unit: 'sat', period: 'month'}};
+    send({...report, setup: [{entry, family: 'f', index: 0, class: 'multi-tenant', class_provenance: 'harness_default'}], sessions: [{...live, pending_requirements: {proposal: {kind: 'declaration', machine: 'rented-a', declaration: {
+      services: ['hermes', 'openclaw'].map(name => ({name, scope: {kind: 'system'}, lifecycle: 'enabled-at-boot'})),
+      listeners: {inbound: [port(22, 'any'), port(8787, 'none'), port(18789, 'none')], outbound: []},
+      key_material: {spendable: false, permitted: []}, drift_checks: [], required: [], default_credentials: 'none'}}}}]});
+    expect('installing', 'the requirements of the standard setup');
+    const needs = q('[data-requirements-card]');
+    check(visible(needs) && needs.querySelector('strong').textContent === 'This is what the standard setup needs.' && needs.innerText.includes('You approve it once.')
+      && ['hermes', 'openclaw', '8787', '18789'].every(word => needs.innerText.includes(word)) && visible(button(needs, 'Approve these requirements')),
+      `one plain sentence, then the ports and services: ${needs?.innerText.slice(0, 300)}`);
+    send(report);
+    expect('installing', 'fixed steps at work');
+    const card = () => q('[data-task="std-task"]');
+    check(card().innerText.includes('3 of 15 setup steps done · now OpenClaw: install') && !/credit|AI key/i.test(card().innerText)
+      && !visible(q('#m4-restore-inference')), `progress names the step and asks for no AI: ${card().innerText.slice(0, 300)}`);
+    // A failed step says which, what the server said, and waits for one of two presses.
+    const failed = {...report, tasks: [{...task, status: 'paused', pause_reason: 'OpenClaw: install did not work.',
+      standard_setup: {...setup, failed: true, detail: 'npm error network timeout'}}]};
+    send(failed);
+    expect('installing', 'a failed step');
+    let fix = group('OpenClaw: install did not work');
+    check(fix?.innerText.includes('The server said: npm error network timeout') && button(fix, 'Try again').classList.contains('primary')
+      && visible(button(fix, 'Let the AI look at it')) && !button(card(), 'Resume'), `the failed step and its two choices: ${card().innerText.slice(0, 500)}`);
+    tap(button(fix, 'Try again'));
+    check(asked()?.action === 'resume' && asked().session === 'std', `Try again runs the step again: ${JSON.stringify(asked())}`);
+    send(report); send({...failed, credit: {account: true, can_start: true, balance: 1}});
+    fix = group('OpenClaw: install did not work');
+    tap(button(fix, 'Let the AI look at it'));
+    check(asked()?.action === 'fixed-help' && asked().revision === 7, `the AI is asked only by that press: ${JSON.stringify(asked())}`);
+    // Delivered without the tool this server cannot run, which is named as that and not as working.
+    const unsupported = [{id: 'antigravity', name: 'Antigravity', reason: 'its processor has no pclmulqdq instruction'}];
+    const ran = (command, stdout) => [`$fixed:${command}`, {name: 'exec', arguments: {machine: 'rented-a', command}}, {content: {exit_status: 0, stdout, stderr: ''}}];
+    send({...report, tasks: [{...task, status: 'complete', verdict: delivered, findings: [], standard_setup: {...setup, done: 15, step: null, unsupported},
+      read_plan: [{kind: 'running', service: {name: 'hermes'}}, {kind: 'running', service: {name: 'openclaw'}}],
+      verification: ['hermes', 'openclaw'].map(name => ({command: `systemctl is-active -- '${name}'.service`, observation: {kind: 'running', value: true}})),
+      completed: [ran('sudo -n -u farseed timeout 60 /home/farseed/.local/bin/hermes --version', 'Hermes 0.9.1'),
+        ran('sudo -n -u farseed timeout 60 /home/farseed/.local/bin/openclaw --version', '2026.12.1'),
+        ran('sudo -n -u farseed timeout 60 /home/farseed/.local/bin/claude --version', '2.0.14 (Claude Code)'),
+        ran('sudo -n -u farseed timeout 60 /home/farseed/.local/bin/codex --version', 'codex-cli 0.46.0')]}]});
+    expect('ready', 'delivered without the unsupported tool');
+    const line = q('li[data-unsupported-tool="antigravity"]');
+    check(visible(line) && line.innerText.includes('not supported on this server') && line.innerText.includes('pclmulqdq'), `the result says it honestly: ${line?.innerText}`);
+    const working = [...line.parentElement.querySelectorAll('li:not([data-unsupported-tool])')].map(node => node.innerText).join(' ');
+    check(working.includes('Codex') && !working.includes('Antigravity'), `it is not counted as working: ${working}`);
+    backToHome('standard setup');
+  },
+
+  // AI work that stopped for credit or for the key's own limit has its way on beside the reason, and
+  // a setup an AI left open can be finished by the fixed steps.
   stoppedForCredit({q, send, base, expect, check, posted, visible, session, expiry, tap}) {
     const live = session('ai', 'rented-a', {credit_backed: true, goal: {source: 'operator_session_goal_card', text:
       'Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point 20261222T230000Z-a1b2c3d4 was saved on this server before this change; keep it untouched.'}});
@@ -369,6 +441,24 @@ const scenarios = {
     tap(q('[data-task] button.primary'));
     const request = posted().map(item => (item?.request ?? item)?.credit_request).filter(Boolean).at(-1);
     check(request?.action === 'new_key' && request.session === 'ai' && request.resume.id === 'ai-task', `New key goes on with the task: ${JSON.stringify(request)}`);
+    // The unfinished setup itself needs no more credit.
+    send(limited);
+    const finish = q('section[aria-label="Finish without the AI"]');
+    check(visible(finish) && finish.innerText.includes('needs no AI credit'), 'the fixed steps are offered for the rest');
+    tap('#finish-standard');
+    send({...limited, sessions: [{...live, session_state: 'ended'}]});
+    expect('installing', 'the standard setup of the same tools');
+    check(!visible(finish) && q('#m2-goal-text').textContent.includes('Fixed steps') && visible(q('[data-guided-consent]')), 'its restore point comes first');
+    // A setup whose session ended earlier is finished from the server's page, still without credit.
+    send({...report, state: 'locked'});
+    send({...report, sessions: []});
+    if (document.body.dataset.screen !== 'home') tap('#v1-chat-typed');
+    tap('[data-machine-name="rented-a"]');
+    expect('machine-detail', 'a server with an unfinished setup');
+    check(q('#m2-continue').textContent === 'Finish with the standard setup', `its main button: ${q('#m2-continue').textContent}`);
+    tap('#m2-continue');
+    expect('installing', 'finished from the server page');
+    check(q('#m2-goal-text').textContent.includes('Hermes, Codex') && visible(q('[data-guided-consent]')), 'the same tools, after a restore point');
   },
 
   // Restoring a session's own inference key, and a restore left stale when the session ends.
@@ -538,7 +628,12 @@ const scenarios = {
     check(visible(q('[data-maintenance="repair"]')) && !visible(q('[data-maintenance="bundle"]')), 'Fix a problem is the secondary action');
     check(!posted().some(item => (item?.request ?? item)?.credit_request || (item?.request ?? item)?.conversation), 'no invoice and no model request on the way');
     tap('#m2-continue');
-    expect('ai-gate', 'the AI gate appears only when an install needs it');
+    expect('installing', 'the standard setup asks for no AI');
+    tap('#m4-back');
+    expect('home', 'back from the standard setup');
+    tap('[data-machine-name="paired-a"]');
+    tap('[data-maintenance="repair"]');
+    expect('ai-gate', 'the AI gate appears only when work needs it');
     tap('#m4-back');
     expect('machine-detail', 'back to the server page');
     backToHome('pairing');
@@ -879,6 +974,8 @@ const scenarios = {
     tap('#m2-continue');
     expect('installing', 'machine-b setup');
     check(q('#m2-plan-approvals').textContent === 'machine-b', 'setup names machine-b');
+    // The standard setup starts without any credit left.
+    send({...report, credit: {account: true, can_start: false, balance: 0}});
     // A new server's install saves its restore point, with consent to its scope, before Start appears.
     tap('[data-guided-consent]');
     tap('#guided-save');
@@ -889,11 +986,13 @@ const scenarios = {
     tap('#m11-approve-yes');
     message({restore_points: {generation: report.lifecycle_generation, request: asks('run').at(-1).request, settled: 'done',
       outcome: {kind: 'saved', verified: true, name: point, bytes: 4096, files: 3}}});
+    check(q('[data-work-machine="machine-b"] [data-standard-start]').textContent.includes('needs no AI credit'), 'Start says that no credit is needed');
     tap('[data-work-machine="machine-b"] [data-m2-start]');
     const last = posted().at(-1);
     const started = last?.request?.credit_request;
     check(started?.action === 'start' && started.machine === 'machine-b' && started.goal.startsWith('Install and configure these selected tools')
-      && started.goal.includes('Recipes (official sources):') && started.goal.includes(`Verified restore point ${point}`), `Start names machine-b with the recipe goal: ${JSON.stringify(last).slice(0, 200)}`);
+      && started.template === 'standard-bundle@1' && Object.keys(started.options).join() === 'hermes'
+      && started.goal.includes(`Verified restore point ${point}`), `Start names machine-b with the standard setup: ${JSON.stringify(last)}`);
     tap('#m4-back');
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'back to machine-a');

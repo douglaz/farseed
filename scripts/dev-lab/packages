@@ -1,6 +1,6 @@
 #!/bin/sh
-# Offline package manager for the lab: apt-get and dpkg on Debian and Ubuntu, pacman on Arch. It
-# records installs of the bundle's prerequisites and never reaches a network.
+# Offline package manager for the lab: apt-get, dpkg and dpkg-query on Debian and Ubuntu, pacman on
+# Arch. It records installs of the bundle's prerequisites and never reaches a network.
 set -eu
 state=/var/lib/farseed-lab
 manager=$(basename "$0")
@@ -10,8 +10,9 @@ for word in "$@"; do
         'apt-get update') sync=true ;;
         'apt-get install') install=true ;;
         'pacman -Sy') sync=true install=true ;;
-        'pacman -S') install=true ;;
-        'dpkg -s'|'pacman -Q') query=true ;;
+        'pacman -S'|'pacman -Su') install=true ;;
+        'dpkg -s'|'dpkg-query -W'|'pacman -Q'|'pacman -T') query=true ;;
+        'dpkg-query -f'|'dpkg-query ${Status}\n') ;;
         'apt-get -y'|'pacman --noconfirm'|'pacman --needed') ;;
         *' -'*) echo "$manager: unsupported option $word in the offline lab" >&2; exit 2 ;;
         *) names="$names $word" ;;
@@ -21,14 +22,17 @@ if "$sync"; then : > "$state/synced"; fi
 for name in $names; do
     if "$query"; then
         grep -qx "$name" "$state/installed" 2>/dev/null || { echo "$manager: $name is not installed" >&2; exit 1; }
-        echo "$name installed"
+        if [ "$manager" = dpkg-query ]; then echo 'install ok installed'; else echo "$name installed"; fi
         continue
     fi
     "$install" || { echo "$manager: unsupported operation $name in the offline lab" >&2; exit 2; }
     case "$name" in
-        curl|ca-certificates|git|nodejs|npm) ;;
+        ca-certificates|git|archlinux-keyring) ;;
+        curl) stand_ins=curl ;;
+        nodejs|npm) stand_ins='node npm' ;;
         *) echo "$manager: unable to find package $name" >&2; exit 1 ;;
     esac
     [ -e "$state/synced" ] || { echo "$manager: no package lists; refresh them first" >&2; exit 1; }
     grep -qx "$name" "$state/installed" 2>/dev/null || echo "$name" >> "$state/installed"
+    for command in ${stand_ins:-}; do ln -sf /opt/farseed-lab/internet "/usr/bin/$command"; done
 done

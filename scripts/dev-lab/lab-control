@@ -3,6 +3,7 @@
 # demo-harness (the default), hermes, openclaw, claude-code, codex or antigravity.
 set -euo pipefail
 home=/home/farseed
+PATH=$home/.local/bin:$PATH
 keys=$home/.ssh
 name=${2:-demo-harness}
 service=$name.service

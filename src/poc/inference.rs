@@ -22,11 +22,12 @@ use zeroize::Zeroizing;
 type Step = (String, Tool, Value);
 pub type ModelReply = (String, Tool, Option<crate::store::poc::BlockOrigin>);
 pub(crate) fn model_steps(task: &crate::store::poc::Task) -> Vec<Step> {
-    task.completed
+    model_steps_of(&task.completed).cloned().collect()
+}
+fn model_steps_of(completed: &[Step]) -> impl Iterator<Item = &Step> {
+    completed
         .iter()
         .filter(|(id, _, _)| !id.starts_with('$') || id.starts_with("$rerun:"))
-        .cloned()
-        .collect()
 }
 const EXCERPT_BYTES: usize = 8 * 1024;
 const COMPLETION_TOKENS: u32 = 64_000;
@@ -204,6 +205,15 @@ impl Configuration {
             return Err("Model: enter the ID your endpoint serves, using 1–128 letters, digits, dots, underscores, slashes, colons or hyphens.".into());
         }
         Ok(Self { endpoint, model })
+    }
+    /// The standard setup on a page with no AI connection at all: a reserved name that reaches
+    /// nothing. AI help for a failed step then needs a connection the person enters.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn none() -> Self {
+        Self {
+            endpoint: "https://no-ai.invalid/v1/chat/completions".into(),
+            model: "none".into(),
+        }
     }
 }
 
@@ -778,12 +788,21 @@ pub(crate) fn request_for_task<S: Storage>(
     task: &crate::store::poc::Task,
     credentials: &[&[u8]],
 ) -> Result<Zeroizing<Vec<u8>>, String> {
+    let help = task.help.as_ref();
+    let goal = help.map(|_| super::standard_setup::help_goal(task));
+    let mut steps = model_steps(task);
+    if let Some(help) = help {
+        // Only what the AI did about this one step.
+        let earlier =
+            model_steps_of(&task.completed[..help.from.min(task.completed.len())]).count();
+        steps.drain(..earlier);
+    }
     request_context(
         store,
         config,
-        &task.goal,
+        goal.as_deref().unwrap_or(&task.goal),
         &task.machine,
-        &model_steps(task),
+        &steps,
         credentials,
         Some(task),
     )
@@ -889,11 +908,16 @@ fn request_context<S: Storage>(
                         .remove("requirements");
                 }
             }
+            if task.is_some_and(|task| task.help.is_some()) {
+                // The request's own goal is one step; the whole setup is not the AI's task.
+                facts["goal_source"] = json!({"template":super::standard_setup::ID});
+            }
             let facts = store.protect_publication(&facts, credentials)?;
             messages.push(json!({"role":"user","content":facts.to_string()}));
         }
         let mut template_messages = Vec::new();
-        let mut include_handover = true;
+        let help = task.is_some_and(|task| task.help.is_some());
+        let mut include_handover = !help;
         if let Some(task) = task
             .filter(|task| task.template.is_none() && !task.verifying && !task.findings.is_empty())
         {
@@ -1111,7 +1135,9 @@ fn request_context<S: Storage>(
                 }
                 messages.push(json!({"role":"user", "content":handover}));
             }
-            messages.push(json!({"role":"user", "content":format!("For an application the operator asked for that needs its own AI access, call request_ai_key with a short plain application name and purpose, never for your own use and never with a secret; after the operator presses Create key on its card, Farseed creates an application inference key with a {} USD calendar-month limit that resets at UTC month boundaries and no expiry, and saves it on the machine at the path in the reply, which also gives the chat-completions API base URL to configure the application with. Resetting the limit adds no credit, pays no rent and charges no wallet. The key outlives this session; use the file, never print the key, and never ask the operator for keys.", super::credit::AI_KEY_CAP)}));
+            if !help {
+                messages.push(json!({"role":"user", "content":format!("For an application the operator asked for that needs its own AI access, call request_ai_key with a short plain application name and purpose, never for your own use and never with a secret; after the operator presses Create key on its card, Farseed creates an application inference key with a {} USD calendar-month limit that resets at UTC month boundaries and no expiry, and saves it on the machine at the path in the reply, which also gives the chat-completions API base URL to configure the application with. Resetting the limit adds no credit, pays no rent and charges no wallet. The key outlives this session; use the file, never print the key, and never ask the operator for keys.", super::credit::AI_KEY_CAP)}));
+            }
             let mut offered: Vec<_> = definitions.as_array().expect("tool definitions").iter()
                 .filter(|d| matches!(d["name"].as_str(), Some("exec" | "done")))
                 .map(|d| {
@@ -1138,6 +1164,14 @@ fn request_context<S: Storage>(
                 .expect("file tool definition");
             offered.push(json!({"type":"function","function":file}));
             offered.push(json!({"type":"function","function":{"name":"ask_operator","description":"Ask the operator to approve a login or choose an option. Never request or include secrets; answers are fixed choice labels, never free text.","parameters":{"type":"object","properties":{"purpose":{"type":"string","minLength":1,"maxLength":160,"pattern":"^[ -~]+$","description":"One plain line explaining why the operator is asked; no secrets."},"link":{"type":"string","minLength":1,"maxLength":2048,"description":"Optional absolute HTTPS URL with a host, no userinfo, whitespace or control bytes; no secrets. The operator may open it; the page never opens it automatically."},"choices":{"type":"array","maxItems":4,"description":"2 to 4 distinct short answer labels; Done and Can't when omitted.","items":{"type":"string","minLength":1,"maxLength":32,"pattern":"^[ -~]+$"}}},"required":["purpose"],"additionalProperties":false}}}));
+            if help {
+                offered.retain(|tool| {
+                    matches!(
+                        tool["function"]["name"].as_str(),
+                        Some("exec" | "ask_operator" | "done")
+                    )
+                });
+            }
             offered
         };
         messages.extend(template_messages);

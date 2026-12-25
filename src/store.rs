@@ -1099,6 +1099,20 @@ impl<S: Storage> Store<S> {
         if credit && !self.credit_can_start() {
             return Err("Read a positive inference credit balance before Start.".into());
         }
+        self.admit_unfunded(machine, modes, inference_approval, credit)
+            .await
+    }
+
+    /// The standard setup's fixed steps ask no AI, so its session needs no balance. AI help
+    /// inside it pays from the credit account once there is one.
+    pub(crate) async fn admit_unfunded(
+        &mut self,
+        machine: &str,
+        modes: &[Mode],
+        inference_approval: crate::binding::InferenceApproval,
+        credit: bool,
+    ) -> Result<String, String> {
+        self.authority.ordinary()?;
         inference_approval.validate()?;
 
         if !crate::poc::inference::safe(
@@ -1427,6 +1441,9 @@ impl<S: Storage> Store<S> {
         #[cfg(target_arch = "wasm32")]
         if !s.ended.get()
             && self.poc_targets.contains_key(&s.bound_set[0])
+            && !self
+                .poc_session_task(&s.identity)
+                .is_some_and(crate::poc::standard_setup::fixed)
             && !crate::poc::inference::key_is_set()
         {
             view["session_state"] = "waiting".into();
@@ -2375,8 +2392,7 @@ impl<S: Storage> Store<S> {
                     .map_err(|e| format!("record {number}: {e}; replay stopped"))?,
                 (_, Event::Exposure(exposure) | Event::PocCreditExposure(exposure)) => {
                     if matches!(event, Event::PocCreditExposure(_))
-                        && (self.credit.account.is_none()
-                            || !self.credit.sessions.insert(exposure.session.clone()))
+                        && !self.credit.sessions.insert(exposure.session.clone())
                     {
                         return Err("Credit session replay refused.".into());
                     }

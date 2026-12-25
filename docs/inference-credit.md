@@ -48,6 +48,10 @@ append finishes whole. Every exchange has a 15-second timeout and a 256-KiB resp
 Required refreshes and eligible automatic key work wait for an in-flight credit operation;
 duplicate mutation presses report the existing operation rather than starting another.
 
+The [standard setup](standard-setup.md) starts without credit, reads no balance and makes no key.
+Credit pays only for work the AI does. The page gives no estimate of that: tasks differ too much for
+one measured figure to hold.
+
 Enter the goal before **Start session <machine>**. Start confirms this disclosure:
 
 > Inference uses a key capped at 1 USD of your credit and valid 24 hours (requested limits, per key). A new key with the same limits is made after each Unlock or New key press, so a session can use more than 1 USD in total; your credit balance is the overall limit.

@@ -1,0 +1,165 @@
+use super::*;
+use crate::poc::standard_setup::{HELP_REPLIES, ID};
+
+/// A session whose goal is the standard setup of Codex and Antigravity, with nothing approved yet.
+fn standard() -> (Fixture, Task, String) {
+    let mut store = enrolled();
+    let session = store.sessions[0].identity.clone();
+    let options = ["codex", "antigravity"].map(|id| (id.to_owned(), true));
+    let goal = "Install Codex, Antigravity.".to_owned();
+    for wrong in [vec![], vec![("bash".to_owned(), true)]] {
+        let wrong = Some(wrong.into_iter().collect());
+        assert!(
+            block_on(store.enter_template_goal(
+                &session,
+                goal.clone(),
+                None,
+                Some(ID.into()),
+                wrong,
+                None
+            ))
+            .is_err(),
+            "only shipped tools can be named"
+        );
+    }
+    block_on(store.enter_template_goal(
+        &session,
+        goal,
+        None,
+        Some(ID.into()),
+        Some(options.into()),
+        None,
+    ))
+    .unwrap();
+    block_on(store.accept_mode(&session, Mode::NoBrief)).unwrap();
+    Fixture::with_store(store, Limits::default())
+}
+fn approve(fixture: &Fixture, session: &str) {
+    let mut store = fixture.store.borrow_mut();
+    let candidate = store.pending_requirements_view(session)["candidate"]
+        .as_u64()
+        .expect("the requirements are shown once");
+    block_on(store.approve_requirements(session, "fixture", candidate)).unwrap();
+}
+fn drive(fixture: &mut Fixture, model: &mut Script, task: &Task, session: &str) -> Task {
+    block_on(run::drive(fixture, model, &task.id, session)).unwrap()
+}
+
+#[test]
+fn standard_setup_delivers_without_the_ai_and_names_an_unsupported_tool() {
+    let (mut fixture, task, session) = standard();
+    let mut model = Script::default();
+    let _ = block_on(run::drive(&mut fixture, &mut model, &task.id, &session));
+    let waiting = fixture.task(&task.id);
+    assert_eq!(
+        waiting.pause_reason.as_deref(),
+        Some(crate::poc::wait::APPROVAL_PENDING)
+    );
+    approve(&fixture, &session);
+    fixture.fixed.borrow_mut().extend([
+        (0, "fixed ok"),
+        (0, "fixed same"),
+        (0, "codex-cli 1.2.3"),
+        (0, "fixed unsupported pclmulqdq"),
+    ]);
+    let finished = drive(&mut fixture, &mut model, &task, &session);
+    assert_eq!(
+        finished.status,
+        Status::Complete,
+        "{:?}",
+        finished.pause_reason
+    );
+    assert!(
+        finished
+            .verdict
+            .as_deref()
+            .unwrap()
+            .starts_with("Delivered (")
+    );
+    assert_eq!((finished.requests, model.readied), (0, 0));
+    let view = finished.view();
+    let unsupported = &view["standard_setup"]["unsupported"][0];
+    assert_eq!(unsupported["name"], "Antigravity");
+    assert!(unsupported["reason"].as_str().unwrap().contains("PCLMUL"));
+    assert!(fixture.fixed.borrow().is_empty());
+    // The check of a tool that cannot run here is never sent.
+    assert!(!finished.completed.iter().any(|(_, tool, _)| matches!(tool,
+        Tool::Exec { command, .. } if command.ends_with("/agy --version"))));
+    assert_eq!(
+        reopen(&fixture.store.borrow()).poc_task(&task.id).unwrap(),
+        finished
+    );
+}
+
+#[test]
+fn a_failed_step_waits_for_the_person_and_bounds_the_ai_to_it() {
+    let (mut fixture, task, session) = standard();
+    let mut model = Script::default();
+    let _ = block_on(run::drive(&mut fixture, &mut model, &task.id, &session));
+    approve(&fixture, &session);
+    fixture
+        .fixed
+        .borrow_mut()
+        .extend([(0, "fixed ok"), (7, ""), (7, "")]);
+    for _ in 0..2 {
+        // Each press tries the same step once.
+        let stopped = drive(&mut fixture, &mut model, &task, &session);
+        assert_eq!(stopped.status, Status::Paused);
+        assert!(stopped.pause_reason.unwrap().starts_with("Codex: install"));
+    }
+    assert!(fixture.fixed.borrow().is_empty());
+    assert_eq!(model.readied, 0);
+    let help = |fixture: &Fixture| {
+        let stopped = fixture.task(&task.id);
+        change(
+            &mut fixture.store.borrow_mut(),
+            &stopped,
+            Change::FixedHelp(true),
+        )
+    };
+    help(&fixture);
+    // The AI may run commands for this step; it can do nothing else, and `done` hands it back.
+    model.calls.extend(
+        [
+            ("one", exec("mkdir -p ~/.local")),
+            (
+                "two",
+                Tool::OfferFile {
+                    machine: "fixture".into(),
+                    path: "/etc/passwd".into(),
+                    label: "x".into(),
+                    why: "x".into(),
+                },
+            ),
+            ("three", done()),
+        ]
+        .map(|(id, tool)| Ok((id.to_owned(), tool))),
+    );
+    fixture
+        .fixed
+        .borrow_mut()
+        .extend([(0, "fixed ok"), (9, "")]);
+    let stopped = drive(&mut fixture, &mut model, &task, &session);
+    assert_eq!((stopped.requests, stopped.help.is_none()), (3, true));
+    assert!(
+        stopped
+            .pause_reason
+            .as_deref()
+            .unwrap()
+            .starts_with("Codex: check")
+    );
+    assert!(
+        stopped
+            .completed
+            .iter()
+            .any(|(id, _, outcome)| id == "two" && outcome["content"]["refused"].is_string())
+    );
+    // Without an end from the AI, its replies for one step run out and the person decides again.
+    help(&fixture);
+    model
+        .calls
+        .extend((0..HELP_REPLIES + 5).map(|n| Ok((format!("loop-{n}"), exec("true")))));
+    let stopped = drive(&mut fixture, &mut model, &task, &session);
+    assert_eq!(stopped.requests, 3 + HELP_REPLIES);
+    assert_eq!((stopped.status, stopped.help), (Status::Paused, None));
+}

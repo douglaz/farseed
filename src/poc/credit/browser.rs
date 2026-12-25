@@ -656,7 +656,8 @@ pub async fn credit_request(request: String) -> String {
         fence.check()?;
         match action {
             Action::Start { machine, goal, document_source, template, options, inputs, endpoint, model } => {
-                let config = Configuration::new(endpoint,model)?;
+                let standard = template.as_deref() == Some(crate::poc::standard_setup::ID);
+                let config = if standard && endpoint.is_empty() { Configuration::none() } else { Configuration::new(endpoint,model)? };
                 let (session, task) = {
                     let local = crate::worker::local(); let mut local = local.lock().await;
                     let store = fence.store(&mut local)?;
@@ -667,13 +668,13 @@ pub async fn credit_request(request: String) -> String {
                         };
                         store.prepare_template_goal(Some(&machine), &mut candidate)?;
                     } else if goal.trim().is_empty() { return Err("Enter a goal before Start session.".into()); }
-                    if !store.credit_can_start() { return Err("Read a positive inference credit balance before Start.".into()); }
+                    if !standard && !store.credit_can_start() { return Err("Read a positive inference credit balance before Start.".into()); }
                     if !crate::poc::inference::safe(store,&serde_json::json!({"goal":goal,"endpoint":config.endpoint,"model":config.model}),&[]) { return Err("Start contains protected material.".into()); }
                     if store.sessions().iter().any(|s| s["session_state"] != "ended" && s["bound_set"].as_array().is_some_and(|b| b.iter().any(|m| m == &machine))) {
                         return Err("Use the existing session controls; End it before starting another.".into());
                     }
                     crate::poc::targets::resolve(store,&machine)?;
-                    let session = store.admit_with_credit(&machine,&[],crate::binding::InferenceApproval {approved:true,configuration:config},true).await?;
+                    let session = store.admit_unfunded(&machine,&[],crate::binding::InferenceApproval {approved:true,configuration:config},true).await?;
                     fence.check()?;
                     if document_source.is_some() { return Err("Document source is unavailable for credit Start.".into()); }
                     store.enter_template_goal(&session,goal,None,template,options,inputs).await?;
@@ -681,7 +682,7 @@ pub async fn credit_request(request: String) -> String {
                     let task = store.poc_start(&session).await?;
                     (session, task)
                 };
-                mint(&session,MintSource::Start(&task.id),&fence).await?;
+                if !standard { mint(&session,MintSource::Start(&task.id),&fence).await?; }
                 started_session = Some(session);
                 Ok(())
             }

@@ -1,6 +1,7 @@
 import {connectionProblem} from './ui/pairing.js';
 import {diagnose} from './ui/diagnostics.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat, passStamp, readySizes, customSizeProblem} from './ui/workspace.js';
+import {standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
 import {createConversation} from './ui/voice.js';
 
 // Fixed publisher locator (CHN-19 amendment), supplied when the web bundle is built.
@@ -1187,7 +1188,9 @@ const operatorLink = link => {
 // is collected without one.
 const sessionKeyRequired = 'Inference key required for another request; existing job collection remains available.';
 const aiSettingsChanged = 'Automatic inference waits for the admitted endpoint and model. Restore them, or explicitly Resume with the displayed configuration. Existing job collection remains available.';
-const nextAsksAi = task => task.status === 'running' && !task.pending && !task.proposal && !task.verifying;
+// The standard setup's fixed steps need no AI until the person asks for its help.
+const fixedSteps = task => Boolean(task?.standard_setup && task.standard_setup.help === null);
+const nextAsksAi = task => !fixedSteps(task) && task.status === 'running' && !task.pending && !task.proposal && !task.verifying;
 const awaitingInferenceKey = (task, session, store) => Boolean(session?.readiness_reason === sessionKeyRequired && nextAsksAi(task)
   && !(session.credit_backed && store.credit?.can_start));
 const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
@@ -1287,7 +1290,7 @@ const describeWork = ({session, task}, store) => {
     return finished ? undefined : {state: 'ended', needs: true, reason: [plainPause(task.pause_reason), taskSessionEnded].filter(Boolean).join(' ')};
   }
   // A key is missing only when the next step asks the AI and credit cannot make one.
-  const keyNeeded = !(session.credit_backed && store.credit?.can_start) &&
+  const keyNeeded = !fixedSteps(task) && !(session.credit_backed && store.credit?.can_start) &&
     (!task || !routineTask(task) || awaitingInferenceKey(task, session, store));
   const wait = task && finished || (session.readiness_reason === sessionKeyRequired && !keyNeeded) ? undefined : session.readiness_reason;
   const asked = !task ? '' : awaitingAiKey(task) ? 'Create the AI key.' : awaitingOperator(task) ? shortLine(task.operator_question?.purpose, 160) : '';
@@ -1368,7 +1371,7 @@ const readableFacts = (parent, value) => {
 };
 const updateInferenceFacts = () => {
   for (const node of document.querySelectorAll('[data-inference-approval]')) {
-    node.textContent = `Inference endpoint: ${$('poc-endpoint').value}; model: ${$('poc-model').value}.`;
+    node.textContent = $('poc-endpoint').value ? `Inference endpoint: ${$('poc-endpoint').value}; model: ${$('poc-model').value}.` : 'No AI connection is set up.';
   }
 };
 for (const name of ['poc-endpoint', 'poc-model']) $(name).addEventListener('input', updateInferenceFacts);
@@ -1497,7 +1500,12 @@ const renderRequirementsCard = (session, store, previous) => {
   const sender = snapshotWorker();
   const approval = document.createElement('section');
   approval.dataset.requirementsCard = session.identity;
-  paragraph(approval, `Approve intended requirements for ${pending.proposal.machine}. These are proposed requirements, not measured results.`);
+  if (session.goal?.template === standardSetup) {
+    const need = document.createElement('strong');
+    need.textContent = 'This is what the standard setup needs.';
+    approval.append(need);
+    paragraph(approval, 'You approve it once. Ports that were already open on this server are listed as they are now. On Arch Linux the server’s own packages may be brought up to date first.');
+  } else paragraph(approval, `Approve intended requirements for ${pending.proposal.machine}. These are proposed requirements, not measured results.`);
   if (pending.proposal.kind === 'declaration') installationPreview(approval, pending.proposal.declaration);
   else paragraph(approval, 'Tighten this machine from single-purpose to multi-tenant. It must remain bound alone and cannot hold spendable or private tenant material.');
   for (const [decision, text] of [['approve', 'Approve these requirements'], ['reject', 'Reject these requirements']]) {
@@ -2435,7 +2443,7 @@ const renderTaskCommands = (card, task, store) => {
       const declined = outcome?.content?.status === 'declined';
       const application = shortLine(tool.arguments.application, 64);
       paragraph(card, outcome?.content?.outcome === 'unknown' ? `The AI key placement for ${application} has an unknown outcome.` : created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`);
-    } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : tool.name === 'exec' ? `${repeat ? 'Ran again after an unknown outcome' : 'Ran'}: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
+    } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : outcome?.content?.step ? `${outcome.content.step} (${commandResultWord(outcome)})` : id.startsWith('$fixed:') ? (tool.name === 'done' ? 'Every setup step is done; the final checks follow.' : 'Farseed showed what the standard setup needs.') : tool.name === 'exec' ? `${repeat ? 'Ran again after an unknown outcome' : 'Ran'}: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
     const path = outcome?.content?.path;
     const machineKey = tool.name === 'request_ai_key' && typeof path === 'string'
       ? keys.find(key => key?.path === path) ?? historicalKeys.find(key => key?.path === path)
@@ -2528,12 +2536,13 @@ const renderPlacementDisposition = (card, task, id, outcome) => {
   rawDetails(card, outcome, ['task', task.id, 'unknown', id]);
 };
 
-// What a stopped task offers beside its reason: credit when the credit ran out, and a new key when
-// the key's own limit was met. Undefined: only Resume.
+// What a stopped task offers beside its reason: another try or the AI for a fixed step, credit when
+// the credit ran out, and a new key when the key's own limit was met. Undefined: only Resume.
 const creditUsedUp = 'Inference credit used up.';
 const keyLimitReached = 'This session\u2019s AI key reached its 1 USD limit.';
 const taskFix = (task, session, store, worker) => {
   if (task.status !== 'paused' || task.pending || awaitingAiKey(task) || awaitingOperator(task)) return;
+  const setup = task.standard_setup;
   const reason = (task.pause_reason ?? '').replaceAll("'", '\u2019');
   const section = document.createElement('section');
   section.dataset.taskFix = '';
@@ -2545,16 +2554,37 @@ const taskFix = (task, session, store, worker) => {
     section.append(button);
   };
   const send = request => worker.postMessage({task: {id: task.id, session: session.identity, ...request}});
+  const helping = Boolean(setup && setup.help !== null);
+  const failed = Boolean(setup?.failed) && !helping;
+  const findings = Boolean(setup) && task.verifying && task.pause_reason === 'Handed over with findings';
   const title = text => { const node = document.createElement('strong'); node.textContent = text; section.append(node); section.setAttribute('role', 'group'); section.setAttribute('aria-label', text); };
+  const back = () => { if (helping) add('Go back to the fixed steps', () => send({action: 'fixed-steps', revision: task.revision})); };
   if (session.credit_backed && reason.includes(creditUsedUp)) {
     title('Your AI credit is used up');
     paragraph(section, 'Add credit and this task goes on from here. Nothing on the server is lost.');
     add('Add AI credit', () => workspace.addCredit(task.machine, () => send({action: 'resume'})), true);
     add('Resume', () => send({action: 'resume'}));
+    back();
   } else if (session.credit_backed && reason.includes(keyLimitReached)) {
     title('This session\u2019s AI key reached its limit');
     paragraph(section, 'Each key can spend at most 1 USD of your credit. A new key has the same limit.');
     add('New key', () => worker.postMessage({credit_request: {action: 'new_key', session: session.identity, resume: {id: task.id, session: session.identity}}}), true);
+    back();
+  } else if (failed || findings) {
+    title(failed ? `${setup.step} did not work` : 'The final checks found a difference');
+    if (failed && setup.detail) paragraph(section, `The server said: ${shortLine(setup.detail, 240)}`);
+    paragraph(section, 'Trying again repeats only what is not done yet. The AI would see this step\u2019s name and output, use at most 15 replies from your AI credit, and then Farseed\u2019s own steps go on.');
+    if (failed) add('Try again', () => send({action: 'resume'}), true);
+    else add('Check again', () => send({action: 'resume'}), true);
+    const help = () => send({action: 'fixed-help', revision: task.revision});
+    add('Let the AI look at it', () => {
+      if (session.credit_backed && !store.credit?.can_start && !store.poc_configuration?.key_set) workspace.addCredit(task.machine, help);
+      else help();
+    });
+  } else if (helping) {
+    title('The AI stopped before this step was repaired');
+    add('Resume', () => send({action: 'resume'}), true);
+    back();
   } else return;
   return section;
 };
@@ -2700,9 +2730,12 @@ const renderTasks = (store) => {
     card.dataset.completedCommands = String(progress.commands);
     const statusArea = document.createElement('div'); statusArea.dataset.taskStatus = '';
     const origin = taskProgressOrigin(task, progress);
-    paragraph(statusArea, `${origin?.step && controlCenterLabels.steps[origin.step] ? `Step ${origin.step} of 12 · ${controlCenterLabels.steps[origin.step]} · ` : origin?.step === 0 && origin.block === 'R2' ? 'Fixing a problem · ' : ''}${progress.ran} command${progress.ran === 1 ? '' : 's'} run`);
+    const setup = task.standard_setup;
+    if (setup) paragraph(statusArea, `${setup.done} of ${setup.total} setup steps done${setup.step ? ` · now ${setup.step}` : ''}`);
+    else paragraph(statusArea, `${origin?.step && controlCenterLabels.steps[origin.step] ? `Step ${origin.step} of 12 · ${controlCenterLabels.steps[origin.step]} · ` : origin?.step === 0 && origin.block === 'R2' ? 'Fixing a problem · ' : ''}${progress.ran} command${progress.ran === 1 ? '' : 's'} run`);
     const statusLine = paragraph(statusArea, task.status === 'paused' ? 'Task paused.' : ['complete', 'abandoned'].includes(task.status) ? taskStatus(task.status, task) : taskState(task, session, store) === 'waiting for you' ? 'Waiting for you.' : task.verifying ? 'Checking the machine setup.' : 'Working on your setup.');
     card.append(statusArea);
+    for (const tool of unsupportedTools(task)) paragraph(card, unsupportedText(tool)).dataset.unsupportedTool = tool.id;
     if (keyWait) {
       statusLine.textContent = 'Waiting for you. Enter the AI key again to continue.';
       const restore = document.createElement('button');
@@ -2812,7 +2845,7 @@ const renderTasks = (store) => {
         const label = task.pending ? task.status === 'paused' ? 'Re-issued command' : 'Running again' : 'Ready to send once more';
         statusLine.textContent = `${label}: ${commandSummary(task.proposal.tool.arguments.command)}`;
         paragraph(card, statusLine.textContent).hidden = true;
-      } else if (!missingRecord) statusLine.textContent = (task.proposal.call_id.startsWith('$before:') ? 'Next: read the listening ports before setup.' : task.proposal.call_id.startsWith('$verify:') || task.proposal.call_id.startsWith('$verify-batch') ? 'Next: check the machine setup.' : task.proposal.tool.name === 'exec' ? `Next: ${playbookCommand(controlCenterOrigin(task, task.proposal.call_id)) || commandSummary(task.proposal.tool.arguments.command)}` : task.proposal.tool.name === 'propose_declaration' ? 'Next: a requirements proposal from the AI.' : task.proposal.tool.name === 'done' ? 'Next: the handover from the AI.' : task.proposal.tool.name === 'request_ai_key' ? `Creating an AI key for ${shortLine(task.proposal.tool.arguments.application, 64)} and saving it on the machine.` : 'Next: a step.');
+      } else if (!missingRecord) statusLine.textContent = (task.proposal.call_id.startsWith('$before:') ? 'Next: read the listening ports before setup.' : task.proposal.call_id.startsWith('$verify:') || task.proposal.call_id.startsWith('$verify-batch') ? 'Next: check the machine setup.' : setup && task.proposal.call_id.startsWith('$fixed:') ? (task.proposal.tool.name === 'propose_declaration' ? 'Next: your approval of what the standard setup needs.' : `Now: ${setup.step}`) : task.proposal.tool.name === 'exec' ? `Next: ${playbookCommand(controlCenterOrigin(task, task.proposal.call_id)) || commandSummary(task.proposal.tool.arguments.command)}` : task.proposal.tool.name === 'propose_declaration' ? 'Next: a requirements proposal from the AI.' : task.proposal.tool.name === 'done' ? 'Next: the handover from the AI.' : task.proposal.tool.name === 'request_ai_key' ? `Creating an AI key for ${shortLine(task.proposal.tool.arguments.application, 64)} and saving it on the machine.` : 'Next: a step.');
       rawDetails(card, task.proposal.tool, ['task', task.id, 'proposal', task.proposal.call_id]);
     }
     if (task.pending && task.proposal?.report == null) {
@@ -3532,9 +3565,6 @@ setInterval(() => {
   // Unchanged payment-timer reports skip render, so time-based progress lines (an invoice expiring) refresh here.
   if (renderedReport !== undefined) renderProgress(renderedReport);
 }, 1000);
-// Measured by the test side on 2026-11-18 with the default model: 0.14-0.17 USD per setup
-// on older builds, 0.07 USD on the build that runs every block by name. Update when that changes.
-const setupCreditUsd = {low: '0.10', high: '0.20', suggested: '0.50'};
 const wholeSats = amount => Math.round(amount).toLocaleString('en-US');
 const creditBalanceText = credit => {
   const rate = creditUsdPerSat(credit);
@@ -3554,9 +3584,7 @@ const updateCreditAmount = credit => {
 const renderCredit = (store, enabled) => {
   const credit = store.credit;
   const rate = creditUsdPerSat(credit);
-  const setupSats = rate === null ? '' : ` (≈ ${wholeSats(Number(setupCreditUsd.low) / rate)}-${wholeSats(Number(setupCreditUsd.high) / rate)} sat)`;
-  const suggestedSats = rate === null ? '' : ` (≈ ${wholeSats(Number(setupCreditUsd.suggested) / rate)} sat)`;
-  $('credit-guidance').textContent = `Setting up one machine usually uses about ${setupCreditUsd.low}-${setupCreditUsd.high} USD${setupSats} of AI credit. Buying ${setupCreditUsd.suggested} USD${suggestedSats} leaves room to spare; unused credit stays in your account.`;
+  $('credit-guidance').textContent = 'The standard setup needs no AI credit. Credit pays for work you ask the AI to do; each task uses a different amount, so this page gives no estimate. Unused credit stays in your account.';
   $('credit-rate').textContent = rate === null ? 'The sat equivalent shows here after your first top-up.' : 'Estimates use the rate from your last top-up.';
   updateCreditAmount(credit);
   const invoices = credit?.invoices ?? [];
@@ -5114,7 +5142,8 @@ const startInputs = (row, machine, initialGoal = '', documentSource = true, cred
   if (suggested !== undefined) {
     goal.readOnly = true;
     detailFold(row, 'Review the goal for this work', ['start-goal', machine]).append(goal);
-    return () => ({goal: goal.value, document_source: null});
+    const standard = workspace.standardFor(machine);
+    return () => ({goal: goal.value, document_source: null, ...(standard && {template: standardSetup, options: standard})});
   }
   goal.addEventListener('input', () => creditGoalDrafts.set(machine, goal.value));
   const source = document.createElement('input'); source.type = 'url'; source.dataset.documentSource = '';
@@ -5206,12 +5235,15 @@ const renderPoc = (store) => {
     const creditSession = (store.sessions ?? []).some(session => session.credit_backed && session.session_state !== 'ended' && (session.bound_set ?? []).includes(target.machine));
     const creditChoice = store.credit?.selected || !store.poc_configuration?.key_set;
     const readingCredit = store.credit?.account && store.credit.balance === null && !store.credit_error;
-    const useCredit = creditSession || (creditChoice && Boolean(store.credit?.account));
+    // The standard setup starts without an AI connection; credit pays only for help asked for later.
+    const standard = !liveSession && Boolean(workspace.standardFor(target.machine));
+    const useCredit = creditSession || (creditChoice && (standard || Boolean(store.credit?.account)));
     const configuration = document.createElement('p');
     if (useCredit) configuration.dataset.inferenceApproval = '';
     else configuration.textContent = `Inference endpoint: ${store.poc_configuration?.configuration?.endpoint ?? 'unavailable'}; model: ${store.poc_configuration?.configuration?.model ?? 'unavailable'}.`;
     row.append(configuration);
     if (liveSession) paragraph(row, `A session is running for ${target.machine}. Its progress is on the task card above.`);
+    else if (standard) paragraph(row, `The standard setup needs no AI credit. Farseed runs its own fixed steps on ${target.machine}. Only if a step fails and you press “Let the AI look at it” does that step’s output go to the AI connection above.`).dataset.standardStart = '';
     else paragraph(row, `Start session approves the selected AI connection for ${target.machine}.`);
     const blocked = liveSession ? undefined : workspace.startBlock(target.machine);
     if (blocked) {
@@ -5231,7 +5263,7 @@ const renderPoc = (store) => {
       paragraph(row, creditChoice ? store.credit.disclosure : 'Inference uses your own AI key. Your provider sets the billing limits.');
       if (store.credit_error) paragraph(row, store.credit_error);
       paragraph(row, 'Use New key if the session’s AI key runs out or to switch back to the session’s credit configuration.');
-    } else if (!liveSession && useCredit) {
+    } else if (!liveSession && useCredit && !standard) {
       paragraph(row, store.credit.disclosure);
       if (readingCredit) paragraph(row, 'Reading AI credit balance…');
       else if (store.credit_error) paragraph(row, store.credit_error);
@@ -5241,7 +5273,7 @@ const renderPoc = (store) => {
       if (liveSession && kind === 'poc_bind') continue;
       const button = document.createElement('button');
       button.type = 'button';
-      button.disabled = !enabled || (kind === 'poc_bind' && (Boolean(blocked) || (useCredit ? !store.credit?.can_start : !store.poc_configuration?.configuration)));
+      button.disabled = !enabled || (kind === 'poc_bind' && (Boolean(blocked) || (useCredit ? !standard && !store.credit?.can_start : !store.poc_configuration?.configuration)));
       button.textContent = `${label} ${target.machine}`;
       if (kind === 'poc_bind') button.dataset.m2Start = '';
       else button.dataset.m4PublicKeys = '';
@@ -5273,9 +5305,10 @@ const renderPoc = (store) => {
         label.append(needsKey, document.createTextNode('An application in this work, such as Hermes, needs its own AI key paid from your balance'));
         const ready = !button.disabled;
         const settle = () => {
-          const template = Boolean(inputs().template);
-          label.hidden = !conflict.childElementCount || template;
-          conflict.hidden = !conflict.childElementCount || !(template || needsKey.checked);
+          // The standard setup gives no application an AI key.
+          const template = Boolean(inputs().template) && !standard;
+          label.hidden = standard || !conflict.childElementCount || template;
+          conflict.hidden = standard || !conflict.childElementCount || !(template || needsKey.checked);
           button.disabled = !ready || !conflict.hidden;
         };
         row.addEventListener('input', settle);

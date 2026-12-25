@@ -206,7 +206,7 @@ class Probe(unittest.TestCase):
         self.assertTrue((self.home / 'root/usr/bin/openclaw').exists())
 
     def test_lab_shell_scripts_parse(self):
-        for name in ('lab-control', 'systemctl', 'journalctl', 'df', 'gateway-run', 'gateway-check', 'distro-profile', 'packages'):
+        for name in ('lab-control', 'systemctl', 'journalctl', 'df', 'gateway-run', 'gateway-check', 'distro-profile', 'packages', 'internet'):
             path = ROOT / 'scripts/dev-lab' / name
             shell = 'bash' if path.read_text().startswith('#!/bin/bash') else 'sh'
             result = subprocess.run([shell, '-n', str(path)], capture_output=True, text=True, timeout=5)

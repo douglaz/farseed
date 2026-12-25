@@ -1268,6 +1268,8 @@ async fn request_with_mode(
                 | "ai-key-decline"
                 | "ai-key-class"
                 | "operator-answer"
+                | "fixed-help"
+                | "fixed-steps"
         ) {
             let continuation = continuation.as_ref().map_err(Clone::clone)?;
             let id = request.id.as_deref().ok_or("task ID required")?;
@@ -1369,6 +1371,23 @@ async fn request_with_mode(
                                     .ok_or("Choose an answer on the question card.")?,
                             },
                         )
+                        .await?
+                } else if matches!(request.action.as_str(), "fixed-help" | "fixed-steps") {
+                    crate::poc::run::check_raise(id)?;
+                    store.poc_authority(id, session)?;
+                    if automatic || request.revision != Some(task.revision) {
+                        return Err("The failed step changed; look at it again.".into());
+                    }
+                    let help = request.action == "fixed-help";
+                    if help
+                        && crate::poc::inference::uses_credit(store.credit_session(session))
+                        && !crate::poc::credit::browser::has_key(session)
+                        && !store.credit_can_start()
+                    {
+                        return Err("Add AI credit before the AI looks at this step.".into());
+                    }
+                    store
+                        .poc_change(id, task.revision, Change::FixedHelp(help))
                         .await?
                 } else if matches!(
                     request.action.as_str(),

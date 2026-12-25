@@ -404,7 +404,9 @@ impl Model for Script {
         task: &Task,
         _session: &str,
     ) -> Result<crate::poc::inference::ModelReply, crate::poc::inference::ReplyError> {
-        assert_eq!(task.goal, "install and run a small service");
+        if task.template.is_none() {
+            assert_eq!(task.goal, "install and run a small service");
+        }
         assert_eq!(task.machine, "fixture");
         self.seen.push(task.completed.to_vec());
         // The browser model clears the unsent mark on the line before fetch; a scripted reply is a sent request.
@@ -471,6 +473,8 @@ struct Fixture {
     reports: Rc<RefCell<Vec<Value>>>,
     publish_release: Option<Rc<Cell<bool>>>,
     execute_release: Option<Rc<Cell<bool>>>,
+    /// The results of the standard setup's steps, in order; then every step is done.
+    fixed: Rc<RefCell<VecDeque<(u32, &'static str)>>>,
 }
 impl Fixture {
     fn new() -> (Self, Task, String) {
@@ -516,6 +520,7 @@ impl Fixture {
                 reports: Rc::default(),
                 publish_release: None,
                 execute_release: None,
+                fixed: Rc::default(),
             },
             task,
             session,
@@ -639,6 +644,13 @@ impl Runtime for Fixture {
             (0, String::from_utf8(output).unwrap())
         } else if proposal.check.is_some() || pending.preparing_read() {
             (self.exit, String::new())
+        } else if proposal.call_id.starts_with("$fixed:") {
+            let (exit, output) = self
+                .fixed
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or((0, "fixed ok"));
+            (exit, output.into())
         } else {
             (self.exit, "service active".into())
         };
@@ -3456,6 +3468,8 @@ mod correction_tests;
 mod interruption_tests;
 
 mod renewal_tests;
+
+mod standard_tests;
 
 mod unreachable_tests;
 

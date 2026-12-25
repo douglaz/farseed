@@ -1,0 +1,34 @@
+#!/bin/sh
+# Offline stand-ins for what the standard setup's fixed steps take from the internet, under the
+# names curl, node and npm. The lab's package manager puts them in place, as the real one would.
+set -eu
+install='/opt/farseed-lab/farseed-lab-install --official'
+case "$(basename "$0") ${1:-}" in
+    'curl '*)
+        while [ $# -gt 1 ]; do
+            [ "$1" != -o ] || file=$2
+            shift
+        done
+        case "$1" in
+            https://deb.nodesource.com/setup_24.x) command=: ;;
+            https://raw.githubusercontent.com/NousResearch/hermes-agent/*/install.sh) command="$install hermes" ;;
+            https://claude.ai/install.sh) command="$install claude-code" ;;
+            https://antigravity.google/cli/install.sh) command="$install antigravity" ;;
+            *) echo "curl: (6) the offline lab has no $1" >&2; exit 6 ;;
+        esac
+        printf '%s\n' "$command" > "$file"
+        ;;
+    'node --version') echo v24.11.0 ;;
+    'npm --version') echo 11.6.1 ;;
+    'npm prefix') echo /usr/local ;;
+    'npm install')
+        for package in "$@"; do :; done
+        case "$package" in
+            openclaw@latest) exec $install openclaw ;;
+            @openai/codex@latest) exec $install codex ;;
+        esac
+        echo "npm error the offline lab has no $package" >&2
+        exit 1
+        ;;
+    *) echo "$(basename "$0"): the offline lab does not support: $*" >&2; exit 2 ;;
+esac

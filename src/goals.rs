@@ -27,6 +27,12 @@ impl Goal {
         !self.text.trim().is_empty()
             && match (&self.template, &self.options) {
                 (None, None) => true,
+                // The page's words name the tools; the options alone decide what runs.
+                (Some(id), options) if id == crate::poc::standard_setup::ID => {
+                    crate::poc::standard_setup::valid_options(options.as_ref())
+                        && self.document_source.is_none()
+                        && self.inputs.is_none()
+                }
                 (Some(id), options) => {
                     id == crate::poc::template::ID
                         && crate::poc::template::valid_options(options.as_ref())

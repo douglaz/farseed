@@ -11,8 +11,8 @@ domain name, then your phone paired with one of your Linux servers. Other ways t
   it (here `farseed.example.org`).
 - A Linux server with systemd that you can log in to over SSH (Debian, Ubuntu or Arch).
 - A phone with Android Chrome, or a desktop Chromium browser.
-- Your own HTTPS chat completions endpoint and key, or a Lightning wallet for prepaid credit. Pairing and
-  live health need neither.
+- For work the AI does: your own HTTPS chat completions endpoint and key, or a Lightning wallet for
+  prepaid credit. Pairing, live health and the standard setup need neither.
 
 ## 1. Download the release files (2 minutes)
 
@@ -99,9 +99,11 @@ changing anything.
 
 ## 5. Put it to work
 
-Choose your inference (your own endpoint and key, or prepaid credit), then say what you want:
-"install the Standard AI Bundle", "what is using my disk space?", "fix the web server". Review the
-proposed changes before approving them. Farseed runs the approved work and verifies the result.
+Tap **Install the Standard AI Bundle** on the server's page: Farseed's own fixed steps set it up, with no
+AI and no credit (`docs/standard-setup.md`). For anything else choose your inference (your own
+endpoint and key, or prepaid credit), then say what you want: "what is using my disk space?", "fix the
+web server". Review the proposed changes before approving them. Farseed runs the approved work and
+verifies the result.
 Farseed records each command on the server before it runs it, so a disk at 90% full or more must be
 freed by hand first: the server's health card gives a command that lists the largest folders.
 

@@ -16,7 +16,7 @@ assert.equal(createHash('sha256').update(Buffer.from(qr.flat().map(Number))).dig
 const sources = await pageSources();
 // The pause reasons the page words itself are the store's own strings.
 const storeSource = await readFile('src/store/poc.rs', 'utf8');
-assert.ok(storeSource.includes('task.pause("Installation declaration rejected; Resume to request another proposal.")'), 'reject pause reason');
+assert.ok(storeSource.includes('"Installation declaration rejected; Resume to request another proposal."'), 'reject pause reason');
 assert.ok((await readFile('src/poc/completion.rs', 'utf8')).includes('pub const FINDINGS: &str = "Handed over with findings";'), 'findings pause reason');
 const prefix = sources.boot.slice(0, sources.boot.indexOf('\nlet worker;'));
 const workspace = sources.ui;
@@ -375,7 +375,17 @@ function checkDemoPage() {
     report();
     document.querySelector('[data-machine-name="rented-new"]').click();
     document.getElementById('m2-continue').click();
-    check(assertMobileLayout() === 'ai-credit', 'a purchased server resumes initial setup from the list');
+    check(assertMobileLayout() === 'installing', 'a purchased server resumes the standard setup from the list, with no credit step');
+    // Written instructions make it the AI's work, which needs credit first.
+    store.procurement = {machine:'rented-new',phase:'payment_readiness',vm_id:7,payment:{id:8,vm_id:7,is_paid:false,
+      expires:new Date(Date.now() + 900000).toISOString(),amount:100000,tax:0,processing_fee:0,currency:'BTC',data:{lightning:'lnbc1000synthetic'}}};
+    report();
+    document.getElementById('m4-back').click();
+    document.querySelector('[data-machine-name="rented-new"]').click();
+    document.getElementById('m2-custom-goal').value = 'Also set the time zone.';
+    store.procurement = {machine:'rented-new',phase:'handed_off'};
+    report();
+    check(assertMobileLayout() === 'ai-credit', 'a purchased server with written instructions waits for credit');
     const expiry = Math.floor(Date.now() / 1000) + 60;
     store.credit = {account:true, can_start:false, invoices:[{
       id:'pending', outcome:'pending', amount_sat:1000, bolt11:'lnbc1fixtureinvoice', expires_at:expiry,
@@ -412,8 +422,12 @@ function checkDemoPage() {
     document.getElementById('m4-back').click();
     document.querySelector('[data-machine-name="paired-new"]').click();
     document.getElementById('m2-continue').click();
-    // Without an AI, a paired server's first install asks for one on the gate, then goes on.
-    check(assertMobileLayout() === 'ai-gate', 'a paired server resumes its install at the AI gate');
+    check(assertMobileLayout() === 'installing', 'a paired server resumes the standard setup without an AI');
+    document.getElementById('m4-back').click();
+    document.querySelector('[data-machine-name="paired-new"]').click();
+    // Work for an AI asks for one on the gate, then goes on.
+    document.querySelector('[data-maintenance="repair"]').click();
+    check(assertMobileLayout() === 'ai-gate', 'a paired server without an AI gets the AI gate for a repair');
     document.getElementById('m4-back').click();
     check(assertMobileLayout() === 'machine-detail', 'the gate goes back to the server it was opened for');
     document.getElementById('m4-back').click();

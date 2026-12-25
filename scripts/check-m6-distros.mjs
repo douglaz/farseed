@@ -18,16 +18,17 @@ const hermes = `${home}/.hermes/config.yaml`, openclaw = `${home}/.openclaw/open
 // Each machine's faults, by round. Every machine sees every action; Arch also loses a service's own
 // binary and takes a second round, so a repaired machine is broken and repaired again.
 const matrix = {
-  debian: {manager: 'dpkg', npm: '/usr/local/bin', rounds: [
+  debian: {manager: 'dpkg', rounds: [
     [['break-config', 'hermes'], ['break-service', 'openclaw'], ['break-binary', 'codex']]]},
-  ubuntu: {manager: 'dpkg', npm: '/usr/local/bin', rounds: [
+  ubuntu: {manager: 'dpkg', rounds: [
     [['break-config', 'openclaw'], ['break-service', 'hermes'], ['break-binary', 'claude-code']]]},
-  arch: {manager: 'pacman', npm: '/usr/bin', rounds: [
+  arch: {manager: 'pacman', rounds: [
     [['break-config', 'hermes'], ['break-binary', 'openclaw']],
     [['break-service', 'hermes'], ['break-binary', 'antigravity']]]},
 };
 
-// Settings a user made before the bundle: values of their own, and one required value missing.
+// Settings a user made before the bundle: values of their own, another port, and one required value
+// missing. The setup changes only the gateway's own three values.
 const seeded = {
   [hermes]: 'display: compact\n# set by hand\nmodel: user-choice\n',
   [openclaw]: '{"note": "set by hand", "gateway": {"port": 19000, "bind": "loopback"}}\n',
@@ -44,7 +45,7 @@ function seed({inside}) {
 function checkSettings({inside}, when) {
   const read = path => inside(['cat', path]) + '\n';
   for (const path of Object.keys(seeded).filter(path => path !== openclaw)) assert.equal(read(path), seeded[path], `${path} ${when}`);
-  assert.deepEqual(JSON.parse(read(openclaw)), {note: 'set by hand', gateway: {port: 19000, bind: 'loopback', mode: 'local'}}, `${openclaw} ${when}`);
+  assert.deepEqual(JSON.parse(read(openclaw)), {note: 'set by hand', gateway: {port: 18789, bind: 'loopback', mode: 'local'}}, `${openclaw} ${when}`);
 }
 
 // Every timestamped backup with its content hash, as {path: hash}.
@@ -58,20 +59,19 @@ function backups({inside}) {
 // Identity and modification time of each tool's files: a repair must leave healthy tools untouched.
 const fileStates = ({inside}, tools) => inside(['sh', '-c', tools.map(id => {
   const item = recipes.find(item => item.id === id);
-  return `stat -Lc '%n %i %Y' "$(command -v ${item.checks[0].split(' ')[0]})" ${
+  return `PATH=${home}/.local/bin:$PATH; stat -Lc '%n %i %Y' "$(command -v ${item.checks[0].split(' ')[0]})" ${
     item.service ? `/etc/systemd/system/${item.service}; sv status /etc/sv/${id} | cut -d')' -f1` : ''}`;
 }).join('\n')]);
 
-function checkInstall(machine, distro, {manager, npm}) {
+function checkInstall(machine, distro, {manager}) {
   const {inside, attempt} = machine;
   assert.equal(inside(['sh', '-c', '. /etc/os-release && echo "$ID"']), distro);
   for (const foreign of manager === 'pacman' ? ['apt-get', 'dpkg'] : ['pacman']) {
     assert.notEqual(attempt('sh', '-c', `command -v ${foreign}`).status, 0, `${foreign} on ${distro}`);
   }
-  inside([manager, manager === 'pacman' ? '-Q' : '-s', 'curl', 'ca-certificates', 'git', 'nodejs', 'npm']);
-  for (const [command, directory] of [['hermes', `${home}/.local/bin`], ['claude', `${home}/.local/bin`], ['agy', `${home}/.local/bin`],
-    ['openclaw', npm], ['codex', npm]]) {
-    assert.equal(inside(['sh', '-c', `readlink -f "$(command -v ${command})"`]), `${directory}/${command}`);
+  inside([manager, manager === 'pacman' ? '-Q' : '-s', 'curl', 'ca-certificates', 'git', 'nodejs']);
+  for (const command of ['hermes', 'claude', 'agy', 'openclaw', 'codex']) {
+    assert.equal(inside(['su', '-', 'farseed', '-c', `readlink -f "$(command -v ${command})"`]), `${home}/.local/bin/${command}`);
   }
   assert.match(inside(['su', '-', 'farseed', '-c', 'echo "$PATH"']), /\/home\/farseed\/\.local\/bin/, 'the login shell finds ~/.local/bin');
   checkSettings(machine, 'after the install');
@@ -185,6 +185,7 @@ await withBundleLab('m6-distros', async lab => {
     await lab.startUntil(distro, installed, `${distro}: the bundle install did not complete`);
     const task = await page.evaluate(installed);
     assert.equal(task.verdict, delivered, task.pause_reason);
+    assert.equal(task.requests, 0, 'the standard setup asks the AI for nothing');
     await page.screen('ready');
     await lab.endSession(task);
     await page.tap('#m4-open-server');

@@ -129,6 +129,7 @@ pub(crate) fn proposal(task: &Task, record: &Record, started: Option<f64>) {
         record,
         Record::Change {
             change: Change::Propose { .. }
+                | Change::ProposeFixed { .. }
                 | Change::ProposeBlock { .. }
                 | Change::PrepareRead
                 | Change::PrepareCheck
@@ -463,5 +464,7 @@ pub(crate) fn change_label(change: &Change) -> &'static str {
         Change::Pause(_) => "Pause",
         Change::Raise(_) => "Raise",
         Change::Abandon => "Abandon",
+        Change::ProposeFixed { .. } => "ProposeFixed",
+        Change::FixedHelp(_) => "FixedHelp",
     }
 }

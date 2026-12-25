@@ -488,6 +488,11 @@ async fn resume_with_progress(
         && task.verifying
     {
         task = runtime.change(&task, Change::RepairFindings).await?;
+    } else if super::standard_setup::fixed(&task)
+        && task.status == Status::Paused
+        && task.pause_reason.as_deref() == Some(super::completion::FINDINGS)
+    {
+        task = runtime.change(&task, Change::RetryChecks).await?;
     }
     if task.proposal.is_none() {
         if task.verifying {
@@ -506,6 +511,9 @@ async fn resume_with_progress(
                 task = runtime.prepare(&task, session).await?;
                 if !publish_initial && task.proposal.is_some() {
                     runtime.progress(&task).await;
+                }
+                if super::standard_setup::fixed(&task) && task.proposal.is_none() {
+                    return Ok(task);
                 }
             }
             if task.proposal.is_none() {

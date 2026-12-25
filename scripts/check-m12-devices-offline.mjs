@@ -46,7 +46,8 @@ const tagOf = line => line.match(/ # farseed:([a-z0-9][a-z0-9-]*):(SHA256:[A-Za-
 const tags = ({inside}) => inside(['cat', keysFile]).split('\n').map(tagOf).filter(Boolean);
 const untagged = ({inside}) => inside(['sh', '-c', `grep -v ' # farseed:' ${keysFile} | sha256sum`]);
 // The job records on a server whose command is exactly `command`.
-const jobs = ({inside}, command) => Number(inside(['sh', '-c', 'grep -lxF -e "$1" /var/lib/tau-web/jobs/*/command | wc -l', 'sh', command]));
+// The jobs that started a service, by their command: one for each gateway when nothing ran twice.
+const starts = ({inside}) => inside(['sh', '-c', "grep -lF 'could not be started' /var/lib/tau-web/jobs/*/command | xargs sha256sum | cut -d' ' -f1 | sort"]).split('\n');
 
 await withBundleLab('m12-devices-offline', async lab => {
   const {guard, wait} = lab;
@@ -106,7 +107,7 @@ await withBundleLab('m12-devices-offline', async lab => {
     await lab.startUntil(name, lab.newTask(name, install, []), 'beta: the install did not complete');
     const measured = await task(name);
     assert.equal(measured.verdict, delivered, measured.pause_reason);
-    beta.requests = measured.requests;
+    assert.equal(measured.requests, 0, 'the standard setup asks the AI for nothing');
     await page.screen('ready');
     await lab.endSession(measured);
     await page.tap('#m4-open-server');
@@ -173,15 +174,12 @@ await withBundleLab('m12-devices-offline', async lab => {
   await lab.approveUntil('alpha', lab.newTask('alpha', install, []), 'alpha: the interrupted install did not complete');
   const finished = await task('alpha');
   assert.equal(finished.verdict, delivered, finished.pause_reason);
-  assert.equal(finished.requests, beta.requests, 'the interrupted install asked the model exactly what the uninterrupted one did');
-  const starts = beta.machine.inside(['sh', '-c', 'grep -hx "systemctl enable --now .*" /var/lib/tau-web/jobs/*/command | sort -u']).split('\n');
-  assert.ok(starts.length > 0 && starts.every(Boolean), starts.join(' | '));
-  for (const command of starts) {
-    assert.deepEqual([jobs(alpha.machine, command), jobs(beta.machine, command)], [1, 1], `${command} ran once on each server`);
-  }
+  assert.equal(finished.requests, 0, 'the interrupted setup asked the AI for nothing either');
+  assert.equal(new Set(starts(beta.machine)).size, 2, 'both gateways were started on beta');
+  assert.deepEqual(starts(alpha.machine), starts(beta.machine), 'each start ran once on each server');
   await page.screen('ready');
   await lab.endSession(finished);
-  pass(`back online the task was read within ${woke} s and delivered: each command has one job record, and ${finished.requests} model requests as without the interruptions`);
+  pass(`back online the task was read within ${woke} s and delivered: each start has one job record, and no model request`);
 
   // 2. beta is reinstalled with a new host key: refused with no way to trust it, then re-paired
   // side by side from a fresh pairing code, keeping its history.
@@ -396,9 +394,9 @@ await withBundleLab('m12-devices-offline', async lab => {
   pass('A revoked B at once on alpha, and on beta again once it was back, with nothing queued and alpha untouched by the second revocation; a key enrolled on beta since the listing stayed and was named; a set of shown keys that one line refused left the file byte-identical; a line left under a revoked label with the removed key’s tag was named, not taken for a refusal; B is refused on both, and untagged lines are byte-identical');
 
   const final = await lab.finish();
-  assert.equal(final.model_requests, beta.requests * 2 + lab.keyTests(), 'every model request belongs to the two installs or the key test');
+  assert.equal(final.model_requests, lab.keyTests(), 'every model request belongs to the key test');
   await relay.stop();
-  pass(`devices, re-pair, rotation and the offline drill asked the model ${final.model_requests} times, for the two installs and the key test only, and cost 0 sat`);
+  pass(`devices, re-pair, rotation and the offline drill asked the model ${final.model_requests} times, for the key test only, and cost 0 sat`);
 });
 
 await checkTeardowns(import.meta.url);

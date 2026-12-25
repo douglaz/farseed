@@ -197,6 +197,16 @@ pub struct Task {
     pub commands_recorded_as_run: Vec<UnmetCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) recovery_commands: Vec<UnmetCommand>,
+    /// The AI is looking at one failed fixed step of the standard setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) help: Option<Help>,
+}
+/// Bounds the AI to what it does from `from` on, and to replies counted up to `until`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Help {
+    pub from: usize,
+    pub until: u32,
 }
 impl Task {
     pub(crate) fn ai_key_monthly_approved(&self) -> bool {
@@ -258,6 +268,7 @@ impl Task {
             .map(|(id, tool, outcome)| {
                 let renewal_step = renewal && matches!(tool, Tool::Exec { .. });
                 let mut result = serde_json::Map::new();
+                let fixed_step = crate::poc::standard_setup::step_name(id);
                 let Some(fields) = outcome.as_object() else {
                     if renewal_step && outcome.is_null() {
                         let content = json!({"step":crate::poc::key_renewal::step_name(id)});
@@ -280,6 +291,12 @@ impl Task {
                         field.clone()
                     };
                     result.insert(name.clone(), value);
+                }
+                if let (Some(step), Some(content)) = (
+                    fixed_step,
+                    result.get_mut("content").and_then(Value::as_object_mut),
+                ) {
+                    content.insert("step".into(), step.into());
                 }
                 if renewal_step {
                     result.insert(
@@ -325,6 +342,9 @@ impl Task {
             if !commands.is_empty() {
                 value[name] = json!(commands);
             }
+        }
+        if crate::poc::standard_setup::is_standard(self) {
+            value["standard_setup"] = crate::poc::standard_setup::view(self);
         }
         if renewal {
             value["ai_key_renewal"] = json!(true);
@@ -580,6 +600,13 @@ pub enum Change {
     Pause(String),
     Raise(Limits),
     Abandon,
+    // Farseed's own next step of the standard setup; no request to the AI comes before it.
+    ProposeFixed {
+        call_id: String,
+        tool: Tool,
+    },
+    // The person asks the AI to look at the failed fixed step, or takes the task back from it.
+    FixedHelp(bool),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
@@ -1153,7 +1180,7 @@ impl<S: Storage> Store<S> {
             self.poc_authority(&task.id, session).map(|_| ())
         }
     }
-    fn poc_session_task(&self, session: &str) -> Option<&Task> {
+    pub(super) fn poc_session_task(&self, session: &str) -> Option<&Task> {
         self.poc_by_session
             .get(session)
             .and_then(|id| self.poc.get(id))
@@ -1326,6 +1353,27 @@ impl<S: Storage> Store<S> {
         if self.poc_needs_declaration(&task.machine) && task.before_setup.is_none() {
             self.poc_change(&task.id, task.revision, Change::PrepareRead)
                 .await
+        } else if crate::poc::standard_setup::fixed(task) {
+            let target = self
+                .poc_target(&task.machine)
+                .ok_or(crate::poc::wait::TARGET_REQUIRED)?;
+            let next = crate::poc::standard_setup::next(
+                task,
+                &target.user,
+                target.elevation != crate::jobs::Elevation::None,
+                self.dispatch
+                    .approved_entries
+                    .get(&task.machine)
+                    .and_then(|entry| entry.declaration.as_ref()),
+            );
+            let change = match next {
+                Ok((call_id, tool)) => {
+                    self.poc_safe(&tool)?;
+                    Change::ProposeFixed { call_id, tool }
+                }
+                Err(why) => Change::Pause(why),
+            };
+            self.poc_change(&task.id, task.revision, change).await
         } else {
             Ok(task.clone())
         }
@@ -2315,6 +2363,7 @@ impl<S: Storage> Store<S> {
                 },
                 options: if renewal { None } else { goal.options.clone() },
                 inputs: if renewal { None } else { goal.inputs.clone() },
+                help: None,
                 machine: exposure.bound_set[0].machine.clone(),
                 approved_plan: None,
                 completed: vec![],
@@ -2612,6 +2661,13 @@ impl<S: Storage> Store<S> {
                             task.pause("step limit reached; raise limits and Resume");
                         } else if task.requests >= task.limits.requests {
                             task.pause("request limit reached; raise limits and Resume");
+                        } else if task
+                            .help
+                            .as_ref()
+                            .is_some_and(|help| task.requests >= help.until)
+                        {
+                            task.help = None;
+                            task.pause("The AI used its replies for this step without finishing. Try the step again, or let the AI look once more.");
                         } else {
                             if task.status == Status::Paused {
                                 // Only an explicit Resume reaches a paused task.
@@ -2695,7 +2751,12 @@ impl<S: Storage> Store<S> {
                     Change::Propose { call_id, tool }
                     | Change::ProposeBlock { call_id, tool, .. }
                     | Change::ProposeDone { call_id, tool, .. }
-                    | Change::ProposeOperator { call_id, tool, .. } => {
+                    | Change::ProposeOperator { call_id, tool, .. }
+                    | Change::ProposeFixed { call_id, tool } => {
+                        let fixed = matches!(change, Change::ProposeFixed { .. });
+                        if fixed != crate::poc::standard_setup::fixed(&task) {
+                            return Err("the standard setup runs only its fixed steps".into());
+                        }
                         if matches!(change, Change::ProposeBlock { .. })
                             && (task.template.as_deref() != Some(crate::poc::template::ID)
                                 || !matches!(tool, Tool::Exec { machine, .. } if machine == &task.machine))
@@ -2722,7 +2783,11 @@ impl<S: Storage> Store<S> {
                                 }
                                 None
                             };
-                        if !task.requesting || task.pending.is_some() || task.proposal.is_some() {
+                        if task.requesting == fixed
+                            || task.verifying
+                            || task.pending.is_some()
+                            || task.proposal.is_some()
+                        {
                             return Err("no current task request".into());
                         }
                         task.requesting = false;
@@ -2736,7 +2801,8 @@ impl<S: Storage> Store<S> {
                         Tool::parse(&wire)?;
                         if call_id.is_empty()
                             || call_id.len() > 256
-                            || call_id.starts_with('$')
+                            || call_id.starts_with('$') != fixed
+                            || (fixed && !call_id.starts_with(crate::poc::standard_setup::PREFIX))
                             || task.completed.iter().any(|(id, _, _)| id == call_id)
                         {
                             return Err("invalid or duplicate task call ID".into());
@@ -2749,7 +2815,22 @@ impl<S: Storage> Store<S> {
                         } else {
                             task.steps += 1;
                             task.active();
-                            if !matches!(tool, Tool::AskOperator { .. })
+                            if task.help.is_some()
+                                && !matches!(tool, Tool::Exec { .. } | Tool::AskOperator { .. })
+                            {
+                                // `done` hands the step back to the fixed steps, which check it.
+                                let outcome = if matches!(tool, Tool::Done { .. }) {
+                                    task.help = None;
+                                    json!({"handed_back":true})
+                                } else {
+                                    json!({"refused":"only exec, ask_operator and done are available for this step"})
+                                };
+                                task.completed.push((
+                                    call_id.clone(),
+                                    tool.clone(),
+                                    crate::goals::untrusted("tool_output", outcome),
+                                ));
+                            } else if !matches!(tool, Tool::AskOperator { .. })
                                 && tool.machine() != task.machine
                             {
                                 task.completed.push((
@@ -2770,6 +2851,9 @@ impl<S: Storage> Store<S> {
                                 _ => Ok(()),
                             };
                                 if let Err(why) = admission {
+                                    if fixed {
+                                        return Err(why);
+                                    }
                                     task.completed.push((
                                         call_id.clone(),
                                         tool.clone(),
@@ -3046,7 +3130,11 @@ impl<S: Storage> Store<S> {
                             return Err("no declaration proposal".into());
                         }
                         task.completed.push((proposal.call_id, proposal.tool, crate::goals::untrusted("tool_output", json!({"rejected":"The operator rejected this declaration. Propose a new declaration."}))));
-                        task.pause("Installation declaration rejected; Resume to request another proposal.");
+                        task.pause(if crate::poc::standard_setup::is_standard(&task) {
+                            "You did not approve what the standard setup needs, so nothing was installed. Resume shows it again."
+                        } else {
+                            "Installation declaration rejected; Resume to request another proposal."
+                        });
                     }
                     Change::SkipReport(why) => {
                         let proposal = task.proposal.take().ok_or("no optional report")?;
@@ -3056,6 +3144,35 @@ impl<S: Storage> Store<S> {
                         }
                         task.reports[index].status = "not run".into();
                         task.reports[index].excerpt = why.clone();
+                        task.active();
+                    }
+                    Change::FixedHelp(on) => {
+                        let findings = task.verifying
+                            && task.pause_reason.as_deref()
+                                == Some(crate::poc::completion::FINDINGS);
+                        if !crate::poc::standard_setup::is_standard(&task)
+                            || task.status != Status::Paused
+                            || task.pending.is_some()
+                            || task.proposal.is_some()
+                            || *on == task.help.is_some()
+                            || (*on
+                                && !findings
+                                && crate::poc::standard_setup::failure(&task).is_none())
+                        {
+                            return Err("There is no failed step to look at.".into());
+                        }
+                        task.requesting = false;
+                        task.malformed = None;
+                        task.help = on.then(|| Help {
+                            from: task.completed.len(),
+                            until: task.requests + crate::poc::standard_setup::HELP_REPLIES,
+                        });
+                        if findings {
+                            task.previous_reads
+                                .push(std::mem::take(&mut task.verification));
+                            task.verifying = false;
+                            task.verdict = None;
+                        }
                         task.active();
                     }
                     Change::RepairFindings => {
@@ -3461,6 +3578,12 @@ impl<S: Storage> Store<S> {
                         ));
                         task.pending = None;
                         task.active();
+                        if crate::poc::standard_setup::fixed(&task)
+                            && !task.verifying
+                            && let Some(why) = crate::poc::standard_setup::failure(&task)
+                        {
+                            task.pause(why);
+                        }
                         if crate::poc::key_renewal::is_renewal(&task) {
                             let call = &task.completed.last().expect("settled command").0;
                             if call == crate::poc::key_renewal::CHECK {

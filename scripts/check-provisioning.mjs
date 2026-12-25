@@ -148,6 +148,7 @@ const setupCommand = devLab ? 'systemctl enable --now demo-harness.service' : lo
 const declaration = structuredClone(minimum);
 if (bundleLab) {
   for (const name of ['hermes', 'openclaw']) declaration.services.push({name,scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
+  for (const port of [8787, 18789]) declaration.listeners.inbound.push({proto:'tcp',port,from:'none'});
 } else if (localJourney) {
   declaration.listeners.inbound.push({proto:'tcp',port:8080,from:'none'});
   declaration.services.push({name:devLab?'demo-harness':'fixture-service',scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});

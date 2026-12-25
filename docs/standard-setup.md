@@ -1,0 +1,53 @@
+# The standard setup
+
+The Standard AI Bundle is set up by fixed steps that Farseed carries, on Ubuntu, Debian and Arch
+Linux. No AI takes part unless a step fails and you ask for it, so it needs no AI connection and
+no AI credit. Written instructions ("Anything else you'd like set up?") make the whole setup the
+AI's work instead.
+
+## What it does
+
+| Step | What it does |
+| --- | --- |
+| Prepare the server | Installs `curl`, `ca-certificates` and `git`, and Node.js 24 when a chosen tool needs it and no Node.js 22.16 or newer is there. On Arch Linux the server's own packages may be brought up to date first. |
+| Install | Runs the tool's official installer, or `npm install`, as the login user, into that user's home. A tool that already answers its version check stays as it is. |
+| Settings | OpenClaw only: `gateway.mode`, `gateway.bind` and `gateway.port`. The earlier file is copied beside itself first and put back if OpenClaw refuses the new one. |
+| Service file | Writes `hermes.service` and `openclaw.service`. An earlier file is copied beside itself first. An enabled service that already does the job stays as it is. |
+| Start | Enables and starts the service and waits until it listens, on this server only: Hermes on port 8787, OpenClaw on port 18789. A gateway left running by hand is stopped first; another program on the port is named and left alone. |
+| Checks | Each tool's own checks. |
+
+The names, paths, ports and sources are data in `src/poc/standard_setup.rs`, beside the scripts;
+the page chooses only which tools. Every step is one recorded job of the ordinary task runner: it
+reports its real exit code, has a time limit, and can be run again, changing only what is missing
+or wrong. A step longer than five minutes is collected by the next one and is never started twice.
+
+You approve once what the setup needs: the two services, their ports, the ports already open on the
+server, and outgoing web and name-lookup connections. A restore point is saved before the first
+step, and rolling back to it works as for every other change.
+
+Delivery is decided by the same checks as for any other work. The steps cannot deliver anything
+by themselves.
+
+## A tool this server cannot run
+
+Antigravity's build needs a processor feature (`pclmulqdq`) that some rented servers do not have.
+The setup reads that before installing it. A tool whose own version check stops for the same kind
+of reason is treated alike. The result says "not supported on this server" with the reason, the
+tool is never counted as working, and the other tools are delivered.
+
+## When a step fails
+
+The setup stops and names the tool, the step and the server's message. Nothing goes on by itself:
+
+- **Try again** runs that step again.
+- **Let the AI look at it** gives the AI that step's name and output, and at most 15 replies. It
+  can run commands and ask you questions, and nothing else. When it says it is done, or the replies
+  are used, Farseed's own step runs again and decides. This needs an AI connection or AI credit.
+
+## Finishing a setup an AI began
+
+An unfinished bundle setup shows **Finish with the standard setup**. It ends the open work session
+and runs the fixed steps for the same tools on the same server. What already works stays. The
+restore point saved before the first setup is used again when it covers the chosen tools; otherwise
+a new one is saved first. Requirements approved earlier stay in force: when they do not name a port
+a chosen tool needs, the setup says so and stops.

@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalPoint, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, taskVerification, toolStates, validBackupStamp} from './recipes.js';
+import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -472,6 +472,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   guidedGate.hidden = true;
   place(id('m7-connection-help'), 'after', guidedGate);
 
+  // The offer to finish an AI's setup with the fixed steps, and the setup being ended for it.
+  const finishCard = document.createElement('section');
+  finishCard.className = 'step';
+  finishCard.setAttribute('aria-label', 'Finish without the AI');
+  finishCard.hidden = true;
+  place(guidedGate, 'after', finishCard);
+  let finishing;
+
   const readyRollbackCard = document.createElement('section');
   readyRollbackCard.id = 'ready-rollback-card';
   readyRollbackCard.className = 'step rollback-card';
@@ -515,10 +523,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   const draftGoal = () => {
     if (!draft || draft.machine !== machine) return undefined;
     if (draft.guided) {
-      return guidedBundleGoal(draft.action, draft.tools.map(tool => tool.id), draft.extra, {restorePoint: draft.restorePoint});
+      return guidedBundleGoal(draft.action, draft.tools.map(tool => tool.id), draft.extra, {restorePoint: draft.restorePoint, standard: standardDraft()});
     }
     return goalText(draft.action, draft.tools, draft.extra);
   };
+  // A guided setup without written instructions is the standard setup: fixed steps, no AI.
+  const standardDraft = () => Boolean(draft?.guided && draft.action === 'bundle' && !draft.extra);
   const requestFor = name => draft?.machine === name && draft.action === 'request' && !work(name).session ? draft.extra : undefined;
   const funded = () => report.credit?.can_start || report.poc_configuration?.key_set;
   const waiting = () => waitingStates.includes(report.lifecycle_state);
@@ -679,7 +689,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   // Work that needs an AI: straight on when one is on; a rented server's path has its own credit
   // step; otherwise the AI gate asks for credit or an own endpoint, then the work goes on.
   function prepareWork() {
-    if (funded() || work(machine).session) go('installing');
+    if (standardDraft() || funded() || work(machine).session) go('installing');
     else if (path === 'rent') go('ai-credit');
     else {
       installAfterAi = machine;
@@ -796,6 +806,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       beginGuidedBundle('bundle');
       return;
     }
+    const unfinished = unfinishedSetup();
+    if (unfinished) draftStandard(guidedGoalTools(unfinished), guidedGoalPoint(unfinished));
     prepareWork();
   });
   id('m4-top-up').addEventListener('click', () => {
@@ -1307,7 +1319,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
               : guidedDraft(machine, 'bundle', selectTools(), custom.value.trim());
           } else if (draft.action === 'bundle' && !draft.guided) draft = guidedDraft(machine, 'bundle', draft.tools, draft.extra);
           chatRequest = undefined;
-          view = funded() ? 'installing' : 'ai-credit';
+          view = standardDraft() || funded() ? 'installing' : 'ai-credit';
         } else {
           catalogueRequested = false;
           view = 'rent-server';
@@ -1335,6 +1347,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       restoringInference = false;
       view = 'installing';
     }
+    finishStandard();
     if (view === 'installing' && workOutcome(machine).task?.verdict?.startsWith('Delivered (')) {
       view = 'ready';
     }
@@ -2232,7 +2245,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const initial = needsInitialGoal();
     const resume = id('m2-continue');
     resume.hidden = !session && !outcome && !initial;
-    resume.textContent = initial ? 'Install the Standard AI Bundle' : session ? 'Open work session' : 'See last result';
+    resume.textContent = initial ? 'Install the Standard AI Bundle' : session ? 'Open work session' : unfinishedSetup() ? 'Finish with the standard setup' : 'See last result';
     id('m4-dashboard-logs').closest('details').hidden = !server && !outcome;
     id('m2-active-work').textContent = session ? 'End the open session before starting a different goal.' : '';
     const endSlot = id('m10-end-session');
@@ -2348,8 +2361,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     guidedCard.hidden = !visibleCard;
     if (!visibleCard) return;
     const selection = getGuided(machine);
-    const mode = initial ? 'bundle' : 'manage';
-    const summary = guidedBundleSummary(selection.ids, {action: mode, proven: provenIds(machine)});
+    // A picked tool that was never proven here is set up by the fixed steps, which leave a working
+    // tool as it is; an upgrade needs every pick to be there.
+    const mode = initial || selection.ids.some(tool => !provenIds(machine).includes(tool)) ? 'bundle' : 'manage';
+    const summary = guidedBundleSummary(selection.ids, {action: mode, proven: provenIds(machine), standard: mode === 'bundle'});
     const shown = JSON.stringify([machine, mode, selection.ids, selection.notice, summary.restorePointSummary, summary.snapshotDisclosure, readable(machine)]);
     if (guidedCard.dataset.shown === shown) return;
     guidedCard.dataset.shown = shown;
@@ -2366,12 +2381,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     renderGuidedSummary(guidedCard, summary).id = 'guided-summary';
     renderGuidedNotice(guidedCard, selection.notice);
     if (initial) return;
-    const startButton = appendText(guidedCard, 'button', 'Start guided upgrade');
+    const startButton = appendText(guidedCard, 'button', mode === 'bundle' ? 'Start the standard setup' : 'Start guided upgrade');
     startButton.id = 'guided-start';
     startButton.type = 'button';
     startButton.className = 'choice guided-start';
     startButton.disabled = !readable(machine);
-    startButton.addEventListener('click', () => beginGuidedBundle('manage'));
+    startButton.addEventListener('click', () => beginGuidedBundle(mode));
   }
 
   // The work screen of a guided draft before its restore point: the picks, what the snapshot
@@ -2388,7 +2403,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     }
     const selection = getGuided(machine);
     const ids = draft.tools.map(tool => tool.id);
-    const summary = guidedBundleSummary(ids, {action: draft.action, proven: provenIds(machine)});
+    const summary = guidedBundleSummary(ids, {action: draft.action, proven: provenIds(machine), standard: standardDraft()});
     const saved = points.get(machine);
     const busy = pointsBusy(machine) || Boolean(saved?.unsettled || saved?.relist) || !readable(machine);
     const shown = JSON.stringify([machine, draft.action, ids, Boolean(draft.consent), selection.notice, summary.snapshotDisclosure, busy]);
@@ -2422,6 +2437,55 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     save.className = 'choice guided-start';
     save.disabled = busy || !draft.consent;
     save.addEventListener('click', saveGuidedPoint);
+  }
+
+  // An open setup that an AI was doing: the fixed steps can finish it on the same server. Its
+  // session ends first, and the restore point saved before it stays the one to roll back to.
+  function renderFinishSetup(session, task) {
+    const ids = guidedGoalTools(session?.goal?.text);
+    const show = view === 'installing' && Boolean(session && task && ids.length && !session.goal.template &&
+      guidedGoalMode(session.goal.text) === 'bundle' && !task.verdict?.startsWith('Delivered ('));
+    finishCard.hidden = !show;
+    if (!show) return;
+    const busy = Boolean(task.pending) || waiting();
+    const shown = JSON.stringify([session.identity, busy]);
+    if (finishCard.dataset.shown === shown) return;
+    finishCard.dataset.shown = shown;
+    finishCard.replaceChildren();
+    appendText(finishCard, 'h2', 'Finish without the AI');
+    appendText(finishCard, 'p', 'Farseed can finish this setup with its own fixed steps. It keeps what already works, adds what is missing, and needs no AI credit. This ends the open work session first; the server keeps running.');
+    if (session.goal.text.includes('\n\nAdditional instructions: ')) appendText(finishCard, 'p', 'Your written instructions are not part of the fixed steps. Ask the AI for them afterwards.');
+    if (busy) appendText(finishCard, 'p', 'Wait until the running command has a result.').className = 'hint';
+    const button = appendText(finishCard, 'button', 'Finish with the standard setup');
+    button.type = 'button';
+    button.id = 'finish-standard';
+    button.disabled = busy;
+    button.addEventListener('click', () => {
+      button.disabled = true;
+      finishing = {machine, session: session.identity, ids, point: guidedGoalPoint(session.goal.text)};
+      endSession(session.identity);
+    });
+  }
+  // The session ended: the same tools, under the same restore point when this phone still lists it
+  // as verified and it covers them all. Otherwise a new one is saved first, as for every setup.
+  function finishStandard() {
+    if (!finishing || finishing.machine !== machine || work(machine).session) return;
+    const {ids, point} = finishing;
+    finishing = undefined;
+    draftStandard(ids, point);
+    view = 'installing';
+  }
+  function draftStandard(ids, point) {
+    startAttempt = undefined;
+    draft = guidedDraft(machine, 'bundle', ids);
+    const saved = (points.get(machine)?.points ?? []).find(item => item.name === point && item.verified);
+    if (saved && ids.every(tool => saved.tools?.includes(tool))) draft = {...draft, restorePoint: {name: saved.name, created_utc: saved.created_utc}};
+  }
+  // The goal of a bundle setup that ended without a delivery and has no open session, or undefined.
+  function unfinishedSetup() {
+    const {session, task} = work(machine);
+    return !session && task && !task.verdict?.startsWith('Delivered (') && guidedGoalTools(task.goal).length &&
+      guidedGoalMode(task.goal) === 'bundle' ? task.goal : undefined;
   }
 
   function renderRollbackSlot(slot, server, session, task) {
@@ -2803,7 +2867,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       backup: 'Back up settings', restore: 'Restore settings',
     })[action] ?? 'Setting up your server';
     const inferenceReady = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
-    id('m4-restore-inference').hidden = !session || inferenceReady;
+    const fixed = latest?.standard_setup && latest.standard_setup.help === null;
+    id('m4-restore-inference').hidden = !session || inferenceReady || Boolean(fixed);
+    renderFinishSetup(session, latest);
     id('m2-plan-approvals').textContent = machine ?? '';
     // A request from the chat is shown in its own editable box below.
     id('m2-plan-goal').hidden = !goal || (!session && requestFor(machine) !== undefined);
@@ -2841,6 +2907,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (view === 'ready') {
       verified.replaceChildren();
       for (const tool of provenTools(latest ? [latest] : [], checksPassed)) pill(appendText(verified, 'li', ''), tool.name, 'ok');
+      for (const tool of unsupportedTools(latest)) {
+        const item = appendText(verified, 'li', '');
+        item.dataset.unsupportedTool = tool.id;
+        pill(appendText(item, 'span', ''), `${tool.name}: not supported on this server`, 'warn');
+        appendText(item, 'p', unsupportedText(tool)).className = 'hint';
+      }
     }
     renderRollbackSlot(readyRollbackCard, view === 'ready' ? server : undefined, session, latest);
     const controls = id('m2-task-controls');
@@ -3047,7 +3119,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     renderSwitcher(screen);
     renderApproval();
     if (screen === 'home') renderDevices();
-    const steps = path === 'rent' ? rentSteps : pairSteps;
+    // The standard setup skips the credit step.
+    const steps = path === 'rent' ? rentSteps.filter(name => name !== 'ai-credit' || !standardDraft() || screen === name) : pairSteps;
     const step = steps.indexOf(screen) + 1;
     id('m4-step').textContent = step ? `Step ${step} of ${steps.length}` : '';
     const meter = id('m4-wizard-progress');
@@ -3167,6 +3240,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       // The next report updates the screen without rebuilding the start inputs mid-submit.
       view = 'installing';
     },
+    // The tools of a standard setup about to start on this server, or undefined.
+    standardFor: name => draft?.machine === name && standardDraft() && !work(name).session
+      ? standardOptions(draft.tools.map(tool => tool.id)) : undefined,
     addCredit(name, goOn) {
       if (!ready || name !== machine) return;
       creditWait = {goOn};

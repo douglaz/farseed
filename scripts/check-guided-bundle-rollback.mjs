@@ -1872,9 +1872,9 @@ const pageControls = {
     guard('saved point, Start shown');
     start.click();
     const started = startRequest();
-    const at = ['Step 1 (Pre-change restore point):', 'Step 2 (Install and configure):', 'Step 3 (Verify checks and services):']
+    const at = ['Step 1 (Pre-change restore point):', 'Step 2 (Fixed steps):', 'Step 3 (Verify checks and services):']
       .map(text => started?.goal?.indexOf(text) ?? -1);
-    check(started?.machine === 'box-a' && at[0] > 0 && at[1] > at[0] && at[2] > at[1] &&
+    check(started?.machine === 'box-a' && started.template === 'standard-bundle@1' && JSON.stringify(started.options) === '{"hermes":true,"codex":true}' && at[0] > 0 && at[1] > at[0] && at[2] > at[1] &&
       started.goal.includes(`Verified restore point ${point.name}`) && started.goal.includes('Hermes, Codex'),
       `Start posts the guided goal: ${String(started?.goal).slice(0, 300)}`);
     const live = {identity: 's-flow', session_state: 'active', bound_set: ['box-a'], goal: {text: started.goal}};

@@ -7,6 +7,10 @@ what an earlier 1.x build wrote.
 
 ### Added
 
+- The Standard AI Bundle is set up by fixed steps that Farseed carries, on Ubuntu, Debian and Arch
+  Linux, with no AI and no AI credit. A failed step names itself and offers another try or bounded
+  help from the AI, a tool the server cannot run is named on the result, and a setup an AI left
+  unfinished can be finished on the same server (`docs/standard-setup.md`).
 - Paid relay cluster profile with node-verified LND gRPC, a sales switch, IPv4 and
   destination-port policy, trusted PROXY v2 sources, bounded traffic, certificate rotation,
   private readiness, local pass revocation and blocking, and consistent ledger copies.
@@ -18,7 +22,8 @@ what an earlier 1.x build wrote.
 ### Fixed
 
 - Work that stopped because the AI credit ran out has **Add AI credit** as its main button and goes on
-  after the payment. The 1 USD limit of a session's AI key is named, with **New key** beside it.
+  after the payment. The 1 USD limit of a session's AI key is named, with **New key** beside it. The
+  estimate of a setup's cost, which did not hold, is gone.
 - Paid relay checkout and status checks can proceed while reconciliation looks up
   other invoices. An interrupted checkout can retry with the same key until a
   verified quote is saved. Missing invoices and conflicting cancellation replies

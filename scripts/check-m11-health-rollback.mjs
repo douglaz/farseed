@@ -364,7 +364,7 @@ await withBundleLab('m11-rollback', async lab => {
   }
   await toHome();
   const installed = await spend();
-  assert.ok(requests > 0 && installed.requests > 0 && installed.tasks === 3, JSON.stringify({requests, installed}));
+  assert.ok(requests === 0 && installed.requests === 0 && installed.tasks === 3, JSON.stringify({requests, installed}));
 
   // Each install first saved its required restore point, which covers every tool it was to install.
   const before = {};
@@ -512,9 +512,9 @@ await withBundleLab('m11-rollback', async lab => {
   pass('a connection cut mid-rollback converged on Rolled back · verified from the recorded job, with the step sent once');
 
   const final = await lab.finish();
-  assert.equal(final.model_requests, requests + lab.keyTests(), 'every model request belongs to the three bundle installs or the key test');
+  assert.equal(final.model_requests, lab.keyTests(), 'every model request belongs to the key test');
   await relay.stop();
-  pass(`restore points, rollback, undo and pruning asked the model nothing (${final.model_requests} requests, all from the installs and the key test) and cost 0 sat`);
+  pass(`restore points, rollback, undo and pruning asked the model nothing (${final.model_requests} requests, all from the key test) and cost 0 sat`);
 });
 
 await checkTeardowns(import.meta.url);

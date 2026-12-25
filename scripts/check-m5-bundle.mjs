@@ -46,8 +46,9 @@ await withBundleLab('m5-bundle', async lab => {
   await startUntil('machine-a', `(${taskFor('machine-a', install)})?.status === 'complete'`, 'The bundle install did not complete');
   const installed = await page.evaluate(taskFor('machine-a', install));
   assert.equal(installed.verdict, delivered, installed.pause_reason);
+  assert.equal(installed.requests, 0, 'the standard setup asks the AI for nothing');
   for (const command of ['hermes', 'openclaw', 'claude', 'codex', 'agy']) {
-    assert.match(inside([command, '--version']), /offline lab probe/);
+    assert.match(inside(['su', '-', 'farseed', '-c', `${command} --version`]), /offline lab probe/);
   }
   for (const service of ['hermes', 'openclaw']) assert.equal(inside(['systemctl', 'is-active', `${service}.service`]), 'active');
   await page.screen('ready');

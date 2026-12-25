@@ -5,6 +5,7 @@ action=${1:-}
 shift
 # gateway-run reads the unit at every start, so there is nothing to reload.
 if [[ $action == daemon-reload && $# == 0 ]]; then exit 0; fi
+if [[ $action == show && $* == '-p NeedDaemonReload --value '* ]]; then echo no; exit 0; fi
 # The units whose last start failed, one per row as systemd lists them.
 if [[ $action == --failed ]]; then
     [[ $# == 0 || $* == --no-legend ]] || { echo "unsupported arguments: $*" >&2; exit 2; }
@@ -14,9 +15,11 @@ if [[ $action == --failed ]]; then
     exit 0
 fi
 now=false
+quiet=false
 for word in "$@"; do
     case "$word" in
         --now) now=true ;;
+        --quiet) quiet=true ;;
         --) ;;
         demo-harness|demo-harness.service|hermes|hermes.service|openclaw|openclaw.service) name=${word%.service} ;;
         *) echo "unsupported service argument: $word" >&2; exit 2 ;;
@@ -27,6 +30,7 @@ if [[ ! ${name:-} ]]; then
     exit 2
 fi
 unit=/etc/sv/$name
+if "$quiet"; then exec > /dev/null; fi
 
 # One line per state change, as journalctl prints them. A caller that cannot write the log
 # still gets its answer.
@@ -59,6 +63,8 @@ case "$action" in
     start) bring_up start ;;
     stop) bring_down ;;
     restart) bring_up restart ;;
+    try-restart) if sv status "$unit" | grep -q '^run:'; then bring_up restart; fi ;;
+    reset-failed) rm -f -- "/run/dev-lab/failed/$name" ;;
     enable)
         rm -f -- "$unit/down"
         if "$now"; then bring_up start; fi

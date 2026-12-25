@@ -10,6 +10,9 @@ It also takes and restores the settings backups of the page's backup and restore
 each tool's settings under ~/.farseed/backups/YYYYMMDDTHHMMSSZ, for the login user only. A restore
 first copies the settings it replaces beside them, as YYYYMMDDTHHMMSSZ-before-restore.
 Usage: farseed-lab-install --backup | --backups | --restore NAME|latest [TOOL...]
+
+`--official TOOL`, run as the login user, leaves what the tool's own installer leaves: the command
+in ~/.local/bin and, except for an npm tool, its first settings.
 """
 
 import argparse
@@ -43,7 +46,7 @@ STAMP = '%Y%m%dT%H%M%SZ'
 UNDO = '-before-restore'
 FIRST_RUN = {
     'hermes': 'model: farseed-lab\n',
-    'openclaw': json.dumps({'gateway': {**GATEWAY, 'port': 18789}}) + '\n',
+    'openclaw': json.dumps({'gateway': GATEWAY}) + '\n',
     'claude-code': '{}\n', 'codex': '# offline lab\n', 'antigravity': '{}\n',
 }
 
@@ -126,7 +129,8 @@ class Tool:
         self.name, self.command = name, COMMANDS[name]
         home = probe.HOME
         npm = ROOT / ('usr/bin' if system == 'arch' else 'usr/local/bin')
-        self.binary = (npm if name in NPM else home / '.local/bin') / self.command
+        own = home / '.local/bin' / self.command
+        self.binary = own if name not in NPM or own.exists() else npm / self.command
         self.link = None if name in NPM else ROOT / 'usr/local/bin' / self.command
         self.shell_profile = home / ('.bash_profile' if system == 'arch' else '.profile')
         self.config = probe.TOOLS[self.command][2]
@@ -152,7 +156,7 @@ class Tool:
 
     def unit_text(self):
         wanted = f'ExecStart={self.binary} gateway run'
-        if self.unit.exists() and wanted in self.unit.read_text().splitlines():
+        if self.unit.exists() and any(line.startswith(wanted) for line in self.unit.read_text().splitlines()):
             return self.unit.read_text()
         return (f'[Unit]\nDescription={self.command} gateway\nAfter=network-online.target\n\n[Service]\nUser=farseed\n'
                 f'{wanted}\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n')
@@ -203,6 +207,13 @@ class Tool:
         as_login('exec "$1" --version', self.binary)
         if self.unit:
             self.activate()
+
+    def official(self):
+        put(probe.HOME / '.local/bin' / self.command, (LAB / 'probe').read_text(), 'farseed', 0o755)
+        if self.name not in NPM and not self.config.exists():
+            put(self.config, FIRST_RUN[self.name], 'farseed', 0o600)
+        if self.name == 'hermes':
+            put(probe.HOME / '.hermes/hermes-agent/.hermes-bootstrap-complete', '', 'farseed', 0o644)
 
     def repair(self):
         """Fix only what is broken, from the newest valid backup when the settings are."""
@@ -300,6 +311,7 @@ def main(arguments):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--repair', action='store_true', help='fix only the broken parts of each tool')
     mode.add_argument('--reject-update', choices=('config', 'unit'), help='simulate an update that must be rolled back')
+    mode.add_argument('--official', action='store_true', help='leave what each tool\'s own installer leaves')
     mode.add_argument('--backup', action='store_true', help='copy every tool\'s settings into a new timestamped backup')
     mode.add_argument('--backups', action='store_true', help='list the settings backups, oldest first')
     mode.add_argument('--restore', metavar='NAME', help='restore settings from the backup NAME, or the newest with "latest"')
@@ -316,6 +328,10 @@ def main(arguments):
         return restore_backup(args.restore, args.tools, system)
     if not args.tools:
         parser.error('name at least one tool')
+    if args.official:
+        for name in args.tools:
+            Tool(name, system).official()
+        return 0
     prerequisites(system, args.tools)
     failed = 0
     for name in args.tools:

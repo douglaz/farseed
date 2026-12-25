@@ -884,6 +884,20 @@ impl Manifest {
     }
 }
 
+/// The login user `U`, that user's home `H`, and `au`, which runs a command as that user. The
+/// standard setup's fixed steps start with the same lines.
+pub(crate) const LOGIN: &str = r#"U=${SUDO_USER:-$(id -un)}
+H=$(getent passwd "$U" | cut -d: -f6)
+case $H in /*) H=$(cd "$H" 2>/dev/null && pwd -P) ;; *) H= ;; esac
+O=
+if [ "$(id -un)" = "$U" ]; then
+au() { env HOME="$H" PATH="$H/.local/bin:$PATH" "$@" </dev/null; }
+else
+O=$(id -u "$U"):$(id -g "$U")
+au() { sudo -n -u "$U" -H env PATH="$H/.local/bin:$PATH" "$@" </dev/null; }
+fi
+"#;
+
 // The shell text. It is sent with every step, so it is terse: one- and two-letter names, no
 // comments. `H` is the login user's home, `B` the restore-point directory, `au` runs a command as
 // the login user, and `list` prints the listing every step ends with. Each output line is a
@@ -895,19 +909,9 @@ umask 077
 S=@STEP@
 echo "rp $S"
 fin() { echo "end $S"; exit 0; }
-U=${SUDO_USER:-$(id -un)}
-H=$(getent passwd "$U" | cut -d: -f6)
-case $H in /*) H=$(cd "$H" 2>/dev/null && pwd -P) ;; *) H= ;; esac
-[ -n "$H" ] || { echo refused home; fin; }
+@LOGIN@[ -n "$H" ] || { echo refused home; fin; }
 B=$H/.farseed/restore-points
 if [ -L "$H/.farseed" ] || [ -L "$B" ]; then echo refused notpermitted; fin; fi
-O=
-if [ "$(id -un)" = "$U" ]; then
-au() { env HOME="$H" PATH="$H/.local/bin:$PATH" "$@" </dev/null; }
-else
-O=$(id -u "$U"):$(id -g "$U")
-au() { sudo -n -u "$U" -H env PATH="$H/.local/bin:$PATH" "$@" </dev/null; }
-fi
 own() { [ -z "$O" ] || chown -hR "$O" "$@"; }
 num() { case $1 in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 free() { num "$(df -P -k "$1" 2>/dev/null | tail -n 1 | tr -s ' ' | cut -d' ' -f4)"; }
@@ -1308,6 +1312,7 @@ fin
 
 fn prelude(step: &str) -> String {
     PRELUDE
+        .replace("@LOGIN@", LOGIN)
         .replace("@STEP@", step)
         .replace("@FORMAT@", FORMAT)
         .replace("@LISTED@", &LISTED.to_string())
