@@ -22,16 +22,21 @@ what an earlier 1.x build wrote.
 ### Fixed
 
 - Renting a first server on a phone: with the keyboard open the buttons stay above it, so the first
-  press counts. **Order server** says at once that the order is being placed and takes one press. On
-  return from paying for a relay pass the page asks the relay again by itself, confirms the payment in
-  words, and says that the relay may be offline only after those checks. A server on a paid pass is no
-  longer told to enroll a key. Work that waits only for an approval is not called paused, a normal
-  wait after paying is no error, and a missing size is named.
-- The command list shows a useful part of each command on one line, without values that could be a
-  secret. The credit screen reads the balance when it opens, and all screens estimate with one price.
-- A gateway that does not start is no longer blamed on another gateway without proof, and a login
-  user's own unit of the same name no longer counts as the service. When the connection goes right
-  after **Save**, the window stays and follows that save.
+  press counts. **Order server** says at once that the order is being placed. It, **Create the server**
+  and **Get Lightning invoice** take one press until the answer comes; when none comes for a minute,
+  the page reads the saved order again and then gives the button back. On return from paying for a
+  relay pass the page asks the relay again by itself, with **Order server** off until that check ends,
+  confirms the payment in words, and says that the relay may be offline only after those checks. A
+  server on a paid pass is no longer told to enroll a key. Work that waits only for an approval is not
+  called paused, a normal wait after paying is no error, and a missing size is named.
+- The command list shows one line for each command, with only what is known to be harmless: common
+  programs, their subcommands, the tools, services and packages of the setup, and well-known folders.
+  Everything else reads "…"; the full text stays under **Details**. The credit screen reads the balance
+  when it opens, and all screens estimate with one price.
+- A gateway that does not become ready on its port is no longer blamed on another gateway without
+  proof, and a login user's own unit of the same name no longer counts as the service. When the
+  connection goes right after **Save**, the window says why, follows that save and can be closed; a
+  changed host key ends it with what to do.
 - Work that stopped because the AI credit ran out has **Add AI credit** as its main button and goes on
   after the payment. The 1 USD limit of a session's AI key is named, with **New key** beside it. The
   estimate of a setup's cost, which did not hold, is gone.

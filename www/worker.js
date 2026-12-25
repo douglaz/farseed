@@ -819,7 +819,9 @@ onmessage = async ({ data: envelope }) => {
   }
   else if (data.provider_request && typeof data.provider_request === 'object') {
     try {
-      const value = JSON.parse(await provider_request(JSON.stringify(data.provider_request)));
+      // "read" only reports the saved purchase again; the page waits for the answer to `request`.
+      const {request, ...ask} = data.provider_request;
+      const value = JSON.parse(ask.action === 'read' ? await open() : await provider_request(JSON.stringify(ask)));
       if (data.provider_request.action === 'select' && !value.error) value.provider_selection_reviewed = true;
       report = JSON.stringify(value);
     } finally { delete data.provider_request.email; }
@@ -936,6 +938,7 @@ onmessage = async ({ data: envelope }) => {
     // Prerequisite changes wake interrupted work; task controls retain their explicit workflow.
     if (data && (data.unlock instanceof Uint8Array || (data.poc_configure && !emptyPocSubmission) || (data.credit_request && data.credit_request.action !== 'revoke_leftover') || data.lifecycle === 'resume' ||
         Object.keys(data).some(name => name.startsWith('seed_backup_')))) wake_tasks();
+    if (data?.provider_request?.request && !retirementRequested) postMessage({provider_reply: data.provider_request.request});
     // Posted last and not awaited, so it orders after every original step of this request.
     if (unlockMarksDone) publish_unlock_worker_timings(unlockMarks.unlock_call_ms, unlockMarks.worker_json_ms).catch(() => {});
   }

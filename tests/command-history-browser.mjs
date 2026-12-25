@@ -62,7 +62,7 @@ export async function commandHistoryProof({evaluate, invoke, wait, click, messag
   check(await evaluate(`(()=>{const r=commandReplies.events[1].data;const page=r.delivery_details;return page.page_size===3 &&
     page.byte_limit===81920 && page.value.length===page.page_size &&
     new TextEncoder().encode(JSON.stringify(r)).length <= page.byte_limit &&
-    ${includes('Command: fixture command 7')} && ${includes('Hex and record details')} &&
+    ${includes('Command: command …')} && ${includes('Hex and record details')} &&
     page.value[0].command===${JSON.stringify(commandHex(7))} && ${includes(commandHex(7))};})()`),
     'the producer supplies the call and byte limits and the page renders the newest commands');
 

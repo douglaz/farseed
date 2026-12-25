@@ -2004,8 +2004,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       if (pointResults.get(name)?.[0] === '') pointResults.delete(name);
       const point = running ? running.kind === 'restore' && running.name : asked.kind === 'recover' && open;
       // The server is still copying, or did not say: the window stays and follows this save until it ends.
-      if (running?.kind === 'snapshot' && ['running', 'waiting'].includes(data.settled)) {
-        approval = {...approval, slow: running.slow === 'running' ? running.slow : data.settled};
+      // With another host key it cannot be followed: that ends it, with the reason, and is asked about seldom.
+      if (data.host_key) settleEvery = 240000;
+      if (running?.kind === 'snapshot' && ['running', 'waiting'].includes(data.settled) && !data.host_key) {
+        approval = {...approval, slow: running.slow === 'running' ? running.slow : data.settled,
+          why: data.settled === 'waiting' && typeof data.error === 'string' && data.error.length < 240 ? data.error : undefined};
         settleEvery = 15000;
       } else if (point) settleRollback(name, data, point, running);
       else settlePoints(name, data, running);
@@ -2081,12 +2084,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     else render();
   });
   id('m11-approve-no').addEventListener('click', () => {
-    if (approval?.state === 'running' && !approval.slow) return;
+    if (approval?.state === 'running' && approval.kind !== 'snapshot') return;
     closeApproval();
     render();
   });
   approveDialog.addEventListener('cancel', event => {
-    if (approval?.state === 'running' && !approval.slow) event.preventDefault();
+    if (approval?.state === 'running' && approval.kind !== 'snapshot') event.preventDefault();
     else approval = undefined;
   });
 
@@ -2725,8 +2728,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     id('m11-approve-state').textContent = state === 'ready' && offline ? 'A rollback needs a connection because the server may change before you reconnect.'
       : state === 'preview' ? 'Preparing the step…'
       : state === 'ready' ? `${mandatoryRestore ? 'This copy stays on this server and can include sign-in tokens, API keys and .env files kept in these folders. Rolling back to it later puts the covered settings and units back; it does not uninstall tools that were new. ' : then ? 'If the next change goes wrong, one tap brings this state back. ' : ''}Free: no AI request and no sats.`
-      : state === 'running' ? (kind === 'snapshot' ? (approval.slow === 'waiting' ? 'The connection was lost. The save may still be running on the server; this page checks until it knows. You can close this window.'
-        : approval.slow ? 'Still saving on the server. A large copy takes longer; this page waits for its end.' : 'Saving on the server… A tool with much data can take a few minutes.') : kind === 'restore' ? 'Rolling back on the server. This can take a minute…' : 'Deleting on the server…')
+      : state === 'running' ? (kind === 'snapshot' ? (approval.slow === 'waiting' ? `${approval.why ?? 'The connection was lost.'} The save may still be running on the server; this page checks until it knows. You can close this window.`
+        : approval.slow ? `Still saving on the server. A large copy takes longer; this page waits for its end.${approval.why ? ` Last check: ${approval.why}` : ''}` : 'Saving on the server… A tool with much data can take a few minutes.') : kind === 'restore' ? 'Rolling back on the server. This can take a minute…' : 'Deleting on the server…')
       : approval.error ?? '';
     const yes = id('m11-approve-yes');
     yes.textContent = kind === 'snapshot' ? (then || mandatoryRestore ? 'Save and continue' : 'Save restore point')
@@ -2737,8 +2740,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     skip.hidden = !then || Boolean(mandatoryRestore);
     skip.disabled = state === 'running';
     const no = id('m11-approve-no');
-    no.textContent = state === 'failed' || approval.slow ? 'Close' : 'Cancel';
-    no.disabled = state === 'running' && !approval.slow;
+    no.textContent = state === 'failed' || (state === 'running' && kind === 'snapshot') ? 'Close' : 'Cancel';
+    no.disabled = state === 'running' && kind !== 'snapshot';
   }
 
   // The server named in the header opens a list of the others: one tap to switch.

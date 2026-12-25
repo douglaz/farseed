@@ -300,6 +300,7 @@
 </details>
 <p id="tau-pass-hold" role="status" hidden>Ordering waits until the relay records the last server and reports a free slot.</p>
 <p id="tau-provider-ordering" class="step" role="status" hidden>Your order is on its way to the provider. This can take half a minute. You pay nothing until you pay the invoice yourself.</p>
+<p id="tau-provider-unanswered" class="step" role="status" hidden>No answer came for a minute, so your saved order was read again: it has not changed, and you can press again.</p>
 <div class="sticky-cta"><button id="tau-provider-order" class="primary" type="submit">Order server</button></div>
 </form>
 </div>
@@ -331,6 +332,7 @@
 </div>
 <button id="tau-provider-close" type="button" hidden>Close purchase</button>
 <button id="tau-provider-check-readiness" type="button" hidden>Check server status</button>
+<p id="tau-provider-unanswered-pay" class="step" role="status" hidden>No answer came for a minute, so your saved order was read again: it has not changed, and you can press again.</p>
 <div class="sticky-cta">
 <button id="tau-provider-resume" type="button" hidden>Create the server</button>
 <button id="tau-provider-invoice" type="button" hidden>Get Lightning invoice</button>

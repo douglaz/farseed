@@ -25,7 +25,11 @@ const older = {name: '20261221T120000Z-01d01d01', created_utc: '2026-12-21T12:00
   verified: true, before_rollback: false};
 const safety = {name: '20261223T020000Z-5afe5afe', created_utc: '2026-12-23T02:00:00Z', tools: point.tools, bytes: 40960,
   verified: true, before_rollback: true};
+// The worker's own words and mark for a changed host key, from the module that sends them.
+const steps = await readFile(new URL('../src/poc/rollback.rs', import.meta.url), 'utf8');
+assert.match(steps, /"error": why, "host_key": why == HOST_KEY_LATER/);
 const fixtures = {
+  hostKeyLater: steps.match(/const HOST_KEY_LATER: &str = "([^"]+)"/)[1],
   point, newer, older, safety, delivered,
   vaultViews: process.env.ROLLBACK_VIEWS && JSON.parse(await readFile(process.env.ROLLBACK_VIEWS, 'utf8')),
   hermesGoal: live.guidedBundleGoal('bundle', ['hermes'], '', {restorePoint: point}),
@@ -925,15 +929,41 @@ const pageControls = {
     q('#guided-save').click();
     answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: point.name}});
     q('#m11-approve-yes').click();
+    check(q('#m11-approve-no').textContent === 'Close' && !q('#m11-approve-no').disabled, 'the window can be closed from the start');
     health();
     answer(ask('run'), {settled: 'waiting', error: 'The server did not answer.', view: points([], {unsettled: 'Save a point.'})});
     const text = q('#m11-approve-state').textContent;
-    check(q('#m11-approve').open && text.startsWith('The connection was lost.'), `a lost answer reads as the end: ${text}`);
+    check(q('#m11-approve').open && text.startsWith('The server did not answer. The save may still be running'), `the reason of the answer is shown: ${text}`);
     check(q('#m11-approve-no').textContent === 'Close' && !q('#m11-approve-no').disabled, 'the window can be closed');
     tick(16000);
     health();
     answer(ask('recover'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3}, view: points([point])});
     check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'setup goes on with the save that was followed');
+  },
+  // The server answers with another host key while a save is followed: the window says so and stops.
+  'save-host-key'(kit) {
+    const {q, check, base, openServer, points, ask, asks, answer, health, tick, visible} = kit;
+    const {point} = fixtures;
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    q('#guided-save').click();
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: point.name}});
+    q('#m11-approve-yes').click();
+    health();
+    const open = () => points([], {unsettled: 'Save a point.'});
+    answer(ask('run'), {settled: 'running', view: open()});
+    tick(16000);
+    health();
+    const error = fixtures.hostKeyLater;
+    answer(ask('recover'), {settled: 'waiting', error, host_key: true, view: open()});
+    check(q('#m11-approve').open && q('#m11-approve-state').textContent === error && !visible(q('#m11-approve-yes')), `the changed key is told: ${q('#m11-approve-state').textContent}`);
+    const before = asks('recover').length;
+    tick(16000);
+    health();
+    check(asks('recover').length === before, 'the save is no longer followed');
+    q('#m11-approve-no').click();
+    check(!q('#m11-approve').open, 'the window closes');
   },
   // The point is gone in a newer view than the saved reply: setup asks for another save.
   'late-save-gone'(kit) {

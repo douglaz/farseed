@@ -141,6 +141,9 @@ async fn publication(
             if let Some(error) = safe.get("credit_error") {
                 current["credit_error"] = error.clone();
             }
+            if safe["credit_checked"] == true {
+                current["credit_checked"] = true.into();
+            }
             if let Some(error) = safe.get("error") {
                 current["error"] = error.clone();
             }

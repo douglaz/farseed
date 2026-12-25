@@ -252,7 +252,7 @@ const scenarios = {
   },
 
   // The first rental from the size to the paid invoice, with the relay pass bought on the way.
-  firstRental({typedEntry, q, send, order, expect, check, tap, message, posted, visible}) {
+  async firstRental({typedEntry, q, send, order, expect, check, tap, message, posted, visible}) {
     const relay = 'wss://relay.example/', {report, selection, review} = order();
     const step = () => q('#tau-step-machine-status').textContent;
     const orders = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'approve');
@@ -281,23 +281,32 @@ const scenarios = {
     answer({status: 'none', terms});
     tap('#tau-pass-buy');
     answer({status: 'pending', invoice: 'lnbc1fixture', terms});
-    const pass = q('#tau-pass-text');
+    const pass = q('#tau-pass-text'), button = q('#tau-provider-order');
+    const waits = label => check(button.disabled && button.textContent === 'Checking the relay…', `${label}: Order server waits for the check of the relay: ${button.textContent}`);
+    check(!button.disabled && button.textContent === 'Order server', 'an unpaid pass does not stop the button');
     const show = hidden => { Object.defineProperty(document, 'hidden', {configurable: true, value: hidden}); document.dispatchEvent(new Event('visibilitychange')); };
     show(true);
     const asked = passes().length;
     show(false);
     check(passes().length === asked, 'nothing is asked before the worker reports: it would drop the question');
+    waits('on return');
     send(review);
     check(passes().length > asked && pass.textContent.startsWith('Checking whether the relay has your payment'), `the return checks the payment: ${pass.textContent}`);
     answer({status: 'unavailable'});
     check(!/offline/.test(pass.textContent), 'one unanswered check blames nobody');
-    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    waits('after one unanswered check');
+    // The page asks again by itself, for the invoice that was open before.
+    for (let tries = 0, before = passes().length; passes().length === before; tries++) {
+      check(tries < 100, 'the relay is asked again');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    waits('while the relay is asked again');
     answer({status: 'active', remaining: 3, expires: Date.now() / 1000 + 30 * 86400});
-    check(pass.textContent.includes('Your relay pass is paid and active'), `the paid pass is confirmed in words: ${pass.textContent}`);
+    check(pass.textContent.startsWith('Payment received. Your relay pass is paid and active'), `the paid pass is confirmed in words: ${pass.textContent}`);
+    check(!button.disabled && button.textContent === 'Order server', 'the button comes back by itself');
 
     q('#tau-provider-machine').value = 'rented-a';
     for (const box of ['#tau-provider-approve-charge', '#tau-provider-approve-access']) q(box).checked = true;
-    const button = q('#tau-provider-order');
     tap(button);
     check(button.disabled && button.textContent === 'Placing your order…' && visible(q('#tau-provider-ordering')), 'the order shows at once that it is being placed');
     button.click();
@@ -314,6 +323,56 @@ const scenarios = {
     check(progress().includes('Your relay pass covers this server') && !/relay operator to enroll/.test(progress()), 'an active pass asks for no enrolled key');
     send({...report, procurement: {...paid, relay: 'wss://own.example/'}});
     check(/relay operator to enroll/.test(progress()), 'a relay that needs its key keeps the text');
+  },
+
+  // One rule for the three order buttons: off until the answer to that request, an error, a changed
+  // purchase, or a minute after which the saved purchase is read again.
+  orderButtons({q, send, order, openReview, expect, check, tap, message, posted, visible}) {
+    const limits = [], later = window.setTimeout;
+    window.setTimeout = (run, ms, ...rest) => ms === 60000 ? limits.push(run) : later(run, ms, ...rest);
+    openReview();
+    for (const box of ['charge', 'access']) q('#tau-provider-approve-' + box).checked = true;
+    // A redraw carries the saved purchase, not the sizes again.
+    const {report: {provider_catalogue: sizes, ...report}, review: {provider_catalogue: same, ...review}} = order();
+    const saved = {...review.procurement, machine: 'rented-a', relay: 'wss://relay.example/'};
+    const billing = {terms: {amount: 100000, tax: 0, processing_fee: 0, currency: 'BTC', time: 2592000}};
+    const at = procurement => ({...report, procurement});
+    for (const [selector, action, shown, line] of [
+      ['#tau-provider-order', 'approve', review, '#tau-provider-unanswered'],
+      ['#tau-provider-resume', 'resume', at({...saved, phase: 'approved'}), '#tau-provider-unanswered-pay'],
+      ['#tau-provider-invoice', 'initial_invoice', at({...saved, phase: 'initial_invoice', vm_id: 7, billing}), '#tau-provider-unanswered-pay'],
+    ]) {
+      const button = q(selector);
+      const sent = kind => posted().map(item => item.request?.provider_request).filter(item => item?.action === kind);
+      const off = label => check(button.disabled, `${action}: off ${label}`);
+      const press = label => { check(visible(button) && !button.disabled, `${action}: on ${label}`); button.click(); off('from the press'); };
+      send(shown);
+      press('at first');
+      send(shown);
+      off('through a redraw while the request runs');
+      message({provider_reply: sent(action).at(-1).request});
+      press('after the answer');
+      send({...shown, error: 'The provider refused.', page_error_step: 'machine'});
+      send(shown);
+      press('after an error');
+      const reads = sent('read').length, count = sent(action).length;
+      check(limits.length > 0, `${action}: a lost answer has a limit`);
+      limits.at(-1)();
+      check(sent('read').length === reads + 1 && !visible(q(line)), `${action}: the saved purchase is read again first`);
+      off('until it is read');
+      send(shown);
+      off('until that read is answered');
+      message({provider_reply: sent('read').at(-1).request});
+      check(visible(q(line)) && q(line).textContent.includes('read again'), `${action}: the button returns with a sentence`);
+      expect(action === 'approve' ? 'rent-confirm' : 'rent-pay', `${action}: no answer`);
+      check(sent(action).length === count, `${action}: nothing is sent twice by itself`);
+      press('after the saved purchase was read');
+      check(!visible(q(line)), `${action}: a new press clears the sentence`);
+      message({provider_reply: sent(action).at(-2).request});
+      off('when an earlier request is answered late');
+      send(at({...saved, phase: 'registered'}));
+      check(!q('#tau-provider-resume').disabled, `${action}: a changed purchase ends the wait`);
+    }
   },
 
   // What the user asks in the chat becomes the suggested goal, editable, for the server it leads to.
@@ -1090,21 +1149,13 @@ const scenarios = {
     check(failure.test(document.body.innerText), 'a real pause is still named');
   },
 
-  // Each command shows enough to tell it apart, on one line, and no value that could be a secret.
+  // The rows of the command list, each on one line; tests/command-summary.mjs holds the rule for their text.
   async commandRows({q, send, base, expect, check, session, visible, settled}) {
     const commands = [
       ['cd /opt/app && systemctl restart hermes.service', 'systemctl restart hermes.service'],
-      ['sudo apt-get install -y git nodejs', 'sudo apt-get install -y git nodejs'],
-      ['set -e\ncd /srv\nTOKEN=hunter2 npm run build --prefix /srv/app | tail -n 5', 'npm run build --prefix /srv/app | tail -n 5'],
-      ['curl -fsSL -H "Authorization: Bearer hunter2" https://user:hunter2@files.example/a?k=hunter2', 'curl -fsSL -H …'],
-      ['journalctl -u hermes.service -n 50 --no-pager', 'journalctl -u hermes.service -n 50 --no-pager'],
-      ['curl -u user:hunter2 files.example', 'curl -u … files.example'],
-      ['echo hunter2 > /etc/app/config', 'echo … > /etc/app/config'],
-      ['app config set api_key hunter2 --password hunter2 --port 80', 'app config set … --password … --port 80'],
-      ['app login -u me -p hunter2 && app push me:hunter2@files.example', 'app login … && app push …'],
-      ["bash -c 'echo hunter2'", 'bash -c …'],
-      ['mysql -phunter2 -e "select 1"', 'mysql …'],
-      ['cat > /etc/app/env <<EOF\nKEY=hunter2\nEOF', 'cat > /etc/app/env …'],
+      ['curl --proxy-user name:hunter2 https://files.example/hunter2/a', 'curl …'],
+      ['cat 0<<EOF\nhunter2\nEOF', 'cat …'],
+      ['sudo apt-get install -y curl ca-certificates git nodejs npm && sudo systemctl enable --now openclaw.service', 'sudo apt-get install … curl ca-certificates git nodejs npm && sudo systemctl enable …'],
     ];
     const live = session('live-a', 'machine-a');
     send({...base(), credit: {account: true, can_start: true}, poc_targets: [{machine: 'machine-a'}], sessions: [live], tasks: [{id: 'work-a', machine: 'machine-a', start_session: 'live-a',
@@ -1787,7 +1838,7 @@ const scenarios = {
     const image = (id, distribution, extra = {}) => ({id, distribution, flavour: 'server', version: '1', release_date: '2026-10-01T00:00:00Z',
       cpu_arch: 'x86_64', default_username: 'admin', encrypted: false, popularity: 0.5, ...extra});
     const offer = {id: 1, name: 'Small', region: {id: 1, name: 'Dublin'}, cpu: 1, memory: 1073741824, disk_size: 10737418240, cpu_arch: 'x86_64',
-      cost_plan: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}};
+      cost_plan: {amount: 500, currency: 'EUR', time: 2592000}};
     send({...base(), provider_catalogue: {offers: {templates: [offer]}, images: [image(1, 'debian'), image(2, 'ubuntu'), image(3, 'archlinux'),
       image(4, 'nixos'), image(5, 'fedora'), image(6, 'debian', {encrypted: true}), image(7, 'ubuntu', {default_username: 'Not A Login'})]}});
     typedEntry('ai-gate', 'a new vault');
@@ -1808,7 +1859,7 @@ const scenarios = {
       min_memory: GiB, max_memory: 4739467297, disks: [ssd], interval_amount: 1,
       interval_type: 'month', network: {min: 1000, max: 1000, default: 1000}};
     const fixed = {id: 7, name: 'Fixed', cpu: 2, memory: 4 * GiB, disk_size: 20 * GiB,
-      cost_plan: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}};
+      cost_plan: {amount: 500, currency: 'EUR', time: 2592000}};
     const narrow = {...live, id: 8, region: {name: 'London'}, min_cpu: 3, max_cpu: 3, min_memory: 4 * GiB,
       max_memory: 4 * GiB, disks: [{...ssd, max_disk: 10 * GiB}, {...ssd, min_disk: 21 * GiB, max_disk: 21 * GiB}],
       transfer: {min: 200, max: 600, default: 400}};
@@ -2042,6 +2093,9 @@ const scenarios = {
   },
 };
 
+// What this cannot show: a headless browser has no keyboard, so the test sets the smaller height itself.
+// That a phone's browser really shrinks the page for its keyboard, and that a touch then reaches the
+// button, was seen only on an emulated phone; Safari on iPhone does not know the setting.
 // Real touches while a text field has the keyboard open. The browser then gives the page the height above
 // the keyboard; without `interactive-widget` it covers the buttons, and the first press hits the keyboard.
 const touches = {

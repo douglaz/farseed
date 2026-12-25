@@ -169,8 +169,12 @@ try {
   await screen('machine-detail');
   assert.match(await evaluate("document.querySelector('#m2-machine-latest').textContent"), /Latest check · Delivered/);
   await tap('#m2-task-logs summary');
+  // The opened screen reads the credit again: the worker's own mark, through its real publication, ends the wait.
+  const beforeOpening = await evaluate('reports.length');
   await tap('#m4-top-up');
   await screen('ai-credit');
+  await wait(`reports.slice(${beforeOpening}).some(report => report?.credit_checked === true)`);
+  assert.doesNotMatch(await evaluate("document.querySelector('#tau-credit-status').textContent"), /reading the current figure/);
   assert.equal(await visible('#m4-credit-continue'), false);
   assert.equal(await evaluate("document.querySelector('#m4-credit-note').textContent"), 'Add more credit below, or tap Back when finished.');
   await tap('[name=credit-preset][value="0.5"]');

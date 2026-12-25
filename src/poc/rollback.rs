@@ -43,8 +43,8 @@ enum Want {
 
 const LOCKED: &str = "Unlock before using restore points.";
 const NO_ANSWER: &str = "The server did not answer. Check that it is on, then try again.";
-const HOST_KEY: &str =
-    "The server answered with a different host key than the saved one, so nothing was sent.";
+const HOST_KEY: &str = "The server answered with a different host key than the saved one, so nothing was sent. If you reinstalled it, pair it again with a fresh pairing code.";
+const HOST_KEY_LATER: &str = "The server answered with a different host key than the saved one, so the result of this step could not be read. If you reinstalled it, pair it again with a fresh pairing code.";
 
 /// What one session established, before it is recorded.
 enum Read {
@@ -69,7 +69,7 @@ fn interpret(
         Ok((bytes, status, false)) => (bytes, status),
         // The key exchange failed before any channel: a launch that was never sent ran nothing.
         Err(Refusal::HostKey { .. }) if launching && job => return Read::NotSent(HOST_KEY),
-        Err(Refusal::HostKey { .. }) => return Read::Waiting(HOST_KEY),
+        Err(Refusal::HostKey { .. }) => return Read::Waiting(HOST_KEY_LATER),
         _ => return Read::Waiting(NO_ANSWER),
     };
     let (exit, output) = if job {
@@ -205,7 +205,7 @@ async fn session(machine: &str, step: Option<Step>) -> Result<Value, String> {
         }
         Read::Waiting(why) => {
             store.probe_close(&session.identity);
-            Ok(json!({"settled": "waiting", "error": why}))
+            Ok(json!({"settled": "waiting", "error": why, "host_key": why == HOST_KEY_LATER}))
         }
     }
 }

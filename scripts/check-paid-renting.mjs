@@ -1047,14 +1047,20 @@ if (process.argv.length > 2) {
       assert.match($('pass-operator').textContent, /old domain stops serving it, older builds lose access .* until replaced/);
       assert.equal(approvals.length, 0);
       // One unanswered check asks again by itself; only the last one says the relay may be offline.
+      // The order button waits for the whole check and comes back also when it fails.
+      vm.runInContext('orderBlocked = false; showApprovalHold();', page);
+      const order = $('provider-order');
       for (const count of [2, 3]) {
+        assert.deepEqual([order.disabled, order.textContent], [true, 'Checking the relay…']);
         timer();
+        assert.deepEqual([order.disabled, order.textContent], [true, 'Checking the relay…']);
         assert.match($('pass-text').textContent, /Checking again/);
         timer();
         assert.equal(requests.length, count);
       }
       timer();
       assert.match($('pass-text').textContent, /project relay gave no usable answer/);
+      assert.deepEqual([order.disabled, order.textContent], [false, 'Order server']);
       assert.equal($('pass-buy').hidden, true);
       assert.equal($('pass-wallet').hidden, true);
       $('pass-buy').click();

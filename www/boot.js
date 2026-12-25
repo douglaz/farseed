@@ -1,7 +1,7 @@
 import {connectionProblem} from './ui/pairing.js';
 import {diagnose} from './ui/diagnostics.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat, estimatedUsd, orderStepText, passStamp, readySizes, customSizeProblem} from './ui/workspace.js';
-import {awaitsDecision, standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
+import {awaitsDecision, recipes, standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
 import {createConversation} from './ui/voice.js';
 
 // Fixed publisher locator (CHN-19 amendment), supplied when the web bundle is built.
@@ -1156,64 +1156,72 @@ const shortLine = (value, limit = 80) => {
   const space = cut.lastIndexOf(' ');
   return `${space > 0 ? cut.slice(0, space) : cut}…`;
 };
-// One line that tells commands apart. The full text stays in Details; here every value that could be a
-// secret is left out, also one the vault does not know: assigned values, what a secret-like option
-// takes, text that is written or piped somewhere, address details, and long opaque words.
-const secretWord = /pass|secret|token|key|auth|cred|cookie|bearer|seed|mnemonic/i;
-const secretPrograms = new Set(['sshpass', 'chpasswd', 'passwd', 'htpasswd', 'mysql', 'mariadb', 'psql', 'redis-cli', 'mongosh', 'gpg', 'openssl', 'security', 'pass']);
-const plainWord = word => /^[\w@%+=:,.~/*?\[\]{}^#-]+$/.test(word) && !secretWord.test(word) && !/:[^/]*@/.test(word)
-  && !word.split(/[^\w+=-]/).some(part => part.length >= 20 && /[a-z]/i.test(part) && /\d|[a-z][A-Z]/.test(part));
+// One line that tells commands apart; the full text stays in Details. Only what is known to be harmless
+// is shown and everything else is "…": the name of a listed program, its subcommand and the shipped
+// tools, services and packages when they are listed, and for programs that work on folders a path made
+// only of listed folder names. Options' values, addresses, quoted or written text and unknown words are
+// never judged by their looks: they are not shown.
+const listed = words => new Set(words.split(' '));
+const shippedNames = recipes.flatMap(tool => [tool.checks[0].split(' ')[0], tool.service, tool.npmPackage, tool.npmPackage && `${tool.npmPackage}@latest`].filter(Boolean));
+const wrapperPrograms = listed('sudo env timeout nohup');
+const pathPrograms = listed('cd ls cat mkdir cp mv tail head grep');
+const wordPrograms = new Set([...listed('apt apt-get dnf yum npm systemctl git docker podman ufw'), ...shippedNames]);
+const namePrograms = listed('apt apt-get dnf yum dpkg pacman npm systemctl command which');
+const knownPrograms = new Set([...wrapperPrograms, ...pathPrograms, ...wordPrograms, ...namePrograms,
+  ...listed('awk bash chmod chown curl cut date df du echo export find free id install journalctl kill ln mktemp mysql node openssl pgrep printf ps python3 rm sed set sh sleep sort ss ssh stat tar tee test touch tr true umask uname unzip wc wget xargs')]);
+const knownWords = listed('install update upgrade remove list show status enable disable start stop restart reload daemon-reload is-active is-enabled config check validate set get run build gateway doctor');
+const knownNames = new Set([...shippedNames, ...listed('curl ca-certificates git nodejs npm archlinux-keyring')]);
+const knownFolders = listed('etc systemd system usr local bin sbin lib share var log tmp opt srv root .local .config .hermes .openclaw .claude .codex .antigravity');
+// Options that take no value; the word after any other option is its value.
+const plainOptions = listed('-- -a -E -f -g -H -i -l -la -n -p -q -r -R -s -S -Su -Sy -Syu -v -y --global --needed --no-pager --noconfirm --now --quiet --system --user --yes');
+const knownPath = part => /^~?(?:\/|$)/.test(part)
+  && part.split('/').slice(1).every((name, index, all) => knownFolders.has(name) || (!name && index === all.length - 1));
 const commandSummary = command => {
   const parts = String(command ?? '').replace(/\\\n/g, ' ')
-    .match(/#[^\n]*|\n|&&|\|\||[|;&()]|\d*[<>]+&?\d*|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'|;&<>()\\#])+#?|\S/g) ?? [];
+    .match(/#[^\n]*|\n|&&|\|\||[|;&()]|\d*[<>]+&?\d*|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'|;&<>()\\])+|\S/g) ?? [];
   const shown = [];
-  let program = '', hide = false, target = false;
+  let begin = 0, program = '', wrapper = '', words = true, value = false;
+  const hide = () => { if (shown.at(-1) !== '…') shown.push('…'); };
   for (const part of parts) {
     if (part.startsWith('#')) continue;
-    if (/^(?:\n|&&|\|\||[|;&()])$/.test(part)) {
-      // Leading preparation, such as a folder change or a variable, says nothing about the work.
-      if (['', 'cd', 'set', 'export', 'umask', 'true'].includes(program) && shown.every(word => word !== '|')) shown.length = 0;
-      else if (shown.length) shown.push(part === '\n' ? ';' : part);
-      program = ''; hide = target = false;
-    } else if (/[<>]/.test(part) && /^\d*[<>]+&?\d*$/.test(part)) {
-      if (part.startsWith('<<')) { shown.push('…'); break; }
-      target = !/&\d+$/.test(part);
-      if (target) shown.push(part);
-    } else if (target) {
-      target = false;
-      shown.push(part === '/dev/null' ? part : plainWord(part) ? part : '…');
+    // What follows is written text, or more than a line of plain commands.
+    if (/^(?:[()"'\\]|\d*<<.*)$/.test(part)) { hide(); break; }
+    if (/^(?:\n|&&|\|\||[|;&])$/.test(part)) {
+      // Leading preparation, such as a variable or a folder that is not shown, says nothing about the work.
+      if (!begin && part !== '|' && (['', 'set', 'export', 'umask', 'true'].includes(program) || (program === 'cd' && shown.at(-1) === '…'))) shown.length = 0;
+      else if (shown.length > begin) begin = shown.push(part === '\n' ? ';' : part);
+      program = wrapper = ''; words = true; value = false;
+    } else if (/^\d*[<>]/.test(part)) {
+      hide();
+      value = !/&\d+$/.test(part);
+    } else if (value) {
+      hide();
+      value = false;
+    } else if (part.startsWith('-')) {
+      hide();
+      value = !plainOptions.has(part) && !part.includes('=');
     } else if (!program) {
-      if (/^\w+=/.test(part) || part === 'sudo' || part === 'env' || (shown.at(-1) === 'sudo' && part.startsWith('-'))) {
-        if (part === 'sudo' || !/^\w+=/.test(part)) shown.push(part);
-        continue;
-      }
-      program = plainWord(part) || secretPrograms.has(part) ? part.split('/').pop() : '…';
-      shown.push(program);
-      if (secretPrograms.has(program)) { shown.push('…'); break; }
-    } else if (hide || ['echo', 'printf', 'login'].includes(program)) {
-      if (shown.at(-1) !== '…') shown.push('…');
-      hide = false;
-    } else {
-      const flag = /^--?[\w-]+/.exec(part)?.[0];
-      const text = part.replace(/^(["'])(.*)\1$/s, '$2');
-      if (flag && (secretWord.test(flag) || (['curl', 'wget'].includes(program) && ['-u', '--user', '-H', '--header'].includes(flag)))) {
-        shown.push(`${flag}${part === flag ? '' : '…'}`);
-        hide = part === flag;
-      } else if (/^\w+=/.test(part)) shown.push(`${part.split('=')[0]}=…`);
-      else if (/^https?:\/\//.test(text)) {
-        const address = URL.canParse(text) ? new URL(text) : undefined;
-        shown.push(address && !address.username && !address.password && plainWord(address.host + address.pathname)
-          ? address.host + address.pathname : '…');
+      const name = part.split('/').pop();
+      if (/^\w+=/.test(part) || (wrapper === 'timeout' && /^\d+[smhd]?$/.test(part))) hide();
+      else if (knownPrograms.has(name)) {
+        shown.push(name);
+        if (wrapperPrograms.has(name)) wrapper = name;
+        else program = name;
       } else {
-        shown.push(plainWord(text) ? text : '…');
-        hide = secretWord.test(text);
-        // What follows a sign-in is hidden to its end.
-        if (text === 'login') program = text;
+        hide();
+        program = '…';
       }
+    } else if (words && wordPrograms.has(program) && knownWords.has(part)) {
+      shown.push(part);
+      words = part !== 'set';
+    } else {
+      words = false;
+      if ((namePrograms.has(program) && knownNames.has(part)) || (pathPrograms.has(program) && knownPath(part))) shown.push(part);
+      else hide();
     }
   }
-  const text = shown.join(' ').replace(/ ;/g, ';').replace(/\( /g, '(').replace(/ \)/g, ')').replace(/(?: …){2,}/g, ' …').replace(/[;&| ]+$/, '');
-  return shortLine(text || 'command …', 90);
+  const text = shown.join(' ').replace(/ ;/g, ';').replace(/(?: ?(?:&&|\|\||[|;&]))+$/, '').replace(/…(?:(?:;| (?:&&|\|\||[|&])) …)+(?=$|;| [|&])/g, '…');
+  return shortLine(text === '…' ? 'command …' : text || 'command …', 90).replace('……', '…');
 };
 const awaitingAiKey = task => task?.proposal?.tool?.name === 'request_ai_key' && !task.ai_key_approved && !task.pending && !['complete', 'abandoned'].includes(task.status);
 const awaitingOperator = task => task?.proposal?.tool?.name === 'ask_operator' && !task.pending && !['complete', 'abandoned'].includes(task.status);
@@ -3849,8 +3857,12 @@ const renderPurchaseHistory = (parent, store) => {
 
 // The page chooses and displays terms. Only the worker can sign a pass action.
 let passSequence = 0;
-// An approved order until the worker reports it: the purchase phase it started from.
+// The request of a pressed order button until it is settled, and the purchase it started from.
 let ordering;
+let orderRequests = 0;
+// The saved purchase that was read again because no answer came.
+let orderUnanswered;
+let relayRecheck = false;
 const PASS_EXPIRY_WARN_SECS = 7 * 86400;
 let passTimer;
 let recordedHandover;
@@ -4396,10 +4408,21 @@ function approvalHeld() {
   const relay = purchase?.phase === 'terms_changed' ? purchase.relay : passUrl();
   return Boolean(relay) && (pendingHandover?.relay === relay || paidPass() && capacityHold === relay);
 }
+// Whether an order waits for a check of the relay that is under way or about to start. The repeated
+// look at an unpaid pass is not one: its invoice is on the screen.
+function relayChecking() {
+  if (!paidPass() || !passUrl() || hasRelayCoverage()) return false;
+  return relayRecheck || (passState.url === passUrl()
+    && (passState.status === 'checking' || (passState.busy && passState.op === 'status' && passState.status !== 'pending')));
+}
 function showApprovalHold() {
   const held = approvalHeld();
+  const checking = relayChecking();
+  const terms = renderedReport?.procurement?.phase === 'terms_changed';
   $('pass-hold').hidden = !held;
-  $('provider-order').disabled = orderBlocked || held;
+  $('provider-order').disabled = orderBlocked || held || checking;
+  $('provider-order').textContent = ordering?.action === 'approve' ? (terms ? 'Saving your approval…' : 'Placing your order…')
+    : checking ? 'Checking the relay…' : terms ? 'Approve the new terms' : 'Order server';
 }
 function clearPass() {
   clearTimeout(passTimer);
@@ -4424,6 +4447,7 @@ function sendPass(op, extra = {}, tries = 0) {
   $('pass-retry').hidden = true;
   worker.postMessage({relay_pass: {id, request: {url, op, ...extra}}});
   passTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
+  showApprovalHold();
 }
 function receivePass(id, value) {
   if (id === pendingHandover?.id) {
@@ -4480,7 +4504,6 @@ function receivePass(id, value) {
     if (savedPass.url !== passState.url) savedPass = {url: passState.url};
     receiveSavedPass({...value, status});
   }
-  showApprovalHold();
   const {paying, tries} = passState;
   passState = {...passState, id: null, busy: false, status, terms, remaining: value.remaining, expires: value.expires, reason: undefined,
     paying: status === 'pending' || (paying && status === 'unavailable')};
@@ -4537,6 +4560,7 @@ function receivePass(id, value) {
       output.textContent = 'This pass is full, expired or revoked. Do not pay an old invoice.';
     }
   }
+  showApprovalHold();
   renderPassAlert();
 }
 function hasRelayCoverage(savedRelay) {
@@ -4586,7 +4610,6 @@ function showPass(quotePublisher = true) {
 }
 // A new unlock, or a replaced worker, starts again from the saved route and drops relay work in flight.
 function resetRelaySession() {
-  ordering = undefined;
   clearPass();
   clearTimeout(handoverTimer);
   clearTimeout(renewalTimer);
@@ -4662,7 +4685,6 @@ $('pass-renewal-cancel').addEventListener('click', () => {
 // The worker holds back every relay reply while the page is hidden, and drops a request that comes
 // before it knows the page is visible, or from an earlier generation. No answer then says nothing
 // about the relay: the open requests are dropped here and asked again after the worker's report.
-let relayRecheck = false;
 function dropRelayRequests() {
   relayRecheck = true;
   clearTimeout(passTimer);
@@ -4671,6 +4693,7 @@ function dropRelayRequests() {
   if (passState.busy) passState = {...passState, id: null, busy: false};
   if (savedPass.id) savedPass = {...savedPass, id: null};
   if (pendingHandover) pendingHandover.id = null;
+  showApprovalHold();
 }
 function recheckRelay(store) {
   if (!relayRecheck || document.hidden || !worker || store.state !== 'unlocked' || ['suspended', 'reconciling'].includes(store.lifecycle_state)) return;
@@ -4678,8 +4701,10 @@ function recheckRelay(store) {
   recordHandover(store.procurement);
   if (paidPass() && passState.url && !passState.busy) {
     if (passState.paying) $('pass-text').textContent = passPaymentCheck;
+    passState.status = 'checking';
     sendPass('status');
   }
+  showApprovalHold();
   refreshSavedPass(true);
   // The vault's report settles a cutover or cancel, and anything else checks the replacement again.
   if (renewalState.active && renewalState.busy) {
@@ -5046,15 +5071,9 @@ const renderProvider = (store, enabled) => {
   history.replaceChildren();
   renderPurchaseHistory(history, store);
   const canReview = !purchase.phase || ['approved', 'registered', 'terms_changed', 'handed_off'].includes(purchase.phase);
-  showOrdering(purchase);
   const chargeNote = entered ? 'With an account this page made for you, nothing is charged until you pay its first invoice yourself, in your wallet.' : 'Nothing is charged until you pay its first invoice yourself, in your wallet.';
   $('provider-approval-note').textContent = purchase.phase === 'terms_changed' ? `This records the new terms only. Then press Create the server to order the machine. ${chargeNote}` : `Approving orders this machine from the provider now. ${chargeNote}`;
   for (const control of $('provider-selection-form').elements) control.disabled = !enabled || !canReview;
-  orderBlocked = !enabled || Boolean(ordering) || (Boolean(purchase.phase) && !renewal && purchase.phase !== 'handed_off') || providerSelectionDirty || !purchase.selection;
-  for (const control of $('provider-approval-form').elements) control.disabled = orderBlocked;
-  if (renewal) {
-    for (const name of ['provider-machine', 'provider-relay']) $(name).disabled = true;
-  }
   providerCloseState = {purchase, enabled};
   updateProviderClose();
   $('provider-resume').textContent = ['approved', 'registered'].includes(purchase.phase) ? 'Create the server' : 'Check the order again';
@@ -5062,10 +5081,9 @@ const renderProvider = (store, enabled) => {
   $('provider-resume').hidden = !purchase.phase || ['handed_off', 'email_verification'].includes(purchase.phase)
     || canInvoice || (purchase.phase === 'payment_readiness' && Boolean(purchase.payment));
   $('provider-resume').classList.toggle('primary', !$('provider-resume').hidden);
-  $('provider-resume').disabled = !enabled || !purchase.phase;
   $('provider-invoice').hidden = !canInvoice;
   $('provider-invoice').classList.toggle('primary', canInvoice);
-  $('provider-invoice').disabled = !enabled || !canInvoice;
+  showOrdering();
   const canCheckReadiness = Boolean(payReadiness(purchase) && !store.readiness?.expired);
   $('provider-check-readiness').hidden = !canCheckReadiness;
   $('provider-check-readiness').disabled = !enabled || !canCheckReadiness;
@@ -5079,10 +5097,56 @@ const renderProvider = (store, enabled) => {
     if (!reconcileRenewal() && pendingRenewal && !renewalState.active) startPassRenewal(pendingRenewal);
   }
 };
-function showOrdering(purchase) {
-  const terms = purchase?.phase === 'terms_changed';
-  $('provider-order').textContent = ordering ? (terms ? 'Saving your approval…' : 'Placing your order…') : terms ? 'Approve the new terms' : 'Order server';
-  $('provider-ordering').hidden = !ordering || terms;
+// One rule for "Order server", "Create the server" and "Get Lightning invoice". All three are off from
+// the press until the worker has answered that request, or reports an error or a changed purchase. When
+// a minute passes without any of these, the saved purchase is read again first, and only that answer
+// gives the buttons back.
+const ORDER_LIMIT_MS = 60000;
+const ORDER_READ_MS = 5000;
+function sendOrder(request) {
+  if (ordering) return;
+  orderUnanswered = undefined;
+  ordering = {id: ++orderRequests, action: request.action, saved: JSON.stringify(renderedReport?.procurement)};
+  ordering.timer = setTimeout(readOrder, ORDER_LIMIT_MS);
+  providerRequest({...request, request: ordering.id});
+  showOrdering();
+}
+function readOrder() {
+  if (!ordering) return;
+  ordering.timer = setTimeout(readOrder, ORDER_READ_MS);
+  if (document.hidden || renderedReport?.state !== 'unlocked') return;
+  ordering.read ??= ++orderRequests;
+  providerRequest({action: 'read', request: ordering.read});
+}
+function endOrdering() {
+  clearTimeout(ordering?.timer);
+  ordering = undefined;
+}
+function orderAnswered(id) {
+  if (!ordering || ![ordering.id, ordering.read].includes(id)) return;
+  if (id === ordering.read) orderUnanswered = ordering.saved;
+  endOrdering();
+  showOrdering();
+}
+function orderReported({state, procurement, error, page_error_step: step}) {
+  if (state !== 'unlocked') return;
+  const saved = JSON.stringify(procurement);
+  if (ordering && (saved !== ordering.saved || (error && step === 'machine'))) endOrdering();
+  if (saved !== orderUnanswered) orderUnanswered = undefined;
+}
+function showOrdering() {
+  const {purchase = {}, enabled} = providerCloseState ?? {};
+  const terms = purchase.phase === 'terms_changed';
+  orderBlocked = !enabled || Boolean(ordering) || (Boolean(purchase.phase) && !terms && purchase.phase !== 'handed_off') || providerSelectionDirty || !purchase.selection;
+  for (const control of $('provider-approval-form').elements) control.disabled = orderBlocked;
+  if (terms) {
+    for (const name of ['provider-machine', 'provider-relay']) $(name).disabled = true;
+  }
+  $('provider-resume').disabled = !enabled || !purchase.phase || Boolean(ordering);
+  $('provider-invoice').disabled = !enabled || purchase.phase !== 'initial_invoice' || !purchase.billing || Boolean(ordering);
+  $('provider-ordering').hidden = ordering?.action !== 'approve' || terms;
+  $('provider-unanswered').hidden = $('provider-unanswered-pay').hidden = !orderUnanswered;
+  showApprovalHold();
 }
 $('provider-key-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -5136,7 +5200,7 @@ $('provider-selection-form').addEventListener('submit', event => {
   providerRequest({action: 'select', choice: {offer_id: offerId, image_id: imageId, resources}});
 });
 $('provider-approval-form').addEventListener('submit', event => {
-  event.preventDefault(); if (providerSelectionDirty || ordering) return;
+  event.preventDefault(); if (providerSelectionDirty || ordering || relayChecking()) return;
   const purchase = renderedReport?.procurement;
   const renewalRelay = purchase?.phase === 'terms_changed' ? purchase.relay : undefined;
   if (approvalHeld()) return;
@@ -5152,11 +5216,7 @@ $('provider-approval-form').addEventListener('submit', event => {
   }
   if (projectPass()) projectChosen = true;
   workspace.approvePurchase($('provider-machine').value);
-  providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: renewalRelay ?? passUrl(), ...(renewalRelay && purchase?.class_answer ? {class_answer: purchase.class_answer} : {}), approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
-  ordering = {phase: purchase?.phase};
-  orderBlocked = true;
-  for (const control of $('provider-approval-form').elements) control.disabled = true;
-  showOrdering(purchase);
+  sendOrder({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: renewalRelay ?? passUrl(), ...(renewalRelay && purchase?.class_answer ? {class_answer: purchase.class_answer} : {}), approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
 });
 $('provider-email-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -5167,14 +5227,8 @@ $('provider-email-form').addEventListener('submit', event => {
 });
 $('provider-email-check').addEventListener('click', () => providerRequest({action:'email_check'}));
 $('provider-email-reissue').addEventListener('click', () => providerRequest({action:'email_reissue'}));
-$('provider-resume').addEventListener('click', () => {
-  $('provider-resume').disabled = true;
-  providerRequest({action: 'resume'});
-});
-$('provider-invoice').addEventListener('click', () => {
-  $('provider-invoice').disabled = true;
-  providerRequest({action: 'initial_invoice', billing: providerDisplayedBilling});
-});
+$('provider-resume').addEventListener('click', () => sendOrder({action: 'resume'}));
+$('provider-invoice').addEventListener('click', () => sendOrder({action: 'initial_invoice', billing: providerDisplayedBilling}));
 $('provider-check-readiness').addEventListener('click', () => providerRequest({action: 'readiness_check'}));
 const clearPocInputs = () => {
   pocKeySubmission = null;
@@ -5699,6 +5753,10 @@ const start = ({quiet = false} = {}) => {
       renderServerList(data.server_list);
       return;
     }
+    if (data.provider_reply) {
+      orderAnswered(data.provider_reply);
+      return;
+    }
     if ('credit_leftover' in data) {
       // Only redraw the credit step when showing or clearing a leftover-key line.
       if (renderedReport?.state !== 'unlocked' || !renderedReport.credit) return;
@@ -5717,7 +5775,6 @@ const start = ({quiet = false} = {}) => {
       resetPageAggregate();
       current.generation = data.store.lifecycle_generation;
       dropRelayRequests();
-      ordering = undefined;
     }
     if (data.harness_ready) {
       if (!quiet) clearTimeout(stallTimer);
@@ -5769,7 +5826,7 @@ const start = ({quiet = false} = {}) => {
       }
       if (state === 'unlocked' || state === 'none') unlockNotice = '';
       if (rest.goal_outcome) goalOutcomes.set(rest.goal_outcome.session, rest.goal_outcome.outcome);
-      if (ordering && (rest.procurement?.phase !== ordering.phase || (error && rest.page_error_step === 'machine'))) ordering = undefined;
+      orderReported({state, error, ...rest});
       if (marks) marks.rendering = true;
       const renderStarted = marks ? unlockNow() : null;
       render({ state, error: error ?? (state === 'locked' && unlockNotice ? unlockNotice : undefined), reason, ...rest });
