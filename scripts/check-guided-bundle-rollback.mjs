@@ -2097,7 +2097,7 @@ const pageMutations = {
   'aged-record': ['aged-out-unconfirmed', 'finished === task ? task : undefined))', 'finished === task ? task : undefined) && finished === task)'],
   'no-record': ['aged-out-unconfirmed', 'if (!run) return provenIds(name).length > 0;', 'if (!run) return true;'],
   'saved-warning': ['servers-list-after-lock', 'const warning = savedWarning(entry);', 'const warning = undefined;'],
-  'list-view': ['servers-list-after-lock', "['home', 'machine-detail'].includes(screen) && !waiting() ? targets()", 'false ? targets()'],
+  'list-view': ['servers-list-after-lock', "['home', 'ai-chat', 'machine-detail'].includes(screen) && !waiting() ? targets()", 'false ? targets()'],
   'list-retry': ['servers-list-after-lock', 'statusNames(view).filter(name => viewMissing.has(name))', '[]'],
   'first-paint': ['servers-list-after-lock', "if (status[1] !== 'ok' || freshPoints(name))", 'if (true)'],
   'switcher-retry': ['switcher-waits-for-view', 'statusNames(view).filter', "(view === 'home' ? statusNames(view) : []).filter"],

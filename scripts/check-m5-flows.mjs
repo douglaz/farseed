@@ -1312,12 +1312,21 @@ const scenarios = {
   },
 
   // Two machines: each detail page shows its own work and tools, and Start names the selected one.
-  multiMachine({typedEntry, q, send, base, expect, check, tap, bundleTask, posted, message}) {
+  multiMachine({q, send, base, expect, check, tap, bundleTask, posted, message, visible}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')],
       poc_targets: [{machine: 'machine-a', host: 'a.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'A'.repeat(43)},
         {machine: 'machine-b', host: 'b.lan', port: 22, user: 'farseed', pin: 'SHA256:' + 'B'.repeat(43)}]};
     send(report);
-    typedEntry('ai-chat', 'two machines');
+    // The first screen stays the chat; a line per server says its state and opens it.
+    expect('ai-chat', 'two machines after unlocking');
+    const lines = [...document.querySelectorAll('[data-chat-server]')].map(button => visible(button) && [button.dataset.chatServer, button.querySelector('.pill').textContent]);
+    check(lines.length === 2 && lines.every(line => line?.[1]) && ['machine-a', 'machine-b'].every(name => lines.some(line => line[0] === name)), `a line per server: ${JSON.stringify(lines)}`);
+    check(posted().some(item => (item?.request ?? item)?.server_health?.machine === 'machine-a'), 'their state is read');
+    tap('[data-chat-server="machine-b"]');
+    expect('machine-detail', 'the server behind the line');
+    check(q('#m2-machine-name').textContent === 'machine-b', 'the pressed server opens');
+    tap('#m4-back');
+    expect('home', 'two machines');
     const rows = [...document.querySelectorAll('[data-machine-name]')].map(button => button.textContent);
     check(rows.some(text => text.includes('a.lan · Direct SSH4 AI tools verified')) && rows.some(text => text.includes('b.lan · Direct SSHNo AI tools verified yet')),
       `server list counts proven tools: ${rows.join(' | ')}`);

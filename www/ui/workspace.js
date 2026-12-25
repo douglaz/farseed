@@ -1553,7 +1553,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     else pumpHealth();
     tickPoints();
     if (finishing) return refresh();
-    if (['home', 'machine-detail', 'installing', 'ready'].includes(view)) render();
+    if (['home', 'ai-chat', 'machine-detail', 'installing', 'ready'].includes(view)) render();
   }
   id('m11-check-now').addEventListener('click', () => checkHealth([machine]));
   id('m11-check-all').addEventListener('click', () => checkHealth(targets().map(server => server.machine)));
@@ -2160,9 +2160,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     return pointsAsked(name, 'view')
       ? ['Checking…', 'rec'] : ['Could not read status', 'warn'];
   }
-  // The servers whose status the screen shows: the list, and the switcher on a server's page.
+  // The servers whose status the screen shows: the lists on the first screens, and the switcher on a server's page.
   function statusNames(screen) {
-    const listed = ['home', 'machine-detail'].includes(screen) && !waiting() ? targets().map(server => server.machine).filter(name => !removed(name)) : [];
+    const listed = ['home', 'ai-chat', 'machine-detail'].includes(screen) && !waiting() ? targets().map(server => server.machine).filter(name => !removed(name)) : [];
     return ['machine-detail', 'installing', 'ready'].includes(screen) && target(machine) ? [machine, ...listed.filter(name => name !== machine)] : listed;
   }
 
@@ -2222,6 +2222,35 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     return `Work session ${state} · ${actions[goalAction(session.goal?.text)] ?? 'Setup'}`;
   }
 
+  const openRow = name => {
+    if (name) showServer(name);
+    else { path = 'rent'; go('rent-pay'); }
+  };
+
+  // One line per server above the chat, with its state in words; a press opens the server.
+  function renderChatServers(rows) {
+    const slot = id('m4-chat-servers');
+    const lines = rows.map(([name, [text, tone]]) => [name, text, tone,
+      ...states(name).filter(tool => tool.how === 'unsupported').map(tool => `${tool.name} not supported on this server`)]);
+    slot.hidden = !lines.length;
+    const shown = JSON.stringify(lines);
+    if (slot.dataset.shown === shown) return;
+    slot.dataset.shown = shown;
+    const focused = slot.contains(document.activeElement) ? document.activeElement.dataset.chatServer : null;
+    slot.replaceChildren();
+    for (const [name, text, tone, ...notes] of lines) {
+      const button = appendText(slot, 'button', '');
+      button.type = 'button';
+      button.className = 'server-line';
+      button.dataset.chatServer = name;
+      appendText(button, 'strong', name || 'Continue server purchase');
+      pill(appendText(button, 'span', ''), text, tone);
+      for (const note of notes) appendText(button, 'small', note);
+      button.addEventListener('click', () => openRow(name));
+      if (focused === name) button.focus({preventScroll: true});
+    }
+  }
+
   function renderServers() {
     const names = new Set([
       ...(report.setup ?? []).map(row => row.entry?.machine),
@@ -2236,6 +2265,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     });
     // Most urgent first; servers in the same state keep their order.
     rows.sort((a, b) => severity(a[1][0]) - severity(b[1][0]));
+    if (view === 'ai-chat') renderChatServers(rows);
     const hidden = [...names].filter(removed);
     const signature = JSON.stringify([rows, hidden]);
     if (listSignature !== signature) {
@@ -2255,10 +2285,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
         if (note) appendText(button, 'span', note).dataset.serverWork = '';
         if (health) renderMeters(button, health, 'small');
         button.toggleAttribute('data-checking', Boolean(busy));
-        button.addEventListener('click', () => {
-          if (name) showServer(name);
-          else { path = 'rent'; go('rent-pay'); }
-        });
+        button.addEventListener('click', () => openRow(name));
         if (focused === name) button.focus({preventScroll: true});
       }
       const list = id('m8-removed-list');
@@ -3276,9 +3303,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     back.hidden = !ready || !backScreen();
     back.textContent = view === 'machine-detail' ? '← Servers' : '← Back';
     document.querySelector('.brand').hidden = !back.hidden;
-    // Opening the list reads every server once; the open server is read again when its
+    // Opening a list reads every server once; the open server is read again when its
     // reading is a minute old.
-    if (screen !== 'home') homeChecked = false;
+    if (!['home', 'ai-chat'].includes(screen)) homeChecked = false;
     else if (!homeChecked && !waiting() && navigator.onLine && document.visibilityState === 'visible') {
       homeChecked = true;
       checkHealth(targets().map(server => server.machine));

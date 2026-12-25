@@ -436,6 +436,8 @@ try {
   await page.screen('ai-chat');
   await page.wait("document.querySelectorAll('#v1-transcript li.assistant').length === 1");
   assert.deepEqual(await a.transcript(), [['assistant', 'Welcome back. What do you want to set up?']]);
+  // The chat names saved servers above the conversation; this vault has none, so nothing stands there.
+  assert(!await a.visible('#m4-chat-servers'), 'no server line without a server');
 
   // Stop while the speech code, then speech recognition, is still loading: the microphone is never asked for.
   await page.invoke(() => {
