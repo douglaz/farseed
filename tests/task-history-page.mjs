@@ -69,7 +69,7 @@ vm.runInContext([
   between(boot, 'const renderEndedSessions =', '// Reuse unpressed decision controls'),
   between(boot, 'const shortLine =', '// Only known command words'),
   between(boot, 'const awaitingAiKey =', '\nconst taskStatus ='),
-  between(boot, 'const taskStatus =', '\n'),
+  between(boot, 'const taskStatus =', 'const routineTask ='),
   between(boot, 'const receiveTaskDetails =', 'const receiveDeliveryDetails ='),
   between(boot, 'const taskDeliveredUrls =', 'const renderDeliveredUrls ='),
   between(boot, 'const deliveryTaskChecksPassed =', 'const bolt11AmountTenths ='),
