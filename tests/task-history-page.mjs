@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {awaitsDecision} from '../www/ui/recipes.js';
 import vm from 'node:vm';
 
 const source = file => readFileSync(new URL('../www/' + file, import.meta.url), 'utf8');
@@ -48,6 +49,7 @@ let sequence = 0;
 const dom = vm.createContext({
   document, worker, setupRoot, crypto: {randomUUID: () => String(++sequence).padStart(36, '0')},
   $: id => id === 'tasks' ? root : null,
+  awaitsDecision,
   renderDeliveredUrls: (_parent, links) => deliveryLinks.push(...links),
 });
 const boot = source('boot.js');
@@ -67,7 +69,7 @@ vm.runInContext([
   };`,
   between(boot, 'const paragraph =', '// These summaries affect the page'),
   between(boot, 'const renderEndedSessions =', '// Reuse unpressed decision controls'),
-  between(boot, 'const shortLine =', '// Only known command words'),
+  between(boot, 'const shortLine =', '// One line that tells commands apart'),
   between(boot, 'const awaitingAiKey =', '\nconst taskStatus ='),
   between(boot, 'const taskStatus =', 'const routineTask ='),
   between(boot, 'const receiveTaskDetails =', 'const receiveDeliveryDetails ='),

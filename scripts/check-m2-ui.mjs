@@ -135,8 +135,8 @@ try {
   await screen('ai-credit');
   assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"), '1200');
   await tap('[name=credit-preset][value="2"]');
-  assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"), '3200');
-  assert.equal(await evaluate("document.querySelector('#m4-credit-estimate').textContent"), 'Invoice amount: 3,200 sats');
+  assert.equal(await evaluate("document.querySelector('#tau-credit-amount').value"), '4000');
+  assert.equal(await evaluate("document.querySelector('#m4-credit-estimate').textContent"), 'Invoice amount: 4,000 sats (about $2.00)');
   await tap('#tau-credit-invoice');
   await wait("document.querySelector('#tau-credit-invoices .invoice-qr')?.checkVisibility()");
   await screen('ai-credit');

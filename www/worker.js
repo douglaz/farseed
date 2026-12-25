@@ -804,6 +804,7 @@ onmessage = async ({ data: envelope }) => {
     const value = JSON.parse(await credit_request(JSON.stringify(request)));
     if (resume && !value.credit_error) resumeTask = resume;
     if (data.credit_request.action === 'start' && !value.credit_error) value.credit_started_machine = data.credit_request.machine;
+    if (data.credit_request.action === 'check') value.credit_checked = true;
     report = JSON.stringify(value);
   }
   else if (data.provider_configure !== undefined) {

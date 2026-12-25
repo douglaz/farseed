@@ -500,6 +500,11 @@ export function taskVerification(task, checksPassed) {
   return {kind, guided, delivered, reads, failedChecks: [...new Set(failedChecks)], missingChecks: guided ? [...new Set(missingChecks)] : []};
 }
 
+// Work that only waits for the person's own decision has not failed: its requirements, an AI key or
+// a question is on the screen.
+export const awaitsDecision = (task, session) => Boolean(task && !task.verdict && !['complete', 'abandoned'].includes(task.status) &&
+  (session?.pending_requirements || (['request_ai_key', 'ask_operator'].includes(task.proposal?.tool?.name) && !task.pending && !task.ai_key_approved)));
+
 // The four progress rows of the work screen. `restore` is {saving, point, skipped}.
 export function guidedStepStates({connected, hasTarget, problem, showRestore, restore = {}, task, session, degradedApplies, health, checksPassed, finding, verification}) {
   const connectStep = problem ? [problem.pill, problem.tone]
@@ -511,6 +516,7 @@ export function guidedStepStates({connected, hasTarget, problem, showRestore, re
     : restore.skipped ? ['Skipped', 'warn']
     : ['Required', 'warn'];
   const applyStep = task?.verdict || task?.status === 'verifying' ? ['Finished', 'ok']
+    : awaitsDecision(task, session) ? ['Needs your decision', 'warn']
     : task?.status === 'paused' ? ['Paused', 'warn']
     : task && session ? ['In progress', 'rec']
     : ['To do', ''];
@@ -607,7 +613,7 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
   if ((!rollback || earlier) && boundName) {
     const check = taskVerification(task, checksPassed);
     const what = guidedGoalMode(goal) === 'manage' ? 'The tool upgrade' : 'The Standard AI Bundle setup';
-    if (task && !task.verdict && task.status === 'paused') reason = `${what} paused before it finished.`;
+    if (task && !task.verdict && task.status === 'paused' && !awaitsDecision(task, session)) reason = `${what} paused before it finished.`;
     else if (check.kind === 'failed') {
       reason = check.failedChecks.length ? `${what} finished, but these checks failed: ${check.failedChecks.join(', ')}.`
         : `${what} finished with findings (${task.verdict}).`;

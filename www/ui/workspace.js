@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
+import {awaitsDecision, defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -362,7 +362,10 @@ export function exportReminder({exported, exportedPass, names, pass}) {
   }
   return passChanged ? 'Your relay pass changed after you exported your server list. Export it again so a restore uses the new pass.' : '';
 }
+export const orderStepText = {'rent-server': 'Choose a system and a size.', 'rent-confirm': 'Check your order. Nothing is ordered yet.'};
 export const creditInvoicePending = invoice => Boolean(invoice && !['paid', 'expired_unpaid', 'abandoned'].includes(invoice.outcome));
+// Before the first top-up tells the real rate, every screen estimates with the same one.
+export const estimatedUsd = (sats, credit) => (sats * (creditUsdPerSat(credit) ?? 1 / 2000)).toFixed(2);
 export const creditUsdPerSat = credit => {
   const rate = credit?.last_topup?.usd / credit?.last_topup?.sat;
   return Number.isFinite(rate) && rate > 0 ? rate : null;
@@ -1170,7 +1173,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   const setCreditAmount = () => {
     const amount = Number(document.querySelector('[name="credit-preset"]:checked')?.value);
     // Before the first top-up only the sat amount is known. The presets are estimates.
-    const sat = Math.round(amount / (creditUsdPerSat(report.credit) ?? 1 / 1600));
+    const sat = Math.round(amount / (creditUsdPerSat(report.credit) ?? 1 / 2000));
     creditAmount.value = Math.min(Number(creditAmount.max), Math.max(Number(creditAmount.min), sat));
     creditAmount.dispatchEvent(new Event('input', {bubbles: true}));
   };
@@ -1179,6 +1182,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
 
   function sync(store, seedCeremony, restoreMode) {
     report = store;
+    if (store.credit_checked || store.credit_error || store.state !== 'unlocked') creditReading = false;
     ceremony = Boolean(seedCeremony);
     restoring = Boolean(restoreMode);
     ready = store.state === 'unlocked' && !ceremony;
@@ -1999,9 +2003,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       settleEvery = data.settled === 'done' ? 15000 : Math.min(settleEvery * 2, 240000);
       if (pointResults.get(name)?.[0] === '') pointResults.delete(name);
       const point = running ? running.kind === 'restore' && running.name : asked.kind === 'recover' && open;
-      // The server is still copying: the window stays and follows this save until it ends.
-      if (running?.kind === 'snapshot' && (data.settled === 'running' || (running.slow && data.settled === 'waiting'))) {
-        approval = {...approval, slow: true};
+      // The server is still copying, or did not say: the window stays and follows this save until it ends.
+      if (running?.kind === 'snapshot' && ['running', 'waiting'].includes(data.settled)) {
+        approval = {...approval, slow: running.slow === 'running' ? running.slow : data.settled};
         settleEvery = 15000;
       } else if (point) settleRollback(name, data, point, running);
       else settlePoints(name, data, running);
@@ -2106,6 +2110,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const {session, task} = work(name);
     const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
     if (purchaseOpen() && (purchase().machine === name || !name)) return ['Purchase in progress', 'warn'];
+    if (session && awaitsDecision(task, session)) return ['Needs your decision', 'warn'];
     if (session && task?.status === 'paused' && !verdict) return ['Paused', 'warn'];
     if (session && !verdict) return ['Working', 'rec'];
     const rollback = rollbackNow(name);
@@ -2150,7 +2155,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   function workNote(name) {
     const {session, task} = work(name);
     if (!session) return;
-    const state = task?.verdict ? 'finished, ready to end' : task?.status === 'paused' ? 'paused' : 'open';
+    const state = task?.verdict ? 'finished, ready to end' : awaitsDecision(task, session) ? 'waiting for your decision' : task?.status === 'paused' ? 'paused' : 'open';
     return `Work session ${state} · ${actions[goalAction(session.goal?.text)] ?? 'Setup'}`;
   }
 
@@ -2720,7 +2725,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     id('m11-approve-state').textContent = state === 'ready' && offline ? 'A rollback needs a connection because the server may change before you reconnect.'
       : state === 'preview' ? 'Preparing the step…'
       : state === 'ready' ? `${mandatoryRestore ? 'This copy stays on this server and can include sign-in tokens, API keys and .env files kept in these folders. Rolling back to it later puts the covered settings and units back; it does not uninstall tools that were new. ' : then ? 'If the next change goes wrong, one tap brings this state back. ' : ''}Free: no AI request and no sats.`
-      : state === 'running' ? (kind === 'snapshot' ? (approval.slow ? 'Still saving on the server. A large copy takes longer; this page waits for its end.' : 'Saving on the server… A tool with much data can take a few minutes.') : kind === 'restore' ? 'Rolling back on the server. This can take a minute…' : 'Deleting on the server…')
+      : state === 'running' ? (kind === 'snapshot' ? (approval.slow === 'waiting' ? 'The connection was lost. The save may still be running on the server; this page checks until it knows. You can close this window.'
+        : approval.slow ? 'Still saving on the server. A large copy takes longer; this page waits for its end.' : 'Saving on the server… A tool with much data can take a few minutes.') : kind === 'restore' ? 'Rolling back on the server. This can take a minute…' : 'Deleting on the server…')
       : approval.error ?? '';
     const yes = id('m11-approve-yes');
     yes.textContent = kind === 'snapshot' ? (then || mandatoryRestore ? 'Save and continue' : 'Save restore point')
@@ -2968,7 +2974,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       ?? [...document.querySelectorAll('#m2-work button.main-action:not([data-end-session])')].find(available);
   }
 
+  let creditScreen, creditReading = false;
   function renderCreditState(screen) {
+    const opened = screen === 'ai-credit' && creditScreen !== screen;
+    creditScreen = screen;
     const section = tau('credit');
     const configure = tau('credit-configure');
     const continueButton = id('m4-credit-continue');
@@ -3006,6 +3015,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     // An own-key session is restored with its key: the screen says nothing about credit.
     id('ai-credit-title').textContent = byoRestore ? 'Re-enter your AI key' : unresolved ? 'AI credit payment' : 'Add AI credit';
     status.hidden = byoRestore;
+    // Work may have spent credit since the last reading.
+    if (opened && !byoRestore && report.credit?.account && navigator.onLine) {
+      creditReading = true;
+      post?.({credit_request: {action: 'check'}});
+    }
+    const reading = ' · reading the current figure…';
+    if (creditReading && !status.textContent.endsWith(reading)) status.append(reading);
     if (byoRestore) {
       section.hidden = true;
       configure.hidden = true;
@@ -3142,6 +3158,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       document.querySelector('.focused-approval')?.classList.remove('focused-approval');
     }
     renderCreditState(screen);
+    if (ready && !purchase().phase && orderStepText[screen]) tau('step-machine-status').textContent = orderStepText[screen];
     renderAction(screen === 'installing' ? installingAction() : dashboardAction);
     if (ready) updateOffers();
     id('m2-connection-summary').textContent = ready && pairValue('host') ? `${pairValue('user')}@${pairValue('host')}:${pairValue('port')}` : '';

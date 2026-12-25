@@ -1,7 +1,7 @@
 import {connectionProblem} from './ui/pairing.js';
 import {diagnose} from './ui/diagnostics.js';
-import {createWorkspace, creditInvoicePending, creditUsdPerSat, passStamp, readySizes, customSizeProblem} from './ui/workspace.js';
-import {standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
+import {createWorkspace, creditInvoicePending, creditUsdPerSat, estimatedUsd, orderStepText, passStamp, readySizes, customSizeProblem} from './ui/workspace.js';
+import {awaitsDecision, standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
 import {createConversation} from './ui/voice.js';
 
 // Fixed publisher locator (CHN-19 amendment), supplied when the web bundle is built.
@@ -242,6 +242,9 @@ const snapshotWorker = () => {
   return { postMessage: (data, transfer) => current?.sendAt ? current.sendAt(data, transfer, generation) : current?.postMessage(data, transfer) };
 };
 const readinessWait = store => ({starting:'The provider is starting the machine.',published_key:'The machine’s published host key has not appeared yet.',address:'Waiting for one allocated IPv4 address.',refused:`The machine check could not finish. ${store.page_error_step === 'machine' && store.error ? `Reason: ${shortLine(store.error, 160)}` : 'No reason is available. Refresh to check again.'}`,ready:'Saving the machine for setup.',checking:'Checking whether the machine is ready.'}[store.readiness?.kind ?? 'checking'] ?? 'The machine’s status is unavailable.');
+// A server on a paid pass needs nothing from a relay operator: its key is the pass.
+const onRelayPass = (store, relay) => Boolean(store.provider_configuration?.paid_relay) && store.provider_configuration.paid_relay === relay;
+const relayPassGuidance = 'Your relay pass covers this server. There is no key to send to a relay operator.';
 const localTime = value => {
   const date = new Date(value);
   return date.toDateString() === new Date().toDateString()
@@ -281,7 +284,8 @@ const machineStepStatus = store => {
   return store.readiness?.expired ? 'Published host-key wait expired after three hours. First contact is stopped.'
     : store.readiness?.inactive ? 'Machine checks are paused. Open the machine step for details.'
     : payReadiness(purchase) ? `${readinessWait(store)} ${store.readiness?.checked_at ? `Last check: ${localTime(store.readiness.checked_at)}.` : 'The machine has not been checked yet.'}`
-    : purchase.phase ? purchaseStatus(purchase) : store.poc_targets?.length ? 'Machine saved. Review it before Start session.' : 'Choose a new or existing machine.';
+    : purchase.phase ? purchaseStatus(purchase) : store.poc_targets?.length ? 'Machine saved. Review it before Start session.'
+    : orderStepText[document.body.dataset.screen] ?? 'Choose a new or existing machine.';
 };
 const renderSteps = store => {
   const unlocked = store.state === 'unlocked';
@@ -315,7 +319,9 @@ const renderSteps = store => {
       && store.error === 'Waiting for external payment of the displayed initial invoice; Refresh later.';
     const reviewQuote = store.procurement?.phase === 'initial_invoice' && store.procurement?.billing && !store.procurement?.payment
       && store.error === 'Review the current initial Lightning quote and explicitly approve issuance for the first approved billing period.';
-    const actionError = name === 'machine' && (messages.machine === store.error || waitingInvoice || reviewQuote) ? '' : store.error;
+    // After paying, the machine step already says in plain words what the page waits for.
+    const startWait = payReadiness(store.procurement ?? {}) && /^Waiting for /.test(store.error ?? '');
+    const actionError = name === 'machine' && (messages.machine === store.error || waitingInvoice || reviewQuote || startWait) ? '' : store.error;
     const errors = [name === (store.page_error_step ?? 'store') ? actionError : '', name === 'task' ? pocKeyRefusal : ''];
     $(`step-${name}-error`).textContent = [...new Set(errors.filter(Boolean))].join(' ');
     $(`step-${name}-fold`).open = foldChoices.get(name) ?? false;
@@ -927,6 +933,7 @@ const renderProgress = (store) => {
         : awaitingAiKey(task) ? 'Waiting for you: create the AI key below.'
         : awaitingOperator(task) ? 'Waiting for you: the setup has a question for you below.'
         : awaitingInferenceKey(task, session, store) ? 'Waiting for you: enter the AI key again below.'
+        : awaitsDecision(task, session) ? 'Waiting for you: approve what the setup needs below.'
         : task.status === 'paused' ? 'Waiting for you: the setup is paused. The reason, and how to continue, are below.'
         : task.inference_retry ? 'Waiting to try the AI connection again; nothing to press.'
         : task.status === 'waiting' ? 'Waiting for the machine to answer; nothing to press.'
@@ -1149,28 +1156,64 @@ const shortLine = (value, limit = 80) => {
   const space = cut.lastIndexOf(' ');
   return `${space > 0 ? cut.slice(0, space) : cut}…`;
 };
-// Only known command words belong on the filmed card; arguments stay in Details.
+// One line that tells commands apart. The full text stays in Details; here every value that could be a
+// secret is left out, also one the vault does not know: assigned values, what a secret-like option
+// takes, text that is written or piped somewhere, address details, and long opaque words.
+const secretWord = /pass|secret|token|key|auth|cred|cookie|bearer|seed|mnemonic/i;
+const secretPrograms = new Set(['sshpass', 'chpasswd', 'passwd', 'htpasswd', 'mysql', 'mariadb', 'psql', 'redis-cli', 'mongosh', 'gpg', 'openssl', 'security', 'pass']);
+const plainWord = word => /^[\w@%+=:,.~/*?\[\]{}^#-]+$/.test(word) && !secretWord.test(word) && !/:[^/]*@/.test(word)
+  && !word.split(/[^\w+=-]/).some(part => part.length >= 20 && /[a-z]/i.test(part) && /\d|[a-z][A-Z]/.test(part));
 const commandSummary = command => {
-  const text = String(command ?? '').trim();
-  const match = text.match(/^([A-Za-z0-9_./+-]+)(?=\s|$|[|;&<>])/);
-  if (!match) return 'command …';
-  const program = match[1].split('/').pop();
-  if (!program) return 'command …';
-  const rest = text.slice(match[1].length).trim();
-  if (!rest) return shortLine(program);
-  const first = rest.split(/\s/)[0];
-  const words = {
-    systemctl: ['enable', 'disable', 'start', 'stop', 'restart', 'reload', 'status', 'is-active', 'is-enabled', 'daemon-reload'],
-    pacman: ['-S', '-Sy', '-Syu', '-Syyu', '-R', '-Rs', '-Rns', '-Q', '-Qi', '-Qs'],
-    'nixos-rebuild': ['switch', 'boot', 'test', 'build', 'dry-build', 'dry-activate'],
-    nix: ['build', 'shell', 'run', 'profile', 'search', 'flake', 'store', 'eval'],
-    apt: ['update', 'upgrade', 'install', 'remove', 'purge', 'show', 'list'],
-    'apt-get': ['update', 'upgrade', 'install', 'remove', 'purge'],
-    dnf: ['update', 'upgrade', 'install', 'remove', 'info', 'list'],
-    yum: ['update', 'upgrade', 'install', 'remove', 'info', 'list'],
-  };
-  const word = !/[|;&<>()`$\\\r\n]/.test(text) && Object.hasOwn(words, program) && words[program].includes(first) ? ` ${first}` : '';
-  return shortLine(`${program}${word} …`);
+  const parts = String(command ?? '').replace(/\\\n/g, ' ')
+    .match(/#[^\n]*|\n|&&|\|\||[|;&()]|\d*[<>]+&?\d*|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'|;&<>()\\#])+#?|\S/g) ?? [];
+  const shown = [];
+  let program = '', hide = false, target = false;
+  for (const part of parts) {
+    if (part.startsWith('#')) continue;
+    if (/^(?:\n|&&|\|\||[|;&()])$/.test(part)) {
+      // Leading preparation, such as a folder change or a variable, says nothing about the work.
+      if (['', 'cd', 'set', 'export', 'umask', 'true'].includes(program) && shown.every(word => word !== '|')) shown.length = 0;
+      else if (shown.length) shown.push(part === '\n' ? ';' : part);
+      program = ''; hide = target = false;
+    } else if (/[<>]/.test(part) && /^\d*[<>]+&?\d*$/.test(part)) {
+      if (part.startsWith('<<')) { shown.push('…'); break; }
+      target = !/&\d+$/.test(part);
+      if (target) shown.push(part);
+    } else if (target) {
+      target = false;
+      shown.push(part === '/dev/null' ? part : plainWord(part) ? part : '…');
+    } else if (!program) {
+      if (/^\w+=/.test(part) || part === 'sudo' || part === 'env' || (shown.at(-1) === 'sudo' && part.startsWith('-'))) {
+        if (part === 'sudo' || !/^\w+=/.test(part)) shown.push(part);
+        continue;
+      }
+      program = plainWord(part) || secretPrograms.has(part) ? part.split('/').pop() : '…';
+      shown.push(program);
+      if (secretPrograms.has(program)) { shown.push('…'); break; }
+    } else if (hide || ['echo', 'printf', 'login'].includes(program)) {
+      if (shown.at(-1) !== '…') shown.push('…');
+      hide = false;
+    } else {
+      const flag = /^--?[\w-]+/.exec(part)?.[0];
+      const text = part.replace(/^(["'])(.*)\1$/s, '$2');
+      if (flag && (secretWord.test(flag) || (['curl', 'wget'].includes(program) && ['-u', '--user', '-H', '--header'].includes(flag)))) {
+        shown.push(`${flag}${part === flag ? '' : '…'}`);
+        hide = part === flag;
+      } else if (/^\w+=/.test(part)) shown.push(`${part.split('=')[0]}=…`);
+      else if (/^https?:\/\//.test(text)) {
+        const address = URL.canParse(text) ? new URL(text) : undefined;
+        shown.push(address && !address.username && !address.password && plainWord(address.host + address.pathname)
+          ? address.host + address.pathname : '…');
+      } else {
+        shown.push(plainWord(text) ? text : '…');
+        hide = secretWord.test(text);
+        // What follows a sign-in is hidden to its end.
+        if (text === 'login') program = text;
+      }
+    }
+  }
+  const text = shown.join(' ').replace(/ ;/g, ';').replace(/\( /g, '(').replace(/ \)/g, ')').replace(/(?: …){2,}/g, ' …').replace(/[;&| ]+$/, '');
+  return shortLine(text || 'command …', 90);
 };
 const awaitingAiKey = task => task?.proposal?.tool?.name === 'request_ai_key' && !task.ai_key_approved && !task.pending && !['complete', 'abandoned'].includes(task.status);
 const awaitingOperator = task => task?.proposal?.tool?.name === 'ask_operator' && !task.pending && !['complete', 'abandoned'].includes(task.status);
@@ -1199,7 +1242,7 @@ const awaitingInferenceKey = (task, session, store) => Boolean(session?.readines
   && !(session.credit_backed && store.credit?.can_start));
 const taskStatus = (status, task) => awaitingAiKey(task) || awaitingOperator(task) ? 'waiting for you' : ({running:'working', waiting:'waiting for the machine', verifying:'checking the result', paused:'paused', complete:'done', abandoned:'stopped'})[status] ?? status;
 // How the setup screen names a task's state, and why a task without its session cannot go on.
-const taskState = (task, session, store) => awaitingInferenceKey(task, session, store) || (session?.readiness_reason === aiSettingsChanged && nextAsksAi(task))
+const taskState = (task, session, store) => awaitsDecision(task, session) || awaitingInferenceKey(task, session, store) || (session?.readiness_reason === aiSettingsChanged && nextAsksAi(task))
   ? 'waiting for you' : taskStatus(task.status, task);
 const taskSessionEnded = 'This task’s session has ended. Its history stays here, but it cannot continue.';
 const routineTask = task => ['running', 'waiting', 'verifying'].includes(task.status) && !awaitingAiKey(task) && !awaitingOperator(task);
@@ -1233,7 +1276,7 @@ pauseGroup(['resolved relay, host and user are required before Resume'], 'The ma
 pauseGroup(['trusted host pin missing; configure it before Resume'], 'The machine’s trusted host key is missing. Configure it before Resume.');
 pauseGroup(['committed job record differs from its intent and cannot checkpoint; pending identity retained for inspection; to configure, Stop task; remote effects and command holds remain'], reason => `The saved result does not match the command that was sent. Saved reason: ${shortLine(reason, 160)}. Review this reason and use Stop task before changing the setup. Earlier commands may still run.`);
 pauseGroup(['session authority belongs to another task; use the task’s original session'], 'This connection belongs to a different task. Restore this task’s original session before Resume.');
-pauseGroup(['proposal approval pending; review the open requirements card and approve explicitly or reject before Resume'], 'The proposed requirements need your decision. Review the requirements card and approve or reject it before Resume.');
+pauseGroup(['proposal approval pending; review the open requirements card and approve explicitly or reject before Resume'], 'The setup needs your decision. Review the requirements card, then approve or reject it.');
 pauseGroup(['original session requires acceptance of Acting on a goal with no brief'], 'This session still needs your approval to act on a goal without a brief. Review and accept that choice before Resume.');
 pauseGroup(['sessions ended', 'no live session', 'session ended', 'goal requires a live session'], 'The session has ended or is unavailable. This task needs its original active session to continue.');
 pauseGroup(['reconciliation or verification required after suspension'], 'The page must check the saved session after the interruption. Unlock again before Resume.');
@@ -2420,6 +2463,16 @@ const readTaskKeyDetails = (task, commands, keys, store) => {
   taskKeyDetails.set(task.id, {request, machine: task.machine, revision: task.revision});
   snapshotWorker().postMessage({task_details: {id: task.id, history: 'key-metadata', request}});
 };
+// A command row stays on one line: the command is cut at the edge, its result never is.
+const oneLine = row => {
+  const [text, result] = row.textContent.split('\n');
+  if (!result) return;
+  row.className = 'command-row';
+  row.replaceChildren(...[`${text} `, result].map(part => {
+    const span = document.createElement('span'); span.textContent = part;
+    return span;
+  }));
+};
 const renderTaskCommands = (card, task, store) => {
   const currentKeys = (store.poc_targets ?? []).find(target => target.machine === task.machine)?.application_inference_keys;
   const keys = Array.isArray(currentKeys) ? currentKeys : [];
@@ -2447,7 +2500,7 @@ const renderTaskCommands = (card, task, store) => {
       const declined = outcome?.content?.status === 'declined';
       const application = shortLine(tool.arguments.application, 64);
       paragraph(card, outcome?.content?.outcome === 'unknown' ? `The AI key placement for ${application} has an unknown outcome.` : created ? `Created an AI key for ${application} on this machine (${aiKeyTerms(outcome.content.limit_usd, outcome.content.reset_period, outcome.content.expires)})` : declined ? `Didn't create an AI key for ${application}.` : `Couldn't create an AI key: ${shortLine(outcome?.content?.reason ?? 'the outcome is unavailable', 160)}.`);
-    } else paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : outcome?.content?.step ? `${outcome.content.step} (${commandResultWord(outcome)})` : id.startsWith('$fixed:') ? (tool.name === 'done' ? 'Every setup step is done; the final checks follow.' : 'Farseed showed what the standard setup needs.') : tool.name === 'exec' ? `${repeat ? 'Ran again after an unknown outcome' : 'Ran'}: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)} (${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.');
+    } else oneLine(paragraph(card, id.startsWith('$before:') ? 'Read the listening ports before setup.' : outcome?.content?.step ? `${outcome.content.step} (${commandResultWord(outcome)})` : id.startsWith('$fixed:') ? (tool.name === 'done' ? 'Every setup step is done; the final checks follow.' : 'Farseed showed what the standard setup needs.') : tool.name === 'exec' ? `${repeat ? 'Ran again after an unknown outcome' : 'Ran'}: ${(!id.startsWith('$rerun:') && playbookCommand(controlCenterOrigin(task, id))) || commandSummary(tool.arguments.command)}\n(${commandResultWord(outcome)})` : tool.name === 'propose_declaration' ? 'The AI proposed requirements.' : tool.name === 'done' ? 'The AI handed the work over for checks.' : 'Completed a step.'));
     const path = outcome?.content?.path;
     const machineKey = tool.name === 'request_ai_key' && typeof path === 'string'
       ? keys.find(key => key?.path === path) ?? historicalKeys.find(key => key?.path === path)
@@ -2744,7 +2797,7 @@ const renderTasks = (store) => {
     const setup = task.standard_setup;
     if (setup) paragraph(statusArea, `${setup.done} of ${setup.total} setup steps done${setup.step ? ` · now ${setup.step}` : ''}`);
     else paragraph(statusArea, `${origin?.step && controlCenterLabels.steps[origin.step] ? `Step ${origin.step} of 12 · ${controlCenterLabels.steps[origin.step]} · ` : origin?.step === 0 && origin.block === 'R2' ? 'Fixing a problem · ' : ''}${progress.ran} command${progress.ran === 1 ? '' : 's'} run`);
-    const statusLine = paragraph(statusArea, task.status === 'paused' ? 'Task paused.' : ['complete', 'abandoned'].includes(task.status) ? taskStatus(task.status, task) : taskState(task, session, store) === 'waiting for you' ? 'Waiting for you.' : task.verifying ? 'Checking the machine setup.' : 'Working on your setup.');
+    const statusLine = paragraph(statusArea, awaitsDecision(task, session) ? 'Waiting for your decision.' : task.status === 'paused' ? 'Task paused.' : ['complete', 'abandoned'].includes(task.status) ? taskStatus(task.status, task) : taskState(task, session, store) === 'waiting for you' ? 'Waiting for you.' : task.verifying ? 'Checking the machine setup.' : 'Working on your setup.');
     card.append(statusArea);
     for (const tool of unsupportedTools(task)) paragraph(card, unsupportedText(tool)).dataset.unsupportedTool = tool.id;
     if (keyWait) {
@@ -2953,7 +3006,8 @@ const renderTasks = (store) => {
     const live = session && store.lifecycle_state !== 'ended';
     const fix = live ? taskFix(task, session, store, worker) : undefined;
     if (fix) card.append(fix);
-    else if (live && !awaitingAiKey(task) && !awaitingOperator(task)) {
+    else if (live && awaitsDecision(task, session)) { /* The decision goes on; Resume would only pause again. */ }
+    else if (live) {
       action('Resume', { action: 'resume', session: session.identity });
     } else if (entry.summary || task.session_ended === true && store.lifecycle_state !== 'ended') paragraph(card, taskSessionEnded);
     else if (!session) paragraph(card, 'Unlock to restore this task’s session.');
@@ -3588,7 +3642,7 @@ const updateCreditAmount = credit => {
   const rate = creditUsdPerSat(credit);
   const sat = input.valueAsNumber;
   const valid = input.validity.valid && Number.isFinite(sat);
-  document.getElementById('m4-credit-estimate').textContent = valid ? `Invoice amount: ${wholeSats(sat)} sats` : '';
+  document.getElementById('m4-credit-estimate').textContent = valid ? `Invoice amount: ${wholeSats(sat)} sats (about $${estimatedUsd(sat, credit)})` : '';
   output.hidden = rate === null || !valid;
   output.textContent = output.hidden ? '' : `${wholeSats(sat)} sat ≈ ${(sat * rate).toFixed(2)} USD`;
 };
@@ -3795,6 +3849,8 @@ const renderPurchaseHistory = (parent, store) => {
 
 // The page chooses and displays terms. Only the worker can sign a pass action.
 let passSequence = 0;
+// An approved order until the worker reports it: the purchase phase it started from.
+let ordering;
 const PASS_EXPIRY_WARN_SECS = 7 * 86400;
 let passTimer;
 let recordedHandover;
@@ -4354,14 +4410,16 @@ function clearPass() {
   $('pass-text').textContent = '';
   $('pass-buy').hidden = $('pass-retry').hidden = true;
 }
+const passPaymentCheck = 'Checking whether the relay has your payment…';
 // A read-only status check may run during a handover: the order hold stays until registration
 // and a fresh capacity check succeed.
-function sendPass(op, extra = {}) {
+const PASS_RETRY_MS = [2000, 5000];
+function sendPass(op, extra = {}, tries = 0) {
   const url = passUrl();
   if (!worker || document.hidden || !paidPass() || !url || (op !== 'status' && pendingHandover?.relay === url)) return;
   clearTimeout(passTimer);
   const id = ++passSequence;
-  passState = {...passState, op, url, id, busy: true};
+  passState = {...passState, op, url, id, busy: true, tries};
   $('pass-buy').disabled = true;
   $('pass-retry').hidden = true;
   worker.postMessage({relay_pass: {id, request: {url, op, ...extra}}});
@@ -4423,7 +4481,9 @@ function receivePass(id, value) {
     receiveSavedPass({...value, status});
   }
   showApprovalHold();
-  passState = {...passState, id: null, busy: false, status, terms, remaining: value.remaining, expires: value.expires, reason: undefined};
+  const {paying, tries} = passState;
+  passState = {...passState, id: null, busy: false, status, terms, remaining: value.remaining, expires: value.expires, reason: undefined,
+    paying: status === 'pending' || (paying && status === 'unavailable')};
   const output = $('pass-text');
   $('pass-buy').hidden = status !== 'none';
   $('pass-buy').disabled = status !== 'none';
@@ -4442,7 +4502,7 @@ function receivePass(id, value) {
   } else if (status === 'active' && value.remaining > 0) {
     const until = formatPassTime(value.expires);
     const expiringSoon = value.expires - Date.now() / 1000 < PASS_EXPIRY_WARN_SECS;
-    output.textContent = 'Pass active until ' + until + '. ' + value.remaining + ' destinations left.'
+    output.textContent = (paying ? 'Payment received. ' : '') + 'Your relay pass is paid and active until ' + until + '. ' + value.remaining + ' destinations left.'
       + (expiringSoon ? ' Expiring soon — renew pass before servers lose relay access.' : '');
   } else if (status === 'unavailable') {
     if (operatorMismatch) {
@@ -4453,6 +4513,13 @@ function receivePass(id, value) {
       output.textContent = 'This relay is not selling passes. Check again later or choose another relay.';
     } else if (value.reason === 'sales-paused') {
       output.textContent = 'This relay has paused sales for now. Check again later or choose another relay.';
+    } else if (passState.op === 'status' && value.status === 'unavailable' && !value.reason && tries < PASS_RETRY_MS.length) {
+      // One unanswered check says little: only the last one may call the relay offline.
+      passState.status = 'checking';
+      output.textContent = paying ? passPaymentCheck : 'Still waiting for the relay to answer. Checking again…';
+      passTimer = setTimeout(() => sendPass('status', {}, tries + 1), PASS_RETRY_MS[tries]);
+    } else if (paying && passState.op === 'status' && !value.reason) {
+      output.textContent = 'The relay did not answer, so this page cannot tell yet whether your payment arrived. Do not pay again. Check again in a moment.';
     } else if (projectPass() && passState.op === 'status' && !value.reason) {
       output.textContent = 'The project relay gave no usable answer. It may be offline. Check again or choose your own relay.';
     } else {
@@ -4519,6 +4586,7 @@ function showPass(quotePublisher = true) {
 }
 // A new unlock, or a replaced worker, starts again from the saved route and drops relay work in flight.
 function resetRelaySession() {
+  ordering = undefined;
   clearPass();
   clearTimeout(handoverTimer);
   clearTimeout(renewalTimer);
@@ -4591,24 +4659,39 @@ $('pass-renewal-cancel').addEventListener('click', () => {
     renderPassAlert();
   }
 });
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && worker) {
-    recordHandover(renderedReport?.procurement);
-    if (paidPass() && passState.url) sendPass('status');
-    refreshSavedPass(true);
-    // A reply the worker held back while the page was hidden never arrives: the vault's next
-    // report settles a cutover or cancel, and anything else checks the replacement again.
-    if (renewalState.active && renewalState.busy) {
-      clearTimeout(renewalTimer);
-      const committing = RENEWAL_ENDS.includes(renewalState.op);
-      renewalState = {...renewalState, id: null, busy: false,
-        ...(committing && {step: 'retry', message: 'Checking whether the renewal step finished while this page was hidden…'})};
-      if (reconcileRenewal()) return;
-      if (committing) { renderPassAlert(); return; }
-    }
-    if (renewalState.active && !renewalState.busy && renewalState.url && renewalState.step !== 'retry') sendRenewal('status');
+// The worker holds back every relay reply while the page is hidden, and drops a request that comes
+// before it knows the page is visible, or from an earlier generation. No answer then says nothing
+// about the relay: the open requests are dropped here and asked again after the worker's report.
+let relayRecheck = false;
+function dropRelayRequests() {
+  relayRecheck = true;
+  clearTimeout(passTimer);
+  clearTimeout(handoverTimer);
+  clearTimeout(renewalTimer);
+  if (passState.busy) passState = {...passState, id: null, busy: false};
+  if (savedPass.id) savedPass = {...savedPass, id: null};
+  if (pendingHandover) pendingHandover.id = null;
+}
+function recheckRelay(store) {
+  if (!relayRecheck || document.hidden || !worker || store.state !== 'unlocked' || ['suspended', 'reconciling'].includes(store.lifecycle_state)) return;
+  relayRecheck = false;
+  recordHandover(store.procurement);
+  if (paidPass() && passState.url && !passState.busy) {
+    if (passState.paying) $('pass-text').textContent = passPaymentCheck;
+    sendPass('status');
   }
-});
+  refreshSavedPass(true);
+  // The vault's report settles a cutover or cancel, and anything else checks the replacement again.
+  if (renewalState.active && renewalState.busy) {
+    const committing = RENEWAL_ENDS.includes(renewalState.op);
+    renewalState = {...renewalState, id: null, busy: false,
+      ...(committing && {step: 'retry', message: 'Checking whether the renewal step finished while this page was hidden…'})};
+    if (reconcileRenewal()) return;
+    if (committing) { renderPassAlert(); return; }
+  }
+  if (renewalState.active && !renewalState.busy && renewalState.url && renewalState.step !== 'retry') sendRenewal('status');
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) dropRelayRequests(); });
 
 const renderProvider = (store, enabled) => {
   const worker = snapshotWorker();
@@ -4951,9 +5034,10 @@ const renderProvider = (store, enabled) => {
       }
     }
     if (purchase.public_keys) {
-      const relay = deployed ? detailFold(progress, 'Relay details', ['purchase-relay', purchase.machine]) : progress;
-      paragraph(relay, deployed ? 'Registering the machine SSH public key with the provider does not enroll the relay. The deployment relay key is in use.' : 'Registering the machine SSH public key with the provider does not enroll the relay. Copy the separate relay public key and ask your relay operator to enroll it before configuration.');
-      paragraph(relay, deployed ? 'Deployment relay public key:' : 'Relay public key — enroll this separately with the relay operator:');
+      const covered = onRelayPass(store, purchase.relay);
+      const relay = deployed || covered ? detailFold(progress, 'Relay details', ['purchase-relay', purchase.machine]) : progress;
+      paragraph(relay, covered ? relayPassGuidance : deployed ? 'Registering the machine SSH public key with the provider does not enroll the relay. The deployment relay key is in use.' : 'Registering the machine SSH public key with the provider does not enroll the relay. Copy the separate relay public key and ask your relay operator to enroll it before configuration.');
+      paragraph(relay, covered ? 'Relay public key of your pass:' : deployed ? 'Deployment relay public key:' : 'Relay public key — enroll this separately with the relay operator:');
       const publicKey = document.createElement('pre'); publicKey.textContent = purchase.public_keys.relay_pubkey; relay.append(publicKey);
     }
     if (purchase.target) paragraph(progress, `The machine’s published host key is saved. Press Start session ${purchase.machine} below to continue setup.`);
@@ -4962,11 +5046,11 @@ const renderProvider = (store, enabled) => {
   history.replaceChildren();
   renderPurchaseHistory(history, store);
   const canReview = !purchase.phase || ['approved', 'registered', 'terms_changed', 'handed_off'].includes(purchase.phase);
-  $('provider-order').textContent = purchase.phase === 'terms_changed' ? 'Approve the new terms' : 'Order server';
+  showOrdering(purchase);
   const chargeNote = entered ? 'With an account this page made for you, nothing is charged until you pay its first invoice yourself, in your wallet.' : 'Nothing is charged until you pay its first invoice yourself, in your wallet.';
   $('provider-approval-note').textContent = purchase.phase === 'terms_changed' ? `This records the new terms only. Then press Create the server to order the machine. ${chargeNote}` : `Approving orders this machine from the provider now. ${chargeNote}`;
   for (const control of $('provider-selection-form').elements) control.disabled = !enabled || !canReview;
-  orderBlocked = !enabled || (Boolean(purchase.phase) && !renewal && purchase.phase !== 'handed_off') || providerSelectionDirty || !purchase.selection;
+  orderBlocked = !enabled || Boolean(ordering) || (Boolean(purchase.phase) && !renewal && purchase.phase !== 'handed_off') || providerSelectionDirty || !purchase.selection;
   for (const control of $('provider-approval-form').elements) control.disabled = orderBlocked;
   if (renewal) {
     for (const name of ['provider-machine', 'provider-relay']) $(name).disabled = true;
@@ -4995,6 +5079,11 @@ const renderProvider = (store, enabled) => {
     if (!reconcileRenewal() && pendingRenewal && !renewalState.active) startPassRenewal(pendingRenewal);
   }
 };
+function showOrdering(purchase) {
+  const terms = purchase?.phase === 'terms_changed';
+  $('provider-order').textContent = ordering ? (terms ? 'Saving your approval…' : 'Placing your order…') : terms ? 'Approve the new terms' : 'Order server';
+  $('provider-ordering').hidden = !ordering || terms;
+}
 $('provider-key-form').addEventListener('submit', event => {
   event.preventDefault();
   $('provider-key').value = '';
@@ -5005,9 +5094,16 @@ $('provider-selection-form').addEventListener('input', event => {
   if (event.target === $('provider-offer')) $('provider-resources').value = '';
   updateProviderResources();
   $('provider-size-error').textContent = '';
+  if ($('provider-offer').value) $('provider-size-missing').textContent = '';
   providerSelectionDirty = true; $('provider-approve-charge').checked = false;
   orderBlocked = true;
   for (const control of $('provider-approval-form').elements) control.disabled = true;
+});
+// The size is chosen on the cards; the browser's own message would point at the next visible list.
+$('provider-offer').addEventListener('invalid', event => {
+  event.preventDefault();
+  $('provider-size-missing').textContent = 'Choose a server size first.';
+  $('provider-size-missing').scrollIntoView({block: 'center'});
 });
 $('provider-selection-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -5040,7 +5136,7 @@ $('provider-selection-form').addEventListener('submit', event => {
   providerRequest({action: 'select', choice: {offer_id: offerId, image_id: imageId, resources}});
 });
 $('provider-approval-form').addEventListener('submit', event => {
-  event.preventDefault(); if (providerSelectionDirty) return;
+  event.preventDefault(); if (providerSelectionDirty || ordering) return;
   const purchase = renderedReport?.procurement;
   const renewalRelay = purchase?.phase === 'terms_changed' ? purchase.relay : undefined;
   if (approvalHeld()) return;
@@ -5057,6 +5153,10 @@ $('provider-approval-form').addEventListener('submit', event => {
   if (projectPass()) projectChosen = true;
   workspace.approvePurchase($('provider-machine').value);
   providerRequest({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: renewalRelay ?? passUrl(), ...(renewalRelay && purchase?.class_answer ? {class_answer: purchase.class_answer} : {}), approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
+  ordering = {phase: purchase?.phase};
+  orderBlocked = true;
+  for (const control of $('provider-approval-form').elements) control.disabled = true;
+  showOrdering(purchase);
 });
 $('provider-email-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -5067,8 +5167,14 @@ $('provider-email-form').addEventListener('submit', event => {
 });
 $('provider-email-check').addEventListener('click', () => providerRequest({action:'email_check'}));
 $('provider-email-reissue').addEventListener('click', () => providerRequest({action:'email_reissue'}));
-$('provider-resume').addEventListener('click', () => providerRequest({action: 'resume'}));
-$('provider-invoice').addEventListener('click', () => providerRequest({action: 'initial_invoice', billing: providerDisplayedBilling}));
+$('provider-resume').addEventListener('click', () => {
+  $('provider-resume').disabled = true;
+  providerRequest({action: 'resume'});
+});
+$('provider-invoice').addEventListener('click', () => {
+  $('provider-invoice').disabled = true;
+  providerRequest({action: 'initial_invoice', billing: providerDisplayedBilling});
+});
 $('provider-check-readiness').addEventListener('click', () => providerRequest({action: 'readiness_check'}));
 const clearPocInputs = () => {
   pocKeySubmission = null;
@@ -5344,7 +5450,8 @@ const renderPoc = (store) => {
     pocKeyRefusal = store.poc_keys.refused ?? '';
     if (!store.poc_keys.refused) {
       paragraph(slot, `Public keys for ${store.poc_keys.machine}`);
-      paragraph(slot, store.provider_configuration?.relay_deployed ? 'Registering the machine SSH public key with the provider does not enroll the relay. The deployment relay key is in use.' : 'Registering the machine SSH public key with the provider does not enroll the relay. Copy the separate relay public key and ask your relay operator to enroll it before configuration.');
+      const keyRelay = (store.poc_targets ?? []).find(target => target.machine === store.poc_keys.machine)?.relay;
+      paragraph(slot, onRelayPass(store, keyRelay) ? relayPassGuidance : store.provider_configuration?.relay_deployed ? 'Registering the machine SSH public key with the provider does not enroll the relay. The deployment relay key is in use.' : 'Registering the machine SSH public key with the provider does not enroll the relay. Copy the separate relay public key and ask your relay operator to enroll it before configuration.');
       for (const [field, label] of [['authorized_keys', 'SSH authorized_keys line'], ['relay_pubkey', 'Relay AUTH public key']]) {
         // The line to install carries this device's Farseed tag, so Devices can list, rotate and revoke it.
         const value = String((field === 'authorized_keys' ? store.poc_keys.tagged : undefined) ?? store.poc_keys[field] ?? '');
@@ -5609,6 +5716,8 @@ const start = ({quiet = false} = {}) => {
       // The worker drops a request from an earlier generation unanswered: check again under this one.
       resetPageAggregate();
       current.generation = data.store.lifecycle_generation;
+      dropRelayRequests();
+      ordering = undefined;
     }
     if (data.harness_ready) {
       if (!quiet) clearTimeout(stallTimer);
@@ -5660,9 +5769,11 @@ const start = ({quiet = false} = {}) => {
       }
       if (state === 'unlocked' || state === 'none') unlockNotice = '';
       if (rest.goal_outcome) goalOutcomes.set(rest.goal_outcome.session, rest.goal_outcome.outcome);
+      if (ordering && (rest.procurement?.phase !== ordering.phase || (error && rest.page_error_step === 'machine'))) ordering = undefined;
       if (marks) marks.rendering = true;
       const renderStarted = marks ? unlockNow() : null;
       render({ state, error: error ?? (state === 'locked' && unlockNotice ? unlockNotice : undefined), reason, ...rest });
+      recheckRelay({state, ...rest});
       if (marks) {
         const renderEnded = unlockNow();
         unlockPageMarks = null;

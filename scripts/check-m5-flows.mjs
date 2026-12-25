@@ -147,13 +147,45 @@ function flowKit() {
     q('#m2-custom-goal').value = 'Also set the time zone.';
     send(report);
   };
+  // What the standard setup asks approval for.
+  const port = (number, from) => ({proto: 'tcp', port: number, from});
+  const needed = {
+    setup: [{entry: {machine: 'rented-a', vendor: 'fixture', product: 'vm', region: 'r', cost: {amount: '1', unit: 'sat', period: 'month'}},
+      family: 'f', index: 0, class: 'multi-tenant', class_provenance: 'harness_default'}],
+    pending: machine => ({proposal: {kind: 'declaration', machine, declaration: {
+      services: ['hermes', 'openclaw'].map(name => ({name, scope: {kind: 'system'}, lifecycle: 'enabled-at-boot'})),
+      listeners: {inbound: [port(22, 'any'), port(8787, 'none'), port(18789, 'none')], outbound: []},
+      key_material: {spendable: false, permitted: []}, drift_checks: [], required: [], default_credentials: 'none'}}}),
+  };
+  // An order up to its review: the sizes, the chosen one, and the worker's answer to it.
+  const catalogue = {offers: {templates: [{id: 1, name: 'Small', region: {id: 1, name: 'Dublin'}, cpu: 2, memory: 4 * 1024 ** 3, disk_size: 20 * 1024 ** 3, cpu_arch: 'x86_64',
+    cost_plan: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}}]},
+  images: [{id: 3, distribution: 'archlinux', flavour: 'server', version: '1', default_username: 'arch', encrypted: false}]};
+  const order = () => {
+    const report = {...base(), provider_configuration: {recorded: true}, provider_catalogue: catalogue};
+    const selection = {offer: catalogue.offers.templates[0], image: catalogue.images[0], charge: {amount: 500, currency: 'EUR'}};
+    return {report, selection, review: {...report, provider_selection_reviewed: true, procurement: {origin: 'https://provider.example', selection}}};
+  };
+  const openReview = () => {
+    const {report, review} = order();
+    send(report);
+    typedEntry('ai-gate', 'a new vault');
+    tap('#m2-new');
+    q('#tau-provider-image').value = '3';
+    tap(q('#m4-offer-cards button'));
+    tap('#tau-provider-selection-form button[type=submit]');
+    send(review);
+    q('#tau-provider-relay').value = 'wss://relay.example/';
+    q('#tau-pass-mode').value = 'manual';
+    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+  };
   const payControls = root => root.querySelectorAll('.invoice-qr, a[href^="lightning:"], [aria-label="Copy invoice"], [data-invoice-expires]').length
     + [...root.querySelectorAll('button')].filter(button => button.textContent === 'Copy').length;
 
   // The stand-in worker reports a loaded harness, as the real one does before any store.
   message({harness_ready: 'flows'});
   return {q, visible, screen, check, fail, guard, expect, typedEntry, tap, tapText, send, message, posted, base, bundleTask, session, exec,
-    backToHome, writtenHandover, payControls, delivered, expiry, log, relock, settled, answerPoints, pin};
+    backToHome, writtenHandover, needed, order, openReview, payControls, delivered, expiry, log, relock, settled, answerPoints, pin};
 }
 
 // Each scenario receives the kit; it runs in the page after the boot code.
@@ -217,6 +249,71 @@ const scenarios = {
     expect('machine-detail', 'purchased machine');
     tap('#m2-continue');
     expect('installing', 'purchased machine resumes at the standard setup');
+  },
+
+  // The first rental from the size to the paid invoice, with the relay pass bought on the way.
+  firstRental({typedEntry, q, send, order, expect, check, tap, message, posted, visible}) {
+    const relay = 'wss://relay.example/', {report, selection, review} = order();
+    const step = () => q('#tau-step-machine-status').textContent;
+    const orders = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'approve');
+    const passes = () => posted().map(item => item.relay_pass ?? item.request?.relay_pass).filter(Boolean);
+    const answer = value => message({relay_pass: {id: passes().at(-1).id, generation: '1', value}});
+    send(report);
+    typedEntry('ai-gate', 'a new vault');
+    tap('#m2-new');
+    expect('rent-server', 'sizes');
+    check(step() === 'Choose a system and a size.', `the size screen has its own heading: ${step()}`);
+    q('#tau-provider-image').value = '3';
+    tap('#tau-provider-selection-form button[type=submit]');
+    check(q('#tau-provider-size-missing').innerText === 'Choose a server size first.', 'Continue without a size names the size');
+    tap(q('#m4-offer-cards button'));
+    check(q('#tau-provider-size-missing').textContent === '', 'a chosen size clears the message');
+    tap('#tau-provider-selection-form button[type=submit]');
+    send(review);
+    expect('rent-confirm', 'review');
+    check(step().startsWith('Check your order.'), `the review has its own heading: ${step()}`);
+
+    // The pass is paid in another app: on return the page asks the relay only once the worker listens again.
+    q('#tau-provider-relay').value = relay;
+    q('#tau-pass-mode').value = 'direct';
+    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    const terms = {operator: 'Example relay', price_sat: 100, length_secs: 86400, max_destinations: 4};
+    answer({status: 'none', terms});
+    tap('#tau-pass-buy');
+    answer({status: 'pending', invoice: 'lnbc1fixture', terms});
+    const pass = q('#tau-pass-text');
+    const show = hidden => { Object.defineProperty(document, 'hidden', {configurable: true, value: hidden}); document.dispatchEvent(new Event('visibilitychange')); };
+    show(true);
+    const asked = passes().length;
+    show(false);
+    check(passes().length === asked, 'nothing is asked before the worker reports: it would drop the question');
+    send(review);
+    check(passes().length > asked && pass.textContent.startsWith('Checking whether the relay has your payment'), `the return checks the payment: ${pass.textContent}`);
+    answer({status: 'unavailable'});
+    check(!/offline/.test(pass.textContent), 'one unanswered check blames nobody');
+    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    answer({status: 'active', remaining: 3, expires: Date.now() / 1000 + 30 * 86400});
+    check(pass.textContent.includes('Your relay pass is paid and active'), `the paid pass is confirmed in words: ${pass.textContent}`);
+
+    q('#tau-provider-machine').value = 'rented-a';
+    for (const box of ['#tau-provider-approve-charge', '#tau-provider-approve-access']) q(box).checked = true;
+    const button = q('#tau-provider-order');
+    tap(button);
+    check(button.disabled && button.textContent === 'Placing your order…' && visible(q('#tau-provider-ordering')), 'the order shows at once that it is being placed');
+    button.click();
+    q('#tau-provider-approval-form').requestSubmit();
+    check(orders().length === 1, `one order is sent: ${orders().length}`);
+    const paidRelay = {recorded: true, paid_relay: relay, paid_relay_servers: ['rented-a']};
+    const paid = {phase: 'payment_readiness', machine: 'rented-a', vm_id: 7, relay, public_keys: {relay_pubkey: 'ab'.repeat(32)}, origin: 'https://provider.example', selection, paid_at: Math.floor(Date.now() / 1000),
+      payment: {id: 8, vm_id: 7, is_paid: true, expires: new Date(Date.now() + 900000).toISOString(), amount: 100000, tax: 0, currency: 'BTC', data: {lightning: 'lnbc1000synthetic'}}};
+    send({...report, provider_configuration: paidRelay, procurement: paid, page_error_step: 'machine', error: 'Waiting for provider boot readiness; unknown state is not ready. Refresh later.',
+      readiness: {kind: 'starting', checked_at: null, inactive: null, expired: false}});
+    expect('rent-pay', 'paid');
+    check(q('#tau-step-machine-error').textContent === '', 'a normal wait after paying is no error');
+    const progress = () => q('#tau-provider-progress').textContent;
+    check(progress().includes('Your relay pass covers this server') && !/relay operator to enroll/.test(progress()), 'an active pass asks for no enrolled key');
+    send({...report, procurement: {...paid, relay: 'wss://own.example/'}});
+    check(/relay operator to enroll/.test(progress()), 'a relay that needs its key keeps the text');
   },
 
   // What the user asks in the chat becomes the suggested goal, editable, for the server it leads to.
@@ -317,7 +414,7 @@ const scenarios = {
   },
 
   // A paid invoice whose balance is unread asks for Check now; a top-up ends with Done.
-  creditTopUp({typedEntry, writtenHandover, q, send, base, expect, check, tap, expiry, bundleTask, visible}) {
+  creditTopUp({typedEntry, writtenHandover, q, send, base, expect, check, tap, expiry, bundleTask, posted, visible}) {
     const paid = {id: 'paid-unread', outcome: 'paid', amount_sat: 800, bolt11: 'lnbc8u1fixture', expires_at: expiry()};
     const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}]};
     const unread = {account: true, can_start: false, balance: null, invoices: [paid]};
@@ -335,8 +432,18 @@ const scenarios = {
     tap('[data-machine-name="rented-a"]');
     expect('machine-detail', 'funded server');
     tap('#m2-task-logs summary');
+    const reads = () => posted().filter(item => (item.request ?? item).credit_request?.action === 'check').length;
+    const before = reads();
     tap('#m4-top-up');
     expect('ai-credit', 'top-up');
+    send(funded);
+    check(reads() === before + 1 && q('#tau-credit-status').textContent.endsWith('reading the current figure…'), 'the opened screen reads the credit again, once');
+    send({...funded, credit_checked: true});
+    check(q('#tau-credit-status').textContent === 'Inference credit: 0.80 USD', 'the figure read now stands alone');
+    q('#tau-credit-amount').value = 1000;
+    q('#tau-credit-amount').dispatchEvent(new Event('input', {bubbles: true}));
+    check(q('#m4-credit-estimate').textContent.includes('1,000 sats (about $0.50)') && q('#v1-credit-note').textContent.includes('1,000 sats (about $0.50)'),
+      `both screens price the same credit alike: ${q('#m4-credit-estimate').textContent} | ${q('#v1-credit-note').textContent}`);
     send({...funded, credit: {...funded.credit, invoices: [paid, {...paid, id: 'top-up'}], balance: 1.6}});
     expect('ai-credit', 'top-up paid');
     const done = q('#m4-credit-continue');
@@ -349,7 +456,7 @@ const scenarios = {
 
   // The standard setup on a server: what it needs is approved once, a failed step waits for the
   // person, and the result names a tool the server cannot run. No step of it needs AI credit.
-  standardSetup({q, send, base, expect, check, posted, visible, delivered, backToHome, tap}) {
+  standardSetup({q, send, base, needed, expect, check, posted, visible, delivered, backToHome, tap}) {
     const ids = ['hermes', 'openclaw', 'claude-code', 'codex', 'antigravity'];
     const goal = {text: 'Install and configure these selected tools on this machine: Hermes, OpenClaw, Claude Code, Codex, Antigravity.',
       template: 'standard-bundle@1', options: Object.fromEntries(ids.map(id => [id, true]))};
@@ -361,12 +468,7 @@ const scenarios = {
     const group = name => [...document.querySelectorAll('[data-task] [role=group]')].find(node => visible(node) && node.getAttribute('aria-label') === name);
     const button = (root, text) => [...root.querySelectorAll('button')].find(node => node.textContent === text);
     const asked = () => posted().map(item => (item?.request ?? item)?.task).filter(Boolean).at(-1);
-    const port = (number, from) => ({proto: 'tcp', port: number, from});
-    const entry = {machine: 'rented-a', vendor: 'fixture', product: 'vm', region: 'r', cost: {amount: '1', unit: 'sat', period: 'month'}};
-    send({...report, setup: [{entry, family: 'f', index: 0, class: 'multi-tenant', class_provenance: 'harness_default'}], sessions: [{...live, pending_requirements: {proposal: {kind: 'declaration', machine: 'rented-a', declaration: {
-      services: ['hermes', 'openclaw'].map(name => ({name, scope: {kind: 'system'}, lifecycle: 'enabled-at-boot'})),
-      listeners: {inbound: [port(22, 'any'), port(8787, 'none'), port(18789, 'none')], outbound: []},
-      key_material: {spendable: false, permitted: []}, drift_checks: [], required: [], default_credentials: 'none'}}}}]});
+    send({...report, setup: needed.setup, sessions: [{...live, pending_requirements: needed.pending('rented-a')}]});
     expect('installing', 'the requirements of the standard setup');
     const needs = q('[data-requirements-card]');
     check(visible(needs) && needs.querySelector('strong').textContent === 'This is what the standard setup needs.' && needs.innerText.includes('You approve it once.')
@@ -968,6 +1070,57 @@ const scenarios = {
     send(report);
     expect('installing', 'reopened into the open session');
     check(q('#m2-plan-approvals').textContent === 'machine-a', 'the reopened session names its machine');
+  },
+
+  // Work that only waits for its approval has not failed: no pause, warning or roll-back comes before it.
+  awaitingApproval({send, base, needed, expect, check, session, visible}) {
+    const live = {...session('live-a', 'rented-a'), pending_requirements: needed.pending('rented-a')};
+    const task = {id: 'work-a', machine: 'rented-a', start_session: 'live-a', status: 'paused',
+      pause_reason: 'proposal approval pending; review the open requirements card and approve explicitly or reject before Resume',
+      goal: live.goal.text, requests: 1, steps: 1, limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []};
+    const report = {...base(), credit: {account: true, can_start: true}, poc_targets: [{machine: 'rented-a'}], setup: needed.setup, sessions: [live], tasks: [task]};
+    send(report);
+    expect('installing', 'approval pending');
+    const card = document.querySelector('[data-requirements-card].focused-approval');
+    const text = document.body.innerText.replace(card?.innerText, ''), failure = /.*(?:paused|action recommended|roll back).*/i;
+    check(!failure.test(text), `no failure while the approval waits: ${text.match(failure)?.[0]}`);
+    check(visible(card) && text.includes('Needs your decision') && !visible(document.querySelector('#m4-machine')), 'the approval is shown with no order above it, and the step names it');
+    send({...report, sessions: [{...live, pending_requirements: undefined}], tasks: [{...task, pause_reason: 'interrupted'}]});
+    expect('installing', 'really paused');
+    check(failure.test(document.body.innerText), 'a real pause is still named');
+  },
+
+  // Each command shows enough to tell it apart, on one line, and no value that could be a secret.
+  async commandRows({q, send, base, expect, check, session, visible, settled}) {
+    const commands = [
+      ['cd /opt/app && systemctl restart hermes.service', 'systemctl restart hermes.service'],
+      ['sudo apt-get install -y git nodejs', 'sudo apt-get install -y git nodejs'],
+      ['set -e\ncd /srv\nTOKEN=hunter2 npm run build --prefix /srv/app | tail -n 5', 'npm run build --prefix /srv/app | tail -n 5'],
+      ['curl -fsSL -H "Authorization: Bearer hunter2" https://user:hunter2@files.example/a?k=hunter2', 'curl -fsSL -H …'],
+      ['journalctl -u hermes.service -n 50 --no-pager', 'journalctl -u hermes.service -n 50 --no-pager'],
+      ['curl -u user:hunter2 files.example', 'curl -u … files.example'],
+      ['echo hunter2 > /etc/app/config', 'echo … > /etc/app/config'],
+      ['app config set api_key hunter2 --password hunter2 --port 80', 'app config set … --password … --port 80'],
+      ['app login -u me -p hunter2 && app push me:hunter2@files.example', 'app login … && app push …'],
+      ["bash -c 'echo hunter2'", 'bash -c …'],
+      ['mysql -phunter2 -e "select 1"', 'mysql …'],
+      ['cat > /etc/app/env <<EOF\nKEY=hunter2\nEOF', 'cat > /etc/app/env …'],
+    ];
+    const live = session('live-a', 'machine-a');
+    send({...base(), credit: {account: true, can_start: true}, poc_targets: [{machine: 'machine-a'}], sessions: [live], tasks: [{id: 'work-a', machine: 'machine-a', start_session: 'live-a',
+      status: 'running', goal: live.goal.text, requests: 1, steps: 1, limits: {requests: 100, steps: 200}, verification: [], cycle_timings: [],
+      completed: commands.map(([command], index) => [`call-${index}`, {name: 'exec', arguments: {machine: 'machine-a', command}}, {content: {exit_status: 0, stdout: '', stderr: '', job: `job-${index}`}}])}]});
+    expect('installing', 'work with commands');
+    q('[data-commands="work-a"]').click();
+    await settled();
+    const rows = [...document.querySelectorAll('.command-row')];
+    const texts = rows.map(row => row.textContent);
+    for (const [command, shown] of commands) check(texts.some(text => text === `Ran: ${shown} (finished)`), `${command} shows as ${shown}: ${texts.join(' | ')}`);
+    check(!texts.join().includes('hunter2'), 'no secret is shown');
+    for (const row of rows) for (let node = row.parentElement; node; node = node.parentElement) if (node.tagName === 'DETAILS') node.open = true;
+    const row = rows.find(visible);
+    check(row && rows.every(item => !visible(item) || item.getBoundingClientRect().height < 30), 'each command stays on one line');
+    expect('installing', 'commands open');
   },
 
   // Reopening a purchase whose terms changed returns to its review, not to payment.
@@ -1889,6 +2042,40 @@ const scenarios = {
   },
 };
 
+// Real touches while a text field has the keyboard open. The browser then gives the page the height above
+// the keyboard; without `interactive-widget` it covers the buttons, and the first press hits the keyboard.
+const touches = {
+  createTouch: [kit => kit.send({state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'}),
+    ['#tau-passphrase', '#tau-confirm'], '#tau-create', "postedToWorker.filter(item => 'create' in (item.request ?? item)).length"],
+  unlockTouch: [kit => kit.send({state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'}),
+    ['#tau-passphrase'], '#tau-unlock', "postedToWorker.filter(item => 'unlock' in (item.request ?? item)).length"],
+  wordsTouch: [kit => kit.send({...kit.base(), seed_backup_stage: 'answering', seed_backup_owed: true}),
+    ['#tau-seed-backup-input'], '#tau-seed-backup-check', "postedToWorker.filter(item => 'seed_backup_reentry' in (item.request ?? item)).length"],
+  approvalTouch: [kit => kit.openReview(), ['#tau-provider-machine'], '#tau-provider-approve-charge', "Number(document.querySelector('#tau-provider-approve-charge').checked)"],
+  orderTouch: [kit => { kit.openReview(); for (const box of ['charge', 'access']) kit.q('#tau-provider-approve-' + box).checked = true; },
+    ['#tau-provider-machine'], '#tau-provider-order', "postedToWorker.filter(item => (item.request ?? item).provider_request?.action === 'approve').length", 2],
+};
+async function touchWithKeyboard(browser, page, [, fields, button, count, presses = 1], width, height) {
+  const call = (method, params) => browser.call(method, params, page.sessionId);
+  const touch = async selector => {
+    const at = await page.evaluate(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2, height: innerHeight}; })()`);
+    assert.ok(at.y > 0 && at.y < at.height, `${selector} is out of view with the keyboard open`);
+    await call('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: at.x, y: at.y}]});
+    await call('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+  };
+  await call('Emulation.setTouchEmulationEnabled', {enabled: true});
+  await page.evaluate("if (!document.querySelector('meta[name=viewport]').content.includes('interactive-widget=resizes-content')) throw Error('the keyboard covers the buttons')");
+  for (const field of fields) {
+    await page.evaluate(`document.querySelector('${field}').scrollIntoView({block: 'center'})`);
+    await touch(field);
+    await call('Input.insertText', {text: 'rented-a'});
+  }
+  await call('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: true});
+  await page.evaluate(`document.querySelector('${button}').scrollIntoView({block: 'center'})`);
+  for (let press = 0; press < presses; press++) await touch(button);
+  assert.equal(await page.evaluate(count), 1, `${button}: one press counts once`);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The runner.
 // ---------------------------------------------------------------------------------------------
@@ -1898,6 +2085,7 @@ const viewport = /^--viewport=(\d+)x(\d+)$/.exec(process.argv[2] ?? '');
 // viewport; --viewport runs both themes at the size given.
 const sizes = viewport ? {dark: [Number(viewport[1]), Number(viewport[2])], light: [Number(viewport[1]), Number(viewport[2])]}
   : {dark: [390, 844], light: [360, 644]};
+for (const [name, [setup]] of Object.entries(touches)) scenarios[name] = setup;
 const chosen = process.argv.slice(viewport ? 3 : 2);
 for (const name of chosen) assert.ok(scenarios[name], `unknown scenario ${name}; known: ${Object.keys(scenarios).join(', ')}`);
 const names = chosen.length ? chosen : Object.keys(scenarios);
@@ -1951,6 +2139,7 @@ globalThis.runFlow = async () => { await scenario(kit); return {steps: kit.log.l
       const page = await browser.open({url, script, width, height});
       try {
         const result = await page.afterLoad('runFlow()');
+        if (touches[name]) await touchWithKeyboard(browser, page, touches[name], width, Math.round(height / 2));
         if (result?.error) failures.push(`${theme} ${name}: ${result.error.split('\n').slice(0, 2).join(' ')}`);
         else if (page.issues.length) failures.push(`${theme} ${name}: ${page.issues.join('; ')}`);
         else {

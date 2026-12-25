@@ -35,7 +35,7 @@ test('command details read a retired key only on demand and ignore stale custody
     lifecycle: 'running',
     crypto: {randomUUID: () => request.slice(0, -1) + (requests.length + 1)},
     snapshotWorker: () => ({postMessage: data => requests.push(structuredClone(data))}),
-    paragraph: () => {}, shortLine: value => value, aiKeyTerms: () => 'fixture terms',
+    paragraph: () => ({textContent: ''}), shortLine: value => value, aiKeyTerms: () => 'fixture terms',
     rawDetails: (_, value) => { metadata.push(value.application_inference_key); return {dataset: {}}; },
     render: () => {},
   });

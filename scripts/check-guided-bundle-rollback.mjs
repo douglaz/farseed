@@ -123,6 +123,9 @@ function recipeControls(mod) {
   const failed = guided([exec('hermes --version', 0, 'hermes 1.4.0'), exec('hermes config check', 1, 'broken')]);
   const view = {known: true, points: [newer, point]};
   assert.equal(rollbackAssessment({task: guided(passing), pointsView: view, health: {kind: 'ok'}, checksPassed}).show, false);
+  const stopped = {...guided(passing), status: 'paused', verdict: undefined};
+  assert.match(rollbackAssessment({task: stopped, pointsView: view, checksPassed}).reason, /paused before it finished/);
+  assert.equal(rollbackAssessment({task: stopped, session: {pending_requirements: {}}, pointsView: view, checksPassed}).show, false, 'a pending approval recommends no rollback');
   const recommend = rollbackAssessment({task: failed, pointsView: view, health: {kind: 'ok'}, checksPassed});
   assert.equal(recommend.state, 'recommend');
   assert.equal(recommend.action?.name, point.name, 'the run’s bound point, not the newest one');
@@ -911,6 +914,26 @@ const pageControls = {
     }
     answer(request, {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3}, view: points([point])});
     check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'setup goes on with the slow save');
+  },
+  // The connection goes right after Save: the window follows that save, and can be closed.
+  'lost-save'(kit) {
+    const {q, check, base, openServer, points, ask, answer, health, tick, startButton} = kit;
+    const {point} = fixtures;
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    q('#guided-save').click();
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: point.name}});
+    q('#m11-approve-yes').click();
+    health();
+    answer(ask('run'), {settled: 'waiting', error: 'The server did not answer.', view: points([], {unsettled: 'Save a point.'})});
+    const text = q('#m11-approve-state').textContent;
+    check(q('#m11-approve').open && text.startsWith('The connection was lost.'), `a lost answer reads as the end: ${text}`);
+    check(q('#m11-approve-no').textContent === 'Close' && !q('#m11-approve-no').disabled, 'the window can be closed');
+    tick(16000);
+    health();
+    answer(ask('recover'), {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3}, view: points([point])});
+    check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'setup goes on with the save that was followed');
   },
   // The point is gone in a newer view than the saved reply: setup asks for another save.
   'late-save-gone'(kit) {

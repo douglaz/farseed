@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0b1310">
 <title>Farseed</title>
 <link rel="manifest" href="app.webmanifest">
@@ -244,6 +244,7 @@
 <div id="m10-offers-retry" role="status"></div>
 <p id="m10-provider-missing" role="status" hidden>This copy of Farseed has no server provider set up. You can still connect a server you already have.</p>
 <form id="tau-provider-selection-form" hidden>
+<p id="tau-provider-size-missing" class="step-error" role="alert"></p>
 <div id="m4-offer-cards" class="stack" aria-label="Server offers"></div>
 <div id="tau-provider-no-sizes" role="status"></div>
 <div id="tau-provider-size-choice">
@@ -298,6 +299,7 @@
 </details>
 </details>
 <p id="tau-pass-hold" role="status" hidden>Ordering waits until the relay records the last server and reports a free slot.</p>
+<p id="tau-provider-ordering" class="step" role="status" hidden>Your order is on its way to the provider. This can take half a minute. You pay nothing until you pay the invoice yourself.</p>
 <div class="sticky-cta"><button id="tau-provider-order" class="primary" type="submit">Order server</button></div>
 </form>
 </div>

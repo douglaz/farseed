@@ -218,7 +218,11 @@ if (process.argv.length > 2) {
   page.workspace.workerChanged = noop;
   vm.runInContext(passControls(built) + render + '\nthis.renderProvider = renderProvider;\n' + approval
     + restart + '\nthis.start = start;\n', page);
-  const submit = () => $('provider-approval-form').submit({preventDefault() {}});
+  // Each submit here is a new order: the worker has answered the one before.
+  const submit = () => {
+    vm.runInContext('ordering = undefined', page);
+    $('provider-approval-form').submit({preventDefault() {}});
+  };
   const active = {status: 'active', remaining: 1, expires: Date.now() / 1000 + 60};
   // TRU-A2: the project route names its operator and the limits of a compiled address.
   const projectDisclosed = when => {
@@ -784,8 +788,8 @@ if (process.argv.length > 2) {
       const act = requests.at(-1);
       assert.equal(act.request.op, 'activate');
       // The page hides; the worker commits and holds back its reply.
-      page.document.hidden = false;
-      documentEvents.visibilitychange();
+      page.dropRelayRequests();
+      page.recheckRelay(report);
       assert.equal($('pass-renewal-retry').hidden, false, 'the renewal is not stuck busy after return');
       assert.equal(requests.some(r => r.request.op === 'activate' && r.id !== act.id), false, 'no blind second cutover');
       report.provider_configuration = {paid_relay: expectedUrl, paid_relay_index: 2, paid_relay_servers: ['srv-1']};
@@ -1042,18 +1046,25 @@ if (process.argv.length > 2) {
       assert.match($('pass-operator').textContent, /no signed continuity or withdrawal/);
       assert.match($('pass-operator').textContent, /old domain stops serving it, older builds lose access .* until replaced/);
       assert.equal(approvals.length, 0);
+      // One unanswered check asks again by itself; only the last one says the relay may be offline.
+      for (const count of [2, 3]) {
+        timer();
+        assert.match($('pass-text').textContent, /Checking again/);
+        timer();
+        assert.equal(requests.length, count);
+      }
       timer();
       assert.match($('pass-text').textContent, /project relay gave no usable answer/);
       assert.equal($('pass-buy').hidden, true);
       assert.equal($('pass-wallet').hidden, true);
       $('pass-buy').click();
-      assert.equal(requests.length, 1, 'no purchase request while the project relay is unavailable');
+      assert.ok(requests.every(item => item.request.op === 'status'), 'no purchase request while the project relay is unavailable');
       $('pass-mode').value = 'manual';
       $('pass-mode').change();
       assert.equal($('provider-relay').value, url);
       assert.equal($('provider-relay').readOnly, false);
       assert.equal(page.hasRelayCoverage(), true);
-      assert.equal(requests.length, 1, 'a manual relay requires no project status check');
+      assert.equal(requests.length, 3, 'a manual relay requires no project status check');
       $('pass-mode').value = 'publisher';
       $('pass-mode').change();
       for (const [reply, text] of [
@@ -1086,13 +1097,13 @@ if (process.argv.length > 2) {
       timer();
       assert.equal(requests.at(-1).request.op, 'status');
       page.receivePass(requests.at(-1).id, {status: 'active', remaining: 3, expires: Date.now() / 1000 + 60});
-      $('provider-approval-form').submit({preventDefault() {}});
+      submit();
       assert.equal(approvals[0].approval.relay, expectedUrl);
       $('pass-mode').value = 'manual';
       $('pass-mode').change();
       assert.equal($('provider-relay').readOnly, false);
       $('provider-relay').value = url;
-      $('provider-approval-form').submit({preventDefault() {}});
+      submit();
       assert.equal(approvals[1].approval.relay, url);
     }
   }

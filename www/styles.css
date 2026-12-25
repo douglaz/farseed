@@ -207,6 +207,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: auto; max-widt
 /* Long command output shows twelve lines until it is opened. */
 pre[data-command-output] { line-height: 1.4; }
 pre[data-command-output][data-folded] { max-height: calc(12 * 1.4em + 12px); overflow: hidden; }
+.command-row { display: flex; gap: 4px; white-space: pre; }
+.command-row > :first-child { overflow: hidden; text-overflow: ellipsis; }
+.command-row > :last-child { flex-shrink: 0; }
 .output-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
 [data-command-output-view] summary .pill { margin-left: 8px; }
 dl { margin: 12px 0; border-inline-start: 3px solid var(--border); padding-inline-start: 12px; }

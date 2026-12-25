@@ -142,7 +142,7 @@ export function secretShaped(text, wordlist = []) {
 export function gatePrice(sats, usdPerSat, lang) {
   const locale = words(lang).html;
   const amount = new Intl.NumberFormat(locale).format(sats);
-  const usd = usdPerSat ?? 1 / 1600;
+  const usd = usdPerSat ?? 1 / 2000;
   const dollars = new Intl.NumberFormat(locale, {style: 'currency', currency: 'USD'}).format(sats * usd);
   return `${amount} sats (about ${dollars})`.replace('about', {en: 'about', pt: 'cerca de', es: 'unos'}[lang] ?? 'about');
 }
