@@ -3,8 +3,10 @@
 // Scripted responses and offline tool probes: 0 sat, no internet. Teardown is checked on success,
 // failure and interruption. Usage: node scripts/check-m6-distros.mjs (web shell).
 import assert from 'node:assert/strict';
+import {rm} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
 import {recipes} from '../www/ui/recipes.js';
-import {checkTeardowns, delivered, pass, relayBinary, teardownCase, withBundleLab} from './bundle-lab.mjs';
+import {checkTeardowns, delivered, docker, pass, relayBinary, run, runCheck, teardownCase, withBundleLab} from './bundle-lab.mjs';
 
 const install = 'Install and configure these selected tools';
 const repair = 'Diagnose broken services or configuration';
@@ -157,6 +159,14 @@ async function day2(lab, page, machine, distro, faults) {
   pass(`${distro}: ${faults.map(fault => fault.join(' ')).join(' and ')} withdrew only ${broken.join(' and ')}, then repaired`);
 }
 
+// A lab killed outright, with a machine of each distribution running.
+if (process.argv[2] === '--kill') {
+  await withBundleLab('m6-killed', async lab => {
+    for (const distro of Object.keys(matrix)) console.log((await lab.machine(distro)).container);
+    await rm(lab.scratch, {recursive: true});
+    process.kill(process.pid, 'SIGKILL');
+  });
+}
 await teardownCase('m6-teardown', async lab => {
   const binary = relayBinary();
   const machine = await lab.machine('arch');
@@ -200,3 +210,14 @@ await withBundleLab('m6-distros', async lab => {
 });
 
 await checkTeardowns(import.meta.url);
+
+const killed = await runCheck(fileURLToPath(import.meta.url), ['--kill'], 300000);
+assert.equal(killed.status, null, killed.stderr);
+const machines = killed.stdout.match(/^farseed-dev-lab-[a-f0-9]{12}$/gm);
+assert.equal(machines?.length, Object.keys(matrix).length);
+const running = () => run('docker', [...docker, 'ps', '--all', '--format', '{{.Names}}']).split('\n').filter(name => machines.includes(name));
+for (let tries = 0; running().length; tries++) {
+  assert.ok(tries < 100, `a killed lab left ${running().join(', ')} behind`);
+  await new Promise(done => setTimeout(done, 200));
+}
+pass('the machines of a killed lab turn themselves off');
