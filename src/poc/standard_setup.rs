@@ -415,7 +415,7 @@ i=$((i+1))
 if [ $i = 80 ]; then
 journalctl -u $X -n 30 --no-pager -o cat >>"$L" 2>&1
 for e in $(pgrep -f gateway); do
-! gate "$e" || no 1 "The service $X did not start. Another @NAME@ gateway runs on this server too ($(tr -cd 'A-Za-z0-9._-' <"/proc/$e/comm"), process $e) and may hold what this one needs. It is not part of this setup and was left alone."
+! gate "$e" || no 1 "The service $X did not become ready on this server's own port $N. Another @NAME@ gateway runs on this server too ($(tr -cd 'A-Za-z0-9._-' <"/proc/$e/comm"), process $e) and may hold what this one needs. It is not part of this setup and was left alone."
 done
 no 1 "The service $X does not listen on this server's own port $N."
 fi
@@ -1211,7 +1211,9 @@ esac"#,
         assert_eq!((exit, left), (0, (false, true)), "{said}");
         assert!(blocked != 0 && kept, "{why}");
         assert!(
-            why.contains(&format!("process {other}")) && why.contains("may hold what"),
+            why.contains("did not become ready on this server's own port 8787.")
+                && why.contains(&format!("process {other}"))
+                && why.contains("may hold what"),
             "{why}"
         );
     }
