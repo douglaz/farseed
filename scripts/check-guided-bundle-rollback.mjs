@@ -886,6 +886,32 @@ const pageControls = {
       view: points([point], {position: 25})});
     check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'a late save left setup without its point');
   },
+  // A large copy outlives the first answer: the window waits for its real end, and setup goes on with it.
+  'slow-save'(kit) {
+    const {q, check, base, openServer, points, ask, asks, answer, health, tick, startButton} = kit;
+    const {point} = fixtures;
+    openServer(base(), points([]));
+    q('#m2-continue').click();
+    q('[data-guided-consent]').click();
+    q('#guided-save').click();
+    answer(ask('preview'), {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: point.name}});
+    q('#m11-approve-yes').click();
+    health();
+    const open = () => points([], {unsettled: 'Save a point.'});
+    let request = ask('run');
+    for (const reply of [{settled: 'running'}, {settled: 'running'}, {settled: 'waiting', error: 'The server did not answer.'}]) {
+      answer(request, {...reply, view: open()});
+      const text = q('#m11-approve-state').textContent;
+      check(q('#m11-approve').open && text.startsWith('Still saving on the server') && !q('#m11-approve-yes').hidden, `a slow save reads as a failure: ${text}`);
+      const before = asks('recover').length;
+      tick(16000);
+      health();
+      check(asks('recover').length === before + 1, 'the save is read back');
+      request = ask('recover');
+    }
+    answer(request, {settled: 'done', outcome: {kind: 'saved', verified: true, name: point.name, bytes: 4096, files: 3}, view: points([point])});
+    check(!q('#m11-approve').open && startButton() && !startButton().disabled, 'setup goes on with the slow save');
+  },
   // The point is gone in a newer view than the saved reply: setup asks for another save.
   'late-save-gone'(kit) {
     const {q, check, base, send, openServer, points, ask, answer, health, startButton} = kit;

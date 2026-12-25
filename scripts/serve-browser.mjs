@@ -178,7 +178,9 @@ export async function saveGuidedPoint(page, machine, tools) {
   assert.equal(await visible('#m11-approve-skip'), false, 'the restore point cannot be skipped');
   assert.equal(await visible(start), false, 'Start waits for the approved save');
   await tap('#m11-approve-yes');
-  await wait(`!document.querySelector('#m11-approve').open && document.querySelector('#guided-gate').hidden && document.querySelector(${JSON.stringify(start)})?.checkVisibility()`, 120000)
+  // A finished Hermes is about 3 GB: the window says when its copy ended, well or not.
+  await wait("!document.querySelector('#m11-approve').open || document.querySelector('#m11-approve-yes').hidden", 1200000);
+  await wait(`!document.querySelector('#m11-approve').open && document.querySelector('#guided-gate').hidden && document.querySelector(${JSON.stringify(start)})?.checkVisibility()`)
     .catch(async () => { throw Error(`The restore point was not saved: ${await evaluate("document.querySelector('#m11-approve-state').textContent")}`); });
   assert.equal(await evaluate(`document.querySelector('#m2-progress [data-guided-step="restore-point"] .pill').textContent`), 'Saved · verified');
   return chosen;

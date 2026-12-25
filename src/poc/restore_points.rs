@@ -1002,8 +1002,10 @@ echo "${v:--}"
 
 // `snap` measures and then publishes a staging directory by rename before reading it back.
 // `Sp` is the plan of what it saved, in the form a restore applies.
-// `tar` exits 1 when files changed while it read them, as a running tool's logs and state do. The
-// archive is complete then, and each such file is in it as it was read. Any other failure is 2.
+// `tar` exits 1 when files changed while it read them, as a running tool's logs and state do. `arc`
+// takes such an archive only when tar says no more than that: a changed file is in it as it was
+// read, and a removed one is not in it. A file that got shorter is filled up with zeros, so that
+// copy is made again, three times at most. Every other message, and any other exit, is a failure.
 const SNAPSHOT: &str = r#"bo() { if [ "$1" = 1 ]; then echo true; else echo false; fi; }
 jl() { j=; for p in $1; do j="$j${j:+,}\"~/$p\""; done; echo "[$j]"; }
 cs() { c=; for p in $1; do c="$c${c:+,}$p"; done; echo "${c:--}"; }
@@ -1053,6 +1055,17 @@ if o=$(au timeout 60 "$@" 2>/dev/null); then ok=true; else ok=false; fi
 [ -n "$tk" ] || [ $ok = false ] || tx=$(printf '%s\n' "$o" | head -n 1 | tr -cd 'A-Za-z0-9 ._()+,@/-' | cut -c1-80)
 tk="$tk${tk:+,}{\"command\":\"$*\",\"passed\":$ok,\"advisory\":$ad}"
 }
+arc() {
+y=0
+while [ $y -lt 3 ]; do
+y=$((y+1))
+z=$(tar -cpf "$a" -C "$H" $m $x 2>&1)
+case $? in 0) return 0 ;; 1) ;; *) return 1 ;; esac
+z=$(printf '%s\n' "$z" | grep -v ': file changed as we read it$\|: File removed before we read it$\|: socket ignored$')
+case $z in '') return 0 ;; *': File shrank by '*) ;; *) return 1 ;; esac
+done
+return 1
+}
 ten() {
 [ $P = w ] || return 0
 m=$tp
@@ -1060,8 +1073,8 @@ if [ $ts = i ]; then m="$m .local/bin/$tn"; [ $tg = - ] || m="$m $tg"; fi
 x=
 [ $tf = 0 ] || x="-C @UNITS@ $tu"
 a=$Sd/$ti.tar
-if [ -n "$m$x" ]; then tar -cpf "$a" -C "$H" $m $x 2>/dev/null; else tar -cf "$a" -T /dev/null; fi
-[ $? -le 1 ] || Sf=1
+if [ -n "$m$x" ]; then arc; else tar -cf "$a" -T /dev/null; fi
+[ $? = 0 ] || Sf=1
 h=$(sha256sum "$a" | cut -d' ' -f1)
 [ ${#h} = 64 ] || Sf=1
 c=$(($(tar -tf "$a" 2>/dev/null | wc -l)))
@@ -3138,7 +3151,7 @@ esac
             return;
         };
         let tar = |code| {
-            let text = "#!/bin/sh\nPATH=${PATH#*:}\ntar \"$@\" || exit\ncase $1 in -cpf) exit CODE ;; esac\n";
+            let text = "#!/bin/sh\nPATH=${PATH#*:}\ntar \"$@\" || exit\ncase $1 in -cpf) echo 'tar: x: file changed as we read it' >&2; exit CODE ;; esac\n";
             lab.script("stub/tar", &text.replace("CODE", code));
         };
         tar("1");
@@ -3155,6 +3168,47 @@ esac
             tools: lab.tools(),
         };
         assert!(matches!(lab.run(&step), Outcome::Refused { .. }));
+    }
+
+    #[test]
+    fn a_file_that_shrinks_during_the_copy_is_copied_again_and_never_saved_with_zeros() {
+        let Some(lab) = Lab::new("shrink") else {
+            return;
+        };
+        // The real tar; its own checkpoint cuts the file short while tar is reading it.
+        lab.script(
+            "stub/tar",
+            r#"#!/bin/sh
+PATH=${PATH#*:}
+b=$LAB_HOME/.labagent/big
+case "$1 $*" in "-cpf "*.labagent*) ;; *) exec tar "$@" ;; esac
+echo copy >>"$LAB_STATE/copies"
+[ -f "$LAB_STATE/shrink" ] || exec tar "$@"
+[ "$(cat "$LAB_STATE/shrink")" = always ] || rm "$LAB_STATE/shrink"
+head -c 4000000 /dev/zero | tr '\0' x >"$b"
+exec tar "$@" --checkpoint=10 --checkpoint-action=exec="truncate -s 1000 '$b'"
+"#,
+        );
+        lab.write("state/shrink", "once");
+        let saved = lab.snapshot(1);
+        lab.break_agent();
+        assert!(matches!(
+            lab.restore(&saved, 2, None),
+            Outcome::Restored { .. }
+        ));
+        assert!(
+            lab.text("home/.labagent/big") == "x".repeat(1000),
+            "filled up with zeros"
+        );
+        lab.write("state/shrink", "always");
+        lab.write("state/copies", "");
+        let step = Step::Snapshot {
+            name: name(3),
+            tools: lab.tools(),
+        };
+        assert!(matches!(lab.run(&step), Outcome::Refused { .. }));
+        assert_eq!(lab.text("state/copies").lines().count(), 3);
+        assert!(!lab.archive(3, "labagent").exists());
     }
 
     #[test]
