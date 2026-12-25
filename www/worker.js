@@ -750,6 +750,8 @@ onmessage = async ({ data: envelope }) => {
   }
   const generation = publication_generation();
   let report;
+  // The task a New key press was made for goes on once the key is there.
+  let resumeTask;
   const step = data.poc_configure || data.credit_request ? 'credit'
     : data.provider_configure || data.provider_request || data.poc_enroll || data.setup_approve || data.setup_answer ? 'machine'
     : data.poc_bind || data.poc_public_keys || data.poc_accept || data.bind || data.verify_clock || data.withdraw_reinstall || data.task || data.goal || data.requirements_answer || data.delivery || data.goal_accept || data.held ? 'task' : 'store';
@@ -798,7 +800,9 @@ onmessage = async ({ data: envelope }) => {
       clearPendingPocConfiguration();
       postMessage({poc_configure_status: 'cancelled'});
     }
-    const value = JSON.parse(await credit_request(JSON.stringify(data.credit_request)));
+    const {resume, ...request} = data.credit_request;
+    const value = JSON.parse(await credit_request(JSON.stringify(request)));
+    if (resume && !value.credit_error) resumeTask = resume;
     if (data.credit_request.action === 'start' && !value.credit_error) value.credit_started_machine = data.credit_request.machine;
     report = JSON.stringify(value);
   }
@@ -900,6 +904,7 @@ onmessage = async ({ data: envelope }) => {
       const task = result.tasks?.find(task => task.start_session === approved.session && task.machine === approved.machine && ['running','verifying','waiting'].includes(task.status));
       if (task) await publishTask({action:'resume',id:task.id,session:task.start_session}, generation, task.start_session, step, true);
     }
+    if (resumeTask) await publishTask({action: 'resume', id: resumeTask.id, session: resumeTask.session}, publication_generation(), resumeTask.session, step);
     if (result.page_start_session) {
       const started = result.tasks?.find(task => task.start_session === result.page_start_session);
       const startSession = started?.start_session;

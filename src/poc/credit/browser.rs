@@ -1260,13 +1260,19 @@ pub(crate) async fn refusal(status: u16, bytes: &[u8], session: &str) -> String 
     match inference_failure(status, bytes) {
         InferenceFailure::Expired => "This session's inference key expired.".into(),
         InferenceFailure::Exhaustion(minimum) => {
-            if let Ok(fence) = Fence::new(Some(session))
-                && let Ok(balance) = read_balance(&fence).await
-                && (minimum.is_some_and(|minimum| balance < minimum) || balance == 0.0)
-            {
-                return "Inference credit used up.".into();
+            let Ok(fence) = Fence::new(Some(session)) else {
+                return REFUSED.into();
+            };
+            match read_balance(&fence).await {
+                Ok(balance)
+                    if balance <= 0.0 || minimum.is_some_and(|minimum| balance < minimum) =>
+                {
+                    "Inference credit used up.".into()
+                }
+                // The account can still pay, so the limit that was met is the key's own.
+                Ok(_) => KEY_LIMIT.into(),
+                Err(_) => REFUSED.into(),
             }
-            REFUSED.into()
         }
         InferenceFailure::Refused => REFUSED.into(),
     }

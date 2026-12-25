@@ -364,6 +364,7 @@ const renderSteps = store => {
     ...taskControls('[data-requirements-decision="approve"]'),
     ...(needsDeclaration ? taskControls('[data-poc-propose]') : []),
     ...taskControls('[data-pending-retry]'),
+    ...taskControls('[data-main-task]'),
     ...taskControls('[data-task] button').filter(button => button.textContent === 'Resume' &&
       !workingTasks.has(button.closest('[data-task]').dataset.task)),
     ...taskControls('[data-start-accepted-goal], [data-goal-enter], [data-bind]'),
@@ -2527,6 +2528,37 @@ const renderPlacementDisposition = (card, task, id, outcome) => {
   rawDetails(card, outcome, ['task', task.id, 'unknown', id]);
 };
 
+// What a stopped task offers beside its reason: credit when the credit ran out, and a new key when
+// the key's own limit was met. Undefined: only Resume.
+const creditUsedUp = 'Inference credit used up.';
+const keyLimitReached = 'This session\u2019s AI key reached its 1 USD limit.';
+const taskFix = (task, session, store, worker) => {
+  if (task.status !== 'paused' || task.pending || awaitingAiKey(task) || awaitingOperator(task)) return;
+  const reason = (task.pause_reason ?? '').replaceAll("'", '\u2019');
+  const section = document.createElement('section');
+  section.dataset.taskFix = '';
+  const add = (text, press, main = false) => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.textContent = text;
+    if (main) button.dataset.mainTask = '';
+    button.addEventListener('click', () => { button.disabled = true; press(); });
+    section.append(button);
+  };
+  const send = request => worker.postMessage({task: {id: task.id, session: session.identity, ...request}});
+  const title = text => { const node = document.createElement('strong'); node.textContent = text; section.append(node); section.setAttribute('role', 'group'); section.setAttribute('aria-label', text); };
+  if (session.credit_backed && reason.includes(creditUsedUp)) {
+    title('Your AI credit is used up');
+    paragraph(section, 'Add credit and this task goes on from here. Nothing on the server is lost.');
+    add('Add AI credit', () => workspace.addCredit(task.machine, () => send({action: 'resume'})), true);
+    add('Resume', () => send({action: 'resume'}));
+  } else if (session.credit_backed && reason.includes(keyLimitReached)) {
+    title('This session\u2019s AI key reached its limit');
+    paragraph(section, 'Each key can spend at most 1 USD of your credit. A new key has the same limit.');
+    add('New key', () => worker.postMessage({credit_request: {action: 'new_key', session: session.identity, resume: {id: task.id, session: session.identity}}}), true);
+  } else return;
+  return section;
+};
+
 const renderTasks = (store) => {
   if (store.state !== 'unlocked') taskProgressCounts.clear();
   if (store.state === 'unlocked' && store.lifecycle_state !== 'reconciling' && Array.isArray(store.tasks)) {
@@ -2874,7 +2906,10 @@ const renderTasks = (store) => {
       button.addEventListener('click', () => { button.disabled = true; worker.postMessage({ task: { id: task.id, ...request } }); });
       card.append(button);
     };
-    if (session && store.lifecycle_state !== 'ended' && !awaitingAiKey(task) && !awaitingOperator(task)) {
+    const live = session && store.lifecycle_state !== 'ended';
+    const fix = live ? taskFix(task, session, store, worker) : undefined;
+    if (fix) card.append(fix);
+    else if (live && !awaitingAiKey(task) && !awaitingOperator(task)) {
       action('Resume', { action: 'resume', session: session.identity });
     } else if (entry.summary || task.session_ended === true && store.lifecycle_state !== 'ended') paragraph(card, taskSessionEnded);
     else if (!session) paragraph(card, 'Unlock to restore this task’s session.');

@@ -17,6 +17,8 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- Work that stopped because the AI credit ran out has **Add AI credit** as its main button and goes on
+  after the payment. The 1 USD limit of a session's AI key is named, with **New key** beside it.
 - Paid relay checkout and status checks can proceed while reconciliation looks up
   other invoices. An interrupted checkout can retry with the same key until a
   verified quote is saved. Missing invoices and conflicting cancellation replies

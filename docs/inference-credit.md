@@ -91,7 +91,10 @@ An unsubmitted goal draft survives ordinary renders and hide/return. Successful 
 that draft, and Lock clears unsubmitted drafts; the original session's durable goal remains.
 
 An internally recognized insufficient-credit refusal reads the balance first: below the request
-minimum it says “Inference credit used up.” Otherwise refusal is neutral and New key remains.
+minimum it says “Inference credit used up.”, and the task offers **Add AI credit** as its main
+button; once the payment is seen the page returns to the task and it goes on. With credit left, the
+refusal is the key's own limit: “This session's AI key reached its 1 USD limit.”, with **New key**
+beside it, after which the task goes on.
 An expired-key refusal says “This session's inference key expired.” Other 401/402/403/429 responses
 say “The credit service refused this request.” Service error text, including account prefixes,
 is never displayed. Add credit retains the same account.

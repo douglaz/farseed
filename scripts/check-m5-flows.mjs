@@ -338,6 +338,39 @@ const scenarios = {
     expect('machine-detail', 'back to the server');
   },
 
+  // AI work that stopped for credit or for the key's own limit has its way on beside the reason.
+  stoppedForCredit({q, send, base, expect, check, posted, visible, session, expiry, tap}) {
+    const live = session('ai', 'rented-a', {credit_backed: true, goal: {source: 'operator_session_goal_card', text:
+      'Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point 20261222T230000Z-a1b2c3d4 was saved on this server before this change; keep it untouched.'}});
+    const stopped = pause_reason => ({id: 'ai-task', revision: 3, machine: 'rented-a', start_session: 'ai', status: 'paused', pause_reason, goal: live.goal.text,
+      requests: 60, steps: 60, limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []});
+    const report = {...base(), credit: {account: true, can_start: false, balance: 0, invoices: []}, poc_targets: [{machine: 'rented-a'}], sessions: [live],
+      tasks: [stopped('Inference credit used up. Existing machine work can still be collected.')]};
+    const group = name => [...document.querySelectorAll('[data-task] [role=group]')].find(node => visible(node) && node.getAttribute('aria-label') === name);
+    const main = () => [...document.querySelectorAll('button.primary')].filter(visible).map(node => node.textContent).join();
+    const resumed = () => posted().filter(item => (item?.request ?? item)?.task?.action === 'resume').length;
+    send(report);
+    expect('installing', 'stopped for credit');
+    check(group('Your AI credit is used up') && main() === 'Add AI credit', `Add AI credit is the main button: ${main()}`);
+    tap(q('[data-task] button.primary'));
+    expect('ai-credit', 'credit for the stopped task');
+    const paid = {id: 'more', outcome: 'pending', amount_sat: 800, bolt11: 'lnbc8u1more', expires_at: expiry()};
+    send({...report, credit: {...report.credit, invoices: [paid]}});
+    expect('ai-credit', 'its invoice waits');
+    check(resumed() === 0, 'nothing goes on before the payment');
+    const funded = {...report, credit: {account: true, can_start: true, balance: 0.8, invoices: [{...paid, outcome: 'paid'}]}};
+    send(funded); send(funded);
+    expect('installing', 'paid: back to the task');
+    check(resumed() === 1, `the task goes on once: ${resumed()}`);
+    const limited = {...funded, tasks: [stopped('This session\u2019s AI key reached its 1 USD limit. Your AI credit is not used up. Press New key to go on.')]};
+    send(limited);
+    expect('installing', 'stopped at the key limit');
+    check(group('This session\u2019s AI key reached its limit')?.innerText.includes('1 USD') && main() === 'New key', `the key's limit, with New key: ${main()}`);
+    tap(q('[data-task] button.primary'));
+    const request = posted().map(item => (item?.request ?? item)?.credit_request).filter(Boolean).at(-1);
+    check(request?.action === 'new_key' && request.session === 'ai' && request.resume.id === 'ai-task', `New key goes on with the task: ${JSON.stringify(request)}`);
+  },
+
   // Restoring a session's own inference key, and a restore left stale when the session ends.
   creditRestore({q, send, base, expect, check, tap, session, visible}) {
     const live = session('live', 'paired-a');

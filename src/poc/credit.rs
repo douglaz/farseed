@@ -18,6 +18,7 @@ pub(crate) const AI_KEY_APPROVAL_REQUIRED: &str = "This saved AI key approval do
 #[cfg(target_arch = "wasm32")]
 pub(crate) const RECOVERY_KEY_PRESS: &str = "This session needs a new AI key before the interrupted request can continue. Press Resume to create it; the task then carries on by itself.";
 pub const REFUSED: &str = "The credit service refused this request.";
+pub const KEY_LIMIT: &str = "This session's AI key reached its 1 USD limit. Your AI credit is not used up. Press New key to go on.";
 pub const DISCLOSURE: &str = "Inference uses a key capped at 1 USD of your credit and valid 24 hours (requested limits, per key). A new key with the same limits is made after each Unlock or New key press, so a session can use more than 1 USD in total; your credit balance is the overall limit.";
 
 #[cfg(any(target_arch = "wasm32", test))]

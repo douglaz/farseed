@@ -407,6 +407,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   let reopening = true;
   let topUp = false;
   let topUpBaseline = 0;
+  // How a stopped task goes on once the credit it waits for is there.
+  let creditWait;
   // 'credit' or 'own' while an AI is being turned on from the gate or the conversation.
   let gateFlow = null;
   let restoringInference = false;
@@ -695,6 +697,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     startAttempt = undefined;
     topUp = false;
     restoringInference = false;
+    creditWait = undefined;
     if (purchaseOpen() && purchase().machine === name) {
       path = 'rent';
       go(purchase().phase === 'terms_changed' ? 'rent-confirm' : 'rent-pay');
@@ -723,7 +726,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (view === 'rent-confirm' && purchaseOpen()) return 'home';
     if (view === 'ai-own' || (view === 'ai-credit' && gateFlow)) return 'ai-gate';
     if (view === 'ai-credit' && reviewingKeys) return 'remove-server';
-    if (view === 'ai-credit' && restoringInference) return 'installing';
+    if (view === 'ai-credit' && (restoringInference || creditWait)) return 'installing';
     if (view === 'ai-credit' && path === 'pair') return 'machine-detail';
     if (view === 'ai-gate' && installAfterAi && target(installAfterAi)) return 'machine-detail';
     if (['ai-credit', 'installing', 'ready'].includes(view)) return path || !target(machine) ? 'home' : 'machine-detail';
@@ -769,7 +772,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       installAfterAi = undefined;
     }
     if (view === 'rent-confirm' && !purchaseOpen()) catalogueRequested = true;
-    if (view === 'ai-credit') { topUp = false; topUpBaseline = 0; restoringInference = false; reviewingKeys = false; }
+    if (view === 'ai-credit') { creditWait = undefined; topUp = false; topUpBaseline = 0; restoringInference = false; reviewingKeys = false; }
     if (next === 'ai-gate') gateFlow = null;
     go(next);
   });
@@ -807,7 +810,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   }
   id('m4-restore-inference').addEventListener('click', restoreInference);
   id('m4-credit-continue').addEventListener('click', () => {
-    const next = gateFlow ? 'ai-chat' : reviewingKeys ? 'remove-server' : topUp ? (target(machine) ? 'machine-detail' : 'home') : 'installing';
+    const next = gateFlow ? 'ai-chat' : reviewingKeys ? 'remove-server' : creditWait ? 'installing' : topUp ? (target(machine) ? 'machine-detail' : 'home') : 'installing';
     topUp = false;
     topUpBaseline = 0;
     restoringInference = false;
@@ -1184,6 +1187,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
         topUp = false;
         topUpBaseline = 0;
         restoringInference = false;
+        creditWait = undefined;
         reviewingKeys = false;
         notice = '';
         choices.clear();
@@ -1317,6 +1321,16 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     }
     if (restoringInference && !session) restoringInference = false;
     const inferenceRestored = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
+    // Credit bought for a stopped task: back to its screen, and it goes on.
+    if (view === 'ai-credit' && creditWait && report.credit?.can_start && !creditInvoicePending(report.credit.invoices?.at(-1)) &&
+        report.credit.invoices.filter(item => item.outcome === 'paid').length > topUpBaseline) {
+      const {goOn} = creditWait;
+      creditWait = undefined;
+      topUp = false;
+      topUpBaseline = 0;
+      view = 'installing';
+      goOn();
+    }
     if (view === 'ai-credit' && !topUp && !gateFlow && (restoringInference ? inferenceRestored : funded())) {
       restoringInference = false;
       view = 'installing';
@@ -3152,6 +3166,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       machine = name;
       // The next report updates the screen without rebuilding the start inputs mid-submit.
       view = 'installing';
+    },
+    addCredit(name, goOn) {
+      if (!ready || name !== machine) return;
+      creditWait = {goOn};
+      topUp = true;
+      topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
+      go('ai-credit');
     },
     goalFor(name) {
       return draft?.machine === name && draft.action !== 'request' && !work(name).session ? draftGoal() : undefined;
