@@ -296,14 +296,15 @@ systemctl try-restart @UNIT@ >>"$L" 2>&1
 end ok
 "#;
 
-// `inside` tells whether the unit's own processes, and nothing else, listen on the port, and only
-// on loopback addresses. `open` names every other address where they listen, on any port; `shut`
-// stops a service that has one, and disables it when this step enabled it.
+// `mine` counts only the system's unit: a login user's own unit can have the same name. `inside`
+// tells whether the unit's own processes, and nothing else, listen on the port, and only on
+// loopback addresses. `open` names every other address where they listen, on any port; `shut` stops
+// a service that has one, and disables it when this step enabled it.
 const LISTENING: &str = r#"X=@UNIT@
 N=@PORT@
 addresses() { ss -Hltn "sport = :$N" | tr -s ' ' | cut -d' ' -f4; }
 holders() { ss -Hltnp "sport = :$N" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u; }
-mine() { grep -q "/$X\(/\|\$\)" "/proc/$1/cgroup" 2>/dev/null; }
+mine() { grep "/$X\(/\|\$\)" "/proc/$1/cgroup" 2>/dev/null | grep -qv '/user@[^/]*\.service/'; }
 inside() {
 a=$(addresses)
 [ -n "$a" ] || return 1
@@ -414,7 +415,7 @@ i=$((i+1))
 if [ $i = 80 ]; then
 journalctl -u $X -n 30 --no-pager -o cat >>"$L" 2>&1
 for e in $(pgrep -f gateway); do
-! gate "$e" || no 1 "The service $X does not start while another @NAME@ gateway runs: $(tr -cd 'A-Za-z0-9._-' <"/proc/$e/comm"), process $e. It is not part of this setup and was left alone. Stop it, then try again."
+! gate "$e" || no 1 "The service $X did not start. Another @NAME@ gateway runs on this server too ($(tr -cd 'A-Za-z0-9._-' <"/proc/$e/comm"), process $e) and may hold what this one needs. It is not part of this setup and was left alone."
 done
 no 1 "The service $X does not listen on this server's own port $N."
 fi
@@ -1210,9 +1211,25 @@ esac"#,
         assert_eq!((exit, left), (0, (false, true)), "{said}");
         assert!(blocked != 0 && kept, "{why}");
         assert!(
-            why.contains(&format!("process {other}")) && why.contains("hermes"),
+            why.contains(&format!("process {other}")) && why.contains("may hold what"),
             "{why}"
         );
+    }
+
+    #[test]
+    fn a_login_users_unit_of_the_same_name_is_not_this_service() {
+        let host = Host::new("login");
+        host.write("listen", &listener("127.0.0.1", 8787, SERVICE));
+        let own = host.gateway(9999);
+        host.process(
+            own,
+            "/user.slice/user-1.slice/user@1.service/app.slice/hermes.service",
+        );
+        host.write("ss", &listener("0.0.0.0", 9999, own));
+        let (exit, said) = host.run(Phase::Start);
+        let kept = alive(own) && host.has("active");
+        stop(own);
+        assert!(exit == 0 && kept, "{exit} {said}");
     }
 
     #[test]
