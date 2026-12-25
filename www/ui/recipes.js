@@ -333,7 +333,7 @@ export function rollbackScopeText(scope) {
 export function snapshotDisclosure(scope) {
   const env = scope.settings.filter(path => path.endsWith('/.env'));
   return `The restore point copies ${scope.settings.join(', ')} as they are now, including any sign-in tokens, API keys and .env files kept there${
-    env.length ? ` (such as ${env.join(', ')})` : ''}. The copy stays on this server in ~/.farseed/restore-points/ and is never sent to this phone, the AI or anyone else.`;
+    env.length ? ` (such as ${env.join(', ')})` : ''}. A file that a running tool writes during the copy is saved as it was read. The copy stays on this server in ~/.farseed/restore-points/ and is never sent to this phone, the AI or anyone else.`;
 }
 
 export const snapshotConsent = 'I agree to save this copy on the server, including any keys and credential files kept in these folders.';

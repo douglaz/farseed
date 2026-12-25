@@ -1002,6 +1002,8 @@ echo "${v:--}"
 
 // `snap` measures and then publishes a staging directory by rename before reading it back.
 // `Sp` is the plan of what it saved, in the form a restore applies.
+// `tar` exits 1 when files changed while it read them, as a running tool's logs and state do. The
+// archive is complete then, and each such file is in it as it was read. Any other failure is 2.
 const SNAPSHOT: &str = r#"bo() { if [ "$1" = 1 ]; then echo true; else echo false; fi; }
 jl() { j=; for p in $1; do j="$j${j:+,}\"~/$p\""; done; echo "[$j]"; }
 cs() { c=; for p in $1; do c="$c${c:+,}$p"; done; echo "${c:--}"; }
@@ -1059,7 +1061,7 @@ x=
 [ $tf = 0 ] || x="-C @UNITS@ $tu"
 a=$Sd/$ti.tar
 if [ -n "$m$x" ]; then tar -cpf "$a" -C "$H" $m $x 2>/dev/null; else tar -cf "$a" -T /dev/null; fi
-[ $? = 0 ] || Sf=1
+[ $? -le 1 ] || Sf=1
 h=$(sha256sum "$a" | cut -d' ' -f1)
 [ ${#h} = 64 ] || Sf=1
 c=$(($(tar -tf "$a" 2>/dev/null | wc -l)))
@@ -3128,6 +3130,31 @@ esac
         assert_eq!(kept, [name(7), name(6), name(5), name(4), name(3)]);
         assert_eq!((listing.foreign, listing.leftover), (2, 1));
         assert!(base.join("my-notes/keep.txt").exists() && base.join(name(0)).exists());
+    }
+
+    #[test]
+    fn a_tool_that_writes_during_the_copy_does_not_stop_it_and_a_failed_copy_does() {
+        let Some(lab) = Lab::new("busy") else {
+            return;
+        };
+        let tar = |code| {
+            let text = "#!/bin/sh\nPATH=${PATH#*:}\ntar \"$@\" || exit\ncase $1 in -cpf) exit CODE ;; esac\n";
+            lab.script("stub/tar", &text.replace("CODE", code));
+        };
+        tar("1");
+        let saved = lab.snapshot(1);
+        lab.break_agent();
+        assert!(matches!(
+            lab.restore(&saved, 2, None),
+            Outcome::Restored { .. }
+        ));
+        lab.assert_good();
+        tar("2");
+        let step = Step::Snapshot {
+            name: name(3),
+            tools: lab.tools(),
+        };
+        assert!(matches!(lab.run(&step), Outcome::Refused { .. }));
     }
 
     #[test]
