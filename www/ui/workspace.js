@@ -372,7 +372,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, endSession, post}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, endSession, goOn, post}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -476,7 +476,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   guidedGate.hidden = true;
   place(id('m7-connection-help'), 'after', guidedGate);
 
-  // The offer to finish an AI's setup with the fixed steps, and the setup being ended for it.
+  // The offer to finish a stopped setup with the fixed steps, and the setup being finished by one press.
   const finishCard = document.createElement('section');
   finishCard.className = 'step';
   finishCard.setAttribute('aria-label', 'Finish the setup');
@@ -552,6 +552,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   function workOutcome(name) {
     if (name === undefined) return {};
     const {session, task, tasks} = work(name);
+    // A setup being finished has left its earlier work behind.
+    if (finishing?.machine === name) return {session};
     if (startAttempt?.machine === name) {
       return {session, task: tasks.find(task => task.start_session && task.start_session === startAttempt.session)};
     }
@@ -559,6 +561,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       return {session, task: tasks.find(task => !task.summary && task.start_session === session.identity) ?? task};
     }
     return {task: draft?.machine === name ? undefined : task ?? target(name)?.latest_work};
+  }
+
+  // Whether a session is over and other work has taken its place on that server.
+  function superseded(name, identity) {
+    const {session, task} = work(name);
+    if (finishing?.machine === name) return true;
+    if (session) return session.identity !== identity;
+    return draft?.machine === name || (task?.start_session !== undefined && task.start_session !== identity);
   }
 
   // A server's bundle setup that stopped or ended without a delivery, for whatever reason: the
@@ -696,6 +706,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
 
   function go(next) {
     if (next !== 'home') notice = '';
+    if (next !== 'installing' || machine !== finishing?.machine) finishing = undefined;
     if (view === 'pair-confirm' && next !== view && trial?.status === 'testing') trial = undefined;
     view = next;
     refresh();
@@ -816,7 +827,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   id('m15-work-open').addEventListener('click', event => {
     gateFlow = null;
     reviewingKeys = false;
-    showServer(event.currentTarget.dataset.workServer, true);
+    const name = event.currentTarget.dataset.workServer;
+    showServer(name, true);
+    finishSetup(name);
   });
   id('m2-continue').addEventListener('click', () => {
     draft = undefined;
@@ -828,9 +841,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       beginGuidedBundle('bundle');
       return;
     }
-    const unfinished = unfinishedSetup();
-    if (unfinished && !unfinished.session) draftStandard(unfinished.ids, unfinished.point);
-    prepareWork();
+    if (!work(machine).session && unfinishedSetup()) {
+      showServer(machine, true);
+      finishSetup(machine);
+    } else prepareWork();
   });
   id('m4-top-up').addEventListener('click', () => {
     topUp = true;
@@ -1215,6 +1229,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
         machine = undefined;
         draft = undefined;
         startAttempt = undefined;
+        finishing = undefined;
         enrollment = undefined;
         pendingRoute = undefined;
         activeSessionIdentity = undefined;
@@ -1370,7 +1385,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       restoringInference = false;
       view = 'installing';
     }
-    finishStandard();
+    advanceFinish();
     if (view === 'installing' && workOutcome(machine).task?.verdict?.startsWith('Delivered (')) {
       view = 'ready';
     }
@@ -1522,6 +1537,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (navigator.onLine) autoCheck(view === 'machine-detail' && due(machine) ? [machine] : []);
     else pumpHealth();
     tickPoints();
+    if (finishing) return refresh();
     if (['home', 'machine-detail', 'installing', 'ready'].includes(view)) render();
   }
   id('m11-check-now').addEventListener('click', () => checkHealth([machine]));
@@ -1894,6 +1910,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     pointRequests.clear();
     deviceRequests.clear();
     healthRequests.clear();
+    // The new worker's reports say how far a setup being finished came; the person goes on from there.
+    finishing = undefined;
+    if (draft?.finish) draft.finish = false;
     if (log?.pending) log = {...log, pending: false, waiting: false, error: 'The log could not be read. Try again.'};
     // A result that is still unread stays.
     if (approval && approval.state !== 'failed') failApproval('The app reopened. It checks the server for the last step before you can try again.');
@@ -2033,7 +2052,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       else settlePoints(name, data, running);
     }
     pumpPoints();
-    render();
+    // A setup being finished goes on from this answer, with its Start built anew.
+    if (finishing) refresh();
+    else render();
   }
   // A step whose result never arrived is read back, and an unknown result is followed by a
   // listing, without a tap: neither changes the server. After a reply without a view, the vault's own
@@ -2476,6 +2497,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   // A setup that an AI was doing: the fixed steps can finish it on the same server. An open session
   // ends first, and the restore point saved before it stays the one to roll back to.
   function renderFinishSetup(session, task) {
+    const doing = finishStep();
+    if (doing) {
+      finishCard.hidden = false;
+      if (finishCard.dataset.shown === doing) return;
+      finishCard.dataset.shown = doing;
+      finishCard.replaceChildren();
+      appendText(finishCard, 'p', doing).setAttribute('role', 'status');
+      return;
+    }
     const left = draft?.machine === machine && !session ? undefined : unfinishedSetup();
     const ids = left?.ids ?? guidedGoalTools(session?.goal?.text);
     const show = view === 'installing' && (left ? !left.fixed : Boolean(session && task && ids.length && !session.goal.template &&
@@ -2498,26 +2528,63 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     button.disabled = busy;
     button.addEventListener('click', () => {
       button.disabled = true;
-      if (!session) return id('m2-continue').click();
-      finishing = {machine, session: session.identity, ids, point: guidedGoalPoint(goal)};
-      endSession(session.identity);
+      finishSetup(machine);
     });
   }
-  // The session ended: the same tools, under the same restore point when this phone still lists it
-  // as verified and it covers them all. Otherwise a new one is saved first, as for every setup.
-  function finishStandard() {
-    if (!finishing || finishing.machine !== machine || work(machine).session) return;
-    const {ids, point} = finishing;
+  // One press finishes a setup. A stopped standard setup goes on in its own session. An AI's setup, or
+  // one whose session is over, starts again with the same tools: an open session ends, the restore point
+  // is looked up, and Start is pressed once that point is there. Its requirements keep their own approval.
+  function finishSetup(name) {
+    const {session, task} = work(name);
+    const left = unfinishedSetup(name);
+    const ids = left?.ids ?? guidedGoalTools(session?.goal?.text);
+    if (!ids.length || waiting()) return;
+    if (left?.fixed && task.status === 'paused') return goOn(task, session);
+    // The setup screen says that a running command has to end first.
+    if (session && task?.pending) return;
+    finishing = {machine: name, session: session?.identity, ids, point: left?.point ?? guidedGoalPoint(session?.goal?.text), since: Date.now(), report};
+    if (session) endSession(session.identity);
+    refresh();
+  }
+  function advanceFinish() {
+    if (draft?.finish?.pressed && report !== draft.finish.report && report.error && !work(draft.machine).session) draft.finish = false;
+    if (!finishing) return;
+    const {machine: name, session, ids, point, since} = finishing;
+    if (work(name).session) {
+      // The earlier session could not be ended: its own card offers the press again.
+      if (work(name).session.identity !== session || (report !== finishing.report && report.error)) finishing = undefined;
+      return;
+    }
+    // Without an answer about the restore points in time, a new one is asked for, as for every setup.
+    const saved = points.get(name);
+    if ((!freshPoints(name) || saved.unsettled || saved.relist) && !viewMissing.has(name) && Date.now() - since < 20000) return;
     finishing = undefined;
     draftStandard(ids, point);
+    draft.finish = {};
     view = 'installing';
   }
+  // The same tools, under the same restore point when this phone still lists it as verified and it
+  // covers them all. Otherwise a new one is saved first, as for every setup.
   function draftStandard(ids, point) {
     startAttempt = undefined;
     draft = guidedDraft(machine, 'bundle', ids);
     const saved = (points.get(machine)?.points ?? []).find(item => item.name === point && item.verified);
     if (saved && ids.every(tool => saved.tools?.includes(tool))) draft = {...draft, restorePoint: {name: saved.name, created_utc: saved.created_utc}};
   }
+  // What a setup being finished is doing before its new session is there; undefined while it waits for the person.
+  function finishStep() {
+    if (view !== 'installing') return undefined;
+    if (finishing?.machine === machine) return work(machine).session ? 'Ending the earlier work session. The server keeps running.' : 'Looking for the restore point saved before this setup\u2026';
+    return draft?.finish && draft.machine === machine && draft.restorePoint && !work(machine).session ? 'Starting the standard setup\u2026' : undefined;
+  }
+  // Presses Start for the person who pressed Finish, once. A Start that is held back keeps its reason on screen.
+  function pressStart() {
+    if (!draft?.finish || draft.finish.pressed || !finishStep() || finishing || waiting()) return;
+    const button = [...document.querySelectorAll('[data-m2-start]')].find(node => node.closest('[data-work-machine]')?.dataset.workMachine === machine);
+    draft.finish = button && !button.disabled ? {pressed: true, report} : false;
+    if (draft.finish) button.click();
+  }
+
   function renderRollbackSlot(slot, server, session, task) {
     const saved = server ? points.get(machine) : undefined;
     const assessment = server ? rollbackAssessment({
@@ -2894,7 +2961,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const passed = stepInfo.passed;
     const degradedNow = degradedApplies && server && healthView(machine).kind === 'attention';
     const left = draftHere && !session ? undefined : unfinishedSetup();
-    id('installing-title').textContent = left ? 'This setup is not finished' : ({
+    const doing = finishStep();
+    const standard = session?.goal?.template === standardSetup;
+    id('installing-title').textContent = doing ? 'Finishing the setup' : left ? 'This setup is not finished'
+      : standard && awaitsDecision(latest, session) ? 'Your approval is needed' : draftHere?.finish && guidedPending() ? 'Save a restore point first' : ({
       repair: 'Diagnose & repair', health: 'Check server health', manage: 'Manage tools',
       backup: 'Back up settings', restore: 'Restore settings',
     })[action] ?? 'Setting up your server';
@@ -2955,8 +3025,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (targets.parentElement !== targetSlot) targetSlot.append(targets);
     const awaitingPoint = guidedPending();
     for (const node of document.querySelectorAll('[data-work-machine]')) {
-      // Start of a guided run appears only once its restore point is saved.
-      node.hidden = Boolean(machine && node.dataset.workMachine !== machine) || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')));
+      // Start of a guided run appears only once its restore point is saved, and not for a setup that starts by itself.
+      node.hidden = Boolean(machine && node.dataset.workMachine !== machine) || (awaitingPoint && Boolean(node.querySelector('[data-m2-start]')))
+        || (Boolean(doing) && Boolean(node.querySelector('[data-m2-start]')))
+        // An earlier session's work stays on the server's page; here it would read as this setup's state.
+        || (view !== 'machine-detail' && node.dataset.startSession !== undefined && superseded(machine, node.dataset.startSession));
     }
   }
 
@@ -3144,6 +3217,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     body.dataset.screen = screen;
     id('m7-checking').hidden = !waiting();
     renderWorkNotice();
+    pressStart();
     body.dataset.vaultState = ready ? 'open' : ceremony ? 'ceremony' : report.state ?? 'starting';
     tau('store-state').textContent = ready ? 'Vault open' : ceremony ? 'Back up vault'
       : report.state === 'locked' ? 'Vault locked' : report.state === 'none' ? 'Set up vault' : 'Opening vault';
@@ -3214,6 +3288,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
 
   return {
     sync, render, workOutcome,
+    finishStep: () => finishStep() && `${machine}: ${finishStep()}`,
+    superseded: task => superseded(task.machine, task.start_session),
     // Whether a task is a bundle setup that stopped and that the standard setup can finish.
     unfinished: task => unfinishedSetup(task.machine)?.task === task, receiveHealth, receivePoints, receiveDevices, workerChanged, tick: tickHealth,
     // A held step was sent or cancelled: the server's restore points are shown from the vault again.

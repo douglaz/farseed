@@ -298,11 +298,13 @@ const renderSteps = store => {
     if (foldChoices.get(current) === false) foldChoices.delete(current);
     previousStep = current;
   }
+  // One state per server: work whose session is over and was replaced is history, on the server's page.
+  const shown = (store.tasks ?? []).filter(task => task.ai_key_renewal || !workspace.superseded(task));
   const messages = {
     store: texts[store.state] ?? store.state,
     credit: store.credit_error || creditBalanceText(store.credit) || (!store.credit?.account ? 'No inference credit yet.' : 'Inference credit balance not read yet.'),
     machine: machineStepStatus(store),
-    task: store.tasks?.map(task => workspace.unfinished(task) && !fixedSteps(task) ? `${task.machine}: the setup is not finished` : `${task.machine}: ${taskState(task, sessions.find(s => s.identity === task.start_session), store)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
+    task: shown.map(task => workspace.unfinished(task) && !fixedSteps(task) ? `${task.machine}: the setup is not finished` : `${task.machine}: ${taskState(task, sessions.find(s => s.identity === task.start_session), store)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || workspace.finishStep() || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
   };
   if (!active) for (const name of ['credit', 'machine', 'task'].filter(name => name !== 'credit' || !unlocked)) messages[name] = unlocked ? 'Record the seed backup to continue.' : name === 'machine' && store.state === 'locked' ? 'Unlock to continue checking the machine.' : 'Open the local store to view this step.';
   for (const name of stepNames) {
@@ -310,8 +312,8 @@ const renderSteps = store => {
     step.dataset.current = String(current === name);
     const statusLine = $(name === 'credit' ? 'credit-status' : `step-${name}-status`);
     statusLine.textContent = messages[name];
-    if (name === 'task' && active && store.tasks?.some(routineTask)) {
-      statusLine.dataset.taskHeading = store.tasks.map(task => `${task.machine}: ${routineTask(task) ? 'waiting for the machine' : taskStatus(task.status, task)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ');
+    if (name === 'task' && active && shown.some(routineTask)) {
+      statusLine.dataset.taskHeading = shown.map(task => `${task.machine}: ${routineTask(task) ? 'waiting for the machine' : taskStatus(task.status, task)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ');
       const text = document.createElement('span'); text.textContent = messages[name]; statusLine.replaceChildren(text);
     } else delete statusLine.dataset.taskHeading;
     const waitingInvoice = store.procurement?.payment && !store.procurement.payment.is_paid
@@ -2605,6 +2607,10 @@ const renderPlacementDisposition = (card, task, id, outcome) => {
 // the credit ran out, and a new key when the key's own limit was met. Undefined: only Resume.
 const creditUsedUp = 'Inference credit used up.';
 const keyLimitReached = 'This session\u2019s AI key reached its 1 USD limit.';
+// How a stopped standard setup goes on by one press: its own steps run again from the one that stopped.
+const goOnFixed = (task, session, worker) => worker.postMessage({task: {id: task.id, session: session.identity,
+  ...(cutStep(task) ? {action: 'dispose-pending', confirmation: structuredClone(task.disposition_offer), continuation: 'as_if_not_done'}
+    : task.standard_setup?.help == null ? {action: 'resume'} : {action: 'fixed-steps', revision: task.revision})}});
 const taskFix = (task, session, store, worker) => {
   const cut = cutStep(task);
   if (task.status !== 'paused' || (task.pending && !cut) || awaitingAiKey(task) || awaitingOperator(task)) return;
@@ -2626,11 +2632,11 @@ const taskFix = (task, session, store, worker) => {
   const title = text => { const node = document.createElement('strong'); node.textContent = text; section.append(node); section.setAttribute('role', 'group'); section.setAttribute('aria-label', text); };
   // The setup itself needs no AI: its own steps come first, and the AI is only another way to go on.
   const aside = helping || workspace.unfinished(task);
-  const back = () => { if (helping) add('Go back to the fixed steps', () => send({action: 'fixed-steps', revision: task.revision}), aside); };
+  const back = () => { if (helping) add('Go back to the fixed steps', () => goOnFixed(task, session, worker), aside); };
   if (cut) {
     title(`${setup.step} was cut off`);
     paragraph(section, 'The server has no result for this step, as after a restart. Trying again is safe: it does only what is not done yet, and what was finished before stays.');
-    add('Try again', () => send({action: 'dispose-pending', confirmation: structuredClone(task.disposition_offer), continuation: 'as_if_not_done'}), true);
+    add('Try again', () => goOnFixed(task, session, worker), true);
   } else if (session.credit_backed && reason.includes(creditUsedUp)) {
     title(aside ? 'Or go on with the AI' : 'Your AI credit is used up');
     paragraph(section, aside ? 'The AI\u2019s credit for this work is used up. The setup does not need it; add credit only if you want the AI to go on.'
@@ -2717,6 +2723,7 @@ const renderTasks = (store) => {
     const card = document.createElement('section');
     card.dataset.task = task.id;
     card.dataset.workMachine = task.machine;
+    if (!task.ai_key_renewal && task.start_session) card.dataset.startSession = task.start_session;
     card.dataset.cycleTimings = JSON.stringify(task.cycle_timings ?? []);
     card.dataset.replyTools = JSON.stringify(task.reply_tools ?? []);
     const open = entry.summary ? document.createElement('button') : null;
@@ -5572,6 +5579,7 @@ const workspace = createWorkspace({
   },
   defaultRelay: () => deploymentRelay,
   endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
+  goOn: (task, session) => goOnFixed(task, session, worker),
   post: message => worker?.postMessage(message),
 });
 // The deployment's public chat endpoint and model: what prepaid credit is configured with.

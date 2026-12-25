@@ -604,7 +604,7 @@ const scenarios = {
 
   // AI work that stopped for credit or for the key's own limit has its way on beside the reason, and
   // a setup an AI left open can be finished by the fixed steps.
-  async stoppedForCredit({q, send, base, expect, check, posted, visible, session, expiry, tap, settled}) {
+  async stoppedForCredit({q, send, base, expect, check, posted, visible, session, expiry, tap, settled, answerPoints}) {
     const live = session('ai', 'rented-a', {credit_backed: true, goal: {source: 'operator_session_goal_card', text:
       'Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point 20261222T230000Z-a1b2c3d4 was saved on this server before this change; keep it untouched.'}});
     const stopped = pause_reason => ({id: 'ai-task', revision: 3, machine: 'rented-a', start_session: 'ai', status: 'paused', pause_reason, goal: live.goal.text,
@@ -651,6 +651,7 @@ const scenarios = {
     check(visible(finish) && main() === 'Finish with the standard setup', `the fixed steps are offered for the rest: ${main()}`);
     tap('#finish-standard');
     send({...limited, sessions: [{...live, session_state: 'ended'}]});
+    answerPoints();
     expect('installing', 'the standard setup of the same tools');
     check(!visible(finish) && q('#m2-goal-text').textContent.includes('Fixed steps') && visible(q('[data-guided-consent]')), 'its restore point comes first');
     // A setup whose session ended earlier: every first screen after unlocking says how to finish it, still without credit.
@@ -669,8 +670,81 @@ const scenarios = {
     expect('machine-detail', 'a server with an unfinished setup');
     check(q('#m2-continue').textContent === 'Finish with the standard setup', `its main button: ${q('#m2-continue').textContent}`);
     tap('#m2-continue');
+    answerPoints();
     expect('installing', 'finished from the server page');
     check(q('#m2-goal-text').textContent.includes('Hermes, Codex') && visible(q('[data-guided-consent]')), 'the same tools, after a restore point');
+  },
+
+  // One press finishes a stopped setup: it starts by itself once nothing is left to decide. A missing
+  // restore point is asked for first, and until it is saved nothing says that the setup runs.
+  async finishSetup({q, send, base, expect, check, posted, visible, session, needed, tap, message, settled, backToHome}) {
+    const point = {name: '20261222T230000Z-a1b2c3d4', created_utc: '2026-12-22T23:00:00Z', tools: ['hermes', 'codex'], bytes: 4096, verified: true};
+    const goal = `Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point ${point.name} was saved on this server before this change; keep it untouched.`;
+    const live = session('ai', 'rented-a', {credit_backed: true, goal: {source: 'operator_session_goal_card', text: goal}});
+    const task = {id: 'ai-task', revision: 3, machine: 'rented-a', start_session: 'ai', status: 'paused', pause_reason: 'Inference credit used up. Existing machine work can still be collected.',
+      goal, requests: 60, steps: 60, limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: []};
+    const report = {...base(), journal_position: 5, credit: {account: true, can_start: false, balance: 0, invoices: []}, poc_targets: [{machine: 'rented-a'}], sessions: [live], tasks: [task]};
+    const over = {...report, sessions: [], tasks: [{...task, session_ended: true}]};
+    const asks = name => posted().map(item => (item?.request ?? item)?.[name]).filter(Boolean);
+    const starts = () => asks('credit_request').filter(item => item.action === 'start');
+    const answered = new Set();
+    const answer = points => {
+      for (const {machine, request, ask} of asks('restore_points')) {
+        if (answered.has(request)) continue;
+        answered.add(request);
+        if (ask.kind === 'view') message({restore_points: {generation: '1', machine, request, view: {known: true, position: 5, points, more: 0, free_kib: null, leftover: 0, interrupted: null, rollback: null, unsettled: null, relist: false}}});
+      }
+    };
+    const quiet = label => {
+      const found = /.*(paused|credit (is )?used up|cannot continue).*/i.exec(q('#m2-work').innerText + q('#tau-step-task-status').textContent);
+      check(!found, `${label}: a line of the earlier session: ${found?.[0]}`);
+    };
+    // From an open session: it ends, the point is looked up, and the setup starts once.
+    send(report);
+    tap('#finish-standard');
+    check(asks('task').at(-1)?.action === 'end-session' && q('#installing-title').textContent === 'Finishing the setup', 'the press ends the earlier session and says so');
+    send(over);
+    expect('installing', 'the earlier session ended');
+    check(starts().length === 0 && q('section[aria-label="Finish the setup"]').innerText.includes('restore point'), 'the restore point is looked up first');
+    quiet('looking up');
+    answer([point]);
+    check(starts().length === 1 && starts()[0].machine === 'rented-a' && starts()[0].goal.includes(point.name), `one press starts it: ${JSON.stringify(starts())}`);
+    check(![...document.querySelectorAll('[data-m2-start]')].some(visible), 'no second press is asked for');
+    quiet('starting');
+    const setup = {done: 0, total: 9, step: 'This server: prepare the system packages', failed: false, detail: null, help: null, unsupported: []};
+    const started = {...live, identity: 'std', no_ai: true, goal: {text: starts()[0].goal, template: 'standard-bundle@1', options: {hermes: true, codex: true}}};
+    const running = {...over, sessions: [started], tasks: [{...task, id: 'std-task', creation_rank: 9, start_session: 'std', status: 'running', pause_reason: undefined, goal: starts()[0].goal, requests: 0, standard_setup: setup}, ...over.tasks]};
+    send(running);
+    expect('installing', 'the standard setup runs');
+    check(q('#installing-title').textContent === 'Setting up your server' && starts().length === 1, 'it runs, started once');
+    quiet('running');
+    // Its requirements are a decision of their own: the page asks and does not say that the setup runs.
+    send({...running, setup: needed.setup, sessions: [{...started, pending_requirements: needed.pending('rented-a')}]});
+    check(q('#installing-title').textContent === 'Your approval is needed' && visible(q('[data-requirements-card]')), `the approval: ${q('#installing-title').textContent}`);
+    // Without the point, on a first screen: the press shows that decision, and saving goes on by itself.
+    send({...report, state: 'locked'});
+    send(over);
+    await settled();
+    tap('#m15-work-open');
+    answer([]);
+    expect('installing', 'finished from the first screen');
+    check(starts().length === 1 && visible(q('[data-guided-consent]')) && q('#installing-title').textContent === 'Save a restore point first', `the missing decision: ${q('#installing-title').textContent}`);
+    quiet('asking for the restore point');
+    // A refused start leaves the ordinary Start button, with the reason.
+    send({...report, state: 'locked'});
+    send(over);
+    await settled();
+    tap('#m15-work-open');
+    answer([point]);
+    check(starts().length === 2, 'started again after a lock');
+    send({...over, error: 'The session could not be started.', page_error_step: 'task'});
+    check([...document.querySelectorAll('[data-m2-start]')].some(visible) && starts().length === 2, 'a refused start waits for a press');
+    // A stopped standard setup goes on in its own session.
+    const failed = {...running, tasks: [{...running.tasks[0], status: 'paused', pause_reason: 'x', standard_setup: {...setup, failed: true}}, ...over.tasks]};
+    send(failed);
+    backToHome('a failed step');
+    tap('#m15-work-open');
+    check(asks('task').at(-1)?.action === 'resume' && asks('task').at(-1).session === 'std', `the failed step runs again: ${JSON.stringify(asks('task').at(-1))}`);
   },
 
   // Restoring a session's own inference key, and a restore left stale when the session ends.
