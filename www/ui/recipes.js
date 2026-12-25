@@ -246,6 +246,7 @@ function serviceRunning(task, item) {
 // Only tasks whose delivery checks passed can prove an install;
 // any finished task can disprove one.
 function taskEvidence(task, item, checksPassed) {
+  if (unsupportedTools(task).some(tool => tool.id === item.id)) return 'unsupported';
   if (!task?.verdict) return undefined;
   const running = serviceRunning(task, item);
   if (running === false) return false;
@@ -260,13 +261,15 @@ function taskEvidence(task, item, checksPassed) {
 
 // Every recipe tool as {id, name, how}, from the newest finished task that holds evidence for it:
 // `how` is 'service' or 'cli' when proven, 'failed' when a newer check withdrew an earlier proof,
+// 'unsupported' when the standard setup found that this server cannot run the tool,
 // or undefined: a tool that was never proven may simply not be installed. `tasks` are newest first.
 // `known` holds each tool's `how` from tasks older than these, which the report no longer carries.
 export function toolStates(tasks, checksPassed, known = {}) {
   return recipes.map(item => {
     const evidence = tasks.map(task => taskEvidence(task, item, checksPassed)).filter(found => found !== undefined);
     const earlier = Object.hasOwn(known, item.id) ? known[item.id] : undefined;
-    const how = evidence.length ? evidence[0] || (evidence.some(Boolean) || earlier ? 'failed' : undefined) : earlier;
+    const last = evidence.find(Boolean) ?? earlier;
+    const how = evidence[0] === false && last && last !== 'unsupported' ? 'failed' : last;
     return {id: item.id, name: item.name, how};
   });
 }

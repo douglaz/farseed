@@ -525,6 +525,8 @@ function checkRecipes() {
     ['another command', findings(exec('sudo -u farseed -H sh -c "codex --version"', 1, '')), 'service service cli cli cli'],
   ]) check(states([seen, healthy]) === want, `${label}: ${states([seen, healthy])}`);
   check(states([]) === '- - - - -', 'no work proves nothing');
+  const cannotRun = {standard_setup: {unsupported: [{id: 'codex'}]}};
+  check(states([findings(exec('codex --version', 127, '')), cannotRun]) === '- - - unsupported -', 'a tool the server cannot run has not failed later');
   check(states([findings(exec('codex --version', 127, ''))]) === '- - - - -', 'a tool that was never installed has not failed');
   return 'passed';
 }

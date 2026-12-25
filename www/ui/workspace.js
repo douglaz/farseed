@@ -327,7 +327,7 @@ function readFleet(vault) {
     if (Array.isArray(saved.exported)) fleet.exported = new Set(saved.exported.filter(name => typeof name === 'string'));
     if (typeof saved.exported_pass === 'string' || saved.exported_pass === null) fleet.exportedPass = saved.exported_pass;
     for (const [name, entry] of Object.entries(saved.known ?? {})) {
-      const proven = toolIds.filter(id => ['service', 'cli', 'failed'].includes(entry?.tools?.[id])).map(id => [id, entry.tools[id]]);
+      const proven = toolIds.filter(id => ['service', 'cli', 'failed', 'unsupported'].includes(entry?.tools?.[id])).map(id => [id, entry.tools[id]]);
       const warning = savedWarning(entry);
       fleet.known.set(name, {tools: Object.fromEntries(proven),
         ...(validBackupStamp(entry?.backup) && {backup: entry.backup}),
@@ -587,8 +587,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       if (task.status !== 'paused' && session.credit_backed && report.credit?.balance === null) return;
     }
     const ids = guidedGoalTools(task.goal);
-    if (!session && task !== tasks[0] && ids.every(id => provenIds(name).includes(id))) return;
-    return {task, session, ids, point: guidedGoalPoint(task.goal), fixed: session?.goal?.template === standardSetup};
+    if (!session && task !== tasks[0] && ids.every(id => Object.hasOwn(known(name).tools, id))) return;
+    const able = ids.filter(id => !cannotRun(name, id));
+    return {task, session, ids: able.length ? able : ids, point: guidedGoalPoint(task.goal), fixed: session?.goal?.template === standardSetup};
   }
 
   // What the full tasks in this report, and the ones this phone saw before them, prove.
@@ -679,7 +680,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
         unsettled_rollback: unsettled_rollback || undefined};
       if (JSON.stringify(entry) === JSON.stringify(known(name))) continue;
       changed = true;
+      const lost = Object.keys(tools).filter(id => tools[id] === 'unsupported' && !cannotRun(name, id));
       fleet.known.set(name, entry);
+      if (lost.length) unpick(name, lost);
     }
     // Reconciling can withhold the list for a moment; only a list that is there retires a name.
     for (const names of saved.size && !waiting() ? [fleet.removed, fleet.known] : []) {
@@ -688,8 +691,17 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (changed) writeFleet();
   }
 
-  function showChoices(saved) {
-    for (const box of checkboxes) box.checked = saved ? saved.tools.includes(box.value) : true;
+  // Tools just found unsupported leave every selection for that server; a person can pick them again.
+  function unpick(name, lost) {
+    const chosen = getGuided(name);
+    chosen.ids = guidedBundleSelection(chosen.ids.filter(id => !lost.includes(id))).map(item => item.id);
+    const saved = choices.get(name);
+    if (saved) saved.tools = saved.tools.filter(id => !lost.includes(id));
+    if (shownFor === name) for (const box of checkboxes) if (lost.includes(box.value)) box.checked = false;
+  }
+
+  function showChoices(saved, name) {
+    for (const box of checkboxes) box.checked = saved ? saved.tools.includes(box.value) : !cannotRun(name, box.value);
     custom.value = saved?.extra ?? '';
     for (const name of serverFolds) id(name).open = Boolean(saved?.folds.includes(name));
     id('m2-bundle-notice').textContent = '';
@@ -702,7 +714,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     choices.set(shownFor, {tools: selectTools().map(tool => tool.id), extra: custom.value,
       folds: serverFolds.filter(name => id(name).open)});
     if (adopt && shownFor === '' && !choices.has(next)) choices.delete('');
-    else showChoices(choices.get(next));
+    else showChoices(choices.get(next), next);
     shownFor = next;
   }
 
@@ -1842,7 +1854,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
 
   // Restore points. Every step that changes a server is shown first on an approval card, runs
   // as a fixed step with no AI request, and its result comes back from the vault's own record.
-  const provenIds = name => Object.keys(known(name).tools);
+  const provenIds = name => Object.keys(known(name).tools).filter(id => !cannotRun(name, id));
+  // A tool the standard setup found this server cannot run: no picker chooses it by itself again.
+  const cannotRun = (name, id) => known(name).tools[id] === 'unsupported';
   const pointsAsked = (name, kind) => [...pointRequests.values()].some(item => item.machine === name && (!kind || item.kind === kind));
   const pointsBusy = name => [...pointRequests.values()].some(item => item.machine === name && item.kind !== 'view');
   // A server takes one fixed session at a time: a step waits for a health or log read that is
@@ -2195,7 +2209,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const count = found.filter(tool => tool.how === 'service' || tool.how === 'cli').length;
     const hermes = found.find(tool => tool.id === 'hermes')?.how;
     return [count ? `${count} AI tool${count === 1 ? '' : 's'} verified` : 'No AI tools verified yet',
-      hermes === 'failed' ? 'Hermes needs attention' : hermes ? 'Hermes is the default assistant' : count && 'no default assistant',
+      hermes === 'failed' ? 'Hermes needs attention' : hermes && hermes !== 'unsupported' ? 'Hermes is the default assistant' : count && 'no default assistant',
+      ...found.filter(tool => tool.how === 'unsupported').map(tool => `${tool.name} not supported on this server`),
     ].filter(Boolean).join(' · ');
   }
 
@@ -2349,6 +2364,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     for (const tool of states(machine)) {
       const [text, tone, verified] = ({
         service: ['Running · verified', 'ok', 'service'], cli: ['Installed · verified', 'ok', 'cli'], failed: ['Check failed', 'warn', ''],
+        unsupported: ['Not supported on this server', '', ''],
       })[tool.how] ?? ['Not yet verified', '', ''];
       const row = appendText(slot, 'li', tool.name);
       row.dataset.tool = tool.id;
@@ -2399,7 +2415,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       appendText(top, 'span', option.name);
       const badge = option.defaultSelected && option.selected ? 'Default' : option.selected ? 'Selected' : 'Optional';
       pill(appendText(top, 'span', ''), badge, option.selected ? 'ok' : '');
-      appendText(button, 'span', option.role).className = 'guided-role';
+      appendText(button, 'span', cannotRun(machine, option.id) ? 'not supported on this server' : option.role).className = 'guided-role';
       button.addEventListener('click', () => {
         const current = getGuided(machine);
         const set = new Set(ids);

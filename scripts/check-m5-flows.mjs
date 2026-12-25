@@ -610,6 +610,18 @@ const scenarios = {
       `what was checked, in plain words beside the verdict: ${q('#m4-checked')?.innerText}`);
     tap('#m4-open-server');
     guide(q('#m2-tool-notes'), 'the server page');
+    // The tool this server cannot run reads so on every screen, also once the report keeps only a summary; no picker preselects it.
+    const over = {...task, status: 'complete', verdict: delivered, session_ended: true, summary: true, standard_setup: undefined};
+    send({...report, sessions: [], tasks: [over]});
+    const unsupportedPill = () => q('#m2-machine-tools [data-tool="antigravity"]').innerText;
+    const pick = () => q('#guided-bundle [data-guided-tool="antigravity"]') ?? q('[data-guided-tool="antigravity"]');
+    check(unsupportedPill().includes('Not supported on this server'), `the server page: ${unsupportedPill()}`);
+    check(visible(pick()) && pick().getAttribute('aria-pressed') === 'false' && pick().innerText.includes('not supported on this server'), `the picker: ${pick()?.innerText}`);
+    tap('[data-maintenance="bundle"]');
+    check(!q('[name="bundle-tool"][value="antigravity"]').checked && q('[name="bundle-tool"][value="codex"]').checked, 'Manage tools leaves it out');
+    q('#m2-customize').close();
+    backToHome('the unsupported tool');
+    check(q('[data-machine-name="rented-a"]').innerText.includes('Antigravity not supported on this server'), `the first screen: ${q('[data-machine-name="rented-a"]').innerText}`);
     backToHome('standard setup');
   },
 

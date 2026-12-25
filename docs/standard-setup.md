@@ -47,7 +47,9 @@ ports are open. A sign-in, an AI answer and a restart of the server are not trie
 Antigravity's build needs a processor feature (`pclmulqdq`) that some rented servers do not have.
 The setup reads that before installing it. A tool whose own version check stops for the same kind
 of reason is treated alike. The result says "not supported on this server" with the reason, the
-tool is never counted as working, and the other tools are delivered.
+tool is never counted as working, and the other tools are delivered. The page keeps saying so on the
+server's page, in the tool pickers and on the first screens, and no picker preselects that tool
+again. A person can still choose it, and the setup then reads the server afresh.
 
 ## When a step fails
 

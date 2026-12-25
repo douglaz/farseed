@@ -157,6 +157,7 @@ p { margin: 10px 0; }
 .pill[data-tone="rec"] { color: var(--rec); border-color: color-mix(in srgb, var(--rec) 40%, var(--border)); }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 12px 0; padding: 0; }
 .chips:empty { display: none; }
+.chips .hint { margin: 6px 0 0; }
 details { min-width: 0; margin: 8px 0; }
 details > summary { cursor: pointer; min-height: 44px; padding-block: 10px; font-weight: 650; color: var(--muted); }
 details[open] { border-top: 1px solid var(--border); }
@@ -218,6 +219,7 @@ dd { margin: 0 0 8px; }
 section section { min-width: 0; }
 .tool-status, .progress-list { list-style: none; padding: 0; margin: 10px 0; }
 .tool-status li, .progress-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+#m2-machine-tools li { flex-wrap: wrap; }
 .progress-list li { padding-inline: 12px; }
 .quick-actions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
 #tau-step-task-fold { margin-top: 16px; }
