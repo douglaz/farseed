@@ -33,7 +33,8 @@ what an earlier 1.x build wrote.
 - The command list shows one line for each command, with only what is known to be harmless: common
   programs, their subcommands, the tools, services and packages of the setup, and well-known folders.
   Everything else reads "…"; the full text stays under **Details**. The credit screen reads the balance
-  when it opens, and all screens estimate with one price.
+  when it opens, an invoice asked for meanwhile waits for that read, and all screens estimate with
+  one price.
 - A gateway that does not become ready on its port is no longer blamed on another gateway without
   proof, and a login user's own unit of the same name no longer counts as the service. When the
   connection goes right after **Save**, the window says why, follows that save and can be closed; a

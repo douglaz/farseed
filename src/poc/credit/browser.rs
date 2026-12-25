@@ -38,6 +38,7 @@ thread_local! {
     }) };
     // 0 due, 1 under way, 2 done.
     static LEFTOVER_READ: Cell<u8> = const { Cell::new(0) };
+    static READING: Cell<bool> = const { Cell::new(false) };
     static REVOKING: Cell<bool> = const { Cell::new(false) };
     static LEFTOVER_AGAIN: Cell<bool> = const { Cell::new(false) };
     static LEFTOVER_LINE: Cell<u32> = const { Cell::new(0) };
@@ -45,6 +46,19 @@ thread_local! {
     static ORIGIN: RefCell<Option<String>> = const { RefCell::new(None) };
     #[cfg(feature = "tracer")]
     static CONVERSATION_ORIGIN: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+/// Marks that the current credit operation only reads.
+struct Reading;
+impl Reading {
+    fn begin() -> Self {
+        READING.set(true);
+        Self
+    }
+}
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.set(false);
+    }
 }
 struct Active;
 impl Active {
@@ -646,13 +660,16 @@ pub async fn credit_request(request: String) -> String {
             serde_json::from_str(&request).map_err(|_| "Invalid credit request.")?;
         let fence = Fence::new(None)?;
         // Mandatory reads wait for the current mutation. Configure checks the operator key before acquiring.
-        let _active = if matches!(action, Action::Check | Action::Refresh | Action::Poll) {
+        // The credit screen reads the balance when it opens: an invoice asked for meanwhile waits for that read.
+        let reads = matches!(action, Action::Check | Action::Refresh | Action::Poll);
+        let _active = if reads || (matches!(action, Action::Invoice { .. }) && READING.get()) {
             Some(Active::wait().await)
         } else if matches!(action, Action::RevokeLeftover { .. } | Action::Configure { .. }) {
             None
         } else {
             Some(Active::acquire()?)
         };
+        let _reading = reads.then(Reading::begin);
         fence.check()?;
         match action {
             Action::Start { machine, goal, document_source, template, options, inputs, endpoint, model } => {
