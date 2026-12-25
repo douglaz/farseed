@@ -491,6 +491,8 @@ await withBundleLab('m11-rollback', async lab => {
     assert.ok(tries < 600, 'the rollback did not start on the server');
     await new Promise(done => setTimeout(done, 100));
   }
+  // The page may dial while the relay is down: only that refusal is expected.
+  page.expectRelayRefusals(['alpha', 'beta', 'gamma'].map(name => new URL(`v1/tcp/${name}-lab/22`, relay.url).href));
   await relay.stopRelay();
   // The rollback is followed on its card as still running, not in a dialog that reads as failed.
   const followed = state => `document.querySelector('#rollback-card').checkVisibility() && document.querySelector('#rollback-card').dataset.rollbackState === '${state}'`;
@@ -499,7 +501,7 @@ await withBundleLab('m11-rollback', async lab => {
   shown = await card();
   assert.match(shown.state, /Checking what the last step did on the server/);
   assert.deepEqual([shown.save, shown.rows.map(row => row.rollback)], [false, [false, false]], 'no step can be sent while the last one is unknown');
-  await relay.restartRelay();
+  await relay.restartRelay(() => page.expectRelayRefusals());
   await settled('Rolled back · verified', /the tools’ checks pass/, 'The interrupted rollback was not read back');
   await wait(followed('verified'), 'The rollback card did not show the result that was read back');
   assert.equal(jobs(), launched + 1, 'the rollback ran as one job, once');
