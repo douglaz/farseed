@@ -4409,9 +4409,9 @@ function approvalHeld() {
   return Boolean(relay) && (pendingHandover?.relay === relay || paidPass() && capacityHold === relay);
 }
 // Whether an order waits for a check of the relay that is under way or about to start. The repeated
-// look at an unpaid pass is not one: its invoice is on the screen.
+// look at an unpaid pass is not one: its invoice is on the screen. A locked page has no order to hold.
 function relayChecking() {
-  if (!paidPass() || !passUrl() || hasRelayCoverage()) return false;
+  if (renderedReport?.state !== 'unlocked' || !paidPass() || !passUrl() || hasRelayCoverage()) return false;
   return relayRecheck || (passState.url === passUrl()
     && (passState.status === 'checking' || (passState.busy && passState.op === 'status' && passState.status !== 'pending')));
 }
