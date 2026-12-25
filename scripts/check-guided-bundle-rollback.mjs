@@ -128,7 +128,9 @@ function recipeControls(mod) {
   const view = {known: true, points: [newer, point]};
   assert.equal(rollbackAssessment({task: guided(passing), pointsView: view, health: {kind: 'ok'}, checksPassed}).show, false);
   const stopped = {...guided(passing), status: 'paused', verdict: undefined};
-  assert.match(rollbackAssessment({task: stopped, pointsView: view, checksPassed}).reason, /paused before it finished/);
+  const offer = rollbackAssessment({task: stopped, pointsView: view, checksPassed});
+  assert.match(offer.reason, /paused before it finished/);
+  assert.deepEqual([offer.state, offer.tone, offer.action?.name], ['offer', '', point.name], 'a stopped setup can be rolled back, and nothing recommends it');
   assert.equal(rollbackAssessment({task: stopped, session: {pending_requirements: {}}, pointsView: view, checksPassed}).show, false, 'a pending approval recommends no rollback');
   const recommend = rollbackAssessment({task: failed, pointsView: view, health: {kind: 'ok'}, checksPassed});
   assert.equal(recommend.state, 'recommend');
@@ -152,6 +154,8 @@ function recipeControls(mod) {
     assert.deepEqual([current.state, current.pointName, current.mark], [kind, older.name, 7]);
     assert.deepEqual([earlier.state, earlier.action?.name, earlier.mark], ['recommend', point.name, 7]);
     assert.match(earlier.reason, /these checks failed: hermes config check\. Last recorded result — /);
+    const seen = {...view, answered: true, rollback_at: 7, rollback: {name: older.name, safety: safety.name, checks: [], npm: [], verdict: {kind}}};
+    assert.equal(rollbackAssessment({task: stopped, pointsView: seen, rollback: rollbackState(seen), checksPassed}).state, 'recommend', 'a failed rollback before a stopped setup');
     assert.ok(earlier.reason.includes(words), earlier.reason);
   }
   const upgrade = {...failed, goal: fixtures.manageGoal};

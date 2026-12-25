@@ -542,6 +542,7 @@ const rollbackLabels = {
   unknown: ['Rollback result unknown', 'warn'],
   interrupted: ['Rollback interrupted', 'err'],
   recommend: ['Action recommended', 'warn'],
+  offer: ['Optional', ''],
 };
 const rollbackTexts = {
   pending: 'Checking what the last step did on the server…',
@@ -597,7 +598,7 @@ export function rollbackState(view, fresh = true, handled) {
       : wait || 'Fix the problem with the usual actions or roll back again, then mark this result as handled.')].filter(Boolean).join(' ');
   return {state, point, label, tone, text, mark: warning && !marked && !blocked && !wait && fresh ? view.rollback_at : undefined};
 }
-const offered = ['recommend', 'interrupted', 'incomplete', 'unknown'];
+const offered = ['recommend', 'offer', 'interrupted', 'incomplete', 'unknown'];
 
 // The one-tap rollback card. `rollback` is the server's `rollbackState`. Every rollback names a
 // recorded point: the latest rollback's own point, or the point the run's guided goal is bound to.
@@ -610,11 +611,15 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
   // A warning from before this run stays beside the run's own rollback and never replaces it.
   const earlier = ['partial', 'incomplete', 'unknown'].includes(rollback?.state) && pointsView?.answered ? rollback : undefined;
   let reason;
+  // A run that only stopped can go on: its rollback is offered. A failed check or rollback recommends one.
+  let stopped = false;
   if ((!rollback || earlier) && boundName) {
     const check = taskVerification(task, checksPassed);
     const what = guidedGoalMode(goal) === 'manage' ? 'The tool upgrade' : 'The Standard AI Bundle setup';
-    if (task && !task.verdict && task.status === 'paused' && !awaitsDecision(task, session)) reason = `${what} paused before it finished.`;
-    else if (check.kind === 'failed') {
+    if (task && !task.verdict && task.status === 'paused' && !awaitsDecision(task, session)) {
+      stopped = !earlier;
+      reason = `${what} paused before it finished.${stopped ? ' You can finish it, or put this server back as it was before.' : ''}`;
+    } else if (check.kind === 'failed') {
       reason = check.failedChecks.length ? `${what} finished, but these checks failed: ${check.failedChecks.join(', ')}.`
         : `${what} finished with findings (${task.verdict}).`;
     } else if (check.kind === 'unconfirmed') reason = `${what} finished, but these checks reported no result: ${check.missingChecks.join(', ')}.`;
@@ -625,7 +630,7 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
   if (!rollback && !reason) return {show: false};
   const own = Boolean(reason);
   if (own && earlier) reason += ` Last recorded result — ${earlier.text}`;
-  const state = own ? 'recommend' : rollback.state;
+  const state = own ? stopped ? 'offer' : 'recommend' : rollback.state;
   const name = own ? boundName : rollback.point;
   const point = name ? verified.find(item => item.name === name) : undefined;
   const stamp = restoreStamp(point?.created_utc);
@@ -635,7 +640,7 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
     : undefined;
   const action = offered.includes(state) && point ? {
     name: point.name,
-    label: state === 'interrupted' || pointsView?.interrupted ? 'Finish interrupted rollback' : `${state === 'recommend' ? 'Roll back' : 'Retry rollback'} to ${stamp ?? point.name}`,
+    label: state === 'interrupted' || pointsView?.interrupted ? 'Finish interrupted rollback' : `${own ? 'Roll back' : 'Retry rollback'} to ${stamp ?? point.name}`,
   } : undefined;
   const [statusLabel, tone] = rollbackLabels[state];
   return {

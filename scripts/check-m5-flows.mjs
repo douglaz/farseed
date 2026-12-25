@@ -668,7 +668,7 @@ const scenarios = {
     }
     tap('[data-machine-name="rented-a"]');
     expect('machine-detail', 'a server with an unfinished setup');
-    check(q('#m2-continue').textContent === 'Finish with the standard setup', `its main button: ${q('#m2-continue').textContent}`);
+    check(main() === 'Finish with the standard setup' && q('#m2-continue').classList.contains('primary'), `its main button: ${main()}`);
     tap('#m2-continue');
     answerPoints();
     expect('installing', 'finished from the server page');
@@ -677,7 +677,7 @@ const scenarios = {
 
   // One press finishes a stopped setup: it starts by itself once nothing is left to decide. A missing
   // restore point is asked for first, and until it is saved nothing says that the setup runs.
-  async finishSetup({q, send, base, expect, check, posted, visible, session, needed, tap, message, settled, backToHome}) {
+  async finishSetup({q, send, base, expect, check, posted, visible, session, needed, tap, message, settled}) {
     const point = {name: '20261222T230000Z-a1b2c3d4', created_utc: '2026-12-22T23:00:00Z', tools: ['hermes', 'codex'], bytes: 4096, verified: true};
     const goal = `Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point ${point.name} was saved on this server before this change; keep it untouched.`;
     const live = session('ai', 'rented-a', {credit_backed: true, goal: {source: 'operator_session_goal_card', text: goal}});
@@ -742,8 +742,14 @@ const scenarios = {
     // A stopped standard setup goes on in its own session.
     const failed = {...running, tasks: [{...running.tasks[0], status: 'paused', pause_reason: 'x', standard_setup: {...setup, failed: true}}, ...over.tasks]};
     send(failed);
-    backToHome('a failed step');
-    tap('#m15-work-open');
+    tap('#m4-back');
+    expect('machine-detail', 'the server of a stopped setup with its session open');
+    const primary = [...document.querySelectorAll('button.primary')].filter(visible).map(node => node.textContent).join();
+    check(primary === 'Finish with the standard setup' && visible(q('#m2-open-work')), `finishing is its main button, the open work stays reachable: ${primary}`);
+    const rollback = q('#rollback-card');
+    check(visible(rollback) && !rollback.innerText.includes('Action recommended') && rollback.innerText.includes('Roll back to')
+      && getComputedStyle(rollback).borderTopColor === getComputedStyle(q('#m11-health')).borderTopColor && q('#m2-active-work').innerText.includes('without AI credit'), `rolling back is offered, not recommended: ${rollback.innerText.slice(0, 200)}`);
+    tap('#m2-continue');
     check(asks('task').at(-1)?.action === 'resume' && asks('task').at(-1).session === 'std', `the failed step runs again: ${JSON.stringify(asks('task').at(-1))}`);
   },
 

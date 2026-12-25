@@ -579,6 +579,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const isBundle = task => guidedGoalMode(task?.goal) === 'bundle' && guidedGoalTools(task?.goal).length > 0;
     const task = session ? latest : tasks.find(isBundle);
     if (!target(name) || !isBundle(task) || task.verdict?.startsWith('Delivered (')) return;
+    // While a rollback is open or was cut short, the server takes no setup.
+    if (['pending', 'interrupted'].includes(rollbackNow(name)?.state)) return;
     if (session && !task.verdict && task.status !== 'abandoned') {
       if (awaitsDecision(task, session) || !describeWork({session, task}, report)?.needs) return;
       // Credit whose balance is still being read may carry the work on by itself.
@@ -841,11 +843,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       beginGuidedBundle('bundle');
       return;
     }
-    if (!work(machine).session && unfinishedSetup()) {
+    if (unfinishedSetup()) {
       showServer(machine, true);
       finishSetup(machine);
     } else prepareWork();
   });
+  id('m2-open-work').addEventListener('click', () => showServer(machine, true));
   id('m4-top-up').addEventListener('click', () => {
     topUp = true;
     topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
@@ -2299,10 +2302,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     id('m4-server-connection').textContent = server ? `Host: ${server.host}:${server.port}\nTrusted Ed25519 fingerprint: ${server.pin}` : '';
     const initial = needsInitialGoal();
     const resume = id('m2-continue');
+    const left = unfinishedSetup();
     resume.hidden = !session && !outcome && !initial;
-    resume.textContent = initial ? 'Install the Standard AI Bundle' : session ? 'Open work session' : unfinishedSetup() ? 'Finish with the standard setup' : 'See last result';
+    resume.textContent = initial ? 'Install the Standard AI Bundle' : left ? 'Finish with the standard setup' : session ? 'Open work session' : 'See last result';
+    id('m2-open-work').hidden = !(left && session);
     id('m4-dashboard-logs').closest('details').hidden = !server && !outcome;
-    id('m2-active-work').textContent = session ? 'End the open session before starting a different goal.' : '';
+    id('m2-active-work').textContent = left ? 'The standard setup can finish this server without AI credit. What already works stays.' : session ? 'End the open session before starting a different goal.' : '';
     const endSlot = id('m10-end-session');
     if (endSlot.firstElementChild?.dataset.session !== session?.identity) {
       endSlot.replaceChildren();
@@ -2350,7 +2355,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       row.dataset.verified = verified;
       pill(appendText(row, 'span', ''), text, tone);
     }
-    if (initial || session) return resume;
+    if (initial || session || left) return resume;
     if (maintenance) return needsRepair ? repair : health;
   }
 
@@ -2620,7 +2625,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const reason = appendText(slot, 'p', assessment.reason);
     reason.dataset.rollbackReason = '';
     markButton(slot, machine, assessment.mark);
-    if (!['recommend', 'pending', 'verified'].includes(assessment.state)) {
+    if (!['recommend', 'offer', 'pending', 'verified'].includes(assessment.state)) {
       reason.className = 'step-error';
       reason.setAttribute('role', 'alert');
     }
