@@ -1,5 +1,5 @@
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {awaitsDecision, defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
+import {awaitsDecision, defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, standardSetup, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -157,13 +157,14 @@ function assess(reading, now, proven = []) {
 function healthStatus(base, view) {
   const [text] = base;
   if (view.kind === 'none' || ['Purchase in progress', 'Paused', 'Working'].includes(text)) return base;
+  if (text === 'Setup not finished') return view.kind === 'unreachable' && !view.stale ? ['Unreachable', 'err'] : base;
   if (view.stale) return text === 'Needs attention' ? base : [`Checked ${ageText(view.age)}`, 'stale'];
   if (view.kind === 'unreachable') return ['Unreachable', 'err'];
   if (text === 'Needs attention' || view.kind === 'attention') return ['Needs attention', 'warn'];
   return text === 'Setup pending' ? base : ['Healthy', 'ok'];
 }
 
-const order = ['Needs attention', 'Unreachable', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
+const order = ['Needs attention', 'Unreachable', 'Setup not finished', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
 // Most urgent first; Healthy last. Equal states keep their saved order.
 const severity = text => {
   const rank = order.indexOf(text);
@@ -478,7 +479,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   // The offer to finish an AI's setup with the fixed steps, and the setup being ended for it.
   const finishCard = document.createElement('section');
   finishCard.className = 'step';
-  finishCard.setAttribute('aria-label', 'Finish without the AI');
+  finishCard.setAttribute('aria-label', 'Finish the setup');
   finishCard.hidden = true;
   place(guidedGate, 'after', finishCard);
   let finishing;
@@ -558,6 +559,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       return {session, task: tasks.find(task => !task.summary && task.start_session === session.identity) ?? task};
     }
     return {task: draft?.machine === name ? undefined : task ?? target(name)?.latest_work};
+  }
+
+  // A server's bundle setup that stopped or ended without a delivery, for whatever reason: the
+  // standard setup can finish it, with no AI. Undefined while it goes on or waits for the person's
+  // own decision, and once later work set up all its tools.
+  function unfinishedSetup(name = machine) {
+    const {session, task: latest, tasks} = work(name);
+    const isBundle = task => guidedGoalMode(task?.goal) === 'bundle' && guidedGoalTools(task?.goal).length > 0;
+    const task = session ? latest : tasks.find(isBundle);
+    if (!target(name) || !isBundle(task) || task.verdict?.startsWith('Delivered (')) return;
+    if (session && !task.verdict && task.status !== 'abandoned') {
+      if (awaitsDecision(task, session) || !describeWork({session, task}, report)?.needs) return;
+      // Credit whose balance is still being read may carry the work on by itself.
+      if (task.status !== 'paused' && session.credit_backed && report.credit?.balance === null) return;
+    }
+    const ids = guidedGoalTools(task.goal);
+    if (!session && task !== tasks[0] && ids.every(id => provenIds(name).includes(id))) return;
+    return {task, session, ids, point: guidedGoalPoint(task.goal), fixed: session?.goal?.template === standardSetup};
   }
 
   // What the full tasks in this report, and the ones this phone saw before them, prove.
@@ -810,7 +829,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       return;
     }
     const unfinished = unfinishedSetup();
-    if (unfinished) draftStandard(guidedGoalTools(unfinished), guidedGoalPoint(unfinished));
+    if (unfinished && !unfinished.session) draftStandard(unfinished.ids, unfinished.point);
     prepareWork();
   });
   id('m4-top-up').addEventListener('click', () => {
@@ -2114,6 +2133,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const verdict = task?.verdict ?? (!session ? target(name)?.latest_work?.verdict : undefined);
     if (purchaseOpen() && (purchase().machine === name || !name)) return ['Purchase in progress', 'warn'];
     if (session && awaitsDecision(task, session)) return ['Needs your decision', 'warn'];
+    const unfinished = !verdict && unfinishedSetup(name) ? ['Setup not finished', 'warn'] : undefined;
+    if (session && unfinished) return unfinished;
     if (session && task?.status === 'paused' && !verdict) return ['Paused', 'warn'];
     if (session && !verdict) return ['Working', 'rec'];
     const rollback = rollbackNow(name);
@@ -2129,7 +2150,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (verdict) return ['Needs attention', 'warn'];
     if (target(name)?.host_key_hold) return ['Host keys not confirmed', 'warn'];
     if (target(name)?.restored) return ['Restored · not yet checked', 'warn'];
-    return ['Setup pending', 'warn'];
+    return unfinished ?? ['Setup pending', 'warn'];
   }
 
   function route(server) {
@@ -2452,22 +2473,24 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     save.addEventListener('click', saveGuidedPoint);
   }
 
-  // An open setup that an AI was doing: the fixed steps can finish it on the same server. Its
-  // session ends first, and the restore point saved before it stays the one to roll back to.
+  // A setup that an AI was doing: the fixed steps can finish it on the same server. An open session
+  // ends first, and the restore point saved before it stays the one to roll back to.
   function renderFinishSetup(session, task) {
-    const ids = guidedGoalTools(session?.goal?.text);
-    const show = view === 'installing' && Boolean(session && task && ids.length && !session.goal.template &&
-      guidedGoalMode(session.goal.text) === 'bundle' && !task.verdict?.startsWith('Delivered ('));
+    const left = draft?.machine === machine && !session ? undefined : unfinishedSetup();
+    const ids = left?.ids ?? guidedGoalTools(session?.goal?.text);
+    const show = view === 'installing' && (left ? !left.fixed : Boolean(session && task && ids.length && !session.goal.template &&
+      guidedGoalMode(session.goal.text) === 'bundle' && !task.verdict?.startsWith('Delivered (')));
     finishCard.hidden = !show;
     if (!show) return;
-    const busy = Boolean(task.pending) || waiting();
-    const shown = JSON.stringify([session.identity, busy]);
+    const busy = Boolean(session && task.pending) || waiting();
+    const goal = task?.goal ?? session.goal.text;
+    const shown = JSON.stringify([session?.identity, goal, Boolean(left), busy]);
     if (finishCard.dataset.shown === shown) return;
     finishCard.dataset.shown = shown;
     finishCard.replaceChildren();
-    appendText(finishCard, 'h2', 'Finish without the AI');
-    appendText(finishCard, 'p', 'Farseed can finish this setup with its own fixed steps. It keeps what already works, adds what is missing, and needs no AI credit. This ends the open work session first; the server keeps running.');
-    if (session.goal.text.includes('\n\nAdditional instructions: ')) appendText(finishCard, 'p', 'Your written instructions are not part of the fixed steps. Ask the AI for them afterwards.');
+    appendText(finishCard, 'h2', left ? 'Finish the setup' : 'Finish without the AI');
+    appendText(finishCard, 'p', `${left ? 'The standard setup can finish this server without AI credit' : 'Farseed can finish this setup with its own fixed steps and without AI credit'}. It keeps what already works and adds what is missing.${session ? ' This ends the open work session first; the server keeps running.' : ''}`);
+    if (goal.includes('\n\nAdditional instructions: ')) appendText(finishCard, 'p', 'Your written instructions are not part of the fixed steps. Ask the AI for them afterwards.');
     if (busy) appendText(finishCard, 'p', 'Wait until the running command has a result.').className = 'hint';
     const button = appendText(finishCard, 'button', 'Finish with the standard setup');
     button.type = 'button';
@@ -2475,7 +2498,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     button.disabled = busy;
     button.addEventListener('click', () => {
       button.disabled = true;
-      finishing = {machine, session: session.identity, ids, point: guidedGoalPoint(session.goal.text)};
+      if (!session) return id('m2-continue').click();
+      finishing = {machine, session: session.identity, ids, point: guidedGoalPoint(goal)};
       endSession(session.identity);
     });
   }
@@ -2494,13 +2518,6 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const saved = (points.get(machine)?.points ?? []).find(item => item.name === point && item.verified);
     if (saved && ids.every(tool => saved.tools?.includes(tool))) draft = {...draft, restorePoint: {name: saved.name, created_utc: saved.created_utc}};
   }
-  // The goal of a bundle setup that ended without a delivery and has no open session, or undefined.
-  function unfinishedSetup() {
-    const {session, task} = work(machine);
-    return !session && task && !task.verdict?.startsWith('Delivered (') && guidedGoalTools(task.goal).length &&
-      guidedGoalMode(task.goal) === 'bundle' ? task.goal : undefined;
-  }
-
   function renderRollbackSlot(slot, server, session, task) {
     const saved = server ? points.get(machine) : undefined;
     const assessment = server ? rollbackAssessment({
@@ -2876,13 +2893,14 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     });
     const passed = stepInfo.passed;
     const degradedNow = degradedApplies && server && healthView(machine).kind === 'attention';
-    id('installing-title').textContent = ({
+    const left = draftHere && !session ? undefined : unfinishedSetup();
+    id('installing-title').textContent = left ? 'This setup is not finished' : ({
       repair: 'Diagnose & repair', health: 'Check server health', manage: 'Manage tools',
       backup: 'Back up settings', restore: 'Restore settings',
     })[action] ?? 'Setting up your server';
     const inferenceReady = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
     const fixed = latest?.standard_setup && latest.standard_setup.help === null;
-    id('m4-restore-inference').hidden = !session || inferenceReady || Boolean(fixed);
+    id('m4-restore-inference').hidden = !session || inferenceReady || Boolean(fixed) || Boolean(left && session.credit_backed);
     renderFinishSetup(session, latest);
     id('m2-plan-approvals').textContent = machine ?? '';
     // A request from the chat is shown in its own editable box below.
@@ -2973,6 +2991,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const available = node => !node.disabled && node.checkVisibility();
     const save = id('guided-save');
     if (guidedPending() && save?.checkVisibility()) return save;
+    const finish = id('finish-standard');
+    if (unfinishedSetup() && finish && available(finish)) return finish;
     return [...document.querySelectorAll('#m2-work [data-m2-start]')].find(available)
       ?? [...document.querySelectorAll('#m2-work button.main-action:not([data-end-session])')].find(available);
   }
@@ -3086,25 +3106,33 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     }
   }
 
-  // The work session that needs the person, named on the AI screens in the setup screen's words.
+  // The work session that needs the person, named on the AI screens in the setup screen's words. A
+  // setup that is not finished is named on every first screen, with the free way to finish it.
   function renderWorkNotice() {
     const names = !ready || waiting() ? [] : [...new Set([...(report.sessions ?? []).flatMap(session => session.bound_set ?? []),
       ...targets().map(server => server.machine)])].filter(name => !removed(name));
     // A drafted task hides the server's earlier one from its page, but not from this notice.
     const outcome = name => draft?.machine === name && !work(name).session && startAttempt?.machine !== name
       ? {task: work(name).task ?? target(name)?.latest_work} : workOutcome(name);
-    const works = names.map(name => ({name, ...describeWork(outcome(name), report)})).filter(work => work.state);
+    const works = names.map(name => ({name, ...(outcome(name).task && unfinishedSetup(name)
+      ? {state: 'not finished', needs: true, left: unfinishedSetup(name)} : describeWork(outcome(name), report))}))
+      .filter(work => work.left || (work.state && view !== 'home'));
     const shown = works.find(work => work.needs && work.state !== 'ended') ?? works.find(work => work.needs) ?? works[0];
     const others = works.length - 1;
     const notice = id('m15-work');
     notice.hidden = !shown;
     notice.classList.toggle('needs-you', Boolean(shown?.needs));
     const say = (node, text) => { if (id(node).textContent !== text) id(node).textContent = text; };
-    say('m15-work-state', shown ? `Work session for ${shown.name}: ${shown.state}.` : '');
-    say('m15-work-reason', shown?.reason ?? '');
+    const left = shown?.left;
+    const step = left?.fixed && left.task.standard_setup?.step;
+    say('m15-work-state', left ? `The setup of ${shown.name} is not finished.` : shown ? `Work session for ${shown.name}: ${shown.state}.` : '');
+    say('m15-work-reason', left ? `${step ? `It stopped at \u201c${step}\u201d. ` : ''}The standard setup can finish it without AI credit. What already works stays.` : shown?.reason ?? '');
     say('m15-work-others', others > 0 ? `${others} other server${others === 1 ? ' has a work session' : 's have work sessions'} too.` : '');
-    id('m15-work-open').dataset.workServer = shown?.name ?? '';
-    id('m15-work-open').setAttribute('aria-label', shown ? `Open setup for ${shown.name}` : 'Open setup');
+    const open = id('m15-work-open');
+    say('m15-work-open', left ? 'Finish with the standard setup' : 'Open setup');
+    open.classList.toggle('featured', Boolean(left));
+    open.dataset.workServer = shown?.name ?? '';
+    open.setAttribute('aria-label', !shown ? 'Open setup' : left ? `${open.textContent}: ${shown.name}` : `Open setup for ${shown.name}`);
   }
 
   function render() {
@@ -3185,7 +3213,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   }
 
   return {
-    sync, render, workOutcome, receiveHealth, receivePoints, receiveDevices, workerChanged, tick: tickHealth,
+    sync, render, workOutcome,
+    // Whether a task is a bundle setup that stopped and that the standard setup can finish.
+    unfinished: task => unfinishedSetup(task.machine)?.task === task, receiveHealth, receivePoints, receiveDevices, workerChanged, tick: tickHealth,
     // A held step was sent or cancelled: the server's restore points are shown from the vault again.
     heldSettled: name => {
       if (pointResults.get(name)?.[2] === 'Held — sends when you are back online.') pointResults.delete(name);

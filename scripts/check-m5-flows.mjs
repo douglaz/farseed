@@ -604,7 +604,7 @@ const scenarios = {
 
   // AI work that stopped for credit or for the key's own limit has its way on beside the reason, and
   // a setup an AI left open can be finished by the fixed steps.
-  stoppedForCredit({q, send, base, expect, check, posted, visible, session, expiry, tap}) {
+  async stoppedForCredit({q, send, base, expect, check, posted, visible, session, expiry, tap, settled}) {
     const live = session('ai', 'rented-a', {credit_backed: true, goal: {source: 'operator_session_goal_card', text:
       'Install and configure these selected tools on this machine: Hermes, Codex.\nStep 1 (Pre-change restore point): Verified restore point 20261222T230000Z-a1b2c3d4 was saved on this server before this change; keep it untouched.'}});
     const stopped = pause_reason => ({id: 'ai-task', revision: 3, machine: 'rented-a', start_session: 'ai', status: 'paused', pause_reason, goal: live.goal.text,
@@ -614,8 +614,18 @@ const scenarios = {
     const group = name => [...document.querySelectorAll('[data-task] [role=group]')].find(node => visible(node) && node.getAttribute('aria-label') === name);
     const main = () => [...document.querySelectorAll('button.primary')].filter(visible).map(node => node.textContent).join();
     const resumed = () => posted().filter(item => (item?.request ?? item)?.task?.action === 'resume').length;
+    // A bundle setup needs no more credit: finishing it is the main button, credit only a way beside it.
     send(report);
-    expect('installing', 'stopped for credit');
+    expect('installing', 'a bundle setup stopped for credit');
+    check(main() === 'Finish with the standard setup' && q('#installing-title').textContent === 'This setup is not finished'
+      && q('section[aria-label="Finish the setup"]').innerText.includes('without AI credit') && !visible(q('#m4-restore-inference'))
+      && visible(group('Or go on with the AI')), `finishing comes first: ${main()}`);
+    check(q('#tau-step-task-status').textContent === 'rented-a: the setup is not finished', `for a screen reader: ${q('#tau-step-task-status').textContent}`);
+    // Work that really needs an AI keeps its message and its credit.
+    const bundle = live.goal.text;
+    live.goal.text = 'Install PostgreSQL with a daily backup.';
+    report.tasks = [stopped('Inference credit used up. Existing machine work can still be collected.')];
+    send(report);
     check(group('Your AI credit is used up') && main() === 'Add AI credit', `Add AI credit is the main button: ${main()}`);
     tap(q('[data-task] button.primary'));
     expect('ai-credit', 'credit for the stopped task');
@@ -634,18 +644,27 @@ const scenarios = {
     tap(q('[data-task] button.primary'));
     const request = posted().map(item => (item?.request ?? item)?.credit_request).filter(Boolean).at(-1);
     check(request?.action === 'new_key' && request.session === 'ai' && request.resume.id === 'ai-task', `New key goes on with the task: ${JSON.stringify(request)}`);
-    // The unfinished setup itself needs no more credit.
+    live.goal.text = report.tasks[0].goal = bundle;
+    limited.tasks[0].goal = bundle;
     send(limited);
-    const finish = q('section[aria-label="Finish without the AI"]');
-    check(visible(finish) && finish.innerText.includes('needs no AI credit'), 'the fixed steps are offered for the rest');
+    const finish = q('section[aria-label="Finish the setup"]');
+    check(visible(finish) && main() === 'Finish with the standard setup', `the fixed steps are offered for the rest: ${main()}`);
     tap('#finish-standard');
     send({...limited, sessions: [{...live, session_state: 'ended'}]});
     expect('installing', 'the standard setup of the same tools');
     check(!visible(finish) && q('#m2-goal-text').textContent.includes('Fixed steps') && visible(q('[data-guided-consent]')), 'its restore point comes first');
-    // A setup whose session ended earlier is finished from the server's page, still without credit.
-    send({...report, state: 'locked'});
-    send({...report, sessions: []});
-    if (document.body.dataset.screen !== 'home') tap('#v1-chat-typed');
+    // A setup whose session ended earlier: every first screen after unlocking says how to finish it, still without credit.
+    const over = {...report, sessions: []};
+    for (const [first, balance] of [['ai-chat', null], ['home', 0]]) {
+      send({...report, state: 'locked'});
+      send({...over, credit: {...over.credit, balance}});
+      await settled();
+      expect(first, 'an unfinished setup after unlocking');
+      const notice = q('#m15-work');
+      check(visible(notice) && q('#m15-work-state').textContent === 'The setup of rented-a is not finished.' && notice.innerText.includes('without AI credit')
+        && visible(q('#m15-work-open')) && q('#m15-work-open').textContent === 'Finish with the standard setup'
+        && !/credit used up|cannot continue/i.test(document.body.innerText), `${first} says how to finish: ${notice.innerText}`);
+    }
     tap('[data-machine-name="rented-a"]');
     expect('machine-detail', 'a server with an unfinished setup');
     check(q('#m2-continue').textContent === 'Finish with the standard setup', `its main button: ${q('#m2-continue').textContent}`);

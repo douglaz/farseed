@@ -302,7 +302,7 @@ const renderSteps = store => {
     store: texts[store.state] ?? store.state,
     credit: store.credit_error || creditBalanceText(store.credit) || (!store.credit?.account ? 'No inference credit yet.' : 'Inference credit balance not read yet.'),
     machine: machineStepStatus(store),
-    task: store.tasks?.map(task => `${task.machine}: ${taskState(task, sessions.find(s => s.identity === task.start_session), store)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
+    task: store.tasks?.map(task => workspace.unfinished(task) && !fixedSteps(task) ? `${task.machine}: the setup is not finished` : `${task.machine}: ${taskState(task, sessions.find(s => s.identity === task.start_session), store)}${task.inference_retry ? ' — waiting to retry the AI connection' : ''}${task.pause_reason && !routineTask(task) ? ' — ' + plainPause(task.pause_reason) : ''}`).join(' ') || (store.lifecycle_state === 'reconciling' ? 'Waiting to revalidate the saved session.' : sessions.length ? 'Session open. Set or continue its goal.' : 'No session started.'),
   };
   if (!active) for (const name of ['credit', 'machine', 'task'].filter(name => name !== 'credit' || !unlocked)) messages[name] = unlocked ? 'Record the seed backup to continue.' : name === 'machine' && store.state === 'locked' ? 'Unlock to continue checking the machine.' : 'Open the local store to view this step.';
   for (const name of stepNames) {
@@ -2624,22 +2624,25 @@ const taskFix = (task, session, store, worker) => {
   const failed = Boolean(setup?.failed) && !helping;
   const findings = Boolean(setup) && task.verifying && task.pause_reason === 'Handed over with findings';
   const title = text => { const node = document.createElement('strong'); node.textContent = text; section.append(node); section.setAttribute('role', 'group'); section.setAttribute('aria-label', text); };
-  const back = () => { if (helping) add('Go back to the fixed steps', () => send({action: 'fixed-steps', revision: task.revision})); };
+  // The setup itself needs no AI: its own steps come first, and the AI is only another way to go on.
+  const aside = helping || workspace.unfinished(task);
+  const back = () => { if (helping) add('Go back to the fixed steps', () => send({action: 'fixed-steps', revision: task.revision}), aside); };
   if (cut) {
     title(`${setup.step} was cut off`);
     paragraph(section, 'The server has no result for this step, as after a restart. Trying again is safe: it does only what is not done yet, and what was finished before stays.');
     add('Try again', () => send({action: 'dispose-pending', confirmation: structuredClone(task.disposition_offer), continuation: 'as_if_not_done'}), true);
   } else if (session.credit_backed && reason.includes(creditUsedUp)) {
-    title('Your AI credit is used up');
-    paragraph(section, 'Add credit and this task goes on from here. Nothing on the server is lost.');
-    add('Add AI credit', () => workspace.addCredit(task.machine, () => send({action: 'resume'})), true);
+    title(aside ? 'Or go on with the AI' : 'Your AI credit is used up');
+    paragraph(section, aside ? 'The AI\u2019s credit for this work is used up. The setup does not need it; add credit only if you want the AI to go on.'
+      : 'Add credit and this task goes on from here. Nothing on the server is lost.');
+    back();
+    add('Add AI credit', () => workspace.addCredit(task.machine, () => send({action: 'resume'})), !aside);
     add('Resume', () => send({action: 'resume'}));
-    back();
   } else if (session.credit_backed && reason.includes(keyLimitReached)) {
-    title('This session\u2019s AI key reached its limit');
-    paragraph(section, 'Each key can spend at most 1 USD of your credit. A new key has the same limit.');
-    add('New key', () => worker.postMessage({credit_request: {action: 'new_key', session: session.identity, resume: {id: task.id, session: session.identity}}}), true);
+    title(aside ? 'Or go on with the AI' : 'This session\u2019s AI key reached its limit');
+    paragraph(section, `${aside ? 'This session\u2019s AI key reached its 1 USD limit. The setup does not need the AI. ' : ''}Each key can spend at most 1 USD of your credit. A new key has the same limit.`);
     back();
+    add('New key', () => worker.postMessage({credit_request: {action: 'new_key', session: session.identity, resume: {id: task.id, session: session.identity}}}), !aside);
   } else if (failed || findings) {
     title(failed ? `${setup.step} did not work` : 'The final checks found a difference');
     if (failed && setup.detail) paragraph(section, `The server said: ${shortLine(setup.detail, 240)}`);
@@ -2655,8 +2658,8 @@ const taskFix = (task, session, store, worker) => {
     });
   } else if (helping) {
     title('The AI stopped before this step was repaired');
-    add('Resume', () => send({action: 'resume'}), true);
     back();
+    add('Resume', () => send({action: 'resume'}));
   } else return;
   return section;
 };
@@ -3017,7 +3020,8 @@ const renderTasks = (store) => {
     else if (live && awaitsDecision(task, session)) { /* The decision goes on; Resume would only pause again. */ }
     else if (live) {
       action('Resume', { action: 'resume', session: session.identity });
-    } else if (entry.summary || task.session_ended === true && store.lifecycle_state !== 'ended') paragraph(card, taskSessionEnded);
+    } else if (workspace.unfinished(entry)) paragraph(card, 'This task\u2019s session has ended. The standard setup can still finish its work.');
+    else if (entry.summary || task.session_ended === true && store.lifecycle_state !== 'ended') paragraph(card, taskSessionEnded);
     else if (!session) paragraph(card, 'Unlock to restore this task’s session.');
     if (session && task.verifying && task.status === 'paused' && !task.pending) {
       action('Prepare complete re-check', { action: 'retry-checks', session: session.identity });
