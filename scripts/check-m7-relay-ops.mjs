@@ -44,8 +44,8 @@ await withBundleLab('m7-relay-ops', async lab => {
   async function explains(pill, advice) {
     await wait(`document.querySelector('#m2-progress .pill').textContent === ${JSON.stringify(pill)}`, `The page did not say ${pill}`);
     await page.screen('installing');
-    const shown = await page.evaluate('document.body.innerText');
-    assert.ok(shown.includes(advice), shown);
+    // The page hides the task for a moment after each change, until the worker cleared its text.
+    const shown = await wait(`(text => text.includes(${JSON.stringify(advice)}) && text)(document.body.innerText)`, 'The page did not advise: ' + advice);
     assert.ok(!/Harness failed:|transport or authentication|refused the connection|websocket/.test(shown), shown);
     assert.equal(await page.evaluate("document.querySelector('#m4-task-action button.primary:not(:disabled)')?.textContent"), 'Resume');
   }
@@ -56,7 +56,7 @@ await withBundleLab('m7-relay-ops', async lab => {
   const installed = lab.newTask('home', install, []);
   await startUntil('home', "document.querySelector('#m7-connection-help').checkVisibility()", 'No explanation for an offline connector');
   await explains('Server offline', 'start its farseed-relay agent with the same --target');
-  assert.ok((await page.evaluate('document.body.innerText')).includes(`destinations = ["${target}"]`), 'the entry names this server');
+  await wait(`document.body.innerText.includes(${JSON.stringify(`destinations = ["${target}"]`)})`, 'the entry does not name this server');
   pass('an offline connector is named with its next step');
   await relay.startAgent(route);
   await resume();
