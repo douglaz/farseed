@@ -283,7 +283,15 @@ const scenarios = {
     answer({status: 'pending', invoice: 'lnbc1fixture', terms});
     const pass = q('#tau-pass-text'), button = q('#tau-provider-order');
     const waits = label => check(button.disabled && button.textContent === 'Checking the relay…', `${label}: Order server waits for the check of the relay: ${button.textContent}`);
-    check(!button.disabled && button.textContent === 'Order server', 'an unpaid pass does not stop the button');
+    const unpaid = () => button.disabled && button.textContent === 'Pay for the relay pass first';
+    check(unpaid(), `Order server waits for the open invoice and says so: ${button.textContent}`);
+    q('#tau-pass-mode').value = 'manual';
+    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    check(!button.disabled && button.textContent === 'Order server', 'a relay without a pass does not wait for the invoice');
+    q('#tau-pass-mode').value = 'direct';
+    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    answer({status: 'pending', invoice: 'lnbc1fixture', terms});
+    check(unpaid(), 'back at the relay with the open invoice, it waits again');
     const show = hidden => { Object.defineProperty(document, 'hidden', {configurable: true, value: hidden}); document.dispatchEvent(new Event('visibilitychange')); };
     show(true);
     const asked = passes().length;

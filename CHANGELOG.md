@@ -21,14 +21,15 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
-- Renting a first server on a phone: with the keyboard open the buttons stay above it, so the first
-  press counts. **Order server** says at once that the order is being placed. It, **Create the server**
-  and **Get Lightning invoice** take one press until the answer comes; when none comes for a minute,
-  the page reads the saved order again and then gives the button back. On return from paying for a
-  relay pass the page asks the relay again by itself, with **Order server** off until that check ends,
-  confirms the payment in words, and says that the relay may be offline only after those checks. A
-  server on a paid pass is no longer told to enroll a key. Work that waits only for an approval is not
-  called paused, a normal wait after paying is no error, and a missing size is named.
+- Renting a first server on an Android phone: with the keyboard open the buttons stay above it, so
+  the first press counts. **Order server** says at once that the order is being placed. It, **Create
+  the server** and **Get Lightning invoice** take one press until the answer comes; when none comes
+  for a minute, the page reads the saved order again and then gives the button back. On return from
+  paying for a relay pass the page asks the relay again by itself, with **Order server** off until
+  that check ends and while the invoice is unpaid, confirms the payment in words, and says that the
+  relay may be offline only after those checks. A server on a paid pass is no longer told to enroll
+  a key. Work that waits only for an approval is not called paused, a normal wait after paying is no
+  error, and a missing size is named.
 - The command list shows one line for each command, with only what is known to be harmless: common
   programs, their subcommands, the tools, services and packages of the setup, and well-known folders.
   Everything else reads "…"; the full text stays under **Details**. The credit screen reads the balance

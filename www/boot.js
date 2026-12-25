@@ -4408,21 +4408,22 @@ function approvalHeld() {
   const relay = purchase?.phase === 'terms_changed' ? purchase.relay : passUrl();
   return Boolean(relay) && (pendingHandover?.relay === relay || paidPass() && capacityHold === relay);
 }
-// Whether an order waits for a check of the relay that is under way or about to start. The repeated
-// look at an unpaid pass is not one: its invoice is on the screen. A locked page has no order to hold.
-function relayChecking() {
-  if (renderedReport?.state !== 'unlocked' || !paidPass() || !passUrl() || hasRelayCoverage()) return false;
-  return relayRecheck || (passState.url === passUrl()
-    && (passState.status === 'checking' || (passState.busy && passState.op === 'status' && passState.status !== 'pending')));
+// What an order waits for: the relay pass whose invoice is on the screen, or a check of the relay that
+// is under way or about to start. A locked page has no order to hold.
+function relayWait() {
+  if (renderedReport?.state !== 'unlocked' || !paidPass() || !passUrl() || hasRelayCoverage()) return '';
+  const current = passState.url === passUrl();
+  if (relayRecheck || (current && (passState.status === 'checking' || (passState.busy && passState.op === 'status' && passState.status !== 'pending')))) return 'Checking the relay…';
+  return current && passState.status === 'pending' ? 'Pay for the relay pass first' : '';
 }
 function showApprovalHold() {
   const held = approvalHeld();
-  const checking = relayChecking();
+  const wait = relayWait();
   const terms = renderedReport?.procurement?.phase === 'terms_changed';
   $('pass-hold').hidden = !held;
-  $('provider-order').disabled = orderBlocked || held || checking;
+  $('provider-order').disabled = orderBlocked || held || Boolean(wait);
   $('provider-order').textContent = ordering?.action === 'approve' ? (terms ? 'Saving your approval…' : 'Placing your order…')
-    : checking ? 'Checking the relay…' : terms ? 'Approve the new terms' : 'Order server';
+    : wait || (terms ? 'Approve the new terms' : 'Order server');
 }
 function clearPass() {
   clearTimeout(passTimer);
@@ -5200,7 +5201,7 @@ $('provider-selection-form').addEventListener('submit', event => {
   providerRequest({action: 'select', choice: {offer_id: offerId, image_id: imageId, resources}});
 });
 $('provider-approval-form').addEventListener('submit', event => {
-  event.preventDefault(); if (providerSelectionDirty || ordering || relayChecking()) return;
+  event.preventDefault(); if (providerSelectionDirty || ordering || relayWait()) return;
   const purchase = renderedReport?.procurement;
   const renewalRelay = purchase?.phase === 'terms_changed' ? purchase.relay : undefined;
   if (approvalHeld()) return;
