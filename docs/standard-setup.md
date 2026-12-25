@@ -10,7 +10,7 @@ AI's work instead.
 | Step | What it does |
 | --- | --- |
 | Prepare the server | Installs `curl`, `ca-certificates` and `git`, and Node.js 24 when a chosen tool needs it and no Node.js 22.16 or newer is there. On Arch Linux the server's own packages may be brought up to date first. |
-| Install | Runs the tool's official installer, or `npm install`, as the login user, into that user's home. A tool that already answers its version check stays as it is. |
+| Install | Runs the tool's official installer, or `npm install`, as the login user, into that user's home. A tool that already answers its version check stays as it is. A login that does not look in `~/.local/bin` gets that folder added to its profile; the earlier profile is copied beside itself first. |
 | Settings | OpenClaw only: `gateway.mode`, `gateway.bind` and `gateway.port`. The earlier file is copied beside itself first and put back if OpenClaw refuses the new one. |
 | Service file | Writes `hermes.service` and `openclaw.service`. An earlier file is copied beside itself first. An enabled service that already does the job stays as it is. |
 | Start | Enables and starts the service and waits until it listens, on this server only: Hermes on port 8787, OpenClaw on port 18789. A gateway left running by hand is stopped first; another program on the port is named and left alone. |

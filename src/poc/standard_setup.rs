@@ -205,15 +205,27 @@ if [ -n "$C" ] && [ "$(uname -m)" = x86_64 ] && ! grep -qw "$C" /proc/cpuinfo; t
 end unsupported "$C"
 fi
 ver() { o=$(au timeout -k 5 90 "$1" --version 2>&1); c=$?; [ $c = 0 ] && printf '%s' "$o" | grep -Eq '[0-9]+\.[0-9]+'; }
+# Puts ~/.local/bin on the PATH of a login shell that does not have it; false when nothing changed.
+path() {
+case $(au timeout -k 5 20 env -i HOME="$H" bash -lc 'echo ":$PATH:"' 2>/dev/null) in '' | *":$H/.local/bin:"*) return 1 ;; esac
+for f in .bash_profile .bash_login .profile; do [ ! -f "$H/$f" ] || break; done
+! grep -qsF 'PATH=$HOME/.local/bin:$PATH' "$H/$f" || return 1
+[ ! -f "$H/$f" ] || asu 20 "The login profile could not be copied." cp -a "$H/$f" "$(bak "$H/$f")"
+asu 20 "The login profile could not be written." sh -c 'printf "\nPATH=\$HOME/.local/bin:\$PATH\n" >>"$1"' sh "$H/$f"
+}
 cpu() { [ "$c" = 132 ] || case $o in *'not available on this processor'*) ;; *) return 1 ;; esac; }
 if [ -z "$K" ] || [ -e "$H/$K" ]; then
-if [ -e "$B" ] && ver "$B"; then end same; fi
+if [ -e "$B" ] && ver "$B"; then
+if path; then end ok; fi
+end same
+fi
 if [ ! -e "$B" ]; then
 for e in "$(au bash -lc 'command -v @BIN@' 2>/dev/null)" "$(au npm prefix -g 2>/dev/null)/bin/@BIN@" /usr/local/bin/@BIN@; do
 case $e in /*) ;; *) continue ;; esac
 if [ -x "$e" ] && ver "$e"; then
 asu 20 "The folder ~/.local/bin could not be made." mkdir -p "$H/.local/bin"
 asu 20 "The command @BIN@ could not be linked." ln -sfn "$e" "$B"
+path
 end ok
 fi
 done
@@ -236,7 +248,7 @@ D=$(au mktemp -d) || no 1 "No temporary folder could be made."
 asu 120 "The @NAME@ installer could not be downloaded." curl -fsSL --proto '=https' --retry 3 -o "$D/install.sh" @URL@
 asu 2400 "The @NAME@ installer failed." bash "$D/install.sh" @ARGS@
 fi
-if ver "$B"; then end ok; fi
+if ver "$B"; then path; end ok; fi
 if cpu; then end unsupported processor; fi
 printf '%s\n' "$o" >>"$L"
 no "$c" "@NAME@ was installed, but its version check fails."

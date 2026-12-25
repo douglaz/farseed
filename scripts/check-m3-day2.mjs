@@ -107,6 +107,7 @@ async function browserCheck() {
 
     fault('break-config');
     await page.screen('machine-detail');
+    await wait("document.querySelector('#m11-health').textContent.includes('Demo service is not running')", 'The stopped service was not reported');
     await page.tap('[data-maintenance=repair]');
     await page.tap('#m11-approve-skip');
     // The setup needed no AI; the repair does.
@@ -122,7 +123,7 @@ async function browserCheck() {
     await wait('reports.at(-1)?.poc_configuration?.key_set', 'Fixture connection not ready');
     await page.screen('installing');
     assert.match(await page.evaluate("document.querySelector('#m2-goal-text').textContent"), /approve the exact change/);
-    assert.equal(await page.evaluate("document.querySelector('#m2-progress li:last-child span').textContent"), 'To do');
+    assert.equal(await page.evaluate("document.querySelector('#m2-progress li:last-child span').textContent"), 'Review findings');
     await page.tap(start);
     const approve = '[data-operator-choice][data-choice="Approve repair"]';
     await wait(`document.querySelector(${JSON.stringify(approve)})?.checkVisibility()`, 'Repair approval was not offered');
