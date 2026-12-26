@@ -3,6 +3,8 @@
 // Scripted responses and offline tool probes: 0 sat, no internet. Teardown is checked on success,
 // failure and interruption. Usage: node scripts/check-m6-distros.mjs (web shell).
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
 import {rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {recipes} from '../www/ui/recipes.js';
@@ -159,7 +161,14 @@ async function day2(lab, page, machine, distro, faults) {
   pass(`${distro}: ${faults.map(fault => fault.join(' ')).join(' and ')} withdrew only ${broken.join(' and ')}, then repaired`);
 }
 
-// A lab killed outright, with a machine of each distribution running.
+// A lab killed outright: with a machine of each distribution running, or while it starts one.
+if (process.argv[2] === '--starting') {
+  await withBundleLab('m6-starting', async lab => {
+    await rm(lab.scratch, {recursive: true});
+    console.log(lab.labels.at(-1));
+    await lab.machine();
+  });
+}
 if (process.argv[2] === '--kill') {
   await withBundleLab('m6-killed', async lab => {
     for (const distro of Object.keys(matrix)) console.log((await lab.machine(distro)).container);
@@ -215,7 +224,17 @@ const killed = await runCheck(fileURLToPath(import.meta.url), ['--kill'], 300000
 assert.equal(killed.status, null, killed.stderr);
 const machines = killed.stdout.match(/^farseed-dev-lab-[a-f0-9]{12}$/gm);
 assert.equal(machines?.length, Object.keys(matrix).length);
-const running = () => run('docker', [...docker, 'ps', '--all', '--format', '{{.Names}}']).split('\n').filter(name => machines.includes(name));
+const listed = (...filter) => run('docker', [...docker, 'ps', '--all', '--format', '{{.Names}}', ...filter]).split('\n').filter(Boolean);
+const starting = spawn(process.execPath, [fileURLToPath(import.meta.url), '--starting'], {stdio: ['ignore', 'pipe', 'ignore']});
+const over = once(starting, 'exit');
+const own = String((await once(starting.stdout, 'data'))[0]).trim();
+let begun = [];
+while (!begun.length && starting.exitCode === null) begun = listed('--filter', `label=${own}`);
+starting.kill('SIGKILL');
+await over;
+assert.equal(begun.length, 1, 'the lab was killed while its machine started');
+machines.push(...begun);
+const running = () => listed().filter(name => machines.includes(name));
 for (let tries = 0; running().length; tries++) {
   assert.ok(tries < 100, `a killed lab left ${running().join(', ')} behind`);
   await new Promise(done => setTimeout(done, 200));

@@ -370,7 +370,14 @@ const scenarios = {
       off('until it is read');
       send(shown);
       off('until that read is answered');
-      message({provider_reply: sent('read').at(-1).request});
+      message({provider_reply: sent('read').at(-1).request, provider_read: false});
+      off('after a read that failed');
+      check(!visible(q(line)), `${action}: a failed read is not called one`);
+      window.setTimeout = (run, ms, ...rest) => ms === 60000 || ms === 5000 ? limits.push(run) : later(run, ms, ...rest);
+      limits.at(-1)();
+      check(sent('read').length === reads + 2, `${action}: the read is tried again`);
+      window.setTimeout = (run, ms, ...rest) => ms === 60000 ? limits.push(run) : later(run, ms, ...rest);
+      message({provider_reply: sent('read').at(-1).request, provider_read: true});
       check(visible(q(line)) && q(line).textContent.includes('read again'), `${action}: the button returns with a sentence`);
       expect(action === 'approve' ? 'rent-confirm' : 'rent-pay', `${action}: no answer`);
       check(sent(action).length === count, `${action}: nothing is sent twice by itself`);

@@ -36,8 +36,8 @@ DISTROS = ('debian', 'ubuntu', 'arch')
 IMAGE = image_tag()
 LABEL = 'org.farseed.dev-lab'
 CONTROL = '/usr/local/bin/lab-control'
-# Turns the machine off when the lab holding this command's input is gone, even when it was killed.
-HOLD = 'cat >/dev/null; kill 1'
+# How the machine starts: it turns itself off when the lab holding its input is gone, even when it was killed.
+HOLD = f'exec 3<&0; (cat <&3 >/dev/null; kill 1) & exec 3<&- </dev/null {CONTROL} boot'
 FAULT_ACTIONS = ('break-config', 'break-service', 'break-binary', 'wipe-config', 'restore-check', 'status')
 FAULT_SERVICES = ('demo-harness', 'hermes', 'openclaw')
 BUNDLE = ('hermes', 'openclaw', 'claude-code', 'codex', 'antigravity')
@@ -182,12 +182,20 @@ def container(build, distro='debian'):
     stop_if_requested()
     name = f'farseed-dev-lab-{uuid4().hex[:12]}'
     holder = None
+    said = tempfile.TemporaryFile()
     try:
-        docker('run', '--detach', '--rm', '--init', '--pull', 'never', '--dns', '127.0.0.1',
-               '--label', f'{LABEL}=1', '--name', name, '--publish', '127.0.0.1::22', image)
-        holder = subprocess.Popen([*DOCKER, 'exec', '--interactive', name, 'sh', '-c', HOLD], stdin=subprocess.PIPE,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        port = ssh_port(docker('port', name, '22/tcp').stdout)
+        holder = subprocess.Popen([*DOCKER, 'run', '--interactive', '--sig-proxy=false', '--rm', '--init', '--pull', 'never',
+                                   '--dns', '127.0.0.1', '--label', f'{LABEL}=1', '--name', name, '--publish', '127.0.0.1::22',
+                                   '--entrypoint', 'sh', image, '-c', HOLD], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=said, start_new_session=True)
+        deadline = time.monotonic() + 30
+        while not (started := docker('port', name, '22/tcp', check=False)).stdout:
+            stop_if_requested()
+            if holder.poll() is not None or time.monotonic() > deadline:
+                said.seek(0)
+                raise LabError(f'the lab machine did not start: {said.read(2000).decode(errors="replace")}')
+            time.sleep(0.1)
+        port = ssh_port(started.stdout)
         wait_for_ssh(port)
         key = public_key(docker('exec', name, 'cat', '/run/dev-lab/host_key.pub').stdout, host=True)
         yield name, port, key
@@ -198,6 +206,7 @@ def container(build, distro='debian'):
                 docker('rm', '--force', name, check=False)
         if holder:
             holder.communicate()
+        said.close()
         if name in owned_containers():
             raise LabError(f'could not remove {name}')
 

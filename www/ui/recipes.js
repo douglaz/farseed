@@ -481,7 +481,7 @@ export const unsupportedText = tool => `${tool.name} is not supported on this se
 
 // What a plain delivery stands for, in words for a person.
 export const checkedText = verdict => verdict === 'Delivered (service and TCP checks only)'
-  ? 'Farseed checked on the server that the approved services run and that no other ports are open. It did not try a sign-in, an AI answer or a restart of the server.' : '';
+  ? 'Farseed checked on the server that the approved services run and that only the approved TCP ports are open. It did not try a sign-in, an AI answer or a restart of the server.' : '';
 
 // What a finished task's evidence says. `kind` is 'none' (not finished), 'failed', 'unconfirmed'
 // (a guided run without a result for one of its tools' checks), 'unavailable' (the report holds no

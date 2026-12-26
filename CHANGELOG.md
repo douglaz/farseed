@@ -21,6 +21,13 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- After a setup: a stopped or ended setup of the standard bundle is called unfinished, and one press on
+  **Finish with the standard setup** starts it without AI credit once its restore point and its
+  requirements are there. A finished server says for each tool what it is, what it still needs and
+  how to start it, and what was checked. A tool the server cannot run reads "not supported on this
+  server" on every screen and is not preselected again. The chat names each server with its state.
+  A running setup shows its step in the first view and names no AI that took no part. A failed read
+  of the saved purchase no longer gives the order buttons back.
 - Renting a first server on an Android phone: with the keyboard open the buttons stay above it, so
   the first press counts. **Order server** says at once that the order is being placed. It, **Create
   the server** and **Get Lightning invoice** take one press until the answer comes; when none comes

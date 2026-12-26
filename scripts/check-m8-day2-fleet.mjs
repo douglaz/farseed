@@ -155,15 +155,28 @@ await withBundleLab('m8-day2-fleet', async lab => {
 
   alpha.machine.fault('wipe-config', 'hermes');
   alpha.machine.fault('wipe-config', 'codex');
-  const checked = await work('alpha', 'health', health);
-  assert.equal(checked.task.verdict, 'Handed over with findings');
-  await lab.endSession(checked.task);
-  await page.tap('#m4-back');
-  await guard('machine-detail');
-  assert.deepEqual(await lab.toolPills(), {...verified, hermes: ''}, 'the health check withdraws only Hermes');
+  // The page's own status read may see Hermes stopped first: it then offers the repair in place of the check.
+  const previous = await lab.taskIds('alpha', health);
+  const offered = await page.evaluate(`(() => {
+    const button = name => document.querySelector('[data-maintenance=' + name + ']');
+    if (button('health').checkVisibility()) { button('health').click(); return 'health'; }
+    return button('repair').checkVisibility() && button('repair').textContent;
+  })()`);
+  let tools = fleet.alpha.tools;
+  if (offered === 'health') {
+    await guard('installing');
+    const done = lab.newTask('alpha', health, previous);
+    await startUntil('alpha', done, 'alpha: health did not complete');
+    const task = await page.evaluate(done);
+    assert.equal(task.verdict, 'Handed over with findings');
+    await lab.endSession(task);
+    await page.tap('#m4-back');
+    await guard('machine-detail');
+    assert.deepEqual(await lab.toolPills(), {...verified, hermes: ''}, 'the health check withdraws only Hermes');
+    tools = '4 AI tools verified · Hermes needs attention';
+  } else assert.equal(offered, 'Diagnose & fix problem', 'a stopped service offers its repair');
   await toHome();
-  assert.deepEqual(await cards(), {...fleet, alpha: {health: 'Needs attention', reach: reach('alpha'), tools: '4 AI tools verified · Hermes needs attention'}},
-    'only alpha needs attention');
+  assert.deepEqual(await cards(), {...fleet, alpha: {health: 'Needs attention', reach: reach('alpha'), tools}}, 'only alpha needs attention');
   await openServer('beta');
   assert.deepEqual(await lab.toolPills(), verified, 'beta is untouched by the fault on alpha');
   await toHome();
@@ -248,10 +261,10 @@ await withBundleLab('m8-day2-fleet', async lab => {
   // The restored server still works: its key and connector were left alone, and the inference key a reload cleared is asked for again.
   await page.tap(card('alpha'));
   await guard('machine-detail');
-  const previous = await lab.taskIds('alpha', health);
+  const earlier = await lab.taskIds('alpha', health);
   await page.tap('[data-maintenance=health]');
   await lab.enterInferenceKey();
-  const again = lab.newTask('alpha', health, previous);
+  const again = lab.newTask('alpha', health, earlier);
   await startUntil('alpha', again, 'alpha: the health check after the restore did not complete');
   assert.equal((await page.evaluate(again)).verdict, delivered);
   await guard('ready');

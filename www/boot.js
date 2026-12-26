@@ -5145,8 +5145,10 @@ function endOrdering() {
   clearTimeout(ordering?.timer);
   ordering = undefined;
 }
-function orderAnswered(id) {
+function orderAnswered(id, read) {
   if (!ordering || ![ordering.id, ordering.read].includes(id)) return;
+  // A read that failed says nothing about the saved purchase: the timer asks for it again.
+  if (id === ordering.read && !read) return;
   if (id === ordering.read) orderUnanswered = ordering.saved;
   endOrdering();
   showOrdering();
@@ -5778,7 +5780,7 @@ const start = ({quiet = false} = {}) => {
       return;
     }
     if (data.provider_reply) {
-      orderAnswered(data.provider_reply);
+      orderAnswered(data.provider_reply, data.provider_read);
       return;
     }
     if ('credit_leftover' in data) {

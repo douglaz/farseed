@@ -43,8 +43,8 @@ still needs, and the two commands that connect and open it. The words and comman
 server; Farseed has none. A rented server lets in only the devices added to Farseed. Hermes can also
 get its AI connection through Farseed's AI, which asks before it makes a key that the AI credit pays.
 
-Beside the result the page says what was checked: that the approved services run and that no other
-ports are open. A sign-in, an AI answer and a restart of the server are not tried.
+Beside the result the page says what was checked: that the approved services run and that only
+the approved TCP ports are open. A sign-in, an AI answer and a restart of the server are not tried.
 
 ## A tool this server cannot run
 

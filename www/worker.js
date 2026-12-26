@@ -460,6 +460,8 @@ onmessage = async ({ data: envelope }) => {
   if (envelope.generation !== publication_generation().toString() && !data?.poc_configure && data?.retire_runtime !== true && typeof data?.lifecycle !== 'string' && !data?.task_presence) { clearInput(data); return; }
   let unlockMarks = null;
   let unlockMarksDone = false;
+  // Whether a "read" of the saved purchase reached the page as a report of the open vault.
+  let purchaseRead = false;
   try {
   if (!data || typeof data !== 'object' || Object.keys(data).length !== 1) {
     clearInput(data);
@@ -900,6 +902,7 @@ onmessage = async ({ data: envelope }) => {
   Object.assign(wake, {generation:publication_generation(), identity:unlockJson(unlockMarks, JSON.stringify, unlockJson(unlockMarks, JSON.parse, report).procurement?.identity)});
   await reportStore(report, generation, session, step, false, unlockMarks);
   const result = unlockJson(unlockMarks, JSON.parse, report);
+  purchaseRead = result.state === 'unlocked';
   if (!result.error && !result.credit_error) {
     // An approval resumes its task, whether tapped now or held offline and released.
     const approved = data.requirements_answer?.decision === 'approve' ? data.requirements_answer : data.held ? result.held_approved : undefined;
@@ -938,7 +941,7 @@ onmessage = async ({ data: envelope }) => {
     // Prerequisite changes wake interrupted work; task controls retain their explicit workflow.
     if (data && (data.unlock instanceof Uint8Array || (data.poc_configure && !emptyPocSubmission) || (data.credit_request && data.credit_request.action !== 'revoke_leftover') || data.lifecycle === 'resume' ||
         Object.keys(data).some(name => name.startsWith('seed_backup_')))) wake_tasks();
-    if (data?.provider_request?.request && !retirementRequested) postMessage({provider_reply: data.provider_request.request});
+    if (data?.provider_request?.request && !retirementRequested) postMessage({provider_reply: data.provider_request.request, provider_read: purchaseRead});
     // Posted last and not awaited, so it orders after every original step of this request.
     if (unlockMarksDone) publish_unlock_worker_timings(unlockMarks.unlock_call_ms, unlockMarks.worker_json_ms).catch(() => {});
   }

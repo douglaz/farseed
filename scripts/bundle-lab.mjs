@@ -16,9 +16,9 @@ export const root = fileURLToPath(new URL('..', import.meta.url));
 export const docker = ['--host', 'unix:///var/run/docker.sock'];
 export const delivered = 'Delivered (service and TCP checks only)';
 const label = 'org.farseed.dev-lab';
-// Turns a machine off when the lab holding this command's input is gone. A lab that is killed runs
-// no teardown, so its machines cannot depend on one. The same as HOLD in dev-lab.py.
-const hold = 'cat >/dev/null; kill 1';
+// How a machine starts: it turns itself off when the lab holding its input is gone. A lab that is
+// killed runs no teardown, so its machines cannot depend on one. The same as HOLD in dev-lab.py.
+const hold = 'exec 3<&0; (cat <&3 >/dev/null; kill 1) & exec 3<&- </dev/null /usr/local/bin/lab-control boot';
 const passphrase = 'bundle relay lab vault';
 
 // Match the complete audit record, including the full client identity and timestamps.
@@ -222,11 +222,22 @@ function createLab(scratch, children, ownLabel, checkActive) {
   async function machine(distro = 'debian', {hostname} = {}) {
     checkActive();
     const container = `farseed-dev-lab-${randomBytes(6).toString('hex')}`;
-    run('docker', [...docker, 'run', '--detach', '--rm', '--init', '--pull', 'never', '--label', `${label}=1`, '--label', ownLabel,
-      '--dns', '127.0.0.1', '--name', container, ...(hostname ? ['--hostname', hostname] : []), '--publish', '127.0.0.1::22', image(distro)]);
-    spawn('docker', [...docker, 'exec', '--interactive', container, 'sh', '-c', hold], {stdio: ['pipe', 'ignore', 'ignore']});
-    const sshPort = Number(run('docker', [...docker, 'port', container, '22/tcp']).match(/^127\.0\.0\.1:(\d+)$/)[1]);
     const attempt = (...args) => spawnSync('docker', [...docker, 'exec', container, ...args], {encoding: 'utf8', timeout: 60000});
+    const holder = spawn('docker', [...docker, 'run', '--interactive', '--sig-proxy=false', '--rm', '--init', '--pull', 'never', '--label', `${label}=1`, '--label', ownLabel,
+      '--dns', '127.0.0.1', '--name', container, ...(hostname ? ['--hostname', hostname] : []), '--publish', '127.0.0.1::22',
+      '--entrypoint', 'sh', image(distro), '-c', hold], {stdio: ['pipe', 'ignore', 'pipe'], detached: true});
+    let said = '';
+    holder.stderr.on('data', data => { said = (said + data).slice(-2000); });
+    let sshPort;
+    for (let tries = 0; !sshPort; tries++) {
+      try {
+        assert.ok(holder.exitCode === null && tries < 300, `the lab machine did not start: ${said}`);
+        await new Promise(done => setTimeout(done, 100));
+        checkActive();
+      } catch (error) { holder.stdin.end(); throw error; }
+      const port = spawnSync('docker', [...docker, 'port', container, '22/tcp'], {encoding: 'utf8', timeout: 60000});
+      sshPort = Number(/^127\.0\.0\.1:(\d+)$/m.exec(port.stdout)?.[1]);
+    }
     for (let tries = 0; attempt('test', '-s', '/run/dev-lab/host_key.pub').status !== 0; tries++) {
       assert.ok(tries < 100, 'the lab did not create its host key');
       await new Promise(done => setTimeout(done, 100));
