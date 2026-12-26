@@ -611,7 +611,8 @@ const scenarios = {
     // Delivered without the tool this server cannot run, which is named as that and not as working.
     const unsupported = [{id: 'antigravity', name: 'Antigravity', reason: 'its processor has no pclmulqdq instruction'}];
     const ran = (command, stdout) => [`$fixed:${command}`, {name: 'exec', arguments: {machine: 'rented-a', command}}, {content: {exit_status: 0, stdout, stderr: ''}}];
-    send({...report, tasks: [{...task, status: 'complete', verdict: delivered, findings: [], standard_setup: {...setup, done: 15, step: null, unsupported},
+    const delivery = [{machine: 'rented-a', verdict: 'delivery evidence not yet supplied', findings: [], applications: [], reports_count: 15, reports_revision: 1, report_label: 'Checks the AI wrote \u2014 not part of Delivered'}];
+    send({...report, setup: needed.setup, delivery, tasks: [{...task, status: 'complete', verdict: delivered, findings: [], standard_setup: {...setup, done: 15, step: null, unsupported},
       read_plan: [{kind: 'running', service: {name: 'hermes'}}, {kind: 'running', service: {name: 'openclaw'}}],
       verification: ['hermes', 'openclaw'].map(name => ({command: `systemctl is-active -- '${name}'.service`, observation: {kind: 'running', value: true}})),
       completed: [ran('sudo -n -u farseed timeout 60 /home/farseed/.local/bin/hermes --version', 'Hermes 0.9.1'),

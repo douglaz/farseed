@@ -2218,7 +2218,9 @@ const renderCommandHistory = (card, delivery, entry, machine, store) => {
   const page = state?.page;
   const reports = document.createElement('section');
   reports.dataset.commandHistory = machine;
-  paragraph(reports, delivery.report_label);
+  // The label warns of an AI's own checks; on a machine where no AI ever replied there are none.
+  const tasks = (store.tasks ?? []).filter(task => task.machine === machine);
+  paragraph(reports, tasks.length && !taskHistoryCount(store) && tasks.every(withoutAi) ? 'Commands of the setup \u2014 not part of Delivered' : delivery.report_label);
   if (delivery.report_note) paragraph(reports, delivery.report_note);
   const reportRevision = entry.reports_revision;
   const count = page?.count ?? (delivery.reports_revision >= reportRevision ? delivery.reports_count : undefined);
