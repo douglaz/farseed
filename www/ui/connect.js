@@ -17,6 +17,8 @@ const lost = 'No answer came. Check that the server is on, then try again.';
 // An approval is taken up within seconds. After this many looks the person decides.
 const joinLooks = 4;
 const answerIn = 140000;
+// "Connected" is asked again this often while it is on screen: it may have ended elsewhere.
+const askAgain = 60000;
 
 export function createConnect({post, refresh, busy, session, endSession}) {
   const servers = new Map();
@@ -48,10 +50,12 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     requests.delete(data.request);
     const server = of(item.machine);
     const said = data.connection;
+    server.heard = Date.now();
     const waiting = said?.state === 'waiting' ? link(said.url) : undefined;
     if (!said || (said.state === 'waiting' && !waiting)) {
-      // A connection lost during the wait changes nothing on the server: the link stays on screen.
-      const still = item.step === 'wait' && server.state === 'waiting' && server.until > Date.now();
+      // An answer lost during the wait, or when asking again, changes nothing on the server or here.
+      const still = item.step === 'wait' ? server.state === 'waiting' && server.until > Date.now()
+        : item.step === 'read' && server.state === 'connected';
       server.error = still ? undefined : typeof data.error === 'string' && data.error.length < 300 ? data.error : lost;
       if (still) server.retry = Date.now() + 5000;
       else if (server.state === 'waiting') Object.assign(server, {state: undefined, link: undefined});
@@ -73,12 +77,14 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     for (const [request, item] of requests) {
       if (!item.sent || Math.abs(now - item.sent) < answerIn) continue;
       requests.delete(request);
-      of(item.machine).error = lost;
+      if (item.step === 'read' && of(item.machine).state === 'connected') of(item.machine).heard = now;
+      else of(item.machine).error = lost;
       changed = true;
     }
     const server = name && servers.get(name);
     if (server && !(now < server.retry) && !session(name) &&
         (server.state === 'waiting' || (server.state === 'joining' && server.looks < joinLooks))) ask(name, 'wait');
+    if (server?.state === 'connected' && !session(name) && Math.abs(now - server.heard) >= askAgain) ask(name, 'read');
     pump();
     if (changed) refresh();
   }

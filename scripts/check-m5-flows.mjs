@@ -674,10 +674,10 @@ const scenarios = {
     const now = Date.now;
     let ahead = 0;
     Date.now = () => now() + ahead;
-    const later = async step => {
+    const later = async (step, wait = 6000) => {
       health();
       const before = sent('connect').length;
-      ahead += 6000;
+      ahead += wait;
       for (let i = 0; i < 40 && sent('connect').length === before; i++, health()) await new Promise(done => setTimeout(done, 50));
       check(sent('connect').length === before + 1 && asked().step === step, `the page asks for ${step} by itself: ${JSON.stringify(asked())}`);
     };
@@ -759,8 +759,17 @@ const scenarios = {
     say('connected');
     check(card().innerText.includes('T3 Code is connected') && main().href === 'https://app.t3.codes/', `connected only now: ${card().innerText}`);
     expect('machine-detail', 'connected');
+    // "Connected" is asked again: no answer changes nothing, another answer does.
+    await later('read', 61000);
+    answer({error: 'lost'});
+    check(card().innerText.includes('T3 Code is connected') && !card().innerText.includes('lost'), `a lost answer: ${card().innerText}`);
+    await later('read', 61000);
+    say('off');
+    check(!card().innerText.includes('is connected'), `ended elsewhere: ${card().innerText}`);
+    tapText('Connect T3 Code');
+    say('connected');
     tapText('Disconnect T3 Code');
-    check(asked().step === 'wait', 'the first press only asks');
+    check(asked().step === 'link', 'the first press only asks');
     tapText('Disconnect');
     check(asked().step === 'disconnect', 'the second one disconnects');
     say('off');
