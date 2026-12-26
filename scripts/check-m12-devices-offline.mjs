@@ -46,8 +46,8 @@ const tagOf = line => line.match(/ # farseed:([a-z0-9][a-z0-9-]*):(SHA256:[A-Za-
 const tags = ({inside}) => inside(['cat', keysFile]).split('\n').map(tagOf).filter(Boolean);
 const untagged = ({inside}) => inside(['sh', '-c', `grep -v ' # farseed:' ${keysFile} | sha256sum`]);
 // The job records on a server whose command is exactly `command`.
-// The jobs that started a service, by their command: one for each gateway when nothing ran twice.
-const starts = ({inside}) => inside(['sh', '-c', "grep -lF 'could not be started' /var/lib/tau-web/jobs/*/command | xargs sha256sum | cut -d' ' -f1 | sort"]).split('\n');
+// The jobs that started a service, by their command: one for each service when nothing ran twice.
+const starts = ({inside}) => inside(['sh', '-c', "grep -lF 'did not become ready' /var/lib/tau-web/jobs/*/command | xargs sha256sum | cut -d' ' -f1 | sort"]).split('\n');
 
 await withBundleLab('m12-devices-offline', async lab => {
   const {guard, wait} = lab;
@@ -175,7 +175,7 @@ await withBundleLab('m12-devices-offline', async lab => {
   const finished = await task('alpha');
   assert.equal(finished.verdict, delivered, finished.pause_reason);
   assert.equal(finished.requests, 0, 'the interrupted setup asked the AI for nothing either');
-  assert.equal(new Set(starts(beta.machine)).size, 2, 'both gateways were started on beta');
+  assert.equal(new Set(starts(beta.machine)).size, 3, 'each service was started on beta');
   assert.deepEqual(starts(alpha.machine), starts(beta.machine), 'each start ran once on each server');
   await page.screen('ready');
   await lab.endSession(finished);
