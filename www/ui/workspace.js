@@ -579,7 +579,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const isBundle = task => guidedGoalMode(task?.goal) === 'bundle' && guidedGoalTools(task?.goal).length > 0;
     const task = session ? latest : tasks.find(isBundle);
     if (!target(name) || !isBundle(task) || task.verdict?.startsWith('Delivered (')) return;
-    if (rollbackBars(name)) return;
+    if (rollbackBars(name) || task.creation_rank < points.get(name)?.reverted_before) return;
     if (session && !task.verdict && task.status !== 'abandoned') {
       if (awaitsDecision(task, session) || !describeWork({session, task}, report)?.needs) return;
       // Credit whose balance is still being read may carry the work on by itself.
@@ -2658,6 +2658,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   // Presses Start for the person who pressed Finish, once. A Start that is held back keeps its reason on screen.
   function pressStart() {
     if (!draft?.finish || draft.finish.pressed || !finishStep() || finishing || waiting()) return;
+    if (rollbackBars(machine)) { draft.finish = false; return; }
     const button = [...document.querySelectorAll('[data-m2-start]')].find(node => node.closest('[data-work-machine]')?.dataset.workMachine === machine);
     draft.finish = button && !button.disabled ? {pressed: true, report} : false;
     if (draft.finish) button.click();

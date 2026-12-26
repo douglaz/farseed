@@ -5142,7 +5142,7 @@ function readOrder() {
   // One read at a time: the next one waits for its answer, or for as long as an order does.
   ordering.timer = setTimeout(readOrder, ask ? ORDER_LIMIT_MS : ORDER_READ_MS);
   if (!ask) return;
-  ordering.read ??= ++orderRequests;
+  ordering.read = ++orderRequests;
   providerRequest({action: 'read', request: ordering.read});
 }
 function endOrdering() {

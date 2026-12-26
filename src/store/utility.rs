@@ -738,6 +738,13 @@ impl<S: Storage> Store<S> {
                     task.machine == machine && !crate::poc::key_renewal::is_renewal(task)
                 }))
         .into();
+        // The first task rank after a verified rollback: an older setup was taken back with it.
+        view["reverted_before"] = points
+            .rollback
+            .as_ref()
+            .filter(|rollback| rollback.verdict == Some(Verdict::Verified))
+            .map(|_| super::page_task_creation_rank(points.tasks_before))
+            .into();
         view["unsettled_rollback"] = match points.unsettled.as_ref().map(|p| &p.step) {
             Some(Step::Restore { name, .. }) => name.as_str().into(),
             _ => Value::Null,

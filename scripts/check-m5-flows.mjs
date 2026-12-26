@@ -790,12 +790,17 @@ const scenarios = {
     tap('#m15-work-open');
     check(ends() === before && visible(q('[data-requirements-card]')), 'an approval that waits is only opened');
     // A setup that was rolled back is not offered again as one to finish.
-    send({...report, state: 'locked'});
-    send(over);
-    await settled();
-    check(visible(q('#m15-work')), 'offered before the rollback is known');
-    answer([point], {rollback_at: 5, rollback: {name: point.name, safety: point.name, verdict: {kind: 'verified'}, checks: [], npm: []}});
-    check(!visible(q('#m15-work')), `after a rollback that worked: ${q('#m15-work').innerText}`);
+    // That holds after other work, too.
+    const old = {...over.tasks[0], creation_rank: '0001'};
+    for (const answered of [false, true]) {
+      const after = {...over, tasks: answered ? [{...old, id: 'other', creation_rank: '0002', start_session: 'other', goal: 'Show the free disk space.'}, old] : [old]};
+      send({...report, state: 'locked'});
+      send(after);
+      await settled();
+      check(visible(q('#m15-work')), 'offered before the rollback is known');
+      answer([point], {answered, reverted_before: '0002', rollback_at: 5, rollback: {name: point.name, safety: point.name, verdict: {kind: 'verified'}, checks: [], npm: []}});
+      check(!visible(q('#m15-work')), `after a rollback that worked, ${answered}: ${q('#m15-work').innerText}`);
+    }
     // Without the point, on a first screen: the press shows that decision, and saving goes on by itself.
     send({...report, state: 'locked'});
     send(over);

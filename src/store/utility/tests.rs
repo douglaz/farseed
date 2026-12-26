@@ -581,7 +581,9 @@ fn the_journal_names_what_the_latest_rollback_did_not_bring_back() {
     roll_back(&mut store, 1_800_000_100, |safety| {
         restored(safety, Verdict::Verified, json!([]), json!([]))
     });
-    assert_eq!(journaled(&store)["rollback"]["verdict"]["kind"], "verified");
+    let view = journaled(&store);
+    assert_eq!(view["rollback"]["verdict"]["kind"], "verified");
+    assert_eq!(view["reverted_before"], "0000 0000 0000 0000");
 
     // Partial: every package and version npm could not reinstall, and no other.
     let missing = json!([{"package":"@openai/codex","version":"0.46.0","installed":false},
@@ -598,6 +600,7 @@ fn the_journal_names_what_the_latest_rollback_did_not_bring_back() {
     });
     let view = journaled(&store);
     assert_eq!(view["rollback"]["verdict"]["kind"], "partial");
+    assert!(view["reverted_before"].is_null());
     assert_eq!(view["rollback"]["npm"], missing);
     assert_eq!(view["rollback"]["checks"], json!([]));
 

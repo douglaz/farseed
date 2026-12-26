@@ -234,7 +234,7 @@ for (const until = Date.now() + 60000; !begun.length && starting.exitCode === nu
   begun = listed('--filter', `label=${own}`);
 }
 starting.kill('SIGKILL');
-await over;
+assert.deepEqual(await over, [null, 'SIGKILL'], 'the lab still ran when it was killed');
 assert.equal(begun.length, 1, 'the lab was killed while its machine started');
 machines.push(...begun);
 const running = () => listed().filter(name => machines.includes(name));
