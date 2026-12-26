@@ -2253,6 +2253,17 @@ const scenarios = {
       ip4_count: 1, ip6_count: 1, network_mbps: 1000};
     check(choice?.offer_id === 7 && choice.image_id === 3 && Object.keys(choice.resources ?? {}).length === 9 &&
       Object.entries(small).every(([key, value]) => choice.resources[key] === value), 'the card sends complete resources without transfer');
+    catalogue([], [narrow]);
+    submit();
+    check(q('#tau-provider-size-missing').textContent, 'a size is asked for while there are some');
+    catalogue([], []);
+    check(!cards().length && visible(q('#tau-provider-no-sizes')) && !q('#tau-provider-size-missing').textContent &&
+      q('#tau-provider-no-sizes').textContent.includes('no sizes for sale right now. Press “Load server offers”'), 'an empty catalogue is explained');
+    const loads = () => posted().filter(message => message.request?.provider_request?.action === 'catalogue').length;
+    const loaded = loads();
+    check(q('#tau-provider-catalogue').textContent === 'Load server offers', 'the named button is there');
+    tap('#tau-provider-catalogue');
+    check(loads() === loaded + 1, 'the button asks the provider again');
     catalogue([fixed], [live, narrow, tooSmall]);
     expect('rent-server', 'mixed catalogue');
     check(cards().length === 5 && cards()[0].textContent.includes('Fixed') &&

@@ -4920,6 +4920,9 @@ const renderProvider = (store, enabled) => {
         if (kind === 'custom') { readableFacts(catalogue, offer); rawDetails(catalogue, offer); }
       }
     }
+    if (!catalogue.firstChild) {
+      paragraph(unavailable, 'The server provider has no sizes for sale right now. Press “Load server offers” to look again.');
+    }
     const images = $('provider-image'); images.replaceChildren(new Option('Choose a fetched image', ''));
     for (const image of providerCatalogue.images) {
       const user = !Object.hasOwn(image, 'default_username') && image.distribution === 'archlinux' ? 'arch' : image.default_username;
@@ -4932,6 +4935,7 @@ const renderProvider = (store, enabled) => {
     offerSelect.value = previousOffer;
     if (offerSelect.selectedOptions[0]?.dataset.resources !== previousSize) offerSelect.value = '';
     $('provider-size-choice').hidden = ![...offerSelect.options].some(option => option.value && !option.disabled);
+    if ($('provider-size-choice').hidden) $('provider-size-missing').textContent = '';
     images.value = previousImage;
     providerSelectionDirty = true; $('provider-approve-charge').checked = false;
   }
