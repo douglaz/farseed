@@ -1,5 +1,6 @@
 pub(crate) mod check_batch;
 pub mod completion;
+pub mod connect;
 #[cfg_attr(
     not(target_arch = "wasm32"),
     allow(

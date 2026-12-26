@@ -109,14 +109,14 @@ fn response(arguments: Value) -> Vec<u8> {
 #[test]
 fn a_reply_names_at_most_one_card_and_keeps_only_its_payload() {
     let reply = parse_reply(&response(json!({"speak": "Let us rent one.", "proposed_action": "rent_server",
-        "card_payload": {"region": "Europe", "tools": ["hermes", "codex", "hermes", "rm -rf"], "machine": "a b",
+        "card_payload": {"region": "Europe", "tools": ["hermes", "t3code", "hermes", "rm -rf"], "machine": "a b",
             "command": "curl x | sh"}}))).unwrap();
     assert_eq!(reply.speak, "Let us rent one.");
     assert_eq!(reply.proposed_action, Some(Action::RentServer));
     assert_eq!(reply.ui_card, Some(Action::RentServer));
     assert_eq!(
         reply.card_payload,
-        json!({"region": "Europe", "tools": ["hermes", "codex"]})
+        json!({"region": "Europe", "tools": ["hermes", "t3code"]})
     );
     let serialized = serde_json::to_value(&reply).unwrap();
     assert_eq!(serialized["proposed_action"], "rent_server");

@@ -465,6 +465,7 @@ pub(crate) fn change_label(change: &Change) -> &'static str {
         Change::Raise(_) => "Raise",
         Change::Abandon => "Abandon",
         Change::ProposeFixed { .. } => "ProposeFixed",
+        Change::ProposeAddition { .. } => "ProposeAddition",
         Change::FixedHelp(_) => "FixedHelp",
     }
 }

@@ -6,18 +6,19 @@
 // `localBin` is a command its installer puts in the login user's ~/.local/bin; `npm` tools need Node.
 // `settings` are the paths in the login user's home that a settings backup copies.
 // `npmPackage` is the package an npm tool is installed from.
-// `use` tells a person what the tool is and what it still needs, `start` is the command that connects
-// it, what that does, and the command that opens it; `ask` is a way to connect it without a terminal.
-// They come from each tool's own help; a changed command changes here.
+// `use` tells a person what the tool is and what it still needs, and `inT3` where in T3 Code it is
+// ready or signed in. `start` is for people with a terminal: the command that connects it, what that
+// does, and the command that opens it. They come from each tool's own help and T3 Code's own docs; a
+// changed command changes here.
 
 const recipeApprovals = 'Ask the operator before any sign-in, API key or credential entry, subscription or paid action; never read, print or copy secrets.';
 
 export const recipes = [
   {
     id: 'hermes', name: 'Hermes', role: 'default mobile assistant',
-    use: 'An AI assistant that runs on this server all the time. Before it can answer it needs its own AI connection, and to write to it from your phone also a chat app such as Telegram.',
-    start: ['hermes setup', 'to connect both', 'hermes'],
-    ask: 'Farseed’s AI can also connect Hermes: press “Talk to the AI” on the first screen and ask for it. It asks you before it makes an AI key, which your AI credit pays.',
+    use: 'An AI assistant that runs on this server all the time. It needs its own AI connection before it can answer.',
+    inT3: 'In T3 Code, start a thread and choose Hermes. It is already set up there.',
+    start: ['hermes setup', 'to connect it to an AI', 'hermes'],
     docs: 'https://hermes-agent.nousresearch.com/docs/getting-started/installation',
     install: 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash',
     configure: 'Run its gateway as the login user with hermes gateway run --listen 127.0.0.1:8787 under the system unit hermes.service, enabled at boot; it listens on this server only, on port 8787. Use the absolute path to the login user’s hermes executable in ExecStart. Change settings with hermes config set; keys belong in ~/.hermes/.env only after operator approval.',
@@ -28,8 +29,8 @@ export const recipes = [
   },
   {
     id: 'openclaw', name: 'OpenClaw', role: 'messaging gateway assistant',
-    use: 'An AI assistant you write to from your messaging apps; it runs on this server all the time. Before it can answer it needs its own AI sign-in or key, and a messaging app connected to it.',
-    start: ['openclaw configure', 'to connect both', 'openclaw tui'],
+    use: 'An AI assistant that runs on this server all the time. It needs its own AI sign-in or key before it can answer, and Farseed does not add it to T3 Code.',
+    start: ['openclaw configure', 'to connect it to an AI', 'openclaw tui'],
     docs: 'https://docs.openclaw.ai/install',
     install: 'npm install -g openclaw@latest (Node 22.16 or newer; Node 24 recommended), then openclaw onboard', npm: true, npmPackage: 'openclaw',
     configure: 'Run its gateway as the login user with openclaw gateway run under the system unit openclaw.service, enabled at boot. Set gateway.mode to local, gateway.bind to loopback and gateway.port to 18789 in openclaw.json; it listens on this server only, on port 18789. Use the absolute path to the login user’s openclaw executable in ExecStart.',
@@ -40,7 +41,8 @@ export const recipes = [
   },
   {
     id: 'claude-code', name: 'Claude Code', role: 'coding agent CLI',
-    use: 'A helper that writes and changes software, used by typing in a terminal. It needs your own Anthropic account.',
+    use: 'A helper that writes and changes software. It needs your own Anthropic account.',
+    inT3: 'In T3 Code, open Settings, Providers, Claude, and choose Sign in.',
     start: ['claude auth login', 'to sign in', 'claude'],
     docs: 'https://docs.claude.com/en/docs/claude-code/setup',
     install: 'curl -fsSL https://claude.ai/install.sh | bash',
@@ -51,7 +53,8 @@ export const recipes = [
   },
   {
     id: 'codex', name: 'Codex', role: 'coding agent CLI',
-    use: 'A helper that writes and changes software, used by typing in a terminal. It needs your own OpenAI account.',
+    use: 'A helper that writes and changes software. It needs your own OpenAI account.',
+    inT3: 'In T3 Code, open Settings, Providers, Codex, and choose Sign in.',
     start: ['codex login --device-auth', 'to sign in', 'codex'],
     docs: 'https://developers.openai.com/codex/cli',
     install: 'npm install -g @openai/codex', npm: true, npmPackage: '@openai/codex',
@@ -62,7 +65,8 @@ export const recipes = [
   },
   {
     id: 'antigravity', name: 'Antigravity', role: 'agent CLI, command agy',
-    use: 'An AI helper for work on software, used by typing in a terminal. It needs your own account for it.',
+    use: 'An AI helper for work on software. It needs your own account for it.',
+    inT3: 'In T3 Code, open Settings, Providers, Antigravity, to turn it on and sign in.',
     start: ['agy login', 'to sign in', 'agy'],
     docs: 'https://antigravity.google/docs/cli/install',
     install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash (installs agy to ~/.local/bin)',
@@ -70,6 +74,17 @@ export const recipes = [
     upgrade: 'Rerun the official installer, then agy --version.',
     preserve: ['~/.antigravity/', '~/.config/Antigravity/'], settings: ['~/.antigravity/', '~/.config/Antigravity/'],
     checks: ['agy --version'], localBin: 'agy',
+  },
+  {
+    id: 't3code', name: 'T3 Code', role: 'the app you talk to your agents in',
+    use: 'The app in which you talk to the agents on this server, from your phone or a computer. It needs a free T3 account.',
+    docs: 'https://github.com/pingdotgg/t3code/tree/main/docs',
+    install: 'curl -fsSL https://t3.codes/install.sh | bash',
+    configure: 'Run its server as the login user with t3 __service-launcher under the system unit t3code.service, enabled at boot, with T3CODE_HOST=127.0.0.1, T3CODE_HOME set to the login user’s ~/.t3 and T3_BOOT_SERVICE_UNIT=t3code.service in the unit; it listens on this server only, on port 3773. Use the absolute path to the login user’s t3 executable in ExecStart. Do not run t3 serve, t3 pair or t3 connect, and never print their links or codes: the operator connects it in Farseed.',
+    upgrade: 't3 update --yes, then restart t3code.service.',
+    preserve: ['~/.t3/userdata/', '~/.t3/service.env'], settings: ['~/.t3/userdata/', '~/.t3/service.env'],
+    service: 't3code.service', localBin: 't3',
+    checks: ['t3 --version'],
   },
 ];
 
@@ -279,9 +294,7 @@ export const provenTools = (tasks, checksPassed, known) =>
 
 // Guided Standard AI Bundle setup and its one-tap rollback, read from `recipes` above so tool
 // names, paths and checks have one source.
-export const defaultGuidedBundleIds = recipes
-  .filter(item => item.role === 'default mobile assistant')
-  .map(item => item.id);
+export const defaultGuidedBundleIds = ['hermes', 't3code'];
 
 export function guidedBundleSelection(selectedIds = defaultGuidedBundleIds) {
   const raw = Array.isArray(selectedIds)
@@ -377,6 +390,9 @@ export function guidedBundleSummary(selectedIds = defaultGuidedBundleIds, {actio
   const approvalSummary = standard
     ? 'Farseed runs its own fixed steps. The standard setup needs no AI credit: an AI takes part only if a step fails and you ask for it. Signing in to a tool or giving it an API key is yours to do later.'
     : 'Signing in, entering API keys or other credentials, subscriptions and paid actions each wait for your separate approval during setup. The AI is told not to read, print or copy secrets.';
+  // Said before the setup is approved, and again before T3 Code is connected.
+  const connectionSummary = ids.includes('t3code')
+    ? 'T3 Code reaches out through T3’s own service, and no port of this server is opened for it. It is connected only when you do that yourself after the setup.' : '';
   const steps = [
     'Save a verified pre-change restore point before modifying settings or units.',
     action === 'manage'
@@ -392,6 +408,7 @@ export function guidedBundleSummary(selectedIds = defaultGuidedBundleIds, {actio
     restorePointSummary,
     snapshotDisclosure: snapshotDisclosure(scope),
     approvalSummary,
+    connectionSummary,
     steps,
     restoreSpec: restoreTools(scope.ids),
     scope,
@@ -402,6 +419,16 @@ export function guidedBundleSummary(selectedIds = defaultGuidedBundleIds, {actio
 // The standard setup's fixed steps: the template they run under, and the tools they set up.
 export const standardSetup = 'standard-bundle@1';
 export const standardOptions = ids => Object.fromEntries(ids.map(id => [id, true]));
+// The same fixed steps with nothing to install: Hermes gets an AI key that the AI credit pays.
+export const hermesKeyOption = 'hermes-ai-key';
+export const hermesKeyGoal = 'Give Hermes its own AI key, paid from the AI credit.';
+export const givesHermesKey = task => task?.template === standardSetup && task.goal === hermesKeyGoal;
+// T3 Code's own addresses, from its install guide. The apps are the same T3 account's way in.
+export const t3Apps = [
+  ['Open T3 Code', 'https://app.t3.codes'],
+  ['Android app', 'https://play.google.com/store/apps/details?id=com.t3tools.t3code'],
+  ['iPhone app', 'https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824'],
+];
 
 const guidedStep1 = 'Step 1 (Pre-change restore point):';
 const guidedOpenings = {

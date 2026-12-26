@@ -139,7 +139,14 @@ const ACTIONS: [&str; 8] = [
     "remove_server",
 ];
 
-const TOOLS: [&str; 5] = ["hermes", "openclaw", "claude-code", "codex", "antigravity"];
+const TOOLS: [&str; 6] = [
+    "hermes",
+    "openclaw",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "t3code",
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Reply {
@@ -153,7 +160,8 @@ fn system_prompt(lang: Lang, servers: u32) -> String {
     format!(
         "You are the setup assistant inside Farseed, a phone app that rents a new Linux server or \
 connects one the user already has, and installs the Standard AI Bundle on it: Hermes (the default \
-assistant), OpenClaw, Claude Code, Codex and Antigravity. The user has {servers} saved server(s).\n\
+assistant), OpenClaw, Claude Code, Codex, Antigravity, and T3 Code, the app in which the user talks \
+to these agents from the phone. The user has {servers} saved server(s).\n\
 Answer only by calling the reply tool.\n\
 - speak: at most three short sentences in {language}, plain text for the screen and for speech. \
 No commands, file paths, web addresses or markdown.\n\
@@ -163,7 +171,8 @@ image and tools are yours to propose.\n\
 and the user confirms it on the card: add_credit (top up AI credit), rent_server (choose and order \
 a new cloud server), pair_server (connect a server the user already has), check_health (show the \
 saved servers' health), open_server (one saved server; card_payload.machine), install_tools \
-(card_payload.tools from hermes, openclaw, claude-code, codex, antigravity), remove_server \
+(card_payload.tools from hermes, openclaw, claude-code, codex, antigravity, t3code; always with \
+t3code unless the user does not want it), remove_server \
 (card_payload.machine).\n\
 - Never ask for a password, passphrase, key, token, recovery words or pairing code. If one is \
 needed, set proposed_action to enter_secret and say it goes in the protected field.",

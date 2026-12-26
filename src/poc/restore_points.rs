@@ -20,7 +20,7 @@ pub const MIN_FREE_KIB: u64 = 200 * 1024;
 /// A `localBin` binary larger than this is not archived.
 pub const BIN_LIMIT_KIB: u64 = 300 * 1024;
 
-const MAX_TOOLS: usize = 5;
+const MAX_TOOLS: usize = 6;
 const MAX_PATHS: usize = 4;
 const MAX_CHECKS: usize = 3;
 const MAX_PATH_BYTES: usize = 64;
@@ -662,7 +662,7 @@ fn validate_set<'a>(
 ) -> Result<(), String> {
     let ids: Vec<&str> = ids.collect();
     if ids.is_empty() || ids.len() > MAX_TOOLS {
-        return Err("a restore point holds one to five tools".into());
+        return Err("a restore point holds one to six tools".into());
     }
     if !unique(&ids) || !unique(&units.collect::<Vec<_>>()) || !unique(&bins.collect::<Vec<_>>()) {
         return Err("two restore point tools share an id, a unit or a command".into());
@@ -1494,6 +1494,16 @@ pub fn shipped() -> Vec<Tool> {
             &["agy --version"],
             &[],
         ),
+        // Not its 500 MB runtime folder, which holds only what its installer brings.
+        tool(
+            "t3code",
+            &["~/.t3/userdata/", "~/.t3/service.env"],
+            Some("t3code.service"),
+            Some("t3"),
+            None,
+            &["t3 --version"],
+            &[],
+        ),
     ]
 }
 
@@ -2191,7 +2201,7 @@ mod tests {
     #[test]
     fn the_shipped_recipes_pass_the_grammar_and_make_a_step() {
         let tools = recipes();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), MAX_TOOLS);
         // The closed list a step is held to is the page's own file, value for value.
         assert_eq!(shipped(), tools);
         let mut changed = tools.clone();
@@ -2487,7 +2497,7 @@ mod tests {
 
     #[test]
     fn the_largest_step_fits_one_job_launch() {
-        // Every field at its longest: five tools, each with four paths, a unit, a command, an npm
+        // Every field at its longest: six tools, each with four paths, a unit, a command, an npm
         // package and three checks, restored onto an existing safety point.
         let tools: Vec<Tool> = (0..MAX_TOOLS)
             .map(|at| {

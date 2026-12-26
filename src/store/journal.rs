@@ -14,8 +14,11 @@ pub(super) const JOURNAL_VERSION: u64 = 5;
 
 /// The newest journal version this build writes and reads. 6 adds the records 1.0 cannot read
 /// ([`version_of`]). Only those records are written as 6, so a vault that never uses them stays
-/// readable by 1.0, and 1.0 refuses one that does, unchanged.
-pub(super) const NEWEST_JOURNAL_VERSION: u64 = 6;
+/// readable by 1.0, and 1.0 refuses one that does, unchanged. 7 does the same for the records a
+/// build that reads 6 cannot read: T3 Code as a tool, its connection, and approved requirements that
+/// a new tool adds to.
+pub(super) const NEWEST_JOURNAL_VERSION: u64 = 7;
+const LATER_THAN_1_0: u64 = 6;
 
 /// A vault from a later format is refused before anything is written (`docs/upgrade.md`).
 pub(crate) const NEWER: &str = "This vault was saved by a newer version of Farseed, so this \
@@ -27,6 +30,9 @@ version did not open it. Open it with that version or a later one.";
 /// deletion or a host-pin observation; and it refuses a restored target under a later profile
 /// revision than its own.
 fn version_of(event: &Event) -> u64 {
+    if needs_7(event) {
+        return NEWEST_JOURNAL_VERSION;
+    }
     let later = match event {
         Event::PaidPass(_)
         | Event::ContactMapping(_)
@@ -51,9 +57,31 @@ fn version_of(event: &Event) -> u64 {
         _ => false,
     };
     if later {
-        NEWEST_JOURNAL_VERSION
+        LATER_THAN_1_0
     } else {
         JOURNAL_VERSION
+    }
+}
+
+fn needs_7(event: &Event) -> bool {
+    match event {
+        Event::Goal(goal) => crate::poc::standard_setup::newer_options(goal.options.as_ref()),
+        Event::Poc(poc::Record::Change { change, .. }) => {
+            matches!(change, poc::Change::ProposeAddition { .. })
+        }
+        // A restore point, a log read or a listing names T3 Code only by its id.
+        Event::Utility(record) => {
+            matches!(
+                record,
+                utility::Record::Open {
+                    plan: utility::Plan::Connect { .. },
+                    ..
+                }
+            ) || serde_json::to_string(record).is_ok_and(|text| {
+                text.contains(&format!("\"{}\"", crate::poc::standard_setup::T3CODE))
+            })
+        }
+        _ => false,
     }
 }
 
@@ -284,7 +312,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {
         Some(version) if version > newest_readable() => {
             return Err(format!("{NEWER} {UNCHANGED}"));
         }
-        Some(2 | 4 | JOURNAL_VERSION | NEWEST_JOURNAL_VERSION) => (),
+        Some(2 | 4 | JOURNAL_VERSION | LATER_THAN_1_0 | NEWEST_JOURNAL_VERSION) => (),
         Some(_) => return Err(format!("unknown journal version. {UNCHANGED}")),
     }
     let _: Unique = serde_json::from_slice(bytes)
@@ -292,7 +320,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {
     let wrapper: Journal<Event> = serde_json::from_slice(bytes)
         .map_err(|_| format!("journal decoding failed. {UNCHANGED}"))?;
     // Format 6 brought this record, so an earlier wrapper never held one.
-    if matches!(wrapper.event, Event::HostPin(_)) && version.0 < Some(NEWEST_JOURNAL_VERSION) {
+    if matches!(wrapper.event, Event::HostPin(_)) && version.0 < Some(LATER_THAN_1_0) {
         return Err(format!("journal decoding failed. {UNCHANGED}"));
     }
     Ok(wrapper.event)

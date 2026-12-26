@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 
 pub(crate) const ID: &str = "standard-bundle@1";
 pub(crate) const PREFIX: &str = "$fixed:";
+pub(crate) const T3CODE: &str = "t3code";
+/// The option of a task that installs nothing: it gives Hermes an AI key paid from AI credit.
+pub(crate) const HERMES_KEY: &str = "hermes-ai-key";
 /// Replies the AI may use for one failed step before the fixed steps take over again.
 pub(crate) const HELP_REPLIES: u32 = 15;
 
@@ -26,12 +29,35 @@ struct Setup {
     installer: Option<(&'static str, &'static str)>,
     /// A file in the login user's home that a finished installation leaves.
     marker: &'static str,
-    /// The gateway's arguments and its loopback port.
-    gateway: Option<(&'static str, u16)>,
+    /// The program that runs as a service all the time.
+    gateway: Option<Gateway>,
     /// `key=value` settings, written with the tool's own command, and the file that keeps them.
     settings: Option<(&'static str, &'static [&'static str])>,
     /// A processor feature the tool's x86-64 build needs, as `/proc/cpuinfo` names it.
     cpu: &'static str,
+}
+
+struct Gateway {
+    /// Its arguments and its loopback port.
+    run: &'static str,
+    port: u16,
+    /// What the unit and the sentences call it, and a word in the command line of each one.
+    kind: &'static str,
+    word: &'static str,
+    /// Further lines of the unit's `[Service]` part.
+    environment: &'static str,
+    /// Ports it reaches on other computers, beside the web and name lookups that every setup needs.
+    outbound: &'static [(Protocol, u16)],
+}
+const fn gateway(run: &'static str, port: u16) -> Option<Gateway> {
+    Some(Gateway {
+        run,
+        port,
+        kind: "gateway",
+        word: "gateway",
+        environment: "",
+        outbound: &[],
+    })
 }
 
 const SETUPS: &[Setup] = &[
@@ -44,7 +70,7 @@ const SETUPS: &[Setup] = &[
             "--non-interactive --no-gateway-service",
         )),
         marker: ".hermes/hermes-agent/.hermes-bootstrap-complete",
-        gateway: Some(("gateway run --listen 127.0.0.1:8787", 8787)),
+        gateway: gateway("gateway run --listen 127.0.0.1:8787", 8787),
         settings: None,
         cpu: "",
     },
@@ -54,7 +80,7 @@ const SETUPS: &[Setup] = &[
         bin: "openclaw",
         installer: None,
         marker: "",
-        gateway: Some(("gateway run", 18789)),
+        gateway: gateway("gateway run", 18789),
         settings: Some((
             ".openclaw/openclaw.json",
             &[
@@ -94,6 +120,28 @@ const SETUPS: &[Setup] = &[
         gateway: None,
         settings: None,
         cpu: "pclmulqdq",
+    },
+    // T3 Code's own launcher, so that it knows it is a service and can update itself. Its host is
+    // named because it would otherwise also listen on the local network once it is connected.
+    Setup {
+        id: T3CODE,
+        name: "T3 Code",
+        bin: "t3",
+        installer: Some(("https://t3.codes/install.sh", "")),
+        marker: "",
+        gateway: Some(Gateway {
+            run: "__service-launcher",
+            port: 3773,
+            kind: "server",
+            word: "serve",
+            environment: "
+Environment=T3CODE_HOST=127.0.0.1
+Environment=T3CODE_HOME=$H/.t3
+Environment=T3_BOOT_SERVICE_UNIT=@UNIT@",
+            outbound: &[(Protocol::Tcp, 7844), (Protocol::Udp, 7844)],
+        }),
+        settings: None,
+        cpu: "",
     },
 ];
 
@@ -329,16 +377,48 @@ no 1 "The service $X listened on ${a% }, which other computers can reach, so it 
 live() { systemctl is-active --quiet $X && inside && [ -z "$(open)" ]; }
 "#;
 
+// Names Hermes to T3 Code where both are installed, whichever came first. T3 Code reads the change
+// while it runs, and finds the other agents by itself. It is done once: an entry that the person
+// changed or removed there stays as they left it. Only Hermes needs it, and Hermes brings a Python.
+const AGENTS: &str = r#"agents() {
+V=$H/.t3/userdata
+A=$H/.local/bin/hermes-acp
+[ -x "$H/.local/bin/t3" ] && [ -d "$V" ] && [ -x "$A" ] && [ ! -e "$V/.farseed-agents" ] || return 0
+set +f
+for p in "$H"/.hermes/tools/python-*/bin/python3 /usr/bin/python3; do [ ! -x "$p" ] || break; done
+set -f
+P=$(cat <<'PY'
+import json, os, sys
+folder, command = sys.argv[1:]
+file = os.path.realpath(folder + '/settings.json')
+try:
+    with open(file, encoding='utf-8') as f: settings = json.load(f)
+except FileNotFoundError: settings = {}
+agents = settings.setdefault('providerInstances', {})
+known = [(agent.get('config') or {}).get('commandPath') for agent in agents.values()]
+if 'hermes' not in agents and command not in known:
+    agents['hermes'] = {'driver': 'acpRegistry', 'displayName': 'Hermes', 'enabled': True,
+        'config': {'source': 'local', 'commandPath': command, 'commandArgs': []}}
+    os.umask(0o077)
+    with open(file + '.farseed', 'w', encoding='utf-8') as f: json.dump(settings, f, indent=2)
+    os.replace(file + '.farseed', file)
+open(folder + '/.farseed-agents', 'w').close()
+PY
+)
+asu 60 "Hermes could not be added to the settings of T3 Code." "$p" -I -c "$P" "$V" "$A"
+}
+"#;
+
 // The last look at a gateway, after every other step.
 const LAST: &str = r#"shut 0
-if live; then end ok; fi
+if live; then agents; end ok; fi
 no 1 "The service $X no longer runs, or not alone on this server's own port $N."
 "#;
 
 const UNIT: &str = r#"adm
 F=/etc/systemd/system/$X
 W="[Unit]
-Description=@NAME@ gateway
+Description=@NAME@ @KIND@
 After=network-online.target
 Wants=network-online.target
 
@@ -346,7 +426,7 @@ Wants=network-online.target
 User=$U
 WorkingDirectory=$H
 Environment=HOME=$H
-Environment=PATH=$H/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=$H/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin@ENVIRONMENT@
 ExecStart=$H/.local/bin/@BIN@ @RUN@
 Restart=always
 RestartSec=5
@@ -382,7 +462,7 @@ u=$(stat -c %U "/proc/$1" 2>/dev/null)
 [ "$u" = "$U" ] || [ "$u" = root ] || return 1
 case $(cat "/proc/$1/cgroup" 2>/dev/null) in *docker*|*containerd*|*libpod*|*lxc*|*machine.slice*) return 1 ;; esac
 v=$(tr '\n\0' ' \n' <"/proc/$1/cmdline" 2>/dev/null)
-printf '%s\n' "$v" | grep -qx gateway || return 1
+printf '%s\n' "$v" | grep -qx @WORD@ || return 1
 [ "$(cat "/proc/$1/comm" 2>/dev/null)" = @BIN@ ] || printf '%s\n' "$v" | grep -qx '.*/@BIN@\|@BIN@'
 }
 # One left over from an earlier attempt holds this step's own port, and no service runs it.
@@ -414,8 +494,8 @@ i=$((i+1))
 [ $i != 40 ] || systemctl restart $X >>"$L" 2>&1
 if [ $i = 80 ]; then
 journalctl -u $X -n 30 --no-pager -o cat >>"$L" 2>&1
-for e in $(pgrep -f gateway); do
-! gate "$e" || no 1 "The service $X did not become ready on this server's own port $N. Another @NAME@ gateway runs on this server too ($(tr -cd 'A-Za-z0-9._-' <"/proc/$e/comm"), process $e) and may hold what this one needs. It is not part of this setup and was left alone."
+for e in $(pgrep -f @WORD@); do
+! gate "$e" || no 1 "The service $X did not become ready on this server's own port $N. Another @NAME@ @KIND@ runs on this server too ($(tr -cd 'A-Za-z0-9._-' <"/proc/$e/comm"), process $e) and may hold what this one needs. It is not part of this setup and was left alone."
 done
 no 1 "The service $X does not listen on this server's own port $N."
 fi
@@ -457,6 +537,50 @@ case $c in ''|*[!0-9]*) c=1 ;; esac
 exit "$c"
 "#;
 
+// Gives Hermes the key that lies in the file `K`. The key is tried first with one short question, so a
+// key that does not work changes nothing. It is never part of a command line: curl reads it as a
+// setting, and only the shell itself writes it where Hermes keeps it.
+const USE_KEY: &str = r#"adm
+K=@KEYFILE@
+B=$H/.local/bin/hermes
+F=$H/.hermes/config.yaml
+E=$H/.hermes/.env
+[ -s "$K" ] || no 1 "The AI key is not on this server any more."
+[ -x "$B" ] && [ -f "$F" ] || no 1 "Hermes is not set up on this server."
+V=$(cat "$K")
+D=$(mktemp -d) || no 1 "No temporary folder could be made."
+c=$(printf 'header = "Authorization: Bearer %s"\n' "$V" | timeout -k 5 120 curl -sS -K - -H 'Content-Type: application/json' -o "$D/answer" -w '%{http_code}' -d '{"model":"@MODEL@","max_tokens":16,"messages":[{"role":"user","content":"Reply with OK."}]}' '@BASE@/chat/completions' 2>>"$L")
+if [ "$c" != 200 ]; then
+head -c 600 "$D/answer" >>"$L" 2>/dev/null
+no 1 "The AI service did not answer with the new key. Hermes was not changed."
+fi
+f=$(bak "$F") e=
+asu 20 "The settings of Hermes could not be copied." cp -a "$F" "$f"
+if [ -e "$E" ]; then e=$(bak "$E"); asu 20 "The keys of Hermes could not be copied." cp -a "$E" "$e"; fi
+undo() {
+au cp -a "$f" "$F"
+if [ -n "$e" ]; then au cp -a "$e" "$E"; else au rm -f "$E"; fi
+no 1 "Hermes did not accept the key. Its settings are back as they were."
+}
+for s in provider=custom base_url=@BASE@ default=@MODEL@ api_key=farseed-places-this; do
+au timeout -k 5 90 "$B" config set "model.${s%%=*}" "${s#*=}" >>"$L" 2>&1 || undo
+done
+grep -q '^HERMES_MODEL_API_KEY=.*farseed-places-this' "$E" || undo
+own() { if [ "$(id -un)" = "$U" ]; then "$@"; else sudo -n -u "$U" "$@"; fi; }
+{ grep -v '^HERMES_MODEL_API_KEY=' "$E"; printf 'HERMES_MODEL_API_KEY=%s\n' "$V"; } | own sh -c 'umask 077; cat >"$1.farseed" && mv -f "$1.farseed" "$1"' sh "$E" || undo
+au timeout -k 5 90 "$B" config check >>"$L" 2>&1 || undo
+run 120 "The service $X could not be started again." systemctl restart $X
+i=0
+until live; do
+i=$((i+1))
+[ $i -lt 80 ] || no 1 "The service $X did not come back with the new key."
+sleep 3
+done
+# T3 Code asks Hermes for its models only when it starts.
+if systemctl is-active --quiet t3code.service; then run 120 "Hermes has the key, but T3 Code could not be started again." systemctl restart t3code.service; fi
+end ok
+"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Prerequisites,
@@ -466,6 +590,8 @@ enum Phase {
     Start,
     Check(usize),
     Last,
+    AskKey,
+    UseKey,
 }
 
 /// One fixed step: the server's own preparation, or one phase of one tool.
@@ -505,6 +631,8 @@ impl Step {
             Phase::Start => "start".into(),
             Phase::Check(index) => format!("check-{index}"),
             Phase::Last => "last".into(),
+            Phase::AskKey => "ask-key".into(),
+            Phase::UseKey => "use-key".into(),
         };
         format!("{}:{phase}", self.setup.map_or("system", |tool| tool.id))
     }
@@ -522,6 +650,8 @@ impl Step {
                     .map_or_else(String::new, |tool| commands(tool)[index].0.clone())
             ),
             Phase::Last => format!("{name}: last look at its service"),
+            Phase::AskKey => format!("{name}: create its AI key"),
+            Phase::UseKey => format!("{name}: use its AI key"),
         }
     }
     fn advisory(&self) -> bool {
@@ -547,17 +677,22 @@ impl Step {
             Phase::Settings => SETTINGS.to_owned(),
             Phase::Unit => LISTENING.to_owned() + UNIT,
             Phase::Start => LISTENING.to_owned() + ENABLE,
-            Phase::Last => LISTENING.to_owned() + LAST,
-            Phase::Check(_) => unreachable!("checks return above"),
+            Phase::Last => LISTENING.to_owned() + AGENTS + LAST,
+            Phase::UseKey => LISTENING.to_owned() + USE_KEY,
+            Phase::Check(_) | Phase::AskKey => unreachable!("not one of these scripts"),
         };
         let mut text =
             START.replace("@LOGIN@", LOGIN) + &body.replace("@NODE@", if node { "1" } else { "0" });
         if let Some(tool) = self.setup {
             let recipe = recipe(tool);
             let (url, args) = tool.installer.unwrap_or_default();
-            let (run, port) = tool.gateway.unwrap_or_default();
+            let gateway = tool.gateway.as_ref();
+            let of = |part: fn(&Gateway) -> &'static str| gateway.map_or("", part);
             let (file, settings) = tool.settings.unwrap_or_default();
             for (name, value) in [
+                ("@ENVIRONMENT@", of(|gateway| gateway.environment)),
+                ("@KIND@", of(|gateway| gateway.kind)),
+                ("@WORD@", of(|gateway| gateway.word)),
                 ("@BIN@", tool.bin),
                 ("@NAME@", tool.name),
                 ("@NPM@", recipe.npm.as_deref().unwrap_or_default()),
@@ -566,8 +701,11 @@ impl Step {
                 ("@CPU@", tool.cpu),
                 ("@URL@", url),
                 ("@ARGS@", args),
-                ("@RUN@", run),
-                ("@PORT@", &port.to_string()),
+                ("@RUN@", of(|gateway| gateway.run)),
+                (
+                    "@PORT@",
+                    &gateway.map_or(0, |gateway| gateway.port).to_string(),
+                ),
                 ("@FILE@", file),
                 ("@SETTINGS@", &settings.join(" ")),
             ] {
@@ -584,14 +722,38 @@ fn chosen(options: Option<&Options>) -> Vec<&'static Setup> {
         .filter(|tool| options.is_some_and(|options| options.get(tool.id) == Some(&true)))
         .collect()
 }
+/// The task only gives Hermes an AI key.
+fn only_key(options: Option<&Options>) -> bool {
+    options.is_some_and(|options| options.len() == 1 && options.get(HERMES_KEY) == Some(&true))
+}
+pub(crate) fn gives_key(task: &Task) -> bool {
+    is_standard(task) && only_key(task.options.as_ref())
+}
+/// A goal that builds before T3 Code was a tool do not know.
+pub(crate) fn newer_options(options: Option<&Options>) -> bool {
+    options.is_some_and(|options| {
+        [T3CODE, HERMES_KEY]
+            .iter()
+            .any(|id| options.contains_key(*id))
+    })
+}
+fn key_steps() -> Vec<Step> {
+    [Phase::AskKey, Phase::UseKey]
+        .map(|phase| Step {
+            setup: SETUPS.first(),
+            phase,
+        })
+        .into()
+}
 /// Only shipped tools can be named, and at least one is.
 pub(crate) fn valid_options(options: Option<&Options>) -> bool {
-    options.is_some_and(|options| {
-        !options.is_empty()
-            && options
-                .iter()
-                .all(|(id, on)| *on && SETUPS.iter().any(|tool| tool.id == id))
-    })
+    only_key(options)
+        || options.is_some_and(|options| {
+            !options.is_empty()
+                && options
+                    .iter()
+                    .all(|(id, on)| *on && SETUPS.iter().any(|tool| tool.id == id))
+        })
 }
 fn steps(chosen: &[&'static Setup]) -> Vec<Step> {
     let mut steps = vec![Step {
@@ -661,6 +823,13 @@ fn state(completed: &[crate::store::poc::Step], step: &Step) -> State {
     let running =
         |job: Option<&str>| job.map_or(State::Failed, |job| State::Running(job.to_owned()));
     let outcome = &newest["content"];
+    if step.phase == Phase::AskKey {
+        return if outcome["status"] == "created" {
+            State::Done
+        } else {
+            State::Failed
+        };
+    }
     if outcome["outcome"] == "still_running" {
         return running(waited.or(outcome["job"].as_str()));
     }
@@ -707,7 +876,11 @@ struct Progress {
 }
 fn progress(task: &Task) -> Progress {
     let chosen = chosen(task.options.as_ref());
-    let steps = steps(&chosen);
+    let steps = if only_key(task.options.as_ref()) {
+        key_steps()
+    } else {
+        steps(&chosen)
+    };
     let mut progress = Progress {
         unsupported: Vec::new(),
         done: 0,
@@ -743,15 +916,55 @@ pub(crate) fn is_standard(task: &Task) -> bool {
 pub(crate) fn fixed(task: &Task) -> bool {
     is_standard(task) && task.help.is_none()
 }
-/// The declared loopback port of a gateway the approved requirements do not name.
-fn undeclared(task: &Task, declaration: &Declaration) -> Option<(&'static str, u16)> {
-    let Field::Value(inbound) = &declaration.listeners.inbound else {
-        return None;
-    };
-    chosen(task.options.as_ref()).iter().find_map(|tool| {
-        let (_, port) = tool.gateway?;
-        (!inbound.iter().any(|entry| entry.port == port)).then_some((tool.name, port))
-    })
+/// The approved requirements with what the chosen tools need beside them, when that is anything.
+/// Nothing that was approved is left out or changed.
+fn extended(task: &Task, approved: &Declaration) -> Option<Declaration> {
+    let mut all = approved.clone();
+    for tool in chosen(task.options.as_ref()) {
+        let Some(gateway) = &tool.gateway else {
+            continue;
+        };
+        if let Field::Value(inbound) = &mut all.listeners.inbound
+            && !inbound.iter().any(|entry| entry.port == gateway.port)
+        {
+            inbound.push(Inbound {
+                proto: Protocol::Tcp,
+                port: gateway.port,
+                from: From::None,
+            });
+        }
+        if let Field::Value(outbound) = &mut all.listeners.outbound {
+            for (proto, port) in gateway.outbound {
+                if !outbound
+                    .iter()
+                    .any(|entry| (&entry.proto, entry.port) == (proto, *port))
+                {
+                    outbound.push(reached(proto.clone(), *port));
+                }
+            }
+        }
+        if let (Field::Value(services), Some(unit)) = (&mut all.services, recipe(tool).service) {
+            let service = service(&unit);
+            if !services.iter().any(|entry| entry.name == service.name) {
+                services.push(service);
+            }
+        }
+    }
+    (all != *approved).then_some(all)
+}
+fn reached(proto: Protocol, port: u16) -> Outbound {
+    Outbound {
+        proto,
+        host: "any".into(),
+        port,
+    }
+}
+fn service(unit: &str) -> Service {
+    Service {
+        name: unit.trim_end_matches(".service").into(),
+        scope: Scope::System,
+        lifecycle: Lifecycle::EnabledSurvivesReboot,
+    }
 }
 
 /// The next proposal, or the plain sentence the task pauses with.
@@ -762,8 +975,13 @@ pub(crate) fn next(
     approved: Option<&Declaration>,
 ) -> Result<(String, Tool), String> {
     let machine = task.machine.clone();
-    let Some(approved) = approved else {
-        let declaration = serde_json::to_value(requirements(task)).expect("requirements encode");
+    // A server that was set up before is asked again only for what a new tool adds.
+    let needed = match approved {
+        None => Some(requirements(task)),
+        Some(approved) => extended(task, approved),
+    };
+    if let Some(needed) = needed {
+        let declaration = serde_json::to_value(needed).expect("requirements encode");
         return Ok((
             format!("{PREFIX}system:requirements:{}", task.steps),
             Tool::ProposeDeclaration {
@@ -772,14 +990,11 @@ pub(crate) fn next(
             },
         ));
     };
-    if let Some((name, port)) = undeclared(task, approved) {
-        return Err(format!(
-            "The approved requirements of this server do not name port {port}, which {name} needs, and approved requirements cannot be changed. End this session and set up the other tools without {name}."
-        ));
-    }
     let progress = progress(task);
     let Some((step, state)) = progress.next else {
-        if progress.unsupported.len() == chosen(task.options.as_ref()).len() {
+        if !progress.unsupported.is_empty()
+            && progress.unsupported.len() == chosen(task.options.as_ref()).len()
+        {
             return Err("None of the chosen tools can run on this server, so nothing was delivered. End this session and choose other tools.".into());
         }
         return Ok((
@@ -791,6 +1006,16 @@ pub(crate) fn next(
             },
         ));
     };
+    if step.phase == Phase::AskKey {
+        return Ok((
+            format!("{PREFIX}{}:{}", step.key(), task.steps),
+            Tool::RequestAiKey {
+                machine,
+                application: "Hermes".into(),
+                purpose: "Hermes uses it to answer".into(),
+            },
+        ));
+    }
     let command = match state {
         State::Running(job) => WAIT_FOR.to_owned() + &WAIT.replace("@JOB@", &job),
         // After a last look that failed, another try starts the service again.
@@ -809,10 +1034,42 @@ pub(crate) fn next(
                 .any(|tool| recipe(tool).npm.is_some()),
         ),
     };
+    let command = if step.phase == Phase::UseKey {
+        with_key(task, command)?
+    } else {
+        command
+    };
     Ok((
         format!("{PREFIX}{}:{}", step.key(), task.steps),
         Tool::Exec { machine, command },
     ))
+}
+/// Names the key's file, the AI service and the model that the key was made for.
+fn with_key(task: &Task, command: String) -> Result<String, String> {
+    let key = key_steps()[0].key();
+    let outcome = task
+        .completed
+        .iter()
+        .rev()
+        .find(|(call, _, _)| call_step(call) == Some(&key))
+        .map_or(&Value::Null, |(_, _, outcome)| &outcome["content"]);
+    let mut command = command;
+    for (name, field) in [
+        ("@KEYFILE@", "path"),
+        ("@BASE@", "base_url"),
+        ("@MODEL@", "model"),
+    ] {
+        let value = outcome[field].as_str().unwrap_or_default();
+        if value.is_empty()
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/._:@+-".contains(&byte))
+        {
+            return Err("The AI connection has a name that Farseed cannot write into the settings of Hermes. Choose another AI model, then try again.".into());
+        }
+        command = command.replace(name, value);
+    }
+    Ok(command)
 }
 
 /// Why the step that just settled stops the setup, in one plain sentence.
@@ -820,10 +1077,25 @@ pub(crate) fn failure(task: &Task) -> Option<String> {
     let (step, State::Failed) = progress(task).next? else {
         return None;
     };
+    if step.phase == Phase::AskKey {
+        let reason = task
+            .completed
+            .last()
+            .and_then(|(_, _, outcome)| outcome["content"]["reason"].as_str())
+            .map_or_else(String::new, |reason| format!(": {reason}"));
+        return Some(format!(
+            "No AI key was made for Hermes{reason}. Hermes was not changed."
+        ));
+    }
     Some(format!(
         "{} did not work. Nothing else was changed after it.",
         step.label()
     ))
+}
+
+/// The same for a key that was not made, which no command settles.
+pub(crate) fn no_key(task: &Task) -> Option<String> {
+    gives_key(task).then(|| failure(task))?
 }
 
 /// What the standard setup needs, from the same data as its steps. A port that was already open
@@ -843,10 +1115,8 @@ fn requirements(task: &Task) -> Declaration {
             });
         }
     };
-    for tool in &chosen {
-        if let Some((_, port)) = tool.gateway {
-            add(port, From::None);
-        }
+    for gateway in chosen.iter().filter_map(|tool| tool.gateway.as_ref()) {
+        add(gateway.port, From::None);
     }
     match task
         .before_setup
@@ -879,25 +1149,11 @@ fn requirements(task: &Task) -> Declaration {
             (Protocol::Tcp, 80),
             (Protocol::Udp, 53),
         ]
-        .map(|(proto, port)| Outbound {
-            proto,
-            host: "any".into(),
-            port,
-        })
+        .map(|(proto, port)| reached(proto, port))
         .into(),
     );
-    declaration.services = Field::Value(
-        chosen
-            .iter()
-            .filter_map(|tool| recipe(tool).service)
-            .map(|unit| Service {
-                name: unit.trim_end_matches(".service").into(),
-                scope: Scope::System,
-                lifecycle: Lifecycle::EnabledSurvivesReboot,
-            })
-            .collect(),
-    );
-    declaration
+    declaration.services = Field::Value(Vec::new());
+    extended(task, &declaration).unwrap_or(declaration)
 }
 
 /// The one bounded thing the AI may do: repair the failed step, or the findings of the checks.
@@ -985,6 +1241,7 @@ pub(crate) fn step_name(call: &str) -> Option<String> {
     let key = call_step(call)?;
     steps(&SETUPS.iter().collect::<Vec<_>>())
         .iter()
+        .chain(&key_steps())
         .find(|step| step.key() == key)
         .map(Step::label)
 }
@@ -1002,14 +1259,18 @@ mod tests {
             if let Some((url, _)) = tool.installer {
                 assert!(recipes.contains(url), "{url}");
             }
-            if let Some((run, port)) = tool.gateway {
-                assert!(recipes.contains(&format!("{} {run} under", tool.bin)));
-                assert!(recipes.contains(&format!("port {port}")));
+            if let Some(gateway) = &tool.gateway {
+                assert!(recipes.contains(&format!("{} {} under", tool.bin, gateway.run)));
+                assert!(recipes.contains(&format!("port {}", gateway.port)));
             }
         }
-        for step in steps(&all) {
+        for step in steps(&all).into_iter().chain(key_steps().pop()) {
             for sudo in [true, false] {
-                let command = step.command("person", sudo, true);
+                let command = ["@KEYFILE@", "@BASE@", "@MODEL@"]
+                    .iter()
+                    .fold(step.command("person", sudo, true), |text, name| {
+                        text.replace(name, "x")
+                    });
                 assert!(!placeholder(&command), "{} keeps a placeholder", step.key());
                 let shell = std::process::Command::new("sh")
                     .args(["-n", "-c", &command])

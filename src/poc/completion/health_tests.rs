@@ -1,6 +1,6 @@
 use super::*;
 
-const GOOD: &str = "load 0.42\ncores 4\nmem_total 8000000\nmem_available 6000000\nuptime 86400\nboot 0123abcd-0123-4abc-8def-0123456789ab\ndisk 40000000 30000000\nfailed nginx.service\nunit hermes active enabled\nunit openclaw inactive disabled\nunit demo-harness unknown not-found\nend\n";
+const GOOD: &str = "load 0.42\ncores 4\nmem_total 8000000\nmem_available 6000000\nuptime 86400\nboot 0123abcd-0123-4abc-8def-0123456789ab\ndisk 40000000 30000000\nfailed nginx.service\nunit hermes active enabled\nunit openclaw inactive disabled\nunit demo-harness unknown not-found\nunit t3code active enabled\nend\n";
 
 #[test]
 fn vitals_are_read_from_the_fixed_script_only() {
@@ -13,7 +13,7 @@ fn vitals_are_read_from_the_fixed_script_only() {
         "$(nproc)",
         "df -P -k /",
         "systemctl --failed --no-legend",
-        "for unit in hermes openclaw demo-harness; do",
+        "for unit in hermes openclaw demo-harness t3code; do",
     ] {
         assert!(command.contains(source), "{source}");
     }
@@ -45,6 +45,11 @@ fn vitals_are_read_from_the_fixed_script_only() {
                     unit: Unit::DemoHarness,
                     active: false,
                     enabled: false
+                },
+                UnitState {
+                    unit: Unit::T3code,
+                    active: true,
+                    enabled: true
                 },
             ],
         }

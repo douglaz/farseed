@@ -44,14 +44,21 @@ pub enum Unit {
     Hermes,
     Openclaw,
     DemoHarness,
+    T3code,
 }
 impl Unit {
-    pub const ALL: [Unit; 3] = [Unit::Hermes, Unit::Openclaw, Unit::DemoHarness];
+    pub const ALL: [Unit; 4] = [
+        Unit::Hermes,
+        Unit::Openclaw,
+        Unit::DemoHarness,
+        Unit::T3code,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Unit::Hermes => "hermes",
             Unit::Openclaw => "openclaw",
             Unit::DemoHarness => "demo-harness",
+            Unit::T3code => "t3code",
         }
     }
     pub fn parse(name: &str) -> Option<Unit> {

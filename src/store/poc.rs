@@ -605,6 +605,12 @@ pub enum Change {
         call_id: String,
         tool: Tool,
     },
+    // The same, with the approved requirements of the server and what a new tool adds to them.
+    // Builds that read journal format 6 have no record for requirements that grow.
+    ProposeAddition {
+        call_id: String,
+        tool: Tool,
+    },
     // The person asks the AI to look at the failed fixed step, or takes the task back from it.
     FixedHelp(bool),
 }
@@ -1369,7 +1375,12 @@ impl<S: Storage> Store<S> {
             let change = match next {
                 Ok((call_id, tool)) => {
                     self.poc_safe(&tool)?;
-                    Change::ProposeFixed { call_id, tool }
+                    let approved = !self.poc_needs_declaration(&task.machine);
+                    if approved && matches!(tool, Tool::ProposeDeclaration { .. }) {
+                        Change::ProposeAddition { call_id, tool }
+                    } else {
+                        Change::ProposeFixed { call_id, tool }
+                    }
                 }
                 Err(why) => Change::Pause(why),
             };
@@ -2752,8 +2763,13 @@ impl<S: Storage> Store<S> {
                     | Change::ProposeBlock { call_id, tool, .. }
                     | Change::ProposeDone { call_id, tool, .. }
                     | Change::ProposeOperator { call_id, tool, .. }
-                    | Change::ProposeFixed { call_id, tool } => {
-                        let fixed = matches!(change, Change::ProposeFixed { .. });
+                    | Change::ProposeFixed { call_id, tool }
+                    | Change::ProposeAddition { call_id, tool } => {
+                        let addition = matches!(change, Change::ProposeAddition { .. });
+                        if addition && !matches!(tool, Tool::ProposeDeclaration { .. }) {
+                            return Err("only requirements can be added to".into());
+                        }
+                        let fixed = addition || matches!(change, Change::ProposeFixed { .. });
                         if fixed != crate::poc::standard_setup::fixed(&task) {
                             return Err("the standard setup runs only its fixed steps".into());
                         }
@@ -2844,7 +2860,7 @@ impl<S: Storage> Store<S> {
                             } else {
                                 let admission = match tool {
                                 Tool::ProposeDeclaration { declaration, .. } => {
-                                    if !self.poc_needs_declaration(&task.machine) { Err("declaration: installation declaration is already approved".into()) }
+                                    if addition == self.poc_needs_declaration(&task.machine) { Err("declaration: installation declaration is already approved".into()) }
                                     else { crate::poc::completion::proposal(declaration).and_then(|parsed| self.dispatch.check_proposal(&crate::declaration::Proposal::Declaration { machine: task.machine.clone(), declaration: parsed }).map_err(|why| crate::poc::proposal::semantic(declaration, &why))) }
                                 }
                                 _ if self.poc_needs_declaration(&task.machine) => Err("propose the installation declaration before commands or done".into()),
@@ -3063,7 +3079,10 @@ impl<S: Storage> Store<S> {
                             ));
                         }
                         task.active();
-                        if !create && crate::poc::key_renewal::is_renewal(&task) {
+                        if !create
+                            && (crate::poc::key_renewal::is_renewal(&task)
+                                || crate::poc::standard_setup::gives_key(&task))
+                        {
                             task.status = Status::Abandoned;
                         }
                     }
@@ -3110,6 +3129,9 @@ impl<S: Storage> Store<S> {
                             ));
                         }
                         task.active();
+                        if let Some(why) = crate::poc::standard_setup::no_key(&task) {
+                            task.pause(why);
+                        }
                     }
                     Change::AiKeyFailed(reason) => {
                         let proposal = task.proposal.take().ok_or("AI key request missing")?;
@@ -3123,6 +3145,9 @@ impl<S: Storage> Store<S> {
                         let cap = entry.map_or_else(|| task.ai_key_cap(), |e| e.mint.requested_cap);
                         task.completed.push((proposal.call_id, proposal.tool, crate::goals::untrusted("tool_output", json!({"status":"failed","reason":reason,"path":entry.map(|e| &e.path),"limit_usd":cap}))));
                         task.active();
+                        if let Some(why) = crate::poc::standard_setup::no_key(&task) {
+                            task.pause(why);
+                        }
                     }
                     Change::RejectDeclaration => {
                         let proposal = task.proposal.take().ok_or("no declaration proposal")?;
@@ -3151,6 +3176,7 @@ impl<S: Storage> Store<S> {
                             && task.pause_reason.as_deref()
                                 == Some(crate::poc::completion::FINDINGS);
                         if !crate::poc::standard_setup::is_standard(&task)
+                            || crate::poc::standard_setup::gives_key(&task)
                             || task.status != Status::Paused
                             || task.pending.is_some()
                             || task.proposal.is_some()

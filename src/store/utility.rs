@@ -33,6 +33,10 @@ pub enum Plan {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rotating: bool,
     },
+    /// One step of connecting T3 Code. What the server answers is never recorded.
+    Connect {
+        step: crate::poc::connect::Step,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +258,20 @@ impl<S: Storage> Store<S> {
             return Err("a health session runs only the fixed health reads".into());
         }
         self.utility_open(machine, Plan::Reads { reads }).await
+    }
+
+    /// Opens a session for one step of connecting T3 Code. A restore point step that has no
+    /// result yet comes first: it may be putting T3 Code's own files back.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) async fn connect_open(
+        &mut self,
+        machine: &str,
+        step: crate::poc::connect::Step,
+    ) -> Result<String, String> {
+        if self.step_holds(machine) && !self.utility_live(machine) {
+            return Err("An earlier restore point step on this server has no result yet. Look at Restore points first.".into());
+        }
+        self.utility_open(machine, Plan::Connect { step }).await
     }
 
     /// Admits one closed session on a saved machine and records its plan before anything is
@@ -487,6 +505,7 @@ impl<S: Storage> Store<S> {
                 elevation,
             )),
             (Plan::Collect { job }, 0) => Ok(crate::jobs::collect_fixed(job, elevation)),
+            (Plan::Connect { step }, 0) => Ok(crate::jobs::fixed_read(&step.command(), elevation)),
             // `authorized_keys` is the login's own file: no elevation.
             (Plan::Access { step, .. }, 0) => {
                 let signing = session
@@ -606,7 +625,7 @@ impl<S: Storage> Store<S> {
                 .and_then(|points| points.unsettled.as_ref())
                 .filter(|pending| &pending.job == job)
                 .map(|pending| pending.step.clone()),
-            Plan::Reads { .. } | Plan::Access { .. } => None,
+            Plan::Reads { .. } | Plan::Access { .. } | Plan::Connect { .. } => None,
         }
     }
 

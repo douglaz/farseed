@@ -184,7 +184,7 @@ fn a_closed_session_is_gone_and_a_reading_names_no_secret() {
 
     let observation = Read::Vitals.observe(
         0,
-        "load 0.10\ncores 2\nmem_total 8000000\nmem_available 5000000\nuptime 5\nboot 0123abcd-0123-4abc-8def-0123456789ab\ndisk 100 50\nunit hermes active enabled\nunit openclaw inactive disabled\nunit demo-harness inactive disabled\nend\n",
+        "load 0.10\ncores 2\nmem_total 8000000\nmem_available 5000000\nuptime 5\nboot 0123abcd-0123-4abc-8def-0123456789ab\ndisk 100 50\nunit hermes active enabled\nunit openclaw inactive disabled\nunit demo-harness inactive disabled\nunit t3code inactive disabled\nend\n",
     );
     let reading = json!(Reading::from_observation(160, &observation));
     assert_eq!(reading["checked_utc"], 160);
