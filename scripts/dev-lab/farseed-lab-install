@@ -32,14 +32,15 @@ probe = importlib.util.module_from_spec(importlib.util.spec_from_loader('probe',
 loader.exec_module(probe)
 
 ROOT = Path('/')
-COMMANDS = {'hermes': 'hermes', 'openclaw': 'openclaw', 'claude-code': 'claude', 'codex': 'codex', 'antigravity': 'agy'}
+COMMANDS = {'hermes': 'hermes', 'openclaw': 'openclaw', 'claude-code': 'claude', 'codex': 'codex', 'antigravity': 'agy',
+            't3code': 't3'}
 NPM = ('openclaw', 'codex')
-SERVICES = ('hermes', 'openclaw')
+SERVICES = ('hermes', 'openclaw', 't3code')
 GATEWAY = {'mode': 'local', 'bind': 'loopback'}
 # Each tool's settings, relative to the login user's home, as the page's recipes list them.
 SETTINGS = {
     'hermes': ('.hermes',), 'openclaw': ('.openclaw',), 'claude-code': ('.claude', '.claude.json'),
-    'codex': ('.codex',), 'antigravity': ('.antigravity', '.config/Antigravity'),
+    'codex': ('.codex',), 'antigravity': ('.antigravity', '.config/Antigravity'), 't3code': ('.t3/userdata',),
 }
 BACKUPS = '.farseed/backups'
 STAMP = '%Y%m%dT%H%M%SZ'
@@ -47,7 +48,7 @@ UNDO = '-before-restore'
 FIRST_RUN = {
     'hermes': 'model: farseed-lab\n',
     'openclaw': json.dumps({'gateway': GATEWAY}) + '\n',
-    'claude-code': '{}\n', 'codex': '# offline lab\n', 'antigravity': '{}\n',
+    'claude-code': '{}\n', 'codex': '# offline lab\n', 'antigravity': '{}\n', 't3code': '{}\n',
 }
 
 
@@ -155,11 +156,12 @@ class Tool:
         return text
 
     def unit_text(self):
-        wanted = f'ExecStart={self.binary} gateway run'
+        t3 = self.name == 't3code'
+        wanted = f'ExecStart={self.binary} ' + ('__service-launcher' if t3 else 'gateway run')
         if self.unit.exists() and any(line.startswith(wanted) for line in self.unit.read_text().splitlines()):
             return self.unit.read_text()
-        return (f'[Unit]\nDescription={self.command} gateway\nAfter=network-online.target\n\n[Service]\nUser=farseed\n'
-                f'{wanted}\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n')
+        return (f'[Unit]\nDescription={self.command} {"server" if t3 else "gateway"}\nAfter=network-online.target\n\n[Service]\nUser=farseed\n'
+                f'{"Environment=T3CODE_HOST=127.0.0.1" + chr(10) if t3 else ""}{wanted}\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n')
 
     def place_binary(self, changed):
         if not os.access(self.binary, os.X_OK):
@@ -214,6 +216,7 @@ class Tool:
             put(self.config, FIRST_RUN[self.name], 'farseed', 0o600)
         if self.name == 'hermes':
             put(probe.HOME / '.hermes/hermes-agent/.hermes-bootstrap-complete', '', 'farseed', 0o644)
+            put(probe.HOME / '.local/bin/hermes-acp', '#!/bin/sh\n', 'farseed', 0o755)
 
     def repair(self):
         """Fix only what is broken, from the newest valid backup when the settings are."""

@@ -149,7 +149,7 @@ class Probe(unittest.TestCase):
         return code, ''.join(call.args[0] for call in out.write.call_args_list)
 
     def test_version_lines_name_each_tool(self):
-        for command in ('hermes', 'openclaw', 'claude', 'codex', 'agy'):
+        for command in ('hermes', 'openclaw', 'claude', 'codex', 'agy', 't3'):
             code, output = self.run_probe(f'/usr/local/bin/{command}', '--version')
             self.assertEqual(code, 0)
             self.assertRegex(output, rf'^{command} \d+\.\d+(\.\d+)? \(.+, offline lab probe\)\n$')
@@ -206,7 +206,7 @@ class Probe(unittest.TestCase):
         self.assertTrue((self.home / 'root/usr/bin/openclaw').exists())
 
     def test_lab_shell_scripts_parse(self):
-        for name in ('lab-control', 'systemctl', 'journalctl', 'df', 'gateway-run', 'gateway-check', 'distro-profile', 'packages', 'internet'):
+        for name in ('lab-control', 'systemctl', 'systemd-run', 'journalctl', 'df', 'gateway-run', 'gateway-check', 'distro-profile', 'packages', 'internet'):
             path = ROOT / 'scripts/dev-lab' / name
             shell = 'bash' if path.read_text().startswith('#!/bin/bash') else 'sh'
             result = subprocess.run([shell, '-n', str(path)], capture_output=True, text=True, timeout=5)

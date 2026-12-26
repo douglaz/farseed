@@ -40,8 +40,8 @@ CONTROL = '/usr/local/bin/lab-control'
 HOLD = f'exec 3<&0; (cat <&3 >/dev/null; kill 1) & exec 3<&- </dev/null {CONTROL} boot'
 FAULT_ACTIONS = ('break-config', 'break-service', 'break-binary', 'wipe-config', 'restore-check', 'status')
 FAULT_SERVICES = ('demo-harness', 'hermes', 'openclaw')
-BUNDLE = ('hermes', 'openclaw', 'claude-code', 'codex', 'antigravity')
-BUNDLE_COMMANDS = ('hermes', 'openclaw', 'claude', 'codex', 'agy')
+BUNDLE = ('hermes', 'openclaw', 'claude-code', 'codex', 'antigravity', 't3code')
+BUNDLE_COMMANDS = ('hermes', 'openclaw', 'claude', 'codex', 'agy', 't3')
 ORIGIN_OPTIONS = ('extra_page_origin', 'public_page_origin', 'public_provider_origin', 'public_relay_url')
 ED25519 = bytes.fromhex('0000000b7373682d6564323535313900000020')
 stop_signal = 0
@@ -383,7 +383,7 @@ def smoke_bundle(name, distro):
     for command in BUNDLE_COMMANDS:
         if docker('exec', name, 'sh', '-c', f'command -v {command}', check=False).returncode == 0:
             raise LabError(f'{command} exists before the install')
-    for service in ('hermes', 'openclaw'):
+    for service in ('hermes', 'openclaw', 't3code'):
         if docker('exec', name, 'systemctl', 'is-active', f'{service}.service', check=False).returncode != 3:
             raise LabError(f'{service}.service is active before the install')
     docker('exec', name, 'farseed-lab-install', *BUNDLE)
@@ -395,7 +395,7 @@ def smoke_bundle(name, distro):
         version = docker('exec', name, command, '--version').stdout
         if not re.fullmatch(rf'{command} [0-9]+\.[0-9]+(?:\.[0-9]+)? \(.+, offline lab probe\)\n', version):
             raise LabError(f'unexpected {command} --version output')
-    for service in ('hermes', 'openclaw'):
+    for service in ('hermes', 'openclaw', 't3code'):
         docker('exec', name, 'systemctl', 'enable', '--now', f'{service}.service')
         wait_for_service(name, service)
     print('PASS offline bundle probes installed, kept settings and passed their checks', flush=True)

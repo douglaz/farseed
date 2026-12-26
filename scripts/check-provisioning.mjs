@@ -142,13 +142,13 @@ const localJourney = customSizes || serving || Boolean(upgradeFrom || impaired) 
 const distroLab = devLab && process.env.TAU_DEV_LAB_BUNDLE === 'distros';
 const bundleLab = distroLab || (devLab && process.env.TAU_DEV_LAB_BUNDLE === '1');
 const bundleTools = {Hermes:['hermes','hermes'], OpenClaw:['openclaw','openclaw'], 'Claude Code':['claude-code','claude'],
-  Codex:['codex','codex'], Antigravity:['antigravity','agy']};
+  Codex:['codex','codex'], Antigravity:['antigravity','agy'], 'T3 Code':['t3code','t3']};
 const setupCommand = devLab ? 'systemctl enable --now demo-harness.service' : localJourney
   ? (await readFile(new URL('../tracer/testdata/reproduction-setup.sh', import.meta.url), 'utf8')).trimEnd() : 'true';
 const declaration = structuredClone(minimum);
 if (bundleLab) {
-  for (const name of ['hermes', 'openclaw']) declaration.services.push({name,scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
-  for (const port of [8787, 18789]) declaration.listeners.inbound.push({proto:'tcp',port,from:'none'});
+  for (const name of ['hermes', 'openclaw', 't3code']) declaration.services.push({name,scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
+  for (const port of [3773, 8787, 18789]) declaration.listeners.inbound.push({proto:'tcp',port,from:'none'});
 } else if (localJourney) {
   declaration.listeners.inbound.push({proto:'tcp',port:8080,from:'none'});
   declaration.services.push({name:devLab?'demo-harness':'fixture-service',scope:{kind:'system'},lifecycle:'enabled-survives-reboot'});
@@ -178,7 +178,7 @@ function bundleReply(goal, ran, exec, done, outcome) {
     return next(['systemctl status hermes.service', 'systemctl status openclaw.service', 'hermes --version', 'claude --version', 'df -Pk /']);
   }
   if (goal.startsWith('Review these tools')) return next(versions);
-  const services = chosen.filter(([id]) => ['hermes', 'openclaw'].includes(id)).map(([id]) => `systemctl enable --now ${id}.service`);
+  const services = chosen.filter(([id]) => ['hermes', 'openclaw', 't3code'].includes(id)).map(([id]) => `systemctl enable --now ${id}.service`);
   // The goal asks for each tool's own checks: without their results the page does not call the tools installed.
   const settings = ['hermes config check', 'openclaw config validate'].filter(check => chosen.some(([, command]) => check.startsWith(`${command} `)));
   return next([`farseed-lab-install ${chosen.map(([id]) => id).join(' ')}`, ...services, ...versions, ...settings]);

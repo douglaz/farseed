@@ -124,7 +124,7 @@ await withBundleLab('m10-restore', async lab => {
   await guard('home');
   const reach = `${target.split(':')[0]} · Via relay ${relayHost}`;
   const before = await cards();
-  assert.deepEqual(before.alpha, {health: 'Healthy', reach, tools: '5 AI tools verified · Hermes is the default assistant'});
+  assert.deepEqual(before.alpha, {health: 'Healthy', reach, tools: '6 AI tools verified · Hermes is the default assistant'});
   pass('a server behind the relay has its tools, and its open session ends from the button beside the reminder');
 
   // 2. The storage note names no browser.

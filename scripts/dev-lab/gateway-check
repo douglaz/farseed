@@ -9,4 +9,5 @@ binary=$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "/etc/systemd/system/$tool.servi
 case "$tool" in
     hermes) exec "$binary" config check > /dev/null ;;
     openclaw) exec "$binary" config validate > /dev/null ;;
+    t3code) exec "$binary" --version > /dev/null ;;
 esac

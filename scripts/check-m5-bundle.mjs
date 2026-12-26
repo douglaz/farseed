@@ -47,23 +47,41 @@ await withBundleLab('m5-bundle', async lab => {
   const installed = await page.evaluate(taskFor('machine-a', install));
   assert.equal(installed.verdict, delivered, installed.pause_reason);
   assert.equal(installed.requests, 0, 'the standard setup asks the AI for nothing');
-  for (const command of ['hermes', 'openclaw', 'claude', 'codex', 'agy']) {
+  for (const command of ['hermes', 'openclaw', 'claude', 'codex', 'agy', 't3']) {
     assert.match(inside(['su', '-', 'farseed', '-c', `${command} --version`]), /offline lab probe/);
   }
-  for (const service of ['hermes', 'openclaw']) assert.equal(inside(['systemctl', 'is-active', `${service}.service`]), 'active');
+  for (const service of ['hermes', 'openclaw', 't3code']) assert.equal(inside(['systemctl', 'is-active', `${service}.service`]), 'active');
   await page.screen('ready');
   const chips = await page.evaluate("[...document.querySelectorAll('#m4-verified-tools li')].map(li => li.textContent)");
-  assert.deepEqual(chips, ['Hermes', 'OpenClaw', 'Claude Code', 'Codex', 'Antigravity']);
+  assert.deepEqual(chips, ['Hermes', 'OpenClaw', 'Claude Code', 'Codex', 'Antigravity', 'T3 Code']);
   assert.equal(await page.evaluate("document.querySelector('#m4-verdict').textContent"), 'Installed and responding');
   assert.equal(await page.evaluate("document.querySelector('#m13-verdict-fold').checkVisibility()"), true);
   assert.equal(await page.evaluate("document.querySelector('#m13-verdict-details').textContent"), delivered);
   await lab.endSession(installed);
   await page.tap('#m4-open-server');
   await page.screen('machine-detail');
-  assert.deepEqual(await lab.toolPills(), {hermes: 'service', openclaw: 'service', 'claude-code': 'cli', codex: 'cli', antigravity: 'cli'});
+  assert.deepEqual(await lab.toolPills(), {hermes: 'service', openclaw: 'service', 'claude-code': 'cli', codex: 'cli', antigravity: 'cli', t3code: 'service'});
   await relay.next(line => relaySession(line, 'end', relayKeys.relay_pubkey, target, 'reverse'));
   assert.ok(!relay.lines.some(line => line.includes(' route=direct')));
   pass('the bundle installed over the reverse relay and machine-detail shows each tool verified by service or version check');
+
+  // T3 Code is connected with the link of the server; the page says so only after the server does.
+  const t3 = (state, what) => wait(`document.querySelector('#t3-server').dataset.state === '${state}'`, what, 120000);
+  await t3('off', 'The server did not say how T3 Code stands');
+  await page.tap('#t3-server [data-connect=link]');
+  await t3('waiting', 'The server gave no link');
+  const code = await page.evaluate("document.querySelector('#t3-server .connect-code').textContent");
+  assert.match(code, /^LABX-/);
+  assert.equal(await page.evaluate("document.querySelector('#t3-server [data-connect=open]').href"), `https://accounts.t3.codes/device?user_code=${code}`);
+  inside(['lab-control', 'approve-t3']);
+  await t3('connected', 'The approval was not noticed');
+  assert.equal(inside(['systemctl', 'is-active', 't3code.service']), 'active');
+  assert.notEqual(attempt('grep', '-rqs', code, '/run/farseed-t3', '/home/farseed').status, 0, 'the used code is gone from the server');
+  await page.screen('machine-detail');
+  await page.tap('#t3-server [data-connect=leave]');
+  await page.tap('#t3-server [data-connect=disconnect]');
+  await t3('off', 'T3 Code was not disconnected');
+  pass('T3 Code was connected by its link and code, noticed by the page, and disconnected again');
 
   for (const [fault, question] of [['break-config', /names an invalid model/], ['break-service', /hermes\.service is stopped/]]) {
     machine.fault(fault, 'hermes');

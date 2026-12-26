@@ -1,0 +1,19 @@
+#!/bin/bash
+# The lab's systemd-run: starts one named transient unit in the background, with its output appended
+# to the file its properties name. The lab's systemctl knows whether it still runs, and stops it.
+set -eu
+name=
+output=/dev/null
+while (($#)); do
+    case "$1" in
+        -q|--collect) shift ;;
+        -u) name=$2; shift 2 ;;
+        -p) case "$2" in StandardOutput=append:*) output=${2#*append:} ;; esac; shift 2 ;;
+        -*) echo "unsupported argument: $1" >&2; exit 1 ;;
+        *) break ;;
+    esac
+done
+[[ $name && $# != 0 ]] || { echo 'name a unit and its command' >&2; exit 1; }
+install -d -m 0755 /run/dev-lab/transient
+setsid "$@" < /dev/null >> "$output" 2>&1 3>&- &
+echo $! > "/run/dev-lab/transient/$name"

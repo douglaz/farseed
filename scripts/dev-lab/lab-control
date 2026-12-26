@@ -1,6 +1,6 @@
 #!/bin/bash
 # The lab's control: boot, key handoff and fault injection. Faults take an optional service or tool:
-# demo-harness (the default), hermes, openclaw, claude-code, codex or antigravity.
+# demo-harness (the default), hermes, openclaw, claude-code, codex, antigravity or t3code.
 set -euo pipefail
 home=/home/farseed
 PATH=$home/.local/bin:$PATH
@@ -16,6 +16,7 @@ case "$name" in
     openclaw) settings=("$home/.openclaw") ;;
     claude-code) command=claude service= settings=("$home/.claude" "$home/.claude.json") ;;
     codex) service= settings=("$home/.codex") ;;
+    t3code) command=t3 settings=("$home/.t3/userdata") ;;
     antigravity) command=agy service= settings=("$home/.antigravity" "$home/.config/Antigravity") ;;
     *) echo "unknown service or tool: $name" >&2; exit 2 ;;
 esac
@@ -48,7 +49,7 @@ case "${1:-}" in
         install -d -m 0700 /run/dev-lab
         install -d -m 0755 /run/sshd
         ssh-keygen -q -t ed25519 -N '' -f /run/dev-lab/host_key
-        for unit in demo-harness hermes openclaw; do runsv "/etc/sv/$unit" & done
+        for unit in demo-harness hermes openclaw t3code; do runsv "/etc/sv/$unit" & done
         exec /usr/sbin/sshd -D -e -f /etc/ssh/dev-lab.conf
         ;;
     install-key)
@@ -78,6 +79,7 @@ case "${1:-}" in
         ;;
     break-config)
         needs_service
+        [[ $name != t3code ]] || { echo 't3code starts without settings: use break-binary' >&2; exit 2; }
         broken
         must_stay_down
         ;;
@@ -91,13 +93,18 @@ case "${1:-}" in
         [[ -f /run/dev-lab/host_key ]] || { echo "wipe-config requires a running disposable lab" >&2; exit 2; }
         if [[ $service ]]; then systemctl stop "$service"; fi
         su farseed -c 'rm -rf -- "$@"' wipe-config "${settings[@]}"
-        if [[ $service ]]; then must_stay_down; fi
+        # T3 Code makes its settings anew, so its service would start again.
+        if [[ $service && $name != t3code ]]; then must_stay_down; fi
         ;;
     break-binary)
         [[ $name != demo-harness ]] || { echo 'demo-harness has no tool binary' >&2; exit 2; }
         binary=$(readlink -f "$(command -v "$command")") || { echo "$name is not installed" >&2; exit 1; }
         rm -- "$binary"
         if [[ $service ]]; then must_stay_down; fi
+        ;;
+    approve-t3 | deny-t3)
+        # What the person does on T3's own page with the link that waits.
+        su farseed -c 'cd ~/.t3 && [ -e link ] && echo "$1" > answer' answer "${1%-t3}"
         ;;
     restore-check)
         if [[ $name == demo-harness ]]; then

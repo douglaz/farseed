@@ -17,8 +17,8 @@ while (($#)); do
     esac
 done
 case "$unit" in
-    demo-harness.service|hermes.service|openclaw.service) ;;
-    *) echo 'specify demo-harness.service, hermes.service or openclaw.service' >&2; exit 1 ;;
+    demo-harness.service|hermes.service|openclaw.service|t3code.service) ;;
+    *) echo 'specify demo-harness.service, hermes.service, openclaw.service or t3code.service' >&2; exit 1 ;;
 esac
 [[ $lines =~ ^[0-9]+$ ]] || { echo "unsupported line count: $lines" >&2; exit 1; }
 if [[ $EUID != 0 ]]; then

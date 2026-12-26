@@ -28,7 +28,7 @@ const matrix = {
     [['break-config', 'openclaw'], ['break-service', 'hermes'], ['break-binary', 'claude-code']]]},
   arch: {manager: 'pacman', rounds: [
     [['break-config', 'hermes'], ['break-binary', 'openclaw']],
-    [['break-service', 'hermes'], ['break-binary', 'antigravity']]]},
+    [['break-service', 'hermes'], ['break-binary', 't3code']]]},
 };
 
 // Settings a user made before the bundle: values of their own, another port, and one required value
@@ -74,7 +74,7 @@ function checkInstall(machine, distro, {manager}) {
     assert.notEqual(attempt('sh', '-c', `command -v ${foreign}`).status, 0, `${foreign} on ${distro}`);
   }
   inside([manager, manager === 'pacman' ? '-Q' : '-s', 'curl', 'ca-certificates', 'git', 'nodejs']);
-  for (const command of ['hermes', 'claude', 'agy', 'openclaw', 'codex']) {
+  for (const command of ['hermes', 'claude', 'agy', 'openclaw', 'codex', 't3']) {
     assert.equal(inside(['su', '-', 'farseed', '-c', `readlink -f "$(command -v ${command})"`]), `${home}/.local/bin/${command}`);
   }
   assert.match(inside(['su', '-', 'farseed', '-c', 'echo "$PATH"']), /\/home\/farseed\/\.local\/bin/, 'the login shell finds ~/.local/bin');

@@ -13,6 +13,7 @@ case "$(basename "$0") ${1:-}" in
             https://deb.nodesource.com/setup_24.x) command=: ;;
             https://raw.githubusercontent.com/NousResearch/hermes-agent/*/install.sh) command="$install hermes" ;;
             https://claude.ai/install.sh) command="$install claude-code" ;;
+            https://t3.codes/install.sh) command="$install t3code" ;;
             https://antigravity.google/cli/install.sh) command="$install antigravity" ;;
             *) echo "curl: (6) the offline lab has no $1" >&2; exit 6 ;;
         esac

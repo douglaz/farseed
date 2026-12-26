@@ -373,10 +373,10 @@ await withBundleLab('m11-rollback', async lab => {
     assert.equal(saved.length, 1, `${name}: one restore point from before the install: ${saved}`);
     assert.match(saved[0], pointName);
     const {tools} = JSON.parse(machine.inside(['cat', `${points}/${saved[0]}/manifest.json`]));
-    assert.deepEqual(tools.map(tool => tool.id).sort(), ['antigravity', 'claude-code', 'codex', 'hermes', 'openclaw']);
+    assert.deepEqual(tools.map(tool => tool.id).sort(), ['antigravity', 'claude-code', 'codex', 'hermes', 'openclaw', 't3code']);
     before[name] = saved[0];
   }
-  pass('each install saved one verified restore point covering all five tools before it started');
+  pass('each install saved one verified restore point covering all six tools before it started');
 
   // 4. Manage tools saves a verified restore point first, with no model request.
   await openServer('alpha');

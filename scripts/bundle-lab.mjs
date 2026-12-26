@@ -476,7 +476,7 @@ function createLab(scratch, children, ownLabel, checkActive) {
     }
     await page.tap('#m2-continue');
     await page.screen('installing');
-    await saveGuidedPoint(page, machine, ['hermes', 'openclaw', 'claude-code', 'codex', 'antigravity']);
+    await saveGuidedPoint(page, machine, ['hermes', 'openclaw', 'claude-code', 'codex', 'antigravity', 't3code']);
   }
 
   // Starts work and approves the requirements card when it comes, until `settled` holds.

@@ -101,7 +101,7 @@ try {
   await tap('[name=bundle-tool][value=openclaw]');
   await enter('#m2-custom-goal', 'Keep the current service settings.');
   await tap('#m2-customize button[value=apply]');
-  assert.match(await evaluate("document.querySelector('#m4-bundle-summary').textContent"), /Hermes \(default\) \+ 3 more tools/);
+  assert.match(await evaluate("document.querySelector('#m4-bundle-summary').textContent"), /Hermes and T3 Code \(default\) \+ 3 more tools/);
   await tap('#m4-offer-cards button:not(:disabled)');
   await invoke(() => {
     const image = document.querySelector('#tau-provider-image');
@@ -147,10 +147,10 @@ try {
     if (document.body.dataset.screen === 'ai-credit') document.querySelector('#tau-credit-check').click();
   });
   await screen('installing');
-  assert.deepEqual(await saveGuidedPoint(page, 'machine-a'), ['hermes', 'claude-code', 'codex', 'antigravity'], 'setup keeps the tools of the order');
+  assert.deepEqual(await saveGuidedPoint(page, 'machine-a'), ['hermes', 'claude-code', 'codex', 'antigravity', 't3code'], 'setup keeps the tools of the order');
   assert.equal(await evaluate('goalStarts.length'), 0, 'saving the restore point starts no work');
   const goal = await evaluate("document.querySelector('#m2-goal-text').textContent");
-  assert.match(goal, /Hermes, Claude Code, Codex, Antigravity/);
+  assert.match(goal, /Hermes, Claude Code, Codex, Antigravity, T3 Code/);
   assert.match(goal, /Keep the current service settings/);
   assert.match(goal, /\b\d{8}T\d{6}Z-[0-9a-f]{8}\b/, 'the goal names the saved restore point');
   await tap('#m4-task-action button');
@@ -163,7 +163,7 @@ try {
   assert.match(await evaluate("reports.at(-1).tasks.find(task => task.machine === 'machine-a').verdict"), /^Delivered \(/);
   assert.equal(await evaluate("document.querySelector('#ready-title').textContent"), 'Review machine-a’s verification checks');
   assert.equal(await evaluate("document.querySelector('#m4-verdict').textContent"), 'These checks reported no result: hermes --version, ' +
-    'hermes config check, systemctl is-active hermes.service, claude --version, codex --version, agy --version.');
+    'hermes config check, systemctl is-active hermes.service, claude --version, codex --version, agy --version, t3 --version, systemctl is-active t3code.service.');
   assert.equal(await visible('#m13-verdict-fold'), false);
   await tap('#m4-open-server');
   await screen('machine-detail');

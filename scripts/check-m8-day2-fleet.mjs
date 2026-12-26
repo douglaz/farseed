@@ -67,7 +67,7 @@ await withBundleLab('m8-day2-fleet', async lab => {
         tools: card.querySelector('[data-server-tools]')?.textContent, work: card.querySelector('[data-server-work]')?.textContent}]))`);
   };
   const card = name => `#m2-home-machines [data-machine-name="${name}"]`;
-  const healthy = {health: 'Healthy', tools: '5 AI tools verified · Hermes is the default assistant'};
+  const healthy = {health: 'Healthy', tools: '6 AI tools verified · Hermes is the default assistant'};
   async function openServer(name) {
     await guard('home');
     await page.tap(card(name));
@@ -173,7 +173,7 @@ await withBundleLab('m8-day2-fleet', async lab => {
     await page.tap('#m4-back');
     await guard('machine-detail');
     assert.deepEqual(await lab.toolPills(), {...verified, hermes: ''}, 'the health check withdraws only Hermes');
-    tools = '4 AI tools verified · Hermes needs attention';
+    tools = '5 AI tools verified · Hermes needs attention';
   } else assert.equal(offered, 'Diagnose & fix problem', 'a stopped service offers its repair');
   await toHome();
   assert.deepEqual(await cards(), {...fleet, alpha: {health: 'Needs attention', reach: reach('alpha'), tools}}, 'only alpha needs attention');

@@ -21,12 +21,27 @@ for word in "$@"; do
         --now) now=true ;;
         --quiet) quiet=true ;;
         --) ;;
-        demo-harness|demo-harness.service|hermes|hermes.service|openclaw|openclaw.service) name=${word%.service} ;;
+        demo-harness|demo-harness.service|hermes|hermes.service|openclaw|openclaw.service|t3code|t3code.service) name=${word%.service} ;;
+        farseed-t3-link) transient=/run/dev-lab/transient/$word ;;
         *) echo "unsupported service argument: $word" >&2; exit 2 ;;
     esac
 done
+# A unit that the lab's systemd-run started.
+if [[ ${transient:-} ]]; then
+    group=$(cat "$transient" 2> /dev/null) || group=
+    case "$action" in
+        is-active) [[ $group ]] && kill -0 "$group" 2> /dev/null || exit 3 ;;
+        stop)
+            [[ $group ]] || exit 5
+            kill -- "-$group" 2> /dev/null || true
+            rm -f -- "$transient"
+            ;;
+        *) echo "unsupported service operation: $action" >&2; exit 2 ;;
+    esac
+    exit 0
+fi
 if [[ ! ${name:-} ]]; then
-    echo 'specify demo-harness.service, hermes.service or openclaw.service' >&2
+    echo 'specify demo-harness.service, hermes.service, openclaw.service or t3code.service' >&2
     exit 2
 fi
 unit=/etc/sv/$name

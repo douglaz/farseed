@@ -2,7 +2,7 @@
 """Offline stand-in for the Standard AI Bundle's command-line tools in the disposable lab.
 
 Installed by farseed-lab-install under each tool's command name, where the distribution puts it. It answers the recipes' version
-and health checks and runs the two gateways as long-lived services. It never reaches a network,
+and health checks and runs the two gateways and T3 Code's server as long-lived services. It never reaches a network,
 an account or a model: the lab costs 0 sat. Data lives under the lab login's home.
 """
 
@@ -10,7 +10,9 @@ import json
 import os
 from pathlib import Path
 import signal
+import secrets
 import socket
+import subprocess
 import sys
 import time
 import tomllib
@@ -22,6 +24,7 @@ TOOLS = {
     'claude': ('Claude Code', '2.0.14', HOME / '.claude.json'),
     'codex': ('Codex', '0.46.0', HOME / '.codex/config.toml'),
     'agy': ('Antigravity', '1.2.0', HOME / '.antigravity/settings.json'),
+    't3': ('T3 Code', '0.1.18', HOME / '.t3/userdata/settings.json'),
 }
 
 
@@ -84,6 +87,62 @@ def serve(command, path, words):
     return 0
 
 
+def t3_serve():
+    """T3 Code's server. It takes an approval up when it starts, as the real one does."""
+    base = HOME / '.t3'
+    (base / 'userdata').mkdir(mode=0o700, parents=True, exist_ok=True)
+    reachable = base / 'reachable'
+    reachable.unlink(missing_ok=True)
+    if (base / 'userdata/account').exists():
+        reachable.touch()
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    listener = socket.create_server((os.environ['T3CODE_HOST'], 3773))
+    while not stop:
+        time.sleep(0.2)
+    listener.close()
+    return 0
+
+
+def t3_connect(words):
+    """`connect status --json`, `connect link --headless` and `connect logout`, as T3 Code answers them."""
+    base = HOME / '.t3'
+    account, reachable, link, answer = base / 'userdata/account', base / 'reachable', base / 'link', base / 'answer'
+    if words == ['status', '--json']:
+        on = account.exists()
+        print(json.dumps({'desired': on, 'authenticated': on, 'linked': on, 'revoked': False,
+                          'reachability': {'status': 'reachable' if on and reachable.exists() else 'unreachable'}}, indent=2))
+        return 0
+    if words == ['logout']:
+        account.unlink(missing_ok=True)
+        reachable.unlink(missing_ok=True)
+        print('Signed out of T3 Connect.')
+        return 0
+    if words == ['link', '--headless']:
+        if input('Download the tunnel client? (y/N) ') != 'y':
+            return 1
+        answer.unlink(missing_ok=True)
+        code = f'LABX-{secrets.token_hex(2).upper()}'
+        link.touch()
+        print(f'Open https://accounts.t3.codes/device?user_code={code}\nCode: {code}', flush=True)
+        try:
+            for _ in range(600):
+                if answer.exists():
+                    if answer.read_text().strip() == 'approve':
+                        account.touch()
+                        print('Linked.')
+                        return 0
+                    print('Error: the request was denied.')
+                    return 1
+                time.sleep(1)
+            print('Error: the request timed out.')
+            return 1
+        finally:
+            link.unlink(missing_ok=True)
+    print(f't3 connect: the offline lab probe does not support: {words}', file=sys.stderr)
+    return 2
+
+
 def main(argv):
     command = Path(argv[0]).name
     if command not in TOOLS:
@@ -99,6 +158,15 @@ def main(argv):
         ok, why = config_ok(command, path)
         print(('ok: ' if ok else 'problem: ') + why)
         return 0 if ok else 1
+    if command == 't3' and words == ['__service-launcher']:
+        # The real launcher starts the server as a child, and that one holds the port.
+        child = subprocess.Popen([argv[0], 'serve'])
+        signal.signal(signal.SIGTERM, lambda *_: child.terminate())
+        return child.wait()
+    if command == 't3' and words == ['serve']:
+        return t3_serve()
+    if command == 't3' and words[:1] == ['connect']:
+        return t3_connect(words[1:])
     if command == 'openclaw' and words[:1] == ['config'] and words[1:2] in (['get'], ['set']) and len(words) > 2:
         return setting(words, path)
     if command in ('hermes', 'openclaw') and words[:2] == ['gateway', 'run'] and (len(words) == 2 or words[2] == '--listen'):
