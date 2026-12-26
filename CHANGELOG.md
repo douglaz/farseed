@@ -7,6 +7,14 @@ what an earlier 1.x build wrote.
 
 ### Added
 
+- T3 Code is a tool of the standard setup and the way to talk to the agents on a server, preselected
+  with Hermes. After the setup, **Connect T3 Code** shows a link and its code, notices the approval by
+  itself and says how to open T3 Code; it opens no port, and the server's page can disconnect it.
+  Hermes, Claude Code and Codex appear in T3 Code without configuration there, and Hermes gets an AI
+  key paid from the AI credit by one press and one approval. A server that is already set up gets
+  T3 Code from its page and is asked to approve only what is new. A vault that uses these holds
+  records in journal format 7, which earlier builds refuse unchanged (`docs/standard-setup.md`,
+  `docs/upgrade.md`).
 - The Standard AI Bundle is set up by fixed steps that Farseed carries, on Ubuntu, Debian and Arch
   Linux, with no AI and no AI credit. A failed step names itself and offers another try or bounded
   help from the AI, a tool the server cannot run is named on the result, and a setup an AI left

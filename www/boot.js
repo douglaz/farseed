@@ -1,7 +1,7 @@
 import {connectionProblem} from './ui/pairing.js';
 import {diagnose} from './ui/diagnostics.js';
 import {createWorkspace, creditInvoicePending, creditUsdPerSat, estimatedUsd, orderStepText, passStamp, readySizes, customSizeProblem} from './ui/workspace.js';
-import {awaitsDecision, checkedText, recipes, standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
+import {awaitsDecision, checkedText, recipes, givesHermesKey, standardSetup, unsupportedText, unsupportedTools} from './ui/recipes.js';
 import {createConversation} from './ui/voice.js';
 
 // Fixed publisher locator (CHN-19 amendment), supplied when the web bundle is built.
@@ -1174,7 +1174,7 @@ const knownPrograms = new Set([...wrapperPrograms, ...pathPrograms, ...wordProgr
   ...listed('awk bash chmod chown curl cut date df du echo export find free id install journalctl kill ln mktemp mysql node openssl pgrep printf ps python3 rm sed set sh sleep sort ss ssh stat tar tee test touch tr true umask uname unzip wc wget xargs')]);
 const knownWords = listed('install update upgrade remove list show status enable disable start stop restart reload daemon-reload is-active is-enabled config check validate set get run build gateway doctor');
 const knownNames = new Set([...shippedNames, ...listed('curl ca-certificates git nodejs npm archlinux-keyring')]);
-const knownFolders = listed('etc systemd system usr local bin sbin lib share var log tmp opt srv root .local .config .hermes .openclaw .claude .codex .antigravity');
+const knownFolders = listed('etc systemd system usr local bin sbin lib share var log tmp opt srv root .local .config .hermes .openclaw .claude .codex .antigravity .t3');
 // Options that take no value; the word after any other option is its value.
 const plainOptions = listed('-- -a -E -f -g -H -i -l -la -n -p -q -r -R -s -S -Su -Sy -Syu -v -y --global --needed --no-pager --noconfirm --now --quiet --system --user --yes');
 const knownPath = part => /^~?(?:\/|$)/.test(part)
@@ -1435,6 +1435,33 @@ const updateInferenceFacts = () => {
   }
 };
 for (const name of ['poc-endpoint', 'poc-model']) $(name).addEventListener('input', updateInferenceFacts);
+// What a setup runs, what it lets answer and where it connects to, in the approval card's words.
+const needText = (services, ports, outbound) => [
+  ...services.map(e => `runs the ${e.name} service${e.scope.kind === 'user' ? ` for user ${e.scope.account}` : ''}`),
+  ...ports.map(e => e.from === 'none' ? `${e.proto.toUpperCase()} port ${e.port} only from inside the machine` : `answers on ${e.proto.toUpperCase()} port ${e.port} ${e.from === 'any' ? 'for anyone' : 'for its peers (who can reach it is not checked)'}`),
+  ...(Array.isArray(outbound) ? outbound.map(e => `may connect out ${e.host === 'any' ? '' : `to ${e.host} `}on ${e.proto.toUpperCase()} port ${e.port}`) : []),
+];
+// What proposed requirements add to the approved ones, when they only grow: undefined shows them whole.
+const declarationAdditions = (approved, proposed) => {
+  const grown = (before, after) => {
+    if (JSON.stringify(before) === JSON.stringify(after)) return [];
+    if (!Array.isArray(before) || !Array.isArray(after)) return undefined;
+    const kept = before.map(entry => JSON.stringify(entry));
+    const now = after.map(entry => JSON.stringify(entry));
+    return kept.every(entry => now.includes(entry)) ? after.filter((_, index) => !kept.includes(now[index])) : undefined;
+  };
+  const parts = [[approved.services, proposed.services], [approved.listeners.inbound, proposed.listeners.inbound],
+    [approved.listeners.outbound, proposed.listeners.outbound]].map(([before, after]) => grown(before, after));
+  const rest = d => JSON.stringify({...d, services: null, listeners: {...d.listeners, inbound: null, outbound: null}});
+  return parts.every(Boolean) && rest(approved) === rest(proposed) ? parts : undefined;
+};
+const additionPreview = (parent, more, d) => {
+  const line = document.createElement('strong');
+  line.textContent = `What this adds: ${needText(...more).join('; ')}.`;
+  parent.append(line);
+  paragraph(parent, 'At handover, the page checks the promised services and TCP ports of the whole server. Outgoing connections are listed but not checked.');
+  rawDetails(parent, d, ['installation-candidate', parent.dataset.requirementsCard]);
+};
 const installationPreview = (parent, d) => {
   paragraph(parent, 'Installation preview. At handover, the page checks the promised services and TCP ports only.');
   const departures = document.createElement('strong');
@@ -1442,9 +1469,7 @@ const installationPreview = (parent, d) => {
   const services = Array.isArray(d.services) ? d.services : [];
   const keyKind = kind => kind === 'public' ? 'a public key' : `${kind} key material`;
   const additions = [
-    ...services.map(e => `runs the ${e.name} service${e.scope.kind === 'user' ? ` for user ${e.scope.account}` : ''}`),
-    ...extraPorts.map(e => e.from === 'none' ? `${e.proto.toUpperCase()} port ${e.port} only from inside the machine` : `answers on ${e.proto.toUpperCase()} port ${e.port} ${e.from === 'any' ? 'for anyone' : 'for its peers (who can reach it is not checked)'}`),
-    ...(Array.isArray(d.listeners.outbound) ? d.listeners.outbound.map(e => `may connect out ${e.host === 'any' ? '' : `to ${e.host} `}on ${e.proto.toUpperCase()} port ${e.port}`) : []),
+    ...needText(services, extraPorts, d.listeners.outbound),
     ...(d.key_material.spendable === true ? ['may hold keys that can spend money'] : []),
     ...(Array.isArray(d.key_material.permitted) ? d.key_material.permitted.map(e => `${keyKind(e.kind)} at ${e.where}`) : []),
     ...(Array.isArray(d.default_credentials) ? d.default_credentials.map(e => `changes the default password for ${e}`) : [])
@@ -1560,13 +1585,17 @@ const renderRequirementsCard = (session, store, previous) => {
   const sender = snapshotWorker();
   const approval = document.createElement('section');
   approval.dataset.requirementsCard = session.identity;
+  const approved = session.goal?.template === standardSetup && pending.proposal.kind === 'declaration'
+    ? (store.setup ?? []).find(row => row.entry?.machine === pending.proposal.machine)?.declaration : undefined;
+  const more = approved && declarationAdditions(approved, pending.proposal.declaration);
   if (session.goal?.template === standardSetup) {
     const need = document.createElement('strong');
-    need.textContent = 'This is what the standard setup needs.';
+    need.textContent = more ? 'This is what the new tools need beside what you approved before.' : 'This is what the standard setup needs.';
     approval.append(need);
-    paragraph(approval, 'You approve it once. Ports that were already open on this server are listed as they are now. On Arch Linux the server’s own packages may be brought up to date first.');
+    paragraph(approval, more ? 'What you approved for this server before stays as it is.' : 'You approve it once. Ports that were already open on this server are listed as they are now. On Arch Linux the server’s own packages may be brought up to date first.');
   } else paragraph(approval, `Approve intended requirements for ${pending.proposal.machine}. These are proposed requirements, not measured results.`);
-  if (pending.proposal.kind === 'declaration') installationPreview(approval, pending.proposal.declaration);
+  if (more) additionPreview(approval, more, pending.proposal.declaration);
+  else if (pending.proposal.kind === 'declaration') installationPreview(approval, pending.proposal.declaration);
   else paragraph(approval, 'Tighten this machine from single-purpose to multi-tenant. It must remain bound alone and cannot hold spendable or private tenant material.');
   for (const [decision, text] of [['approve', 'Approve these requirements'], ['reject', 'Reject these requirements']]) {
     const button = document.createElement('button');
@@ -2657,12 +2686,13 @@ const taskFix = (task, session, store, worker) => {
   } else if (failed || findings) {
     title(failed ? `${setup.step} did not work` : 'The final checks found a difference');
     if (failed && setup.detail) paragraph(section, `The server said: ${shortLine(setup.detail, 240)}`);
-    paragraph(section, `Trying again repeats only what is not done yet. ${session.no_ai ? 'This setup was started without an AI connection, so the AI cannot look at this step. For its help, end this session, turn on \u201cUse my own AI\u201d, then press \u201cFinish with the standard setup\u201d on this server\u2019s page. What is done stays.' : 'The AI would see this step\u2019s name and output, use at most 15 replies from your AI credit, and then Farseed\u2019s own steps go on.'}`);
+    const key = givesHermesKey(task);
+    paragraph(section, `Trying again repeats only what is not done yet. ${key ? 'Until it works, Hermes keeps the AI connection it had.' : session.no_ai ? 'This setup was started without an AI connection, so the AI cannot look at this step. For its help, end this session, turn on \u201cUse my own AI\u201d, then press \u201cFinish with the standard setup\u201d on this server\u2019s page. What is done stays.' : 'The AI would see this step\u2019s name and output, use at most 15 replies from your AI credit, and then Farseed\u2019s own steps go on.'}`);
     if (failed) add('Try again', () => send({action: 'resume'}), true);
     else add('Check again', () => send({action: 'resume'}), true);
     const help = () => send({action: 'fixed-help', revision: task.revision});
     // This session cannot use an AI, so no key and no credit is offered in it.
-    if (session.no_ai) add('End this session', () => worker.postMessage({task: {action: 'end-session', session: session.identity}}));
+    if (session.no_ai || key) add('End this session', () => worker.postMessage({task: {action: 'end-session', session: session.identity}}));
     else add('Let the AI look at it', () => {
       if (session.credit_backed && !store.credit?.can_start && !store.poc_configuration?.key_set) workspace.addCredit(task.machine, help);
       else help();
@@ -5603,6 +5633,9 @@ const workspace = createWorkspace({
   endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
   goOn: (task, session) => goOnFixed(task, session, worker),
   post: message => worker?.postMessage(message),
+  // Where a key that the credit pays works: the deployment's AI service, or the one entered for the credit.
+  aiDefaults: () => [deploymentFields, !taskDetailsStore?.poc_configuration?.key_set && {chat_endpoint: $('poc-endpoint').value, model: $('poc-model').value}]
+    .find(fields => fields?.chat_endpoint && fields.model),
 });
 // The deployment's public chat endpoint and model: what prepaid credit is configured with.
 let deploymentFields;
@@ -5709,6 +5742,10 @@ const start = ({quiet = false} = {}) => {
     }
     if (data.conversation) {
       if (worker === current) conversation.receive(data.conversation);
+      return;
+    }
+    if (data.connect) {
+      if (worker === current && data.connect.generation === current.generation) workspace.receiveConnect(data.connect);
       return;
     }
     if (data.restore_points) {

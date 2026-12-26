@@ -50,18 +50,17 @@ function recipeControls(mod) {
     task.read_plan.length > 0 && task.read_plan.length === task.verification?.length &&
     task.verification.every(item => item.observation?.value === true);
 
-  assert.deepEqual(defaultGuidedBundleIds, ['hermes'], 'the default mobile assistant is the only default pick');
-  assert.deepEqual(defaultGuidedBundleIds, recipes.filter(item => item.role === 'default mobile assistant').map(item => item.id));
+  assert.deepEqual(defaultGuidedBundleIds, ['hermes', 't3code'], 'an agent and the app to talk to it are the default picks');
   const options = guidedBundleOptions();
   assert.deepEqual(options.map(item => item.id), recipes.map(item => item.id));
   for (const recipe of recipes) {
     const option = options.find(item => item.id === recipe.id);
-    assert.equal(option.selected, recipe.id === 'hermes');
+    assert.equal(option.selected, defaultGuidedBundleIds.includes(recipe.id));
     assert.deepEqual(option.checks, recipe.checks);
     assert.deepEqual(option.preserve, recipe.preserve);
   }
   assert.deepEqual(guidedBundleSelection(['codex', 'hermes', 'claude-code']).map(item => item.id), ['hermes', 'claude-code', 'codex']);
-  assert.deepEqual(guidedBundleSelection([]).map(item => item.id), ['hermes']);
+  assert.deepEqual(guidedBundleSelection([]).map(item => item.id), defaultGuidedBundleIds);
 
   // The plan, the snapshot's credential scope and what a rollback does not reverse.
   const summary = guidedBundleSummary(['hermes', 'claude-code', 'codex']);
@@ -497,7 +496,7 @@ const pageControls = {
     check(screen() === 'installing', `the install opens the work screen, got ${screen()}`);
     check(visible(q('#guided-gate')), 'an untouched pick still opens the guided restore point step');
     const picked = qa('#guided-gate [data-guided-tool][aria-pressed="true"]').map(node => node.dataset.guidedTool);
-    check(picked.join() === 'hermes', `the default pick is the mobile assistant alone: ${picked}`);
+    check(picked.join() === 'hermes,t3code', `the default picks are Hermes and T3 Code: ${picked}`);
     check(!startButton(), 'Start stays hidden before the restore point is saved');
     check(q('#guided-save').disabled, 'Save waits for consent');
     // A rental handed off by its provider takes the same path.
@@ -657,7 +656,7 @@ const pageControls = {
     q('[data-guided-consent]').click();
     q('#guided-save').click();
     const preview = ask('preview');
-    check(preview.ask.want.tools.map(tool => tool.id).join() === 'hermes,claude-code', 'the snapshot covers the picks');
+    check(preview.ask.want.tools.map(tool => tool.id).join() === 'hermes,claude-code,t3code', 'the snapshot covers the picks');
     answer(preview, {approval: ['Saves a restore point.'], step: {kind: 'snapshot', name: fixtures.point.name, tools: preview.ask.want.tools}});
     check(q('#m11-approve-state').textContent.includes('API keys'), 'the confirmation repeats the credential scope');
     health();
@@ -1960,8 +1959,8 @@ const pageControls = {
     const started = startRequest();
     const at = ['Step 1 (Pre-change restore point):', 'Step 2 (Fixed steps):', 'Step 3 (Verify checks and services):']
       .map(text => started?.goal?.indexOf(text) ?? -1);
-    check(started?.machine === 'box-a' && started.template === 'standard-bundle@1' && JSON.stringify(started.options) === '{"hermes":true,"codex":true}' && at[0] > 0 && at[1] > at[0] && at[2] > at[1] &&
-      started.goal.includes(`Verified restore point ${point.name}`) && started.goal.includes('Hermes, Codex'),
+    check(started?.machine === 'box-a' && started.template === 'standard-bundle@1' && JSON.stringify(started.options) === '{"hermes":true,"codex":true,"t3code":true}' && at[0] > 0 && at[1] > at[0] && at[2] > at[1] &&
+      started.goal.includes(`Verified restore point ${point.name}`) && started.goal.includes('Hermes, Codex, T3 Code'),
       `Start posts the guided goal: ${String(started?.goal).slice(0, 300)}`);
     const live = {identity: 's-flow', session_state: 'active', bound_set: ['box-a'], goal: {text: started.goal}};
     const paused = task('flow', {start_session: 's-flow', status: 'paused', goal: started.goal, pause_reason: 'Waiting', completed: [], verification: []});
@@ -2058,7 +2057,7 @@ globalThis.runControl = async name => {
 // Mutations: each removes one guard and must make its control fail.
 // ---------------------------------------------------------------------------------------------
 const recipeMutations = {
-  'default-pick': ["item.role === 'default mobile assistant'", "item.id === 'openclaw'"],
+  'default-pick': ["['hermes', 't3code'];", "['openclaw'];"],
   'advisory-exception': ['for (const check of item.checks.filter(check => !item.advisory?.includes(check)))', 'for (const check of item.checks)'],
   'version-check': ['for (const check of item.checks.filter(', 'for (const check of item.checks.slice(1).filter('],
   'step-order': ['${step1}\\n${step2}\\n${step3}', '${step2}\\n${step1}\\n${step3}'],

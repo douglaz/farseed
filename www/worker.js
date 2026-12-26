@@ -8,6 +8,7 @@ import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
 import { poc_held, poc_devices, poc_pairing_keys, poc_trial } from './pkg/tau_web.js';
 import { conversation_turn } from './pkg/tau_web.js';
+import { poc_connect } from './pkg/tau_web.js';
 
 const unlockNow = performance.now.bind(performance);
 // Marks belong to one unlock request and are passed explicitly, so a request that interleaves
@@ -709,6 +710,19 @@ onmessage = async ({ data: envelope }) => {
     if (['repair', 'rotate', 'adopt', 'revoke', 'authorize'].includes(request.ask.kind) || result.devices?.settled === true) {
       await reportStore(await open(), generation);
     }
+    return;
+  }
+  if (data.connect) {
+    // T3 Code's connection on a saved server: a closed word, never a command. The answer may hold the
+    // link's code, so it goes to the page that asked and into no report.
+    const request = data.connect;
+    if (!exactMembers(request, ['machine', 'request', 'step']) ||
+        !Object.values(request).every(value => typeof value === 'string')) return;
+    const generation = publication_generation();
+    if (retirementRequested || !pageVisible) return;
+    const result = JSON.parse(await poc_connect(request.machine, request.step));
+    if (!retirementRequested && generation === publication_generation())
+      postMessage({connect: {...result, request: request.request, generation: generation.toString()}});
     return;
   }
   if (data.restore_points) {

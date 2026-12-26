@@ -461,7 +461,7 @@ function checkRecipes() {
   const check = (ok, label) => { if (!ok) throw Error(label); };
   const chosen = tools.filter(tool => tool.id !== 'openclaw');
   const bundle = goalText('bundle', chosen, 'Keep the current service settings.');
-  check(bundle.startsWith('Install and configure these selected tools on this machine: Hermes, Claude Code, Codex, Antigravity. Configure Hermes as the default mobile assistant.'), 'bundle goal prefix');
+  check(bundle.startsWith('Install and configure these selected tools on this machine: Hermes, Claude Code, Codex, Antigravity, T3 Code. Configure Hermes as the default mobile assistant.'), 'bundle goal prefix');
   check(bundle.endsWith('\n\nAdditional instructions: Keep the current service settings.'), 'additional instructions come last');
   for (const item of recipes) {
     const selected = chosen.some(tool => tool.id === item.id);
@@ -478,7 +478,7 @@ function checkRecipes() {
     check(goal.includes('Read /etc/os-release first') && distros.every(distro => goal.includes(`${distro.name} (${distro.hint}): prerequisites with ${distro.prereqs}`)),
       'changing goals carry every distribution profile');
   }
-  check(bundle.includes('hermes, claude, agy in the login user’s ~/.local/bin') && /daemon-reload/.test(bundle), 'PATH and unit wiring follow the selection');
+  check(bundle.includes('hermes, claude, agy, t3 in the login user’s ~/.local/bin') && /daemon-reload/.test(bundle), 'PATH and unit wiring follow the selection');
   check(bundle.includes('use absolute executable paths for non-login shells') && !bundle.includes('/usr/local/bin'), 'user-owned binaries stay off the system PATH');
   check(!bundle.includes('pacman --noconfirm -Sy') && bundle.includes('ask before a full pacman -Syu upgrade'), 'Arch avoids partial upgrades');
   check(bundle.includes('--prefix "$HOME/.local"') && bundle.includes('to npm install -g'), 'npm installs have a login-writable fallback');
@@ -517,17 +517,17 @@ function checkRecipes() {
   const healthy = task(true, [running('hermes', true), running('openclaw', true)],
     ['claude', 'codex', 'agy'].map(name => exec(`${name} --version`, 0, '1.2.3')));
   for (const [label, seen, want] of [
-    ['missing binary', findings(exec('sudo -H -u farseed /home/farseed/.local/bin/agy --version', 1, ''), exec('codex --version', 0, '1.2.3')), 'service service cli cli failed'],
-    ['failed config check', findings(exec('sudo -n -u farseed -H /home/farseed/.local/bin/hermes config check', 1, '')), 'failed service cli cli cli'],
-    ['inactive unit', findings(exec('systemctl is-active openclaw.service', 3, 'inactive')), 'service failed cli cli cli'],
-    ['missing binary behind a running service', task(false, [running('openclaw', true)], [exec('openclaw --version', 127, '')]), 'service failed cli cli cli'],
-    ['check repeated after its repair', findings(exec('hermes config check', 1, ''), exec('hermes config check', 0, 'ok')), 'service service cli cli cli'],
-    ['another command', findings(exec('sudo -u farseed -H sh -c "codex --version"', 1, '')), 'service service cli cli cli'],
+    ['missing binary', findings(exec('sudo -H -u farseed /home/farseed/.local/bin/agy --version', 1, ''), exec('codex --version', 0, '1.2.3')), 'service service cli cli failed -'],
+    ['failed config check', findings(exec('sudo -n -u farseed -H /home/farseed/.local/bin/hermes config check', 1, '')), 'failed service cli cli cli -'],
+    ['inactive unit', findings(exec('systemctl is-active openclaw.service', 3, 'inactive')), 'service failed cli cli cli -'],
+    ['missing binary behind a running service', task(false, [running('openclaw', true)], [exec('openclaw --version', 127, '')]), 'service failed cli cli cli -'],
+    ['check repeated after its repair', findings(exec('hermes config check', 1, ''), exec('hermes config check', 0, 'ok')), 'service service cli cli cli -'],
+    ['another command', findings(exec('sudo -u farseed -H sh -c "codex --version"', 1, '')), 'service service cli cli cli -'],
   ]) check(states([seen, healthy]) === want, `${label}: ${states([seen, healthy])}`);
-  check(states([]) === '- - - - -', 'no work proves nothing');
+  check(states([]) === '- - - - - -', 'no work proves nothing');
   const cannotRun = {standard_setup: {unsupported: [{id: 'codex'}]}};
-  check(states([findings(exec('codex --version', 127, '')), cannotRun]) === '- - - unsupported -', 'a tool the server cannot run has not failed later');
-  check(states([findings(exec('codex --version', 127, ''))]) === '- - - - -', 'a tool that was never installed has not failed');
+  check(states([findings(exec('codex --version', 127, '')), cannotRun]) === '- - - unsupported - -', 'a tool the server cannot run has not failed later');
+  check(states([findings(exec('codex --version', 127, ''))]) === '- - - - - -', 'a tool that was never installed has not failed');
   return 'passed';
 }
 const directory = await mkdtemp(join(tmpdir(), 'quietprog-card-'));

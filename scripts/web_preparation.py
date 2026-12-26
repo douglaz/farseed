@@ -117,7 +117,7 @@ def copy_assets(source, stage):
         shutil.copyfile(path, destination)
     for name in ("index.html", "boot.js", "worker.js", "styles.css", "app.webmanifest", "icon.svg", "apple-touch-icon.png",
                  "ui/workspace.js",
-                 "ui/goals.js", "ui/pairing.js", "ui/recipes.js", "ui/voice.js", "ui/diagnostics.js"):
+                 "ui/goals.js", "ui/pairing.js", "ui/recipes.js", "ui/connect.js", "ui/voice.js", "ui/diagnostics.js"):
         if not (stage / name).is_file():
             raise ValueError(f"missing required web asset: {name}")
 

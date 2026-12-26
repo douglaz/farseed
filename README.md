@@ -7,6 +7,8 @@ Host the app and use a [paid relay for renting](docs/paid-relay.md) or run your 
 - Pair a server you already have with one shell command and check its health without inference.
 - Install the standard bundle or tools you choose, diagnose problems, and keep restore points
   for changes made through **Manage tools**.
+- Talk to Hermes, Claude Code and Codex on your server in [T3 Code](docs/standard-setup.md) on your
+  phone, with no SSH, no terminal and no open port.
 - Use your own HTTPS chat completions endpoint and key, or buy prepaid inference credit.
 - Try renting a server with Lightning in preview.
 

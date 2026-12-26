@@ -99,7 +99,7 @@ scripts/dev-lab.sh fault CONTAINER break-binary codex
 scripts/dev-lab.sh fault CONTAINER wipe-config hermes
 ```
 
-A fault applies to the demo service unless you name `hermes` or `openclaw`. `break-binary` removes the command of any bundle tool and `wipe-config` removes its settings, and `restore-check` and `status` also take any of them.
+A fault applies to the demo service unless you name `hermes`, `openclaw` or `t3code`. `break-binary` removes the command of any bundle tool and `wipe-config` removes its settings, and `restore-check` and `status` also take any of them.
 
 Inside the lab, `farseed-lab-install TOOL...` stands in for the official installers. It keeps user settings, copies an existing file to `FILE.bak-YYYYMMDDTHHMMSSZ` before changing it, and rolls back an update that fails its check. `--repair` fixes only what is broken, from the newest valid backup. `--backup` copies every tool's settings to a new `~/.farseed/backups/YYYYMMDDTHHMMSSZ` that only the login user can read, `--backups` lists them, and `--restore NAME` (or `latest`) puts them back. A restore first copies the settings it replaces to `YYYYMMDDTHHMMSSZ-before-restore` and rolls a tool back if its check fails.
 

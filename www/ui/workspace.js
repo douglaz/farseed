@@ -1,5 +1,6 @@
+import {createConnect} from './connect.js';
 import {actions, goalAction, goalText, tools} from './goals.js';
-import {awaitsDecision, checkedText, defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, standardSetup, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
+import {awaitsDecision, checkedText, defaultGuidedBundleIds, guidedBundleGoal, guidedBundleOptions, guidedBundleSelection, guidedBundleSummary, guidedGoalMode, guidedGoalPoint, guidedGoalTools, guidedStepStates, hermesKeyGoal, hermesKeyOption, isGuidedGoal, journaledRollback, latestBackup, newSnapshot, provenTools, recipes, restoreTools, rollbackAssessment, rollbackScopeText, rollbackState, snapshotConsent, standardOptions, standardSetup, taskVerification, toolStates, unsupportedText, unsupportedTools, validBackupStamp} from './recipes.js';
 import {checkCommand, connectionProblem, pairCommand, pairScriptPin, parsePairingCode, readPairingCode, validRelayUrl} from './pairing.js';
 import {detailsText, diagnose, diskCheck, parseDiagCode} from './diagnostics.js';
 
@@ -97,6 +98,7 @@ const refreshEvery = 60 * 1000;
 const services = [
   {unit: 'hermes', tool: 'hermes', name: 'Hermes'},
   {unit: 'openclaw', tool: 'openclaw', name: 'OpenClaw'},
+  {unit: 't3code', tool: 't3code', name: 'T3 Code'},
   {unit: 'demo-harness', name: 'Demo service'},
 ];
 
@@ -372,7 +374,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, endSession, goOn, post}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, endSession, goOn, post, aiDefaults}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -726,6 +728,21 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (view === 'pair-confirm' && next !== view && trial?.status === 'testing') trial = undefined;
     view = next;
     refresh();
+  }
+
+  function startWork(name) {
+    const {session, tasks} = work(name);
+    startAttempt = {machine: name, previous: new Set([session?.identity, ...tasks.map(task => task.start_session)])};
+    machine = name;
+    // The next report updates the screen without rebuilding the start inputs mid-submit.
+    view = 'installing';
+  }
+  function addCredit(name, goOn) {
+    if (!ready || name !== machine) return;
+    creditWait = {goOn};
+    topUp = true;
+    topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
+    go('ai-credit');
   }
 
   function setGoal(action) {
@@ -1275,6 +1292,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
         pointRequests.clear();
         pointResults.clear();
         guidedSelections.clear();
+        t3link.clear();
+        keyFor = undefined;
+        for (const slot of Object.values(connectSlots).flat().map(id)) clearSlot(slot);
         viewMissing.clear();
         untold.clear();
         for (const card of [rollbackCard, guidedCard, guidedGate, workRollbackCard, readyRollbackCard]) {
@@ -1404,6 +1424,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       view = 'installing';
     }
     advanceFinish();
+    endKeyWork();
+    // A question for T3 Code or a key for Hermes that waited for a session to end goes on.
+    if (ready) t3link.pump();
+    advanceKey();
     if (view === 'installing' && workOutcome(machine).task?.verdict?.startsWith('Delivered (')) {
       view = 'ready';
     }
@@ -1456,8 +1480,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       id('m4-bundle-summary').textContent = `“${chatRequest.length > 140 ? chatRequest.slice(0, 139) + '…' : chatRequest}” You can edit it once the server is ready.`;
       return;
     }
-    id('m4-bundle-summary').textContent = selected[0]?.id === 'hermes'
-      ? ['Hermes (default)', selected.length > 1 && `${selected.length - 1} more tools`].filter(Boolean).join(' + ')
+    // The default tools by name, and how many more; any other choice by its names.
+    const more = selected.length - defaultGuidedBundleIds.length;
+    id('m4-bundle-summary').textContent = more > 1 && defaultGuidedBundleIds.every(tool => selected.some(item => item.id === tool))
+      ? `Hermes and T3 Code (default) + ${more} more tools`
       : selected.map(tool => tool.name).join(', ');
   }
 
@@ -1473,13 +1499,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     Object.entries(known(name).tools).filter(([, how]) => how === 'service').map(([tool]) => tool));
   const checking = name => healthQueue.includes(name) || [...healthRequests.values()].some(item => item.machine === name && !item.unit);
   const readable = name => ready && !waiting() && target(name) && !work(name).session &&
-    !removed(name);
+    !removed(name) && keyFor?.machine !== name;
   const due = name => {
     const age = Date.now() - (known(name).health?.checked_utc ?? 0) * 1000;
     return age >= refreshEvery || age < -60000;
   };
   // A read of either kind that is on its way to this server.
-  const reading = name => [...healthRequests.values()].some(item => item.machine === name);
+  const reading = name => t3link.open(name) || [...healthRequests.values()].some(item => item.machine === name);
   // When each server was last read without a tap: a read that fails is not asked again at once.
   const attempted = new Map();
   function ask(name, unit) {
@@ -1506,6 +1532,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (next >= 0) ask(healthQueue.splice(next, 1)[0]);
     pumpPoints();
     pumpDevices();
+    t3link.pump();
+    advanceKey();
   }
   const autoCheck = names => checkHealth(names.filter(name => Math.abs(Date.now() - (attempted.get(name) ?? 0)) >= 15000));
   function checkHealth(names) {
@@ -1555,6 +1583,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (navigator.onLine) autoCheck(view === 'machine-detail' && due(machine) ? [machine] : []);
     else pumpHealth();
     tickPoints();
+    t3link.tick(['machine-detail', 'ready'].includes(view) ? machine : undefined);
+    advanceKey();
     if (finishing) return refresh();
     if (['home', 'ai-chat', 'machine-detail', 'installing', 'ready'].includes(view)) render();
   }
@@ -1577,6 +1607,135 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   // A server takes one fixed session at a time, so a step that signs in waits for a health read
   // on its server, or on any server when it goes to all of them, and holds health reads off.
   const signsIn = kind => ['keys', 'rotate', 'repair', 'authorize', 'revoke'].includes(kind);
+  // T3 Code's connection, and the AI key for Hermes: the steps between a finished setup and an answer.
+  const connectSlots = {ready: ['t3-ready', 'hermes-key-ready'], 'machine-detail': ['t3-server', 'hermes-key-server']};
+  const finished = task => Boolean(task?.verdict) || ['complete', 'abandoned'].includes(task?.status);
+  const t3link = createConnect({
+    post: message => post?.(message),
+    refresh: () => { pumpHealth(); render(); },
+    session: name => work(name).session?.identity,
+    endSession: identity => endSession(identity),
+    busy: name => !target(name) || waiting() || keyFor?.machine === name || stepOpen(name) || [...healthRequests.values()].some(item => item.machine === name),
+  });
+  function clearSlot(slot) {
+    slot.hidden = true;
+    slot.replaceChildren();
+    delete slot.dataset.shown;
+  }
+  const works = (name, tool) => states(name).some(item => item.id === tool && item.how === 'service');
+  // Draws both cards of a screen and returns the control that connects or opens T3 Code. `sound` is
+  // false while the screen names a problem that comes first.
+  function renderConnect(screen, server, session, task, sound = true) {
+    const [t3, key] = connectSlots[screen].map(id);
+    const shown = Boolean(server && sound && !server.control_center_started);
+    const unfinished = session && !finished(task) ? 'Wait until the open work on this server has ended.' : undefined;
+    let next;
+    if (shown && works(machine, 't3code')) {
+      t3.hidden = false;
+      next = t3link.render(t3, machine, unfinished);
+    } else if (shown && screen === 'machine-detail' && provenIds(machine).length && !session) renderAddT3(t3);
+    else clearSlot(t3);
+    if (shown && works(machine, 'hermes')) renderHermesKey(key, server, session, unfinished);
+    else clearSlot(key);
+    return next;
+  }
+  // A server that was set up before T3 Code was a tool gets it by a setup of its own.
+  function renderAddT3(slot) {
+    const able = !cannotRun(machine, 't3code');
+    const shown = JSON.stringify([machine, able, readable(machine)]);
+    slot.hidden = false;
+    if (slot.dataset.shown === shown) return;
+    slot.dataset.shown = shown;
+    slot.replaceChildren();
+    appendText(slot, 'h2', 'Talk to your agents in T3 Code');
+    if (!able) {
+      appendText(slot, 'p', 'T3 Code is not supported on this server.');
+      return;
+    }
+    appendText(slot, 'p', 'T3 Code is an app for your phone and computer. Farseed can add it to this server with its fixed steps, without AI credit. What already works stays, a restore point is saved first, and you approve what is new.');
+    const add = appendText(slot, 'button', 'Add T3 Code');
+    add.type = 'button';
+    add.dataset.addT3 = '';
+    add.disabled = !readable(machine);
+    add.addEventListener('click', () => {
+      if (!readable(machine)) return;
+      startAttempt = undefined;
+      draft = guidedDraft(machine, 'bundle', ['t3code']);
+      prepareWork();
+    });
+  }
+  function renderHermesKey(slot, server, session, unfinished) {
+    const given = Boolean(server.application_inference_keys?.some(key => key.application === 'Hermes'));
+    const credit = report.credit;
+    const unread = Boolean(credit?.account) && credit.balance === null && !report.credit_error;
+    const model = aiDefaults?.()?.model;
+    const starting = keyFor?.machine === machine;
+    const shown = JSON.stringify([machine, given, credit?.can_start, unread, model, starting, server.ai_key_refusal, server.ai_key_limit_usd, session?.identity, unfinished]);
+    slot.hidden = false;
+    if (slot.dataset.shown === shown) return;
+    slot.dataset.shown = shown;
+    slot.replaceChildren();
+    appendText(slot, 'h2', given ? 'Hermes has an AI key' : 'Give Hermes an AI key');
+    const again = works(machine, 't3code') ? ' T3 Code on this server starts again once for a new key.' : '';
+    if (given) appendText(slot, 'p', 'Your AI credit pays for what Hermes uses, up to the monthly limit you approved. A new key would take the place of the one Hermes uses now.' + again);
+    else {
+      appendText(slot, 'p', `Hermes needs an AI connection before it can answer. Farseed can make a key for it that your AI credit pays: at most ${server.ai_key_limit_usd} USD a month, and you approve it first. No AI chat is needed.`);
+      appendText(slot, 'p', `${model ? `Hermes then uses the AI model ${model}. ` : ''}If you already connected Hermes to an AI yourself, the key takes that connection’s place.${again}`).className = 'hint';
+    }
+    const refusal = server.ai_key_refusal ?? unfinished ?? (model ? undefined : 'This Farseed page offers no AI credit, so it cannot make a key.');
+    if (refusal) {
+      appendText(slot, 'p', refusal);
+      return;
+    }
+    if (starting) {
+      appendText(slot, 'p', session ? 'Ending the finished work session…' : 'Starting…').setAttribute('role', 'status');
+      return;
+    }
+    if (unread) appendText(slot, 'p', 'Reading your AI credit…').className = 'hint';
+    else if (!credit?.can_start) appendText(slot, 'p', 'This needs AI credit, and there is none left to use.');
+    const button = appendText(slot, 'button', credit?.can_start || unread ? given ? 'Make a new key' : 'Give Hermes an AI key' : 'Add AI credit');
+    button.type = 'button';
+    button.dataset.hermesKey = '';
+    button.disabled = unread;
+    button.addEventListener('click', () => {
+      button.disabled = true;
+      if (report.credit?.can_start) giveHermesKey(machine);
+      else addCredit(machine, () => giveHermesKey(machine));
+    });
+  }
+  // The server whose Hermes gets a key, until its finished session has ended and the work can start.
+  let keyFor;
+  function giveHermesKey(name) {
+    const {session, task} = work(name);
+    if (session && !finished(task)) return;
+    keyFor = {machine: name, report};
+    if (session) endSession(session.identity);
+    advanceKey();
+    refresh();
+  }
+  function advanceKey() {
+    if (!keyFor) return;
+    const name = keyFor.machine;
+    if (work(name).session) {
+      if (report !== keyFor.report && report.error) keyFor = undefined;
+      return;
+    }
+    if (!ready || !target(name) || waiting() || reading(name) || stepOpen(name)) return;
+    keyFor = undefined;
+    const {chat_endpoint: endpoint, model} = aiDefaults();
+    startWork(name);
+    post?.({credit_request: {action: 'start', machine: name, goal: hermesKeyGoal, document_source: null,
+      template: standardSetup, options: {[hermesKeyOption]: true}, endpoint, model}});
+  }
+  // The key's work holds nothing open once it is done or declined, so its session ends by itself.
+  let endedKeyWork;
+  function endKeyWork() {
+    const {session, task} = work(machine);
+    if (task?.goal !== hermesKeyGoal || !finished(task)) return;
+    if (view === 'installing' && task.status === 'abandoned') showServer(machine);
+    if (session && endedKeyWork !== session.identity) endSession(endedKeyWork = session.identity);
+  }
+
   const deviceStep = name => [...deviceRequests.values()].some(item => !item.held && signsIn(item.kind) && (!item.machine || item.machine === name));
   function pumpDevices() {
     for (const [request, item] of deviceRequests) {
@@ -1930,6 +2089,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     pointRequests.clear();
     deviceRequests.clear();
     healthRequests.clear();
+    t3link.workerChanged();
+    keyFor = undefined;
     // The new worker's reports say how far a setup being finished came; the person goes on from there.
     finishing = undefined;
     if (draft?.finish) draft.finish = false;
@@ -2402,30 +2563,44 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       pill(appendText(row, 'span', ''), text, tone);
     }
     renderToolNotes('m2-tool-notes', server, states(machine).filter(tool => ['service', 'cli'].includes(tool.how)));
-    if (initial || session || left) return resume;
-    if (maintenance) return needsRepair ? repair : health;
+    const next = renderConnect('machine-detail', server, session, task);
+    if (initial || left || (session && !finished(task))) return resume;
+    if (needsRepair && maintenance) return repair;
+    return next ?? (session ? resume : maintenance ? health : undefined);
   }
 
   // For each tool that works: what it is, what it still needs, and how to start using it.
   function renderToolNotes(name, server, found) {
     const slot = id(name);
+    if (!server || !found.length) return clearSlot(slot);
+    slot.hidden = false;
+    const listed = recipes.filter(item => found.some(({id}) => id === item.id));
+    const t3 = listed.find(tool => tool.id === 't3code');
+    // Drawn again only for other tools, so that the open fold stays open.
+    const shown = JSON.stringify([machine, server.user, listed.map(tool => tool.id), rented(machine)]);
+    if (slot.dataset.shown === shown) return;
+    slot.dataset.shown = shown;
     slot.replaceChildren();
-    slot.hidden = !server || !found.length;
-    if (slot.hidden) return;
     appendText(slot, 'h3', 'How to start using them');
-    for (const tool of recipes.filter(item => found.some(({id}) => id === item.id))) {
+    if (t3) appendText(slot, 'p', 'You talk to them in T3 Code. Connect it to this server once, sign in to the T3 app or app.t3.codes with the same T3 account, then start a thread and choose an agent.');
+    for (const tool of t3 ? [t3, ...listed.filter(tool => tool !== t3)] : listed) {
       const note = appendText(slot, 'p', '');
       note.dataset.toolNote = tool.id;
       appendText(note, 'strong', tool.name);
-      const [connect, purpose, open] = tool.start;
-      note.append(`: ${tool.use}`);
-      const how = appendText(slot, 'p', 'Type ');
-      appendText(how, 'code', connect);
+      note.append(`: ${tool.use}${t3 && tool.inT3 ? ` ${tool.inT3}` : ''}`);
+    }
+    const typed = listed.filter(tool => tool.start);
+    if (!typed.length) return;
+    const fold = appendText(slot, 'details', '');
+    appendText(fold, 'summary', 'If you have a terminal on this server');
+    for (const {name: title, start: [command, purpose, open]} of typed) {
+      const how = appendText(fold, 'p', `${title}: type `);
+      appendText(how, 'code', command);
       how.append(` ${purpose}, then `);
       appendText(how, 'code', open);
-      how.append(` to open it.${tool.ask ? ` ${tool.ask}` : ''}`);
+      how.append(' to open it.');
     }
-    appendText(slot, 'p', `The commands are typed in a terminal on this server${server.user ? `, signed in as ${server.user}` : ''}. Farseed has no terminal of its own, and it never asks for these sign-ins or keys.${
+    appendText(fold, 'p', `The commands are typed in a terminal on this server${server.user ? `, signed in as ${server.user}` : ''}. Farseed has no terminal of its own, and it never asks for these sign-ins or keys.${
       rented(machine) ? ' This server lets in only the devices you added to Farseed; there is no button yet that lets another computer in.' : ''}`).className = 'hint';
   }
 
@@ -2471,6 +2646,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     appendText(box, 'p', summary.restorePointSummary).dataset.guidedRestore = '';
     appendText(box, 'p', summary.snapshotDisclosure).dataset.guidedDisclosure = '';
     appendText(box, 'p', summary.approvalSummary).dataset.guidedApproval = '';
+    if (summary.connectionSummary) appendText(box, 'p', summary.connectionSummary).dataset.guidedConnection = '';
     const steps = appendText(box, 'ol', '');
     steps.className = 'guided-steps';
     for (const line of summary.steps) appendText(steps, 'li', line);
@@ -2503,10 +2679,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const header = appendText(guidedCard, 'div', '');
     header.className = 'guided-header';
     appendText(header, 'h2', 'Guided Standard AI Bundle');
-    pill(appendText(header, 'span', ''), initial ? 'Zero-to-Hermes' : 'Add or upgrade', initial ? 'ok' : 'rec');
+    pill(appendText(header, 'span', ''), initial ? 'New server' : 'Add or upgrade', initial ? 'ok' : 'rec');
     appendText(guidedCard, 'p', initial
-      ? 'Hermes is selected by default. Tap any optional tool to include it, then tap Install the Standard AI Bundle.'
-      : 'Hermes is selected by default. Tap any optional tool to include it.').className = 'hint';
+      ? 'Hermes and T3 Code are selected by default. Tap a tool to include it or leave it out, then tap Install the Standard AI Bundle.'
+      : 'Hermes and T3 Code are selected by default. Tap a tool to include it or leave it out.').className = 'hint';
     renderPicks(guidedCard, selection.ids);
     renderGuidedSummary(guidedCard, summary).id = 'guided-summary';
     renderGuidedNotice(guidedCard, selection.notice);
@@ -3042,7 +3218,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const left = draftHere && !session ? undefined : unfinishedSetup();
     const doing = finishStep();
     const standard = session?.goal?.template === standardSetup;
-    id('installing-title').textContent = doing ? 'Finishing the setup' : left ? 'This setup is not finished'
+    const keyWork = [session?.goal?.text, latest?.goal].includes(hermesKeyGoal);
+    id('installing-title').textContent = keyWork ? awaitsDecision(latest, session) ? 'Your approval is needed' : 'Giving Hermes an AI key' : doing ? 'Finishing the setup' : left ? 'This setup is not finished'
       : standard && awaitsDecision(latest, session) ? 'Your approval is needed' : draftHere?.finish && guidedPending() ? 'Save a restore point first' : ({
       repair: 'Diagnose & repair', health: 'Check server health', manage: 'Manage tools',
       backup: 'Back up settings', restore: 'Restore settings',
@@ -3061,7 +3238,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     id('m2-goal-text').textContent = typeof goal === 'string' ? goal : '';
     const rows = id('m2-progress').children;
     restoreProgressRow.hidden = !stepInfo.showRestore;
-    rows[2].firstChild.textContent = ({repair: 'Repair ', manage: 'Upgrade ', backup: 'Back up ', restore: 'Restore '})[action] ?? 'Install ';
+    rows[2].firstChild.textContent = ({repair: 'Repair ', manage: 'Upgrade ', backup: 'Back up ', restore: 'Restore '})[action] ?? (keyWork ? 'Give Hermes the key ' : 'Install ');
     pill(rows[0].lastElementChild, ...stepInfo.connect);
     pill(rows[1].lastElementChild, ...stepInfo.restorePoint);
     pill(rows[2].lastElementChild, ...stepInfo.apply);
@@ -3078,13 +3255,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
               ? (verification.kind === 'unavailable' ? 'This run’s check results are not recorded, so its tools are not confirmed.'
                 : `The run finished with findings (${latest.verdict}).`)
               : undefined);
-    id('ready-title').textContent = finding ? `Review ${machine}’s settings checks`
+    id('ready-title').textContent = keyWork && !issue ? 'Hermes can answer now' : finding ? `Review ${machine}’s settings checks`
       : issue ? `Review ${machine}’s verification checks`
       : ({
         health: `${machine} passed its health check`, backup: `${machine} settings are backed up`, restore: `${machine} settings are restored`,
       })[action] ?? `${machine} is ready!`;
     // A passed verification in plain words; the verifier's own verdict stays in the fold.
-    const plain = passed ? (['health', 'backup', 'restore', 'repair'].includes(action) ? 'Checked and responding' : 'Installed and responding') : undefined;
+    const plain = passed ? (keyWork || ['health', 'backup', 'restore', 'repair'].includes(action) ? 'Checked and responding' : 'Installed and responding') : undefined;
     pill(id('m4-verdict'), issue ?? plain ?? latest?.verdict ?? '', issue || !passed ? 'warn' : 'ok');
     id('m13-verdict-fold').hidden = !plain;
     id('m13-verdict-details').textContent = plain ? latest.verdict : '';
@@ -3104,6 +3281,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       }
     }
     renderRollbackSlot(readyRollbackCard, view === 'ready' ? server : undefined, session, latest);
+    // Connecting T3 Code is the next step after a setup; without it, the server's page is.
+    const openServer = id('m4-open-server');
+    const next = view === 'ready' ? renderConnect('ready', server, session, latest, passed && !issue) : undefined;
+    openServer.classList.toggle('primary', !next);
+    openServer.parentElement.classList.toggle('sticky-cta', !next);
+    readyAction = next;
     const controls = id('m2-task-controls');
     const parent = view === 'machine-detail' ? id('m4-dashboard-logs') : id('m4-work-slot');
     if (controls.parentElement !== parent) parent.append(controls);
@@ -3120,6 +3303,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     }
   }
 
+  let readyAction;
   function installingAction() {
     for (const fallback of document.querySelectorAll('[data-bind]')) {
       fallback.toggleAttribute('data-m4-superseded', Boolean(target(fallback.dataset.bind)));
@@ -3351,7 +3535,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     }
     renderCreditState(screen);
     if (ready && !purchase().phase && orderStepText[screen]) tau('step-machine-status').textContent = orderStepText[screen];
-    renderAction(screen === 'installing' ? installingAction() : dashboardAction);
+    renderAction(screen === 'installing' ? installingAction() : screen === 'ready' ? readyAction : dashboardAction);
     if (ready) updateOffers();
     id('m2-connection-summary').textContent = ready && pairValue('host') ? `${pairValue('user')}@${pairValue('host')}:${pairValue('port')}` : '';
     id('m13-connection-pin').textContent = ready ? pairValue('pin') : '';
@@ -3378,7 +3562,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     finishStep: () => finishStep() && `${machine}: ${finishStep()}`,
     superseded: task => superseded(task.machine, task.start_session),
     // Whether a task is a bundle setup that stopped and that the standard setup can finish.
-    unfinished: task => unfinishedSetup(task.machine)?.task === task, receiveHealth, receivePoints, receiveDevices, workerChanged, tick: tickHealth,
+    unfinished: task => unfinishedSetup(task.machine)?.task === task, receiveHealth, receivePoints, receiveDevices,
+    receiveConnect: data => { if (ready) t3link.receive(data); }, workerChanged, tick: tickHealth,
     // A held step was sent or cancelled: the server's restore points are shown from the vault again.
     heldSettled: name => {
       if (pointResults.get(name)?.[2] === 'Held — sends when you are back online.') pointResults.delete(name);
@@ -3451,23 +3636,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       go('installing');
       return true;
     },
-    startWork(name) {
-      const {session, tasks} = work(name);
-      startAttempt = {machine: name, previous: new Set([session?.identity, ...tasks.map(task => task.start_session)])};
-      machine = name;
-      // The next report updates the screen without rebuilding the start inputs mid-submit.
-      view = 'installing';
-    },
+    startWork,
     // The tools of a standard setup about to start on this server, or undefined.
     standardFor: name => draft?.machine === name && standardDraft() && !work(name).session
       ? standardOptions(draft.tools.map(tool => tool.id)) : undefined,
-    addCredit(name, goOn) {
-      if (!ready || name !== machine) return;
-      creditWait = {goOn};
-      topUp = true;
-      topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
-      go('ai-credit');
-    },
+    addCredit,
     goalFor(name) {
       return draft?.machine === name && draft.action !== 'request' && !work(name).session ? draftGoal() : undefined;
     },

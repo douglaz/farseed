@@ -631,7 +631,8 @@ const scenarios = {
     // What each delivered tool is, what it still needs and how to start it: here and on the server page, and no secret is asked for.
     const guide = (root, where) => {
       check(visible(root) && ['Hermes', 'OpenClaw', 'Claude Code', 'Codex'].every(name => root.innerText.includes(name)) && !root.innerText.includes('Antigravity')
-        && ['its own AI connection', 'hermes setup', 'openclaw configure', 'claude auth login', 'codex login --device-auth', 'no terminal of its own'].every(word => root.innerText.includes(word))
+        && root.innerText.includes('its own AI connection') && !root.querySelector('details').open
+        && ['hermes setup', 'openclaw configure', 'claude auth login', 'codex login --device-auth', 'no terminal of its own'].every(word => root.querySelector('details').textContent.includes(word))
         && !root.querySelector('input, textarea'), `${where} says how to start: ${root?.innerText}`);
     };
     guide(q('#m4-tool-notes'), 'the result');
@@ -643,7 +644,7 @@ const scenarios = {
     const over = {...task, status: 'complete', verdict: delivered, session_ended: true, summary: true, standard_setup: undefined};
     send({...report, sessions: [], tasks: [over]});
     check(q('#m4-step').textContent === '' && !visible(q('#m4-wizard-progress')), `no step counter on a finished server: ${q('#m4-step').textContent}`);
-    check(q('#guided-start')?.textContent !== 'Start the standard setup', 'no standard setup is offered for tools it has');
+    check([...document.querySelectorAll('#guided-bundle [aria-pressed="true"]')].map(node => node.dataset.guidedTool).join() === 'hermes,t3code' && visible(q('[data-add-t3]')), 'the only new thing offered is T3 Code');
     const unsupportedPill = () => q('#m2-machine-tools [data-tool="antigravity"]').innerText;
     const pick = () => q('#guided-bundle [data-guided-tool="antigravity"]') ?? q('[data-guided-tool="antigravity"]');
     check(unsupportedPill().includes('Not supported on this server'), `the server page: ${unsupportedPill()}`);
@@ -654,6 +655,130 @@ const scenarios = {
     backToHome('the unsupported tool');
     check(q('[data-machine-name="rented-a"]').innerText.includes('Antigravity not supported on this server'), `the first screen: ${q('[data-machine-name="rented-a"]').innerText}`);
     backToHome('standard setup');
+  },
+
+  // T3 Code: added to a server set up before it, connected by a link whose code only the unlocked page
+  // holds, and never called connected before the server says so. Then Hermes gets its key by a press.
+  async connectT3({typedEntry, q, send, message, base, bundleTask, exec, expect, check, posted, visible, tap, tapText, needed, backToHome}) {
+    const url = 'https://accounts.t3.codes/device?user_code=ABCD-1234';
+    const sent = name => posted().map(item => (item?.request ?? item)?.[name]).filter(Boolean);
+    const asked = () => sent('connect').at(-1);
+    const answer = body => message({connect: {generation: '1', request: asked().request, ...body}});
+    const say = (state, more) => answer({connection: {state, ...more}});
+    const card = () => q('#t3-server');
+    // One question at a time: the health read of the server's page is answered first.
+    const heard = new Set();
+    const health = () => sent('server_health').filter(({request}) => !heard.has(request) && heard.add(request))
+      .forEach(({request, machine}) => message({server_health: {generation: '1', request, machine, error: 'none'}}));
+    // The page looks after the link every five seconds; its clock is moved instead of waited for.
+    const now = Date.now;
+    let ahead = 0;
+    Date.now = () => now() + ahead;
+    const later = async step => {
+      health();
+      const before = sent('connect').length;
+      ahead += 6000;
+      for (let i = 0; i < 40 && sent('connect').length === before; i++, health()) await new Promise(done => setTimeout(done, 50));
+      check(sent('connect').length === before + 1 && asked().step === step, `the page asks for ${step} by itself: ${JSON.stringify(asked())}`);
+    };
+    const old = {...bundleTask('rented-a'), creation_rank: 1};
+    const target = {machine: 'rented-a', ai_key_limit_usd: 25, application_inference_keys: []};
+    const report = {...base(), setup: needed.setup, credit: {account: true, can_start: true, balance: 5}, poc_targets: [target], tasks: [old]};
+    q('#tau-poc-endpoint').value = 'https://chat.example/v1/chat/completions';
+    q('#tau-poc-model').value = 'm';
+    send(report);
+    typedEntry('ai-chat', 'a vault of the version before');
+    tap('[data-machine-name="rented-a"]');
+    expect('machine-detail', 'a server from before T3 Code');
+    check(visible(card()) && !asked(), `T3 Code is offered and nothing is asked: ${card().innerText}`);
+    tap('[data-add-t3]');
+    expect('installing', 'adding T3 Code');
+    check([...document.querySelectorAll('#guided-gate [aria-pressed="true"]')].map(node => node.dataset.guidedTool).join() === 't3code', 'only T3 Code is chosen');
+    backToHome('not yet');
+    tap('[data-machine-name="rented-a"]');
+    // What was approved stays out of the question; only the addition is shown.
+    const pending = needed.pending('rented-a'), {declaration} = pending.proposal;
+    const more = structuredClone(declaration);
+    more.services.push({name: 't3code', scope: {kind: 'system'}, lifecycle: 'enabled-at-boot'});
+    more.listeners.inbound.push({proto: 'tcp', port: 3773, from: 'none'});
+    more.listeners.outbound.push({proto: 'tcp', port: 7844, host: 'any'});
+    const goal = {text: 'Install and configure these selected tools on this machine: T3 Code.', template: 'standard-bundle@1', options: {t3code: true}};
+    const live = {identity: 'add', session_state: 'active', bound_set: ['rented-a'], credit_backed: true, standing_modes: [], goal};
+    const adding = {...old, id: 'add', creation_rank: 2, start_session: 'add', status: 'running', verdict: undefined, goal: goal.text, template: goal.template, completed: [], verification: [],
+      standard_setup: {done: 1, total: 5, step: null, failed: false, detail: null, help: null, unsupported: []}};
+    const [row] = needed.setup;
+    send({...report, setup: [{...row, declaration}], tasks: [old, adding],
+      sessions: [{...live, pending_requirements: {proposal: {...pending.proposal, declaration: more}}}]});
+    tap('#m2-continue');
+    expect('installing', 'what T3 Code needs');
+    const needs = q('[data-requirements-card]').innerText;
+    check(['t3code', '3773', '7844', 'stays as it is'].every(word => needs.includes(word)) && !needs.includes('8787') && !needs.includes('openclaw'), `only what is new: ${needs}`);
+    const done = {...adding, status: 'complete', verdict: old.verdict, read_plan: [...old.read_plan, {kind: 'running', service: {name: 't3code'}}],
+      verification: [...old.verification, {command: "systemctl is-active -- 't3code'.service", observation: {kind: 'running', value: true}}],
+      completed: [exec('t3 --version', 0, 't3 0.1.18')].map(([id, tool, outcome]) => [id, {...tool, arguments: {...tool.arguments, machine: 'rented-a'}}, outcome])};
+    const ready = {...report, tasks: [old, done], sessions: [live]};
+    send(ready);
+    expect('ready', 'T3 Code is set up');
+    const main = () => [...document.querySelectorAll('.sticky-cta > .primary')].find(visible);
+    check(main().textContent === 'Connect T3 Code' && ['controls this server', 'not through Farseed', 'free T3 account'].every(word => q('#t3-ready').innerText.includes(word)),
+      `connecting is the next step, with honest words: ${q('#t3-ready').innerText}`);
+    health();
+    tap(main());
+    check(sent('task').at(-1).action === 'end-session' && !asked(), 'the finished session ends before the server is asked');
+    send({...ready, sessions: []});
+    check(asked()?.step === 'link' && asked().machine === 'rented-a', `then the link is asked for: ${JSON.stringify(asked())}`);
+    say('waiting', {url, code: 'ABCD-1234', seconds: 600});
+    const open = main();
+    check(q('.connect-code').textContent === 'ABCD-1234' && open.href === url && open.target === '_blank' && open.rel === 'noopener noreferrer'
+      && q('#t3-ready').innerText.includes('10 more minutes') && !q('#t3-ready').innerText.includes('is connected'), `the code and one link: ${q('#t3-ready').innerText}`);
+    expect('ready', 'a link waits');
+    await later('wait');
+    answer({error: 'lost'});
+    check(visible(q('.connect-code')), 'a lost connection leaves the link on screen');
+    // Locked: the code is gone. Unlocked: the server still knows the link.
+    send({state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
+    check(!document.documentElement.textContent.includes('ABCD-1234') && !JSON.stringify({...localStorage, ...sessionStorage}).includes('ABCD-1234'), 'a locked page holds no code');
+    send({...ready, sessions: []});
+    typedEntry('ai-chat', 'unlocked');
+    tap('[data-machine-name="rented-a"]');
+    health();
+    check(asked().step === 'read', 'the server is asked how it stands');
+    say('waiting', {url, code: 'ABCD-1234', seconds: 100});
+    check(visible(q('.connect-code')), 'the link is back');
+    await later('wait');
+    say('off', {why: 'expired'});
+    check(card().innerText.includes('not used in time'), `an expired link says so: ${card().innerText}`);
+    tapText('Get a new link');
+    check(asked().step === 'link', 'one press replaces it');
+    say('waiting', {url: 'https://example.test/device?user_code=ABCD-1234', code: 'ABCD-1234', seconds: 600});
+    check(!card().querySelector('a') && !q('.connect-code'), 'a link to another place is not shown');
+    tapText('Get a new link');
+    say('joining');
+    check(!card().innerText.includes('is connected'), 'approved is not yet connected');
+    await later('wait');
+    say('connected');
+    check(card().innerText.includes('T3 Code is connected') && main().href === 'https://app.t3.codes/', `connected only now: ${card().innerText}`);
+    expect('machine-detail', 'connected');
+    tapText('Disconnect T3 Code');
+    check(asked().step === 'wait', 'the first press only asks');
+    tapText('Disconnect');
+    check(asked().step === 'disconnect', 'the second one disconnects');
+    say('off');
+    // The worker's own check of the page's text for secrets is the one reader; it keeps nothing.
+    const told = posted().find(item => !(item.request ?? item).page_aggregate && JSON.stringify(item).includes('ABCD'));
+    check(!told, `the page sends the code nowhere: ${JSON.stringify(told)?.slice(0, 300)}`);
+    const key = q('#hermes-key-server');
+    check(key.innerText.includes('25 USD a month') && key.innerText.includes('you approve it first'), `the key is offered with its limit: ${key.innerText}`);
+    tap('#hermes-key-server [data-hermes-key]');
+    const start = sent('credit_request').at(-1);
+    check(start?.action === 'start' && start.machine === 'rented-a' && start.options['hermes-ai-key'] === true && start.endpoint && start.model, `the fixed key steps start: ${JSON.stringify(start)}`);
+    const work = {...adding, id: 'key', start_session: 'key', creation_rank: 3, goal: start.goal};
+    const session = {...live, identity: 'key', goal: {text: start.goal, template: start.template, options: start.options}};
+    send({...ready, sessions: [session], tasks: [old, done, work]});
+    expect('installing', 'Hermes gets its key');
+    send({...ready, sessions: [session], tasks: [old, done, {...work, status: 'complete', verdict: old.verdict}]});
+    expect('ready', 'Hermes has its key');
+    check(q('#ready-title').textContent === 'Hermes can answer now' && sent('task').at(-1).action === 'end-session' && sent('task').at(-1).session === 'key', 'its work ends by itself');
   },
 
   // AI work that stopped for credit or for the key's own limit has its way on beside the reason, and
@@ -1266,7 +1391,7 @@ const scenarios = {
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'machine with the bundle');
     const tools = Object.fromEntries([...document.querySelectorAll('#m2-machine-tools li')].map(li => [li.dataset.tool, li.dataset.verified]));
-    check(JSON.stringify(tools) === JSON.stringify({hermes: 'service', openclaw: 'service', 'claude-code': 'cli', codex: 'cli', antigravity: ''}),
+    check(JSON.stringify(tools) === JSON.stringify({hermes: 'service', openclaw: 'service', 'claude-code': 'cli', codex: 'cli', antigravity: '', t3code: ''}),
       `tools follow their proof: ${JSON.stringify(tools)}`);
     for (const [action, prefix] of [['repair', 'Diagnose broken services'], ['health', 'Check this machine’s health']]) {
       tap(`[data-maintenance="${action}"]`, action);
@@ -1415,7 +1540,7 @@ const scenarios = {
     const last = posted().at(-1);
     const started = last?.request?.credit_request;
     check(started?.action === 'start' && started.machine === 'machine-b' && started.goal.startsWith('Install and configure these selected tools')
-      && started.template === 'standard-bundle@1' && Object.keys(started.options).join() === 'hermes'
+      && started.template === 'standard-bundle@1' && Object.keys(started.options).join() === 'hermes,t3code'
       && started.goal.includes(`Verified restore point ${point}`), `Start names machine-b with the standard setup: ${JSON.stringify(last)}`);
     tap('#m4-back');
     tap('[data-machine-name="machine-a"]');
@@ -1484,7 +1609,7 @@ const scenarios = {
     tap('#m4-back');
     tap('[data-machine-name="machine-b"]');
     expect('machine-detail', 'machine-b');
-    check(pills() === JSON.stringify(['service', 'service', 'cli', 'cli', '']), `machine-b keeps its verified tools: ${pills()}`);
+    check(pills() === JSON.stringify(['service', 'service', 'cli', 'cli', '', '']), `machine-b keeps its verified tools: ${pills()}`);
     check(!q('#m8-backups').open && !q('#m2-task-logs').open, 'folds opened on machine-a stay closed on machine-b');
     tap('[data-maintenance="bundle"]');
     check([...document.querySelectorAll('[name="bundle-tool"]')].every(box => box.checked) && q('#m2-custom-goal').value === '',
@@ -1509,7 +1634,7 @@ const scenarios = {
     typedEntry('ai-chat', 'unlocked with only a heading left');
     check(cards()['machine-a'][2] === proven && cards()['machine-b'][2] === proven, `verified tools outlive the lock: ${JSON.stringify(cards())}`);
     tap('[data-machine-name="machine-a"]');
-    check(!q('#m8-backups').open && pills() === JSON.stringify(['service', 'service', 'cli', 'cli', '']), 'machine-a after the lock');
+    check(!q('#m8-backups').open && pills() === JSON.stringify(['service', 'service', 'cli', 'cli', '', '']), 'machine-a after the lock');
     relock();
     send({...later, vault: 'B'.repeat(22), sessions: [], tasks: [heading]});
     typedEntry('ai-chat', 'different vault with the same machine names');
