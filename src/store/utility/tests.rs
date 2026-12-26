@@ -387,6 +387,23 @@ fn a_goal_waits_for_a_step_and_a_step_for_a_goal() {
     );
     block_on(store.end_session(&goal)).unwrap();
     block_on(store.step_open("machine-a", snapshot(2))).unwrap();
+
+    // Signing T3 Code in or out holds a goal back too; a look or a wait for approval does not.
+    use crate::poc::connect::Step as Connect;
+    for (step, holds) in [
+        (Connect::Read, false),
+        (Connect::Wait, false),
+        (Connect::Link, true),
+        (Connect::Disconnect, true),
+    ] {
+        let mut store = paired(&["machine-a"]);
+        block_on(store.connect_open("machine-a", step)).unwrap();
+        let bound = block_on(store.poc_bind("machine-a"));
+        assert_eq!(bound.is_err(), holds, "{step:?}: {bound:?}");
+        if let Err(why) = bound {
+            assert!(why.contains("T3 Code is being connected"), "{why}");
+        }
+    }
 }
 
 #[test]

@@ -22,6 +22,13 @@ pub enum Step {
     Disconnect,
 }
 
+impl Step {
+    /// A look or a wait leaves the server as it is, and work may start beside it.
+    pub fn changes(self) -> bool {
+        matches!(self, Step::Link | Step::Disconnect)
+    }
+}
+
 /// What the server said of T3 Code's connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

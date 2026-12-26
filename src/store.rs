@@ -1132,6 +1132,9 @@ impl<S: Storage> Store<S> {
         if self.machine_bound(machine) {
             return Err("already bound".into());
         }
+        if self.connecting(machine) {
+            return Err("T3 Code is being connected or disconnected on this server. Wait a minute, then start again.".into());
+        }
         if self.step_holds(machine) {
             return Err("A restore point step is still open on this server. Open the server and let it finish first.".into());
         }

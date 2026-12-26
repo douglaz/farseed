@@ -675,13 +675,25 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
 
+    /// A step that signs T3 Code in or out is open on this server.
+    pub(super) fn connecting(&self, machine: &str) -> bool {
+        self.utility
+            .live
+            .get(machine)
+            .is_some_and(|live| matches!(live.plan, Plan::Connect { step } if step.changes()))
+    }
+
     /// A goal session waits for a restore-point step: one that is running, or one whose outcome
-    /// has not been collected yet.
+    /// has not been collected yet. It also waits for a step that signs T3 Code in or out.
     pub(super) fn step_holds(&self, machine: &str) -> bool {
         self.utility
             .live
             .get(machine)
-            .is_some_and(|live| !matches!(live.plan, Plan::Reads { .. }))
+            .is_some_and(|live| match live.plan {
+                Plan::Reads { .. } => false,
+                Plan::Connect { step } => step.changes(),
+                _ => true,
+            })
             || self.utility.points.get(machine).is_some_and(|points| {
                 points.unsettled.is_some()
                     || points
