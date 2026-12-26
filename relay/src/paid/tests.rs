@@ -157,12 +157,12 @@ async fn purchase_refusals_and_revocation() {
     );
     assert!(relay.action(URL, record, VISITOR).await.is_err());
     assert_eq!(
-        relay
-            .state
-            .lock()
-            .unwrap()
-            .pace
-            .start(HOST, tokio::time::Instant::now()),
+        relay.state.lock().unwrap().pace.start(
+            &pk,
+            HOST,
+            [8, 8, 8, 8].into(),
+            tokio::time::Instant::now()
+        ),
         Err(Refusal::Pace)
     );
     drop(relay);
@@ -272,6 +272,50 @@ async fn startup_reconciles_before_reopening_sales_and_sales_off_keeps_paid_acce
     assert!(paid.reconcile_once().await.is_err());
     assert!(paid.wrong_node());
     drop(paid);
+    std::fs::remove_dir_all(cfg.state_dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_expired_inventory_pauses_sales_before_an_invoice_exists() {
+    let cfg = fixture();
+    let paid = Paid::load(&cfg, Lab::default()).unwrap();
+    paid.reconcile_once().await.unwrap();
+    let pk = auth::Secret::generate().public_hex();
+    std::fs::write(
+        &cfg.inventory_file,
+        json!({"valid_until":auth::now(),"own":["8.8.4.4"],"environment":["9.9.9.0/24"]})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(paid.offer().1["reason"], "sales-paused");
+    let (_, reply) = paid.purchase(&pk, true, VISITOR).await.unwrap();
+    assert_eq!(reply["reason"], "sales-paused");
+    assert_eq!(paid.invoices.1.load(Ordering::Relaxed), 0);
+    std::fs::remove_dir_all(cfg.state_dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_inventory_that_expires_while_the_node_issues_offers_no_invoice() {
+    struct Late(PathBuf);
+    impl Invoices for Late {
+        async fn verify(&self) -> Result<(), InvoiceError> {
+            Ok(())
+        }
+        async fn issue(&self, _: u64) -> Result<(String, String), InvoiceError> {
+            std::fs::remove_file(&self.0).unwrap();
+            Ok(("hash".into(), "invoice".into()))
+        }
+        async fn settlement(&self, _: &str, _: u64, _: &str) -> Result<Option<u64>, InvoiceError> {
+            Ok(None)
+        }
+    }
+    let cfg = fixture();
+    let paid = Paid::load(&cfg, Late(cfg.inventory_file.clone())).unwrap();
+    paid.reconcile_once().await.unwrap();
+    let pk = auth::Secret::generate().public_hex();
+    let (_, reply) = paid.purchase(&pk, true, VISITOR).await.unwrap();
+    assert_eq!(reply["reason"], "sales-paused");
+    assert!(paid.state.lock().unwrap().book.is_empty());
     std::fs::remove_dir_all(cfg.state_dir).unwrap();
 }
 

@@ -348,6 +348,13 @@ impl<B: Invoices> Paid<B> {
         self.config.sales_enabled
             && self.state.lock().unwrap().durable
             && *self.node.borrow() == NodeState::Ready
+            && self.deliverable()
+    }
+
+    /// Whether the inventory lets a new pass register and dial at all.
+    fn deliverable(&self) -> bool {
+        policy::Inventory::load(&self.config.inventory_file)
+            .is_ok_and(|inventory| inventory.valid_until > auth::now())
     }
 
     fn offer(&self) -> (u16, Value) {
@@ -411,7 +418,7 @@ impl<B: Invoices> Paid<B> {
             let fronts = &self.config.proxy_front_networks;
             let visitor = if ingress::from_front(direct, fronts) {
                 // Bound occupancy while the front hasn't supplied a visitor address.
-                let _header = self.limits.guest(direct)?;
+                let _header = self.limits.front(direct)?;
                 ingress::forwarded(tcp, fronts).await?
             } else {
                 direct
@@ -434,6 +441,7 @@ impl<B: Invoices> Paid<B> {
         if buy && !self.config.sales_enabled {
             return Ok(self.offer());
         }
+        let open = self.sales_open();
         let unavailable = |reason| (200, json!({"status":"unavailable","reason":reason}));
         let existing = {
             let mut state = self.state.lock().unwrap();
@@ -449,7 +457,7 @@ impl<B: Invoices> Paid<B> {
                 if state.issuing.contains(key) {
                     return Ok(unavailable("payment-check-in-progress"));
                 }
-                if !buy || *self.node.borrow() != NodeState::Ready {
+                if !buy || !open {
                     drop(state);
                     return Ok(self.offer());
                 }
@@ -473,6 +481,9 @@ impl<B: Invoices> Paid<B> {
             let Ok((hash, invoice)) = self.invoice_result(self.invoices.issue(sats).await) else {
                 return Ok(unavailable("invoice-unconfirmed"));
             };
+            if !self.deliverable() {
+                return Ok(self.offer());
+            }
             let mut state = self.state.lock().unwrap();
             if !state.durable
                 || self.wrong_node()

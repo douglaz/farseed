@@ -131,7 +131,8 @@ terms and press Buy again. This also works after reloading the page or
 restarting the relay. LND may have created an unseen invoice. Once a quote
 is saved, retries recover that quote until it settles or is cancelled.
 
-An empty or malformed node identity pauses sales. An error looking up one
+An empty or malformed node identity pauses sales, and so does an inventory file
+that is missing, invalid or past its `valid_until`. An error looking up one
 invoice leaves that quote pending and other buyers can still buy. The relay
 retries every sweep and on status checks. It ignores cancellation with a
 settlement date or any amount paid. If the verified node explicitly reports
@@ -157,6 +158,9 @@ inventory blocks registration and dialing. The relay warns within 14 days of exp
 The inventory producer establishes completeness and refreshes it before changes.
 
 The relay checks every DNS result and dials a checked numeric IPv4 address.
+Each pass may start one dial a second and 200 in 15 minutes to a registered
+server. After 800 dials by all passes to one address in that time, only a pass
+that started fewer than 20 there can start another.
 A blocked answer prevents the dial even when there is an eligible IPv4 answer.
 The relay carries no IPv6. The required `allowed_ports` list defaults to port 22
 in the example. The relay always refuses TCP/53. A tunnel to TCP/53, to a port
@@ -213,16 +217,18 @@ byte.
 
 The relay holds up to 128 inbound connections and at most 32 before authentication.
 One address may hold up to 12 unauthenticated places, including during TLS.
+While 24 or more places are held by known addresses, only an address that holds
+none gets another.
 While the relay waits for a header from a trusted front, the front's IP holds
 the place. Once the relay knows the visitor IP, it charges that IP before
 waiting for TLS. The concurrent limit tracks just the address and the number
 of occupied places, and drops the entry as soon as the last place is freed.
 A pass can hold eight tunnels, enough for two per registered server.
 
-Each per-address rate limit keeps the canonical visitor IP, a count and a
-deadline in memory only. Connection admission counts up to 240 connections
+Every limit per visitor address counts an IPv6 /64 as one address. Each rate limit keeps
+that address, a count and a deadline in memory only. Connection admission counts up to 240 connections
 in 60 seconds from the first charged connection. The purchase limit counts
-up to 30 new invoice attempts in ten minutes from the first charged attempt.
+up to 10 new invoice attempts in ten minutes from the first charged attempt.
 Refusals at the rate cap do not extend either window. Each table holds at most
 8,192 addresses and drops its entry at the deadline even without more traffic.
 These caps leave room for shared office or carrier addresses.

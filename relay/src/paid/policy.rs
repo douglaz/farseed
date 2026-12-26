@@ -16,6 +16,8 @@ pub struct Timing {
     #[serde(deserialize_with = "duration")]
     pub window: Duration,
     pub window_cap: usize,
+    pub address_cap: usize,
+    pub reserved_dials: usize,
     #[serde(deserialize_with = "duration")]
     pub auth_timeout: Duration,
     #[serde(deserialize_with = "duration")]
@@ -29,6 +31,7 @@ pub struct Timing {
     pub total_connections: usize,
     pub unauthenticated_connections: usize,
     pub unauthenticated_per_visitor: usize,
+    pub unauthenticated_reserve: usize,
     pub sessions_per_pass: usize,
     pub visitor_connections: usize,
     #[serde(deserialize_with = "duration")]
@@ -215,9 +218,12 @@ impl Settings {
     }
 }
 
+/// Dials started in the last window (DST-3): each pass has its own budget for a recorded host, and
+/// every address a ceiling over all passes and names, which leaves each pass a reserved share.
 pub struct Pace {
     ready: Instant,
-    slots: HashMap<String, VecDeque<Instant>>,
+    budgets: HashMap<(String, String), VecDeque<Instant>>,
+    addresses: HashMap<IpAddr, VecDeque<(Instant, String)>>,
 }
 impl Pace {
     pub fn new(restart: bool) -> Self {
@@ -227,37 +233,55 @@ impl Pace {
         }
         Self {
             ready,
-            slots: HashMap::new(),
+            budgets: HashMap::new(),
+            addresses: HashMap::new(),
         }
     }
     pub fn prune(&mut self, now: Instant) {
-        self.slots.retain(|_, times| {
-            while times
-                .front()
-                .is_some_and(|t| now.duration_since(*t) >= timing().window)
-            {
-                times.pop_front();
-            }
-            !times.is_empty()
+        let old = |at: Instant| now.duration_since(at) >= timing().window;
+        self.budgets.retain(|_, dials| {
+            while dials.pop_front_if(|at| old(*at)).is_some() {}
+            !dials.is_empty()
+        });
+        self.addresses.retain(|_, dials| {
+            while dials.pop_front_if(|(at, _)| old(*at)).is_some() {}
+            !dials.is_empty()
         });
     }
-    pub fn start(&mut self, host: &str, now: Instant) -> Result<(), Refusal> {
+    /// Counts one dial by `pass` to its recorded `host` at `address`, or refuses it.
+    pub fn start(
+        &mut self,
+        pass: &str,
+        host: &str,
+        address: IpAddr,
+        now: Instant,
+    ) -> Result<(), Refusal> {
         if now < self.ready {
             return Err(Refusal::Pace);
         }
         self.prune(now);
-        if self.slots.len() >= timing().paced_destinations && !self.slots.contains_key(host) {
+        let budget = (pass.to_owned(), host.to_owned());
+        let within = match self.budgets.get(&budget) {
+            Some(dials) => {
+                dials.len() < timing().window_cap
+                    && dials
+                        .back()
+                        .is_none_or(|at| now.duration_since(*at) >= timing().min_spacing)
+            }
+            None => self.budgets.len() < timing().paced_destinations,
+        };
+        let room = self.addresses.get(&address).is_none_or(|dials| {
+            dials.len() < timing().address_cap
+                || dials.iter().filter(|(_, by)| by == pass).count() < timing().reserved_dials
+        });
+        if !within || !room {
             return Err(Refusal::Pace);
         }
-        let times = self.slots.entry(host.to_owned()).or_default();
-        if times.len() >= timing().window_cap
-            || times
-                .back()
-                .is_some_and(|t| now.duration_since(*t) < timing().min_spacing)
-        {
-            return Err(Refusal::Pace);
-        }
-        times.push_back(now);
+        self.budgets.entry(budget).or_default().push_back(now);
+        self.addresses
+            .entry(address)
+            .or_default()
+            .push_back((now, pass.to_owned()));
         Ok(())
     }
 }
@@ -438,20 +462,61 @@ mod tests {
         }
     }
 
+    const ADDRESS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(8, 8, 8, 8));
+
     #[test]
     fn window_and_spacing() {
         let mut p = Pace::new(true);
-        assert_eq!(p.start("a", Instant::now()), Err(Refusal::Pace));
+        assert_eq!(
+            p.start("pass", "a", ADDRESS, Instant::now()),
+            Err(Refusal::Pace)
+        );
         let t = p.ready;
         for i in 0..timing().window_cap {
             let now = t + timing().min_spacing * i as u32;
-            p.start("a", now).unwrap();
-            assert_eq!(p.start("a", now), Err(Refusal::Pace));
+            p.start("pass", "a", ADDRESS, now).unwrap();
+            assert_eq!(p.start("pass", "a", ADDRESS, now), Err(Refusal::Pace));
+            // Another pass with the same host has a spacing and a budget of its own.
+            p.start("other", "a", ADDRESS, now).unwrap();
         }
         assert_eq!(
-            p.start("a", t + timing().window - Duration::from_secs(1)),
+            p.start(
+                "pass",
+                "a",
+                ADDRESS,
+                t + timing().window - Duration::from_secs(1)
+            ),
             Err(Refusal::Pace)
         );
-        p.start("a", t + timing().window).unwrap();
+        p.start("pass", "a", ADDRESS, t + timing().window).unwrap();
+        p.prune(t + timing().window * 3);
+        assert!(p.budgets.is_empty() && p.addresses.is_empty());
+    }
+
+    #[test]
+    fn a_busy_address_keeps_a_share_for_every_pass() {
+        let mut p = Pace::new(false);
+        let mut now = p.ready;
+        let mut started = 0;
+        let names = ["a", "b", "c", "d"];
+        for _ in 0..timing().window_cap {
+            for name in names {
+                started += p.start("greedy", name, ADDRESS, now).is_ok() as usize;
+            }
+            now += timing().min_spacing;
+        }
+        assert_eq!(started, timing().address_cap);
+        for pass in ["second", "third"] {
+            for _ in 0..timing().reserved_dials {
+                p.start(pass, "a", ADDRESS, now).unwrap();
+                assert!(p.start("greedy", "e", ADDRESS, now).is_err());
+                now += timing().min_spacing;
+            }
+            assert_eq!(p.start(pass, "a", ADDRESS, now), Err(Refusal::Pace));
+            // Only that address is full, and a refused dial is not counted.
+            p.start(pass, "a", [8, 8, 4, 4].into(), now).unwrap();
+        }
+        let most = timing().address_cap + 2 * timing().reserved_dials;
+        assert_eq!(p.addresses[&ADDRESS].len(), most);
     }
 }

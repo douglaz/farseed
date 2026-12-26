@@ -6,9 +6,11 @@
 
 [relay]                    # placeholders
 auth_skew = "10m"          # AUTH event created_at must be within this of the relay's clock (WIR-5)
-min_spacing = "1s"         # per destination, minimum interval between dials (DST-3)
-window = "15m"             # per destination, the pacing window (DST-3)
-window_cap = 200           # per destination, dials allowed per window (DST-3)
+min_spacing = "1s"         # per pass and destination, minimum interval between dials (DST-3)
+window = "15m"             # the pacing window (DST-3)
+window_cap = 200           # per pass and destination, dials allowed per window (DST-3)
+address_cap = 800          # per dialed address, over all passes and names, dials per window (DST-3)
+reserved_dials = 20        # per pass and address, dials the address cap never refuses (DST-3)
 # max_destinations         # per pass, recorded destinations allowed: undecided (F5, PAS-8)
 
 auth_timeout = "5s"      # placeholder; challenge to complete AUTH, /v2/ only (WIR-13)
@@ -24,10 +26,11 @@ settlement_poll = "10s"
 total_connections = 128
 unauthenticated_connections = 32
 unauthenticated_per_visitor = 12
+unauthenticated_reserve = 8  # the last places, only for visitors that hold none
 sessions_per_pass = 8
 visitor_connections = 240
 visitor_window = "60s"
-visitor_purchases = 30
+visitor_purchases = 10
 purchase_window = "10m"
 visitor_entries = 8192
 paced_destinations = 16384

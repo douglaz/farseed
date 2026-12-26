@@ -18,6 +18,7 @@ pub(crate) struct Limits {
     purchases: Mutex<Windows<IpAddr>>,
     window_opened: Notify,
     guests: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    fronts: Arc<Mutex<HashMap<IpAddr, usize>>>,
     sessions: Mutex<HashMap<String, usize>>,
     bandwidth: tokio::sync::Mutex<Bucket>,
 }
@@ -38,6 +39,7 @@ impl Limits {
             )),
             window_opened: Notify::new(),
             guests: Arc::default(),
+            fronts: Arc::default(),
             sessions: Mutex::new(HashMap::new()),
             bandwidth: tokio::sync::Mutex::new(Bucket::new(timing.total_bytes_per_second)),
         }
@@ -47,17 +49,22 @@ impl Limits {
         self.charge(&self.visitors, addr)
     }
 
+    /// A place for a visitor. The last free ones go only to visitors that hold none.
     pub fn guest(&self, address: IpAddr) -> Option<Guest> {
-        let mut guests = self.guests.lock().unwrap();
-        let count = guests.entry(address).or_default();
-        if *count >= timing().unauthenticated_per_visitor {
-            return None;
-        }
-        *count += 1;
-        Some(Guest {
-            guests: self.guests.clone(),
-            address,
-        })
+        let held: usize = self.guests.lock().unwrap().values().sum();
+        let scarce =
+            held >= timing().unauthenticated_connections - timing().unauthenticated_reserve;
+        let most = if scarce {
+            1
+        } else {
+            timing().unauthenticated_per_visitor
+        };
+        Guest::hold(&self.guests, visitor(address), most)
+    }
+
+    /// A place for a front that has not named its visitor yet.
+    pub fn front(&self, address: IpAddr) -> Option<Guest> {
+        Guest::hold(&self.fronts, address, timing().unauthenticated_per_visitor)
     }
 
     pub fn purchase(&self, addr: IpAddr) -> bool {
@@ -67,7 +74,7 @@ impl Limits {
     fn charge(&self, windows: &Mutex<Windows<IpAddr>>, addr: IpAddr) -> bool {
         let mut windows = windows.lock().unwrap();
         let before = windows.deadline();
-        let allowed = windows.take(addr.to_canonical(), Instant::now());
+        let allowed = windows.take(visitor(addr), Instant::now());
         if before != windows.deadline() {
             self.window_opened.notify_one();
         }
@@ -111,9 +118,34 @@ impl Limits {
     }
 }
 
+/// Who a limit counts: an IPv4 address, or an IPv6 /64, which one host can hold whole.
+fn visitor(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) >> 64 << 64).into()),
+        v4 => v4,
+    }
+}
+
 pub(crate) struct Guest {
     guests: Arc<Mutex<HashMap<IpAddr, usize>>>,
     address: IpAddr,
+}
+impl Guest {
+    fn hold(
+        places: &Arc<Mutex<HashMap<IpAddr, usize>>>,
+        address: IpAddr,
+        most: usize,
+    ) -> Option<Self> {
+        let mut guests = places.lock().unwrap();
+        if guests.get(&address).is_some_and(|count| *count >= most) {
+            return None;
+        }
+        *guests.entry(address).or_default() += 1;
+        Some(Self {
+            guests: places.clone(),
+            address,
+        })
+    }
 }
 impl Drop for Guest {
     fn drop(&mut self) {
@@ -266,6 +298,49 @@ mod tests {
         }
         assert!(!windows.take(timing().visitor_entries, now));
         assert!(windows.take(timing().visitor_entries, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn one_ipv6_network_is_one_visitor() {
+        let limits = Limits::new();
+        let host = |n: u128| IpAddr::V6(((0x2001_4860 << 96) + n).into());
+        for n in 0..timing().visitor_purchases {
+            assert!(limits.purchase(host(n as u128)));
+        }
+        assert!(!limits.purchase(host(1 << 40)));
+        assert!(limits.purchase(host(1 << 64)));
+        assert!(limits.purchase([192, 0, 2, 1].into()));
+        let held: Vec<_> = (0..timing().unauthenticated_per_visitor)
+            .map(|n| limits.guest(host(n as u128)).unwrap())
+            .collect();
+        assert!(limits.guest(host(1 << 40)).is_none());
+        assert!(limits.guest(host(1 << 64)).is_some());
+        drop(held);
+        assert!(limits.guest(host(1 << 40)).is_some());
+    }
+
+    #[test]
+    fn the_last_places_go_to_visitors_that_hold_none() {
+        let limits = Limits::new();
+        let address = |n: usize| IpAddr::from([192, 0, 2, n as u8]);
+        let front = address(200);
+        // Many unnamed visitors behind a front do not make the places scarce.
+        let _headers: Vec<_> = (0..timing().unauthenticated_per_visitor)
+            .map(|_| limits.front(front).unwrap())
+            .collect();
+        assert!(limits.front(front).is_none());
+        let open = timing().unauthenticated_connections - timing().unauthenticated_reserve;
+        let _held: Vec<_> = (0..open)
+            .map(|n| {
+                limits
+                    .guest(address(n / timing().unauthenticated_per_visitor))
+                    .unwrap()
+            })
+            .collect();
+        assert!(limits.guest(address(0)).is_none());
+        let _new = limits.guest(address(100)).unwrap();
+        assert!(limits.guest(address(100)).is_none());
+        assert!(limits.guest(address(101)).is_some());
     }
 
     #[tokio::test(start_paused = true)]

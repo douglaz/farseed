@@ -149,7 +149,7 @@ impl<B: Invoices> Paid<B> {
                 return Poll::Ready(Err(Refusal::Address));
             }
             if !started {
-                state.pace.start(host, Instant::now())?;
+                state.pace.start(key, host, addr.ip(), Instant::now())?;
                 started = true;
             }
             connect
