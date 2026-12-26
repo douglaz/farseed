@@ -229,7 +229,10 @@ const starting = spawn(process.execPath, [fileURLToPath(import.meta.url), '--sta
 const over = once(starting, 'exit');
 const own = String((await once(starting.stdout, 'data'))[0]).trim();
 let begun = [];
-while (!begun.length && starting.exitCode === null) begun = listed('--filter', `label=${own}`);
+// The pause between two looks lets this process hear that the lab ended by itself.
+for (const until = Date.now() + 60000; !begun.length && starting.exitCode === null && Date.now() < until; await new Promise(setImmediate)) {
+  begun = listed('--filter', `label=${own}`);
+}
 starting.kill('SIGKILL');
 await over;
 assert.equal(begun.length, 1, 'the lab was killed while its machine started');

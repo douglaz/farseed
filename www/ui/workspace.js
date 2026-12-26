@@ -156,7 +156,7 @@ function assess(reading, now, proven = []) {
 // purchases keep their state; a reading older than five minutes never makes a server Healthy.
 function healthStatus(base, view) {
   const [text] = base;
-  if (view.kind === 'none' || ['Purchase in progress', 'Paused', 'Working'].includes(text)) return base;
+  if (view.kind === 'none' || ['Purchase in progress', 'Needs your decision', 'Paused', 'Working'].includes(text)) return base;
   if (text === 'Setup not finished') return view.kind === 'unreachable' && !view.stale ? ['Unreachable', 'err'] : base;
   if (view.stale) return text === 'Needs attention' ? base : [`Checked ${ageText(view.age)}`, 'stale'];
   if (view.kind === 'unreachable') return ['Unreachable', 'err'];
@@ -164,7 +164,7 @@ function healthStatus(base, view) {
   return text === 'Setup pending' ? base : ['Healthy', 'ok'];
 }
 
-const order = ['Needs attention', 'Unreachable', 'Setup not finished', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
+const order = ['Needs attention', 'Unreachable', 'Needs your decision', 'Setup not finished', 'Paused', 'Purchase in progress', 'Working', 'Setup pending', 'Restored · not yet checked'];
 // Most urgent first; Healthy last. Equal states keep their saved order.
 const severity = text => {
   const rank = order.indexOf(text);
@@ -579,8 +579,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const isBundle = task => guidedGoalMode(task?.goal) === 'bundle' && guidedGoalTools(task?.goal).length > 0;
     const task = session ? latest : tasks.find(isBundle);
     if (!target(name) || !isBundle(task) || task.verdict?.startsWith('Delivered (')) return;
-    // While a rollback is open or was cut short, the server takes no setup.
-    if (['pending', 'interrupted'].includes(rollbackNow(name)?.state)) return;
+    if (rollbackBars(name)) return;
     if (session && !task.verdict && task.status !== 'abandoned') {
       if (awaitsDecision(task, session) || !describeWork({session, task}, report)?.needs) return;
       // Credit whose balance is still being read may carry the work on by itself.
@@ -591,6 +590,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const able = ids.filter(id => !cannotRun(name, id));
     return {task, session, ids: able.length ? able : ids, point: guidedGoalPoint(task.goal), fixed: session?.goal?.template === standardSetup};
   }
+
+  // While a rollback is open or was cut short, the server takes no setup. One that worked took the setup back.
+  const rollbackBars = name => ['pending', 'interrupted', 'verified'].includes(rollbackNow(name)?.state);
 
   // What the full tasks in this report, and the ones this phone saw before them, prove.
   const known = name => fleet.known.get(name) ?? {tools: {}};
@@ -843,7 +845,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     reviewingKeys = false;
     const name = event.currentTarget.dataset.workServer;
     showServer(name, true);
-    finishSetup(name);
+    // Other work is only opened: its session may wait for an approval.
+    if (unfinishedSetup(name)) finishSetup(name);
   });
   id('m2-continue').addEventListener('click', () => {
     draft = undefined;
@@ -2631,6 +2634,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const saved = points.get(name);
     if ((!freshPoints(name) || saved.unsettled || saved.relist) && !viewMissing.has(name) && Date.now() - since < 20000) return;
     finishing = undefined;
+    // Only now is a rollback known that this phone has not seen.
+    if (rollbackBars(name)) return;
     draftStandard(ids, point);
     draft.finish = {};
     view = 'installing';
@@ -2640,7 +2645,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   function draftStandard(ids, point) {
     startAttempt = undefined;
     draft = guidedDraft(machine, 'bundle', ids);
-    const saved = (points.get(machine)?.points ?? []).find(item => item.name === point && item.verified);
+    const listed = freshPoints(machine) ? points.get(machine) : undefined;
+    const saved = (listed?.unsettled || listed?.relist ? [] : listed?.points ?? []).find(item => item.name === point && item.verified);
     if (saved && ids.every(tool => saved.tools?.includes(tool))) draft = {...draft, restorePoint: {name: saved.name, created_utc: saved.created_utc}};
   }
   // What a setup being finished is doing before its new session is there; undefined while it waits for the person.

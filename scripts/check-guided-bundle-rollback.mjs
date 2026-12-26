@@ -131,6 +131,9 @@ function recipeControls(mod) {
   const offer = rollbackAssessment({task: stopped, pointsView: view, checksPassed});
   assert.match(offer.reason, /paused before it finished/);
   assert.deepEqual([offer.state, offer.tone, offer.action?.name], ['offer', '', point.name], 'a stopped setup can be rolled back, and nothing recommends it');
+  const broken = failed_check => rollbackAssessment({task: {...stopped, standard_setup: {failed: true, failed_check, step: 'Codex: x'}}, pointsView: view, checksPassed});
+  assert.deepEqual([broken(false).state, broken(true).state], ['offer', 'recommend'], 'only a failed check of the fixed steps recommends it');
+  assert.match(broken(true).reason, /stopped: “Codex: x” failed\.$/);
   assert.equal(rollbackAssessment({task: stopped, session: {pending_requirements: {}}, pointsView: view, checksPassed}).show, false, 'a pending approval recommends no rollback');
   const recommend = rollbackAssessment({task: failed, pointsView: view, health: {kind: 'ok'}, checksPassed});
   assert.equal(recommend.state, 'recommend');

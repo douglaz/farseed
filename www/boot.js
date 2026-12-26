@@ -5138,8 +5138,10 @@ function sendOrder(request) {
 }
 function readOrder() {
   if (!ordering) return;
-  ordering.timer = setTimeout(readOrder, ORDER_READ_MS);
-  if (document.hidden || renderedReport?.state !== 'unlocked') return;
+  const ask = !document.hidden && renderedReport?.state === 'unlocked';
+  // One read at a time: the next one waits for its answer, or for as long as an order does.
+  ordering.timer = setTimeout(readOrder, ask ? ORDER_LIMIT_MS : ORDER_READ_MS);
+  if (!ask) return;
   ordering.read ??= ++orderRequests;
   providerRequest({action: 'read', request: ordering.read});
 }
@@ -5149,8 +5151,12 @@ function endOrdering() {
 }
 function orderAnswered(id, read) {
   if (!ordering || ![ordering.id, ordering.read].includes(id)) return;
-  // A read that failed says nothing about the saved purchase: the timer asks for it again.
-  if (id === ordering.read && !read) return;
+  // A read that failed says nothing about the saved purchase: it is asked for again.
+  if (id === ordering.read && !read) {
+    clearTimeout(ordering.timer);
+    ordering.timer = setTimeout(readOrder, ORDER_READ_MS);
+    return;
+  }
   if (id === ordering.read) orderUnanswered = ordering.saved;
   endOrdering();
   showOrdering();
@@ -5158,7 +5164,8 @@ function orderAnswered(id, read) {
 function orderReported({state, procurement, error, page_error_step: step}) {
   if (state !== 'unlocked') return;
   const saved = JSON.stringify(procurement);
-  if (ordering && (saved !== ordering.saved || (error && step === 'machine'))) endOrdering();
+  // An error without the purchase says nothing about it, and one during the read may be of that read.
+  if (ordering && (error && (!saved || saved === ordering.saved) ? step === 'machine' && !ordering.read : saved !== ordering.saved)) endOrdering();
   if (saved !== orderUnanswered) orderUnanswered = undefined;
 }
 function showOrdering() {

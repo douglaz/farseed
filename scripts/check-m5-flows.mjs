@@ -370,13 +370,15 @@ const scenarios = {
       off('until it is read');
       send(shown);
       off('until that read is answered');
+      window.setTimeout = (run, ms, ...rest) => ms === 60000 || ms === 5000 ? limits.push(run) : later(run, ms, ...rest);
+      send({...shown, error: 'The vault could not be read.', page_error_step: 'machine'});
       message({provider_reply: sent('read').at(-1).request, provider_read: false});
       off('after a read that failed');
       check(!visible(q(line)), `${action}: a failed read is not called one`);
-      window.setTimeout = (run, ms, ...rest) => ms === 60000 || ms === 5000 ? limits.push(run) : later(run, ms, ...rest);
       limits.at(-1)();
       check(sent('read').length === reads + 2, `${action}: the read is tried again`);
       window.setTimeout = (run, ms, ...rest) => ms === 60000 ? limits.push(run) : later(run, ms, ...rest);
+      send(shown);
       message({provider_reply: sent('read').at(-1).request, provider_read: true});
       check(visible(q(line)) && q(line).textContent.includes('read again'), `${action}: the button returns with a sentence`);
       expect(action === 'approve' ? 'rent-confirm' : 'rent-pay', `${action}: no answer`);
@@ -740,11 +742,11 @@ const scenarios = {
     const asks = name => posted().map(item => (item?.request ?? item)?.[name]).filter(Boolean);
     const starts = () => asks('credit_request').filter(item => item.action === 'start');
     const answered = new Set();
-    const answer = points => {
+    const answer = (points, more = {}) => {
       for (const {machine, request, ask} of asks('restore_points')) {
         if (answered.has(request)) continue;
         answered.add(request);
-        if (ask.kind === 'view') message({restore_points: {generation: '1', machine, request, view: {known: true, position: 5, points, more: 0, free_kib: null, leftover: 0, interrupted: null, rollback: null, unsettled: null, relist: false}}});
+        if (ask.kind === 'view') message({restore_points: {generation: '1', machine, request, view: {known: true, position: 5, points, more: 0, free_kib: null, leftover: 0, interrupted: null, rollback: null, unsettled: null, relist: false, ...more}}});
       }
     };
     const quiet = label => {
@@ -773,6 +775,27 @@ const scenarios = {
     // Its requirements are a decision of their own: the page asks and does not say that the setup runs.
     send({...running, setup: needed.setup, sessions: [{...started, pending_requirements: needed.pending('rented-a')}]});
     check(q('#installing-title').textContent === 'Your approval is needed' && visible(q('[data-requirements-card]')), `the approval: ${q('#installing-title').textContent}`);
+    // Coming back to it from the first screen opens it and ends nothing. A server that answers well still says that it waits.
+    const ends = () => asks('task').filter(item => item.action === 'end-session').length, before = ends();
+    const asking = {...running, setup: needed.setup, credit: {...report.credit, balance: null}, sessions: [{...started, pending_requirements: needed.pending('rented-a')}]};
+    send({...asking, state: 'locked'});
+    send({...over, credit: asking.credit});
+    await settled();
+    answer([point]);
+    message({server_health: {request: asks('server_health').at(-1).request, generation: '1', machine: 'rented-a', health: {checked_utc: Math.floor(Date.now() / 1000), state: 'read',
+      load1: 0, cores: 2, mem_total: 2048, mem_available: 1024, disk_total: 1000, disk_available: 500, uptime_secs: 7200, units: [], failed_units: []}}});
+    send(asking);
+    const pill = q('[data-chat-server="rented-a"] .pill').textContent;
+    check(visible(q('#m15-work-open')) && pill === 'Needs your decision', `the first screen names the decision: ${pill}`);
+    tap('#m15-work-open');
+    check(ends() === before && visible(q('[data-requirements-card]')), 'an approval that waits is only opened');
+    // A setup that was rolled back is not offered again as one to finish.
+    send({...report, state: 'locked'});
+    send(over);
+    await settled();
+    check(visible(q('#m15-work')), 'offered before the rollback is known');
+    answer([point], {rollback_at: 5, rollback: {name: point.name, safety: point.name, verdict: {kind: 'verified'}, checks: [], npm: []}});
+    check(!visible(q('#m15-work')), `after a rollback that worked: ${q('#m15-work').innerText}`);
     // Without the point, on a first screen: the press shows that decision, and saving goes on by itself.
     send({...report, state: 'locked'});
     send(over);

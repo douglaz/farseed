@@ -962,6 +962,7 @@ pub(crate) fn view(task: &Task) -> Value {
         "done":progress.done,"total":progress.total,
         "step":progress.next.as_ref().map(|(step, _)| step.label()),
         "failed":failed,"detail":detail,
+        "failed_check":failed && matches!(progress.next, Some((Step { phase: Phase::Check(_) | Phase::Last, .. }, _))),
         "help":task.help.as_ref().map(|help| help.until.saturating_sub(task.requests)),
         "unsupported":progress.unsupported.iter().map(|(tool, why)| json!({"id":tool.id,"name":tool.name,"reason":reason(why)})).collect::<Vec<_>>(),
     })

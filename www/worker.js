@@ -902,7 +902,7 @@ onmessage = async ({ data: envelope }) => {
   Object.assign(wake, {generation:publication_generation(), identity:unlockJson(unlockMarks, JSON.stringify, unlockJson(unlockMarks, JSON.parse, report).procurement?.identity)});
   await reportStore(report, generation, session, step, false, unlockMarks);
   const result = unlockJson(unlockMarks, JSON.parse, report);
-  purchaseRead = result.state === 'unlocked';
+  purchaseRead = result.state === 'unlocked' && !result.error;
   if (!result.error && !result.credit_error) {
     // An approval resumes its task, whether tapped now or held offline and released.
     const approved = data.requirements_answer?.decision === 'approve' ? data.requirements_answer : data.held ? result.held_approved : undefined;

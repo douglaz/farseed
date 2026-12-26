@@ -638,8 +638,9 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
     const check = taskVerification(task, checksPassed);
     const what = guidedGoalMode(goal) === 'manage' ? 'The tool upgrade' : 'The Standard AI Bundle setup';
     if (task && !task.verdict && task.status === 'paused' && !awaitsDecision(task, session)) {
-      stopped = !earlier;
-      reason = `${what} paused before it finished.${stopped ? ' You can finish it, or put this server back as it was before.' : ''}`;
+      const {failed, failed_check: checkFailed, step} = task.standard_setup ?? {};
+      stopped = !earlier && !checkFailed;
+      reason = `${what} ${failed ? `stopped: \u201c${step}\u201d failed` : 'paused before it finished'}.${stopped ? ' You can finish it, or put this server back as it was before.' : ''}`;
     } else if (check.kind === 'failed') {
       reason = check.failedChecks.length ? `${what} finished, but these checks failed: ${check.failedChecks.join(', ')}.`
         : `${what} finished with findings (${task.verdict}).`;
