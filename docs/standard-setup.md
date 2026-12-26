@@ -66,7 +66,8 @@ Hermes refuses it, its earlier settings are put back. T3 Code reads Hermes' mode
 so it is started again too. Claude Code and Codex need your own account:
 sign in to them in T3 Code, under **Settings**, **Providers**.
 
-T3 Code finds Claude Code and Codex by itself, also when they are added later. An entry you change or
+T3 Code finds Claude Code and Codex by itself when it starts. When a setup adds one later, it starts
+T3 Code again once, which interrupts an answer that is being written there. An entry you change or
 remove there stays as you left it. OpenClaw is not added to T3 Code.
 
 The result and the server's page say for each tool what it is and what it still needs. The commands

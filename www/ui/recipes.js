@@ -80,7 +80,7 @@ export const recipes = [
     use: 'The app in which you talk to the agents on this server, from your phone or a computer. It needs a free T3 account.',
     docs: 'https://github.com/pingdotgg/t3code/tree/main/docs',
     install: 'curl -fsSL https://t3.codes/install.sh | bash',
-    configure: 'Run its server as the login user with t3 __service-launcher under the system unit t3code.service, enabled at boot, with T3CODE_HOST=127.0.0.1, T3CODE_HOME set to the login user’s ~/.t3 and T3_BOOT_SERVICE_UNIT=t3code.service in the unit; it listens on this server only, on port 3773. Use the absolute path to the login user’s t3 executable in ExecStart. Do not run t3 serve, t3 pair or t3 connect, and never print their links or codes: the operator connects it in Farseed.',
+    configure: 'Run its server as the login user with t3 __service-launcher under the system unit t3code.service, enabled at boot, with T3CODE_HOST=127.0.0.1, T3CODE_HOME set to the login user’s ~/.t3 and T3_BOOT_SERVICE_UNIT=t3code.service in the unit; it listens on this server only, on port 3773. Use the absolute path to the login user’s t3 executable in ExecStart. It looks for agents only when it starts: restart t3code.service after another agent was added. Do not run t3 serve, t3 pair or t3 connect, and never print their links or codes: the operator connects it in Farseed.',
     upgrade: 't3 update --yes, then restart t3code.service.',
     preserve: ['~/.t3/userdata/', '~/.t3/service.env'], settings: ['~/.t3/userdata/', '~/.t3/service.env'],
     service: 't3code.service', localBin: 't3',

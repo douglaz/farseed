@@ -279,6 +279,12 @@ for f in .bash_profile .bash_login .profile; do [ ! -f "$H/$f" ] || break; done
 [ ! -f "$H/$f" ] || asu 20 "The login profile could not be copied." cp -a "$H/$f" "$(bak "$H/$f")"
 asu 20 "The login profile could not be written." sh -c 'printf "\nPATH=\$HOME/.local/bin:\$PATH\n" >>"$1"' sh "$H/$f"
 }
+# T3 Code looks for these agents only when it starts, so one that runs already starts again.
+seen() {
+case @BIN@ in claude | codex | agy) ;; *) return 0 ;; esac
+[ "$(id -u)" = 0 ] && systemctl is-active --quiet t3code.service || return 0
+run 120 "@NAME@ is installed, but T3 Code could not be started again to find it." systemctl restart t3code.service
+}
 cpu() { [ "$c" = 132 ] || case $o in *'not available on this processor'*) ;; *) return 1 ;; esac; }
 if [ -z "$K" ] || [ -e "$H/$K" ]; then
 if [ -e "$B" ] && ver "$B"; then
@@ -292,6 +298,7 @@ if [ -x "$e" ] && ver "$e"; then
 asu 20 "The folder ~/.local/bin could not be made." mkdir -p "$H/.local/bin"
 asu 20 "The command @BIN@ could not be linked." ln -sfn "$e" "$B"
 path
+seen
 end ok
 fi
 done
@@ -314,7 +321,7 @@ D=$(au mktemp -d) || no 1 "No temporary folder could be made."
 asu 120 "The @NAME@ installer could not be downloaded." curl -fsSL --proto '=https' --retry 3 -o "$D/install.sh" @URL@
 asu 2400 "The @NAME@ installer failed." bash "$D/install.sh" @ARGS@
 fi
-if ver "$B"; then path; end ok; fi
+if ver "$B"; then path; seen; end ok; fi
 if cpu; then end unsupported processor; fi
 printf '%s\n' "$o" >>"$L"
 no "$c" "@NAME@ was installed, but its version check fails."
@@ -1325,7 +1332,11 @@ if [ -f "$ROOT/hold" ]; then tail -f /dev/null & echo $! >"$ROOT/left"; while [ 
 esac"#,
         ),
         ("node", "echo v24.1.0"),
-        ("npm", "echo 11.0.0"),
+        (
+            "npm",
+            r#"[ "$1" = install ] || { echo 11.0.0; exit; }
+printf '#!/bin/sh\necho 1.2.3\n' >"$ROOT/home/.local/bin/codex"; chmod +x "$ROOT/home/.local/bin/codex""#,
+        ),
         (
             "pacman",
             r#"echo "$*" >>"$ROOT/calls"
@@ -1453,6 +1464,26 @@ esac"#,
         let _ = std::process::Command::new("kill")
             .arg(pid.to_string())
             .output();
+    }
+
+    #[test]
+    fn t3_code_starts_again_once_for_an_agent_that_is_added_later() {
+        let host = Host::new("later");
+        host.write("active", "");
+        let codex = Step {
+            setup: SETUPS.iter().find(|tool| tool.id == "codex"),
+            phase: Phase::Install,
+        };
+        for said in ["fixed ok", "fixed same"] {
+            let (exit, out) = ended(host.shell(&codex.command("x", true, true)));
+            assert!(exit == 0 && out.ends_with(&format!("{said}\n")), "{out}");
+        }
+        let calls = host.read("calls");
+        assert_eq!(
+            calls.matches("restart t3code.service").count(),
+            1,
+            "{calls}"
+        );
     }
 
     #[test]
