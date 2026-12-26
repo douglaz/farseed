@@ -12,6 +12,7 @@ fn only_the_scripts_own_lines_are_an_answer_and_only_t3s_own_link_is_shown() {
         })
     );
     assert_eq!(read("t3 on\n"), Some(State::Connected));
+    assert_eq!(read("t3 linked\n"), Some(State::Linked));
     assert_eq!(
         read("t3 off denied\n"),
         Some(State::Off {

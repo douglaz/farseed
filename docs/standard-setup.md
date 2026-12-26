@@ -43,10 +43,13 @@ The setup installs the tools and starts the services. It signs in nowhere and en
 steps are left, each one press on the result or on the server's page.
 
 **Connect T3 Code.** T3 Code on the server asks T3's service for a link with a short code. The page
-shows the code and one button that opens the link; you sign in to a T3 account there, check that the
-code is the same, and approve. The page notices it by itself and calls T3 Code connected only when
-T3 Code on the server says that other devices can reach it. Then open `https://app.t3.codes` or T3's
-phone app, sign in with the same account and choose the server.
+shows the code and one button that opens the link; you sign in to a T3 account there and approve the
+request. T3's page does not always show the code, so approve only a request that you opened from
+Farseed yourself. The page notices it by itself and calls T3 Code connected only when T3 Code on the
+server says that other devices can reach it. Until then it says that T3 Code is linked to your account:
+after an approval or a restart of the server that can last some minutes, and T3 Code often works
+already. Then open `https://app.t3.codes` or T3's phone app, sign in with the same account and choose
+the server. A list of servers that was already open shows the new one after you pull it down.
 
 - Whoever is signed in to that T3 account controls the server. The connection goes through T3's own
   service, not through Farseed, and leaves the server from the inside: no port is opened. A free T3

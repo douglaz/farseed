@@ -757,7 +757,15 @@ const scenarios = {
     tapText('Get a new link');
     say('joining');
     check(!card().innerText.includes('is connected'), 'approved is not yet connected');
-    await later('wait');
+    // The account has the server, and T3 Code's own check fails for a while: no dead end, and no "connected".
+    for (let look = 1; look <= 3; look += 1) {
+      await later('wait');
+      say('linked');
+      check(card().innerText.includes('is linked to your account') && !card().innerText.includes('is connected')
+        && main().href === 'https://app.t3.codes/', `linked, look ${look}: ${card().innerText}`);
+    }
+    expect('machine-detail', 'linked');
+    await later('read', 61000);
     say('connected');
     check(card().innerText.includes('T3 Code is connected') && main().href === 'https://app.t3.codes/', `connected only now: ${card().innerText}`);
     expect('machine-detail', 'connected');

@@ -508,6 +508,12 @@ fn completion_tcp_permissions_judge_loopback_and_record_udp() {
     assert!(judge(&d, "tcp LISTEN 0 128 0.0.0.0:22 *:*\n").delivered);
     assert!(judge(&d, "udp UNCONN 0 0 0.0.0.0:9999 *:*\n").delivered);
     assert!(judge(&d, "").delivered);
+    // A program's own port of the moment, such as T3 Code's tunnel program opens at each start.
+    assert!(judge(&d, "tcp LISTEN 0 128 127.0.0.1:42639 *:*\n").delivered);
+    assert_eq!(
+        judge(&d, "tcp LISTEN 0 128 0.0.0.0:42639 *:*\n").findings[0].detail,
+        "Something answers on tcp port 42639 that the declaration does not list"
+    );
     if let Field::Value(allowed) = &mut d.listeners.inbound {
         allowed.push(crate::declaration::Inbound {
             proto: crate::declaration::Protocol::Tcp,

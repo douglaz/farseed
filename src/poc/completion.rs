@@ -115,6 +115,12 @@ pub struct Socket {
     pub port: u16,
     pub address: String,
 }
+impl Socket {
+    /// From the system's temporary range: the system chose it, and the next start brings another.
+    pub fn temporary(&self) -> bool {
+        self.port >= 32768
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -716,6 +722,14 @@ pub fn judge_with_files(
                             .iter()
                             .filter(|a| a.proto == socket.proto && a.port == socket.port)
                             .collect();
+                        let own = socket
+                            .address
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback());
+                        // A program's own port of the moment, which no other computer reaches.
+                        if matching.is_empty() && own && socket.temporary() {
+                            continue;
+                        }
                         if matching.is_empty() {
                             finding(
                                 &mut inbound,
@@ -724,12 +738,7 @@ pub fn judge_with_files(
                                     socket.port
                                 ),
                             );
-                        } else if matching.iter().all(|a| a.from == From::None)
-                            && !socket
-                                .address
-                                .parse::<std::net::IpAddr>()
-                                .is_ok_and(|ip| ip.is_loopback())
-                        {
+                        } else if matching.iter().all(|a| a.from == From::None) && !own {
                             finding(
                                 &mut inbound,
                                 format!(

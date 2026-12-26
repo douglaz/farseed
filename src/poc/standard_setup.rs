@@ -1139,11 +1139,10 @@ fn requirements(task: &Task) -> Declaration {
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|address| address.is_loopback())
             };
-            // A port from the system's temporary range will not be there again.
             let tcp = || {
                 sockets
                     .iter()
-                    .filter(|socket| socket.proto == Protocol::Tcp && socket.port < 32768)
+                    .filter(|socket| socket.proto == Protocol::Tcp && !socket.temporary())
             };
             tcp()
                 .filter(outside)

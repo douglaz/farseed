@@ -35,7 +35,10 @@ impl Step {
 pub enum State {
     /// T3 Code itself says that other devices reach this server through the account.
     Connected,
-    /// Approved, but T3 Code does not reach its service yet.
+    /// The account holds this server, but T3 Code's own check does not reach it now. That check also fails
+    /// for minutes after an approval or a restart, and at times while devices do reach the server.
+    Linked,
+    /// Approved, but not taken up by the account yet.
     Joining,
     /// A link waits for the person.
     Waiting {
@@ -87,7 +90,9 @@ has '"desired":' || return 0
 S=off
 has '"desired":true' && ! has '"revoked":true' || return 0
 S=joining
-has '"linked":true' && has '"status":"reachable"' && S=on
+has '"linked":true' || return 0
+S=linked
+if has '"status":"reachable"'; then S=on; fi
 }
 has() { case $j in *"$1"*) ;; *) return 1 ;; esac; }
 live() { systemctl is-active --quiet $X; }
@@ -113,7 +118,7 @@ say off $w ;;
 link)
 if shown; then say waiting $l "$u"; fi
 look
-[ $S != on ] || say on
+case $S in on|linked) say $S ;; esac
 systemctl show -p Environment -p ExecStart t3code.service | grep -Eq '(T3CODE_HOST=|--host[= ])(127\.0\.0\.1|localhost|::1)([ ;]|$)' || say open
 systemctl stop $X 2>/dev/null
 rm -rf "$D"
@@ -142,7 +147,7 @@ if shown; then say waiting $l "$u"; fi
 ended
 [ -z "$w" ] || say off $w
 i=0
-while look; [ $S = joining ] && [ $i -lt 5 ]; do i=$((i+1)); sleep 3; done
+while look; { [ $S = joining ] || [ $S = linked ]; } && [ $i -lt 5 ]; do i=$((i+1)); sleep 3; done
 say $S ;;
 disconnect)
 systemctl stop $X 2>/dev/null
@@ -178,6 +183,7 @@ impl State {
         }
         Some(match line.split(' ').collect::<Vec<_>>()[..] {
             ["on"] => State::Connected,
+            ["linked"] => State::Linked,
             ["joining"] => State::Joining,
             ["off"] => State::Off { why: None },
             ["off", "expired"] => State::Off {

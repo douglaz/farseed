@@ -14,14 +14,16 @@ const link = url => {
   return code && {url, code};
 };
 const lost = 'No answer came. Check that the server is on, then try again.';
-// An approval is taken up within seconds. After this many looks the person decides.
+// An approval is taken up within seconds, and T3 Code then calls the server reachable after a while. After this many looks the person decides.
 const joinLooks = 4;
 const answerIn = 140000;
-// "Connected", and "not connected", are asked again this often while on screen: a rollback, or the person
+// A state that stands is asked again this often while on screen: a rollback, or the person
 // elsewhere, may have changed it.
 const askAgain = 60000;
 
-const settled = server => server.state === 'connected' || server.state === 'off';
+const joined = server => server.state === 'connected' || server.state === 'linked';
+const coming = server => ['joining', 'linked'].includes(server.state) && server.looks < joinLooks;
+const settled = server => joined(server) || server.state === 'off';
 
 export function createConnect({post, refresh, busy, session, endSession}) {
   const servers = new Map();
@@ -70,7 +72,7 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     Object.assign(server, {
       state: said.state, why: said.why, link: waiting, error: undefined, retry: undefined, leaving: false, unsure: false,
       until: waiting ? Date.now() + said.seconds * 1000 : undefined,
-      looks: said.state === 'joining' ? (server.looks ?? 0) + 1 : 0,
+      looks: ['joining', 'linked'].includes(said.state) ? (server.looks ?? 0) + 1 : 0,
     });
     refresh();
   }
@@ -89,7 +91,7 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     }
     const server = name && servers.get(name);
     if (server && !(now < server.retry) && !session(name) &&
-        (server.state === 'waiting' || (server.state === 'joining' && server.looks < joinLooks))) ask(name, 'wait');
+        (server.state === 'waiting' || coming(server))) ask(name, 'wait');
     if (server && settled(server) && !session(name) && Math.abs(now - server.heard) >= askAgain) ask(name, 'read');
     pump();
     if (changed) refresh();
@@ -153,15 +155,17 @@ export function createConnect({post, refresh, busy, session, endSession}) {
       if (unfinished) add(slot, 'p', unfinished, 'hint');
       else if (live) add(slot, 'p', 'This ends the finished work session first; the server keeps running.', 'hint');
     };
-    add(slot, 'h2', server.state === 'connected' ? 'T3 Code is connected' : 'Connect T3 Code');
+    add(slot, 'h2', server.state === 'connected' ? 'T3 Code is connected' : server.state === 'linked' ? 'T3 Code is linked to your account' : 'Connect T3 Code');
     if (server.error) add(slot, 'p', server.error, 'step-error').setAttribute('role', 'alert');
     if (asking) {
       add(slot, 'p', asked(name, 'disconnect') ? 'Disconnecting T3 Code on the server…'
         : live ? 'Ending the finished work session…' : 'Asking the server for a link. This can take a minute…').setAttribute('role', 'status');
       return;
     }
-    if (server.state === 'connected') {
-      add(slot, 'p', 'T3 Code on this server says that the devices of a T3 account can reach it. Open T3 Code, sign in with the account you connected, and choose this server.');
+    if (joined(server)) {
+      add(slot, 'p', server.state === 'connected' ? 'T3 Code on this server says that the devices of a T3 account can reach it.'
+        : 'T3 Code on this server does not say now that your devices can reach it. After an approval or a restart that can take some minutes, and it may already work.').setAttribute('role', 'status');
+      add(slot, 'p', 'Open T3 Code, sign in with the account you connected, and choose this server. If its list of servers was already open, pull it down to refresh it.');
       if (server.unsure) add(slot, 'p', 'The server did not answer the last check, so this may have changed.', 'hint').setAttribute('role', 'status');
       const ways = add(slot, 'div', '', 'connect-ways');
       t3Apps.forEach(([text, url], index) => {
@@ -181,12 +185,12 @@ export function createConnect({post, refresh, busy, session, endSession}) {
       return;
     }
     if (server.state === 'waiting') {
-      add(slot, 'p', 'Open the T3 page, sign in to your T3 account, check that it shows this code, and approve:');
+      add(slot, 'p', 'Open the T3 page, sign in to your T3 account, and approve the request there. If that page shows or asks for a code, it is this one:');
       const code = add(slot, 'output', server.link.code, 'connect-code');
       code.setAttribute('aria-label', 'Code');
       next(outside(slot, 'Open the T3 page', server.link.url, 'button-link')).dataset.connect = 'open';
       add(slot, 'p', `The link works for about ${minutes} more minute${minutes === 1 ? '' : 's'}. Come back here afterwards: Farseed notices the approval by itself.`).setAttribute('role', 'status');
-      add(slot, 'p', `Give the code to nobody. ${honestWords[0]}`, 'hint');
+      add(slot, 'p', `Approve only a request that you opened from here yourself, and give the code to nobody. ${honestWords[0]}`, 'hint');
       return;
     }
     if (server.state === 'joining') {
