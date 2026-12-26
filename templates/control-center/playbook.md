@@ -1622,12 +1622,12 @@ also choose `Later`: T3 Code still runs here, not linked yet, and the user's fil
 1. Run the Do block. It prints a sign-in link (`https://accounts.t3.codes/device?user_code=...`) and its code. The
    link expires after 10 minutes.
 2. Then call `ask_operator` with:
-   - `purpose`: `Approve this machine in your T3 account: open the link, check the code, approve. Or choose Later to link it afterwards`;
+   - `purpose`: `Approve this machine in your T3 account: open the link and approve. Or choose Later to link it afterwards`;
    - `link`: the printed `https://accounts.t3.codes/device?user_code=...` address, copied exactly;
    - `choices`: `["Approved", "Later"]`.
 
    The user opens the link in a browser signed in to their T3 account (or creates the account there: email and
-   password, or Google, GitHub, Apple or Microsoft), checks the code and approves.
+   password, or Google, GitHub, Apple or Microsoft) and approves. T3's page may not show the code.
 3. If the answer is `Approved`, run the Wait block, then the Check. If the answer is `Later`, run the Later block
    (not the Wait block). It ends by running the Check itself: the step is done only when its output's last line
    is `CHECKS connect PASS`.

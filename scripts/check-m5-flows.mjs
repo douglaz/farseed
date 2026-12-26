@@ -765,9 +765,23 @@ const scenarios = {
         && main().href === 'https://app.t3.codes/', `linked, look ${look}: ${card().innerText}`);
     }
     expect('machine-detail', 'linked');
+    // T3 Code restarts, and the page still finds out by itself.
+    await later('read', 61000);
+    say('stopped');
+    await later('read', 61000);
+    say('linked');
+    // One lost answer ends the fast looks and leaves the card as it was.
+    await later('wait');
+    answer({error: 'lost'});
+    check(card().innerText.includes('is linked to your account') && card().innerText.includes('did not answer the last check') && !card().innerText.includes('lost'), `linked, no answer: ${card().innerText}`);
+    const quietly = sent('connect').length;
+    ahead += 6000;
+    health();
+    await new Promise(done => setTimeout(done, 1500));
+    check(sent('connect').length === quietly, 'no fast looks at a server that does not answer');
     await later('read', 61000);
     say('connected');
-    check(card().innerText.includes('T3 Code is connected') && main().href === 'https://app.t3.codes/', `connected only now: ${card().innerText}`);
+    check(card().innerText.includes('T3 Code is connected') && [...card().querySelectorAll('a')].some(node => visible(node) && node.href === 'https://app.t3.codes/'), `connected only now: ${card().innerText}`);
     expect('machine-detail', 'connected');
     // "Connected" is asked again: no answer changes nothing, another answer does.
     await later('read', 61000);

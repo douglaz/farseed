@@ -146,8 +146,8 @@ while live && [ $i -lt 22 ]; do i=$((i+1)); sleep 2; done
 if shown; then say waiting $l "$u"; fi
 ended
 [ -z "$w" ] || say off $w
-i=0
-while look; { [ $S = joining ] || [ $S = linked ]; } && [ $i -lt 5 ]; do i=$((i+1)); sleep 3; done
+n=$(($(date +%s) + 20))
+while look; { [ $S = joining ] || [ $S = linked ]; } && [ $(date +%s) -lt $n ]; do sleep 3; done
 say $S ;;
 disconnect)
 systemctl stop $X 2>/dev/null

@@ -24,6 +24,11 @@ const askAgain = 60000;
 const joined = server => server.state === 'connected' || server.state === 'linked';
 const coming = server => ['joining', 'linked'].includes(server.state) && server.looks < joinLooks;
 const settled = server => joined(server) || server.state === 'off';
+// An answer lost during the wait, or when asking again, changes nothing on the server or on the card.
+const quiet = (server, step) => step === 'read' ? settled(server)
+  : step === 'wait' && (server.state === 'linked' || (server.state === 'waiting' && server.until > Date.now()));
+// Work, a restart or T3 Code's service may change these too; the person need not press anything.
+const stands = server => settled(server) || ['stopped', 'failed'].includes(server.state) || (server.state === 'joining' && !coming(server));
 
 export function createConnect({post, refresh, busy, session, endSession}) {
   const servers = new Map();
@@ -50,6 +55,11 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     }
   }
 
+  // No fast looks at a server that does not answer.
+  function unanswered(server) {
+    Object.assign(server, {heard: Date.now(), unsure: true, looks: coming(server) ? joinLooks : server.looks});
+  }
+
   function receive(data) {
     const item = requests.get(data.request);
     if (!item) return;
@@ -60,10 +70,8 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     server.heard = Date.now();
     const waiting = said?.state === 'waiting' ? link(said.url) : undefined;
     if (!said || (said.state === 'waiting' && !waiting)) {
-      // An answer lost during the wait, or when asking again, changes nothing on the server or here.
-      const still = item.step === 'wait' ? server.state === 'waiting' && server.until > Date.now()
-        : item.step === 'read' && settled(server);
-      if (item.step === 'read') server.unsure = true;
+      const still = quiet(server, item.step);
+      unanswered(server);
       server.error = still ? undefined : typeof data.error === 'string' && data.error.length < 300 ? data.error : lost;
       if (still) server.retry = Date.now() + 5000;
       else if (server.state === 'waiting') Object.assign(server, {state: undefined, link: undefined});
@@ -85,14 +93,15 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     for (const [request, item] of requests) {
       if (!item.sent || Math.abs(now - item.sent) < answerIn) continue;
       requests.delete(request);
-      if (item.step === 'read' && settled(of(item.machine))) Object.assign(of(item.machine), {heard: now, unsure: true});
-      else of(item.machine).error = lost;
+      const server = of(item.machine);
+      if (!quiet(server, item.step)) server.error = lost;
+      unanswered(server);
       changed = true;
     }
     const server = name && servers.get(name);
     if (server && !(now < server.retry) && !session(name) &&
         (server.state === 'waiting' || coming(server))) ask(name, 'wait');
-    if (server && settled(server) && !session(name) && Math.abs(now - server.heard) >= askAgain) ask(name, 'read');
+    if (server && stands(server) && !session(name) && Math.abs(now - server.heard) >= askAgain) ask(name, 'read');
     pump();
     if (changed) refresh();
   }
@@ -172,7 +181,7 @@ export function createConnect({post, refresh, busy, session, endSession}) {
         const node = outside(ways, text, url, index ? '' : 'button-link');
         if (!index) next(node);
       });
-      add(slot, 'p', `${honestWords[0]} If the server is not in your T3 Code, another account is connected: disconnect it here and connect again.`, 'hint');
+      add(slot, 'p', `${honestWords[0]} If the server stays missing in T3 Code, look which account T3 Code is signed in with. If you connected another one, disconnect it here and connect again.`, 'hint');
       if (server.leaving) {
         add(slot, 'p', 'Your devices can then no longer open this server in T3 Code. Its threads and agents stay on the server, and you can connect it again.');
         button(slot, 'Disconnect', 'disconnect', () => { ask(name, 'disconnect'); refresh(); });

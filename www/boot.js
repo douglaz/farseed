@@ -2932,7 +2932,7 @@ const renderTasks = (store) => {
               const steps = document.createElement('ol');
               for (const text of [
                 'Tap the link. Sign in there, or create an account.',
-                'Check that the page shows this code, then approve.',
+                'If the page shows a code, check that it is this one. Approve only what you opened from here.',
                 question.choices?.length ? `Come back here and press ${question.choices[0]}.` : 'Come back here and choose your answer.',
               ]) {
                 const step = document.createElement('li'); step.textContent = text; steps.append(step);
