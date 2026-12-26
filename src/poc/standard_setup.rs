@@ -317,7 +317,7 @@ done
 set -f
 asu 1500 "npm could not install @NAME@." npm install -g --prefix "$H/.local" "$P@latest"
 else
-D=$(au mktemp -d) || no 1 "No temporary folder could be made."
+D=$(mktemp -d) && { [ -z "$O" ] || chown "$O" "$D"; } || no 1 "No temporary folder could be made."
 asu 120 "The @NAME@ installer could not be downloaded." curl -fsSL --proto '=https' --retry 3 -o "$D/install.sh" @URL@
 asu 2400 "The @NAME@ installer failed." bash "$D/install.sh" @ARGS@
 fi
@@ -567,24 +567,26 @@ if [ -e "$E" ]; then e=$(bak "$E"); asu 20 "The keys of Hermes could not be copi
 undo() {
 au cp -a "$f" "$F"
 if [ -n "$e" ]; then au cp -a "$e" "$E"; else au rm -f "$E"; fi
+timeout -k 10 120 systemctl restart $X >>"$L" 2>&1 </dev/null
 no 1 "Hermes did not accept the key. Its settings are back as they were."
 }
 for s in provider=custom base_url=@BASE@ default=@MODEL@ api_key=farseed-places-this; do
 au timeout -k 5 90 "$B" config set "model.${s%%=*}" "${s#*=}" >>"$L" 2>&1 || undo
 done
-grep -q '^HERMES_MODEL_API_KEY=.*farseed-places-this' "$E" || undo
+au grep -q '^HERMES_MODEL_API_KEY=.*farseed-places-this' "$E" || undo
 own() { if [ "$(id -un)" = "$U" ]; then "$@"; else sudo -n -u "$U" "$@"; fi; }
-{ grep -v '^HERMES_MODEL_API_KEY=' "$E"; printf 'HERMES_MODEL_API_KEY=%s\n' "$V"; } | own sh -c 'umask 077; cat >"$1.farseed" && mv -f "$1.farseed" "$1"' sh "$E" || undo
+{ au grep -v '^HERMES_MODEL_API_KEY=' "$E"; printf 'HERMES_MODEL_API_KEY=%s\n' "$V"; } | own sh -c 'umask 077; cat >"$1.farseed" && mv -f "$1.farseed" "$1"' sh "$E" || undo
 au timeout -k 5 90 "$B" config check >>"$L" 2>&1 || undo
-run 120 "The service $X could not be started again." systemctl restart $X
+timeout -k 10 120 systemctl restart $X >>"$L" 2>&1 </dev/null || undo
 i=0
 until live; do
 i=$((i+1))
-[ $i -lt 80 ] || no 1 "The service $X did not come back with the new key."
+[ $i -lt 80 ] || undo
 sleep 3
 done
-# T3 Code asks Hermes for its models only when it starts.
-if systemctl is-active --quiet t3code.service; then run 120 "Hermes has the key, but T3 Code could not be started again." systemctl restart t3code.service; fi
+# T3 Code asks Hermes for its models only when it starts. Hermes has its key also when that start
+# fails: the page says then that T3 Code does not run.
+if systemctl is-active --quiet t3code.service; then timeout -k 10 120 systemctl restart t3code.service >>"$L" 2>&1 </dev/null; fi
 end ok
 "#;
 
@@ -925,14 +927,16 @@ pub(crate) fn fixed(task: &Task) -> bool {
 }
 /// The approved requirements with what the chosen tools need beside them, when that is anything.
 /// Nothing that was approved is left out or changed.
-fn extended(task: &Task, approved: &Declaration) -> Option<Declaration> {
+fn extended(options: Option<&Options>, approved: &Declaration) -> Option<Declaration> {
     let mut all = approved.clone();
-    for tool in chosen(task.options.as_ref()) {
+    for tool in chosen(options) {
         let Some(gateway) = &tool.gateway else {
             continue;
         };
         if let Field::Value(inbound) = &mut all.listeners.inbound
-            && !inbound.iter().any(|entry| entry.port == gateway.port)
+            && !inbound
+                .iter()
+                .any(|entry| entry.proto == Protocol::Tcp && entry.port == gateway.port)
         {
             inbound.push(Inbound {
                 proto: Protocol::Tcp,
@@ -942,11 +946,9 @@ fn extended(task: &Task, approved: &Declaration) -> Option<Declaration> {
         }
         if let Field::Value(outbound) = &mut all.listeners.outbound {
             for (proto, port) in gateway.outbound {
-                if !outbound
-                    .iter()
-                    .any(|entry| (&entry.proto, entry.port) == (proto, *port))
-                {
-                    outbound.push(reached(proto.clone(), *port));
+                let needed = reached(proto.clone(), *port);
+                if !outbound.contains(&needed) {
+                    outbound.push(needed);
                 }
             }
         }
@@ -985,7 +987,7 @@ pub(crate) fn next(
     // A server that was set up before is asked again only for what a new tool adds.
     let needed = match approved {
         None => Some(requirements(task)),
-        Some(approved) => extended(task, approved),
+        Some(approved) => extended(task.options.as_ref(), approved),
     };
     if let Some(needed) = needed {
         let declaration = serde_json::to_value(needed).expect("requirements encode");
@@ -1160,7 +1162,7 @@ fn requirements(task: &Task) -> Declaration {
         .into(),
     );
     declaration.services = Field::Value(Vec::new());
-    extended(task, &declaration).unwrap_or(declaration)
+    extended(task.options.as_ref(), &declaration).unwrap_or(declaration)
 }
 
 /// The one bounded thing the AI may do: repair the failed step, or the findings of the checks.
@@ -1286,6 +1288,28 @@ mod tests {
                 assert!(shell.success(), "{}", step.key());
             }
         }
+    }
+    /// An approval for one host, or for the other protocol, is not the one that T3 Code needs.
+    #[test]
+    fn a_new_tool_asks_for_everything_that_is_not_approved_yet() {
+        let mut approved = crate::declaration::ad_hoc_minimum();
+        let Field::Value(inbound) = &mut approved.listeners.inbound else {
+            unreachable!("the minimum names its ports");
+        };
+        inbound.push(Inbound {
+            proto: Protocol::Udp,
+            port: 3773,
+            from: From::None,
+        });
+        let mut one_host = reached(Protocol::Tcp, 7844);
+        one_host.host = "one.example".into();
+        approved.listeners.outbound = Field::Value(vec![one_host]);
+        let options = Options::from([(T3CODE.to_owned(), true)]);
+        let all = extended(Some(&options), &approved).unwrap();
+        let asked = |entries: &str| serde_json::to_string(&all).unwrap().contains(entries);
+        assert!(asked(r#"{"proto":"tcp","port":3773,"from":"none"}"#));
+        assert!(asked(r#"{"proto":"tcp","host":"any","port":7844}"#));
+        assert_eq!(extended(Some(&options), &all), None);
     }
     #[test]
     fn a_page_with_no_ai_connection_can_start() {

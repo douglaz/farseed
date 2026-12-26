@@ -76,7 +76,7 @@ await withBundleLab('m5-bundle', async lab => {
   inside(['lab-control', 'approve-t3']);
   await t3('connected', 'The approval was not noticed');
   assert.equal(inside(['systemctl', 'is-active', 't3code.service']), 'active');
-  assert.notEqual(attempt('grep', '-rqs', code, '/run/farseed-t3', '/home/farseed').status, 0, 'the used code is gone from the server');
+  assert.equal(attempt('grep', '-rq', '-D', 'skip', code, '/run/farseed-t3', '/home/farseed', '/var/log').status, 1, 'the used code is gone from the server and its logs');
   await page.screen('machine-detail');
   await page.tap('#t3-server [data-connect=leave]');
   await page.tap('#t3-server [data-connect=disconnect]');

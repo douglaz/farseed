@@ -1665,7 +1665,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     });
   }
   function renderHermesKey(slot, server, session, unfinished) {
-    const given = Boolean(server.application_inference_keys?.some(key => key.application === 'Hermes'));
+    const given = Boolean(server.hermes_key_given);
     const credit = report.credit;
     const unread = Boolean(credit?.account) && credit.balance === null && !report.credit_error;
     const model = aiDefaults?.()?.model;

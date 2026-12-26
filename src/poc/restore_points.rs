@@ -1157,6 +1157,7 @@ tar -xpf "$W/archive" -C "$W/new/$i" 2>/dev/null || A=1
 rm -f "$W/archive"
 }
 stop_unit() {
+[ $u != t3code.service ] || systemctl stop farseed-t3-link >/dev/null 2>&1
 [ $u = - ] || systemctl stop "$u" >/dev/null 2>&1 && return 0
 case $(systemctl is-active "$u" 2>/dev/null) in
 active|reloading|activating|deactivating) A=1 ;;

@@ -2687,7 +2687,7 @@ const taskFix = (task, session, store, worker) => {
     title(failed ? `${setup.step} did not work` : 'The final checks found a difference');
     if (failed && setup.detail) paragraph(section, `The server said: ${shortLine(setup.detail, 240)}`);
     const key = givesHermesKey(task);
-    paragraph(section, `Trying again repeats only what is not done yet. ${key ? 'Until it works, Hermes keeps the AI connection it had.' : session.no_ai ? 'This setup was started without an AI connection, so the AI cannot look at this step. For its help, end this session, turn on \u201cUse my own AI\u201d, then press \u201cFinish with the standard setup\u201d on this server\u2019s page. What is done stays.' : 'The AI would see this step\u2019s name and output, use at most 15 replies from your AI credit, and then Farseed\u2019s own steps go on.'}`);
+    paragraph(section, `Trying again repeats only what is not done yet. ${key ? setup.step.endsWith('use its AI key') ? 'It uses the key that was already made. That key stays active, up to its limit, also when you end this session.' : '' : session.no_ai ? 'This setup was started without an AI connection, so the AI cannot look at this step. For its help, end this session, turn on \u201cUse my own AI\u201d, then press \u201cFinish with the standard setup\u201d on this server\u2019s page. What is done stays.' : 'The AI would see this step\u2019s name and output, use at most 15 replies from your AI credit, and then Farseed\u2019s own steps go on.'}`);
     if (failed) add('Try again', () => send({action: 'resume'}), true);
     else add('Check again', () => send({action: 'resume'}), true);
     const help = () => send({action: 'fixed-help', revision: task.revision});

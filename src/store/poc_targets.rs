@@ -407,6 +407,14 @@ impl<S: Storage> Store<S> {
                     .iter()
                     .filter(|key| !retired.contains(key.record_id.as_str()))
                     .collect();
+                // A key that was made for work that failed is on the server, but Hermes does not use it.
+                value["hermes_key_given"] = json!(keys.iter().any(|key| {
+                    matches!(key.application.as_str(), "Hermes" | "Hermes Agent")
+                        && keys_by_name
+                            .get(key.name.as_str())
+                            .and_then(|entry| self.poc.get(&entry.task))
+                            .is_none_or(|task| task.status == super::poc::Status::Complete)
+                }));
                 value["application_inference_keys"] = json!(keys);
                 let key_class = self.ai_key_class(&record.target.machine);
                 value["ai_key_needs_class_answer"] = json!(key_class == KeyClass::Ask);

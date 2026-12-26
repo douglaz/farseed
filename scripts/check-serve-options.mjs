@@ -38,6 +38,11 @@ const setupCommand = (await readFile(join(root, 'tracer/testdata/reproduction-se
 const listeners = 'ss -H -n -l -t -u';
 const delivered = 'Delivered (service and TCP checks only)';
 const sleep = ms => new Promise(done => setTimeout(done, ms));
+// The answer to a request can arrive before the line that the server prints beside it.
+const printed = async (serve, line) => {
+  for (let n = 0; n < 100 && !serve.lines.includes(line); n++) await sleep(50);
+  assert.ok(serve.lines.includes(line), line);
+};
 const temp = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'serve-options-'));
 const children = new Set();
 const {startServe, stopServe, browserFor} = serveBrowserHarness(root, temp, children);
@@ -158,7 +163,7 @@ async function hostMode() {
   assert.equal(toolCall(calls[1]).name, 'done');
   assert.equal(calls[2].status, 409);
   assert.match(JSON.parse(calls[2].body).error.message, /model script is exhausted/);
-  assert.ok(serve.lines.some(line => line === 'Fixture model script exhausted after 2 replies; model request refused'));
+  await printed(serve, 'Fixture model script exhausted after 2 replies; model request refused');
   pass('host mode: a replaced script answers in order, once each, then refuses and logs it');
 
   const {code, status} = await stopServe(serve);
@@ -355,7 +360,7 @@ async function machineMode() {
   const three = await session(page, 'Run out of replies');
   assert.notEqual(three.status, 'complete');
   assert.match(JSON.stringify(three.report), /inference provider request refused \(HTTP 409\): the fixture model script is exhausted/);
-  assert.ok(serve.lines.includes('Fixture model script exhausted after 1 replies; model request refused'));
+  await printed(serve, 'Fixture model script exhausted after 1 replies; model request refused');
   pass('machine mode: an exhausted script reaches the page as an ordinary model error and is logged');
 
   await page.close();

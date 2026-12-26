@@ -50,6 +50,9 @@ pub enum State {
     /// T3 Code was not set up here as Farseed's service, or its service does not run.
     Missing,
     Stopped,
+    /// The person's own service file does not keep T3 Code on this server alone. Once connected, T3 Code
+    /// would also listen on the network, so no link is asked for.
+    Open,
     /// T3 Code did not do what was asked.
     Failed,
 }
@@ -79,13 +82,14 @@ systemctl is-active --quiet t3code.service || say stopped
 t3() { t=$1; shift; au env T3CODE_HOME="$H/.t3" timeout -k 5 "$t" "$T" connect "$@"; }
 look() {
 j=$(t3 40 status --json 2>/dev/null | tr -d ' \t\r\n')
-case $j in
-*'"desired":true'*'"linked":true'*'"revoked":false'*'"reachability":{'*'"status":"reachable"'*) S=on ;;
-*'"desired":true'*'"revoked":false'*) S=joining ;;
-*'"desired":'*) S=off ;;
-*) S=failed ;;
-esac
+S=failed
+has '"desired":' || return 0
+S=off
+has '"desired":true' && ! has '"revoked":true' || return 0
+S=joining
+has '"linked":true' && has '"status":"reachable"' && S=on
 }
+has() { case $j in *"$1"*) ;; *) return 1 ;; esac; }
 live() { systemctl is-active --quiet $X; }
 shown() {
 live || return 1
@@ -96,12 +100,8 @@ l=$((@SECONDS@ - $(date +%s) + $(cat "$D/start")))
 }
 # What became of a link whose unit has ended.
 ended() {
-case $(cat "$D/end" 2>/dev/null) in
-'' | 0) w= ;;
-*) w=failed
-if grep -qi 'timed out' "$D/out"; then w=expired; fi
-if grep -qi 'denied' "$D/out"; then w=denied; fi ;;
-esac
+live || rm -f "$D/out"
+w=$(cat "$D/why" 2>/dev/null)
 }
 case @STEP@ in
 read)
@@ -114,13 +114,19 @@ link)
 if shown; then say waiting $l "$u"; fi
 look
 [ $S != on ] || say on
+systemctl show -p Environment -p ExecStart t3code.service | grep -Eq '(T3CODE_HOST=|--host[= ])(127\.0\.0\.1|localhost|::1)([ ;]|$)' || say open
 systemctl stop $X 2>/dev/null
 rm -rf "$D"
 mkdir -m 700 "$D" || say failed
 date +%s >"$D/start"
 cat >"$D/run" <<R
 yes y | { sudo -n -u '$U' -H env T3CODE_HOME='$H/.t3' PATH='$H/.local/bin:/usr/bin:/bin' '$T' connect link --headless; echo \$? >$D/end; }
-[ "\$(cat $D/end)" != 0 ] || { rm -f $D/out; systemctl restart t3code.service; }
+if [ "\$(cat $D/end)" = 0 ]; then rm -f $D/out; systemctl restart t3code.service; exit; fi
+w=failed
+if grep -qi 'timed out' $D/out; then w=expired; fi
+if grep -qi 'denied' $D/out; then w=denied; fi
+echo \$w >$D/why
+rm -f $D/out
 R
 systemd-run -q --collect -u $X -p RuntimeMaxSec=900 -p StandardOutput=append:$D/out -p StandardError=append:$D/out sh "$D/run" >/dev/null 2>&1 || say failed
 i=0
@@ -185,6 +191,7 @@ impl State {
             },
             ["missing"] => State::Missing,
             ["stopped"] => State::Stopped,
+            ["open"] => State::Open,
             ["failed"] => State::Failed,
             ["waiting", seconds, url] => {
                 let code = url.strip_prefix(LINK)?;

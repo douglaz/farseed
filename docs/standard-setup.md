@@ -53,6 +53,8 @@ phone app, sign in with the same account and choose the server.
   account connects up to three machines.
 - A link lasts ten minutes; one press replaces it. You can leave, lock or reload the page: a link that
   still waits is shown again, and an approval counts also while the page is closed.
+- A rollback to a restore point from a time when T3 Code was connected can bring that connection back.
+  Look at T3 Code's card after a rollback, and disconnect it there if you do not want it.
 - The code gives control of the server. The page shows it only while the vault is unlocked and keeps it
   in memory. No journal record, log, diagnostic line or AI request holds it. On the server it lies in a
   folder only `root` reads, until it is used or has expired.

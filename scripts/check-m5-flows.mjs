@@ -659,7 +659,7 @@ const scenarios = {
 
   // T3 Code: added to a server set up before it, connected by a link whose code only the unlocked page
   // holds, and never called connected before the server says so. Then Hermes gets its key by a press.
-  async connectT3({typedEntry, q, send, message, base, bundleTask, exec, expect, check, posted, visible, tap, tapText, needed, backToHome}) {
+  async connectT3({typedEntry, q, send, message, base, bundleTask, exec, expect, check, posted, visible, tap, tapText, needed, backToHome, settled}) {
     const url = 'https://accounts.t3.codes/device?user_code=ABCD-1234';
     const sent = name => posted().map(item => (item?.request ?? item)?.[name]).filter(Boolean);
     const asked = () => sent('connect').at(-1);
@@ -743,9 +743,11 @@ const scenarios = {
     tap('[data-machine-name="rented-a"]');
     health();
     check(asked().step === 'read', 'the server is asked how it stands');
-    say('waiting', {url, code: 'ABCD-1234', seconds: 100});
+    say('waiting', {url, code: 'ABCD-1234', seconds: 5});
     check(visible(q('.connect-code')), 'the link is back');
     await later('wait');
+    await settled();
+    check(!q('.connect-code') && card().innerText.includes('time of this link is over'), `no code after its time: ${card().innerText}`);
     say('off', {why: 'expired'});
     check(card().innerText.includes('not used in time'), `an expired link says so: ${card().innerText}`);
     tapText('Get a new link');
@@ -762,10 +764,13 @@ const scenarios = {
     // "Connected" is asked again: no answer changes nothing, another answer does.
     await later('read', 61000);
     answer({error: 'lost'});
-    check(card().innerText.includes('T3 Code is connected') && !card().innerText.includes('lost'), `a lost answer: ${card().innerText}`);
+    check(card().innerText.includes('T3 Code is connected') && !card().innerText.includes('lost') && card().innerText.includes('did not answer the last check'), `a lost answer: ${card().innerText}`);
     await later('read', 61000);
     say('off');
     check(!card().innerText.includes('is connected'), `ended elsewhere: ${card().innerText}`);
+    tapText('Connect T3 Code');
+    say('open');
+    check(card().innerText.includes('T3CODE_HOST=127.0.0.1') && !q('.connect-code'), `a service open to the network gets no link: ${card().innerText}`);
     tapText('Connect T3 Code');
     say('connected');
     tapText('Disconnect T3 Code');
@@ -773,10 +778,21 @@ const scenarios = {
     tapText('Disconnect');
     check(asked().step === 'disconnect', 'the second one disconnects');
     say('off');
+    // A press while the page asks again by itself is not lost.
+    await later('read', 61000);
+    tapText('Connect T3 Code');
+    check(asked().step === 'read' && card().innerText.includes('Asking the server for a link'), `the press waits: ${card().innerText}`);
+    say('off');
+    check(asked().step === 'link', `then it is sent: ${JSON.stringify(asked())}`);
+    say('off');
     // The worker's own check of the page's text for secrets is the one reader; it keeps nothing.
     const told = posted().find(item => !(item.request ?? item).page_aggregate && JSON.stringify(item).includes('ABCD'));
     check(!told, `the page sends the code nowhere: ${JSON.stringify(told)?.slice(0, 300)}`);
     const key = q('#hermes-key-server');
+    const holding = {...target, application_inference_keys: [{application: 'Hermes'}]};
+    send({...ready, sessions: [], poc_targets: [{...holding, hermes_key_given: true}]});
+    check(key.innerText.includes('Hermes has an AI key'), `a key that Hermes uses: ${key.innerText}`);
+    send({...ready, sessions: [], poc_targets: [{...holding, hermes_key_given: false}]});
     check(key.innerText.includes('25 USD a month') && key.innerText.includes('you approve it first'), `the key is offered with its limit: ${key.innerText}`);
     tap('#hermes-key-server [data-hermes-key]');
     const start = sent('credit_request').at(-1);

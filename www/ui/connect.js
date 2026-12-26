@@ -17,8 +17,11 @@ const lost = 'No answer came. Check that the server is on, then try again.';
 // An approval is taken up within seconds. After this many looks the person decides.
 const joinLooks = 4;
 const answerIn = 140000;
-// "Connected" is asked again this often while it is on screen: it may have ended elsewhere.
+// "Connected", and "not connected", are asked again this often while on screen: a rollback, or the person
+// elsewhere, may have changed it.
 const askAgain = 60000;
+
+const settled = server => server.state === 'connected' || server.state === 'off';
 
 export function createConnect({post, refresh, busy, session, endSession}) {
   const servers = new Map();
@@ -30,15 +33,16 @@ export function createConnect({post, refresh, busy, session, endSession}) {
   const open = name => [...requests.values()].some(item => item.machine === name && item.sent);
   const asked = (name, step) => [...requests.values()].some(item => item.machine === name && (!step || item.step === step));
 
+  // A press during a look or a wait is sent after it; everything else asks only when nothing else does.
   function ask(name, step) {
-    if (asked(name)) return;
+    if (asked(name, 'link') || asked(name, 'disconnect') || (asked(name) && !['link', 'disconnect'].includes(step))) return;
     requests.set(crypto.randomUUID(), {machine: name, step});
     pump();
   }
   // A server takes one fixed session at a time, and none while a work session is open.
   function pump() {
     for (const [request, item] of requests) {
-      if (item.sent || busy(item.machine) || session(item.machine)) continue;
+      if (item.sent || open(item.machine) || busy(item.machine) || session(item.machine)) continue;
       item.sent = Date.now();
       post({connect: {machine: item.machine, step: item.step, request}});
     }
@@ -48,6 +52,7 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     const item = requests.get(data.request);
     if (!item) return;
     requests.delete(data.request);
+    pump();
     const server = of(item.machine);
     const said = data.connection;
     server.heard = Date.now();
@@ -55,14 +60,15 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     if (!said || (said.state === 'waiting' && !waiting)) {
       // An answer lost during the wait, or when asking again, changes nothing on the server or here.
       const still = item.step === 'wait' ? server.state === 'waiting' && server.until > Date.now()
-        : item.step === 'read' && server.state === 'connected';
+        : item.step === 'read' && settled(server);
+      if (item.step === 'read') server.unsure = true;
       server.error = still ? undefined : typeof data.error === 'string' && data.error.length < 300 ? data.error : lost;
       if (still) server.retry = Date.now() + 5000;
       else if (server.state === 'waiting') Object.assign(server, {state: undefined, link: undefined});
       return refresh();
     }
     Object.assign(server, {
-      state: said.state, why: said.why, link: waiting, error: undefined, retry: undefined, leaving: false,
+      state: said.state, why: said.why, link: waiting, error: undefined, retry: undefined, leaving: false, unsure: false,
       until: waiting ? Date.now() + said.seconds * 1000 : undefined,
       looks: said.state === 'joining' ? (server.looks ?? 0) + 1 : 0,
     });
@@ -77,14 +83,14 @@ export function createConnect({post, refresh, busy, session, endSession}) {
     for (const [request, item] of requests) {
       if (!item.sent || Math.abs(now - item.sent) < answerIn) continue;
       requests.delete(request);
-      if (item.step === 'read' && of(item.machine).state === 'connected') of(item.machine).heard = now;
+      if (item.step === 'read' && settled(of(item.machine))) Object.assign(of(item.machine), {heard: now, unsure: true});
       else of(item.machine).error = lost;
       changed = true;
     }
     const server = name && servers.get(name);
     if (server && !(now < server.retry) && !session(name) &&
         (server.state === 'waiting' || (server.state === 'joining' && server.looks < joinLooks))) ask(name, 'wait');
-    if (server?.state === 'connected' && !session(name) && Math.abs(now - server.heard) >= askAgain) ask(name, 'read');
+    if (server && settled(server) && !session(name) && Math.abs(now - server.heard) >= askAgain) ask(name, 'read');
     pump();
     if (changed) refresh();
   }
@@ -121,9 +127,9 @@ export function createConnect({post, refresh, busy, session, endSession}) {
       server.read = true;
       ask(name, 'read');
     }
-    const asking = asked(name) && !asked(name, 'wait') && !asked(name, 'read');
-    const minutes = server.until ? Math.max(1, Math.ceil((server.until - Date.now()) / 60000)) : undefined;
-    const shown = JSON.stringify([name, server.state, server.why, server.link, server.error, server.leaving,
+    const asking = asked(name, 'link') || asked(name, 'disconnect');
+    const minutes = server.until ? Math.max(0, Math.ceil((server.until - Date.now()) / 60000)) : undefined;
+    const shown = JSON.stringify([name, server.state, server.why, server.link, server.error, server.leaving, server.unsure,
       server.looks >= joinLooks, asking, minutes, live, unfinished]);
     if (slot.dataset.shown !== shown) {
       slot.dataset.shown = shown;
@@ -155,18 +161,23 @@ export function createConnect({post, refresh, busy, session, endSession}) {
       return;
     }
     if (server.state === 'connected') {
-      add(slot, 'p', 'T3 Code on this server says that your other devices can reach it. Open T3 Code, sign in with the same T3 account, and choose this server.');
+      add(slot, 'p', 'T3 Code on this server says that the devices of a T3 account can reach it. Open T3 Code, sign in with the account you connected, and choose this server.');
+      if (server.unsure) add(slot, 'p', 'The server did not answer the last check, so this may have changed.', 'hint').setAttribute('role', 'status');
       const ways = add(slot, 'div', '', 'connect-ways');
       t3Apps.forEach(([text, url], index) => {
         const node = outside(ways, text, url, index ? '' : 'button-link');
         if (!index) next(node);
       });
-      add(slot, 'p', honestWords[0], 'hint');
+      add(slot, 'p', `${honestWords[0]} If the server is not in your T3 Code, another account is connected: disconnect it here and connect again.`, 'hint');
       if (server.leaving) {
         add(slot, 'p', 'Your devices can then no longer open this server in T3 Code. Its threads and agents stay on the server, and you can connect it again.');
         button(slot, 'Disconnect', 'disconnect', () => { ask(name, 'disconnect'); refresh(); });
         button(slot, 'Keep it connected', 'keep', () => { server.leaving = false; refresh(); });
       } else button(slot, 'Disconnect T3 Code', 'leave', () => { server.leaving = true; refresh(); });
+      return;
+    }
+    if (server.state === 'waiting' && !minutes) {
+      add(slot, 'p', 'The time of this link is over. Asking the server how it ended…').setAttribute('role', 'status');
       return;
     }
     if (server.state === 'waiting') {
@@ -194,6 +205,7 @@ export function createConnect({post, refresh, busy, session, endSession}) {
       next(button(slot, 'Check again', 'again', () => { ask(name, 'read'); refresh(); }));
       return;
     }
+    if (server.state === 'open') add(slot, 'p', 'T3 Code runs here from a service file that Farseed did not write, and that file does not keep it on this server alone. Once connected, other computers on the network could reach it. Set T3CODE_HOST=127.0.0.1 in that file, start the service again, then try again.', 'step-error').setAttribute('role', 'alert');
     if (server.state === 'failed') add(slot, 'p', 'T3 Code on the server did not do this. Try again in a minute.', 'step-error').setAttribute('role', 'alert');
     if (server.state === 'off' && server.why) add(slot, 'p', {
       expired: 'The last link was not used in time. Get a new one below.',

@@ -1797,7 +1797,9 @@ if (${readinessCase}) {
               await reload();
               const after = await report();
               assert.deepEqual(fields(after.procurement), fields(before.procurement), 'rental, invoice and published identity survive');
-              assert.deepEqual(after.poc_targets, before.poc_targets, 'pinned server survives');
+              // A newer build may tell more of a server; everything the earlier one told stays.
+              const told = after.poc_targets.map((server, index) => Object.fromEntries(Object.keys(before.poc_targets[index] ?? {}).map(name => [name, server[name]])));
+              assert.deepEqual(told, before.poc_targets, 'pinned server survives');
               assert.deepEqual(await savedServers(), servers, 'the saved server list stays on Home');
               assert.deepEqual(after.sessions.map(s => s.identity), before.sessions.map(s => s.identity), 'same session journal');
               const reopened = after.tasks.find(row => row.id === task.id);
