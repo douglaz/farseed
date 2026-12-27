@@ -36,6 +36,8 @@ what an earlier 1.x build wrote.
   server" on every screen and is not preselected again. The chat names each server with its state.
   A running setup shows its step in the first view and names no AI that took no part. A failed read
   of the saved purchase no longer gives the order buttons back.
+- Custom sizes with one CPU are offered when the provider has no larger ones: the whole standard bundle
+  was set up on one CPU with 4 GB of memory. The size step was empty for such an offer.
 - Renting a first server on an Android phone: with the keyboard open the buttons stay above it, so
   the first press counts. **Order server** says at once that the order is being placed. It, **Create
   the server** and **Get Lightning invoice** take one press until the answer comes; when none comes

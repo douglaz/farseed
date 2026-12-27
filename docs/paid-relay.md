@@ -262,7 +262,9 @@ it gives no answer. Use the local listener for probes. `readiness_listen` must
 be a loopback socket and serves
 `GET /readyz` and `GET /healthz`. For a shell-free container probe use
 `farseed-relay paid-health --config paid.toml --probe ready` or
-`--probe live`. Readiness tracks inventory, ledger and certificate usability
+`--probe live`. In the published image the program is `/bin/farseed-relay` in every
+version; its store path can change with an update, so no probe may name that path.
+Readiness tracks inventory, ledger and certificate usability
 for paid traffic. It reports pending checks, sales, LND availability and
 copy failures in the private answer. LND and copy failures do not remove
 a usable relay from paid service.

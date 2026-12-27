@@ -241,6 +241,7 @@ await withBundleLab('m8-day2-fleet', async lab => {
   await page.tap('#m2-task-logs summary');
   await page.tap('#m8-remove');
   await guard('remove-server');
+  await page.wait("document.querySelector('#m8-remove-server').innerText.includes('Remove alpha?')");
   const reminders = await page.evaluate("document.querySelector('#m8-remove-server').innerText");
   for (const words of ['Remove alpha?', 'stop farseed-relay agent', '[[agent]] entry', 'alpha-lab:22 from this browser’s [[client]] destinations',
     '~/.ssh/authorized_keys for farseed', 'no AI credit key to revoke', 'Nothing on the server is stopped, changed or deleted']) {

@@ -25,7 +25,8 @@ export function readySizes(offer) {
   const cpu = cpuRange(offer);
   const memory = memoryRange(offer);
   const disk = offer.disks.find(disk => diskRange(disk)[1] >= Math.max(diskRange(disk)[0], 20 * GiB));
-  if (cpu[1] < Math.max(cpu[0], 2) || memory[1] < Math.max(memory[0], 4 * GiB) || !disk) return [];
+  // One CPU is enough for the whole bundle. The smallest size asks for two where the offer has them.
+  if (cpu[1] < cpu[0] || memory[1] < Math.max(memory[0], 4 * GiB) || !disk) return [];
 
   const options = [];
   for (const [name, cores, ram, storage] of [['Small', 2, 4, 20], ['Medium', 4, 8, 40], ['Large', 8, 16, 80]]) {

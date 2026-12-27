@@ -2253,6 +2253,11 @@ const scenarios = {
       ip4_count: 1, ip6_count: 1, network_mbps: 1000};
     check(choice?.offer_id === 7 && choice.image_id === 3 && Object.keys(choice.resources ?? {}).length === 9 &&
       Object.entries(small).every(([key, value]) => choice.resources[key] === value), 'the card sends complete resources without transfer');
+    catalogue([], [{...live, max_cpu: 1}]);
+    check(cards().length === 3 && cards()[0].textContent.includes('1 CPU · 4 GB RAM · 20 GB disk') && !q('#tau-provider-no-sizes').textContent, 'an offer with one CPU is for sale');
+    tap(cards()[0]);
+    submit();
+    check(requests().at(-1)?.choice?.resources?.cpu === 1, 'the one-CPU card sends one CPU');
     catalogue([], [narrow]);
     submit();
     check(q('#tau-provider-size-missing').textContent, 'a size is asked for while there are some');
