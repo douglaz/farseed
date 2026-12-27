@@ -3798,7 +3798,7 @@ let providerSelectionDirty = true;
 let quoteRequest;
 let providerReviewToken = null;
 let providerDisplayedBilling = null;
-// The price for which the invoice was last asked: a refreshed price comes back in place of the invoice.
+// The order and terms for which the invoice was last asked: changed terms come back in place of the invoice.
 let invoiceAsked = null;
 let providerDisplayedSelection = null;
 let providerDisplayedOrigin = null;
@@ -3845,6 +3845,15 @@ const boundInvoiceTotal = invoice => {
   const parts = [invoice.amount, invoice.tax];
   if (!parts.every(Number.isSafeInteger)) return parts.join(' + ');
   return parts.reduce((sum, part) => sum + BigInt(part), 0n);
+};
+// What to say when the provider's terms are not those the invoice was asked for.
+const changedTerms = (before, now) => {
+  if (JSON.stringify(before) === JSON.stringify(now)) return undefined;
+  const totals = [before, now].map(terms => [boundInvoiceTotal(terms), terms.currency]);
+  let [earlier, current] = totals.map(total => shortMoney(...total));
+  if (earlier === current) [earlier, current] = totals.map(total => readableMoney(...total));
+  return (earlier === current ? 'The provider changed the terms of this price.' : `The provider changed the price from ${earlier} to ${current}.`)
+    + ' Nothing is charged yet: press Get Lightning invoice again to accept this.';
 };
 const readableInterval = (amount, type) => {
   if (['month', 'day', 'hour'].includes(type) && Number.isSafeInteger(amount) && amount >= 1) {
@@ -4330,7 +4339,8 @@ function handleRenewalReply(value) {
     status = 'unavailable';
     invoice = undefined;
   }
-  renewalState = {...renewalState, id: null, busy: false, status, terms: terms ?? renewalState.terms};
+  const {tries = 0} = renewalState;
+  renewalState = {...renewalState, id: null, busy: false, status, terms: terms ?? renewalState.terms, tries: 0};
   if (op === 'activate' && status === 'activated') {
     finishRenewal();
     return;
@@ -4360,7 +4370,7 @@ function handleRenewalReply(value) {
       step: 'retry',
       invoice: undefined,
       message: 'This replacement pass has ' + terms.max_destinations + ' destination slots, which is not enough for '
-        + needed + ' saved server addresses. Your current pass at ' + saved + ' remains active.',
+        + needed + ' saved server addresses. Your current pass at ' + saved + ' ' + savedPassKept() + '.',
     };
   } else if (status === 'none') {
     renewalState = {
@@ -4380,8 +4390,8 @@ function handleRenewalReply(value) {
       invoice: undefined,
       // A relay reports expiry 0 for an invoice its node closed without a payment.
       message: status === 'expired' && value.expires === 0
-        ? 'The replacement invoice expired unpaid, so nothing was paid for it. Cancel renewal and start again. Your current pass at ' + saved + ' remains active.'
-        : 'The relay reports the replacement pass ' + status + '. Cancel renewal and start again. Your current pass at ' + saved + ' remains active.',
+        ? 'The replacement invoice expired unpaid, so nothing was paid for it. Cancel renewal and start again. Your current pass at ' + saved + ' ' + savedPassKept() + '.'
+        : 'The relay reports the replacement pass ' + status + '. Cancel renewal and start again. Your current pass at ' + saved + ' ' + savedPassKept() + '.',
     };
   } else if (status === 'pending') {
     // Without an invoice, it is past its expiry on this device. Only the relay can end it.
@@ -4410,17 +4420,26 @@ function handleRenewalReply(value) {
     renewalState.staged = true;
     continueRenewalRegistration(remaining);
     return;
+  } else if (['status', 'buy'].includes(op) && passNeedsMoment(value.reason) && tries < PASS_RETRY_MS.length) {
+    renewalState = {
+      ...renewalState,
+      step: 'checking',
+      invoice: undefined,
+      tries: tries + 1,
+      message: 'The relay needs a moment for the replacement pass. Checking again… If you already paid, do not pay again. Your current pass at ' + saved + ' ' + savedPassKept() + '.',
+    };
+    renewalTimer = setTimeout(() => sendRenewal('status'), PASS_RETRY_MS[tries]);
   } else {
     renewalState = {
       ...renewalState,
       step: 'retry',
       invoice: undefined,
       message: operatorMismatch
-        ? 'This relay reported a different operator from the one in this build. Your current pass at ' + saved + ' remains active.'
+        ? 'This relay reported a different operator from the one in this build. Your current pass at ' + saved + ' ' + savedPassKept() + '.'
         : op === 'record' && renewalState.slotsShort
-          ? 'The relay did not register ' + renewalState.recordingMachine + '. The replacement pass may have too few destination slots left for the saved servers. Your current pass at ' + saved + ' remains active.'
+          ? 'The relay did not register ' + renewalState.recordingMachine + '. The replacement pass may have too few destination slots left for the saved servers. Your current pass at ' + saved + ' ' + savedPassKept() + '.'
           : (Object.hasOwn(PASS_REASONS, value.reason ?? '') ? PASS_REASONS[value.reason] : 'The replacement relay step did not complete (' + status + ').')
-            + ' Your current pass at ' + saved + ' remains active. Retry'
+            + ' Your current pass at ' + saved + ' ' + savedPassKept() + '. Retry'
             + (renewalCancellable() ? ' or cancel renewal.' : '. Cancel is available once the relay reports the replacement invoice expired unpaid.'),
     };
   }
@@ -4508,10 +4527,11 @@ const PASS_REASONS = {
   'sales-paused': 'This relay has paused sales for now. Check again later or choose another relay.',
   'purchase-limit': 'This relay got too many requests for new passes from your network. No payment was asked for. Wait a few minutes and check again.',
   'payment-check-in-progress': 'The relay is still preparing an invoice for this pass. Check again in a moment.',
-  'invoice-unconfirmed': 'The relay could not create an invoice, so no payment was asked for. Check again in a moment.',
+  'invoice-unconfirmed': 'The relay could not confirm an invoice, so there is nothing to pay yet. Check again in a moment.',
   'payment-unavailable': 'The relay cannot check the payment right now. If you already paid, do not pay again. Check again in a moment.',
 };
-const passMayAnswerSoon = reason => !reason || ['payment-check-in-progress', 'payment-unavailable'].includes(reason);
+// The relay answered, but needs a moment more. No answer at all counts only for a status check.
+const passNeedsMoment = reason => ['payment-check-in-progress', 'payment-unavailable'].includes(reason);
 function sendPass(op, extra = {}, tries = 0) {
   const url = passUrl();
   if (!worker || document.hidden || !paidPass() || !url || (op !== 'status' && pendingHandover?.relay === url)) return;
@@ -4609,7 +4629,7 @@ function receivePass(id, value) {
       output.textContent = 'This relay reported a different operator from the one in this build. Check again before paying.';
     } else if (value.status === 'pending') {
       output.textContent = 'The payment link expired on this device, but the relay has not closed it. A payment may still be settling. Check again before paying.';
-    } else if (passState.op === 'status' && value.status === 'unavailable' && passMayAnswerSoon(value.reason) && tries < PASS_RETRY_MS.length) {
+    } else if (value.status === 'unavailable' && (passNeedsMoment(value.reason) || passState.op === 'status' && !value.reason) && tries < PASS_RETRY_MS.length) {
       // One unanswered check says little: only the last one may call the relay offline.
       passState.status = 'checking';
       output.textContent = paying ? passPaymentCheck : 'Still waiting for the relay to answer. Checking again…';
@@ -4917,7 +4937,7 @@ const renderProvider = (store, enabled) => {
     const offerSelect = $('provider-offer'); offerSelect.replaceChildren(new Option('Choose a fetched offer', ''));
     const unavailable = $('provider-no-sizes'); unavailable.replaceChildren();
     // Offers paid for a year at once come after those paid by the month.
-    const yearly = [];
+    const monthly = [], yearly = [];
     for (const [kind, offers] of [['fixed', providerCatalogue.offers.templates], ['custom', providerCatalogue.offers.custom_template ?? []]]) {
       for (const offer of offers) {
         const terms = offer.cost_plan ?? offer;
@@ -4933,8 +4953,7 @@ const renderProvider = (store, enabled) => {
             option.dataset.price = `${shortMoney(terms.amount, terms.currency)} ${shortInterval(terms.interval_amount, terms.interval_type)}`;
             option.dataset.meta = specs(offer.cpu, offer.memory, offer.disk_size);
           }
-          if (terms.interval_type === 'year') yearly.push(option);
-          else offerSelect.add(option);
+          (terms.interval_type === 'year' ? yearly : monthly).push(option);
         } else {
           const sizes = readySizes(offer);
           if (!sizes.length) paragraph(unavailable, `${offer.name}${region} has no size that can run the Standard AI Bundle.`);
@@ -4945,13 +4964,13 @@ const renderProvider = (store, enabled) => {
             option.dataset.title = title;
             option.dataset.meta = meta;
             option.dataset.resources = JSON.stringify(resources);
-            offerSelect.add(option);
+            (terms.interval_type === 'year' ? yearly : monthly).push(option);
           }
         }
         if (kind === 'custom') { readableFacts(catalogue, offer); rawDetails(catalogue, offer); }
       }
     }
-    offerSelect.append(...yearly);
+    offerSelect.append(...monthly, ...yearly);
     if (!catalogue.firstChild) {
       paragraph(unavailable, 'The server provider has no sizes for sale right now. Press “Load server offers” to look again.');
     }
@@ -5090,12 +5109,11 @@ const renderProvider = (store, enabled) => {
       }
     } else if (purchase.billing && purchase.phase === 'initial_invoice') {
       const quote = purchase.billing.terms;
-      const total = shortMoney(boundInvoiceTotal(quote), quote.currency);
-      const amountLine = paragraph(progress, total);
+      const amountLine = paragraph(progress, shortMoney(boundInvoiceTotal(quote), quote.currency));
       amountLine.className = 'pay-amount';
-      if (invoiceAsked?.machine === purchase.machine && invoiceAsked.total !== total) {
-        paragraph(progress, `The provider changed the price from ${invoiceAsked.total} to ${total}. Nothing is charged yet: press Get Lightning invoice again to pay the new price.`);
-      }
+      // A later order can reuse the name of a closed one, but never its identity.
+      const changed = invoiceAsked && invoiceAsked.order === JSON.stringify(purchase.identity) ? changedTerms(invoiceAsked.terms, quote) : undefined;
+      if (changed) paragraph(progress, changed);
       purchaseLine = paragraph(progress, [
         purchase.machine,
         readableDuration(quote.time),
@@ -5336,8 +5354,8 @@ $('provider-email-check').addEventListener('click', () => providerRequest({actio
 $('provider-email-reissue').addEventListener('click', () => providerRequest({action:'email_reissue'}));
 $('provider-resume').addEventListener('click', () => sendOrder({action: 'resume'}));
 $('provider-invoice').addEventListener('click', () => {
-  const quote = providerDisplayedBilling?.terms;
-  invoiceAsked = quote ? {machine: renderedReport?.procurement?.machine, total: shortMoney(boundInvoiceTotal(quote), quote.currency)} : null;
+  const terms = providerDisplayedBilling?.terms;
+  invoiceAsked = terms ? {order: JSON.stringify(renderedReport?.procurement?.identity), terms} : null;
   sendOrder({action: 'initial_invoice', billing: providerDisplayedBilling});
 });
 $('provider-check-readiness').addEventListener('click', () => providerRequest({action: 'readiness_check'}));

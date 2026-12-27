@@ -401,6 +401,43 @@ const scenarios = {
     check(q('#v1-gate').textContent.includes('Your AI isn’t answering'), 'with its reason');
   },
 
+  // A press that brings changed terms back in place of the invoice says so, for that order only.
+  changedPrice({q, send, order, openReview, check}) {
+    openReview();
+    const {report: {provider_catalogue: sizes, ...report}, review} = order();
+    const send1 = (index, terms) => send({...report, procurement: {...review.procurement, machine: 'rented-a', relay: 'wss://relay.example/', phase: 'initial_invoice',
+      vm_id: index, identity: {index}, billing: {vm_id: index, terms: {amount: 1000100, tax: 0, processing_fee: 0, currency: 'BTC', time: 2592000, ...terms}}}});
+    const said = () => /The provider changed [^]*?accept this\./.exec(q('#tau-provider-progress').textContent)?.[0];
+    send1(1);
+    check(!said(), 'nothing is claimed before a press');
+    q('#tau-provider-invoice').click();
+    send1(1);
+    check(!said(), 'nothing is claimed while the terms are the same');
+    send1(1, {amount: 2000000});
+    check(said()?.startsWith('The provider changed the price from 1,001 sat to 2,000 sat. Nothing is charged yet'), 'both prices are named: ' + said());
+    send1(1, {amount: 1000200});
+    check(said()?.includes('from 1,001 sat (1000100 millisats) to 1,001 sat (1000200 millisats)'), 'a change below one sat is visible: ' + said());
+    send1(1, {time: 2678400});
+    check(said()?.startsWith('The provider changed the terms of this price. Nothing is charged yet'), 'other changed terms are named: ' + said());
+    send1(2, {amount: 2000000});
+    check(!said(), 'a later order with the same name starts without a claim');
+  },
+
+  // Sizes paid for a year at once come last, fixed and custom ones.
+  yearlyLast({typedEntry, q, send, order, check, tap}) {
+    const {report} = order(), [small] = report.provider_catalogue.offers.templates;
+    const custom = (id, interval_type) => ({id, name: 'Custom ' + interval_type, region: small.region, min_cpu: 1, max_cpu: 8, min_memory: 2 ** 30, max_memory: 2 ** 34,
+      disks: [{min_disk: 10 * 2 ** 30, max_disk: 200 * 2 ** 30, disk_type: 'ssd', disk_interface: 'pcie'}], interval_amount: 1, interval_type});
+    send({...report, provider_catalogue: {...report.provider_catalogue, offers: {
+      templates: [{...small, id: 2, name: 'Yearly', cost_plan: {...small.cost_plan, interval_type: 'year'}}, small],
+      custom_template: [custom(8, 'year'), custom(7, 'month')]}}});
+    typedEntry('ai-gate', 'a new vault');
+    tap('#m2-new');
+    const kinds = [...q('#tau-provider-offer').options].map(option => option.value).filter(Boolean).map(value => /^(fixed:2|custom:8)/.test(value) ? 'year' : 'month');
+    check(kinds.includes('month') && kinds.filter(kind => kind === 'year').length >= 2 && kinds.indexOf('year') > kinds.lastIndexOf('month'), 'yearly sizes come last: ' + kinds);
+    check(q('#m4-offer-cards').querySelectorAll('button').length === kinds.length, 'each has its card');
+  },
+
   // One rule for the three order buttons: off until the answer to that request, an error, a changed
   // purchase, or a minute after which the saved purchase is read again.
   orderButtons({q, send, order, openReview, expect, check, tap, message, posted, visible}) {

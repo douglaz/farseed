@@ -564,7 +564,7 @@ if (process.argv.length > 2) {
       assert.deepEqual(renewBuy.request.machines, ['srv-1', 'srv-2']);
       publish(staged(['srv-1', 'srv-2'], {pending_paid_relay_cancellable: false}));
       page.receivePass(renewBuy.id, {status: 'unavailable', reason: 'purchase-limit'});
-      assert.match($('pass-renewal-text').textContent, /No payment was asked for.*current pass at .* remains active/);
+      assert.match($('pass-renewal-text').textContent, /No payment was asked for.*current pass at .* stays saved/);
       assert.equal($('pass-renewal-retry').hidden, false);
       $('pass-renewal-retry').click();
       assert.equal(requests.at(-1).request.op, 'status');
@@ -572,6 +572,18 @@ if (process.argv.length > 2) {
       approveRenewal();
       $('pass-renewal-buy').click();
       assert.deepEqual(requests.at(-1).request, renewBuy.request);
+      // A relay that holds the invoice but cannot check it is asked again, twice, and is never asked to sell again.
+      for (const reason of ['payment-unavailable', 'payment-check-in-progress']) {
+        page.receivePass(requests.at(-1).id, {status: 'unavailable', reason});
+        assert.match($('pass-renewal-text').textContent, /Checking again.*do not pay again/);
+        assert.equal($('pass-renewal-retry').hidden, true);
+        timer();
+        assert.deepEqual([requests.at(-1).request.op, requests.at(-1).request.renewal], ['status', true]);
+      }
+      page.receivePass(requests.at(-1).id, {status: 'unavailable', reason: 'payment-unavailable'});
+      assert.match($('pass-renewal-text').textContent, /If you already paid, do not pay again/);
+      assert.equal($('pass-renewal-retry').hidden, false);
+      $('pass-renewal-retry').click();
       page.receivePass(requests.at(-1).id, {status: 'pending', invoice: 'lnbc200n1renew', terms: renewalTerms});
       assert.equal($('pass-renewal-wallet').href, 'lightning:lnbc200n1renew');
       assert.equal($('pass-renewal-cancel').hidden, true, 'no cancel while the invoice may be paid');
@@ -1078,7 +1090,7 @@ if (process.argv.length > 2) {
         [{status: 'unavailable', reason: 'sales-off'}, /not selling passes/],
         [{status: 'unavailable', reason: 'sales-paused'}, /paused sales/],
         [{status: 'unavailable', reason: 'purchase-limit'}, /Wait a few minutes/],
-        [{status: 'unavailable', reason: 'invoice-unconfirmed'}, /no payment was asked for/],
+        [{status: 'unavailable', reason: 'invoice-unconfirmed'}, /nothing to pay yet/],
         [{status: 'unavailable', reason: 'other'}, /did not confirm this step/],
         [{status: 'pending', terms: {...terms, operator: expectedOperator}}, /may still be settling/],
       ]) {
@@ -1089,8 +1101,8 @@ if (process.argv.length > 2) {
         $('pass-retry').click();
       }
       // A relay that cannot check a payment is asked again before the page says so.
-      for (let tries = 0; tries < 2; tries += 1) {
-        page.receivePass(requests.at(-1).id, {status: 'unavailable', reason: 'payment-unavailable'});
+      for (const reason of ['payment-unavailable', 'payment-check-in-progress']) {
+        page.receivePass(requests.at(-1).id, {status: 'unavailable', reason});
         assert.match($('pass-text').textContent, /Checking again/);
         timer();
       }
@@ -1106,6 +1118,13 @@ if (process.argv.length > 2) {
       $('pass-retry').click();
       page.receivePass(requests.at(-1).id, {status: 'none', terms: {...terms, operator: expectedOperator}});
       assert.equal($('pass-buy').hidden, false);
+      $('pass-buy').click();
+      // The relay made the invoice, but could not look it up: the page asks for it instead of buying again.
+      page.receivePass(requests.at(-1).id, {status: 'unavailable', reason: 'payment-unavailable'});
+      assert.match($('pass-text').textContent, /Checking again/);
+      timer();
+      assert.equal(requests.at(-1).request.op, 'status');
+      page.receivePass(requests.at(-1).id, {status: 'none', terms: {...terms, operator: expectedOperator}});
       $('pass-buy').click();
       assert.equal(requests.at(-1).request.url, expectedUrl);
       assert.equal(requests.at(-1).request.op, 'buy');
