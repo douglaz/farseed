@@ -3798,6 +3798,8 @@ let providerSelectionDirty = true;
 let quoteRequest;
 let providerReviewToken = null;
 let providerDisplayedBilling = null;
+// The price for which the invoice was last asked: a refreshed price comes back in place of the invoice.
+let invoiceAsked = null;
 let providerDisplayedSelection = null;
 let providerDisplayedOrigin = null;
 const providerRequest = action => worker.postMessage({provider_request: action});
@@ -4914,6 +4916,8 @@ const renderProvider = (store, enabled) => {
     const catalogue = $('provider-catalogue-view'); catalogue.replaceChildren();
     const offerSelect = $('provider-offer'); offerSelect.replaceChildren(new Option('Choose a fetched offer', ''));
     const unavailable = $('provider-no-sizes'); unavailable.replaceChildren();
+    // Offers paid for a year at once come after those paid by the month.
+    const yearly = [];
     for (const [kind, offers] of [['fixed', providerCatalogue.offers.templates], ['custom', providerCatalogue.offers.custom_template ?? []]]) {
       for (const offer of offers) {
         const terms = offer.cost_plan ?? offer;
@@ -4929,7 +4933,8 @@ const renderProvider = (store, enabled) => {
             option.dataset.price = `${shortMoney(terms.amount, terms.currency)} ${shortInterval(terms.interval_amount, terms.interval_type)}`;
             option.dataset.meta = specs(offer.cpu, offer.memory, offer.disk_size);
           }
-          offerSelect.add(option);
+          if (terms.interval_type === 'year') yearly.push(option);
+          else offerSelect.add(option);
         } else {
           const sizes = readySizes(offer);
           if (!sizes.length) paragraph(unavailable, `${offer.name}${region} has no size that can run the Standard AI Bundle.`);
@@ -4946,6 +4951,7 @@ const renderProvider = (store, enabled) => {
         if (kind === 'custom') { readableFacts(catalogue, offer); rawDetails(catalogue, offer); }
       }
     }
+    offerSelect.append(...yearly);
     if (!catalogue.firstChild) {
       paragraph(unavailable, 'The server provider has no sizes for sale right now. Press “Load server offers” to look again.');
     }
@@ -5047,6 +5053,7 @@ const renderProvider = (store, enabled) => {
     let invoiceText;
     let warning;
     if (purchase.payment) {
+      invoiceAsked = null;
       const pay = purchase.payment;
       const recovered = purchase.recovered_invoice_deadline_ms !== undefined;
       const deadline = invoiceDeadline(purchase);
@@ -5083,8 +5090,12 @@ const renderProvider = (store, enabled) => {
       }
     } else if (purchase.billing && purchase.phase === 'initial_invoice') {
       const quote = purchase.billing.terms;
-      const amountLine = paragraph(progress, shortMoney(boundInvoiceTotal(quote), quote.currency));
+      const total = shortMoney(boundInvoiceTotal(quote), quote.currency);
+      const amountLine = paragraph(progress, total);
       amountLine.className = 'pay-amount';
+      if (invoiceAsked?.machine === purchase.machine && invoiceAsked.total !== total) {
+        paragraph(progress, `The provider changed the price from ${invoiceAsked.total} to ${total}. Nothing is charged yet: press Get Lightning invoice again to pay the new price.`);
+      }
       purchaseLine = paragraph(progress, [
         purchase.machine,
         readableDuration(quote.time),
@@ -5324,7 +5335,11 @@ $('provider-email-form').addEventListener('submit', event => {
 $('provider-email-check').addEventListener('click', () => providerRequest({action:'email_check'}));
 $('provider-email-reissue').addEventListener('click', () => providerRequest({action:'email_reissue'}));
 $('provider-resume').addEventListener('click', () => sendOrder({action: 'resume'}));
-$('provider-invoice').addEventListener('click', () => sendOrder({action: 'initial_invoice', billing: providerDisplayedBilling}));
+$('provider-invoice').addEventListener('click', () => {
+  const quote = providerDisplayedBilling?.terms;
+  invoiceAsked = quote ? {machine: renderedReport?.procurement?.machine, total: shortMoney(boundInvoiceTotal(quote), quote.currency)} : null;
+  sendOrder({action: 'initial_invoice', billing: providerDisplayedBilling});
+});
 $('provider-check-readiness').addEventListener('click', () => providerRequest({action: 'readiness_check'}));
 const clearPocInputs = () => {
   pocKeySubmission = null;
@@ -5338,6 +5353,7 @@ const clearPocInputs = () => {
   providerSelectionDirty = true;
   providerReviewToken = null;
   providerDisplayedBilling = null;
+  invoiceAsked = null;
   providerDisplayedSelection = null;
   $('provider-catalogue-view').replaceChildren();
   $('provider-selection-view').replaceChildren();

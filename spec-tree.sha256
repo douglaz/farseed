@@ -1,6 +1,6 @@
 # The pinned spec/ commit and the SHA-256 of each of its files a source archive carries.
 # Written by scripts/spec-tree.py; build.rs checks an archive's spec/ against it.
-commit 94e6694fb92d4be874f5e92ccf3af276dbc89d67
+commit 34aa0e99711667d3033a72583bcb16693a99919e
 a269a1d29ed4fcf01122fadbc143a34a7080e9130932e09fd544eff1f0750aa9  00-overview.md
 7819910107eb93137a5568ad7a982cb98dc2a6a52ab5fbd74d8708e52ab586e5  01-architecture.md
 cca33feaeefe527dc6540bd697c84dec251b7062094ad51d8ce0ce87f381ef28  02-channel.md
@@ -53,7 +53,7 @@ db5bec3c82d1a1a64283c240b60d421cb57b263c8df123dd29ae68dd98f5e4e0  docs/adr/0028-
 e7e0ec0b19e65243ffa1389a6ea21564cc1f052e7a0760c61c8fc979ada4623e  docs/adr/0029-the-machine-speaks-nostr-and-keys-derive-from-a-seed.md
 e378058b485aa9c92c64fcd08ce24b680fe1f4d30dc3e80c7fc80d00ffe72f3a  docs/adr/0030-tenant-specific-rules-live-in-a-tenant-profile.md
 592893f8a9d1abb6ba0fc59007f0303b2c108dcf9d786f267f56e86439c03391  docs/adr/0031-the-specification-and-the-implementation-are-separate-repositories.md
-2845c6553e06c21693de49615876e7d45271df2476c90b051999ff7e15261b33  docs/adr/0032-the-formal-companion-follows-provisiond-spec.md
+3b7089bd8f5f4fa60cfad07a0ac82c51dc80919566ef2a1c5346bfd673577b64  docs/adr/0032-the-formal-companion-follows-provisiond-spec.md
 c4fe315a3cbbf367d7c5bc5a4e1103f4c08784891f4b47126bca5c0deab441ba  docs/adr/0033-the-model-is-chosen-by-rule-at-pin-time.md
 8e96678834e090090f8d8a3aa7b10bfee586f01148a3ff9281fefd4a97dcd16d  docs/adr/0034-general-case-first-tenants-are-optional-skills.md
 0939edf7fd8dc5651dbc7c45e74b2e8465a48fead7669fe4da3406adb2ff8155  docs/adr/0035-non-waivable-rules-and-acceptable-weaker-modes.md
@@ -117,7 +117,7 @@ e38c783cba3c88eea14fec563888e5becbc1ffc566cd6ced2fcc5d6ac6f33f5f  docs/design/de
 85d30814b879c960d46e20c70e291525c5b6e36dffc0d08a86945b4034256f97  docs/design/protected-evidence-v1.md
 7b88b74b59cdfae81cc54331804baf9c8edfbea32968414bffceb617490ae0fe  docs/design/relay-discovery-inputs.md
 1aea9111e0a5f21419581c5091b3ad1521773e721403cd06f470ad1307f735d8  docs/design/relay-protocol-v1.md
-0e5a87d2959e54f212f74432796d8aa4b7116e84ec0132d7eadcaef55467c937  docs/design/witness-file-v1.md
+1e467b76c9e9197ffc1f95952be91d520efc43557bc4868eebe79d0a87dd8261  docs/design/witness-file-v1.md
 117720b40b107068588cffdac20533ac33af0f2e4cf7d1206dc39b35a85b0ed4  docs/requirement-conventions.md
 fa498aaeeba18b88b4ea518038f2e1cb4351ee9d70396ef1c3a69dbe6269ddbb  docs/state-machine-atlas.md
 543d76ba639f20358d44c7e7639d60101ef1bcd3166da48c200afe864e940cfe  docs/tenants/ad-hoc/profile.md

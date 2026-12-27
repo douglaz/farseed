@@ -581,7 +581,7 @@ qualification: try {
               disks: [{...offer.disks[0], max_disk: 487346307072, disk_interface: 'pcie'}]}]};
             break;
           }
-          result={templates:[{...fixed,cpu:changeConfig?2:fixed.cpu,cost_plan:{...cost,amount:changePrice?2000000:cost.amount}},{...fixed,id:4,name:'Hourly fixture',cost_plan:{...cost,interval_type:'hour'}}],custom_template:serveCustomOffer?[publicCustom,publicCustomHourly]:[{...custom,min_cpu:raiseMinimum?3:custom.min_cpu,max_cpu:changeConfig?7:custom.max_cpu}]};break;
+          result={templates:[{...fixed,id:5,name:'Yearly fixture',cost_plan:{...cost,interval_type:'year'}},{...fixed,cpu:changeConfig?2:fixed.cpu,cost_plan:{...cost,amount:changePrice?2000000:cost.amount}},{...fixed,id:4,name:'Hourly fixture',cost_plan:{...cost,interval_type:'hour'}}],custom_template:serveCustomOffer?[publicCustom,publicCustomHourly]:[{...custom,min_cpu:raiseMinimum?3:custom.min_cpu,max_cpu:changeConfig?7:custom.max_cpu}]};break;
         case 'GET /api/v1/image': result=[image,{...image,id:4,encrypted:true}];break;
         case 'POST /api/v1/vm/custom-template/price':
           if(serveCustomOffer){result={currency:'EUR',amount:customOfferCents(value),interval_amount:1,interval_type:'month',other_price:[]};break;}
@@ -1077,9 +1077,10 @@ if (${readinessCase}) {
     await closeBrowser(browser, () => call('Browser.close'));
     break qualification;
   }
-  if(scenario==='missing-limits'){check(current.store_error&&!current.provider_catalogue,'missing limits object refuses catalogue before approval');check(!Object.values(effects).some(Boolean),'missing limits creates no provider effect');missingLimitsRefusals++;fixed.limits={};current=await action({action:'catalogue'});check(current.store_error&&!current.provider_catalogue,'missing custom limits object refuses catalogue before approval');missingLimitsRefusals++;custom.limits={};current=await action({action:'catalogue'});}if(!current.provider_catalogue)throw Error(JSON.stringify({reason:current.store_error,counts,errors}));  check(current.provider_catalogue.offers.templates.length===2,'actual catalogue fetched');
+  if(scenario==='missing-limits'){check(current.store_error&&!current.provider_catalogue,'missing limits object refuses catalogue before approval');check(!Object.values(effects).some(Boolean),'missing limits creates no provider effect');missingLimitsRefusals++;fixed.limits={};current=await action({action:'catalogue'});check(current.store_error&&!current.provider_catalogue,'missing custom limits object refuses catalogue before approval');missingLimitsRefusals++;custom.limits={};current=await action({action:'catalogue'});}if(!current.provider_catalogue)throw Error(JSON.stringify({reason:current.store_error,counts,errors}));  check(current.provider_catalogue.offers.templates.length===3,'actual catalogue fetched');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-offer option')].some(o=>o.textContent.includes('London'))"),'London selectable');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-offer option')].find(o=>o.textContent.includes('Hourly')).disabled"),'hourly unsupported before approval');
+  check(await evaluate("(()=>{const offers=[...document.querySelectorAll('#tau-provider-offer option')].filter(o=>o.value&&!o.disabled);return offers.length>1&&offers.findIndex(o=>o.value==='fixed:5')===offers.length-1;})()"),'an offer paid by the year comes last');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-image option')].find(o=>o.value==='4').disabled"),'encrypted image unsupported before approval');
   if(layoutProof){
     const traffic=Object.values(counts).reduce((a,b)=>a+b,0);
@@ -1457,6 +1458,7 @@ if (${readinessCase}) {
         if(scenario==='quote-change'){
           quoteVersion=1;current=await clickInitialInvoice();
           check(current.store_error&&current.procurement.billing?.terms?.amount===2000000&&(effects[invoiceRoute]??0)===0,'changed Lightning quote requires another explicit approval before invoice dispatch');
+          check(await evaluate("/The provider changed the price from .+ to .+ Nothing is charged yet: press Get Lightning invoice again/.test(document.querySelector('#tau-provider-progress').textContent)"),'the changed price is said in words');
           const firstChangedBilling=structuredClone(current.procurement.billing);
           for(const missing of [undefined,null]){
             current=await action({action:'initial_invoice',billing:missing});
@@ -1465,7 +1467,9 @@ if (${readinessCase}) {
           current=await action({action:'initial_invoice',billing:displayedBilling});
           check(current.store_error&&(effects[invoiceRoute]??0)===0,'stale displayed billing approval cannot issue an invoice');
           assert.deepEqual(current.procurement.billing,firstChangedBilling);
-          await reload();await restoredAccount();quoteVersion=2;current=await clickInitialInvoice();
+          await reload();await restoredAccount();
+          check(!await evaluate("document.querySelector('#tau-provider-progress').textContent.includes('The provider changed the price')"),'no price change is claimed before a press');
+          quoteVersion=2;current=await clickInitialInvoice();
           check(current.store_error&&current.procurement.billing?.terms?.amount===3000000&&(effects[invoiceRoute]??0)===0,'reloaded quote changes remain read-only until renewed approval');
           current=await action({action:'initial_invoice',billing:firstChangedBilling});
           check(current.store_error&&(effects[invoiceRoute]??0)===0,'reloaded stale displayed billing cannot authorize an invoice');

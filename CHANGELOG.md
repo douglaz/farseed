@@ -36,6 +36,9 @@ what an earlier 1.x build wrote.
 - The relay's reasons for giving no invoice, or no answer about a payment, are shown in the order review and
   in the renewal of a pass. When the relay cannot check a payment at the moment, the page asks again by itself
   and then says not to pay again.
+- When the provider changes a server's price before the Lightning invoice, the page says the earlier and the
+  new price and that nothing is charged yet. Before, only the number changed and the press seemed lost.
+- Sizes paid for a whole year at once stand after those paid by the month.
 - The message about a relay that limits new connections says that a relay which has just restarted can need 15 minutes.
 - Going back to a restore point leaves T3 Code's connection as it is: one that was ended stays ended, also
   with a point saved while it was connected. When a rollback fails

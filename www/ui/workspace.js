@@ -3232,7 +3232,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     // Which step runs and how many are left, in the first view of a phone.
     const steps = fixed && session && !latest.verdict ? latest.standard_setup : undefined;
     id('m2-setup-step').hidden = !steps || Boolean(doing);
-    id('m2-setup-step').textContent = steps ? `${steps.done} of ${steps.total} steps done${steps.step ? ` · ${latest.status === 'paused' ? 'stopped at' : 'now'} ${steps.step}` : ' · final checks'}` : '';
+    id('m2-setup-step').textContent = steps ? `${steps.done} of ${steps.total} steps done${steps.step ? ` · ${latest.status === 'paused' ? 'stopped at' : 'now'} ${steps.step}${steps.step === 'Hermes: install' && latest.status !== 'paused' ? ' · this one takes several minutes' : ''}` : ' · final checks'}` : '';
     id('m2-plan-approvals').textContent = machine ?? '';
     // A request from the chat is shown in its own editable box below.
     id('m2-plan-goal').hidden = !goal || (!session && requestFor(machine) !== undefined);
