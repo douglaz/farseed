@@ -160,8 +160,11 @@ async fn publication(
                 if let Some(catalogue) = safe.get("provider_catalogue") {
                     current["provider_catalogue"] = catalogue.clone();
                 }
-                if safe["provider_selection_reviewed"] == true {
-                    current["provider_selection_reviewed"] = true.into();
+                // True, or the number of the page's request that this review answers.
+                if let Some(reviewed @ (Value::Bool(true) | Value::Number(_))) =
+                    safe.get("provider_selection_reviewed")
+                {
+                    current["provider_selection_reviewed"] = reviewed.clone();
                 }
                 if let Some(machine) = safe["credit_started_machine"].as_str()
                     && current["sessions"].as_array().is_some_and(|sessions| {

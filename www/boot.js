@@ -575,6 +575,10 @@ const render = (store, forceRender = false) => {
     if (report === renderedReportJson && !store.error && !store.credit_error && !forceRender &&
         !(taskKeyDetails.size && store.command_history_custody === undefined)) return;
   }
+  if (typeof store.provider_selection_reviewed === 'number' && store.provider_selection_reviewed !== quoteRequest) {
+    delete store.provider_selection_reviewed;
+    if (!quoteRequest) $('provider-size-missing').textContent = 'You changed your choice. Press Continue for its price.';
+  }
   renderedReport = store;
   renderedReportJson = report;
   reportHasHoldings = Number.isSafeInteger(store.holdings_stamp) && store.holdings_stamp > 0;
@@ -3790,6 +3794,8 @@ let providerCompletedMachine = null;
 let providerMachineTyped = false;
 $('provider-machine').addEventListener('input', () => { providerMachineTyped = true; });
 let providerSelectionDirty = true;
+// The quote asked for the choice on the screen; a change of the choice drops it.
+let quoteRequest;
 let providerReviewToken = null;
 let providerDisplayedBilling = null;
 let providerDisplayedSelection = null;
@@ -5233,6 +5239,7 @@ $('provider-selection-form').addEventListener('input', event => {
   $('provider-size-error').textContent = '';
   if ($('provider-offer').value) $('provider-size-missing').textContent = '';
   providerSelectionDirty = true; $('provider-approve-charge').checked = false;
+  quoteRequest = undefined;
   orderBlocked = true;
   for (const control of $('provider-approval-form').elements) control.disabled = true;
 });
@@ -5268,9 +5275,10 @@ $('provider-selection-form').addEventListener('submit', event => {
       return;
     }
   }
-  error.textContent = '';
+  error.textContent = $('provider-size-missing').textContent = '';
   workspace.reviewPurchase();
-  providerRequest({action: 'select', choice: {offer_id: offerId, image_id: imageId, resources}});
+  quoteRequest = ++orderRequests;
+  providerRequest({action: 'select', request: quoteRequest, choice: {offer_id: offerId, image_id: imageId, resources}});
 });
 $('provider-approval-form').addEventListener('submit', event => {
   event.preventDefault(); if (providerSelectionDirty || ordering || relayWait()) return;

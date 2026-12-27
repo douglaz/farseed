@@ -163,21 +163,6 @@
 <p data-on="home" class="home-ai"><button id="v1-open-ai" type="button">Talk to the AI</button></p>
 <p id="m8-home-notice" class="hint" data-on="home" role="status"></p>
 <p id="m10-export-prompt" class="step" data-on="home" hidden><span></span> <button id="m10-export-open" type="button">Export server list</button></p>
-<section id="tau-pass-alert" class="step" data-on="home rent-confirm" hidden aria-label="Relay pass status">
-<p id="tau-pass-alert-text" role="status"></p>
-<p id="tau-pass-alert-servers" class="hint" hidden></p>
-<button type="button" id="tau-pass-renew" hidden>Renew pass</button>
-<div id="tau-pass-renewal" hidden>
-<p id="tau-pass-renewal-text" role="status"></p>
-<p id="tau-pass-renewal-disclosure" hidden></p>
-<p id="tau-pass-renewal-approval" hidden><label><input id="tau-pass-renewal-approve" type="checkbox">I approve this operator and relay address, which will see which key reaches these servers and when, and registering the servers named above on the replacement pass.</label></p>
-<button type="button" id="tau-pass-renewal-buy" hidden>Buy replacement pass</button>
-<a id="tau-pass-renewal-wallet" hidden>Pay replacement relay invoice in Lightning wallet</a>
-<button type="button" id="tau-pass-renewal-retry" hidden>Retry renewal step</button>
-<button type="button" id="tau-pass-renewal-cancel" hidden>Cancel renewal</button>
-<button type="button" id="tau-pass-renewal-discard" hidden>Discard full replacement</button>
-</div>
-</section>
 <p id="m10-restored-note" class="hint" data-on="home add-server" hidden>This vault was restored from a recovery phrase. It reaches the servers you restored, and cannot add new ones yet.</p>
 <p id="tau-persist" class="step" data-on="home" role="status" hidden></p>
 <details data-on="home" id="m4-vault-options"><summary>Vault settings</summary>
@@ -227,6 +212,21 @@
 <ul id="m8-removed-list" class="tool-status"></ul>
 </section>
 </details>
+</section>
+<section id="tau-pass-alert" class="step" data-on="home rent-confirm" hidden aria-label="Relay pass status">
+<p id="tau-pass-alert-text" role="status"></p>
+<p id="tau-pass-alert-servers" class="hint" hidden></p>
+<button type="button" id="tau-pass-renew" hidden>Renew pass</button>
+<div id="tau-pass-renewal" hidden>
+<p id="tau-pass-renewal-text" role="status"></p>
+<p id="tau-pass-renewal-disclosure" hidden></p>
+<p id="tau-pass-renewal-approval" hidden><label><input id="tau-pass-renewal-approve" type="checkbox">I approve this operator and relay address, which will see which key reaches these servers and when, and registering the servers named above on the replacement pass.</label></p>
+<button type="button" id="tau-pass-renewal-buy" hidden>Buy replacement pass</button>
+<a id="tau-pass-renewal-wallet" hidden>Pay replacement relay invoice in Lightning wallet</a>
+<button type="button" id="tau-pass-renewal-retry" hidden>Retry renewal step</button>
+<button type="button" id="tau-pass-renewal-cancel" hidden>Cancel renewal</button>
+<button type="button" id="tau-pass-renewal-discard" hidden>Discard full replacement</button>
+</div>
 </section>
 <section id="m4-machine" data-step="machine" data-on="rent-server rent-confirm rent-pay installing">
 <h1 data-on="rent-server" id="rent-server-title" tabindex="-1">Choose a server</h1>

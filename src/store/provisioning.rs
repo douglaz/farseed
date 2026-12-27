@@ -1400,9 +1400,14 @@ impl<S: Storage> Store<S> {
             .await?;
         self.procurement_vendor().catalogue_shape(&catalogue)?;
         let honours_order_id = self.procurement_vendor().honours_order_id(&catalogue);
-        let images = self
-            .provider_read(api, self.procurement_vendor().images())
-            .await?;
+        // Without an offer there is nothing to choose a system for, and its list may fail.
+        let offered = |list: &Value| list.as_array().is_some_and(|list| !list.is_empty());
+        let images = if offered(&catalogue["templates"]) || offered(&catalogue["custom_template"]) {
+            self.provider_read(api, self.procurement_vendor().images())
+                .await?
+        } else {
+            json!([])
+        };
         let (catalogue, images) = self
             .procurement_vendor()
             .catalogue_public(catalogue, images)?;

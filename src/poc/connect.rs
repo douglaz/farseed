@@ -147,7 +147,7 @@ if shown; then say waiting $l "$u"; fi
 ended
 [ -z "$w" ] || say off $w
 n=$(($(date +%s) + 20))
-while look; { [ $S = joining ] || [ $S = linked ]; } && [ $(date +%s) -lt $n ]; do sleep 3; done
+while look; { [ $S = joining ] || [ $S = linked ]; } && [ $(($(date +%s) + 3)) -lt $n ]; do sleep 3; done
 say $S ;;
 disconnect)
 systemctl stop $X 2>/dev/null

@@ -333,6 +333,74 @@ const scenarios = {
     check(/relay operator to enroll/.test(progress()), 'a relay that needs its key keeps the text');
   },
 
+  // A pass that ends within a week can be renewed from Home and from the review of an order.
+  renewOnReview({q, send, order, openReview, expect, check, message, posted, visible}) {
+    const relay = 'wss://relay.example/', {review} = order();
+    openReview();
+    const report = {...review, provider_configuration: {recorded: true, paid_relay: relay, paid_relay_servers: ['srv-1']}};
+    send(report);
+    for (const {id, request} of posted().map(item => item.relay_pass ?? item.request?.relay_pass).filter(item => item?.request.op === 'status')) {
+      message({relay_pass: {id, generation: '1', value: {status: 'active', remaining: 2, expires: Date.now() / 1000 + 86400, url: request.url}}});
+    }
+    expect('rent-confirm', 'the review with a pass that ends soon');
+    check(visible(q('#tau-pass-renew')), 'the review offers the renewal');
+    q('#m4-back').click();
+    q('#m4-back').click();
+    expect('home', 'home with a pass that ends soon');
+    check(visible(q('#tau-pass-renew')), 'home offers the renewal');
+  },
+
+  // A quote answers the choice it was asked for. A newer choice stays, and its own quote opens the review.
+  lateQuote({typedEntry, q, send, order, expect, check, tap, posted, visible}) {
+    const {report, review} = order(), [small] = report.provider_catalogue.offers.templates;
+    const both = {...report, provider_catalogue: {...report.provider_catalogue, offers: {templates: [small, {...small, id: 2, name: 'Large', cpu: 4}]}}};
+    const asked = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'select');
+    const answer = ({request}) => send({...both, procurement: review.procurement, provider_selection_reviewed: request ?? true});
+    const cards = () => [...q('#m4-offer-cards').querySelectorAll('button')];
+    const submit = () => tap('#tau-provider-selection-form button[type=submit]');
+    send(both);
+    typedEntry('ai-gate', 'a new vault');
+    tap('#m2-new');
+    q('#tau-provider-image').value = '3';
+    tap(cards()[0]);
+    submit();
+    tap(cards()[1]);
+    answer(asked()[0]);
+    expect('rent-server', 'a quote for the earlier size');
+    check(q('#tau-provider-offer').value === 'fixed:2' && cards()[1].getAttribute('aria-pressed') === 'true', 'the newer size stays chosen');
+    check(q('#tau-provider-size-missing').textContent === 'You changed your choice. Press Continue for its price.', 'the page says what to press');
+    submit();
+    check(asked().length === 2 && asked()[1].choice.offer_id === 2, 'Continue asks for the newer size');
+    answer(asked()[0]);
+    expect('rent-server', 'the earlier quote once more');
+    answer(asked()[1]);
+    expect('rent-confirm', 'the quote for the newer size');
+    check(!q('#tau-provider-approve-charge').disabled && !visible(q('#tau-provider-size-missing')), 'the review can be approved');
+  },
+
+  // The first reply of an AI turns it on. It changes the screen only while an AI screen is open.
+  async lateFirstReply({q, send, base, expect, check, tap, posted, message, relock, settled}) {
+    const credit = {...base(), credit: {account: true, can_start: true, selected: true, invoices: []}};
+    const reply = value => message({conversation: {request: posted().map(item => item?.conversation ?? item?.request?.conversation).filter(Boolean).at(-1).request, ...value}});
+    const ok = {ok: {speak: 'Fine.', proposed_action: null, card_payload: null}, source: 'credit'};
+    for (const [late, name] of [[{lost: true, error: 'down'}, 'a failed first reply'], [ok, 'a first reply']]) {
+      send(credit);
+      expect('ai-chat', 'the chat starts its first turn');
+      tap('#v1-chat-typed');
+      tap('#m4-vault-options summary');
+      reply(late);
+      await settled();
+      expect('home', `${name} leaves the opened screen`);
+      relock();
+    }
+    send(credit);
+    expect('ai-chat', 'the chat again');
+    reply({lost: true, error: 'down'});
+    await settled();
+    expect('ai-gate', 'a failed first reply on the chat shows the AI screen');
+    check(q('#v1-gate').textContent.includes('Your AI isn’t answering'), 'with its reason');
+  },
+
   // One rule for the three order buttons: off until the answer to that request, an error, a changed
   // purchase, or a minute after which the saved purchase is read again.
   orderButtons({q, send, order, openReview, expect, check, tap, message, posted, visible}) {

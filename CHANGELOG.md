@@ -29,6 +29,12 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- **Renew pass** is offered in the review of an order too, not only on the home screen.
+- A size changed while its price is on the way stays chosen. The page says so and opens the review only
+  for the price of the choice on the screen.
+- A late first reply of the AI no longer replaces a screen that was opened meanwhile.
+- A provider without sizes is named as such although its list of systems fails.
+- The wait for a linked T3 Code starts no look after its 20 seconds.
 - A server paid for on a relay pass is still registered with that relay after an order through another
   relay. The page asks again after each unlock until the relay confirms the server. It pays and orders
   nothing for that.

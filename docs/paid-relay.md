@@ -34,8 +34,8 @@ purchase.
 
 The home screen checks the saved pass on its own, whatever relay the order review shows.
 It warns a week before the pass expires, and when it is out of destination slots,
-expired or revoked. **Renew pass** buys a replacement pass under a new key while the
-saved pass keeps working:
+expired or revoked. The review of an order shows the same warning. **Renew pass** buys a
+replacement pass under a new key while the saved pass keeps working:
 
 1. Review the replacement offer. It names the operator and origin, states what the
    operator sees, and lists the servers it will register. Approve them, then buy the

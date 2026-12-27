@@ -838,7 +838,7 @@ onmessage = async ({ data: envelope }) => {
       // "read" only reports the saved purchase again; the page waits for the answer to `request`.
       const {request, ...ask} = data.provider_request;
       const value = JSON.parse(ask.action === 'read' ? await open() : await provider_request(JSON.stringify(ask)));
-      if (data.provider_request.action === 'select' && !value.error) value.provider_selection_reviewed = true;
+      if (ask.action === 'select' && !value.error) value.provider_selection_reviewed = request ?? true;
       report = JSON.stringify(value);
     } finally { delete data.provider_request.email; }
   }

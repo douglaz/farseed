@@ -289,7 +289,11 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     send(unanswered);
   }
 
+  // A first reply changes the screen only where the person waits for it.
+  const awaited = () => ['ai-gate', 'ai-own', 'ai-chat'].includes(workspace.view()) || (workspace.view() === 'ai-credit' && workspace.gateFlow() === 'credit');
+
   function lose(reason) {
+    const waiting = awaited();
     active = null;
     activating = null;
     creditAsked = ownAsked = false;
@@ -297,7 +301,8 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     stopSpeech();
     stopMic();
     workspace.setGateFlow(null);
-    navigate('ai-gate');
+    if (waiting) navigate('ai-gate');
+    else render();
   }
 
   function receive(message) {
@@ -315,9 +320,10 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
       proposal = message.ok.proposed_action ? {action: message.ok.proposed_action, payload: message.ok.card_payload} : null;
       status('');
       if (wasActivating) {
+        const waiting = awaited();
         workspace.setGateFlow(null);
         // Turned on for an install the person already chose: the install goes on.
-        if (!workspace.continueAfterAi()) navigate('ai-chat');
+        if (waiting && !workspace.continueAfterAi()) navigate('ai-chat');
       }
       render();
       return;

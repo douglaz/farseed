@@ -7826,6 +7826,25 @@ fn paid_pass_domain_rollover_refuses_activation_during_open_purchase_and_allows_
     );
 }
 
+#[test]
+fn a_provider_without_offers_is_told_although_its_image_list_fails() {
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    for none in [
+        json!({"templates": []}),
+        json!({"templates": [], "custom_template": []}),
+    ] {
+        api.read_values.insert("/api/v1/vm/templates".into(), none);
+        api.read_errors
+            .insert("/api/v1/image".into(), protocol::READ_REFUSED.into());
+        assert_eq!(
+            block_on(s.procurement_catalogue(&mut api)).unwrap()["offers"]["templates"],
+            json!([])
+        );
+    }
+    assert!(!api.calls.iter().any(|call| call.contains("/image")));
+}
+
 /// An order through another relay moves the paid purchase into the history before the paid relay has
 /// confirmed its server. The registration can still be sent, to the server that purchase pinned only.
 #[test]
