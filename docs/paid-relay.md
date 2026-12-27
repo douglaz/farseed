@@ -21,6 +21,8 @@ route for the relay host, which it cannot manage itself.
 2. Wait for the relay to confirm payment. Order the server and pay the provider.
    This authorizes Farseed to record the address the provider hands over on that pass.
    A private address or a missing host pin stops setup.
+   Farseed asks the relay again until it confirms the address, also after a later order through
+   another relay. Asking again costs nothing and takes no second slot.
 3. Keep the twelve words and export a fresh server list after handover. The list
    carries the pass index, public key and operator origin. Restore uses both backups.
    The relay holds the pass. Losing its records cannot be repaired with the words.

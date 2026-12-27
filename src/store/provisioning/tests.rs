@@ -7825,3 +7825,64 @@ fn paid_pass_domain_rollover_refuses_activation_during_open_purchase_and_allows_
         "subsequent purchases remain allowed after domain rollover"
     );
 }
+
+/// An order through another relay moves the paid purchase into the history before the paid relay has
+/// confirmed its server. The registration can still be sent, to the server that purchase pinned only.
+#[test]
+fn a_finished_purchase_keeps_its_relay_registration_until_the_relay_confirms_it() {
+    let url = "wss://paid-relay.example/";
+    let terms = crate::allocation::PaidTerms {
+        operator: "Example relay".into(),
+        price_sat: 100,
+        length_secs: 86400,
+        max_destinations: 4,
+    };
+    let choice = || Choice {
+        offer_id: 1,
+        image_id: 3,
+        resources: None,
+    };
+    let mut s = ready();
+    let mut api = Fixture::new(false);
+    block_on(s.reserve_paid_pass(url, &terms)).unwrap();
+    block_on(s.procurement_select(&mut api, choice())).unwrap();
+    let first = Approval {
+        relay: url.into(),
+        ..approval()
+    };
+    let machine = first.machine.clone();
+    block_on(s.procurement_approve(&mut api, first)).unwrap();
+    assert!(s.paid_handover_target(&machine).is_err(), "not handed over");
+    let _ = block_on(s.procurement_resume(&mut api, false));
+    let _ = block_on(s.procurement_resume(&mut api, true));
+    api.payments[0]["is_paid"] = json!(true);
+    api.machines[0]["status"]["state"] = json!("running");
+    block_on(s.procurement_payment_check(&mut api)).unwrap();
+    block_on(s.procurement_readiness_check(&mut api)).unwrap();
+    let pinned = s.paid_handover_target(&machine).unwrap().clone();
+    assert!(s.procurement_report().get("earlier_handovers").is_none());
+
+    block_on(s.procurement_select(&mut api, choice())).unwrap();
+    block_on(s.procurement_approve(
+        &mut api,
+        Approval {
+            relay: "wss://manual-relay.example/".into(),
+            machine: "second".into(),
+            ..approval()
+        },
+    ))
+    .unwrap();
+    for s in [&s, &reopen(&s)] {
+        assert_eq!(s.procurement_current_view()["machine"], "second");
+        assert_eq!(s.paid_handover_target(&machine).unwrap(), &pinned);
+        assert!(s.paid_handover_target("second").is_err());
+        assert_eq!(
+            s.procurement_report()["earlier_handovers"],
+            json!([{"machine": machine, "relay": url}])
+        );
+    }
+    // A server that is reached elsewhere now is not the one this purchase pinned.
+    s.completed_purchases[0].target.as_mut().unwrap().host = "203.0.113.77".into();
+    assert!(s.paid_handover_target(&machine).is_err());
+    assert!(s.procurement_report().get("earlier_handovers").is_none());
+}

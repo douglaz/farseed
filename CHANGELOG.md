@@ -29,6 +29,9 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- A server paid for on a relay pass is still registered with that relay after an order through another
+  relay. The page asks again after each unlock until the relay confirms the server. It pays and orders
+  nothing for that.
 - After a setup: a stopped or ended setup of the standard bundle is called unfinished, and one press on
   **Finish with the standard setup** starts it without AI credit once its restore point and its
   requirements are there. A finished server says for each tool what it is, what it still needs and

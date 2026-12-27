@@ -102,20 +102,14 @@ pub async fn relay_pass_request(input: String) -> Result<String, JsValue> {
         (false, "revoke") => json!(["pass", "revoke"]),
         (_, "record") => {
             let machine = text("machine").ok_or("No machine selected.")?;
-            let target = store.paid_v2_target(&machine)?;
-            if renewal {
+            let target = if renewal {
                 if !store.pending_for(&url)?.approved.contains(&machine) {
                     return Err(crate::store::paid_pass::UNAPPROVED.into());
                 }
+                store.paid_v2_target(&machine)?
             } else {
-                let purchase = store.procurement_current_view();
-                if purchase["phase"] != "handed_off"
-                    || purchase["machine"] != machine
-                    || purchase["target"] != json!(target)
-                {
-                    return Err("No confirmed handover.".into());
-                }
-            }
+                store.paid_handover_target(&machine)?
+            };
             let tag = json!(["pass", "record", target.host]);
             named = Some((machine, target.host.clone()));
             tag

@@ -1174,6 +1174,35 @@ function passFixture(code, renderedReport) {
   }
 }
 
+// An order through another relay leaves the paid handover of the earlier server open. It is asked for
+// again by itself and by the button, and an order at the paid relay waits for it.
+{
+  const manual = 'wss://manual.example/';
+  const first = {phase: 'handed_off', machine: 'srv-1', relay: url, target: {profile: 'paid-v2', relay: url}};
+  const report = {state: 'unlocked', procurement: first};
+  const {ctx, sent, local$} = passFixture(source, report);
+  const records = () => sent.filter(r => r.request.op === 'record');
+  local$('pass-mode').value = 'manual';
+  local$('provider-relay').value = manual;
+  ctx.recordHandover(first);
+  ctx.receivePass(sent.at(-1).id, {status: 'unavailable'});
+  const earlier = ['srv-1', 'srv-0'].map(machine => ({machine, relay: url}));
+  report.procurement = {phase: 'approved', machine: 'srv-2', relay: manual, earlier_handovers: earlier};
+  local$('pass-handover-retry').click();
+  assert.equal(records().at(-1).request.machine, 'srv-0', 'one that failed does not hold back the others');
+  assert.equal(ctx.approvalHeld(), false, 'an order at another relay does not wait');
+  ctx.receivePass(records().at(-1).id, {status: 'recorded'});
+  assert.equal(records().length, 3, 'the next one follows by itself');
+  assert.deepEqual({...records().at(-1).request}, {url, op: 'record', machine: 'srv-1'});
+  local$('pass-mode').value = 'direct';
+  local$('provider-relay').value = url;
+  assert.equal(ctx.approvalHeld(), true, 'an order at the paid relay waits');
+  ctx.receivePass(records().at(-1).id, {status: 'recorded'});
+  ctx.recordHandover(report.procurement);
+  assert.equal(records().length, 3, 'a confirmed registration is not sent again');
+  assert.ok(sent.every(r => ['record', 'status'].includes(r.request.op)), 'nothing is bought');
+}
+
 // Rule-removal negative controls: removing any key guard must make its control fail.
 {
   const checkRecordedHold = code => {

@@ -3919,7 +3919,8 @@ let orderUnanswered;
 let relayRecheck = false;
 const PASS_EXPIRY_WARN_SECS = 7 * 86400;
 let passTimer;
-let recordedHandover;
+// The servers whose registration the relay confirmed in this unlock.
+let recordedHandovers = new Set();
 let pendingHandover;
 let handoverTimer;
 let relayRouteSet = false;
@@ -3992,7 +3993,7 @@ function deliverySummaryText(store) {
     }
     case 'handed_off':
       if (purchase.target?.profile === 'paid-v2') {
-        if (recordedHandover === purchase.machine || purchase.relay_recorded === true) {
+        if (recordedHandovers.has(purchase.machine) || purchase.relay_recorded === true) {
           return 'Payment: Paid. Server: Ready (' + purchase.machine + '). Relay: Recorded. Start setup on ' + purchase.machine + '.';
         }
         return 'Payment: Paid. Server: Ready (' + purchase.machine + ', server fingerprint saved). Relay: Recording pending. Wait for confirmation or press Retry handover.';
@@ -4507,17 +4508,18 @@ function sendPass(op, extra = {}, tries = 0) {
 function receivePass(id, value) {
   if (id === pendingHandover?.id) {
     clearTimeout(handoverTimer);
-    const {machine, relay} = pendingHandover;
+    const {machine, relay, earlier} = pendingHandover;
     if (value.status === 'recorded') {
       pendingHandover = undefined;
-      recordedHandover = machine;
+      recordedHandovers.add(machine);
       capacityHold = relay;
-      $('pass-progress').textContent = 'The relay recorded this server. You can start setup.';
+      $('pass-progress').textContent = earlier ? `The relay recorded ${machine}.` : 'The relay recorded this server. You can start setup.';
       $('pass-handover-retry').hidden = true;
-      if (passUrl() === relay) sendPass('status');
+      recordHandover(renderedReport?.procurement);
+      if (!pendingHandover && passUrl() === relay) sendPass('status');
     } else {
       pendingHandover.id = null;
-      $('pass-progress').textContent = 'Waiting for relay access. A private or excluded address cannot be reached.';
+      $('pass-progress').textContent = `Waiting for relay access${earlier ? ` for ${machine}` : ''}. A private or excluded address cannot be reached.`;
       $('pass-handover-retry').hidden = false;
       $('pass-handover-retry').disabled = false;
       handoverTimer = setTimeout(() => recordHandover(renderedReport?.procurement), 10000);
@@ -4625,22 +4627,25 @@ function hasRelayCoverage(savedRelay) {
     && !passState.busy && passState.expires * 1000 > Date.now();
 }
 function recordHandover(purchase) {
-  if (!worker || document.hidden || purchase?.phase !== 'handed_off' || purchase.target?.profile !== 'paid-v2') return;
-  const {machine, relay} = purchase;
+  if (!worker || document.hidden || !purchase || pendingHandover?.id) return;
+  const current = purchase.phase === 'handed_off' && purchase.target?.profile === 'paid-v2' && purchase.relay ? [purchase] : [];
   // A cutover registered this server on the active pass at its current address, durably.
-  if (purchase.relay_recorded === true && !pendingHandover?.id) {
-    if (recordedHandover !== machine) clearTimeout(handoverTimer);
+  if (current[0]?.relay_recorded === true) recordedHandovers.add(purchase.machine);
+  // An order through another relay does not end an earlier server's registration.
+  const waiting = [...current, ...(purchase.earlier_handovers ?? [])].filter(item => !recordedHandovers.has(item.machine));
+  clearTimeout(handoverTimer);
+  if (!waiting.length) {
     pendingHandover = undefined;
-    recordedHandover = machine;
     $('pass-handover-retry').hidden = true;
     return;
   }
-  if (!relay || recordedHandover === machine || pendingHandover?.id) return;
-  clearTimeout(handoverTimer);
+  // After one that failed comes the next, so it holds back no other.
+  const next = waiting[(waiting.findIndex(item => item.machine === pendingHandover?.machine) + 1) % waiting.length];
+  const {machine, relay} = next;
   const id = ++passSequence;
-  pendingHandover = {id, machine, relay};
+  pendingHandover = {id, machine, relay, earlier: next !== purchase};
   if (passState.url === relay) clearPass();
-  $('pass-progress').textContent = 'Recording the provider address with the relay…';
+  $('pass-progress').textContent = pendingHandover.earlier ? `Recording the address of ${machine} with the relay…` : 'Recording the provider address with the relay…';
   $('pass-handover-retry').hidden = true;
   worker.postMessage({relay_pass: {id, request: {url: relay, op: 'record', machine}}});
   handoverTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
@@ -4670,7 +4675,7 @@ function resetRelaySession() {
   clearTimeout(renewalTimer);
   pendingHandover = undefined;
   capacityHold = undefined;
-  recordedHandover = undefined;
+  recordedHandovers = new Set();
   relayDraft = undefined;
   renewalState = {};
   savedPass = {};

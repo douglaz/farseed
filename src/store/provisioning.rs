@@ -1164,8 +1164,42 @@ impl<S: Storage> Store<S> {
         }
         view
     }
+    /// The server a finished purchase handed over to the active pass, for its registration with the
+    /// relay. An order through another relay may have moved the purchase into the history since.
+    /// The saved target must still be the one that purchase pinned, or where a cutover moved it.
+    fn handed_to_pass(&self, purchase: &Purchase) -> Option<&TargetRecord> {
+        let pinned = purchase.target.as_ref()?;
+        let current = self.paid_v2_target(&purchase.machine).ok()?;
+        (self.poc_target_matches_identity(&purchase.machine, &purchase.identity)
+            && (current == pinned
+                || self
+                    .paid_pass_handover_target(&purchase.machine, pinned)
+                    .is_some()))
+        .then_some(current)
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn paid_handover_target(&self, machine: &str) -> Result<&TargetRecord, String> {
+        self.completed_purchases
+            .iter()
+            .chain(&self.procurement)
+            .filter(|purchase| purchase.machine == machine)
+            .find_map(|purchase| self.handed_to_pass(purchase))
+            .ok_or_else(|| "No confirmed handover.".into())
+    }
     pub(super) fn procurement_report(&self) -> Value {
         let mut view = self.procurement_current_view();
+        // The vault does not hold whether the relay confirmed a registration, so the page asks again
+        // after each unlock. The relay counts an address it already holds only once.
+        let earlier: Vec<_> = self
+            .completed_purchases
+            .iter()
+            .filter(|p| !self.paid_pass_cutover_recorded(&p.machine))
+            .filter_map(|p| self.handed_to_pass(p))
+            .map(|target| json!({"machine": target.machine, "relay": target.relay}))
+            .collect();
+        if !earlier.is_empty() {
+            view["earlier_handovers"] = earlier.into();
+        }
         if let Some(latest) = self.completed_purchases.last() {
             view["completed_count"] = self.completed_purchases.len().into();
             view["latest_completed_machine"] = latest.machine.clone().into();
