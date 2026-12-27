@@ -103,8 +103,8 @@ what an earlier 1.x build wrote.
   the line whose tag named the abandoned key, even when it held the key this device signs in with.
   A rotation removes lines by the key they hold, never by their tag. No edit removes the key it
   signed in with, a line whose tag names another key, or the last line that lets that key sign in,
-  read the way `sshd` reads it, with the limits stated for `twr-oqhad` and `twr-ujwk0` in
-  `docs/release-notes-1.0.md`. A rotation reserves no new key while a line holding the current one
+  read the way `sshd` reads it; a line too long for an older `sshd` does not count. The limit stated
+  for `twr-ujwk0` in `docs/release-notes-1.0.md` remains. A rotation reserves no new key while a line holding the current one
   has a tag naming another key.
 - Device-key steps and the pairing script this release pins take the same lock on `~/.ssh`, so
   such a pairing can no longer undo a rotation. The pairing script that 1.0.0 pinned takes no

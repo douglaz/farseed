@@ -129,7 +129,11 @@ def signs_in(line):
     """Whether `line` lets the session's key sign in and run a step, read as sshd reads it: a key
     at the start, or one after an options field. A comment never counts, nor does an option that
     can refuse the sign-in or change what runs (a source address, a forced command, an expiry, a
-    certificate authority)."""
+    certificate authority). Before OpenSSH 7.8, sshd skipped a line that did not fit its buffer of
+    8192 bytes (16384 in later ones), newline and final zero included, so a longer one never
+    counts, whatever the server's version."""
+    if len(line.removesuffix(b'\n')) > 8190:
+        return False
     text = line.lstrip(b' \t')
     if text.startswith(b'#'):
         return False

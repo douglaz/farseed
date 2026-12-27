@@ -73,7 +73,7 @@ verification with a prerequisite for publication.
 | twr-xtpg4 | P1 | Closed: private reporting enabled | Use the repository's private vulnerability reporting form. See [SECURITY.md](../SECURITY.md#reporting-a-problem) for what to include. |
 | twr-86ofq | P1 | Fixed | Served builds from the `d4de080` pin include `wss://relay.farseed.galtland.io/` and identify Galtland in the trust display. The relay has served since 2026-12-24. The page reports when it cannot reach the relay, offers no purchase for it, and lets users choose their own relay. |
 | twr-a9j8z | P1 | Accepted for local verification only | The session-end and spend checker replays seven offline test histories. The release gate does not yet record a complete session history for it to replay. |
-| twr-oqhad | P0 | Accepted, with the limit stated | 1.0.0 removed device lines with no check that a usable line was left. A removal now refuses to leave no line that lets the session's key sign in and run a step, read the way `sshd` reads it, but it still counts a matching line longer than the server's line limit, which `sshd` skips. Limit: such a line exists only if written by hand. |
+| twr-oqhad | P0 | Fixed after 1.0.0 | 1.0.0 removed device lines with no check that a usable line was left. A removal now refuses to leave no line that lets the session's key sign in and run a step, read the way `sshd` reads it. A line longer than the smallest limit of any `sshd` version does not count. |
 | twr-ujwk0 | P1 | Accepted, with the limit stated | After a key rotation whose cleanup was refused, the vault keeps the old key but does not prove it against the pinned server before using it again. Limit: if the old key no longer signs in, re-pair the server. |
 | twr-et54v | P1 | Accepted, with the limit stated | A device-key edit whose answer arrives while the vault is locked can lose its "not confirmed" status after unlock. Limit: **Show devices** reads the server's key list as it is. |
 | twr-1bq4h | P1 | Accepted, with the limit stated | `pair-machine.sh --authorize` appends to `authorized_keys` in place, so a write that fails part way (a full disk) can leave a partial line. Limit: a partial line that keeps the whole key but loses part of its comment can still let that key sign in. After a failed pairing write, inspect `authorized_keys`, remove any partial line by hand and run the pairing again. |
@@ -98,8 +98,7 @@ verification with a prerequisite for publication.
 | twr-aaphc | P1 | Accepted, with the limit stated | A 1 GiB VM without swap ran out of memory during evaluation. The 2 GiB build timed out compiling the Hermes dashboard. Setup checks for 3,914 MiB usable RAM and 12 GiB free disk. A 4 GiB VM built the system. Limit: switching to it and the interactive setup on a NixOS machine that small are not verified. To be settled before the next release. |
 | twr-8ynem | P1 | Accepted for local verification only | Traefik can log the visitor address, request hostname and time when a request misses the relay TCP route and reaches its HTTP fallback. A matched route with the relay down also logs the backend dial failure and time, without a visitor or hostname. Publisher admission requires evidence that the operated ingress and collectors satisfy OPR-5, including unmatched requests on ports 80 and 443. |
 
-Two P0 items are open: `twr-t1rrv`, in a provider path Farseed cannot reach, and `twr-oqhad`, a
-remaining case of a key-list check that 1.0.0 did not have at all.
+One P0 item is open: `twr-t1rrv`, in a provider path Farseed cannot reach.
 
 ## Known limits
 

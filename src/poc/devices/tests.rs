@@ -889,12 +889,16 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("permitlisten=\"{padding}8080\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:ssh\" ssh-ed25519 {blob}"),
         format!("permitlisten=\"ssh\",permitlisten=\"localhost:ssh\" ssh-ed25519 {blob}"),
+        // The longest line that every sshd reads.
+        format!("{:x<8190}", format!("ssh-ed25519 {blob} ")),
     ] {
         assert_eq!(attempt(&line), (Some(0), false), "{line}");
     }
     // The key only in a comment, or behind an option that can refuse the sign-in or change
     // what runs: nothing is removed.
     for line in [
+        // An sshd before OpenSSH 7.8 can skip a line this long.
+        format!("{:x<8191}", format!("ssh-ed25519 {blob} ")),
         format!("# ssh-ed25519 {blob}"),
         format!("ssh-rsa AAAAB3Nza ssh-ed25519 {blob}"),
         format!("{} ssh-ed25519 {blob}", key(6).as_str()),
