@@ -177,7 +177,10 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   let voiceGeneration = 0;
   // A microphone start in progress, from the tap until it records or fails. Cancelling clears it.
   let micStart = null;
-  let micNote = '';
+  // The latest Listen, until something stops it.
+  let listening = null;
+  // Who wrote the message under the chat, when it is one that goes by itself: 'voice', 'mic' or ''.
+  let statusOwner = '';
 
   const t = () => words(lang);
   // Store reports arrive while the page renders: screen changes wait for that render to finish.
@@ -255,7 +258,9 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     renderChat();
   }
 
-  const status = message => { byId('v1-chat-status').textContent = message; };
+  const status = (message, owner = '') => { byId('v1-chat-status').textContent = message; statusOwner = owner; };
+  // Each part removes only its own message, never a newer one.
+  const clearStatus = owner => { if (statusOwner === owner) status(''); };
 
   function turnRequest(textValue) {
     const history = [];
@@ -289,7 +294,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     activating = null;
     creditAsked = ownAsked = false;
     lostReason = reason === 'exhausted' ? t().creditGone : reason === 'refused' ? t().aiRefused : t().aiDown;
-    voice?.stopSpeech();
+    stopSpeech();
     stopMic();
     workspace.setGateFlow(null);
     navigate('ai-gate');
@@ -343,7 +348,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
 
   function tripSecret() {
     text.value = '';
-    voice?.stopSpeech?.();
+    stopSpeech();
     byId('v1-masked').hidden = false;
     status('');
   }
@@ -390,7 +395,10 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     const generation = voiceGeneration;
     voiceLoading ??= import('../speech/engine.js').then(({createVoice}) => {
       if (generation !== voiceGeneration) return null;
-      voice = createVoice({lang, onText: value => submit(value), onStatus: status, onChange: renderChat});
+      voice = createVoice({lang, onText: value => submit(value), onChange: () => {
+        if (!micStart && !voice?.recording) clearStatus('mic');
+        renderChat();
+      }});
       return voice;
     });
     return voiceLoading;
@@ -399,34 +407,37 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
   // body[data-speech] and body[data-recognition] say what has loaded: 'loading', 'ready' or 'failed'.
   const mark = (name, value) => { document.body.dataset[name] = value; };
 
+  function stopSpeech() {
+    listening = null;
+    voice?.stopSpeech();
+  }
+
   async function listen(sentences) {
+    const request = listening = {};
     const w = t();
+    const language = lang;
     const generation = voiceGeneration;
     try {
       const engine = await loadVoice();
-      if (!engine || generation !== voiceGeneration) return;
-      if (!engine.ttsReady) { status(w.loadingVoice); mark('speech', 'loading'); }
-      await engine.loadTts(lang);
-      if (generation !== voiceGeneration) return;
-      mark('speech', 'ready');
-      status('');
-      await engine.speak(sentences, lang);
+      if (!engine || request !== listening || generation !== voiceGeneration) return;
+      if (!engine.ttsReady) { status(w.loadingVoice, 'voice'); mark('speech', 'loading'); }
+      await engine.speak(sentences, language, () => {
+        if (generation !== voiceGeneration) return;
+        mark('speech', 'ready');
+        clearStatus('voice');
+      });
     } catch {
       if (generation !== voiceGeneration) return;
       mark('speech', 'failed');
-      status(w.voiceFailed);
+      status(w.voiceFailed, 'voice');
       byId('v1-gate-status').textContent = w.voiceFailed;
     }
   }
 
-  // What the microphone put on the status line goes when it stops, unless something newer is there.
-  const noteMic = message => { micNote = message; status(message); };
-
   // Cancels a start that is still pending. A track that arrives for it later is stopped by the engine.
   function stopMic() {
     micStart = null;
-    if (micNote && byId('v1-chat-status').textContent === micNote) status('');
-    micNote = '';
+    clearStatus('mic');
     void voice?.finishMic(false);
     renderChat();
   }
@@ -446,13 +457,13 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     try {
       const engine = await loadVoice();
       if (!engine || start !== micStart) return;
-      if (document.body.dataset.recognition !== 'ready') { mark('recognition', 'loading'); noteMic(w.loadingVoice); }
+      if (document.body.dataset.recognition !== 'ready') { mark('recognition', 'loading'); status(w.loadingVoice, 'mic'); }
       // The load outlives a cancelled start, so its mark does too.
       await engine.loadAsr();
       if (generation !== voiceGeneration) return;
       mark('recognition', 'ready');
       if (start !== micStart) return;
-      noteMic(w.listening);
+      status(w.listening, 'mic');
       await engine.listen(lang);
     } catch {
       if (generation !== voiceGeneration) return;
@@ -487,7 +498,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     const last = transcript.findLast(message => message.role === 'assistant');
     if (last) void listen([last.text]);
   });
-  byId('v1-stop').addEventListener('click', () => { voice?.stopSpeech?.(); stopMic(); });
+  byId('v1-stop').addEventListener('click', () => { stopSpeech(); stopMic(); });
   byId('v1-mic').addEventListener('click', () => void mic());
   byId('v1-text-form').addEventListener('submit', event => { event.preventDefault(); submit(text.value); });
   text.addEventListener('input', () => { if (secretShaped(text.value)) tripSecret(); });

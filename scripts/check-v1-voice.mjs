@@ -49,6 +49,11 @@ const script = (page, replies) => page.evaluate(`fetch('/fixture-conversation-sc
 // lets it succeed, with a real audio track, or fail.
 const holdMicrophone = page => page.invoke(() => {
   window.micRequests = [];
+  // The engine makes this node when a recording starts.
+  window.recordings = 0;
+  window.AudioWorkletNode = class extends AudioWorkletNode {
+    constructor(...options) { super(...options); recordings++; }
+  };
   navigator.mediaDevices.getUserMedia = () => new Promise((resolve, reject) => micRequests.push({resolve, reject}));
 });
 const startMicrophone = async page => {
@@ -112,6 +117,14 @@ async function checkCancelledStarts(chat) {
   await page.tap('#v1-stop');
   assert.equal(await trackState(page, kept), 'ended', 'Stop ends the recording');
   assert.equal(await chat.text('#v1-mic'), 'Speak');
+  // The second tap ends a recording with no speech in it, and its note goes too.
+  const recordings = await page.evaluate('recordings');
+  await answerMicrophone(page, await start(), true);
+  await page.wait(`recordings === ${recordings + 1}`);
+  assert.match(await chat.text('#v1-chat-status'), /^Listening/);
+  await page.tap('#v1-mic');
+  await page.wait("document.querySelector('#v1-mic').textContent === 'Speak'");
+  assert.equal(await chat.text('#v1-chat-status'), '', 'an ended recording takes its note along');
   await answerMicrophone(page, await start(), false);
   assert.equal(await chat.text('#v1-chat-status'), 'The microphone is unavailable. You can type instead.');
 }
@@ -300,6 +313,15 @@ try {
   assert.equal(conversations().length, earlier, 'no model call before an AI is active');
   console.log('PASS gate: one card, two choices, who pays, price, link in EN/PT/ES, no voice fetch at boot');
 
+  // Stop before the speech module is there: no voice is loaded when it arrives.
+  assert.equal(await page.invoke(async () => {
+    document.querySelector('#v1-listen').click();
+    document.querySelector('#v1-stop').click();
+    await import('/speech/engine.js');
+    await new Promise(done => setTimeout(done, 100));
+    return document.body.dataset.speech ?? '';
+  }), '', 'Stop during the module load ends that Listen');
+
   // Listen loads speech output only: the runtime, eSpeak NG and the English voice.
   await page.tap('#v1-listen');
   await page.wait("document.body.dataset.speech === 'ready' || document.body.dataset.speech === 'failed'", 180000);
@@ -307,6 +329,35 @@ try {
   assert(times('ort/ort-wasm-simd-threaded.wasm') === 1 && times('espeak-ng/espeak-ng.data') === 1, 'speech runtime fetched once');
   assert(times('piper/en_US-ljspeech-medium.onnx') === 1, 'the English voice fetched once');
   assert.deepEqual([fetched('piper/pt_BR'), fetched('piper/es_ES'), fetched('whisper-base')], [[], [], []], 'nothing else fetched');
+  // A message that arrives while the voice loads stays. Only promise callbacks run between the tap and
+  // the message, so the load cannot end first.
+  await page.invoke(async () => {
+    document.body.dataset.speech = 'waiting';
+    document.querySelector('#v1-listen').click();
+    for (let turn = 0; turn < 50; turn++) await null;
+    document.querySelector('#v1-chat-status').textContent = 'kept';
+  });
+  await page.wait("document.body.dataset.speech !== 'waiting'", 180000);
+  assert.equal(await page.evaluate('document.body.dataset.speech'), 'ready');
+  assert.equal(await a.text('#v1-chat-status'), 'kept', 'the end of a voice load clears only its own message');
+  // Stop while the voice loads: nothing is spoken when the load ends.
+  const spoken = await page.invoke(async () => {
+    document.querySelector('#v1-chat-status').textContent = '';
+    window.spoken = 0;
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (message?.type === 'speak') window.spoken++;
+      return post.call(this, message, ...rest);
+    };
+    document.body.dataset.speech = 'waiting';
+    document.querySelector('#v1-listen').click();
+    for (let turn = 0; turn < 50; turn++) await null;
+    document.querySelector('#v1-stop').click();
+    return window.spoken;
+  });
+  await page.wait("document.body.dataset.speech !== 'waiting'", 180000);
+  assert.equal(await page.evaluate('document.body.dataset.speech'), 'ready');
+  assert.deepEqual([spoken, await page.evaluate('window.spoken')], [0, 0], 'Stop during a voice load keeps it silent');
   for (const [lang, model] of [['pt', 'pt_BR-faber-medium'], ['es', 'es_ES-davefx-medium']]) {
     await page.invoke(lang => {
       const select = document.querySelector('#v1-language');

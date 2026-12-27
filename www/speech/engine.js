@@ -55,7 +55,7 @@ async function resample(chunks, rate) {
 const MAX_SECONDS = 28;
 const SILENCE_SECONDS = 1.4;
 
-export function createVoice({lang, onText, onStatus, onChange}) {
+export function createVoice({lang, onText, onChange}) {
   let language = lang;
   let tts = null;
   let ttsLoading = null;
@@ -150,10 +150,13 @@ export function createVoice({lang, onText, onStatus, onChange}) {
       state.ttsReady = true;
       changed();
     },
-    async speak(sentences, next = language) {
+    // Loads the voice first. A stop during the load keeps it silent; onReady tells the end of the load.
+    async speak(sentences, next = language, onReady) {
       stopSpeech();
-      if (!tts) return;
       const epoch = speechEpoch;
+      await this.loadTts(next);
+      onReady?.();
+      if (!tts || epoch !== speechEpoch) return;
       try {
         for (const sentence of sentences.flatMap(text => text.split(/(?<=[.!?])\s+/u))) {
           if (!sentence.trim()) continue;
@@ -220,7 +223,7 @@ export function createVoice({lang, onText, onStatus, onChange}) {
         if (level > 0.008) { current.heard = true; current.lastVoice = current.frames; }
         const rate = output.sampleRate;
         if (current.frames >= rate * MAX_SECONDS || (current.heard && current.frames - current.lastVoice > rate * SILENCE_SECONDS)) {
-          void finishMic(true).catch(() => onStatus(''));
+          void finishMic(true).catch(() => {});
         }
       };
     },
