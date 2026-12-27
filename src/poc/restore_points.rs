@@ -31,8 +31,9 @@ const UNIT_DIRECTORY: &str = "/etc/systemd/system";
 /// The folders inside a tool's settings that hold only what its installer brings: 3 GB of a
 /// finished Hermes. A point shares these files with the server by hard links in place of a copy, so
 /// they take no space until an update replaces them, and going back has the version they belong to.
-/// An installer replaces program files and does not write into them; one that did would change the
-/// shared file for the point too.
+/// An installer replaces program files and does not write into them. Hermes' own scripts, which a
+/// person or an agent may edit in place, are copied (`SHARE`); such an edit to any other program file
+/// changes it in the point too.
 const PROGRAMS: [(&str, &[&str]); 2] = [
     (
         "hermes",
@@ -46,9 +47,10 @@ const PROGRAMS: [(&str, &[&str]); 2] = [
     ),
     ("codex", &[".codex/.tmp/plugins"]),
 ];
-/// How the files begin that connect T3 Code to an account. No point holds them, and going back leaves
-/// them as they are on the server, there or not: a connection that was ended stays ended.
+/// How the files begin that connect T3 Code to an account. Going back leaves them as they are on the
+/// server, there or not: a connection that was ended stays ended.
 const SIGN_IN: &str = ".t3/userdata/secrets/cloud-";
+const T3_DATA: &str = ".t3/userdata";
 /// The largest count or size a step prints or a manifest records: fifteen digits.
 const MAX_NUMBER: u64 = 999_999_999_999_999;
 
@@ -1013,14 +1015,15 @@ done
 "#;
 
 // `shr DIR PATH TO` repeats PATH of DIR in TO with hard links. Locks, and git's own files beside its
-// objects, are written in place, and an updater refuses a lock with a second link: those are copied.
+// objects, are written in place, and an updater refuses a lock with a second link: those are copied,
+// and so are the scripts of Hermes' own checkout, about 80 MB, which people and agents do edit.
 // `calm` gives a unit that is just starting up to 15 seconds to say whether it runs.
 const SHARE: &str = r#"calm() {
 t=0
 while [ $t -lt 15 ]; do case $(systemctl is-active "$1" 2>/dev/null) in activating) sleep 1; t=$((t+1)) ;; *) break ;; esac; done
 }
 shr() {
-(cd "$1" && cp -al --parents "$2" "$3/" && find "$3/$2" -type f \( -name '*.lock' -o -path '*/.git/*' ! -path '*/.git/objects/*' \) -exec sh -c 'for f; do cp -p -- "$f" "$f.copy" && mv -f -- "$f.copy" "$f" || exit 1; done' sh {} +) 2>/dev/null
+(cd "$1" && cp -al --parents "$2" "$3/" && find "$2" -type f \( -name '*.lock' -o -path '*/.git/*' ! -path '*/.git/objects/*' -o -path '*.hermes/hermes-agent/*' \( -name '*.py' -o -name '*.sh' \) ! -path '*/node_modules/*' ! -path '*/hermes-agent/tests/*' \) -exec cp -p --parents --remove-destination -t "$3" -- {} +) 2>/dev/null
 }
 "#;
 
@@ -1197,10 +1200,11 @@ fin
 // `each FN PLAN` calls FN once per plan line with the line's fields in one-letter variables.
 // `c1` checks an archive's hash, `c2` unpacks it into the work directory, `c3` stops a unit, `c4`
 // swaps each path into place by rename and puts the unit file back, `c5` restores the unit's
-// state and the npm version, `c6` reads the unit back. `now` runs after the units have stopped and
-// takes the sign-in files as they are then, instead of those in an earlier build's archive. `A`
-// records a failed swap, `V` a failed verification, `NF` a failed npm reinstall. `Q` silences the
-// lines while reverting.
+// state and the npm version, `c6` reads the unit back. `now` takes the sign-in files as they are on
+// the server instead of those in the archive; after a swap that was cut off the home may have none
+// left, and the safety point has them. Reverting puts the safety point back as it is. `A` records a
+// failed swap, `V` a failed verification, `NF` a failed npm reinstall. `Q` silences the lines while
+// reverting.
 const RESTORE: &str = r#"each() {
 while read -r i h u uf ue ua b bs g np nw pp pa c <&3; do
 [ -n "$i" ] || continue
@@ -1244,15 +1248,22 @@ out "$1" "$2" || return 0
 rename "$s" "$d" || A=1
 }
 now() {
+s=$H
+if [ ! -e "$H/@T3DATA@" ]; then
+s=$W/live
+mkdir "$s" && tar -xpf "$B/@SAFETY@/$i.tar" -C "$s" 2>/dev/null || return 1
+fi
+z=0
 set +f
-rm -f "$W/new/$i/@SIGNIN@"* || A=1
-for e in "$H/@SIGNIN@"*; do
-[ ! -f "$e" ] || (cd "$H" && cp -a --parents "${e#"$H"/}" "$W/new/$i/") || A=1
+rm -f "$W/new/$i/@SIGNIN@"* || z=1
+for e in "$s/@SIGNIN@"*; do
+[ ! -e "$e" ] || (cd "$s" && cp -a --parents "${e#"$s"/}" "$W/new/$i/") || z=1
 done
 set -f
+return $z
 }
 c4() {
-[ $i != t3code ] || now
+if [ $i = t3code ] && [ -z "$Q" ] && ! now; then A=1; return 0; fi
 [ $pp = - ] || for p in $(echo $pp | tr , ' '); do put $i $p; done
 [ $pa = - ] || for p in $(echo $pa | tr , ' '); do out $i $p; done
 case $bs in
@@ -1451,9 +1462,6 @@ fn snapshot_tools(tools: &[Covered]) -> String {
         text += &format!("tb {}\n", tool.id);
         for folder in programs(tool.id) {
             text += &format!("tpk {folder}\n");
-        }
-        if tool.id == "t3code" {
-            text += &format!("to='--exclude={SIGN_IN}*'\n");
         }
         for path in &tool.paths {
             text += &format!("tpa {path}\n");
@@ -1769,6 +1777,7 @@ impl Step {
                     + &RESTORE
                         .replace("@UNITS@", UNIT_DIRECTORY)
                         .replace("@SIGNIN@", SIGN_IN)
+                        .replace("@T3DATA@", T3_DATA)
                     + &checks
                     + &format!("PL='{}'\n", point.plan())
                     + &RESTORE_MAIN
@@ -2809,7 +2818,11 @@ echo "$h"
 "#;
     const SYSTEMCTL: &str = r#"#!/bin/sh
 d=${LAB_STATE:?}
-if [ "$1" = daemon-reload ]; then [ ! -f "$d/die-at-reload" ] || kill -9 $PPID; exit 0; fi
+if [ "$1" = daemon-reload ]; then
+[ ! -f "$d/die-at-reload" ] || kill -9 $PPID
+[ ! -f "$d/fail-reload-once" ] || { rm "$d/fail-reload-once"; exit 1; }
+exit 0
+fi
 u=${2:?}
 case $1 in
 is-active) if [ -f "$d/$u.starting" ]; then rm "$d/$u.starting"; echo activating; exit 3; fi
@@ -2930,6 +2943,7 @@ esac
                 &"program ".repeat(40_000),
             );
             lab.write("home/.hermes/hermes-agent/update.lock", "");
+            lab.write("home/.hermes/hermes-agent/agent.py", "shipped\n");
             lab.program("1.0.0");
             lab.script(
                 "home/.local/bin/hermes",
@@ -2952,7 +2966,7 @@ esac
 
         fn tools(&self) -> Vec<Tool> {
             if !self.has("home/.labagent") {
-                let id = if self.has("home/.t3") {
+                let id = if self.has("home/.local/bin/t3") {
                     "t3code"
                 } else {
                     "hermes"
@@ -2969,17 +2983,24 @@ esac
         }
 
         fn run(&self, step: &Step) -> Outcome {
-            self.execute(step, &step.command().unwrap())
-        }
-
-        fn execute(&self, step: &Step, command: &str) -> Outcome {
+            let command = step.command().unwrap();
+            let unfilled = |word: &str| {
+                word.len() > 3
+                    && word
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            };
+            assert!(
+                !command.split('@').any(unfilled),
+                "a word of the script was not filled in"
+            );
             let path = format!(
                 "{}:{}",
                 self.path("stub").display(),
                 std::env::var("PATH").unwrap()
             );
             let output = Command::new("sh")
-                .args(["-c", command])
+                .args(["-c", &command])
                 .env("PATH", path)
                 .env("HOME", self.path("home"))
                 .env("LAB_HOME", self.path("home"))
@@ -3209,13 +3230,18 @@ esac
         ));
         fs::rename(&aside, &folders).unwrap();
 
+        // An edit of the program's own script in place stays out of the point.
+        let script = "home/.hermes/hermes-agent/agent.py";
+        lab.write(script, "edited\n");
         // An update and a change after the point: going back brings both back, and so does the undo.
         lab.program("2.0.0");
         lab.write("home/.hermes/config.yaml", "model: good again\n");
         let updated = verified(&first, 2);
         assert!(lab.text(program).contains("v1.0.0") && shared().0 == 1);
         assert_eq!(lab.text("home/.hermes/config.yaml"), "model: good\n");
+        assert_eq!(lab.text(script), "shipped\n");
         verified(&updated, 3);
+        assert_eq!(lab.text(script), "edited\n");
         assert!(lab.text(program).contains("v2.0.0"));
         assert_eq!(lab.text("home/.hermes/config.yaml"), "model: good again\n");
 
@@ -3253,19 +3279,11 @@ esac
         lab.write(own, "key");
         lab.write(settings, "before");
         lab.write(sign_in, "first");
-        let step = Step::Snapshot {
-            name: name(1),
-            tools: lab.tools(),
-        };
-        let earlier = step.command().unwrap().replace(SIGN_IN, ".none/");
-        let listed = lab.execute(&step, &earlier).listing().unwrap().clone();
-        let holding = listed.point(&name(1)).unwrap().manifest.clone();
-        assert_eq!(lab.members(1, "t3code").matches("cloud-").count(), 1);
+        let holding = lab.snapshot(1);
+        fs::remove_file(lab.path(sign_in)).unwrap();
         let without = lab.snapshot(2);
-        assert_eq!(lab.members(2, "t3code").matches("cloud-").count(), 0);
 
         // Disconnected since: neither point connects it again. Then connected to another account.
-        fs::remove_file(lab.path(sign_in)).unwrap();
         for (point, safety, now) in [
             (&holding, 3, None),
             (&without, 4, None),
@@ -3289,6 +3307,58 @@ esac
             );
             assert_eq!(fs::read_to_string(lab.path(sign_in)).ok().as_deref(), now);
         }
+
+        // Cut off after the swap and connected anew before the next try: the new connection stays.
+        lab.write("state/die-at-reload", "");
+        lab.write(sign_in, "first");
+        lab.restore(&without, 7, None);
+        fs::remove_file(lab.path("state/die-at-reload")).unwrap();
+        lab.write(sign_in, "second");
+        let safety = lab.listing().resumable(&name(2)).cloned();
+        assert!(safety.is_some());
+        lab.restore(&without, 7, safety);
+        assert_eq!(lab.text(sign_in), "second");
+
+        // One of two files cannot be copied: nothing is lost and the rollback does not count as done.
+        let state = "home/.t3/userdata/secrets/cloud-state.bin";
+        lab.write(state, "state");
+        lab.script(
+            "stub/cp",
+            "#!/bin/sh\ncase \"$*\" in *cloud-state*) exit 1 ;; esac\nPATH=${PATH#*:} exec cp \"$@\"\n",
+        );
+        let reverted = |outcome: Outcome| {
+            assert!(matches!(
+                outcome,
+                Outcome::Restored {
+                    verdict: Verdict::Incomplete { reverted: true },
+                    ..
+                }
+            ));
+            assert_eq!(
+                (lab.text(sign_in), lab.text(state)),
+                ("second".into(), "state".into())
+            );
+        };
+        reverted(lab.restore(&holding, 8, None));
+        fs::remove_file(lab.path("stub/cp")).unwrap();
+
+        // Back to before the installation, cut off after the swap, twice. The next try finds no T3
+        // Code in the home; it fails, and what it puts back is still connected.
+        let kept = lab.path("kept");
+        fs::rename(lab.path("home/.t3"), &kept).unwrap();
+        lab.snapshot(9);
+        let absent = lab.listing().point(&name(9)).unwrap().manifest.clone();
+        fs::rename(&kept, lab.path("home/.t3")).unwrap();
+        lab.write("state/die-at-reload", "");
+        let mut safety = None;
+        for _ in 0..2 {
+            let cut = lab.restore(&absent, 10, safety);
+            assert!(matches!(cut, Outcome::Failed { .. }) && !lab.has("home/.t3/userdata"));
+            safety = lab.listing().resumable(&name(9)).cloned();
+        }
+        fs::remove_file(lab.path("state/die-at-reload")).unwrap();
+        lab.write("state/fail-reload-once", "");
+        reverted(lab.restore(&absent, 10, safety));
     }
 
     #[test]

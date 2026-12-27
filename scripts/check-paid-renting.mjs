@@ -1187,6 +1187,8 @@ function passFixture(code, renderedReport) {
   local$('provider-relay').value = manual;
   ctx.recordHandover(first);
   ctx.receivePass(sent.at(-1).id, {status: 'unavailable'});
+  ctx.recordHandover(first);
+  assert.equal(records().length, 1, 'a new report does not cut the wait after a refusal short');
   const earlier = ['srv-1', 'srv-0'].map(machine => ({machine, relay: url}));
   report.procurement = {phase: 'approved', machine: 'srv-2', relay: manual, earlier_handovers: earlier};
   local$('pass-handover-retry').click();

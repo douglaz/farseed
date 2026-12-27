@@ -4528,7 +4528,8 @@ function receivePass(id, value) {
       $('pass-progress').textContent = `Waiting for relay access${earlier ? ` for ${machine}` : ''}. A private or excluded address cannot be reached.`;
       $('pass-handover-retry').hidden = false;
       $('pass-handover-retry').disabled = false;
-      handoverTimer = setTimeout(() => recordHandover(renderedReport?.procurement), 10000);
+      pendingHandover.waits = true;
+      handoverTimer = setTimeout(retryHandover, 10000);
     }
     renderDeliverySummary();
     showApprovalHold();
@@ -4634,8 +4635,13 @@ function hasRelayCoverage(savedRelay) {
   return passState.url === passUrl() && passState.status === 'active'
     && !passState.busy && passState.expires * 1000 > Date.now();
 }
+function retryHandover() {
+  if (pendingHandover) pendingHandover.waits = false;
+  recordHandover(renderedReport?.procurement);
+}
 function recordHandover(purchase) {
-  if (!worker || document.hidden || !purchase || pendingHandover?.id) return;
+  // A new report does not cut the wait after a refusal short.
+  if (!worker || document.hidden || !purchase || pendingHandover?.id || pendingHandover?.waits) return;
   const current = purchase.phase === 'handed_off' && purchase.target?.profile === 'paid-v2' && purchase.relay ? [purchase] : [];
   // A cutover registered this server on the active pass at its current address, durably.
   if (current[0]?.relay_recorded === true) recordedHandovers.add(purchase.machine);
@@ -4712,7 +4718,7 @@ $('pass-buy').addEventListener('click', () => {
 });
 $('pass-retry').addEventListener('click', () => sendPass('status'));
 $('pass-handover-retry').addEventListener('click', () => {
-  if (pendingHandover && !pendingHandover.id) recordHandover(renderedReport?.procurement);
+  if (pendingHandover && !pendingHandover.id) retryHandover();
 });
 $('pass-renew').addEventListener('click', () => startPassRenewal());
 $('pass-renewal-approve').addEventListener('change', renderPassAlert);
@@ -4760,7 +4766,7 @@ function dropRelayRequests() {
   clearTimeout(renewalTimer);
   if (passState.busy) passState = {...passState, id: null, busy: false};
   if (savedPass.id) savedPass = {...savedPass, id: null};
-  if (pendingHandover) pendingHandover.id = null;
+  if (pendingHandover) pendingHandover = {...pendingHandover, id: null, waits: false};
   showApprovalHold();
 }
 function recheckRelay(store) {

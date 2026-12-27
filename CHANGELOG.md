@@ -30,10 +30,12 @@ what an earlier 1.x build wrote.
 ### Fixed
 
 - Going back to a restore point leaves T3 Code's connection as it is: one that was ended stays ended, also
-  with a point saved while it was connected.
-- A restore point of the bundle takes about 110 MB instead of 3.6 GB, so a server with a 20 GB disk has
+  with a point saved while it was connected. When a rollback fails
+  and the state from before it is put back, the connection comes back with it.
+- A restore point of the bundle takes about 200 MB instead of 3.6 GB, so a server with a 20 GB disk has
   room for all five and for the way back. Program files are shared with the server instead of copied, and
-  going back still brings the version of that time. Earlier restore points stay listed and restorable.
+  going back still brings the version of that time. After an update, a point keeps the earlier version's
+  files. Earlier restore points stay listed and restorable.
 - A service that is just starting while a restore point is saved runs again after going back to it.
 - **Renew pass** is offered in the review of an order too, not only on the home screen.
 - A size changed while its price is on the way stays chosen. The page says so and opens the review only
