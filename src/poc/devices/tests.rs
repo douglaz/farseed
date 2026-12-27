@@ -868,7 +868,7 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("ssh-ed25519 {blob}\r"),
         format!(" \tssh-ed25519 {blob}"),
         format!("no-agent-forwarding,NO-X11-FORWARDING\tssh-ed25519 {blob} laptop"),
-        // A step sends `exec` without a terminal, forwarding or `~/.ssh/rc`.
+        // A step sends `exec` without a terminal or forwarding.
         format!("no-pty ssh-ed25519 {blob}"),
         format!("no-port-forwarding,no-pty ssh-ed25519 {blob} laptop"),
         format!("restrict,no-pty ssh-ed25519 {blob} laptop"),

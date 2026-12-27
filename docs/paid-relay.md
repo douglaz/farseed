@@ -18,8 +18,9 @@ route for the relay host, which it cannot manage itself.
    relay** and enter its secure WebSocket origin, including the final slash. Check the
    operator, price, duration and host count. **Buy relay pass** requests a Lightning
    invoice. Verify the amount in your wallet. The relay and server have separate invoices.
-   If the page reloads or the request fails before you see the invoice, press **Retry** or buy
-   again: the same key asks, and the relay shows the invoice it saved instead of a second one.
+   If the page reloads or the request fails before you see the invoice, come back to the same
+   relay in the same vault and press **Check relay again** if the page offers it. An invoice that
+   is still open is shown again. Buy only if the page offers a new purchase.
 2. Wait for the relay to confirm payment. Order the server and pay the provider.
    This authorizes Farseed to record the address the provider hands over on that pass.
    A private address or a missing host pin stops setup.
