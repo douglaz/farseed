@@ -588,7 +588,11 @@ if (process.argv.length > 2) {
       page.receivePass(requests.at(-1).id, {status: 'unavailable'});
       assert.match($('pass-renewal-text').textContent, /If you already paid, do not pay again/);
       assert.equal($('pass-renewal-retry').hidden, false);
+      // A press on Retry settles nothing either.
       $('pass-renewal-retry').click();
+      page.receivePass(requests.at(-1).id, {status: 'unavailable'});
+      assert.match($('pass-renewal-text').textContent, /do not pay again/);
+      timer();
       page.receivePass(requests.at(-1).id, {status: 'pending', invoice: 'lnbc200n1renew', terms: renewalTerms});
       assert.equal($('pass-renewal-wallet').href, 'lightning:lnbc200n1renew');
       assert.equal($('pass-renewal-cancel').hidden, true, 'no cancel while the invoice may be paid');
@@ -597,8 +601,12 @@ if (process.argv.length > 2) {
       assert.equal(renewPoll.request.op, 'status');
       assert.equal(renewPoll.request.renewal, true);
       // Negative control: failed/unavailable poll keeps old pass intact and never activates.
-      page.receivePass(renewPoll.id, {status: 'unavailable'});
-      assert.equal($('pass-renewal-retry').hidden, false);
+      for (let tries = 0; tries < 3; tries += 1) {
+        page.receivePass(requests.at(-1).id, {status: 'unavailable'});
+        assert.match($('pass-renewal-text').textContent, /do not pay again/);
+        assert.equal($('pass-renewal-retry').hidden, tries < 2);
+        if (tries < 2) timer();
+      }
       assert.equal(requests.some(r => r.request.op === 'activate'), false);
       $('pass-renewal-retry').click();
       page.receivePass(requests.at(-1).id, {status: 'active', remaining: 2, expires: Date.now() / 1000 + 30 * 86400});
@@ -640,9 +648,11 @@ if (process.argv.length > 2) {
       $('pass-renewal-cancel').click();
       assert.equal(requests.length, sent, 'a hidden cancel sends nothing');
       // An unavailable poll still offers no cancel.
-      timer();
-      page.receivePass(requests.at(-1).id, {status: 'unavailable'});
-      assert.equal($('pass-renewal-cancel').hidden, true);
+      for (let tries = 0; tries < 3; tries += 1) {
+        timer();
+        page.receivePass(requests.at(-1).id, {status: 'unavailable'});
+        assert.equal($('pass-renewal-cancel').hidden, true);
+      }
       assert.match($('pass-renewal-text').textContent, /Cancel is available once the relay reports the replacement invoice expired unpaid/);
       $('pass-renewal-retry').click();
       // Past expiry on this device the relay still answers pending: a payment may be settling.
@@ -1106,13 +1116,20 @@ if (process.argv.length > 2) {
         $('pass-retry').click();
       }
       // A relay that cannot check a payment is asked again before the page says so.
-      for (const reason of ['payment-unavailable', 'payment-check-in-progress']) {
+      for (const [reason, text] of [['payment-unavailable', /Checking again/], ['payment-check-in-progress', /Checking whether the relay has your payment/]]) {
         page.receivePass(requests.at(-1).id, {status: 'unavailable', reason});
-        assert.match($('pass-text').textContent, /Checking again/);
+        assert.match($('pass-text').textContent, text);
         timer();
       }
       page.receivePass(requests.at(-1).id, {status: 'unavailable', reason: 'payment-unavailable'});
       assert.match($('pass-text').textContent, /If you already paid, do not pay again/);
+      // Lost answers after that settle nothing.
+      $('pass-retry').click();
+      for (let tries = 0; tries < 3; tries += 1) {
+        page.receivePass(requests.at(-1).id, {status: 'unavailable'});
+        if (tries < 2) timer();
+      }
+      assert.match($('pass-text').textContent, /Do not pay again/);
       $('pass-retry').click();
       page.receivePass(requests.at(-1).id, {status: 'none', terms});
       assert.equal($('pass-buy').hidden, true);

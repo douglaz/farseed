@@ -4340,10 +4340,11 @@ function handleRenewalReply(value) {
     status = 'unavailable';
     invoice = undefined;
   }
-  const {tries = 0} = renewalState;
-  renewalState = {...renewalState, id: null, busy: false, status, terms: terms ?? renewalState.terms, tries: 0};
-  // A lost answer to a repeated check leaves the payment as open as the answer before it.
-  const reason = value.reason ?? (tries && value.status === 'unavailable' ? 'payment-unavailable' : undefined);
+  const {tries = 0, paying} = renewalState;
+  renewalState = {...renewalState, id: null, busy: false, status, terms: terms ?? renewalState.terms, tries: 0,
+    paying: paymentOpen(paying, status, value.reason)};
+  // A lost answer leaves the payment as open as the answer before it.
+  const reason = value.reason ?? (paying && value.status === 'unavailable' && ['status', 'buy'].includes(op) ? 'payment-unavailable' : undefined);
   if (op === 'activate' && status === 'activated') {
     finishRenewal();
     return;
@@ -4535,6 +4536,8 @@ const PASS_REASONS = {
 };
 // The relay answered, but needs a moment more. No answer at all counts only for a status check.
 const passNeedsMoment = reason => ['payment-check-in-progress', 'payment-unavailable'].includes(reason);
+// Whether a payment may have been made that the relay has not settled. Only an answer about the pass ends that.
+const paymentOpen = (before, status, reason) => status === 'pending' || status === 'unavailable' && Boolean(before || reason === 'payment-unavailable');
 function sendPass(op, extra = {}, tries = 0) {
   const url = passUrl();
   if (!worker || document.hidden || !paidPass() || !url || (op !== 'status' && pendingHandover?.relay === url)) return;
@@ -4606,7 +4609,7 @@ function receivePass(id, value) {
   }
   const {paying, tries} = passState;
   passState = {...passState, id: null, busy: false, status, terms, remaining: value.remaining, expires: value.expires, reason: undefined,
-    paying: status === 'pending' || (paying && status === 'unavailable')};
+    paying: paymentOpen(paying, status, value.reason)};
   const output = $('pass-text');
   $('pass-buy').hidden = status !== 'none';
   $('pass-buy').disabled = status !== 'none';
