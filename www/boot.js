@@ -4717,6 +4717,20 @@ function showPass(quotePublisher = true) {
   }
   renderPassAlert();
 }
+// A paid relay signs its address in the standard form of a URL, so a typed one takes that form, in
+// sight, before anything uses it. What is no such address stays as typed, and the vault refuses it.
+function showTypedRelay() {
+  if (passMode() === 'direct') {
+    const typed = $('provider-relay').value.trim();
+    try {
+      const {protocol, username, password, pathname, host} = new URL(typed);
+      if (protocol === 'wss:' && !username && !password && pathname === '/' && !/[?#]/.test(typed)) {
+        $('provider-relay').value = 'wss://' + host + '/';
+      }
+    } catch { /* The field keeps the text. */ }
+  }
+  showPass();
+}
 // A new unlock, or a replaced worker, starts again from the saved route and drops relay work in flight.
 function resetRelaySession() {
   clearPass();
@@ -4743,10 +4757,10 @@ $('pass-mode').addEventListener('change', () => {
   projectChosen = passMode() === 'publisher';
   clearPass();
   if (passMode() !== 'publisher') el('m2-purchase-technical').open = true;
-  showPass();
+  showTypedRelay();
 });
 $('provider-relay').addEventListener('input', clearPass);
-$('provider-relay').addEventListener('change', showPass);
+$('provider-relay').addEventListener('change', showTypedRelay);
 $('pass-buy').addEventListener('click', () => {
   if (passState.status === 'none' && !passState.busy && passState.url === passUrl())
     sendPass('buy', {terms: passState.terms, route: projectPass() ? 'publisher' : 'direct'});

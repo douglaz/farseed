@@ -43,11 +43,26 @@ const $ = name => {
 };
 const documentEvents = {};
 const context = {document: {addEventListener(event, fn) { documentEvents[event] = fn; }, createElement: () => ({append() {}, addEventListener(e, fn) { this[e] = fn; }, remove() {}})}, $, el: () => ({}),
-  worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}, renderedReport: undefined};
+  worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}, renderedReport: undefined, URL};
 function passControls(code) {
   const declaration = code.match(/^const publisherRelay = .+;$/m)?.[0];
   assert.ok(declaration, 'expected the compiled publisher relay declaration');
   return declaration + '\n' + code.slice(code.indexOf('let passSequence ='), code.indexOf('const renderProvider ='));
+}
+// A typed address takes the form the relay signs. One that is no plain relay address stays as typed.
+for (const [mode, typed, shown] of [
+  ['direct', ' WSS://Relay.Example ', 'wss://relay.example/'], ['direct', 'wss://relay.example:443/', 'wss://relay.example/'],
+  ['direct', 'wss://relay.example:08443', 'wss://relay.example:8443/'],
+  ...['wss://relay.example/path/', 'wss://user@relay.example/', 'wss://relay.example/?', 'wss://relay.example/#',
+    'https://relay.example/', 'relay.example'].map(text => ['direct', text, text]),
+  ['manual', 'wss://Relay.Example/path/', 'wss://Relay.Example/path/'],
+]) {
+  const page = {...context, worker: {postMessage() {}}};
+  vm.runInNewContext(passControls(source), page);
+  $('pass-mode').value = mode;
+  $('provider-relay').value = typed;
+  $('provider-relay').change();
+  assert.equal($('provider-relay').value, shown, typed);
 }
 vm.runInNewContext(passControls(source), context);
 const url = 'wss://relay.example/';

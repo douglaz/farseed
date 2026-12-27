@@ -106,6 +106,8 @@ what an earlier 1.x build wrote.
   read the way `sshd` reads it; a line too long for an older `sshd` does not count. The limit stated
   for `twr-ujwk0` in `docs/release-notes-1.0.md` remains. A rotation reserves no new key while a line holding the current one
   has a tag naming another key.
+- A paid relay address that is typed by hand takes its standard form before it is used: capital
+  letters, a missing final slash or `:443` no longer stop a purchase.
 - Device-key steps and the pairing script this release pins take the same lock on `~/.ssh`, so
   such a pairing can no longer undo a rotation. The pairing script that 1.0.0 pinned takes no
   lock, so a pairing run with it still can. Edits keep the file's owner, group and mode, verified
