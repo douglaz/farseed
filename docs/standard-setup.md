@@ -30,6 +30,13 @@ You approve once what the setup needs: the services, their ports, the ports alre
 server, outgoing web and name-lookup connections, and for T3 Code outgoing connections on port 7844. A restore point is saved before the first
 step, and rolling back to it works as for every other change.
 
+A restore point copies settings, sign-ins and data. The program files that Hermes and Codex keep in
+their settings folders, about 3 GB, are not copied: the point shares them with the server through hard
+links. A point of the whole bundle then takes about 110 MB instead of 3.6 GB. Going back puts the
+settings and the program version of that time back together, without a download. After an update, a
+point that holds the earlier version keeps that version's files, up to 3 GB, until the point is
+deleted.
+
 While the steps run, the setup screen says at its top which one runs and how many are done. They go
 on by themselves: between two steps nothing asks for a press. A setup in which no AI replied never
 speaks of one.

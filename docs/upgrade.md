@@ -16,7 +16,7 @@ it knows refuses it with a plain message and changes nothing.
 | Pairing code | pasted or scanned when you pair a server | `farseed-pair-v1:` and `farseed-pair-v2:` | Both stay accepted for all of 1.x. |
 | Server list export | `farseed-servers-v1:` text | v1 | Restore checks it against the vault's seed and refuses another vault's list. After 1.0.0, a server's entry may carry `host_pins`; lists without it stay accepted, and 1.0.0 refuses a list that has it ([below](#pinned-host-keys)). |
 | Device access request | `farseed-access-v1:` text | v1 | Read by the device that authorizes the new one. |
-| Restore point | `farseed-restore-point-v1` manifests on each server | v1 | Every 1.x build lists, restores and prunes v1 points. |
+| Restore point | `farseed-restore-point-v1` manifests on each server | v1 | Every 1.x build lists and prunes v1 points and restores those of earlier builds. Points of the bundle made after 1.0.0 share Hermes' and Codex' program files with the server (`docs/standard-setup.md`). An earlier build lists and prunes such a point; asked to go back to it, it says that the point is damaged and changes nothing. |
 | Diagnostic code | `farseed-diag-v1:` text from `pair-machine.sh --check` | v1, 14 fixed fields | Carries no secret; older codes stay readable. |
 | Relay wire | `v1/tcp/<host>/<port>`, `v1/agent`, `v1/agent/session/<id>` and their AUTH | v1 | A 1.x page talks to any 1.x relay. A new wire version would live beside v1, not replace it. |
 | Relay configuration | `relay.toml` | the keys below | Unknown keys are refused, so a key is never silently ignored. New keys are optional with a default. |

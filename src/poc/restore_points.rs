@@ -28,6 +28,24 @@ const MAX_MANIFEST_BYTES: usize = 16_384;
 /// A listing carries the newest points only, which bounds its size.
 const LISTED: usize = 12;
 const UNIT_DIRECTORY: &str = "/etc/systemd/system";
+/// The folders inside a tool's settings that hold only what its installer brings: 3 GB of a
+/// finished Hermes. A point shares these files with the server by hard links in place of a copy, so
+/// they take no space until an update replaces them, and going back has the version they belong to.
+/// An installer replaces program files and does not write into them; one that did would change the
+/// shared file for the point too.
+const PROGRAMS: [(&str, &[&str]); 2] = [
+    (
+        "hermes",
+        &[
+            ".hermes/hermes-agent",
+            ".hermes/tools",
+            ".hermes/installs",
+            ".hermes/cache/pnpm",
+            ".hermes/cache/uv",
+        ],
+    ),
+    ("codex", &[".codex/.tmp/plugins"]),
+];
 /// The largest count or size a step prints or a manifest records: fifteen digits.
 const MAX_NUMBER: u64 = 999_999_999_999_999;
 
@@ -991,6 +1009,18 @@ done
 }
 "#;
 
+// `shr DIR PATH TO` repeats PATH of DIR in TO with hard links. Locks, and git's own files beside its
+// objects, are written in place, and an updater refuses a lock with a second link: those are copied.
+// `calm` gives a unit that is just starting up to 15 seconds to say whether it runs.
+const SHARE: &str = r#"calm() {
+t=0
+while [ $t -lt 15 ]; do case $(systemctl is-active "$1" 2>/dev/null) in activating) sleep 1; t=$((t+1)) ;; *) break ;; esac; done
+}
+shr() {
+(cd "$1" && cp -al --parents "$2" "$3/" && find "$3/$2" -type f \( -name '*.lock' -o -path '*/.git/*' ! -path '*/.git/objects/*' \) -exec sh -c 'for f; do cp -p -- "$f" "$f.copy" && mv -f -- "$f.copy" "$f" || exit 1; done' sh {} +) 2>/dev/null
+}
+"#;
+
 const NPM_VERSION: &str = r#"nv() {
 v=$(au npm ls -g --depth=0 "$1" 2>/dev/null | grep -o "$1@[0-9][0-9A-Za-z.+-]*" | head -n 1)
 [ -n "$v" ] || v=$(au npm ls -g --depth=0 --prefix "$H/.local" "$1" 2>/dev/null | grep -o "$1@[0-9][0-9A-Za-z.+-]*" | head -n 1)
@@ -1006,15 +1036,39 @@ echo "${v:--}"
 // takes such an archive only when tar says no more than that: a changed file is in it as it was
 // read, and a removed one is not in it. A file that got shorter is filled up with zeros, so that
 // copy is made again, three times at most. Every other message, and any other exit, is a failure.
+// `tpk` names a program folder, which `lnk` puts beside the archive as hard links. One behind a
+// symbolic link or on another file system goes into the archive like everything else. `grd` makes
+// such an archive refuse to unpack without its program folders: its last entry is a hard link to a
+// file that only they bring. An earlier build then says that the point is damaged and changes
+// nothing, in place of starting a tool without its program.
 const SNAPSHOT: &str = r#"bo() { if [ "$1" = 1 ]; then echo true; else echo false; fi; }
 jl() { j=; for p in $1; do j="$j${j:+,}\"~/$p\""; done; echo "[$j]"; }
 cs() { c=; for p in $1; do c="$c${c:+,}$p"; done; echo "${c:--}"; }
-tb() { ti=$1 tp= ta= tu=- tf=0 te=0 tc=0 tn=- ts=- tg=- tm=- tv=- tx= tk=; }
+tb() { ti=$1 to= tz= tp= ta= tu=- tf=0 te=0 tc=0 tn=- ts=- tg=- tm=- tv=- tx= tk=; }
+tpk() {
+[ -d "$H/$1" ] && unlinked "$1" && [ "$(stat -c %d "$H/$1")" = "$(stat -c %d "$H")" ] || return 0
+to="$to --exclude=$1" tz="$tz --exclude=./$1"
+[ $P = m ] || Sk="$Sk $ti/$1"
+}
+lnk() {
+for p in $Sk; do
+d=$Sd/${p%%/*}.linked p=${p#*/} y=0
+until shr "$H" "$p" "$d"; do
+y=$((y+1))
+[ $y -lt 3 ] && rm -rf "$d/$p" || return 1
+done
+done
+}
+grd() {
+d=$Sd/$ti.linked
+mkdir -p "$d" && { [ -z "$O" ] || chown "$O" "$d"; } && : > "$d/.farseed-program" && ln "$d/.farseed-program" "$Sd/.farseed-point" &&
+tar -rpf "$a" -C "$d" .farseed-program -C "$Sd" .farseed-point && tar -f "$a" --delete .farseed-program && rm "$Sd/.farseed-point"
+}
 tpa() {
 unlinked "$1" || { Sl=1; return; }
 if [ -e "$H/$1" ]; then
 tp="$tp $1"
-[ $P = w ] || Sn=$((Sn+$(num "$(du -sk "$H/$1" 2>/dev/null | cut -f1)")))
+[ $P = w ] || Sn=$((Sn+$(num "$(cd "$H" && du -sk $tz "./$1" 2>/dev/null | cut -f1)")))
 else ta="$ta $1"; fi
 }
 tun() {
@@ -1022,6 +1076,7 @@ tu=$1
 [ ! -L "@UNITS@/$1" ] || { Sl=1; return; }
 [ ! -f "@UNITS@/$1" ] || tf=1
 [ $P = w ] || return 0
+calm "$1"
 case $(systemctl is-enabled "$1" 2>/dev/null) in enabled) te=1 ;; esac
 case $(systemctl is-active "$1" 2>/dev/null) in active|reloading) tc=1 ;; esac
 }
@@ -1059,7 +1114,7 @@ arc() {
 y=0
 while [ $y -lt 3 ]; do
 y=$((y+1))
-z=$(tar -cpf "$a" -C "$H" $m $x 2>&1)
+z=$(tar -cpf "$a" --anchored --no-wildcards $to -C "$H" $m $x 2>&1)
 case $? in 0) return 0 ;; 1) ;; *) return 1 ;; esac
 z=$(printf '%s\n' "$z" | grep -v ': file changed as we read it$\|: File removed before we read it$\|: socket ignored$')
 case $z in '') return 0 ;; *': File shrank by '*) ;; *) return 1 ;; esac
@@ -1075,6 +1130,7 @@ x=
 a=$Sd/$ti.tar
 if [ -n "$m$x" ]; then arc; else tar -cf "$a" -T /dev/null; fi
 [ $? = 0 ] || Sf=1
+[ -z "$tz" ] || grd 2>/dev/null || Sf=1
 h=$(sha256sum "$a" | cut -d' ' -f1)
 [ ${#h} = 64 ] || Sf=1
 c=$(($(tar -tf "$a" 2>/dev/null | wc -l)))
@@ -1104,12 +1160,12 @@ st
 Sr=$(free "$B")
 [ $((Sr-Sn)) -ge @MINFREE@ ] || return 1
 mkdir "$Sd" || return 2
-P=w Sj= Sp= Sf=0
+P=w Sj= Sp= Sk= Sf=0
 st
 [ $Sl = 0 ] || { rm -rf "$Sd"; return 3; }
 Sr=$(free "$B")
 [ "$Sr" -ge @MINFREE@ ] || { rm -rf "$Sd"; return 1; }
-[ $Sf = 0 ] && printf '{"format":"@FORMAT@","name":"%s","created_utc":"%s","kind":"%s","tools":[%s]}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$K" "$Sj" > "$Sd/manifest.json" && own "$Sd" && mv -T "$Sd" "$B/$1" || { rm -rf "$Sd"; return 2; }
+[ $Sf = 0 ] && printf '{"format":"@FORMAT@","name":"%s","created_utc":"%s","kind":"%s","tools":[%s]}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$K" "$Sj" > "$Sd/manifest.json" && own "$Sd" && lnk && mv -T "$Sd" "$B/$1" || { rm -rf "$Sd"; return 2; }
 Sv=1 Sb=0 Sc=0
 while read -r i h x x x x x x x x x x x c <&3; do
 [ -n "$i" ] || continue
@@ -1153,6 +1209,7 @@ c2() {
 a=$B/$X/$i.tar
 [ -f "$a" ] && [ ! -L "$a" ] && mkdir "$W/new/$i" && cp -- "$a" "$W/archive" &&
 [ "$(sha256sum "$W/archive" | cut -d' ' -f1)" = "$h" ] &&
+{ [ ! -d "$B/$X/$i.linked" ] || shr "$B/$X/$i.linked" . "$W/new/$i"; } &&
 tar -xpf "$W/archive" -C "$W/new/$i" 2>/dev/null || A=1
 rm -f "$W/archive"
 }
@@ -1215,8 +1272,7 @@ if [ "$(nv $np)" = $nw ]; then r=ok; else r=failed NF=1; fi
 }
 c6() {
 [ $u != - ] || return 0
-t=0
-while [ $t -lt 15 ]; do case $(systemctl is-active "$u" 2>/dev/null) in activating) sleep 1; t=$((t+1)) ;; *) break ;; esac; done
+calm "$u"
 sa=0 se=0
 case $(systemctl is-active "$u" 2>/dev/null) in active|reloading) sa=1 ;; esac
 case $(systemctl is-enabled "$u" 2>/dev/null) in enabled) se=1 ;; esac
@@ -1369,11 +1425,19 @@ struct Covered<'a> {
     recipe: &'a Tool,
 }
 
+fn programs(id: &str) -> &'static [&'static str] {
+    let known = PROGRAMS.iter().find(|(tool, _)| *tool == id);
+    known.map_or(&[], |(_, folders)| folders)
+}
+
 /// The `st` function: one fixed sequence of calls per tool, every argument a validated word.
 fn snapshot_tools(tools: &[Covered]) -> String {
     let mut text = String::from("st() {\n");
     for tool in tools {
         text += &format!("tb {}\n", tool.id);
+        for folder in programs(tool.id) {
+            text += &format!("tpk {folder}\n");
+        }
         for path in &tool.paths {
             text += &format!("tpa {path}\n");
         }
@@ -1631,6 +1695,7 @@ impl Step {
                     .collect();
                 prelude("snapshot")
                     + NPM_VERSION
+                    + SHARE
                     + &snapshot_functions()
                     + &snapshot_tools(&covered)
                     + &SNAPSHOT_MAIN.replace("@NAME@", name)
@@ -1678,7 +1743,7 @@ impl Step {
                     Some(resume) => (format!("SP='{}'\n{SAFETY_REUSED}", resume.plan()), "reused"),
                     None => (SAFETY_FRESH.to_owned(), "fresh"),
                 };
-                let mut script = prelude("restore") + NPM_VERSION;
+                let mut script = prelude("restore") + NPM_VERSION + SHARE;
                 if resume.is_none() {
                     script += &snapshot_functions();
                     script += &snapshot_tools(&covered);
@@ -2066,7 +2131,7 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -2728,7 +2793,8 @@ d=${LAB_STATE:?}
 if [ "$1" = daemon-reload ]; then [ ! -f "$d/die-at-reload" ] || kill -9 $PPID; exit 0; fi
 u=${2:?}
 case $1 in
-is-active) if [ -f "$d/$u.active" ]; then echo active; else echo inactive; exit 3; fi ;;
+is-active) if [ -f "$d/$u.starting" ]; then rm "$d/$u.starting"; echo activating; exit 3; fi
+if [ -f "$d/$u.active" ]; then echo active; else echo inactive; exit 3; fi ;;
 is-enabled) if [ -f "$d/$u.enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
 start) if PATH="$LAB_HOME/.local/bin:$PATH" "${u%.service}" config check >/dev/null 2>&1; then : > "$d/$u.active"; else rm -f "$d/$u.active"; exit 1; fi ;;
 stop) rm -f "$d/$u.active" ;;
@@ -2826,7 +2892,52 @@ esac
                 .join(format!("{tool}.tar"))
         }
 
+        /// The labs of the shipped recipes use Hermes, which keeps its program in its own folder.
+        fn hermes(case: &str) -> Option<Lab> {
+            let lab = Lab::new(case)?;
+            fs::remove_dir_all(lab.path("home/.labagent")).unwrap();
+            for directory in [
+                "hermes-agent",
+                "tools/python",
+                "cache/uv",
+                "workspace/.hermes/tools",
+            ] {
+                fs::create_dir_all(lab.path("home/.hermes").join(directory)).unwrap();
+            }
+            lab.write("home/.hermes/config.yaml", "model: good\n");
+            lab.write("home/.hermes/workspace/.hermes/tools/own.txt", "own work\n");
+            lab.write(
+                "home/.hermes/tools/python/python3",
+                &"program ".repeat(40_000),
+            );
+            lab.write("home/.hermes/hermes-agent/update.lock", "");
+            lab.program("1.0.0");
+            lab.script(
+                "home/.local/bin/hermes",
+                "#!/bin/sh\nexec \"$HOME/.hermes/hermes-agent/run\" \"$@\"\n",
+            );
+            lab.write("state/hermes.service.active", "");
+            lab.write("state/hermes.service.enabled", "");
+            Some(lab)
+        }
+
+        /// An update as the installer makes it: the new file replaces the old one.
+        fn program(&self, version: &str) {
+            let text = AGENT
+                .replace("1.2.3", version)
+                .replace(".labagent", ".hermes");
+            self.script("home/.hermes/hermes-agent/new", &text);
+            let to = self.path("home/.hermes/hermes-agent/run");
+            fs::rename(self.path("home/.hermes/hermes-agent/new"), to).unwrap();
+        }
+
         fn tools(&self) -> Vec<Tool> {
+            if !self.has("home/.labagent") {
+                return shipped()
+                    .into_iter()
+                    .filter(|tool| tool.id == "hermes")
+                    .collect();
+            }
             vec![agent(), tool("labcli", &["~/.labcli/"], None, None)]
         }
 
@@ -2927,6 +3038,8 @@ esac
             return;
         };
         assert_eq!(lab.listing().points, Vec::new());
+        // A service that is just starting counts as the running one it is about to be.
+        lab.write("state/labagent.service.starting", "");
         let saved = lab.snapshot(1);
         let listing = lab.listing();
         let point = listing.point(&name(1)).unwrap();
@@ -3005,6 +3118,95 @@ esac
         let mut labagent = checks.iter().filter(|check| check.tool == "labagent");
         assert!(labagent.all(|check| !check.passed && !check.required));
         lab.assert_broken();
+    }
+
+    #[test]
+    fn a_point_shares_the_program_with_the_server_and_brings_its_own_version_back() {
+        let Some(lab) = Lab::hermes("shared") else {
+            return;
+        };
+        let verified = |point: &Manifest, safety: u8| {
+            let outcome = lab.restore(point, safety, None);
+            let Outcome::Restored {
+                verdict: Verdict::Verified,
+                listing,
+                ..
+            } = outcome
+            else {
+                panic!("the rollback completes: {outcome:?}");
+            };
+            listing.point(&name(safety)).unwrap().manifest.clone()
+        };
+        let program = "home/.hermes/hermes-agent/run";
+        let first = lab.snapshot(1);
+        assert!(
+            first.tools[0].bytes < 100_000,
+            "{} bytes",
+            first.tools[0].bytes
+        );
+        // Hermes refuses to update while its lock has a second link.
+        let links = |file: &str| {
+            let path = lab.path("home/.hermes").join(file);
+            fs::metadata(path).unwrap().nlink()
+        };
+        let shared = || {
+            (
+                links("hermes-agent/update.lock"),
+                links("tools/python/python3"),
+            )
+        };
+        assert_eq!(shared(), (1, 2));
+        // A folder of the same name in the person's own work is data.
+        let listed = Command::new("tar")
+            .arg("-tf")
+            .arg(lab.archive(1, "hermes"))
+            .output()
+            .unwrap();
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        assert!(
+            listed.contains(".hermes/workspace/.hermes/tools/own.txt"),
+            "{listed}"
+        );
+        assert!(!listed.contains(".hermes/tools/python"), "{listed}");
+
+        // Without its program folders, as an earlier build reads it, the point changes nothing.
+        let folders = lab.archive(1, "hermes").with_extension("linked");
+        let aside = lab.path("aside");
+        fs::rename(&folders, &aside).unwrap();
+        let refused = lab.restore(&first, 2, None);
+        assert!(matches!(
+            refused,
+            Outcome::Refused {
+                reason: Refusal::Corrupt,
+                ..
+            }
+        ));
+        fs::rename(&aside, &folders).unwrap();
+
+        // An update and a change after the point: going back brings both back, and so does the undo.
+        lab.program("2.0.0");
+        lab.write("home/.hermes/config.yaml", "model: good again\n");
+        let updated = verified(&first, 2);
+        assert!(lab.text(program).contains("v1.0.0") && shared().0 == 1);
+        assert_eq!(lab.text("home/.hermes/config.yaml"), "model: good\n");
+        verified(&updated, 3);
+        assert!(lab.text(program).contains("v2.0.0"));
+        assert_eq!(lab.text("home/.hermes/config.yaml"), "model: good again\n");
+
+        // Going back to before the installation removes the tool, and the undo has all of it.
+        let kept = lab.path("kept");
+        fs::rename(lab.path("home/.hermes"), &kept).unwrap();
+        fs::remove_file(lab.path("state/hermes.service.active")).unwrap();
+        lab.snapshot(4);
+        let absent = lab.listing().point(&name(4)).unwrap().manifest.clone();
+        fs::rename(&kept, lab.path("home/.hermes")).unwrap();
+        lab.write("state/hermes.service.active", "");
+        let installed = verified(&absent, 5);
+        assert!(!lab.has("home/.hermes"));
+        verified(&installed, 6);
+        assert!(
+            lab.text(program).contains("v2.0.0") && lab.has("home/.hermes/tools/python/python3")
+        );
     }
 
     #[test]
