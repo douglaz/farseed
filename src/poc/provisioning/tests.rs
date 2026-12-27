@@ -1424,6 +1424,7 @@ fn relay_pass_reply_binds_status_variants_to_requested_operation() {
     for (sent, shown) in [
         (json!("sales-off"), "sales-off"),
         (json!("sales-paused"), "sales-paused"),
+        (json!("purchase-limit"), "purchase-limit"),
         (json!("<b>"), "other"),
         (Value::Null, "other"),
     ] {

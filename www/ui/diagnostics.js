@@ -25,7 +25,7 @@ export const table = [
     title: 'Farseed could not reach your relay.',
     cause: 'The relay is not running, its address is wrong, its certificate is invalid or expired, or this phone is offline.',
     next: {label: 'Open the relay check', action: 'relay-check',
-      doc: 'Open the relay check, the relay’s /healthz page, in this browser. "ok" means the relay works; a certificate warning means its certificate needs renewing.'},
+      doc: 'Open the relay check, the relay’s /healthz page, in this browser. A short answer such as "ok" means the relay works; a certificate warning means its certificate needs renewing.'},
     details: 'The relay WebSocket did not open or closed before its verdict. Browsers do not say why, so the relay check shows it.',
     sources: {refusals: ['failed: relay websocket, relay events, relay verdict, challenge or AUTH'], trial: ['relay_unreachable'], diag: ['tls unreachable']},
     faults: ['relay unreachable'],

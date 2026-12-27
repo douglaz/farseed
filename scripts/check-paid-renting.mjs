@@ -1076,6 +1076,7 @@ if (process.argv.length > 2) {
       for (const [reply, text] of [
         [{status: 'unavailable', reason: 'sales-off'}, /not selling passes/],
         [{status: 'unavailable', reason: 'sales-paused'}, /paused sales/],
+        [{status: 'unavailable', reason: 'purchase-limit'}, /Wait a few minutes/],
         [{status: 'unavailable', reason: 'other'}, /did not confirm this step/],
         [{status: 'pending', terms: {...terms, operator: expectedOperator}}, /may still be settling/],
       ]) {

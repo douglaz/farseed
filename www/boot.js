@@ -4599,6 +4599,8 @@ function receivePass(id, value) {
       output.textContent = 'This relay is not selling passes. Check again later or choose another relay.';
     } else if (value.reason === 'sales-paused') {
       output.textContent = 'This relay has paused sales for now. Check again later or choose another relay.';
+    } else if (value.reason === 'purchase-limit') {
+      output.textContent = 'This relay got too many requests for new passes from your network. No payment was asked for. Wait a few minutes and check again.';
     } else if (passState.op === 'status' && value.status === 'unavailable' && !value.reason && tries < PASS_RETRY_MS.length) {
       // One unanswered check says little: only the last one may call the relay offline.
       passState.status = 'checking';
