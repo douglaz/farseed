@@ -54,15 +54,19 @@ for (const [mode, typed, shown] of [
   ['direct', ' WSS://Relay.Example ', 'wss://relay.example/'], ['direct', 'wss://relay.example:443/', 'wss://relay.example/'],
   ['direct', 'wss://relay.example:08443', 'wss://relay.example:8443/'],
   ...['wss://relay.example/path/', 'wss://user@relay.example/', 'wss://relay.example/?', 'wss://relay.example/#',
-    'https://relay.example/', 'relay.example'].map(text => ['direct', text, text]),
+    'wss://relay.example/invoices/..', 'wss://@relay.example/', 'wss:\\\\relay.example', 'https://relay.example/', 'relay.example'].map(text => ['direct', text, text]),
   ['manual', 'wss://Relay.Example/path/', 'wss://Relay.Example/path/'],
 ]) {
-  const page = {...context, worker: {postMessage() {}}};
+  const asked = [];
+  const page = {...context, worker: {postMessage: data => asked.push(data.relay_pass.request.url)}};
   vm.runInNewContext(passControls(source), page);
   $('pass-mode').value = mode;
   $('provider-relay').value = typed;
+  // A report can start a check while the text is still being typed.
+  page.showPass();
   $('provider-relay').change();
   assert.equal($('provider-relay').value, shown, typed);
+  assert.equal(asked.at(-1), mode === 'direct' ? shown : undefined, typed);
 }
 vm.runInNewContext(passControls(source), context);
 const url = 'wss://relay.example/';

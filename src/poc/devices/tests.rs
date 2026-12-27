@@ -878,17 +878,12 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("permitopen=\"host:22\" ssh-ed25519 {blob}"),
         format!("PERMITOPEN=\"192.0.2.1:*\",permitopen=\"[2001:db8::1]:443\" ssh-ed25519 {blob}"),
         format!("permitopen=\"a host:22\"\tssh-ed25519 {blob} laptop"),
-        format!("permitlisten=\"8080\" ssh-ed25519 {blob}"),
-        format!("restrict,permitlisten=\"localhost:8080\",permitopen=\":22\" ssh-ed25519 {blob}"),
         // OpenSSH 9.6 reads a port as `strtoll` reads a decimal (white space, a sign, zeros in
         // front, however many), or as a TCP service name the server resolves.
         format!("permitopen=\"host:+8080\" ssh-ed25519 {blob}"),
-        format!("permitlisten=\"+8080\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host: +22\",permitopen=\"host:\t0022\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:{padding}22\" ssh-ed25519 {blob}"),
-        format!("permitlisten=\"{padding}8080\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:ssh\" ssh-ed25519 {blob}"),
-        format!("permitlisten=\"ssh\",permitlisten=\"localhost:ssh\" ssh-ed25519 {blob}"),
         // The longest line that every sshd reads.
         format!("{:x<8190}", format!("ssh-ed25519 {blob} ")),
     ] {
@@ -899,6 +894,11 @@ fn a_signer_counts_only_as_sshd_reads_it() {
     for line in [
         // An sshd before OpenSSH 7.8 can skip a line this long.
         format!("{:x<8191}", format!("ssh-ed25519 {blob} ")),
+        // An sshd before OpenSSH 7.8 does not know the option and refuses the line.
+        format!("permitlisten=\"8080\" ssh-ed25519 {blob}"),
+        // Before 7.8, a zero byte could hide the next line, whichever line it is in.
+        format!("# note\0\nssh-ed25519 {blob}"),
+        format!("ssh-ed25519 {blob}\n# note\0"),
         format!("# ssh-ed25519 {blob}"),
         format!("ssh-rsa AAAAB3Nza ssh-ed25519 {blob}"),
         format!("{} ssh-ed25519 {blob}", key(6).as_str()),
@@ -921,8 +921,6 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("permitopen=host:22 ssh-ed25519 {blob}"),
         format!("permitopen=\"host:22 ssh-ed25519 {blob}"),
         format!("permitopen=\"host:22\"x ssh-ed25519 {blob}"),
-        format!("permitlisten=\"0\" ssh-ed25519 {blob}"),
-        format!("permitlisten=\"localhost:\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:-22\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:+0\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:++22\" ssh-ed25519 {blob}"),

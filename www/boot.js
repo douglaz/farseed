@@ -4721,13 +4721,16 @@ function showPass(quotePublisher = true) {
 // sight, before anything uses it. What is no such address stays as typed, and the vault refuses it.
 function showTypedRelay() {
   if (passMode() === 'direct') {
-    const typed = $('provider-relay').value.trim();
+    const typed = $('provider-relay').value;
+    let shown = typed;
     try {
-      const {protocol, username, password, pathname, host} = new URL(typed);
-      if (protocol === 'wss:' && !username && !password && pathname === '/' && !/[?#]/.test(typed)) {
-        $('provider-relay').value = 'wss://' + host + '/';
-      }
+      if (/^\s*wss:\/\/[^\s\/\\?#@]+\/?\s*$/i.test(typed)) shown = 'wss://' + new URL(typed).host + '/';
     } catch { /* The field keeps the text. */ }
+    if (shown !== typed) {
+      // A check of the text as it was typed ends here.
+      clearPass();
+      $('provider-relay').value = shown;
+    }
   }
   showPass();
 }

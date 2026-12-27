@@ -55,14 +55,15 @@ def fingerprint(key):
 
 # Options that change neither the sign-in nor the commands a step runs. A step sends `exec`
 # without a terminal, forwarding or `~/.ssh/rc`, so `no-pty` and `restrict`, which turns those off,
-# leave it working, as do `permitopen` and `permitlisten` with a value sshd accepts.
+# leave it working, as does `permitopen` with a value sshd accepts. All are known to every sshd since
+# OpenSSH 7.2. `permitlisten` is not: an sshd before 7.8 refuses the whole line for it.
 HARMLESS = {b'agent-forwarding', b'no-agent-forwarding', b'port-forwarding', b'no-port-forwarding',
             b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty', b'no-pty',
             b'restrict'}
 # sshd's options field ends at the first space or tab outside double quotes, where a backslash
 # before a quote escapes it.
 FIELD = re.compile(rb'(?:\\"|\\(?!")|[^ \t"\\]|"(?:\\"|\\(?!")|[^"\\])*")*')
-PERMIT = re.compile(rb'(permitopen|permitlisten)="((?:\\"|\\(?!")|[^"\\])*)"', re.I)
+PERMIT = re.compile(rb'permitopen="((?:\\"|\\(?!")|[^"\\])*)"', re.I)
 
 
 def port(text):
@@ -78,29 +79,24 @@ def port(text):
         return False
 
 
-def permitted(value, listen):
+def permitted(value):
     """Whether sshd accepts `value`, with its escaped quotes undone, for `permitopen`
-    (`host:port`) or `permitlisten` (`[host:]port`), checked as OpenSSH 9.6's `auth-options.c`
-    checks it. The host is bracketed or runs to the first colon, under 1025 bytes; the port is `*`
-    or one `port` accepts. A `host/port` form is not counted, which can only refuse an edit."""
-    if listen and b':' not in value:
-        value = b'*:' + value
+    (`host:port`), checked as OpenSSH 9.6's `auth-options.c` checks it. The host is bracketed or
+    runs to the first colon, under 1025 bytes; the port is `*` or one `port` accepts. A
+    `host/port` form is not counted, which can only refuse an edit."""
     match = re.fullmatch(rb'(\[[^\]\0]*\]|(?!\[)[^:/\0]*):(.*)', value, re.S)
     return bool(match) and len(match[1]) < 1025 and (match[2] == b'*' or port(match[2]))
 
 
 def compatible(field):
-    """Whether every option in `field` is in HARMLESS or a `permitopen` or `permitlisten` that
-    sshd accepts, at most 4096 of each. Option names are read without regard to case, separated
-    by single commas."""
-    position, counts = 0, {b'permitopen': 0, b'permitlisten': 0}
+    """Whether every option in `field` is in HARMLESS or a `permitopen` that sshd accepts, at most
+    4096 of them. Option names are read without regard to case, separated by single commas."""
+    position, count = 0, 0
     while True:
         permit = PERMIT.match(field, position)
         if permit:
-            name = permit[1].lower()
-            counts[name] += 1
-            if counts[name] > 4096 or not permitted(
-                    permit[2].replace(b'\\"', b'"'), name == b'permitlisten'):
+            count += 1
+            if count > 4096 or not permitted(permit[1].replace(b'\\"', b'"')):
                 return False
             position = permit.end()
         else:
@@ -177,7 +173,8 @@ def change(before):
                 sys.exit(6)
         else:
             kept.append(line)
-    if len(kept) < len(lines) and not any(signs_in(line) for line in kept):
+    # Before OpenSSH 7.8, sshd could also skip the line after one with a zero byte.
+    if len(kept) < len(lines) and (b'\0' in before or not any(signs_in(line) for line in kept)):
         sys.exit(8)
     return b''.join(kept)
 
