@@ -46,6 +46,9 @@ const PROGRAMS: [(&str, &[&str]); 2] = [
     ),
     ("codex", &[".codex/.tmp/plugins"]),
 ];
+/// How the files begin that connect T3 Code to an account. No point holds them, and going back leaves
+/// them as they are on the server, there or not: a connection that was ended stays ended.
+const SIGN_IN: &str = ".t3/userdata/secrets/cloud-";
 /// The largest count or size a step prints or a manifest records: fifteen digits.
 const MAX_NUMBER: u64 = 999_999_999_999_999;
 
@@ -1114,7 +1117,7 @@ arc() {
 y=0
 while [ $y -lt 3 ]; do
 y=$((y+1))
-z=$(tar -cpf "$a" --anchored --no-wildcards $to -C "$H" $m $x 2>&1)
+z=$(tar -cpf "$a" --anchored --wildcards $to -C "$H" $m $x 2>&1)
 case $? in 0) return 0 ;; 1) ;; *) return 1 ;; esac
 z=$(printf '%s\n' "$z" | grep -v ': file changed as we read it$\|: File removed before we read it$\|: socket ignored$')
 case $z in '') return 0 ;; *': File shrank by '*) ;; *) return 1 ;; esac
@@ -1194,8 +1197,10 @@ fin
 // `each FN PLAN` calls FN once per plan line with the line's fields in one-letter variables.
 // `c1` checks an archive's hash, `c2` unpacks it into the work directory, `c3` stops a unit, `c4`
 // swaps each path into place by rename and puts the unit file back, `c5` restores the unit's
-// state and the npm version, `c6` reads the unit back. `A` records a failed swap, `V` a failed
-// verification, `NF` a failed npm reinstall. `Q` silences the lines while reverting.
+// state and the npm version, `c6` reads the unit back. `now` runs after the units have stopped and
+// takes the sign-in files as they are then, instead of those in an earlier build's archive. `A`
+// records a failed swap, `V` a failed verification, `NF` a failed npm reinstall. `Q` silences the
+// lines while reverting.
 const RESTORE: &str = r#"each() {
 while read -r i h u uf ue ua b bs g np nw pp pa c <&3; do
 [ -n "$i" ] || continue
@@ -1238,7 +1243,16 @@ out "$1" "$2" || return 0
 [ -d "${d%/*}" ] || au mkdir -p "${d%/*}" || { A=1; return 0; }
 rename "$s" "$d" || A=1
 }
+now() {
+set +f
+rm -f "$W/new/$i/@SIGNIN@"* || A=1
+for e in "$H/@SIGNIN@"*; do
+[ ! -f "$e" ] || (cd "$H" && cp -a --parents "${e#"$H"/}" "$W/new/$i/") || A=1
+done
+set -f
+}
 c4() {
+[ $i != t3code ] || now
 [ $pp = - ] || for p in $(echo $pp | tr , ' '); do put $i $p; done
 [ $pa = - ] || for p in $(echo $pa | tr , ' '); do out $i $p; done
 case $bs in
@@ -1437,6 +1451,9 @@ fn snapshot_tools(tools: &[Covered]) -> String {
         text += &format!("tb {}\n", tool.id);
         for folder in programs(tool.id) {
             text += &format!("tpk {folder}\n");
+        }
+        if tool.id == "t3code" {
+            text += &format!("to='--exclude={SIGN_IN}*'\n");
         }
         for path in &tool.paths {
             text += &format!("tpa {path}\n");
@@ -1749,7 +1766,9 @@ impl Step {
                     script += &snapshot_tools(&covered);
                 }
                 script
-                    + &RESTORE.replace("@UNITS@", UNIT_DIRECTORY)
+                    + &RESTORE
+                        .replace("@UNITS@", UNIT_DIRECTORY)
+                        .replace("@SIGNIN@", SIGN_IN)
                     + &checks
                     + &format!("PL='{}'\n", point.plan())
                     + &RESTORE_MAIN
@@ -2933,22 +2952,34 @@ esac
 
         fn tools(&self) -> Vec<Tool> {
             if !self.has("home/.labagent") {
-                return shipped()
-                    .into_iter()
-                    .filter(|tool| tool.id == "hermes")
-                    .collect();
+                let id = if self.has("home/.t3") {
+                    "t3code"
+                } else {
+                    "hermes"
+                };
+                return shipped().into_iter().filter(|tool| tool.id == id).collect();
             }
             vec![agent(), tool("labcli", &["~/.labcli/"], None, None)]
         }
 
+        fn members(&self, point: u8, tool: &str) -> String {
+            let mut list = Command::new("tar");
+            let output = list.arg("-tf").arg(self.archive(point, tool)).output();
+            String::from_utf8(output.unwrap().stdout).unwrap()
+        }
+
         fn run(&self, step: &Step) -> Outcome {
+            self.execute(step, &step.command().unwrap())
+        }
+
+        fn execute(&self, step: &Step, command: &str) -> Outcome {
             let path = format!(
                 "{}:{}",
                 self.path("stub").display(),
                 std::env::var("PATH").unwrap()
             );
             let output = Command::new("sh")
-                .args(["-c", &step.command().unwrap()])
+                .args(["-c", command])
                 .env("PATH", path)
                 .env("HOME", self.path("home"))
                 .env("LAB_HOME", self.path("home"))
@@ -3157,12 +3188,7 @@ esac
         };
         assert_eq!(shared(), (1, 2));
         // A folder of the same name in the person's own work is data.
-        let listed = Command::new("tar")
-            .arg("-tf")
-            .arg(lab.archive(1, "hermes"))
-            .output()
-            .unwrap();
-        let listed = String::from_utf8(listed.stdout).unwrap();
+        let listed = lab.members(1, "hermes");
         assert!(
             listed.contains(".hermes/workspace/.hermes/tools/own.txt"),
             "{listed}"
@@ -3207,6 +3233,62 @@ esac
         assert!(
             lab.text(program).contains("v2.0.0") && lab.has("home/.hermes/tools/python/python3")
         );
+    }
+
+    /// The connection of T3 Code to its account is no setting: one that was ended must stay ended,
+    /// also with a point of an earlier build, which holds the sign-in.
+    #[test]
+    fn going_back_leaves_the_t3_code_connection_as_it_is_now() {
+        let Some(lab) = Lab::new("sign-in") else {
+            return;
+        };
+        fs::remove_dir_all(lab.path("home/.labagent")).unwrap();
+        fs::create_dir_all(lab.path("home/.t3/userdata/secrets")).unwrap();
+        let (sign_in, own) = (
+            "home/.t3/userdata/secrets/cloud-cli-oauth-token.bin",
+            "home/.t3/userdata/secrets/server-signing-key.bin",
+        );
+        let settings = "home/.t3/userdata/settings.json";
+        lab.script("home/.local/bin/t3", "#!/bin/sh\necho 't3 v0.1.18'\n");
+        lab.write(own, "key");
+        lab.write(settings, "before");
+        lab.write(sign_in, "first");
+        let step = Step::Snapshot {
+            name: name(1),
+            tools: lab.tools(),
+        };
+        let earlier = step.command().unwrap().replace(SIGN_IN, ".none/");
+        let listed = lab.execute(&step, &earlier).listing().unwrap().clone();
+        let holding = listed.point(&name(1)).unwrap().manifest.clone();
+        assert_eq!(lab.members(1, "t3code").matches("cloud-").count(), 1);
+        let without = lab.snapshot(2);
+        assert_eq!(lab.members(2, "t3code").matches("cloud-").count(), 0);
+
+        // Disconnected since: neither point connects it again. Then connected to another account.
+        fs::remove_file(lab.path(sign_in)).unwrap();
+        for (point, safety, now) in [
+            (&holding, 3, None),
+            (&without, 4, None),
+            (&holding, 5, Some("second")),
+            (&without, 6, Some("second")),
+        ] {
+            if let Some(text) = now {
+                lab.write(sign_in, text);
+            }
+            lab.write(settings, "after");
+            assert!(matches!(
+                lab.restore(point, safety, None),
+                Outcome::Restored {
+                    verdict: Verdict::Verified,
+                    ..
+                }
+            ));
+            assert_eq!(
+                (lab.text(settings), lab.text(own)),
+                ("before".into(), "key".into())
+            );
+            assert_eq!(fs::read_to_string(lab.path(sign_in)).ok().as_deref(), now);
+        }
     }
 
     #[test]

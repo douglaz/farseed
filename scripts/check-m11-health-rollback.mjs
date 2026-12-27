@@ -383,6 +383,11 @@ await withBundleLab('m11-rollback', async lab => {
   const good = hashes(alpha.machine);
   assert.equal(alpha.machine.inside(['cat', config]) + '\n', seeded[config], 'the install kept the settings made by hand');
   assert.ok(active(alpha.machine));
+  // T3 Code is connected in the restore point.
+  const token = '/home/farseed/.t3/userdata/secrets/cloud-cli-oauth-token.bin';
+  const t3 = command => alpha.machine.inside(['su', 'farseed', '-c', `/home/farseed/.local/bin/t3 connect ${command}`]);
+  const connect = () => alpha.machine.inside(['install', '-o', 'farseed', '-m', '600', '/dev/null', token]);
+  connect();
   await page.tap('[data-maintenance="bundle"]');
   await page.tap('#m2-customize button[value="apply"]');
   const first = await approve('Save a restore point first', 'Save and continue');
@@ -413,12 +418,14 @@ await withBundleLab('m11-rollback', async lab => {
   assert.equal(alpha.machine.inside(['cat', config]), 'model: invalid');
   assert.notEqual(alpha.machine.attempt('test', '-e', binary).status, 0);
   assert.ok(!active(alpha.machine));
+  t3('logout');
   await page.tap(`[data-rollback="${point}"]`);
   const rollback = await approve('Roll back this server', 'Roll back now');
   assert.ok(rollback.lines.some(line => /^First saves the current state as \S+, so this can be undone\.$/.test(line)), rollback.lines.join(' | '));
   await settled('Rolled back · verified', /the tools’ checks pass/, 'The rollback did not end verified');
   assert.equal(hashes(alpha.machine), good, 'the settings, the binary and the unit are byte-identical');
   assert.ok(active(alpha.machine), 'the service runs again');
+  assert.match(t3('status --json'), /"linked": false/, 'an ended T3 Code connection stays ended');
   await wait(`[...document.querySelectorAll('#m11-health-services li')].some(row => row.dataset.service === 'hermes' && row.querySelector('.pill').textContent === 'Running')`,
     'The health card did not show the service running again', 120000);
   shown = await card();
@@ -431,12 +438,14 @@ await withBundleLab('m11-rollback', async lab => {
   pass('broken settings and a removed binary: one tap on Roll back restored byte-identical files and a running, verified service');
 
   // Undo brings the state from just before the rollback back: the broken one.
+  connect();
   await page.tap('#m11-points-undo');
   await approve('Undo the rollback', 'Undo rollback now');
   await settled('Rolled back · verified', /already failed then and still fail: .*hermes --version/, 'The undo did not end');
   assert.equal(alpha.machine.inside(['cat', config]), 'model: invalid');
   assert.notEqual(alpha.machine.attempt('test', '-e', binary).status, 0);
   assert.ok(!active(alpha.machine));
+  assert.match(t3('status --json'), /"linked": true/, 'a T3 Code connection made since stays');
   assert.equal(onServer(alpha.machine).length, 4);
   assert.deepEqual(await spend(), installed);
   pass('Undo returned the server to its state from just before the rollback');

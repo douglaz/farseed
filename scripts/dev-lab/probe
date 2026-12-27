@@ -87,13 +87,17 @@ def serve(command, path, words):
     return 0
 
 
+# Where T3 Code keeps its sign-in.
+T3_ACCOUNT = 'userdata/secrets/cloud-cli-oauth-token.bin'
+
+
 def t3_serve():
     """T3 Code's server. It takes an approval up when it starts, as the real one does."""
     base = HOME / '.t3'
-    (base / 'userdata').mkdir(mode=0o700, parents=True, exist_ok=True)
+    (base / 'userdata/secrets').mkdir(mode=0o700, parents=True, exist_ok=True)
     reachable = base / 'reachable'
     reachable.unlink(missing_ok=True)
-    if (base / 'userdata/account').exists():
+    if (base / T3_ACCOUNT).exists():
         reachable.touch()
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
@@ -107,7 +111,7 @@ def t3_serve():
 def t3_connect(words):
     """`connect status --json`, `connect link --headless` and `connect logout`, as T3 Code answers them."""
     base = HOME / '.t3'
-    account, reachable, link, answer = base / 'userdata/account', base / 'reachable', base / 'link', base / 'answer'
+    account, reachable, link, answer = base / T3_ACCOUNT, base / 'reachable', base / 'link', base / 'answer'
     if words == ['status', '--json']:
         on = account.exists()
         print(json.dumps({'desired': on, 'authenticated': on, 'linked': on, 'revoked': False,

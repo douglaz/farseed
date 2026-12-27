@@ -29,6 +29,8 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- Going back to a restore point leaves T3 Code's connection as it is: one that was ended stays ended, also
+  with a point saved while it was connected.
 - A restore point of the bundle takes about 110 MB instead of 3.6 GB, so a server with a 20 GB disk has
   room for all five and for the way back. Program files are shared with the server instead of copied, and
   going back still brings the version of that time. Earlier restore points stay listed and restorable.
