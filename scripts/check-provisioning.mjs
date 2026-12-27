@@ -1080,7 +1080,8 @@ if (${readinessCase}) {
   if(scenario==='missing-limits'){check(current.store_error&&!current.provider_catalogue,'missing limits object refuses catalogue before approval');check(!Object.values(effects).some(Boolean),'missing limits creates no provider effect');missingLimitsRefusals++;fixed.limits={};current=await action({action:'catalogue'});check(current.store_error&&!current.provider_catalogue,'missing custom limits object refuses catalogue before approval');missingLimitsRefusals++;custom.limits={};current=await action({action:'catalogue'});}if(!current.provider_catalogue)throw Error(JSON.stringify({reason:current.store_error,counts,errors}));  check(current.provider_catalogue.offers.templates.length===3,'actual catalogue fetched');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-offer option')].some(o=>o.textContent.includes('London'))"),'London selectable');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-offer option')].find(o=>o.textContent.includes('Hourly')).disabled"),'hourly unsupported before approval');
-  check(await evaluate("(()=>{const offers=[...document.querySelectorAll('#tau-provider-offer option')].filter(o=>o.value&&!o.disabled);return offers.length>1&&offers.findIndex(o=>o.value==='fixed:5')===offers.length-1;})()"),'an offer paid by the year comes last');
+  // In the upgrade, the earlier page still draws this list.
+  if(!upgradeFrom)check(await evaluate("(()=>{const offers=[...document.querySelectorAll('#tau-provider-offer option')].filter(o=>o.value&&!o.disabled);return offers.length>1&&offers.findIndex(o=>o.value==='fixed:5')===offers.length-1;})()"),'an offer paid by the year comes last');
   check(await evaluate("[...document.querySelectorAll('#tau-provider-image option')].find(o=>o.value==='4').disabled"),'encrypted image unsupported before approval');
   if(layoutProof){
     const traffic=Object.values(counts).reduce((a,b)=>a+b,0);
