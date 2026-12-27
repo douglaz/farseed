@@ -1171,7 +1171,10 @@ st
 [ $Sl = 0 ] || { rm -rf "$Sd"; return 3; }
 Sr=$(free "$B")
 [ "$Sr" -ge @MINFREE@ ] || { rm -rf "$Sd"; return 1; }
-[ $Sf = 0 ] && printf '{"format":"@FORMAT@","name":"%s","created_utc":"%s","kind":"%s","tools":[%s]}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$K" "$Sj" > "$Sd/manifest.json" && own "$Sd" && lnk && mv -T "$Sd" "$B/$1" || { rm -rf "$Sd"; return 2; }
+[ $Sf = 0 ] && printf '{"format":"@FORMAT@","name":"%s","created_utc":"%s","kind":"%s","tools":[%s]}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$K" "$Sj" > "$Sd/manifest.json" && own "$Sd" && lnk || { rm -rf "$Sd"; return 2; }
+Sr=$(free "$B")
+[ "$Sr" -ge @MINFREE@ ] || { rm -rf "$Sd"; return 1; }
+mv -T "$Sd" "$B/$1" || { rm -rf "$Sd"; return 2; }
 Sv=1 Sb=0 Sc=0
 while read -r i h x x x x x x x x x x x c <&3; do
 [ -n "$i" ] || continue
@@ -1202,7 +1205,8 @@ fin
 // swaps each path into place by rename and puts the unit file back, `c5` restores the unit's
 // state and the npm version, `c6` reads the unit back. `now` takes the sign-in files as they are on
 // the server instead of those in the archive; after a swap that was cut off the home may have none
-// left, and the safety point has them. Reverting puts the safety point back as it is. `A` records a
+// left, and the safety point has them. A linked folder leads to the files on the server already, and
+// nothing is removed through it. Reverting puts the safety point back as it is. `A` records a
 // failed swap, `V` a failed verification, `NF` a failed npm reinstall. `Q` silences the lines while
 // reverting.
 const RESTORE: &str = r#"each() {
@@ -1248,6 +1252,7 @@ out "$1" "$2" || return 0
 rename "$s" "$d" || A=1
 }
 now() {
+[ ! -L "$W/new/$i/@T3DATA@/secrets" ] || return 0
 s=$H
 if [ ! -e "$H/@T3DATA@" ]; then
 s=$W/live
@@ -3216,6 +3221,27 @@ esac
         );
         assert!(!listed.contains(".hermes/tools/python"), "{listed}");
 
+        // The copied scripts count too: a point that would leave too little room is not kept.
+        let low = FULL_DISK.replace("#!/bin/sh\n", "#!/bin/sh\n[ -e \"$LAB_HOME\"/.farseed/restore-points/.staging-*/hermes.linked/.hermes ] || PATH=${PATH#*:} exec df \"$@\"\n");
+        lab.script("stub/df", &low);
+        let step = Step::Snapshot {
+            name: name(9),
+            tools: lab.tools(),
+        };
+        let outcome = lab.run(&step);
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Refused {
+                    reason: Refusal::LowDisk { .. },
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        fs::remove_file(lab.path("stub/df")).unwrap();
+        assert_eq!(lab.listing().points.len(), 1);
+
         // Without its program folders, as an earlier build reads it, the point changes nothing.
         let folders = lab.archive(1, "hermes").with_extension("linked");
         let aside = lab.path("aside");
@@ -3359,6 +3385,22 @@ esac
         fs::remove_file(lab.path("state/die-at-reload")).unwrap();
         lab.write("state/fail-reload-once", "");
         reverted(lab.restore(&absent, 10, safety));
+
+        // A folder that the person keeps elsewhere and linked: its files are neither removed nor replaced.
+        fs::rename(lab.path("home/.t3/userdata/secrets"), lab.path("aside")).unwrap();
+        let link = lab.path("home/.t3/userdata/secrets");
+        std::os::unix::fs::symlink(lab.path("aside"), link).unwrap();
+        let linked = lab.snapshot(11);
+        lab.write("aside/cloud-state.bin", "newer");
+        let outcome = lab.restore(&linked, 12, None);
+        assert!(matches!(
+            outcome,
+            Outcome::Restored {
+                verdict: Verdict::Verified,
+                ..
+            }
+        ));
+        assert_eq!(lab.text(state), "newer");
     }
 
     #[test]
