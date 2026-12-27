@@ -174,14 +174,7 @@ try {
   process.exitCode = interrupted.signal.reason.message === 'SIGINT' ? 130 : 143;
 } finally {
   try {
-    // Chrome's subprocesses may still be exiting after the browser PID is reaped.
-    const deadline = performance.now() + 5000;
-    let remaining = await leftovers(scratch);
-    while (remaining.length && performance.now() < deadline) {
-      await delay(100);
-      remaining = await leftovers(scratch);
-    }
-    assert.deepEqual(remaining, [], 'browser processes left behind');
+    assert.deepEqual(await leftovers(scratch), [], 'browser processes left behind');
   } finally {
     await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
     for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop);

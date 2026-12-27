@@ -414,7 +414,7 @@ if (!mode) {
   for (const [flag, status] of [['--fail', 1], ['--interrupt', 143]]) {
     const result = await runCheck(fileURLToPath(import.meta.url), [flag], 120000);
     assert.equal(result.status, status, result.stderr);
-    assert.match(result.stdout, /PASS no browser or host process was left behind/);
+    assert.match(result.stdout, /PASS no browser or host process was left behind/, result.stderr);
     if (flag === '--fail') assert.match(result.stderr, /deliberate failure with the browser running/);
   }
   pass('a failed and an interrupted check also stop their browser and host');

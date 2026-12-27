@@ -104,16 +104,20 @@ async function stopChild(child, children) {
   children.delete(child);
 }
 
-// Processes still running with the scratch directory on their command line.
+// Processes still running with the scratch directory on their command line. A browser's helpers end a
+// moment after the browser itself, so only what is still there after five seconds was left behind.
 export async function leftovers(scratch) {
-  const found = [];
-  for (const pid of (await readdir('/proc')).filter(name => /^\d+$/.test(name) && Number(name) !== process.pid)) {
-    try {
-      const command = (await readFile(`/proc/${pid}/cmdline`)).toString().replaceAll('\0', ' ');
-      if (command.includes(scratch)) found.push(pid);
-    } catch { /* The process ended while we looked. */ }
+  for (const deadline = performance.now() + 5000; ;) {
+    const found = [];
+    for (const pid of (await readdir('/proc')).filter(name => /^\d+$/.test(name) && Number(name) !== process.pid)) {
+      try {
+        const command = (await readFile(`/proc/${pid}/cmdline`)).toString().replaceAll('\0', ' ');
+        if (command.includes(scratch)) found.push(pid);
+      } catch { /* The process ended while we looked. */ }
+    }
+    if (!found.length || performance.now() > deadline) return found;
+    await new Promise(resolve => setTimeout(resolve, 50));
   }
-  return found;
 }
 
 // Runs `body` with a lab of its own and releases everything the lab started, whatever happens.
@@ -199,7 +203,7 @@ export async function checkTeardowns(script) {
   for (const [mode, status] of [['--fail', 1], ['--interrupt', 143]]) {
     const result = await runCheck(fileURLToPath(script), [mode], 300000);
     assert.equal(result.status, status, result.stderr);
-    assert.match(result.stdout, /PASS no containers or child processes were left behind/);
+    assert.match(result.stdout, /PASS no containers or child processes were left behind/, result.stderr);
     if (mode === '--fail') assert.match(result.stderr, /deliberate failure with the lab running/);
   }
   pass('failed and interrupted labs also remove their containers and child processes');
