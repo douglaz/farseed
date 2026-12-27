@@ -55,8 +55,8 @@ def fingerprint(key):
 
 # Options that change neither the sign-in nor the commands a step runs. A step sends `exec`
 # without a terminal, forwarding or `~/.ssh/rc`, so `no-pty` and `restrict`, which turns those off,
-# leave it working, as does `permitopen` with a value sshd accepts. All are known to every sshd since
-# OpenSSH 7.2. `permitlisten` is not: an sshd before 7.8 refuses the whole line for it.
+# leave it working, as does `permitopen` with a value sshd accepts. `permitlisten` is left out: an
+# sshd before OpenSSH 7.8 refuses the whole line for it.
 HARMLESS = {b'agent-forwarding', b'no-agent-forwarding', b'port-forwarding', b'no-port-forwarding',
             b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty', b'no-pty',
             b'restrict'}

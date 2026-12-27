@@ -51,7 +51,7 @@ function passControls(code) {
 }
 // A typed address takes the form the relay signs. One that is no plain relay address stays as typed.
 for (const [mode, typed, shown] of [
-  ['direct', ' WSS://Relay.Example ', 'wss://relay.example/'], ['direct', 'wss://relay.example:443/', 'wss://relay.example/'],
+  ['direct', '\u00a0WSS://Relay.Example ', 'wss://relay.example/'], ['direct', 'wss://relay.example:443/', 'wss://relay.example/'],
   ['direct', 'wss://relay.example:08443', 'wss://relay.example:8443/'],
   ...['wss://relay.example/path/', 'wss://user@relay.example/', 'wss://relay.example/?', 'wss://relay.example/#',
     'wss://relay.example/invoices/..', 'wss://@relay.example/', 'wss:\\\\relay.example', 'https://relay.example/', 'relay.example'].map(text => ['direct', text, text]),

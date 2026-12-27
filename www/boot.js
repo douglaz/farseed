@@ -4724,7 +4724,7 @@ function showTypedRelay() {
     const typed = $('provider-relay').value;
     let shown = typed;
     try {
-      if (/^\s*wss:\/\/[^\s\/\\?#@]+\/?\s*$/i.test(typed)) shown = 'wss://' + new URL(typed).host + '/';
+      if (/^\s*wss:\/\/[^\s\/\\?#@]+\/?\s*$/i.test(typed)) shown = 'wss://' + new URL(typed.trim()).host + '/';
     } catch { /* The field keeps the text. */ }
     if (shown !== typed) {
       // A check of the text as it was typed ends here.
