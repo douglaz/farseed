@@ -533,6 +533,10 @@ if (process.argv.length > 2) {
       $('pass-retry').click();
       page.receivePass(requests.at(-1).id, {status: 'expired', expires: Math.floor(Date.now() / 1000) - 3600});
       assert.match($('pass-alert-text').textContent, /expired on/i);
+      // Also when only the clock says so, because the check at the expiry got no answer.
+      for (const [left, kept] of [[-1, 'stays saved'], [60, 'remains active']]) {
+        assert.equal(vm.runInContext(`(was => { savedPass = {status: 'active', expires: Date.now() / 1000 + ${left}}; const kept = savedPassKept(); savedPass = was; return kept; })(savedPass)`, page), kept);
+      }
       assert.equal($('pass-renew').hidden, false);
       // Start in-place renewal: quote -> buy -> pending invoice -> settled active -> record srv-1 -> record srv-2 -> activate.
       $('pass-renew').click();
@@ -573,14 +577,15 @@ if (process.argv.length > 2) {
       $('pass-renewal-buy').click();
       assert.deepEqual(requests.at(-1).request, renewBuy.request);
       // A relay that holds the invoice but cannot check it is asked again, twice, and is never asked to sell again.
-      for (const reason of ['payment-unavailable', 'payment-check-in-progress']) {
-        page.receivePass(requests.at(-1).id, {status: 'unavailable', reason});
+      // A lost answer in between neither ends that nor takes the warning away.
+      for (const reply of [{status: 'unavailable', reason: 'payment-unavailable'}, {status: 'unavailable'}]) {
+        page.receivePass(requests.at(-1).id, reply);
         assert.match($('pass-renewal-text').textContent, /Checking again.*do not pay again/);
         assert.equal($('pass-renewal-retry').hidden, true);
         timer();
         assert.deepEqual([requests.at(-1).request.op, requests.at(-1).request.renewal], ['status', true]);
       }
-      page.receivePass(requests.at(-1).id, {status: 'unavailable', reason: 'payment-unavailable'});
+      page.receivePass(requests.at(-1).id, {status: 'unavailable'});
       assert.match($('pass-renewal-text').textContent, /If you already paid, do not pay again/);
       assert.equal($('pass-renewal-retry').hidden, false);
       $('pass-renewal-retry').click();

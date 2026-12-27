@@ -4078,7 +4078,8 @@ function endRenewal(op, saved) {
   renderPassAlert();
 }
 function savedPassKept() {
-  return savedPass.status === 'blocked' && ['expired', 'revoked'].includes(savedPass.reason) ? 'stays saved' : 'remains active';
+  return savedPass.status === 'blocked' && ['expired', 'revoked'].includes(savedPass.reason) || savedPass.expires * 1000 <= Date.now()
+    ? 'stays saved' : 'remains active';
 }
 // The servers a replacement pass registers, as the vault lists them while one is staged.
 function renewalApproved() {
@@ -4341,6 +4342,8 @@ function handleRenewalReply(value) {
   }
   const {tries = 0} = renewalState;
   renewalState = {...renewalState, id: null, busy: false, status, terms: terms ?? renewalState.terms, tries: 0};
+  // A lost answer to a repeated check leaves the payment as open as the answer before it.
+  const reason = value.reason ?? (tries && value.status === 'unavailable' ? 'payment-unavailable' : undefined);
   if (op === 'activate' && status === 'activated') {
     finishRenewal();
     return;
@@ -4420,7 +4423,7 @@ function handleRenewalReply(value) {
     renewalState.staged = true;
     continueRenewalRegistration(remaining);
     return;
-  } else if (['status', 'buy'].includes(op) && passNeedsMoment(value.reason) && tries < PASS_RETRY_MS.length) {
+  } else if (['status', 'buy'].includes(op) && passNeedsMoment(reason) && tries < PASS_RETRY_MS.length) {
     renewalState = {
       ...renewalState,
       step: 'checking',
@@ -4438,7 +4441,7 @@ function handleRenewalReply(value) {
         ? 'This relay reported a different operator from the one in this build. Your current pass at ' + saved + ' ' + savedPassKept() + '.'
         : op === 'record' && renewalState.slotsShort
           ? 'The relay did not register ' + renewalState.recordingMachine + '. The replacement pass may have too few destination slots left for the saved servers. Your current pass at ' + saved + ' ' + savedPassKept() + '.'
-          : (Object.hasOwn(PASS_REASONS, value.reason ?? '') ? PASS_REASONS[value.reason] : 'The replacement relay step did not complete (' + status + ').')
+          : (Object.hasOwn(PASS_REASONS, reason ?? '') ? PASS_REASONS[reason] : 'The replacement relay step did not complete (' + status + ').')
             + ' Your current pass at ' + saved + ' ' + savedPassKept() + '. Retry'
             + (renewalCancellable() ? ' or cancel renewal.' : '. Cancel is available once the relay reports the replacement invoice expired unpaid.'),
     };
