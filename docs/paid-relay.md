@@ -20,7 +20,7 @@ route for the relay host, which it cannot manage itself.
    invoice. Verify the amount in your wallet. The relay and server have separate invoices.
    If the page reloads or the request fails before you see the invoice, come back to the same
    relay in the same vault and press **Check relay again** if the page offers it. An invoice that
-   is still open is shown again. Buy only if the page offers a new purchase.
+   can still be paid is shown again. Buy only if the page offers a new purchase.
 2. Wait for the relay to confirm payment. Order the server and pay the provider.
    This authorizes Farseed to record the address the provider hands over on that pass.
    A private address or a missing host pin stops setup.
@@ -105,8 +105,9 @@ covers the build, the Lightning node, configuration, operator commands, and back
 
 The `farseed-relay` binary of this repository can still sell passes (`packaging/relay/paid.toml.example`,
 the `relay-image` and `relay-resolver-image` flake outputs), but that part is no longer developed. Use
-it only to keep a relay running until it moves. Its commands and configuration differ from those in
-the guide above. For your own relay without passes, `farseed-relay` stays the program to use: see
+it only to keep a relay running until it moves. Its commands, configuration and restore procedure
+differ from those in the guide above and are described in
+[its last guide](https://github.com/douglaz/farseed/blob/c860a1dc59b2722f5a11c90aa883be600b7c0036/docs/paid-relay.md#operator-setup). For your own relay without passes, `farseed-relay` stays the program to use: see
 [run your own relay](open-relay.md).
 
 ## Web image
