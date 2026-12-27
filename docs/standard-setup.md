@@ -12,7 +12,7 @@ from a phone or a computer; every tool can be left out, T3 Code too.
 
 | Step | What it does |
 | --- | --- |
-| Prepare the server | Installs `curl`, `ca-certificates` and `git`, and Node.js 24 when a chosen tool needs it and no Node.js 22.16 or newer is there. On Arch Linux the server's own packages may be brought up to date first. |
+| Prepare the server | Installs `curl`, `ca-certificates` and `git`, and Node.js 24 when a chosen tool needs it and no Node.js 22.16 or newer is there. On Arch Linux the server's own packages may be brought up to date first. Where no password can sign in, it also turns off OpenSSH's waiting time after failed sign-ins (see below). |
 | Install | Runs the tool's official installer, or `npm install`, as the login user, into that user's home. A tool that already answers its version check stays as it is. A login that does not look in `~/.local/bin` gets that folder added to its profile; the earlier profile is copied beside itself first. |
 | Settings | OpenClaw only: `gateway.mode`, `gateway.bind` and `gateway.port`. The earlier file is copied beside itself first and put back if OpenClaw refuses the new one. |
 | Service file | Writes `hermes.service`, `openclaw.service` and `t3code.service`. An earlier file is copied beside itself first. An enabled service that already does the job stays as it is. |
@@ -25,6 +25,16 @@ the page chooses only which tools. Every step is one recorded job of the ordinar
 reports its real exit code, has a time limit, and can be run again, changing only what is missing
 or wrong. A step longer than five minutes is collected by the next one. It is never started twice, also when
 the page loses sight of it: the server refuses a step while an earlier one still runs.
+
+OpenSSH 9.8 and newer refuses an address for a while after failed sign-ins. Through a relay all its
+customers have the same address, so one of them could keep you out of your server. The first step
+therefore writes `PerSourcePenalties no` to `/etc/ssh/sshd_config.d/10-farseed.conf`, but only when
+SSH takes keys alone, or when all accounts are local and none has a password. SSH must accept the
+file first, and connections stay open. The step changes nothing when SSH's configuration already has
+a value for this option, or includes files from another place. **If you allow sign-in with a
+password later, delete the file and reload SSH**; the next setup writes it again only where no
+password can sign in. Going back to a restore point leaves the file there, as it leaves the
+installed system packages.
 
 You approve once what the setup needs: the services, their ports, the ports already open on the
 server, outgoing web and name-lookup connections, and for T3 Code outgoing connections on port 7844. A restore point is saved before the first

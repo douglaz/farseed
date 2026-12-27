@@ -91,7 +91,7 @@ export const table = [
   {
     id: 'paced',
     title: 'Your relay is limiting new connections for a moment.',
-    cause: 'Several connections started in a short time, so the relay asked this phone to wait.',
+    cause: 'Several connections started in a short time, so the relay asked this phone to wait. A relay that has just restarted can need 15 minutes.',
     next: {label: 'Try again', action: 'retry', doc: 'Wait ten seconds, then try again.'},
     details: 'Relay refusal "pace": too many AUTH attempts for this destination in the relay’s pacing window. Farseed already retried three times.',
     sources: {relay: ['pace']},

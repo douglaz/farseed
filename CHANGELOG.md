@@ -29,6 +29,11 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- Failed sign-ins by others who use the same relay no longer keep you out of a server for some minutes. The standard
+  setup turns off that waiting time where no password can sign in. On a server that is already set up the
+  next setup does it, for example when a tool is added. An own setting for it in SSH's configuration stays
+  (`docs/standard-setup.md`).
+- The message about a relay that limits new connections says that a relay which has just restarted can need 15 minutes.
 - Going back to a restore point leaves T3 Code's connection as it is: one that was ended stays ended, also
   with a point saved while it was connected. When a rollback fails
   and the state from before it is put back, the connection comes back with it.

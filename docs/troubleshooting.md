@@ -112,7 +112,7 @@ Lab fault: connector offline or SSH service down.
 
 ## Your relay is limiting new connections for a moment.
 
-Several connections started in a short time, so the relay asked this phone to wait.
+Several connections started in a short time, so the relay asked this phone to wait. A relay that has just restarted can need 15 minutes.
 
 **Next step:** Try again. Wait ten seconds, then try again.
 

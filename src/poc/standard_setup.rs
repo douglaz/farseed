@@ -190,7 +190,43 @@ adm() { [ "$(id -u)" = 0 ] || no 1 "This step needs administrator rights on the 
 bak() { echo "$1.bak-$(date -u +%Y%m%dT%H%M%SZ)"; }
 "#;
 
+// OpenSSH since 9.8 refuses an address for a while after failed sign-ins. All customers of a relay
+// come from its address, so one of them could keep a server's owner out. The penalty slows the
+// guessing of passwords, so it goes only where sshd takes keys alone, or no account has a password
+// (`ARC-41`). sshd must accept the new file and use it, or the file goes away again.
+const PENALTY: &str = r#"penalty() {
+S=$(command -v sshd) || S=/usr/sbin/sshd
+W=/etc/ssh/sshd_config.d
+F=$W/10-farseed.conf
+[ -d "$W" ] && [ ! -e "$F" ] && [ ! -L "$F" ] || return 0
+s=$("$S" -T 2>/dev/null | tr A-Z a-z)
+set_to() { printf '%s\n' "$s" | grep -qx "$1 $2"; }
+set_to persourcepenalties 'crash:.*' || return 0
+# An administrator's own setting stays, also one that would be read after this file.
+! grep -RqsiE '^[[:space:]]*persourcepenalties([[:space:]]|=)' /etc/ssh/sshd_config "$W" || return 0
+# Nor does it guess what a file elsewhere says.
+! grep -RhsiE '^[[:space:]]*include([[:space:]]|=)' /etc/ssh/sshd_config "$W" | grep -qvixE '[[:space:]]*include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf[[:space:]]*' || return 0
+if ! { set_to passwordauthentication no && set_to kbdinteractiveauthentication no && set_to permitemptypasswords no; } ||
+grep -RqsiE '^[[:space:]]*match([[:space:]]|=)' /etc/ssh/sshd_config "$W"; then
+# Every account is in the local files, and none of them has a password.
+! sed -n 's/#.*//; s/^[[:space:]]*passwd://p' /etc/nsswitch.conf | tr -s '[:space:]' '\n' | grep -qvxE '|files|compat|systemd' || return 0
+grep -qv '^[^:]*:[!*]' /etc/shadow
+[ $? = 1 ] || return 0
+fi
+printf '# Farseed: all customers of a relay share its address, so one of them could lock you out.\n# Delete this file and reload SSH if you allow sign-in with a password.\nPerSourcePenalties no\n' >"$F" || { rm -f "$F"; return 0; }
+s=$("$S" -T 2>/dev/null | tr A-Z a-z)
+if ! "$S" -t >>"$L" 2>&1 || ! set_to persourcepenalties no; then rm -f "$F"; return 0; fi
+for u in ssh sshd; do
+systemctl is-active --quiet $u.service || continue
+# Without the file the next setup tries again.
+systemctl reload $u.service >>"$L" 2>&1 || rm -f "$F"
+return 0
+done
+}
+"#;
+
 const PREREQUISITES: &str = r#"adm
+penalty
 N=@NODE@
 nodeok() {
 [ $N = 1 ] || return 0
@@ -681,7 +717,7 @@ impl Step {
             };
         }
         let body = match self.phase {
-            Phase::Prerequisites => PREREQUISITES.to_owned(),
+            Phase::Prerequisites => PENALTY.to_owned() + PREREQUISITES,
             Phase::Install => INSTALL.to_owned(),
             Phase::Settings => SETTINGS.to_owned(),
             Phase::Unit => LISTENING.to_owned() + UNIT,
@@ -1347,6 +1383,7 @@ case $1 in
 show) echo no ;;
 is-enabled) [ -f "$ROOT/enabled" ] ;;
 is-active) [ -f "$ROOT/active" ] ;;
+reload) [ ! -f "$ROOT/busy" ] ;;
 enable) : >"$ROOT/enabled" ;;
 disable) rm -f "$ROOT/enabled" ;;
 stop) rm -f "$ROOT/active"; : >"$ROOT/ss" ;;
@@ -1359,6 +1396,13 @@ esac"#,
             "npm",
             r#"[ "$1" = install ] || { echo 11.0.0; exit; }
 printf '#!/bin/sh\necho 1.2.3\n' >"$ROOT/home/.local/bin/codex"; chmod +x "$ROOT/home/.local/bin/codex""#,
+        ),
+        (
+            "sshd",
+            r#"[ "$1" != -t ] || { [ ! -f "$ROOT/refuses" ]; exit; }
+cat "$ROOT/posture" 2>/dev/null
+if [ ! -f "$ROOT/earlier" ] && grep -qs '^PerSourcePenalties no' "$ROOT/ssh/sshd_config.d/10-farseed.conf"; then echo 'PerSourcePenalties no'
+elif [ ! -f "$ROOT/old" ]; then echo 'PerSourcePenalties crash:90 authfail:5'; fi"#,
         ),
         (
             "pacman",
@@ -1386,6 +1430,7 @@ esac"#,
                 "var/lib/tau-web/jobs/ab",
                 "var/lib/pacman",
                 "units",
+                "ssh/sshd_config.d",
             ] {
                 std::fs::create_dir_all(host.0.join(folder)).unwrap();
             }
@@ -1446,6 +1491,9 @@ esac"#,
                 ("/var/lib/", "var/lib/"),
                 ("/etc/systemd/system", "units"),
                 ("/etc/os-release", "os-release"),
+                ("/etc/ssh", "ssh"),
+                ("/etc/shadow", "shadow"),
+                ("/etc/nsswitch.conf", "nsswitch"),
             ] {
                 text = text.replace(there, &format!("{root}/{here}"));
             }
@@ -1507,6 +1555,64 @@ esac"#,
             1,
             "{calls}"
         );
+    }
+
+    #[test]
+    fn the_address_penalty_goes_only_where_no_password_can_be_guessed() {
+        let keys =
+            "passwordauthentication no\nkbdinteractiveauthentication no\npermitemptypasswords no\n";
+        let passwords = &keys.replacen("no", "yes", 1);
+        let (locked, hash) = ("root:*:1::::::\nme:!:1::::::\n", "root:$y$x:1::::::\n");
+        for (case, posture, shadow, rule, mark, off) in [
+            ("keys", keys, hash, "", "", true),
+            ("passwords", passwords, hash, "", "", false),
+            ("locked", passwords, locked, "Match User me\n", "", true),
+            ("match", keys, hash, "Match User me\n", "", false),
+            ("directory", passwords, locked, "", "sss", false),
+            ("include", keys, hash, "Include /opt/ssh.conf\n", "", false),
+            ("older", keys, hash, "", "old", false),
+            ("refused", keys, hash, "", "refuses", false),
+            ("no-effect", keys, hash, "", "earlier", false),
+            ("own", keys, hash, "PerSourcePenalties yes\n", "", false),
+            ("no-reload", keys, hash, "", "busy", false),
+        ] {
+            let host = Host::new(case);
+            let root = host.0.display();
+            host.write(
+                "ssh/sshd_config",
+                &format!("Include {root}/ssh/sshd_config.d/*.conf\n{rule}"),
+            );
+            host.write("posture", posture);
+            host.write("shadow", shadow);
+            host.write("active", "");
+            host.write(
+                "nsswitch",
+                &format!(
+                    "group: files\npasswd: files systemd {}\n",
+                    if mark == "sss" { mark } else { "" }
+                ),
+            );
+            if !mark.is_empty() {
+                host.write(mark, "");
+            }
+            // Once more changes nothing.
+            for _ in 0..2 {
+                let (exit, said) = host.run(Phase::Prerequisites);
+                assert_eq!(exit, 0, "{case}: {said}");
+                assert_eq!(
+                    host.has("ssh/sshd_config.d/10-farseed.conf"),
+                    off,
+                    "{case}: {said}"
+                );
+            }
+            let calls = host.read("calls");
+            assert_eq!(
+                calls.matches("reload ssh.service").count(),
+                // One that failed is tried again by the next setup.
+                if mark == "busy" { 2 } else { usize::from(off) },
+                "{case}: {calls}"
+            );
+        }
     }
 
     #[test]
