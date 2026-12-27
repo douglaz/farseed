@@ -894,7 +894,17 @@ pub(crate) fn parse_relay_pass_reply(
         ("status" | "buy", 200, "unavailable") => {
             let reason = v["reason"]
                 .as_str()
-                .filter(|reason| matches!(*reason, "sales-off" | "sales-paused" | "purchase-limit"))
+                .filter(|reason| {
+                    matches!(
+                        *reason,
+                        "sales-off"
+                            | "sales-paused"
+                            | "purchase-limit"
+                            | "payment-check-in-progress"
+                            | "invoice-unconfirmed"
+                            | "payment-unavailable"
+                    )
+                })
                 .unwrap_or("other");
             Ok(serde_json::json!({"status": state, "reason": reason}))
         }

@@ -1425,6 +1425,12 @@ fn relay_pass_reply_binds_status_variants_to_requested_operation() {
         (json!("sales-off"), "sales-off"),
         (json!("sales-paused"), "sales-paused"),
         (json!("purchase-limit"), "purchase-limit"),
+        (
+            json!("payment-check-in-progress"),
+            "payment-check-in-progress",
+        ),
+        (json!("invoice-unconfirmed"), "invoice-unconfirmed"),
+        (json!("payment-unavailable"), "payment-unavailable"),
         (json!("<b>"), "other"),
         (Value::Null, "other"),
     ] {

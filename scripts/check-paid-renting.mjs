@@ -563,7 +563,8 @@ if (process.argv.length > 2) {
       assert.equal(renewBuy.request.route, 'publisher');
       assert.deepEqual(renewBuy.request.machines, ['srv-1', 'srv-2']);
       publish(staged(['srv-1', 'srv-2'], {pending_paid_relay_cancellable: false}));
-      page.receivePass(renewBuy.id, {status: 'unavailable'});
+      page.receivePass(renewBuy.id, {status: 'unavailable', reason: 'purchase-limit'});
+      assert.match($('pass-renewal-text').textContent, /No payment was asked for.*current pass at .* remains active/);
       assert.equal($('pass-renewal-retry').hidden, false);
       $('pass-renewal-retry').click();
       assert.equal(requests.at(-1).request.op, 'status');
@@ -1077,6 +1078,7 @@ if (process.argv.length > 2) {
         [{status: 'unavailable', reason: 'sales-off'}, /not selling passes/],
         [{status: 'unavailable', reason: 'sales-paused'}, /paused sales/],
         [{status: 'unavailable', reason: 'purchase-limit'}, /Wait a few minutes/],
+        [{status: 'unavailable', reason: 'invoice-unconfirmed'}, /no payment was asked for/],
         [{status: 'unavailable', reason: 'other'}, /did not confirm this step/],
         [{status: 'pending', terms: {...terms, operator: expectedOperator}}, /may still be settling/],
       ]) {
@@ -1086,6 +1088,15 @@ if (process.argv.length > 2) {
         assert.equal($('pass-wallet').hidden, true);
         $('pass-retry').click();
       }
+      // A relay that cannot check a payment is asked again before the page says so.
+      for (let tries = 0; tries < 2; tries += 1) {
+        page.receivePass(requests.at(-1).id, {status: 'unavailable', reason: 'payment-unavailable'});
+        assert.match($('pass-text').textContent, /Checking again/);
+        timer();
+      }
+      page.receivePass(requests.at(-1).id, {status: 'unavailable', reason: 'payment-unavailable'});
+      assert.match($('pass-text').textContent, /If you already paid, do not pay again/);
+      $('pass-retry').click();
       page.receivePass(requests.at(-1).id, {status: 'none', terms});
       assert.equal($('pass-buy').hidden, true);
       $('pass-retry').click();

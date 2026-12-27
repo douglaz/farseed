@@ -4417,7 +4417,8 @@ function handleRenewalReply(value) {
         ? 'This relay reported a different operator from the one in this build. Your current pass at ' + saved + ' remains active.'
         : op === 'record' && renewalState.slotsShort
           ? 'The relay did not register ' + renewalState.recordingMachine + '. The replacement pass may have too few destination slots left for the saved servers. Your current pass at ' + saved + ' remains active.'
-          : 'The replacement relay step did not complete (' + status + '). Your current pass at ' + saved + ' remains active. Retry'
+          : (Object.hasOwn(PASS_REASONS, value.reason ?? '') ? PASS_REASONS[value.reason] : 'The replacement relay step did not complete (' + status + ').')
+            + ' Your current pass at ' + saved + ' remains active. Retry'
             + (renewalCancellable() ? ' or cancel renewal.' : '. Cancel is available once the relay reports the replacement invoice expired unpaid.'),
     };
   }
@@ -4499,6 +4500,16 @@ const passPaymentCheck = 'Checking whether the relay has your payment…';
 // A read-only status check may run during a handover: the order hold stays until registration
 // and a fresh capacity check succeed.
 const PASS_RETRY_MS = [2000, 5000];
+// Why a relay that answered offers nothing now.
+const PASS_REASONS = {
+  'sales-off': 'This relay is not selling passes. Check again later or choose another relay.',
+  'sales-paused': 'This relay has paused sales for now. Check again later or choose another relay.',
+  'purchase-limit': 'This relay got too many requests for new passes from your network. No payment was asked for. Wait a few minutes and check again.',
+  'payment-check-in-progress': 'The relay is still preparing an invoice for this pass. Check again in a moment.',
+  'invoice-unconfirmed': 'The relay could not create an invoice, so no payment was asked for. Check again in a moment.',
+  'payment-unavailable': 'The relay cannot check the payment right now. If you already paid, do not pay again. Check again in a moment.',
+};
+const passMayAnswerSoon = reason => !reason || ['payment-check-in-progress', 'payment-unavailable'].includes(reason);
 function sendPass(op, extra = {}, tries = 0) {
   const url = passUrl();
   if (!worker || document.hidden || !paidPass() || !url || (op !== 'status' && pendingHandover?.relay === url)) return;
@@ -4596,17 +4607,13 @@ function receivePass(id, value) {
       output.textContent = 'This relay reported a different operator from the one in this build. Check again before paying.';
     } else if (value.status === 'pending') {
       output.textContent = 'The payment link expired on this device, but the relay has not closed it. A payment may still be settling. Check again before paying.';
-    } else if (value.reason === 'sales-off') {
-      output.textContent = 'This relay is not selling passes. Check again later or choose another relay.';
-    } else if (value.reason === 'sales-paused') {
-      output.textContent = 'This relay has paused sales for now. Check again later or choose another relay.';
-    } else if (value.reason === 'purchase-limit') {
-      output.textContent = 'This relay got too many requests for new passes from your network. No payment was asked for. Wait a few minutes and check again.';
-    } else if (passState.op === 'status' && value.status === 'unavailable' && !value.reason && tries < PASS_RETRY_MS.length) {
+    } else if (passState.op === 'status' && value.status === 'unavailable' && passMayAnswerSoon(value.reason) && tries < PASS_RETRY_MS.length) {
       // One unanswered check says little: only the last one may call the relay offline.
       passState.status = 'checking';
       output.textContent = paying ? passPaymentCheck : 'Still waiting for the relay to answer. Checking again…';
       passTimer = setTimeout(() => sendPass('status', {}, tries + 1), PASS_RETRY_MS[tries]);
+    } else if (Object.hasOwn(PASS_REASONS, value.reason ?? '')) {
+      output.textContent = PASS_REASONS[value.reason];
     } else if (paying && passState.op === 'status' && !value.reason) {
       output.textContent = 'The relay did not answer, so this page cannot tell yet whether your payment arrived. Do not pay again. Check again in a moment.';
     } else if (projectPass() && passState.op === 'status' && !value.reason) {
