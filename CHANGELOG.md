@@ -103,8 +103,9 @@ what an earlier 1.x build wrote.
   the line whose tag named the abandoned key, even when it held the key this device signs in with.
   A rotation removes lines by the key they hold, never by their tag. No edit removes the key it
   signed in with, a line whose tag names another key, or the last line that lets that key sign in,
-  read the way every `sshd` since OpenSSH 7.2 reads it. A line in a form that only newer versions
-  accept, such as one over 8190 bytes or with `permitlisten`, does not count. The limit stated for `twr-ujwk0` in
+  read the way every `sshd` since OpenSSH 7.2 reads it. A line over 8190 bytes, with
+  `permitlisten`, or with the key written in another way than `ssh-keygen` does, never counts,
+  because some versions refuse such lines. The limit stated for `twr-ujwk0` in
   `docs/release-notes-1.0.md` remains. A rotation reserves no new key while a line holding the
   current one has a tag naming another key.
 - A paid relay address that is typed by hand takes its standard form before it is used: capital

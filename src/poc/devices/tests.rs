@@ -874,6 +874,10 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("restrict,no-pty ssh-ed25519 {blob} laptop"),
         // Forwarding limits never touch `exec`.
         format!("PERMITOPEN=\"192.0.2.1:*\",permitopen=\"[2001:db8::1]:443\" ssh-ed25519 {blob}"),
+        format!(
+            "permitopen=\"{}:00022\" ssh-ed25519 {blob}",
+            "h".repeat(255)
+        ),
         format!("permitopen=\"a host:22\"\tssh-ed25519 {blob} laptop"),
         // The longest line that every sshd reads.
         format!("{:x<8190}", format!("ssh-ed25519 {blob} ")),
@@ -901,9 +905,12 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("restrict,from=\"192.0.2.9\" ssh-ed25519 {blob}"),
         format!("restrict,command=\"echo\" ssh-ed25519 {blob}"),
         format!("restrict,expiry-time=\"20200101\" ssh-ed25519 {blob}"),
-        // OpenSSH 7.2 reads the key only after one space and up to the next one.
+        // OpenSSH 7.2 refuses a tab around the key and a second space before it.
         format!("ssh-ed25519\t{blob}"),
         format!("ssh-ed25519  {blob}"),
+        // Neither is base64 to sshd, but a lenient decoder reads the key.
+        format!("ssh-ed25519 {blob}\r!"),
+        format!("ssh-ed25519 {blob}= laptop"),
         format!("ssh-ed25519 {blob}\tlaptop"),
         // sshd refuses the whole line for a malformed forwarding limit. A service name, a sign or a
         // `host/port` form, which only some versions accept, is not counted.
@@ -916,6 +923,7 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("permitopen=\"host:22\"x ssh-ed25519 {blob}"),
         format!("permitopen=\"host:+22\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:22 \" ssh-ed25519 {blob}"),
+        format!("permitopen=\"{}:22\" ssh-ed25519 {blob}", "h".repeat(256)),
         format!("permitopen=\"host:22\n\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:ssh\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:\u{662}\u{662}\" ssh-ed25519 {blob}"),

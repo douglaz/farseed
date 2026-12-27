@@ -53,9 +53,9 @@ def fingerprint(key):
 
 
 # Options that change neither the sign-in nor the commands a step runs. A step sends `exec`
-# without a terminal, forwarding or `~/.ssh/rc`, so `no-pty` and `restrict`, which turns those off,
-# leave it working, as does `permitopen` with a value sshd accepts. `permitlisten` is left out: an
-# sshd before OpenSSH 7.8 refuses the whole line for it.
+# without a terminal or forwarding and needs no `~/.ssh/rc`, so `no-pty` and `restrict`, which
+# turns those off, leave it working, as does `permitopen` with a value sshd accepts.
+# `permitlisten` is left out: an sshd before OpenSSH 7.8 refuses the whole line for it.
 HARMLESS = {b'agent-forwarding', b'no-agent-forwarding', b'port-forwarding', b'no-port-forwarding',
             b'x11-forwarding', b'no-x11-forwarding', b'user-rc', b'no-user-rc', b'pty', b'no-pty',
             b'restrict'}
@@ -67,11 +67,11 @@ PERMIT = re.compile(rb'permitopen="((?:\\"|\\(?!")|[^"\\])*)"', re.I)
 
 def permitted(value):
     """Whether every sshd accepts `value`, with its escaped quotes undone, for `permitopen`: a host,
-    bracketed or up to the first colon and under 1025 bytes, then `*` or a decimal port. Forms that
+    bracketed or up to the first colon and under 256 bytes, then `*` or a decimal port. Forms that
     only some versions read, such as a service name, are not counted, which can only refuse an
     edit."""
     match = re.fullmatch(rb'(\[[^\]\0]*\]|(?!\[)[^:/\0]*):(\*|[0-9]{1,5})', value)
-    return bool(match) and len(match[1]) < 1025 and (match[2] == b'*' or 0 < int(match[2]) < 65536)
+    return bool(match) and len(match[1]) < 256 and (match[2] == b'*' or 0 < int(match[2]) < 65536)
 
 
 def compatible(field):
@@ -97,34 +97,24 @@ def compatible(field):
         position += 1
 
 
-def blob(text):
-    """The Ed25519 key at the start of `text`, written as `ssh-keygen` writes one: the type, one
-    space, base64 up to a space or the end. OpenSSH 7.2 reads no other form. None if there is
-    none."""
-    match = re.match(rb'ssh-ed25519 ([A-Za-z0-9+/=]+)(?=[ \r\n]|\Z)', text)
-    try:
-        return match and base64.b64decode(match[1], validate=True)
-    except ValueError:
-        return None
+def held(text):
+    """Whether `text` starts with the session's key, letter by letter as `ssh-keygen` writes it, and
+    a space or the end of the line follows. sshd versions differ on other spellings."""
+    return bool(re.match(re.escape(active_key.encode()) + rb'(?= |\r?\n?\Z)', text))
 
 
 def signs_in(line):
     """Whether `line` lets the session's key sign in and run a step on every sshd since OpenSSH
-    7.2: a key at the start, or one after an options field. A comment never counts, nor does an
+    7.2: the key at the start, or after an options field. A comment never counts, nor does an
     option that can refuse the sign-in or change what runs (a source address, a forced command,
     an expiry, a certificate authority). Before OpenSSH 7.8, sshd skipped a line that did not
-    fit its buffer of 8192 bytes (later 16384), newline and final zero included, so a longer
-    one never counts, whatever the server's version."""
+    fit its buffer. The smallest was 8192 bytes, newline and final zero included, so a longer
+    line never counts, whatever the server's version."""
     if len(line.removesuffix(b'\n')) > 8190:
         return False
     text = line.lstrip(b' \t')
-    if text.startswith(b'#'):
-        return False
-    key, harmless = blob(text), True
-    if key is None:
-        field = FIELD.match(text)[0]
-        harmless, key = compatible(field), blob(text[len(field):].lstrip(b' \t'))
-    return key is not None and key == blob(active_key.encode()) and harmless
+    field = FIELD.match(text)[0]
+    return held(text) or compatible(field) and held(text[len(field):].lstrip(b' \t'))
 
 
 def change(before):
