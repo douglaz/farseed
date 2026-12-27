@@ -14,7 +14,6 @@ import fcntl
 import hashlib
 import os
 import re
-import socket
 import stat
 import sys
 import time
@@ -66,26 +65,13 @@ FIELD = re.compile(rb'(?:\\"|\\(?!")|[^ \t"\\]|"(?:\\"|\\(?!")|[^"\\])*")*')
 PERMIT = re.compile(rb'permitopen="((?:\\"|\\(?!")|[^"\\])*)"', re.I)
 
 
-def port(text):
-    """Whether sshd's port conversion (OpenSSH's `a2port`) reads `text` as a port from 1 to 65535:
-    a decimal as `strtoll` reads it (C white space, one optional sign, digits, any number of them
-    zeros in front), or else a TCP service name this server resolves, as sshd resolves it here."""
-    number = re.fullmatch(rb'[ \t\n\v\f\r]*\+?0*([0-9]{1,5})', text)
-    if number and 0 < int(number[1]) < 65536:
-        return True
-    try:
-        return 0 < socket.getservbyname(text.decode('ascii'), 'tcp') < 65536
-    except (OSError, ValueError):
-        return False
-
-
 def permitted(value):
-    """Whether sshd accepts `value`, with its escaped quotes undone, for `permitopen`
-    (`host:port`), checked as OpenSSH 9.6's `auth-options.c` checks it. The host is bracketed or
-    runs to the first colon, under 1025 bytes; the port is `*` or one `port` accepts. A
-    `host/port` form is not counted, which can only refuse an edit."""
-    match = re.fullmatch(rb'(\[[^\]\0]*\]|(?!\[)[^:/\0]*):(.*)', value, re.S)
-    return bool(match) and len(match[1]) < 1025 and (match[2] == b'*' or port(match[2]))
+    """Whether every sshd accepts `value`, with its escaped quotes undone, for `permitopen`: a host,
+    bracketed or up to the first colon and under 1025 bytes, then `*` or a decimal port. Forms that
+    only some versions read, such as a service name, are not counted, which can only refuse an
+    edit."""
+    match = re.fullmatch(rb'(\[[^\]\0]*\]|(?!\[)[^:/\0]*):(\*|[0-9]{1,5})', value)
+    return bool(match) and len(match[1]) < 1025 and (match[2] == b'*' or 0 < int(match[2]) < 65536)
 
 
 def compatible(field):
@@ -112,22 +98,23 @@ def compatible(field):
 
 
 def blob(text):
-    """The Ed25519 key at the start of `text`, as sshd reads one: the type, spaces or tabs, then
-    base64 up to the next space or tab. None if there is none."""
-    match = re.match(rb'ssh-ed25519[ \t]+([^ \t]+)', text)
+    """The Ed25519 key at the start of `text`, written as `ssh-keygen` writes one: the type, one
+    space, base64 up to a space or the end. OpenSSH 7.2 reads no other form. None if there is
+    none."""
+    match = re.match(rb'ssh-ed25519 ([A-Za-z0-9+/=]+)(?=[ \r\n]|\Z)', text)
     try:
-        return match and base64.b64decode(re.sub(rb'\s', b'', match[1]), validate=True)
+        return match and base64.b64decode(match[1], validate=True)
     except ValueError:
         return None
 
 
 def signs_in(line):
-    """Whether `line` lets the session's key sign in and run a step, read as sshd reads it: a key
-    at the start, or one after an options field. A comment never counts, nor does an option that
-    can refuse the sign-in or change what runs (a source address, a forced command, an expiry, a
-    certificate authority). Before OpenSSH 7.8, sshd skipped a line that did not fit its buffer of
-    8192 bytes (16384 in later ones), newline and final zero included, so a longer one never
-    counts, whatever the server's version."""
+    """Whether `line` lets the session's key sign in and run a step on every sshd since OpenSSH
+    7.2: a key at the start, or one after an options field. A comment never counts, nor does an
+    option that can refuse the sign-in or change what runs (a source address, a forced command,
+    an expiry, a certificate authority). Before OpenSSH 7.8, sshd skipped a line that did not
+    fit its buffer of 8192 bytes (later 16384), newline and final zero included, so a longer
+    one never counts, whatever the server's version."""
     if len(line.removesuffix(b'\n')) > 8190:
         return False
     text = line.lstrip(b' \t')

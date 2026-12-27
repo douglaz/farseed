@@ -103,8 +103,8 @@ what an earlier 1.x build wrote.
   the line whose tag named the abandoned key, even when it held the key this device signs in with.
   A rotation removes lines by the key they hold, never by their tag. No edit removes the key it
   signed in with, a line whose tag names another key, or the last line that lets that key sign in,
-  read the way `sshd` reads it. A line that is too long for an `sshd` before OpenSSH 7.8, or has
-  `permitlisten`, which that one does not know, does not count. The limit stated for `twr-ujwk0` in
+  read the way every `sshd` since OpenSSH 7.2 reads it. A line in a form that only newer versions
+  accept, such as one over 8190 bytes or with `permitlisten`, does not count. The limit stated for `twr-ujwk0` in
   `docs/release-notes-1.0.md` remains. A rotation reserves no new key while a line holding the
   current one has a tag naming another key.
 - A paid relay address that is typed by hand takes its standard form before it is used: capital
@@ -185,9 +185,8 @@ what an earlier 1.x build wrote.
   sending an edit.
 - Revoking a device is refused, with nothing removed, when the only line that lets this device in
   has an option such as `from=`, `command=` or `expiry-time=` ("no eligible signer entry was
-  found"). Options that leave a step working, such as `no-pty`, `restrict`, or a `permitopen` whose
-  port OpenSSH accepts (a decimal, signed or zero-padded, or a TCP service name the server knows),
-  still count.
+  found"). Options that leave a step working, such as `no-pty`, `restrict`, or a `permitopen` with
+  a decimal port, still count.
 
 ### Upgrading
 

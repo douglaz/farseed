@@ -846,8 +846,6 @@ fn a_signer_counts_only_as_sshd_reads_it() {
     let file = dir.join(".ssh/authorized_keys");
     let signer = key(1);
     let blob = signer.as_str().split_once(' ').unwrap().1;
-    // More zeros than Python converts to an integer.
-    let padding = "0".repeat(5000);
     let phone = entry("phone", &key(5), &key(5));
     let revoke = Access::Revoke {
         label: "phone".into(),
@@ -862,28 +860,21 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         assert!(left == original || left == format!("{line}\n"), "{left}");
         (output.status.code(), left == original)
     };
-    // sshd splits the key's fields on any run of spaces or tabs, and these options change
-    // neither the sign-in nor what a step runs.
+    // The key as `ssh-keygen` writes it, alone or after options that change neither the sign-in
+    // nor what a step runs.
     for line in [
-        format!("ssh-ed25519\t{blob} written by hand"),
-        format!("ssh-ed25519   {blob}"),
+        format!("ssh-ed25519 {blob}"),
+        format!("ssh-ed25519 {blob} written by hand"),
+        format!("ssh-ed25519 {blob}\r"),
         format!(" \tssh-ed25519 {blob}"),
-        format!("no-agent-forwarding,NO-X11-FORWARDING\tssh-ed25519 \t{blob} laptop"),
+        format!("no-agent-forwarding,NO-X11-FORWARDING\tssh-ed25519 {blob} laptop"),
         // A step sends `exec` without a terminal, forwarding or `~/.ssh/rc`.
         format!("no-pty ssh-ed25519 {blob}"),
         format!("no-port-forwarding,no-pty ssh-ed25519 {blob} laptop"),
-        format!("restrict ssh-ed25519 {blob}"),
         format!("restrict,no-pty ssh-ed25519 {blob} laptop"),
         // Forwarding limits never touch `exec`.
-        format!("permitopen=\"host:22\" ssh-ed25519 {blob}"),
         format!("PERMITOPEN=\"192.0.2.1:*\",permitopen=\"[2001:db8::1]:443\" ssh-ed25519 {blob}"),
         format!("permitopen=\"a host:22\"\tssh-ed25519 {blob} laptop"),
-        // OpenSSH 9.6 reads a port as `strtoll` reads a decimal (white space, a sign, zeros in
-        // front, however many), or as a TCP service name the server resolves.
-        format!("permitopen=\"host:+8080\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host: +22\",permitopen=\"host:\t0022\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:{padding}22\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:ssh\" ssh-ed25519 {blob}"),
         // The longest line that every sshd reads.
         format!("{:x<8190}", format!("ssh-ed25519 {blob} ")),
     ] {
@@ -910,10 +901,12 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("restrict,from=\"192.0.2.9\" ssh-ed25519 {blob}"),
         format!("restrict,command=\"echo\" ssh-ed25519 {blob}"),
         format!("restrict,expiry-time=\"20200101\" ssh-ed25519 {blob}"),
-        // sshd refuses the whole line for a malformed forwarding limit: no port, port 0 or above
-        // 65535, text after a bracketed host, no quotes, an unterminated quote, text after the
-        // value, a port that is neither a decimal nor a TCP service name. A `host/port` form,
-        // which sshd accepts, is not counted.
+        // OpenSSH 7.2 reads the key only after one space and up to the next one.
+        format!("ssh-ed25519\t{blob}"),
+        format!("ssh-ed25519  {blob}"),
+        format!("ssh-ed25519 {blob}\tlaptop"),
+        // sshd refuses the whole line for a malformed forwarding limit. A service name, a sign or a
+        // `host/port` form, which only some versions accept, is not counted.
         format!("permitopen=\"host\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:0\" ssh-ed25519 {blob}"),
         format!("restrict,permitopen=\"host:65536\" ssh-ed25519 {blob}"),
@@ -921,19 +914,10 @@ fn a_signer_counts_only_as_sshd_reads_it() {
         format!("permitopen=host:22 ssh-ed25519 {blob}"),
         format!("permitopen=\"host:22 ssh-ed25519 {blob}"),
         format!("permitopen=\"host:22\"x ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:-22\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:+0\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:++22\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:+65536\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:{padding}0\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:{padding}65536\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:99999999999999999999999\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:+22\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:22 \" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:0x16\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:2_2\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:SSH\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host: ssh\" ssh-ed25519 {blob}"),
-        format!("permitopen=\"host:farseed-no-such-service\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:22\n\" ssh-ed25519 {blob}"),
+        format!("permitopen=\"host:ssh\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host:\u{662}\u{662}\" ssh-ed25519 {blob}"),
         format!("permitopen=\"host/22\" ssh-ed25519 {blob}"),
     ] {
