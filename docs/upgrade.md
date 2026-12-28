@@ -32,6 +32,12 @@ The repository keeps a vault made by the 1.0 release candidate
 (`tests/fixtures/golden-vault-m13/`) also opens and accepts new records. A copy with a later envelope
 or journal format is refused unchanged (`golden_vault_newer_format_is_refused_unchanged_with_a_plain_message`).
 
+`tests/fixtures/task-vaults-1.0.json` holds six small vaults that 1.0.0 wrote, each with a task that went through
+its checks: delivered, paused on findings, checked again, or stopped
+(`completion_1_0_task_vaults_open_and_keep_appending`). The journal keeps what a check read, not the
+verdict, so every unlock judges it again. A change to that rule must still read what an earlier build
+wrote after its own verdict.
+
 ## Upgrading the app
 
 Serve the new `dist/served` in place of the old one and check it against its `SHA256SUMS`. Phones

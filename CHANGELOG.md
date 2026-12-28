@@ -29,6 +29,10 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- A vault from 1.0.0 opens again when it holds work whose check reported only an unlisted TCP port 32768 or
+  above on the server's own loopback address, and that was then checked again or stopped. Builds since
+  2026-12-26 no longer report such a port and refused the whole vault. Nothing in it was changed or lost. Where that report
+  was the work's last step, it now reads as delivered (`docs/upgrade.md`).
 - Failed sign-ins by others who use the same relay no longer keep you out of a server for some minutes. The standard
   setup turns off that waiting time where no password can sign in. On a server that is already set up the
   next setup does it, for example when a tool is added. An own setting for it in SSH's configuration stays

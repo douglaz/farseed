@@ -200,6 +200,10 @@ pub struct Task {
     /// The AI is looking at one failed fixed step of the standard setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) help: Option<Help>,
+    /// What 1.0.0 found in the checks that this build reads as delivered. The journal holds the
+    /// checks, not the verdict, so only a later record of the task shows that 1.0.0 judged them.
+    #[serde(skip)]
+    pub(crate) found_by_1_0: Vec<crate::delivery::Finding>,
 }
 /// Bounds the AI to what it does from `from` on, and to replies counted up to `until`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,6 +482,15 @@ impl Task {
     }
     pub fn ended(&self) -> bool {
         matches!(self.status, Status::Complete | Status::Abandoned)
+    }
+    /// A delivered task takes no more records, so a build that wrote one had paused it on findings.
+    /// Only replay gets here with such a task: a live change is projected first, and refused.
+    fn read_as_1_0(&mut self) {
+        if !self.found_by_1_0.is_empty() {
+            self.findings = std::mem::take(&mut self.found_by_1_0);
+            self.verdict = Some(crate::poc::completion::FINDINGS.into());
+            self.pause(crate::poc::completion::FINDINGS);
+        }
     }
     pub(crate) fn verification_pending(&self) -> Option<&Pending> {
         self.pending
@@ -2150,7 +2163,8 @@ impl<S: Storage> Store<S> {
             } => {
                 // Replay refuses the store on error; it does not need a rollback copy.
                 // Live callers have already projected successfully before committing.
-                let task = self.poc.remove(id).ok_or(crate::poc::wait::UNKNOWN_TASK)?;
+                let mut task = self.poc.remove(id).ok_or(crate::poc::wait::UNKNOWN_TASK)?;
+                task.read_as_1_0();
                 self.project_poc_task(number, record, task)?
             }
         };
@@ -2375,6 +2389,7 @@ impl<S: Storage> Store<S> {
                 options: if renewal { None } else { goal.options.clone() },
                 inputs: if renewal { None } else { goal.inputs.clone() },
                 help: None,
+                found_by_1_0: vec![],
                 machine: exposure.bound_set[0].machine.clone(),
                 approved_plan: None,
                 completed: vec![],
@@ -3404,6 +3419,11 @@ impl<S: Storage> Store<S> {
                                 );
                                 task.status = Status::Complete;
                                 task.pause_reason = None;
+                                task.found_by_1_0 = crate::poc::completion::dropped_findings(
+                                    declaration,
+                                    &task.read_plan,
+                                    &observations,
+                                );
                             } else {
                                 task.verdict = Some(crate::poc::completion::FINDINGS.into());
                                 task.pause(crate::poc::completion::FINDINGS);

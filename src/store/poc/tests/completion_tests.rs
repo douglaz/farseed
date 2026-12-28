@@ -1270,3 +1270,119 @@ fn poc_unreachable_check_waits_unprefixed_and_other_reasons_still_pause() {
         assert_eq!(reopen(&store).poc_task(&task.id).unwrap(), waited);
     }
 }
+
+/// Vaults that 1.0.0 wrote, each with one task that went through its checks. The checks of
+/// `own-port-*` found only a port from the temporary range on the server's own address, which 1.0.0
+/// reported and later builds do not (`Task::read_as_1_0`). In `own-port-stopped` it listens on
+/// both loopback addresses, which 1.0.0 reported once.
+#[test]
+fn completion_1_0_task_vaults_open_and_keep_appending() {
+    let vaults: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/task-vaults-1.0.json"
+    ))
+    .unwrap();
+    let open = |files| block_on(unlock(MemoryStorage::with_files(files), &Fixed, pass()));
+    for (name, status, verdict) in [
+        ("delivered", Status::Complete, Some(completion::DELIVERED)),
+        ("listed-port-checked-again", Status::Verifying, None),
+        (
+            "own-port-open",
+            Status::Complete,
+            Some(completion::DELIVERED),
+        ),
+        ("own-port-checked-again", Status::Verifying, None),
+        ("own-port-found-twice", Status::Verifying, None),
+        (
+            "own-port-stopped",
+            Status::Abandoned,
+            Some(completion::FINDINGS),
+        ),
+    ] {
+        let files: BTreeMap<_, _> = vaults[name]
+            .iter()
+            .map(|(name, text)| (name.clone(), text.clone().into_bytes()))
+            .collect();
+        let mut store = open(files.clone()).unwrap_or_else(|why| panic!("{name}: {why}"));
+        let task = store.poc.values().next().unwrap().clone();
+        assert_eq!(
+            (task.status, task.verdict.as_deref()),
+            (status, verdict),
+            "{name}"
+        );
+        if name == "own-port-stopped" {
+            assert_eq!(
+                task.findings
+                    .iter()
+                    .map(|finding| finding.detail.as_str())
+                    .collect::<Vec<_>>(),
+                ["Something answers on tcp port 42639 that the declaration does not list"]
+            );
+        }
+        if status == Status::Verifying {
+            let task = measure(&mut store, task, "active", "enabled", "");
+            assert_eq!(task.status, Status::Complete, "{name}");
+            assert_eq!(reopen(&store).poc_task(&task.id).unwrap(), task, "{name}");
+        } else {
+            let again = Change::RetryChecks;
+            assert!(
+                block_on(store.poc_change(&task.id, task.revision, again)).is_err(),
+                "{name}: an ended task takes no change"
+            );
+            assert_eq!(store.storage.files(), files, "{name} unchanged");
+        }
+    }
+    assert_eq!(vaults.len(), 6);
+}
+
+/// Replay compares a recorded command with the text this build makes (`task command association
+/// differs`), so an edit here refuses every vault that holds one. The hashes are those of 1.0.0.
+#[test]
+fn completion_command_texts_are_those_of_1_0() {
+    let service = Service {
+        name: "example".into(),
+        scope: Scope::System,
+        lifecycle: Lifecycle::EnabledSurvivesReboot,
+    };
+    let sign_in = |url: &str| Read::SignIn { url: url.into() }.command();
+    let running = Read::Running {
+        service: service.clone(),
+    }
+    .command();
+    let key = crate::store::ai_keys::MachineKey {
+        name: "name".into(),
+        record_id: "record".into(),
+        application: "Hermes Agent".into(),
+        path: "/path".into(),
+        expires: None,
+    };
+    let texts = [
+        crate::poc::check_batch::command(&[running.clone(), "it's".into()], 0),
+        running,
+        Read::Enabled { service }.command(),
+        Read::Listeners.command(),
+        Read::ControlCenter {
+            hashes: ["a".repeat(64), "b".repeat(64)],
+        }
+        .command(),
+        sign_in("https://example.test/a'b"),
+        sign_in("http://example.onion/"),
+        crate::store::ai_keys::command("/path", 73),
+        crate::poc::key_renewal::remove_command(&key),
+    ];
+    use sha2::Digest;
+    let hashes = texts.map(|text| hex::encode(&sha2::Sha256::digest(text.as_bytes())[..8]));
+    assert_eq!(
+        hashes,
+        [
+            "78e30d5ac5c37487",
+            "2ab98944ea86dc71",
+            "a8a53b728a6198a1",
+            "1f31276b5fff6554",
+            "157a74ed27068bd4",
+            "5ba4038b3a64fee4",
+            "ef8d71cdb11e5670",
+            "0e83ed53c957df50",
+            "9bc91014c59333a4",
+        ]
+    );
+}

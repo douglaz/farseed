@@ -615,6 +615,42 @@ fn finding(result: &mut FieldResult, detail: String) {
     });
 }
 
+fn unlisted(port: u16) -> String {
+    format!("Something answers on tcp port {port} that the declaration does not list")
+}
+
+/// The findings of 1.0.0 that [`judge_with_files`] no longer makes, each once: a port from the
+/// temporary range on the server's own address.
+pub fn dropped_findings(
+    d: &Declaration,
+    plan: &[Read],
+    observations: &[Option<Observation>],
+) -> Vec<Finding> {
+    let mut inbound = result(FieldId::Inbound, delivery::Status::Checked);
+    let sockets = plan.iter().zip(observations).find_map(|pair| match pair {
+        (Read::Listeners, Some(Observation::Sockets(sockets))) => Some(sockets),
+        _ => None,
+    });
+    let mut ports = vec![];
+    if let (Some(sockets), Field::Value(allowed)) = (sockets, &d.listeners.inbound) {
+        for socket in sockets {
+            let own = socket
+                .address
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+            let listed = allowed
+                .iter()
+                .any(|a| a.proto == socket.proto && a.port == socket.port);
+            let again = ports.contains(&socket.port);
+            if socket.proto == Protocol::Tcp && own && socket.temporary() && !listed && !again {
+                ports.push(socket.port);
+                finding(&mut inbound, unlisted(socket.port));
+            }
+        }
+    }
+    inbound.findings
+}
+
 /// Missing observations retain standing findings. Only a complete attempt may clear them.
 pub fn judge(
     d: &Declaration,
@@ -731,13 +767,7 @@ pub fn judge_with_files(
                             continue;
                         }
                         if matching.is_empty() {
-                            finding(
-                                &mut inbound,
-                                format!(
-                                    "Something answers on tcp port {} that the declaration does not list",
-                                    socket.port
-                                ),
-                            );
+                            finding(&mut inbound, unlisted(socket.port));
                         } else if matching.iter().all(|a| a.from == From::None) && !own {
                             finding(
                                 &mut inbound,
