@@ -108,6 +108,11 @@ what an earlier 1.x build wrote.
   because some versions refuse such lines. The limit stated for `twr-ujwk0` in
   `docs/release-notes-1.0.md` remains. A rotation reserves no new key while a line holding the
   current one has a tag naming another key.
+- When the vault locks while a device key is added, rotated or revoked, **Devices** says at that server after
+  the unlock that the change may have been made, until its key list is read. For an added device, every
+  paired server says so. A key line whose tag names another
+  key is shown with the key it holds and has no **Revoke**, and the last sign-in shown is always that of the key
+  on the line.
 - A paid relay address that is typed by hand takes its standard form before it is used: capital
   letters, a missing final slash or `:443` no longer stop a purchase.
 - Device-key steps and the pairing script this release pins take the same lock on `~/.ssh`, so

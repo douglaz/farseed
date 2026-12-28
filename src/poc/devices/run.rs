@@ -144,7 +144,8 @@ fn keys_view(machine: &str, listing: &Listing, this: &PublicKey, label: &str) ->
             "key": held(line),
             "matches": line.matches,
             "this_device": line.matches && line.fingerprint == this.fingerprint(),
-            "last_signin": listing.signins.get(&line.fingerprint),
+            // The server's log names the key that signed in, so never the one a wrong tag claims.
+            "last_signin": held(line).and_then(|key| listing.signins.get(&key)),
         })).collect::<Vec<_>>(),
         "untagged": listing.untagged,
         "untagged_sha256": listing.untagged_sha256,

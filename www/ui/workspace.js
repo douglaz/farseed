@@ -1304,7 +1304,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
           delete card.dataset.shown;
         }
         closeApproval();
-        deviceRequests.clear();
+        id('m12-devices-status').textContent = '';
+        forgetDeviceRequests();
+        if (store.state === 'none') lostEdits.clear();
         deviceViews.clear();
         accessNotes.clear();
         keyCheck = undefined;
@@ -1741,7 +1743,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   function pumpDevices() {
     for (const [request, item] of deviceRequests) {
       if (!item.held || (item.machine ? reading(item.machine) : healthRequests.size)) continue;
-      deviceRequests.set(request, {kind: item.kind, machine: item.machine});
+      deviceRequests.set(request, {kind: item.kind, machine: item.machine, edits: item.edits});
       post?.({devices: {ask: item.held, request}});
     }
   }
@@ -1749,10 +1751,22 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const request = crypto.randomUUID();
     deviceRequests.set(request, {kind: ask.kind, machine: machineName,
       ...(signsIn(ask.kind) && {held: ask}),
+      ...(['rotate', 'revoke'].includes(ask.kind) && {edits: [ask.machine]}),
+      // The worker matches the request again when it runs, so a server paired after the review counts.
+      ...(ask.kind === 'authorize' && {edits: targets().map(server => server.machine)}),
       ...(ask.kind === 'inspect' && {code: ask.code}), ...(ask.kind === 'preview' && {list: ask.list})});
     if (signsIn(ask.kind)) pumpDevices();
     else post?.({devices: {ask, request}});
     return request;
+  }
+  // The servers with a key edit whose answer was lost with the vault's lock or the app's reopening,
+  // until each one's key list is read. Nothing shows them while the vault is locked.
+  const lostEdits = new Set();
+  const lostEdit = 'A device key change was under way when Farseed was locked or reopened, so its result was not seen. It may have been made.';
+  function forgetDeviceRequests() {
+    // One still held here was never sent.
+    for (const item of deviceRequests.values()) if (!item.held) for (const name of item.edits ?? []) lostEdits.add(name);
+    deviceRequests.clear();
   }
   // An edit the server did not confirm is never sent again; the key list read afterwards is shown.
   const unconfirmed = done => `may have been ${done}, but the server did not confirm it, so it was not sent again. Check its devices before you try again`;
@@ -1777,6 +1791,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const name = asked.machine;
     if (asked.kind === 'keys') {
       deviceViews.set(name, data.keys ?? {error: said(data, 'The keys could not be read.'), host_key: data.host_key});
+      if (data.keys) lostEdits.delete(name);
     } else if (asked.kind === 'rotate') {
       accessNotes.set(name, data.error ? ['warn', data.error] : ['ok', data.untagged_left
         ? `The key was rotated. Its new fingerprint is ${data.fingerprint}. Lines without a Farseed tag were left as they were; remove the old key ${data.old_fingerprint} by hand if it is one of them.`
@@ -1834,8 +1849,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     verify.disabled = busy || !navigator.onLine;
     const note = accessNotes.get(machine);
     id('m12-access-state').textContent = busy ? 'Working on this server’s keys…'
-      : note ? note[1] : held ? held : hostKey ? 'This server answered with a different host key, so nothing was sent. If you reinstalled it, re-pair it with a fresh pairing code. There is no button that trusts a new key without one.' : '';
-    id('m12-access-state').dataset.tone = note?.[0] ?? (hostKey || held ? 'warn' : '');
+      : note ? note[1] : held ? held : hostKey ? 'This server answered with a different host key, so nothing was sent. If you reinstalled it, re-pair it with a fresh pairing code. There is no button that trusts a new key without one.' : lostEdits.has(machine) ? `${lostEdit} Show devices in Vault settings before you try again.` : '';
+    id('m12-access-state').dataset.tone = note?.[0] ?? (hostKey || held || lostEdits.has(machine) ? 'warn' : '');
     const rotate = id('m12-rotate');
     rotate.disabled = busy || Boolean(session) || !navigator.onLine || hostKey || Boolean(held);
     rotate.hidden = Boolean(report.restored);
@@ -1915,12 +1930,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       const items = document.createElement('ul');
       items.className = 'tool-status';
       if (hidden) appendText(items, 'li', 'Removed from your list. It is shown here until the removal below is cleared; Show devices reads it and changes nothing.');
+      if (lostEdits.has(name)) appendText(items, 'li', `${lostEdit} Show devices reads what this server holds.`);
       if (view?.error) appendText(items, 'li', view.error);
       for (const line of view?.tagged ?? []) {
         const signin = typeof line.last_signin === 'string' && /^[0-9T:+-]{1,32}$/.test(line.last_signin) ? line.last_signin : 'Not available';
-        const row = appendText(items, 'li', `${line.label}${line.this_device ? ' · This device' : ''} · ${line.fingerprint}${line.matches ? '' : ' · key does not match its tag'} · Last sign-in: ${signin}`);
+        const row = appendText(items, 'li', `${line.label}${line.this_device ? ' · This device' : ''} · ${line.fingerprint}${line.matches ? '' : ` · key does not match its tag: the line holds ${line.key ?? 'a key that is not Ed25519'}. Farseed leaves it; remove it on the server by hand`} · Last sign-in: ${signin}`);
         row.dataset.deviceLabel = line.label;
-        if (!hidden && !line.this_device && line.label !== view.this_label) {
+        if (!hidden && line.matches && !line.this_device && line.label !== view.this_label) {
           const revoke = document.createElement('button');
           revoke.type = 'button';
           revoke.textContent = `Revoke ${line.label}`;
@@ -1928,9 +1944,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
           revoke.disabled = devicesBusy();
           revoke.addEventListener('click', () => {
             if (devicesBusy()) return;
-            // Only this server, and only the keys shown here under the label, named by the key each
-            // line holds: the identity the edit selects by and the result is confirmed by.
-            const fingerprints = view.tagged.filter(shown => shown.label === line.label && shown.key).map(shown => shown.key);
+            // Only this server, and only the keys shown here under the label on lines whose tag names
+            // them, by the key each line holds: what the edit selects by and the result is confirmed by.
+            const fingerprints = view.tagged.filter(shown => shown.label === line.label && shown.matches && shown.key).map(shown => shown.key);
             askDevices({kind: 'revoke', label: line.label, machine: name, fingerprints});
             render();
           });
@@ -2088,7 +2104,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (trial?.status === 'testing') clearTrial();
     const affected = new Set([...pointRequests.values()].map(item => item.machine));
     pointRequests.clear();
-    deviceRequests.clear();
+    forgetDeviceRequests();
     healthRequests.clear();
     t3link.workerChanged();
     keyFor = undefined;

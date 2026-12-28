@@ -1989,6 +1989,57 @@ const scenarios = {
     check(!server('machine-b') && visible(server('machine-a')), 'once settled, the removed server leaves Devices');
   },
 
+  // A line whose tag names another key has no Revoke. A key change whose answer the vault's lock
+  // swallowed is said at its server after the unlock, until that server's key list is read.
+  lostKeyEdit({q, send, base, expect, check, tap, message, posted, pin, relock}) {
+    const report = {...base(), poc_targets: ['machine-a', 'machine-b'].map((machine, i) => ({machine, host: `192.0.2.${i + 1}`, port: 22, user: 'farseed', pin: pin('A')}))};
+    send(report);
+    tap('#m4-vault-options summary');
+    const lost = name => q(`[data-device-server="${name}"]`).textContent.includes('It may have been made');
+    const asked = kind => posted().map(item => (item?.request ?? item)?.devices).filter(item => item?.ask?.kind === kind);
+    const list = unread => {
+      tap('#m12-devices-check');
+      for (const {server_health: read} of posted().map(item => item?.request ?? item).filter(item => item?.server_health && !item.server_health.unit))
+        message({server_health: {request: read.request, generation: '1', machine: read.machine, health: {checked_utc: Math.floor(Date.now() / 1000),
+          state: 'read', load1: 0, cores: 2, mem_total: 2048, mem_available: 1024, disk_total: 1000, disk_available: 500, uptime_secs: 7200, units: [], failed_units: []}}});
+      for (const {ask: {machine}, request} of asked('keys'))
+        message({devices: {kind: 'keys', request, generation: '1', settled: false, ...(machine === unread ? {error: 'The server did not answer.'} : {keys: {machine, untagged: 0, untagged_sha256: 'e'.repeat(64),
+          tagged: [{label: 'phone-b', fingerprint: pin('C'), key: pin('C'), matches: true, this_device: false, last_signin: null},
+            {label: 'phone-b', fingerprint: pin('C'), key: pin('E'), matches: false, this_device: false, last_signin: null}],
+          this_label: 'device-abcdef', this_fingerprint: pin('D'), unsettled: null}})}});
+      posted().splice(0);
+    };
+    list();
+    const rows = [...document.querySelectorAll('[data-device-server="machine-b"] [data-device-label="phone-b"]')];
+    check(rows.length === 2 && rows[0].querySelector('[data-revoke]') && !rows[1].querySelector('[data-revoke]')
+      && rows[1].textContent.includes(`the line holds ${pin('E')}. Farseed leaves it`), 'a line with a wrong tag names its key and has no Revoke');
+    check(!lost('machine-a') && !lost('machine-b'), 'nothing was lost yet');
+    tap('[data-device-server="machine-b"] [data-revoke="phone-b"]');
+    check(asked('revoke').map(({ask}) => ask.fingerprints.join()).join() === pin('C'), 'Revoke names only the key on the line whose tag matches');
+    posted().splice(0);
+    tap('#tau-lock');
+    relock();
+    check(!document.body.innerText.includes('It may have been made'), 'nothing is said while the vault is locked');
+    send(report);
+    expect('home', 'unlocked');
+    check(!lost('machine-a') && lost('machine-b'), 'after the unlock the server says that the change may have been made');
+    list('machine-b');
+    check(lost('machine-b'), 'another server’s list does not settle it');
+    list();
+    check(!lost('machine-b'), 'its own list does');
+    tap('#m12-add-device summary');
+    q('#m12-add-code').value = 'farseed-request';
+    tap('#m12-add-check');
+    message({devices: {kind: 'inspect', request: asked('inspect')[0].request, generation: '1', settled: false,
+      inspect: {label: 'phone-c', servers: [{machine: 'machine-a', fingerprint: pin('F')}]}}});
+    tap('#m12-add-approve');
+    check(asked('authorize').length === 1, 'the reviewed request is sent');
+    tap('#tau-lock');
+    relock();
+    send(report);
+    check(lost('machine-a') && lost('machine-b'), 'a server that was not in the review may have the new key too');
+  },
+
   // The storage warning, the recovery phrase shown again, App Lock and unlock, with no dead end.
   async recovery({typedEntry, q, send, base, expect, check, tap, bundleTask, message, posted, visible, relock, settled, answerPoints, pin}) {
     const report = {...base(), credit: {account: true, can_start: true}, tasks: [bundleTask('machine-a')], seed_backup_completion: 'skipped',
