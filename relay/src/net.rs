@@ -5,9 +5,11 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -190,15 +192,6 @@ pub async fn close(ws: &mut Ws, code: u16) {
     .await;
 }
 
-enum Step {
-    Data,
-    Quiet,
-    End(Option<u16>),
-}
-
-/// After OK: binary frames carry the stream both ways (`WIR-8`). A text frame closes with 1002
-/// and is never forwarded; either end closing ends both. So does `idle` without any data crossing,
-/// whether both ends went quiet or one stopped reading.
 /// What crossed a bridge, for the relay's audit line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bridged {
@@ -208,51 +201,103 @@ pub struct Bridged {
     pub to_socket: u64,
 }
 
+/// After OK: binary frames carry the stream both ways (`WIR-8`). A text frame closes with 1002
+/// and is never forwarded; either end closing ends both. So does `idle` without any data crossing,
+/// whether both ends went quiet or one stopped reading. Each direction is copied on its own: on a
+/// reverse route two bridges share a pipe, and one that waited to write without reading could
+/// leave both waiting. When one direction ends, the other finishes the frame it is writing.
 pub async fn bridge(
-    mut ws: Ws,
-    mut upstream: impl AsyncRead + AsyncWrite + Unpin,
+    ws: Ws,
+    upstream: impl AsyncRead + AsyncWrite + Unpin,
     idle: Duration,
 ) -> Bridged {
-    let mut buffer = vec![0u8; 16 * 1024];
-    let mut active = Instant::now();
     let mut bridged = Bridged::default();
-    let code = loop {
-        let step = async {
-            tokio::select! {
-                frame = ws.next() => match frame {
-                    Some(Ok(Message::Binary(bytes))) => match upstream.write_all(&bytes).await {
-                        Ok(()) => {
-                            bridged.from_socket += bytes.len() as u64;
-                            Step::Data
-                        }
-                        Err(_) => Step::End(Some(1000)),
-                    },
-                    Some(Ok(Message::Text(_))) => Step::End(Some(1002)),
-                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => Step::Quiet,
-                    Some(Ok(Message::Close(_))) | None => Step::End(None),
-                    Some(Err(_)) => Step::End(Some(1009)),
-                },
-                read = upstream.read(&mut buffer) => match read {
-                    Ok(n) if n > 0 => match ws.send(Message::binary(buffer[..n].to_vec())).await {
-                        Ok(()) => {
-                            bridged.to_socket += n as u64;
-                            Step::Data
-                        }
-                        Err(_) => Step::End(None),
-                    },
-                    _ => Step::End(Some(1000)),
-                },
-            }
-        };
-        match tokio::time::timeout_at(active + idle, step).await {
-            Ok(Step::Data) => active = Instant::now(),
-            Ok(Step::Quiet) => {}
-            Ok(Step::End(code)) => break code,
-            Err(_) => break Some(1000),
+    let Bridged {
+        from_socket,
+        to_socket,
+    } = &mut bridged;
+    let (mut sink, mut frames) = ws.split();
+    let (mut read, mut write) = tokio::io::split(upstream);
+    let started = Instant::now();
+    let active = AtomicU64::new(0);
+    let crossed = || active.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+    let (over, _) = watch::channel(false);
+    let ended = || {
+        let mut over = over.subscribe();
+        async move {
+            let _ = over.wait_for(|over| *over).await;
         }
     };
-    drop(upstream);
-    if let Some(code) = code {
+    // `None` from a direction: the other one ended first and has the close code.
+    let inward = async {
+        let ended = ended();
+        tokio::pin!(ended);
+        let code = loop {
+            let frame = tokio::select! {
+                biased;
+                () = &mut ended => return None,
+                frame = frames.next() => frame,
+            };
+            match frame {
+                Some(Ok(Message::Binary(bytes))) => {
+                    if write.write_all(&bytes).await.is_err() {
+                        break Some(1000);
+                    }
+                    *from_socket += bytes.len() as u64;
+                    crossed();
+                }
+                Some(Ok(Message::Text(_))) => break Some(1002),
+                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                Some(Ok(Message::Close(_))) | None => break None,
+                Some(Err(_)) => break Some(1009),
+            }
+        };
+        (!over.send_replace(true)).then_some(code)
+    };
+    let outward = async {
+        let ended = ended();
+        tokio::pin!(ended);
+        let mut buffer = vec![0u8; 16 * 1024];
+        let code = loop {
+            let read = tokio::select! {
+                biased;
+                () = &mut ended => return None,
+                read = read.read(&mut buffer) => read,
+            };
+            match read {
+                Ok(n) if n > 0 => {
+                    let frame = Message::binary(buffer[..n].to_vec());
+                    if sink.send(frame).await.is_err() {
+                        break None;
+                    }
+                    *to_socket += n as u64;
+                    crossed();
+                }
+                _ => break Some(1000),
+            }
+        };
+        (!over.send_replace(true)).then_some(code)
+    };
+    let quiet = async {
+        loop {
+            let last = Duration::from_millis(active.load(Ordering::Relaxed));
+            let end = started + last + idle;
+            if Instant::now() >= end {
+                break;
+            }
+            tokio::time::sleep_until(end).await;
+        }
+    };
+    let code = tokio::select! {
+        (inward, outward) = async { tokio::join!(inward, outward) } => {
+            inward.or(outward).flatten()
+        }
+        () = quiet => Some(1000),
+    };
+    drop((read, write));
+    if let Some(code) = code
+        && let Ok(mut ws) = sink.reunite(frames)
+    {
         close(&mut ws, code).await;
     }
     bridged
@@ -281,6 +326,87 @@ mod tests {
         let found = system_bundle(&["/nonexistent/a.pem", second.to_str().unwrap()]).unwrap();
         assert_eq!(found, second);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The peer ends its own direction while a frame waits for it to read on.
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_is_finished_after_the_other_direction_ended() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (a, b) = tokio::io::duplex(256 * 1024);
+        let (a, b): (Box<dyn Io>, Box<dyn Io>) = (Box::new(a), Box::new(b));
+        let relay = WebSocketStream::from_raw_socket(a, Role::Server, Some(ws_config())).await;
+        let mut browser =
+            WebSocketStream::from_raw_socket(b, Role::Client, Some(ws_config())).await;
+        let (near, mut peer) = tokio::io::duplex(1024);
+        // What the peer sends ends after a second; what it reads stays open.
+        let (end, ending) = tokio::io::duplex(1);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            drop(end);
+        });
+        let upstream = tokio::io::join(ending, near);
+        let bridged = tokio::spawn(bridge(relay, upstream, Duration::from_secs(600)));
+        browser
+            .send(Message::binary(vec![7u8; 16 * 1024]))
+            .await
+            .unwrap();
+        // Neither of these is taken up any more, and the close code stays that of the first end.
+        browser.send(Message::binary(vec![8u8])).await.unwrap();
+        browser.send(Message::text("late")).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let mut got = vec![0u8; 16 * 1024];
+        peer.read_exact(&mut got).await.unwrap();
+        let Some(Ok(Message::Close(Some(frame)))) = browser.next().await else {
+            panic!("the relay closes");
+        };
+        assert_eq!(frame.code, CloseCode::Normal);
+        drop(browser);
+        assert_eq!(bridged.await.unwrap().from_socket, 16 * 1024);
+    }
+
+    /// A reverse route joins two bridges through a pipe, as `server.rs` does. Both peers read all
+    /// the time and send at once.
+    #[tokio::test(start_paused = true)]
+    async fn both_directions_of_a_reverse_route_move_at_once() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        const EACH_WAY: usize = 1024 * 1024;
+        async fn pair() -> (Ws, Ws) {
+            let (a, b) = tokio::io::duplex(256 * 1024);
+            let (a, b): (Box<dyn Io>, Box<dyn Io>) = (Box::new(a), Box::new(b));
+            (
+                WebSocketStream::from_raw_socket(a, Role::Server, Some(ws_config())).await,
+                WebSocketStream::from_raw_socket(b, Role::Client, Some(ws_config())).await,
+            )
+        }
+        async fn peer(ws: Ws) -> usize {
+            let (mut sink, mut frames) = ws.split();
+            let send = async {
+                for _ in 0..EACH_WAY / (16 * 1024) {
+                    sink.send(Message::binary(vec![7u8; 16 * 1024]))
+                        .await
+                        .unwrap();
+                }
+            };
+            let receive = async {
+                let mut got = 0;
+                while got < EACH_WAY
+                    && let Some(Ok(Message::Binary(bytes))) = frames.next().await
+                {
+                    got += bytes.len();
+                }
+                got
+            };
+            tokio::join!(send, receive).1
+        }
+        let (browser_side, browser) = pair().await;
+        let (agent_side, agent) = pair().await;
+        let (near, far) = tokio::io::duplex(FRAME_LIMIT);
+        let idle = Duration::from_secs(600);
+        tokio::spawn(bridge(browser_side, near, idle));
+        tokio::spawn(bridge(agent_side, far, idle));
+        let both = async { tokio::join!(peer(browser), peer(agent)) };
+        let moved = tokio::time::timeout(Duration::from_secs(300), both).await;
+        assert_eq!(moved, Ok((EACH_WAY, EACH_WAY)));
     }
 
     #[test]
