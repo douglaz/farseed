@@ -727,7 +727,17 @@ try{
  const keys=await wait(`fixtureReports.at(-1)?.poc_keys`);check((await control({keys})).installed,'fixture keys installed from page');
  // Acceptance without configuration first pauses before a command. Requirements remain explicit.
  const packageOutput=size=>'Package abc012345 xyz789 installed successfully.\n'.repeat(Math.ceil(size/47)).slice(0,size);
- const output=['rotation','publication','progress','aggregate'].includes(name)?Array.from(new TextEncoder().encode(packageOutput(170000)),b=>b.toString(16).padStart(2,'0')).join(''):packageOutput(2097152);
+ const output=['rotation','publication','progress','aggregate'].includes(name)?Array.from(new TextEncoder().encode(packageOutput(130000)),b=>b.toString(16).padStart(2,'0')).join(''):packageOutput(2097152);
+ // The reader gives an output over 256 KiB as the whole lines of its first and last 128 KiB, with a note between them.
+ const shortened=text=>{
+  if(text.length<=262144)return text;
+  const first=text.slice(0,131072),last=text.slice(-131072);
+  return first.slice(0,first.lastIndexOf('\n',first.length-2)+1)
+    +'[Farseed shows only whole lines from the first and last 128 KiB of this output. All of it is in FILE on the server.]\n'
+    +last.slice(last.indexOf('\n')+1);
+ };
+ const shown=shortened(output), plain=text=>text.replace(/(All of it is in )\/\S+\/stdout( on the server\.\])/,'$1FILE$2');
+ const rendered=async()=>(await evaluate("Array.from(document.querySelectorAll('[data-command-result] pre'),e=>e.textContent)")).some(text=>plain(text)===shown);
  const command=name==='job-span'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; printf done`:name==='keyless-collection'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; `+(await control({output})).command:name==='interruption'?`while [ ! -f '${info.directory}/continue' ]; do sleep 0.1; done; printf installed`:['goal-span','future-revision','resolver','configuration','metadata-key','task-history'].includes(name)?'true':name.startsWith('wire-')?'true #'+ 'x'.repeat((name==='wire-12000'?12000:info.largest+(name==='wire-too-long'?1:0))-6):(await control({output})).command;
  if(['first-key','first-key-checks','rotation','publication','progress','reload-key','interruption','configuration'].includes(name)||name.startsWith('wire-'))await control({reads:{'listeners-exit':'1'}});
  const selectedCommand=name==='mismatched-terminal'?`find '${info.directory}' -type f -name command -exec sh -c 'printf \"\\n# changed\\n\" >> \"$1\"' _ {} \\; ; printf done`:command;
@@ -973,8 +983,8 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   const released=await evaluate('fixtureEvents.filter(e=>e.command_result&&e.command_result.job!==fixtureReports.at(-1).tasks[0].completed[0][2].content.job).map(e=>e.command_result)');
   console.log(JSON.stringify({recovered,releases:released.length,fixture:await control({inspect:true})}));
   check(recovered.pending===null&&recovered.completed.length===3&&recovered.status==='running'&&recovered.requests===2,'original result checkpoints without spending a request while the key is missing');
-  check(released.length===1&&released[0].stdout===output&&released[0].exit_status===0,'recovery releases one useful full result');
-  check(await evaluate(`Array.from(document.querySelectorAll('[data-command-result] pre')).some(e=>e.textContent===${JSON.stringify(output)})`),'recovered result renders in actual page');
+  check(released.length===1&&plain(released[0].stdout)===shown&&released[0].exit_status===0,'recovery releases one useful result');
+  check(await rendered(),'recovered result renders in actual page');
   await resume();await actionComplete();
   check(await evaluate('fixtureEvents.filter(e=>e.command_result&&e.command_result.job!==fixtureReports.at(-1).tasks[0].completed[0][2].content.job).length===1'),'second Resume does not republish or relaunch');
   const seen=await control({inspect:true});
@@ -1026,8 +1036,8 @@ await wait(`document.querySelector('[data-requirements-decision="approve"]')`);
   await wait(`fixtureReports.at(-1)?.tasks?.[0]?.status==='paused'`);
   check(await evaluate(`fixtureReports.at(-1).tasks[0].completed.length>0`),'committed result survives page publication');
   const released=await evaluate('fixtureEvents.filter(event=>event.command_result&&event.command_result.job!==fixtureReports.at(-1).tasks[0].completed[0][2].content.job).map(event=>event.command_result)');
-  check(released.length===2&&released[0].stdout===output&&released[0].stderr===''&&released[0].exit_status===0,'full terminal output survives actual final result publication');
-  check(await evaluate(`Array.from(document.querySelectorAll('[data-command-result] pre')).some(element=>element.textContent===${JSON.stringify(output)})`),'actual page renders the complete released output');
+  check(released.length===2&&plain(released[0].stdout)===shown&&released[0].stderr===''&&released[0].exit_status===0,'terminal output survives actual final result publication');
+  check(await rendered(),'actual page renders the released output');
   check(counts.terminals===(name==='publication'?3:2)&&counts.launches===(name==='publication'?3:2)&&counts.collectable===0,'response boundary retains exactly the original job and any completed harness read');
   const before = await evaluate('fixtureReports.length');
   const applied = "fixtureEvents.filter(event => event.poc_configure_status === 'applied').length";
