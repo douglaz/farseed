@@ -62,23 +62,13 @@ fn a_health_session_needs_no_inference_approval_and_allocates_nothing() {
     let records = store.next;
     let session = open(&mut store, "machine-a");
 
-    // One record, written before anything is sent, and it names no endpoint or approval.
-    assert_eq!(store.next, records + 1);
-    let record = serde_json::to_string(&Record::Open {
-        session: session.identity.clone(),
-        bound: BoundMachine {
-            machine: "machine-a".into(),
-            identity: store.dispatch.approved_entries["machine-a"]
-                .approved
-                .identity
-                .clone(),
-        },
-        plan: Plan::Reads {
-            reads: vec![Read::Vitals],
-        },
-    })
-    .unwrap();
-    assert!(!record.contains("inference"), "{record}");
+    // A page left open reads every minute: the journal does not grow with it.
+    assert_eq!(store.next, records);
+    store.probe_close(&session.identity);
+    let earlier = session.identity.clone();
+    let session = open(&mut store, "machine-a");
+    assert_ne!(session.identity, earlier);
+    assert_eq!(store.next, records);
     assert_eq!(store.allocation().export(), allocation);
     assert!(store.exposure_ledger.is_empty());
     assert!(store.sessions.is_empty());
@@ -210,27 +200,32 @@ fn a_reopened_store_has_no_open_health_session() {
     let mut store = paired(&["machine-a"]);
     let session = open(&mut store, "machine-a");
     let mut reopened = reopen(&store).unwrap();
-    assert_eq!(reopened.utility_sessions_opened(), 1);
+    assert_eq!(reopened.utility_sessions_opened(), 0);
     assert!(reopened.live_probe_session(&session.identity).is_err());
     assert!(reopened.sessions.is_empty());
     open(&mut reopened, "machine-a");
 
-    // A record for a machine this store never approved stops replay.
     let identity = store.dispatch.approved_entries["machine-a"]
         .approved
         .identity
         .clone();
-    block_on(store.commit(&Event::Utility(Record::Open {
-        session: "probe-forged".into(),
-        bound: BoundMachine {
-            machine: "machine-z".into(),
-            identity,
-        },
-        plan: Plan::Reads {
-            reads: vec![Read::Vitals],
-        },
-    })))
-    .unwrap();
+    let record = |machine: &str| {
+        Event::Utility(Record::Open {
+            session: "probe-7".into(),
+            bound: BoundMachine {
+                machine: machine.into(),
+                identity: identity.clone(),
+            },
+            plan: Plan::Reads {
+                reads: vec![Read::Vitals],
+            },
+        })
+    };
+    // Version 1.0.0 recorded its reads, and its vaults still open.
+    block_on(store.commit(&record("machine-a"))).unwrap();
+    assert_eq!(reopen(&store).unwrap().utility_sessions_opened(), 1);
+    // A record for a machine this store never approved stops replay.
+    block_on(store.commit(&record("machine-z"))).unwrap();
     assert!(
         reopen(&store)
             .err()
@@ -397,7 +392,9 @@ fn a_goal_waits_for_a_step_and_a_step_for_a_goal() {
         (Connect::Disconnect, true),
     ] {
         let mut store = paired(&["machine-a"]);
+        let records = store.next;
         block_on(store.connect_open("machine-a", step)).unwrap();
+        assert_eq!(store.next, records + 1, "{step:?} is recorded first");
         let bound = block_on(store.poc_bind("machine-a"));
         assert_eq!(bound.is_err(), holds, "{step:?}: {bound:?}");
         if let Err(why) = bound {
@@ -430,7 +427,9 @@ fn an_interrupted_step_is_collected_and_never_sent_again_blindly() {
     assert!(block_on(store.poc_bind("machine-a")).is_err());
 
     // Only the job's own record is read back, by the job name the launch carried.
+    let records = store.next;
     let collecting = block_on(store.step_collect_open("machine-a")).unwrap();
+    assert_eq!(store.next, records + 1, "it can cancel a launch");
     let session = store.live_probe_session(&collecting).unwrap();
     let collect = store.probe_command(&session, 0).unwrap();
     let job = &launch[launch.find("/var/lib/tau-web/jobs/").unwrap() + 22..][..48];
@@ -687,7 +686,7 @@ fn a_listing_that_changes_nothing_is_not_written_again() {
         }),
     ))
     .unwrap();
-    assert_eq!(store.next, records + 2);
+    assert_eq!(store.next, records + 1);
     assert!(
         store
             .rollback_step("machine-a", &name(1), vec![hermes()], 1_800_000_100, [7; 4])
@@ -696,6 +695,20 @@ fn a_listing_that_changes_nothing_is_not_written_again() {
     assert_eq!(
         reopen(&store).unwrap().points_view("machine-a")["points"],
         json!([])
+    );
+
+    // The page asks again after a failure. The first one is recorded, the next ones are not.
+    let records = store.next;
+    for _ in 0..3 {
+        let listed = block_on(store.step_open("machine-a", Step::List)).unwrap();
+        let why = "a manifest is not readable".into();
+        block_on(store.step_close(&listed, done(Outcome::Failed { why }))).unwrap();
+        assert_eq!(store.next, records + 1);
+        assert_eq!(store.points_view("machine-a")["relist"], true);
+    }
+    assert_eq!(
+        reopen(&store).unwrap().points_view("machine-a")["relist"],
+        true
     );
 }
 

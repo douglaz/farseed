@@ -32,6 +32,8 @@ what an earlier 1.x build wrote.
 - The Control center installs on a new NixOS server. Such a server has no `git`, which stopped the setup at
   its second step, and flakes are off, which the third step needs. The setup now asks for 13 GiB of free
   disk space, 1 GiB more than before (`docs/install.md`).
+- Health readings no longer make the vault grow. A server page left open wrote a record to the vault's
+  journal at every reading, once a minute, and every record is read at each unlock.
 - A command that prints a lot no longer keeps a server from further work. Farseed reads an output of up
   to 256 KiB whole; of a longer one it shows the first and last lines and says where the whole output is
   on the server. Before, a very large output could exhaust the memory of the page, and of a small

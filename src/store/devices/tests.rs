@@ -253,7 +253,9 @@ fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore()
         label: label.clone(),
         key: new.clone(),
     };
+    let records = store.next;
     let session = block_on(store.access_open("machine-a", back.clone(), true)).unwrap();
+    assert_eq!(store.next, records + 1, "recorded before it is sent");
     assert_eq!(signs_with(&store, &session), old);
     let live = store.live_probe_session(&session).unwrap();
     assert_eq!(
@@ -266,7 +268,9 @@ fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore()
         label: label.clone(),
         fingerprint: Some(old.fingerprint()),
     };
+    let records = store.next;
     let session = block_on(store.access_open("machine-a", remove.clone(), false)).unwrap();
+    assert_eq!(store.next, records + 1, "recorded before it is sent");
     let live = store.live_probe_session(&session).unwrap();
     assert_eq!(
         store.probe_command(&live, 0).unwrap(),

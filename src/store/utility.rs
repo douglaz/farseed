@@ -1,6 +1,7 @@
 //! Sessions that run only fixed steps on one saved machine. No goal, no approval of an
 //! inference endpoint, no credit: what such a session may send is a typed plan recorded before
-//! anything leaves, and its commands are written here from that plan alone.
+//! anything leaves if it may change the machine, and its commands are written here from that
+//! plan alone.
 use super::*;
 use crate::poc::completion::{Observation, Read, UnitState};
 use crate::poc::restore_points::{
@@ -40,10 +41,26 @@ pub enum Plan {
     },
 }
 
+impl Plan {
+    /// Whether the session leaves the server exactly as it is. An open server page reads every
+    /// minute, so such a session is not recorded: the journal would grow with time, not with use.
+    /// Reading back a job can cancel its launch, and any look at T3 Code's connection can remove
+    /// the output of a finished link.
+    fn only_reads(&self) -> bool {
+        match self {
+            Plan::Reads { .. } => true,
+            Plan::Step { job, .. } => job.is_none(),
+            Plan::Access { step, .. } => matches!(step, crate::poc::devices::Access::Read),
+            Plan::Collect { .. } | Plan::Connect { .. } => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Record {
-    /// Appended before the session's first byte leaves.
+    /// Appended before the first byte of a session that may change the server leaves. Earlier
+    /// versions also recorded the sessions that only read.
     Open {
         session: String,
         bound: BoundMachine,
@@ -275,8 +292,8 @@ impl<S: Storage> Store<S> {
         self.utility_open(machine, Plan::Connect { step }).await
     }
 
-    /// Admits one closed session on a saved machine and records its plan before anything is
-    /// sent. One unended session per machine: a goal session or another utility session
+    /// Admits one closed session on a saved machine and records a plan that may change it before
+    /// anything is sent. One unended session per machine: a goal session or another utility session
     /// refuses it.
     pub(super) async fn utility_open_access(
         &mut self,
@@ -320,16 +337,21 @@ impl<S: Storage> Store<S> {
             .ok_or("seed unavailable")?
             .ssh_client_key(signing.derivation_version, signing.index)
             .map_err(|_| "client key derivation refused")?;
-        let session = format!("probe-{}", self.next);
-        self.commit(&Event::Utility(Record::Open {
-            session: session.clone(),
-            bound: BoundMachine {
-                machine: machine.into(),
-                identity,
-            },
-            plan: plan.clone(),
-        }))
-        .await?;
+        // The count keeps the names of unrecorded sessions apart.
+        let session = format!("probe-{}-{}", self.next, self.utility.opened);
+        if !plan.only_reads() {
+            self.commit(&Event::Utility(Record::Open {
+                session: session.clone(),
+                bound: BoundMachine {
+                    machine: machine.into(),
+                    identity,
+                },
+                plan: plan.clone(),
+            }))
+            .await?;
+        } else if let Some(why) = &self.failed {
+            return Err(crate::poc::wait::EARLIER_APPEND.render(0, "", why));
+        }
         self.utility.opened += 1;
         self.utility.live.insert(
             machine.into(),
@@ -642,7 +664,7 @@ impl<S: Storage> Store<S> {
     }
 
     /// Records what a step did and ends its session. A listing that changes nothing the vault
-    /// knows is not written again.
+    /// knows is not written again, and neither is one more failure to list.
     pub async fn step_close(&mut self, session: &str, result: Settled) -> Result<(), String> {
         let live = self.live_utility(session).ok_or(NOT_LIVE)?;
         let machine = live.session.bound_set[0].clone();
@@ -661,8 +683,10 @@ impl<S: Storage> Store<S> {
             return Err("a listing has only its own outcome".into());
         }
         let known = listing
-            && !points.relist
-            && matches!(&result, Settled::Done { outcome } if outcome.listing().is_some() && outcome.listing() == points.listing.as_ref());
+            && matches!(&result, Settled::Done { outcome } if match outcome.as_ref() {
+                Outcome::Failed { .. } => points.relist,
+                other => !points.relist && other.listing().is_some() && other.listing() == points.listing.as_ref(),
+            });
         if !known {
             self.commit(&Event::Utility(Record::Close {
                 session: opened,
