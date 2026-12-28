@@ -45,10 +45,30 @@ fn octal(bytes: &[u8]) -> String {
 /// The same text is sent by both browser builds. Existing job records are never changed;
 /// the parent jobs directory is restricted to mode 0700.
 pub fn launch(id: &str, machine: &str, command: &[u8]) -> String {
-    launch_input(id, machine, command, false, false)
+    launch_input(id, machine, command, false, false, READ)
 }
 
-fn launch_input(id: &str, machine: &str, command: &[u8], input: bool, fenced: bool) -> String {
+const READ: &str = include_str!("jobs/read.sh");
+
+/// The reader in the launches of 1.0.0, which gave every output whole.
+fn read_1_0() -> String {
+    let (before, rest) = READ
+        .split_once("# An output over")
+        .expect("the reader shortens an output");
+    let (_, after) = rest
+        .split_once("# Count exact bytes")
+        .expect("the reader's output function ends");
+    format!("{before}# Count exact bytes{after}").replace("$(output ", "$(bytes ")
+}
+
+fn launch_input(
+    id: &str,
+    machine: &str,
+    command: &[u8],
+    input: bool,
+    fenced: bool,
+    read: &str,
+) -> String {
     assert!(valid_id(id));
     // Async shells can reset fd 0 to /dev/null. Carry SSH stdin on fd 3 through
     // the detached wrappers and restore it only in the command child.
@@ -80,17 +100,14 @@ fn launch_input(id: &str, machine: &str, command: &[u8], input: bool, fenced: bo
         "# tau-web job launch {id}\numask 077\nmkdir -p {DIRECTORY} || exit 1\nchmod 700 {DIRECTORY} || exit 1\nd={DIRECTORY}/{id}\nmkdir \"$d\" || {{ printf '%s\\n' \"refusing existing or unavailable job directory: $d\" >&2; exit 1; }}\nprintf '%b' '{}' > \"$d/command\" || exit 1\nprintf '%b' '{}' > \"$d/machine\" || exit 1\ncat {BOOT_ID} > \"$d/boot\" || exit 1\n: > \"$d/stdout\"\n: > \"$d/stderr\"\n{attach_input}setsid sh -c {runner} sh \"$d\" </dev/null >/dev/null 2> \"$d/runner-stderr\" &\nlauncher=$!\n{release_input}startup_passes=0\nwhile [ ! -f \"$d/ready\" ]; do\n    kill -0 \"$launcher\" 2>/dev/null || {{ [ -f \"$d/ready\" ] && break; cat \"$d/runner-stderr\" >&2; exit 1; }}\n    startup_passes=$((startup_passes + 1))\n    [ \"$startup_passes\" -lt 3000 ] || exit 1\n    # GNU coreutils (Arch) and busybox (Alpine) accept fractional sleep.\n    sleep 0.05\ndone\nwait_job=true\n{}",
         octal(command),
         octal(machine.as_bytes()),
-        include_str!("jobs/read.sh")
+        read
     )
 }
 
 /// A read only: neither launch text nor the command bytes are in a collection exec.
 pub fn collect(id: &str) -> String {
     assert!(valid_id(id));
-    format!(
-        "# tau-web job read {id}\nd={DIRECTORY}/{id}\nwait_job=true\n{}",
-        include_str!("jobs/read.sh")
-    )
+    format!("# tau-web job read {id}\nd={DIRECTORY}/{id}\nwait_job=true\n{READ}")
 }
 
 /// The immutable machine record selects the privilege route for launch and every read.
@@ -136,11 +153,36 @@ pub fn launch_with_input(
     elevation: Elevation,
     input: bool,
 ) -> String {
-    elevated(launch_input(id, machine, command, input, false), elevation)
+    elevated(
+        launch_input(id, machine, command, input, false, READ),
+        elevation,
+    )
+}
+
+/// Either text of a launch: this build's, or the one of 1.0.0.
+#[cfg(test)]
+pub type LaunchText = fn(&str, &str, &[u8], Elevation, bool) -> String;
+
+/// The same launch as a build before the shortened output prepared it. One that was saved and not
+/// sent yet goes out with the bytes that were saved.
+pub fn launch_with_input_1_0(
+    id: &str,
+    machine: &str,
+    command: &[u8],
+    elevation: Elevation,
+    input: bool,
+) -> String {
+    elevated(
+        launch_input(id, machine, command, input, false, &read_1_0()),
+        elevation,
+    )
 }
 
 pub fn launch_fixed(id: &str, machine: &str, command: &[u8], elevation: Elevation) -> String {
-    elevated(launch_input(id, machine, command, false, true), elevation)
+    elevated(
+        launch_input(id, machine, command, false, true, READ),
+        elevation,
+    )
 }
 
 pub fn collect_fixed(id: &str, elevation: Elevation) -> String {
@@ -226,10 +268,15 @@ pub fn launch_reconciles(
     job: &str,
     entry: &crate::harness::Entry,
     elevation: Elevation,
+    input: bool,
     sent: &[u8],
 ) -> bool {
     valid_id(job)
-        && launch_with_elevation(job, &entry.machine, &entry.command, elevation).as_bytes() == sent
+        && [launch_with_input, launch_with_input_1_0]
+            .iter()
+            .any(|launch| {
+                launch(job, &entry.machine, &entry.command, elevation, input).as_bytes() == sent
+            })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -409,7 +456,20 @@ pub struct ReadDelivery {
 
 pub const WRAPPER_STDERR_LIMIT: usize = 2048;
 
+/// Two shortened outputs and the longest command, as hex, stay under half of this.
+pub const RECORD_LIMIT: usize = 4 * 1024 * 1024;
+
 impl ReadDelivery {
+    /// The reader shortens what it sends. Only a launch of an earlier build, or a server that sends
+    /// something else, gets past the limit; the next read of that job is a short one.
+    pub fn data(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if self.stdout.len() + bytes.len() > RECORD_LIMIT {
+            return Err("job read returned more than a job record can hold".into());
+        }
+        self.stdout.extend_from_slice(bytes);
+        Ok(())
+    }
+
     pub fn extended_data(&mut self, bytes: &[u8]) {
         let remaining = WRAPPER_STDERR_LIMIT.saturating_sub(self.stderr.len());
         self.stderr_capped |= bytes.len() > remaining;
@@ -655,6 +715,94 @@ mod tests {
             );
             fs::remove_dir_all(&root).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_large_output_comes_as_its_first_and_last_whole_lines() {
+        use std::{fs, process::Command};
+        const NOTE: &str = "[Farseed shows only whole lines from the first and last 128 KiB";
+
+        let root = std::env::temp_dir().join(format!("farseed-output-{}", std::process::id()));
+        let id = "e".repeat(48);
+        let command = b"i=0; while [ $i -lt 50000 ]; do echo \"line $i\"; i=$((i+1)); done; \
+            head -c 300000 /dev/zero | tr '\\0' x >&2; exit 3";
+        let run = |script: String| {
+            let output = Command::new("sh")
+                .args(["-c", &script.replace(DIRECTORY, root.to_str().unwrap())])
+                .output()
+                .unwrap();
+            assert!(output.stdout.len() < RECORD_LIMIT / 2);
+            serde_json::from_slice::<Record>(&output.stdout).unwrap()
+        };
+        let launched = run(launch(&id, "fixture", command));
+        assert_eq!(launched, run(collect(&id)));
+        assert_eq!(launched.exit_status(), Some(3));
+        let Record::Present { stdout, stderr, .. } = launched else {
+            panic!("the job ended");
+        };
+        let text = |hex: &str| String::from_utf8(hex::decode(hex).unwrap()).unwrap();
+        let whole = fs::read_to_string(root.join(&id).join("stdout")).unwrap();
+        let lines: Vec<String> = text(&stdout).lines().map(Into::into).collect();
+        let note = lines
+            .iter()
+            .position(|line| line.starts_with(NOTE))
+            .unwrap();
+        let first: String = lines[..note]
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let last: String = lines[note + 1..]
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(whole.starts_with(&first) && whole.ends_with(&last));
+        assert!(
+            (130_000..=131_072).contains(&first.len()),
+            "{}",
+            first.len()
+        );
+        assert!((130_000..=131_072).contains(&last.len()), "{}", last.len());
+        // One line has no place to cut it at, so nothing of it is shown.
+        let stderr = text(&stderr);
+        assert!(stderr.starts_with(NOTE), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_output_that_cannot_be_read_is_refused_and_never_empty() {
+        let file = std::env::temp_dir().join(format!("farseed-unread-{}", std::process::id()));
+        let start = READ.find("fail() {").unwrap();
+        let end = READ.find("# Count exact bytes").unwrap();
+        for lines in [2, 200_000] {
+            std::fs::write(&file, "x\n".repeat(lines)).unwrap();
+            let run = |stand_in: &str| {
+                let script = format!("{}\n{stand_in}\noutput \"$1\"", &READ[start..end]);
+                std::process::Command::new("sh")
+                    .args(["-c", &script, "sh"])
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+            };
+            assert!(run("").status.success());
+            for command in ["head", "tail", "sed", "od", "tr"] {
+                let output = run(&format!("{command}() {{ return 1; }}"));
+                let needed = lines > 2 || !["tail", "sed"].contains(&command);
+                assert_eq!(!output.status.success(), needed, "{command}, {lines} lines");
+                assert_eq!(output.stdout.is_empty(), needed, "{command}, {lines} lines");
+            }
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_job_read_stops_at_the_record_limit() {
+        let mut delivery = ReadDelivery::default();
+        delivery.data(&vec![b' '; RECORD_LIMIT]).unwrap();
+        assert!(delivery.data(b"x").is_err());
+        assert_eq!(delivery.stdout.len(), RECORD_LIMIT);
     }
 
     pub fn record() -> Record {

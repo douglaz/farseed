@@ -133,6 +133,59 @@ fn poc_prepared_missing_reserves_one_resend_after_reopen() {
 }
 
 #[test]
+fn a_launch_saved_by_an_earlier_build_goes_out_with_its_saved_bytes() {
+    let texts: [crate::jobs::LaunchText; 2] = [
+        crate::jobs::launch_with_input,
+        crate::jobs::launch_with_input_1_0,
+    ];
+    for (saved, known) in [
+        (Some(texts[0]), true),
+        (Some(texts[1]), true),
+        (None, false),
+    ] {
+        let (mut store, task, attempt) = prepared();
+        let command = hex::decode(&store.dispatch.calls[&attempt.call].intent.command).unwrap();
+        let target = store.poc_target(&task.machine).unwrap().clone();
+        let wrapper = saved.map_or("another text".into(), |text| {
+            text(
+                &attempt.job,
+                &task.machine,
+                &command,
+                target.elevation,
+                false,
+            )
+        });
+        let fence = store.dispatch.launches.get_mut(&attempt.call).unwrap();
+        fence.prepared.wrapper_sha256 = hex::encode(Sha256::digest(wrapper.as_bytes()));
+        store
+            .dispatch
+            .calls
+            .get_mut(&attempt.call)
+            .unwrap()
+            .intent
+            .approval = Some(Approval::HarnessPin {
+            machine: task.machine.clone(),
+            fingerprint: target.pin.clone(),
+        });
+        evidence(&mut store, &task, crate::jobs::Record::Missing);
+        let session = store.poc_authority(&task.id, &task.start_session).unwrap();
+        let resent = block_on(store.poc_resend(
+            &binding(&task, &task.start_session),
+            &session,
+            attempt.call,
+            &attempt.job,
+            target.elevation,
+            &target.pin,
+        ));
+        if known {
+            assert_eq!(resent.unwrap().unwrap().wrapper, wrapper.into_bytes());
+        } else {
+            assert!(resent.is_err_and(|why| why.to_string().contains("launch bytes differ")));
+        }
+    }
+}
+
+#[test]
 fn poc_resend_requires_committed_missing_and_no_other_evidence() {
     let (mut store, task, attempt) = prepared();
     refused(

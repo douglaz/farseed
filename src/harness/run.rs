@@ -623,20 +623,7 @@ pub(crate) async fn run_command_input(
             (Some(recorded), Some(replayed))
                 if replayed.job.as_deref().is_some_and(|id| {
                     authority.as_ref().is_ok_and(|(_, elevation, _)| {
-                        if input.is_some() {
-                            jobs::valid_id(id)
-                                && jobs::launch_with_input(
-                                    id,
-                                    &recorded.machine,
-                                    &recorded.command,
-                                    *elevation,
-                                    true,
-                                )
-                                .as_bytes()
-                                    == sent
-                        } else {
-                            jobs::launch_reconciles(id, &recorded, *elevation, &sent)
-                        }
+                        jobs::launch_reconciles(id, &recorded, *elevation, input.is_some(), &sent)
                     })
                 }) && recorded.machine == target.machine =>
             {
@@ -1640,7 +1627,7 @@ async fn exec_record(
         }
         match message {
             ChannelMsg::Failure => refused = true,
-            ChannelMsg::Data { data } => delivered.stdout.extend_from_slice(&data),
+            ChannelMsg::Data { data } => delivered.data(&data)?,
             ChannelMsg::ExtendedData { data, .. } => delivered.extended_data(&data),
             ChannelMsg::ExitStatus { exit_status } => delivered.status = Some(exit_status),
             ChannelMsg::Close => {

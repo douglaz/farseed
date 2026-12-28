@@ -2106,14 +2106,19 @@ impl<S: Storage> Store<S> {
         }
         let command =
             hex::decode(&intent.command).map_err(|_| storage("launch command hex".into()))?;
-        let wrapper =
-            crate::jobs::launch_with_input(job, &machine, &command, elevation, stdin.is_some())
-                .into_bytes();
-        if fence.is_some_and(|fence| {
-            hex::encode(Sha256::digest(&wrapper)) != fence.prepared.wrapper_sha256
-        }) {
-            return Err(storage("prepared launch bytes differ".into()));
-        }
+        let texts = [
+            crate::jobs::launch_with_input,
+            crate::jobs::launch_with_input_1_0,
+        ];
+        let wrapper = texts
+            .iter()
+            .map(|text| text(job, &machine, &command, elevation, stdin.is_some()).into_bytes())
+            .find(|wrapper| {
+                fence.is_none_or(|fence| {
+                    hex::encode(Sha256::digest(wrapper)) == fence.prepared.wrapper_sha256
+                })
+            })
+            .ok_or_else(|| storage("prepared launch bytes differ".into()))?;
         self.check_signature(&machine, &command).await?;
         // Exempt exactly this call's hold. Its authoritative state stays unresolved.
         self.dispatch

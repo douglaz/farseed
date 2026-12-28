@@ -27,6 +27,29 @@ bytes() {
     encoded=$(od -An -v -tx1 "$1") || fail "$1"
     printf '%s' "$encoded" | tr -d ' \n'
 }
+# An output over 256 KiB is given as the whole lines of its first and last 128 KiB: a cut inside
+# a line could part a value that must stay hidden. The file on the server keeps everything.
+start() { head -c 262145 "$1"; }
+first() { head -c 131072 "$1" | LC_ALL=C sed '$d'; }
+last() { tail -c 131072 "$1" > /dev/null && tail -c 131072 "$1" | LC_ALL=C sed 1d; }
+# The closing E is there only when every step worked.
+hex() {
+    encoded=$({ "$1" "$2" && printf E; } | od -An -v -tx1 | tr -d ' \n')
+    case $encoded in *45) encoded=${encoded%45};; *) fail "$2";; esac
+}
+note() {
+    printf '[Farseed shows only whole lines from the first and last 128 KiB of this output. All of it is in %s on the server.]\n' "$1"
+}
+output() {
+    [ -f "$1" ] && [ -r "$1" ] || fail "$1"
+    hex start "$1"
+    if [ "${#encoded}" -gt 524288 ]; then
+        hex first "$1"; shortened=$encoded
+        hex note "$1"; shortened=$shortened$encoded
+        hex last "$1"; encoded=$shortened$encoded
+    fi
+    printf '%s' "$encoded"
+}
 # Count exact bytes before read, which silently discards NULs in some shells.
 # Accepted scalars are ASCII, so the value length plus its delimiter must match.
 # Immutable files are checked once before waiting; exit is checked when found.
@@ -119,8 +142,8 @@ while :; do
     fi
     machine=$(bytes "$d/machine") || exit 1
     command=$(bytes "$d/command") || exit 1
-    stdout=$(bytes "$d/stdout") || exit 1
-    stderr=$(bytes "$d/stderr") || exit 1
+    stdout=$(output "$d/stdout") || exit 1
+    stderr=$(output "$d/stderr") || exit 1
     if [ "$kind" = background ] && [ "$status" = null ]; then
         printf '{"kind":"background","machine":"%s","command":"%s","boot":"%s","current_boot":"%s","pid":%s,"alive":true,"stdout":"%s","stderr":"%s"}\n' \
             "$machine" "$command" "$recorded_boot" "$boot" "$pid" "$stdout" "$stderr"

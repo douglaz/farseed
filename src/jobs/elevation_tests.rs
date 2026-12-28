@@ -9,22 +9,32 @@ const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
 fn poc_none_preserves_recorded_wire_bytes() {
-    // Pin the current unelevated launch/read arguments, including the supervisor scripts.
-    let launch = launch_with_elevation(
-        ID,
-        "machine with 'quotes' and 日本語",
-        b"printf '%s\\n' 'quoted'; exit 7",
-        Elevation::None,
-    );
-    assert_eq!(
-        hex::encode(Sha256::digest(launch.as_bytes())),
-        "88ab89b9a4083d6a39c935d70ffb33d16518eac965d3f239ece666475b1963fd"
-    );
+    // Pin the current unelevated launch/read arguments, including the supervisor scripts, and the
+    // launch of 1.0.0: a vault can hold one that was saved and not sent.
+    for (text, hash) in [
+        (
+            launch_with_input as LaunchText,
+            "0c10866f3d65404c6420855a8e62cf87bd7d0b102af983a1daef4c411d79af60",
+        ),
+        (
+            launch_with_input_1_0,
+            "88ab89b9a4083d6a39c935d70ffb33d16518eac965d3f239ece666475b1963fd",
+        ),
+    ] {
+        let launch = text(
+            ID,
+            "machine with 'quotes' and 日本語",
+            b"printf '%s\\n' 'quoted'; exit 7",
+            Elevation::None,
+            false,
+        );
+        assert_eq!(hex::encode(Sha256::digest(launch.as_bytes())), hash);
+    }
     assert_eq!(
         hex::encode(Sha256::digest(
             collect_with_elevation(ID, Elevation::None).as_bytes()
         )),
-        "921a5581b32de4770dfdee6368d2115aefb32afc4b30ec6b0efb2bed5259dd6c"
+        "73710b67940ce2b39b587834a3d232cfac014c78fd3fafbf0aa625e2af9107d6"
     );
 }
 
@@ -50,15 +60,24 @@ fn poc_full_wrapper_size_and_reconciliation() {
             command,
             provenance: None,
         };
-        assert!(launch_reconciles(ID, &entry, elevation, &bytes));
+        assert!(launch_reconciles(ID, &entry, elevation, false, &bytes));
+        let earlier = launch_with_input_1_0(ID, machine, &entry.command, elevation, false);
+        assert_ne!(earlier.as_bytes(), bytes);
+        assert!(launch_reconciles(
+            ID,
+            &entry,
+            elevation,
+            false,
+            earlier.as_bytes()
+        ));
         let substituted = match elevation {
             Elevation::None => Elevation::SudoNoninteractive,
             Elevation::SudoNoninteractive => Elevation::None,
         };
-        assert!(!launch_reconciles(ID, &entry, substituted, &bytes));
+        assert!(!launch_reconciles(ID, &entry, substituted, false, &bytes));
         let mut changed = entry;
         changed.command.push(b'!');
-        assert!(!launch_reconciles(ID, &changed, elevation, &bytes));
+        assert!(!launch_reconciles(ID, &changed, elevation, false, &bytes));
     }
 }
 
