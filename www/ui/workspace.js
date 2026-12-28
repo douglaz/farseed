@@ -1329,8 +1329,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       return;
     }
     remember();
-    if (lostAdd) for (const server of targets()) lostEdits.set(server.machine, true);
-    lostAdd = false;
+    // The report of a worker that is still reconciling names no servers.
+    if (lostAdd && report.poc_targets) {
+      for (const server of targets()) lostEdits.set(server.machine, true);
+      lostAdd = false;
+    }
     if (pendingRoute && target(pendingRoute.name)) pendingRoute = undefined;
 
     if (enrollment && target(enrollment)) {

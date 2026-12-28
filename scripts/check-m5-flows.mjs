@@ -2041,6 +2041,7 @@ const scenarios = {
     tap('#tau-lock');
     relock();
     localStorage.setItem('farseed-servers', JSON.stringify({vault: 'A'.repeat(22), removed: ['machine-b']}));
+    send({state: 'unlocked', lifecycle_state: 'reconciling', seed_backup_stage: 'inactive', error: 'Reconciliation required.'});
     send(report);
     check(lost('machine-a') && lost('machine-b'), 'a server outside the review, or removed from the list, may have the new key too');
     list('machine-a');

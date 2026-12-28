@@ -27,7 +27,8 @@ pub enum Plan {
         job: String,
     },
     /// One step on the login's own `authorized_keys`, run as the login. With `rotating`, the
-    /// session signs in with the key a rotation reserved.
+    /// session signs in with the rotation's key that is not the active one: the new key before the
+    /// switch, the old key after it.
     Access {
         step: crate::poc::devices::Access,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -306,7 +307,7 @@ impl<S: Storage> Store<S> {
             .identity
             .clone();
         self.check_bindable_identity(&identity, "binding")?;
-        // The key the session signs in with: the server's active one, or a rotation's new one.
+        // The key the session signs in with: the server's active one, or a rotation's other one.
         let signing = match &plan {
             Plan::Access { rotating: true, .. } => self
                 .rotation_key(machine)
@@ -507,6 +508,17 @@ impl<S: Storage> Store<S> {
             (Plan::Collect { job }, 0) => Ok(crate::jobs::collect_fixed(job, elevation)),
             (Plan::Connect { step }, 0) => Ok(crate::jobs::fixed_read(&step.command(), elevation)),
             // `authorized_keys` is the login's own file: no elevation.
+            // Before a rotation's switch its other key only reads; after it, an add puts a key back.
+            (
+                Plan::Access {
+                    step: step @ crate::poc::devices::Access::Add { .. },
+                    rotating: true,
+                },
+                0,
+            ) => Ok(crate::jobs::fixed_read(
+                &step.put_back_command()?,
+                crate::jobs::Elevation::None,
+            )),
             (Plan::Access { step, .. }, 0) => {
                 let signing = session
                     .client_key(machine)

@@ -8,7 +8,8 @@
 # refused, and the file was not replaced; 4 the edit would remove the key this session signs in
 # with; 5 too many tagged lines; 6 a line the edit selected names another key in its tag; 7 the
 # file may have been replaced, but that was not confirmed; 8 the edit would leave no line with the
-# key this session signs in with. Any other status after an edit is just as uncertain as 7.
+# key this session signs in with; 9 a key to put back is still somewhere in the file. Any other
+# status after an edit is just as uncertain as 7.
 import base64
 import fcntl
 import hashlib
@@ -119,10 +120,14 @@ def signs_in(line):
 
 def change(before):
     lines = split(before)
-    if operation == 'add':
+    if operation in ('add', 'put-back'):
         entry = value.encode()
         if any(line.removesuffix(b'\n') == entry for line in lines):
             return before
+        # The server refused this key while a line still names it: someone restricted that line or
+        # turned it into a comment, and a second line would undo that.
+        if operation == 'put-back' and entry.split(b' ')[1] in before:
+            sys.exit(9)
         if before and not before.endswith(b'\n'):
             return entry + b'\n' + before
         return before + entry + b'\n'

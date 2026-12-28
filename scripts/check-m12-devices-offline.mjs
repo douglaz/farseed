@@ -211,13 +211,34 @@ await withBundleLab('m12-devices-offline', async lab => {
   assert.equal(untagged(beta.machine), beta.untagged);
   pass('a changed host key was refused with no trust button, and a fresh pairing code re-paired beta side by side with its history kept');
 
-  // 3. A rotates its key on alpha: the new key signs in before the old line is removed.
+  // 3. A rotates its key on alpha: the new key signs in before the old line is removed. The first
+  // try stops after the switch, at a line with a wrong tag that holds the old key, and then alpha
+  // loses the new key's line: the old key, kept until its lines are gone, finishes the rotation.
   await openServer('alpha');
   if (!(await page.evaluate("document.querySelector('#m12-access').open"))) await page.tap('#m12-access summary');
-  await page.tap('#m12-rotate');
   const accessState = "document.querySelector('#m12-access-state').textContent";
-  await page.wait(`${accessState} && ${accessState} !== 'Working on this server’s keys…'`, 180000)
-    .catch(async () => { throw Error(`The key rotation did not end: ${await page.evaluate(accessState)}`); });
+  const rotate = async () => {
+    await page.tap('#m12-rotate');
+    await page.wait(`${accessState} && ${accessState} !== 'Working on this server’s keys…'`, 180000)
+      .catch(async () => { throw Error(`The key rotation did not end: ${await page.evaluate(accessState)}`); });
+  };
+  alpha.machine.inside(['cp', keysFile, '/tmp/keys-before-rotation']);
+  const wrongTag = `${alpha.own.split(' ').slice(0, 2).join(' ')} # farseed:${labelA}:SHA256:${'A'.repeat(43)}`;
+  alpha.machine.inside(['sh', '-c', `(for _ in $(seq 6000); do [ "$(grep -c '# farseed:' "$1")" -lt 2 ] || { printf '%s\\n' "$2" >> "$1"; break; }; sleep 0.01; done) > /dev/null 2>&1 &`, 'sh', keysFile, wrongTag]);
+  await rotate();
+  assert.match(await page.evaluate(accessState), /^The new key signed in, and this device now uses it\. The old key's lines were not all removed\./);
+  // A restriction that someone put on the new key's line is not undone.
+  const newLine = tags(alpha.machine).find(([, fp]) => fp !== fingerprintA && fp !== `SHA256:${'A'.repeat(43)}`);
+  assert.ok(newLine, 'the new key has its line');
+  const held = () => alpha.machine.inside(['cat', keysFile]);
+  alpha.machine.inside(['sh', '-c', `{ cat /tmp/keys-before-rotation; grep -F "$1" ${keysFile} | sed 's/^/from="192.0.2.1" /'; } > /tmp/keys-restricted && cat /tmp/keys-restricted > ${keysFile}`, 'sh', newLine[1]]);
+  const restricted = held();
+  assert.match(restricted, /from="192\.0\.2\.1" ssh-ed25519 /);
+  await rotate();
+  assert.match(await page.evaluate(accessState), /is still in this server's key list but does not let it sign in/);
+  assert.equal(held(), restricted, 'the restricted line stayed alone');
+  alpha.machine.inside(['sh', '-c', `cat /tmp/keys-before-rotation > ${keysFile}`]);
+  await rotate();
   assert.match(await page.evaluate(accessState), /^The key was rotated\. Its new fingerprint is SHA256:/);
   const rotated = tags(alpha.machine);
   assert.equal(rotated.length, 1, JSON.stringify(rotated));
@@ -233,7 +254,7 @@ await withBundleLab('m12-devices-offline', async lab => {
     'alpha was not read with the new key', 120000);
   assert.equal(untagged(alpha.machine), alpha.untagged);
   await guard('machine-detail');
-  pass('A rotated its key on alpha: the new key signs in and the old line is gone, with the lines written by hand untouched');
+  pass('A rotated its key on alpha: with the new key’s line lost after the switch, the old key put it back; the new key signs in and the old line is gone, with the lines written by hand untouched');
 
   // 4. B asks for access with A's server list; A adds B on both servers.
   await toHome();

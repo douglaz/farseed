@@ -725,6 +725,64 @@ fn a_rotation_never_inherits_or_acts_on_a_mistagged_line() {
 }
 
 #[test]
+fn a_refused_key_is_put_back_only_when_no_line_names_it() {
+    let dir = home("put-back");
+    let file = dir.join(".ssh/authorized_keys");
+    let (old, new) = (key(1), key(2));
+    let kept = format!("{}{OTHER}\n", entry("phone", &old, &old));
+    let line = entry("phone", &new, &new);
+    let step = Access::Add {
+        label: "phone".into(),
+        key: new.clone(),
+    };
+    let put_back = || {
+        Command::new("sh")
+            .args(["-c", &step.put_back_command().unwrap()])
+            .env("HOME", &dir)
+            .output()
+            .unwrap()
+    };
+    // Restricted, turned into a comment or without its tag: that line's say is not undone.
+    for there in [
+        format!("from=\"192.0.2.1\" {line}"),
+        format!("#{line}"),
+        format!("{}\n", new.as_str()),
+    ] {
+        let before = format!("{kept}{there}");
+        std::fs::write(&file, &before).unwrap();
+        let output = put_back();
+        assert!(matches!(
+            step.ending(output.status.code().map(|code| code as u32), false, &output.stdout),
+            Err(Problem::Refused(why)) if why == STILL_THERE
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    }
+    std::fs::write(&file, &kept).unwrap();
+    assert!(parse(&put_back().stdout).unwrap().has(&new.fingerprint()));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{kept}{line}")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rotation_removes_the_label_it_keeps_last() {
+    let dir = home("removal-order");
+    let (old, new) = (key(1), key(2));
+    let lines = ["phone-b", "phone-a", "phone-c"].map(|label| entry(label, &old, &old));
+    std::fs::write(dir.join(".ssh/authorized_keys"), lines.concat()).unwrap();
+    let listing = run(&dir, &Access::Read);
+    let order = listing.removal_order(&old);
+    assert_eq!(order, ["phone-c", "phone-b", "phone-a"]);
+    assert_eq!(
+        listing.rotation_label(&old, &new, "device-own").unwrap(),
+        order[2]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_listing_cut_off_after_its_header_is_not_an_empty_list() {
     let header = format!("{MARK} untagged 0 {}\n", "0".repeat(64));
     assert!(parse(header.as_bytes()).is_err());

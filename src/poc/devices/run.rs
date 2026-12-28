@@ -15,6 +15,8 @@ const DEADLINE_MS: i32 = 60_000;
 const LOCKED: &str = "Unlock before changing device keys.";
 
 const UNREACHABLE: &str = "The server did not answer, so nothing was removed there and nothing waits for it. When it answers, show devices and revoke the keys shown there again.";
+const REFUSED: &str = "The server refused this device's key.";
+const KEPT: &str = "The server refused this device's key. The last key rotation here did not finish, so this device still has the key from before it. Rotate this device's key again: it signs in with that key and finishes.";
 const NOT_SHOWN: &str = "Show this server's devices, then revoke a key shown there.";
 
 /// Why a rotation stopped, and the key list read once after an edit whose outcome is uncertain.
@@ -112,9 +114,10 @@ async fn send(machine: &str, step: Access, rotating: bool) -> Result<Listing, Pr
     match outcome {
         Ok((bytes, status, truncated)) => sent.ending(status, truncated, &bytes),
         Err(Refusal::HostKey { presented, .. }) => Err(Problem::HostKey { presented }),
-        Err(Refusal::Failed(why)) if why.starts_with("authentication") => Err(Problem::Refused(
-            "The server refused this device's key.".into(),
-        )),
+        Err(Refusal::Failed(why)) if why.starts_with("authentication") => {
+            let kept = !rotating && matches!(store.rotation(machine), Some((_, _, true)));
+            Err(Problem::Refused(if kept { KEPT } else { REFUSED }.into()))
+        }
         // Refused before the command could be sent.
         Err(
             Refusal::SignatureLowering(_)
@@ -204,7 +207,10 @@ async fn settle_read(machine: &str, listing: &Listing) -> (bool, Option<String>)
 async fn rotate(machine: &str) -> Result<Value, Stop> {
     // Read with the key in use. A new key is reserved only once this list shows no line holding
     // that key under a tag naming another key.
-    let before = access(machine, Access::Read, false).await?;
+    let before = match access(machine, Access::Read, false).await {
+        Err(Problem::Refused(why)) if why == KEPT => put_back(machine).await?,
+        read => read?,
+    };
     let (own_label, (old, new, switched)) = {
         let local = local();
         let mut writer = local.lock().await;
@@ -292,14 +298,38 @@ async fn rotate(machine: &str) -> Result<Value, Stop> {
     )
 }
 
+/// After the switch the server refuses the new key: its line was lost before the old key's went.
+/// The old key, kept until then, signs in on the pinned connection and puts that line back, unless
+/// some line there still names the new key; the new key must then sign in on its own before the
+/// rotation goes on. The vault's record stays.
+async fn put_back(machine: &str) -> Result<Listing, Stop> {
+    let kept = access(machine, Access::Read, true)
+        .await
+        .map_err(|problem| match problem {
+            Problem::Refused(why) if why == REFUSED => "The server refused this device's key, and the key it had before the last rotation too. Add this device's key line to the server again by hand.".into(),
+            problem => Stop::from(problem),
+        })?;
+    let (label, key) = {
+        let local = local();
+        let mut writer = local.lock().await;
+        let store = writer.store().ok_or(LOCKED)?;
+        let (old, new, _) = store
+            .rotation(machine)
+            .ok_or("no key rotation is under way on this server")?;
+        let label = kept.rotation_label(&old, &new, &store.device_label()?)?;
+        (label, new)
+    };
+    access(machine, Access::Add { label, key }, true).await?;
+    access(machine, Access::Read, false).await.map_err(|problem| match problem {
+        Problem::Refused(why) if why == KEPT => "This device signed in with the key from before the last rotation and added its new key again, but the server still refuses the new key. The old key was kept.".into(),
+        problem => Stop::from(problem),
+    })
+}
+
 /// Removes every tagged line that `listing` shows holding `key`, label by label, selected by the
 /// key on the line, and returns the last listing.
 async fn retire(machine: &str, key: &PublicKey, mut listing: Listing) -> Result<Listing, Problem> {
-    let labels: BTreeSet<String> = listing
-        .holding(key)
-        .map(|line| line.label.clone())
-        .collect();
-    for label in labels {
+    for label in listing.removal_order(key) {
         let step = Access::Remove {
             label,
             fingerprint: Some(key.fingerprint()),
@@ -402,7 +432,12 @@ async fn authorize(label: &str, keys: Vec<(String, PublicKey)>) -> Result<Value,
                     .labelled(label)
                     .any(|line| line.matches && line.fingerprint == key.fingerprint()) =>
             {
-                json!({"machine": machine, "added": true, "untagged": listing.untagged, "untagged_sha256": listing.untagged_sha256})
+                let mut result = json!({"machine": machine, "added": true, "untagged": listing.untagged, "untagged_sha256": listing.untagged_sha256});
+                // The line is there whatever follows: a vault locked since shows no list.
+                if let Ok((own, this)) = ours(&machine).await {
+                    result["keys"] = keys_view(&machine, &listing, &this, &own);
+                }
+                result
             }
             Ok(_) => json!({"machine": machine, "refused": "The new line did not read back."}),
             Err(problem) => refused(&machine, problem).await?,

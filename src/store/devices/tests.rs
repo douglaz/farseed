@@ -248,6 +248,19 @@ fn a_rotation_proves_the_new_key_before_it_switches_and_lists_it_for_a_restore()
     let session = block_on(store.probe_open("machine-a", vec![Read::Vitals])).unwrap();
     assert_eq!(signs_with(&store, &session), new);
     store.probe_close(&session);
+    // The old key stays at hand until its lines are gone, in case the server lost the new one's.
+    let back = Access::Add {
+        label: label.clone(),
+        key: new.clone(),
+    };
+    let session = block_on(store.access_open("machine-a", back.clone(), true)).unwrap();
+    assert_eq!(signs_with(&store, &session), old);
+    let live = store.live_probe_session(&session).unwrap();
+    assert_eq!(
+        store.probe_command(&live, 0).unwrap(),
+        crate::jobs::fixed_read(&back.put_back_command().unwrap(), Elevation::None)
+    );
+    store.probe_close(&session);
     // The old key's lines go in a step that guards the key the session signs in with.
     let remove = Access::Remove {
         label: label.clone(),

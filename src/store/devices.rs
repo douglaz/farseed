@@ -213,11 +213,16 @@ impl<S: Storage> Store<S> {
         ))
     }
 
+    /// The rotation's key that is not the active one: the new key until the switch, and after it
+    /// the old key, kept until its lines are gone.
     pub(crate) fn rotation_key(&self, machine: &str) -> Option<Identity> {
-        self.devices
-            .rotations
-            .get(machine)
-            .map(|rotating| rotating.to.clone())
+        let rotating = self.devices.rotations.get(machine)?;
+        let key = if rotating.switched {
+            &rotating.from
+        } else {
+            &rotating.to
+        };
+        Some(key.clone())
     }
 
     pub async fn rotate_settle(&mut self, machine: &str, record: Record) -> Result<(), String> {
@@ -393,8 +398,9 @@ impl<S: Storage> Store<S> {
             .collect()
     }
 
-    /// Opens a closed session for one key step. `rotating` signs in with the key a rotation
-    /// reserved instead of the active one, which proves it works before anything switches.
+    /// Opens a closed session for one key step. `rotating` signs in with the rotation's other key
+    /// (`rotation_key`): before the switch that proves the new key, and after it that proves the
+    /// old key still works when the server lost the new one's line.
     pub async fn access_open(
         &mut self,
         machine: &str,

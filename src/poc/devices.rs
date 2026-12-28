@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The start of every line a step prints; anything else in the output is ignored.
 const MARK: &str = "farseed-access";
@@ -135,6 +135,8 @@ pub struct Listing {
 
 pub const MISTAGGED: &str = "A key line on this server holding this device's key has a Farseed tag that names another key, so nothing was changed. Fix or remove that line by hand, then rotate again.";
 
+const STILL_THERE: &str = "This device signed in with the key from before the last rotation. A line with its new key is still in this server's key list but does not let it sign in, for example because it was restricted or turned into a comment, so nothing was changed. Fix or remove that line by hand, then rotate again.";
+
 impl Listing {
     pub fn has(&self, fingerprint: &str) -> bool {
         self.tagged
@@ -156,6 +158,12 @@ impl Listing {
     /// Whether a line holding `key` has a tag that names another key.
     pub fn mistagged(&self, key: &PublicKey) -> bool {
         self.holding(key).any(|line| !line.matches)
+    }
+    /// The labels of the lines holding `key`, in the order a rotation removes them. The one that
+    /// `rotation_label` picks goes last: while an old line is left, it still names that label.
+    pub fn removal_order(&self, key: &PublicKey) -> Vec<String> {
+        let labels: BTreeSet<_> = self.holding(key).map(|line| line.label.clone()).collect();
+        labels.into_iter().rev().collect()
     }
     /// The label a rotation from `old` to `new` writes the new key's line under: the new key's,
     /// else the old key's, else `own`. Refused while a line holding either key has a tag that
@@ -279,6 +287,7 @@ impl Access {
             )),
             (Some(6), false) if changes => Err(Problem::Mismatched),
             (Some(8), false) if changes => Err(Problem::SignerMissing),
+            (Some(9), false) if changes => Err(Problem::Refused(STILL_THERE.into())),
             _ if changes => Err(Problem::Uncertain(None)),
             _ => Err(Problem::Refused(
                 "The server did not confirm its key list.".into(),
@@ -288,17 +297,23 @@ impl Access {
 
     /// The script of a read or an add. A removal needs the signing key: see [`Access::command_as`].
     pub fn command(&self) -> Result<String, String> {
-        self.script(None)
+        self.script(None, "add")
+    }
+
+    /// The script of an add that puts back a key the server refused: it adds nothing while any
+    /// other line in the file still names that key.
+    pub fn put_back_command(&self) -> Result<String, String> {
+        self.script(None, "put-back")
     }
 
     /// The step's script for a session that signs in with `signing_key`, which no removal takes
     /// away.
     pub fn command_as(&self, signing_key: &PublicKey) -> Result<String, String> {
-        self.script(Some(signing_key))
+        self.script(Some(signing_key), "add")
     }
 
     /// Run as the login user.
-    fn script(&self, signing_key: Option<&PublicKey>) -> Result<String, String> {
+    fn script(&self, signing_key: Option<&PublicKey>, add: &str) -> Result<String, String> {
         self.validate()?;
         let signing = || {
             signing_key
@@ -308,7 +323,7 @@ impl Access {
         let (operation, label, value, keep) = match self {
             Access::Read => ("read", "", String::new(), ""),
             Access::Add { label, key } => (
-                "add",
+                add,
                 label.as_str(),
                 format!("{} # farseed:{label}:{}", key.as_str(), key.fingerprint()),
                 "",

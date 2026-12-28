@@ -105,14 +105,17 @@ what an earlier 1.x build wrote.
   signed in with, a line whose tag names another key, or the last line that lets that key sign in,
   read the way every `sshd` since OpenSSH 7.2 reads it. A line over 8190 bytes, with
   `permitlisten`, or with the key written in another way than `ssh-keygen` does, never counts,
-  because some versions refuse such lines. The limit stated for `twr-ujwk0` in
-  `docs/release-notes-1.0.md` remains. A rotation reserves no new key while a line holding the
+  because some versions refuse such lines. A rotation reserves no new key while a line holding the
   current one has a tag naming another key.
 - When the vault locks while a device key is added, rotated or revoked, **Devices** says at that server after
   the unlock that the change may have been made, until its key list is read. For an added device, every
-  paired server says so. A key line whose tag names another
+  paired server says so. Reloading the page loses that note. A key line whose tag names another
   key is shown with the key it holds and has no **Revoke**, and the last sign-in shown is always that of the key
   on the line.
+- When a server loses the new key's line before a rotation has removed the old one, **Rotate this device's key**
+  signs in with the old key, which the vault keeps until then, puts the new line back and finishes. Before, this
+  device could no longer sign in there. If another line in `authorized_keys` still names the new
+  key, or a tag on either key's line names another key, nothing is changed and the page says what to fix by hand.
 - A paid relay address that is typed by hand takes its standard form before it is used: capital
   letters, a missing final slash or `:443` no longer stop a purchase.
 - Device-key steps and the pairing script this release pins take the same lock on `~/.ssh`, so
