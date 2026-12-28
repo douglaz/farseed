@@ -1930,7 +1930,7 @@ block. Never rewrite the user's files except by running Step 11's Do block. A FA
 `(needs the user: ask_operator)` waits on the user: ask with `ask_operator`, wait for the answer, then run that
 step's Wait and Check again.
 
-**If a command here says `git: command not found`:** the server has no git of its own until Step 3's rebuild
+If a command here says `git: command not found`, the server has no git of its own until Step 3's rebuild
 succeeds. Run `export PATH="$PATH:/var/lib/control-center/git/bin"` first, in the same command. This holds for
 starting a rebuild too.
 
