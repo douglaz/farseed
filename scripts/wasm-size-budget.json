@@ -1,7 +1,7 @@
 {
-  "baseline_commit": "06148da34042c6448da47dd2c3f975257b482dcb",
-  "baseline_raw_bytes": 6121199,
-  "baseline_gzip_bytes": 2233127,
+  "baseline_commit": "4f68235f4b2d174a82b083352d8c7e12cf4dd80b",
+  "baseline_raw_bytes": 6208895,
+  "baseline_gzip_bytes": 2264975,
   "max_gzip_delta_bytes": 35000,
   "baseline_imports": [
     ["./tau_web_bg.js", "__wbg___wbindgen_boolean_get_c9c83ebd41b34df3", "function"],
