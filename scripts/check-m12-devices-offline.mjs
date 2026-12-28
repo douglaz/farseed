@@ -223,8 +223,9 @@ await withBundleLab('m12-devices-offline', async lab => {
       .catch(async () => { throw Error(`The key rotation did not end: ${await page.evaluate(accessState)}`); });
   };
   alpha.machine.inside(['cp', keysFile, '/tmp/keys-before-rotation']);
+  // The line is added under the editor's own lock on ~/.ssh, so not while an edit reads its file back.
   const wrongTag = `${alpha.own.split(' ').slice(0, 2).join(' ')} # farseed:${labelA}:SHA256:${'A'.repeat(43)}`;
-  alpha.machine.inside(['sh', '-c', `(for _ in $(seq 6000); do [ "$(grep -c '# farseed:' "$1")" -lt 2 ] || { printf '%s\\n' "$2" >> "$1"; break; }; sleep 0.01; done) > /dev/null 2>&1 &`, 'sh', keysFile, wrongTag]);
+  alpha.machine.inside(['sh', '-c', `(for _ in $(seq 6000); do [ "$(grep -c '# farseed:' "$1")" -lt 2 ] || { flock "$(dirname "$1")" sh -c 'printf "%s\\n" "$2" >> "$1"' sh "$1" "$2"; break; }; sleep 0.01; done) > /dev/null 2>&1 &`, 'sh', keysFile, wrongTag]);
   await rotate();
   assert.match(await page.evaluate(accessState), /^The new key signed in, and this device now uses it\. The old key's lines were not all removed\./);
   // A restriction that someone put on the new key's line is not undone.
