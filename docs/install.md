@@ -31,10 +31,11 @@ free disk space and 3,914 MiB of usable RAM, which is what a 4 GiB test VM had a
 reservations. The first build compiles some packages.
 
 On new NixOS 26.11 VMs with 2 CPUs, 4 GiB of RAM and no swap, every step and check passed, Tor
-included, and the final check passed again after a restart. The steps took about ten minutes. At
-their peak they used 3.5 GiB of RAM and 11.6 GiB of disk space; 7.6 GiB of the disk space stayed in
-use. Linking T3 Code to an account was left for later, and no AI model was called. A slow download
-from GitHub can add many minutes.
+included, and the final check passed again after a restart. On one of them the final check first
+failed because of the test's stand-in AI key, and passed after the key was renewed. A run without
+such a stop took about ten minutes. At their peak they used 3.5 GiB of RAM and 11.6 GiB of disk
+space; up to 7.6 GiB of the disk space stayed in use. Linking T3 Code to an account was left for
+later, and no AI model was called. A slow download from GitHub can add many minutes.
 
 A new pruned Bitcoin node needs **30 GiB free** on the filesystem that will hold its data. At block
 978514, the chain state occupied 14,144,122,651 bytes and the block index occupied 135,927,090 bytes.

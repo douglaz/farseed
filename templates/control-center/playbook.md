@@ -470,8 +470,9 @@ sh /etc/nixos/cc-check.sh base
 ```
 Expect `CHECKS base PASS`.
 
-**If it fails:** if the lock printed an `error` line about fetching, the machine can't reach github.com: wait one
-minute and run the Do block again. On `REBUILD FAILED`, see **Recovery R1**.
+**If it fails:** if the lock printed an HTTP 404 error for `NixOS/nixpkgs`, report "not a supported NixOS image" and
+stop, as in Step 2. On another `error` line about fetching, the machine can't reach github.com: wait one minute and
+run the Do block again. On `REBUILD FAILED`, see **Recovery R1**.
 
 ---
 
@@ -1967,8 +1968,8 @@ chosen in the boot menu from the provider's console.
 When the user asks for more software or a service:
 1. Write one file, `/etc/nixos/extra/<short-name>.nix`. It's a NixOS module, for example
    `{ pkgs, ... }: { environment.systemPackages = [ pkgs.htop ]; }`. Check the package or option name first with
-   `nix search nixpkgs#<name> 2>/dev/null | head` or
-   `nix eval --raw nixpkgs#<name>.meta.description`.
+   `nix --extra-experimental-features 'nix-command flakes' search nixpkgs#<name> 2>/dev/null | head` or
+   `nix --extra-experimental-features 'nix-command flakes' eval --raw nixpkgs#<name>.meta.description`.
 2. Secrets go into a file under `/var/lib/control-center/` (mode 600, made with `umask 077`). The module refers to
    the file's path, never to the value.
 3. A service the user should reach listens on 127.0.0.1 or 10.88.0.1 only. Open its port on `wg0` only, with
