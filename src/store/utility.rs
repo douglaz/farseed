@@ -262,7 +262,13 @@ pub(super) struct State {
     opened: u64,
     points: BTreeMap<String, Points>,
     trial: Option<Trial>,
-    trials: u64,
+}
+
+/// Keeps session names apart for as long as this worker runs. A read that began before a lock
+/// closes its session by name after the next unlock, and must not close a newer one.
+fn name_number() -> u64 {
+    static NAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 const NOT_LIVE: &str = "no live utility session";
@@ -337,8 +343,7 @@ impl<S: Storage> Store<S> {
             .ok_or("seed unavailable")?
             .ssh_client_key(signing.derivation_version, signing.index)
             .map_err(|_| "client key derivation refused")?;
-        // The count keeps the names of unrecorded sessions apart.
-        let session = format!("probe-{}-{}", self.next, self.utility.opened);
+        let session = format!("probe-{}-{}", self.next, name_number());
         if !plan.only_reads() {
             self.commit(&Event::Utility(Record::Open {
                 session: session.clone(),
@@ -902,8 +907,7 @@ impl<S: Storage> Store<S> {
             .ssh_client_key(identity.derivation_version, identity.index)
             .map_err(|_| "client key derivation refused")?;
         self.end_trial();
-        self.utility.trials += 1;
-        let name = format!("trial-{}", self.utility.trials);
+        let name = format!("trial-{}", name_number());
         let session = Rc::new(Session::new(name.clone(), target.machine.clone(), key));
         self.utility.trial = Some(Trial {
             session: Rc::clone(&session),

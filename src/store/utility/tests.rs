@@ -203,7 +203,10 @@ fn a_reopened_store_has_no_open_health_session() {
     assert_eq!(reopened.utility_sessions_opened(), 0);
     assert!(reopened.live_probe_session(&session.identity).is_err());
     assert!(reopened.sessions.is_empty());
-    open(&mut reopened, "machine-a");
+    // A read that outlived the lock closes its own session, never the one opened since.
+    let newer = open(&mut reopened, "machine-a");
+    reopened.probe_close(&session.identity);
+    assert!(reopened.live_probe_session(&newer.identity).is_ok());
 
     let identity = store.dispatch.approved_entries["machine-a"]
         .approved
