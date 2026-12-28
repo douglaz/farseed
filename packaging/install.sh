@@ -167,5 +167,7 @@ fi
 command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] ||
   fail "--start needs systemd; run '$prefix/bin/farseed-relay serve --config $config' under your service manager"
 systemctl daemon-reload
-systemctl enable --now farseed-relay.service
+systemctl enable farseed-relay.service
+# A relay that already runs goes on with its old program until it restarts.
+systemctl restart farseed-relay.service
 echo "started $version"

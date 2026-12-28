@@ -17,8 +17,8 @@ pub(crate) struct Limits {
     visitors: Mutex<Windows<IpAddr>>,
     purchases: Mutex<Windows<IpAddr>>,
     window_opened: Notify,
-    guests: Arc<Mutex<HashMap<IpAddr, usize>>>,
-    fronts: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    guests: Places,
+    fronts: Places,
     sessions: Mutex<HashMap<String, usize>>,
     bandwidth: tokio::sync::Mutex<Bucket>,
 }
@@ -51,15 +51,13 @@ impl Limits {
 
     /// A place for a visitor. The last free ones go only to visitors that hold none.
     pub fn guest(&self, address: IpAddr) -> Option<Guest> {
-        let held: usize = self.guests.lock().unwrap().values().sum();
-        let scarce =
-            held >= timing().unauthenticated_connections - timing().unauthenticated_reserve;
-        let most = if scarce {
-            1
-        } else {
-            timing().unauthenticated_per_visitor
-        };
-        Guest::hold(&self.guests, visitor(address), most)
+        let timing = timing();
+        Guest::share(
+            &self.guests,
+            address,
+            timing.unauthenticated_connections - timing.unauthenticated_reserve,
+            timing.unauthenticated_per_visitor,
+        )
     }
 
     /// A place for a front that has not named its visitor yet.
@@ -126,16 +124,31 @@ fn visitor(address: IpAddr) -> IpAddr {
     }
 }
 
+/// Connections not admitted yet, counted by address.
+pub(crate) type Places = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
 pub(crate) struct Guest {
-    guests: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    guests: Places,
     address: IpAddr,
 }
 impl Guest {
-    fn hold(
-        places: &Arc<Mutex<HashMap<IpAddr, usize>>>,
+    /// A place for a visitor, which may hold `most`. Once `open` places are held, the others go
+    /// only to visitors that hold none.
+    pub(crate) fn share(
+        places: &Places,
         address: IpAddr,
+        open: usize,
         most: usize,
     ) -> Option<Self> {
+        let held: usize = places.lock().unwrap().values().sum();
+        Self::hold(
+            places,
+            visitor(address),
+            if held >= open { 1 } else { most },
+        )
+    }
+
+    fn hold(places: &Places, address: IpAddr, most: usize) -> Option<Self> {
         let mut guests = places.lock().unwrap();
         if guests.get(&address).is_some_and(|count| *count >= most) {
             return None;

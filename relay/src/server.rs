@@ -17,6 +17,7 @@
 use crate::auth::{self, Refusal};
 use crate::config::{Config, LOCAL_BOUND_URL, Target};
 use crate::net::{self, Io, Next, PING_INTERVAL, SILENCE_LIMIT, STEP_TIMEOUT, Ws};
+use crate::paid::{Guest, Places};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -29,6 +30,10 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 const MAX_UNAUTHENTICATED: usize = 64;
+/// Of those places, how many one address may hold, and how many go only to addresses that hold
+/// none. Behind a reverse proxy every connection has the proxy's address.
+const MAX_PER_ADDRESS: usize = 32;
+const RESERVED: usize = 16;
 const DIAL_SPACING: Duration = Duration::from_secs(1);
 const DIAL_WINDOW: Duration = Duration::from_secs(10);
 const DIAL_LIMIT: usize = 8;
@@ -128,6 +133,9 @@ struct State {
     generation: u64,
 }
 
+/// A place among the connections that have not been admitted yet; released on drop.
+type Place = (OwnedSemaphorePermit, Guest);
+
 pub struct Relay {
     paid: Option<crate::paid::Paid>,
     config: Config,
@@ -198,7 +206,10 @@ async fn answer_health(
     visitor: Option<std::net::IpAddr>,
 ) -> Option<Box<dyn Io>> {
     let mut head = Vec::new();
-    while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+    let mut read = 0;
+    // The end can lie across two reads: the last three bytes of the one before are looked at again.
+    while !head[read..].windows(4).any(|end| end == b"\r\n\r\n") {
+        read = head.len().saturating_sub(3);
         if head.len() >= HEAD_LIMIT || stream.read_buf(&mut head).await.ok()? == 0 {
             return None;
         }
@@ -353,6 +364,7 @@ impl Relay {
             };
             tokio::pin!(maintenance);
             let handshakes = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED));
+            let places = Places::default();
             loop {
                 let incoming =
                     tokio::select! { result=listener.accept()=>result, _=&mut maintenance=>break };
@@ -378,22 +390,30 @@ impl Relay {
                     .map(|tls| tls.acceptor())
                     .or_else(|| acceptor.clone());
                 let relay = serving.clone();
+                let places = places.clone();
                 tokio::spawn(async move {
                     let _total = total;
-                    let (visitor, timeout, tcp) = if let Some(paid) = &relay.paid {
-                        let Some(visitor) = paid.visitor(&mut tcp, peer, accepted).await else {
+                    let (guest, visitor, timeout, tcp) = if let Some(paid) = &relay.paid {
+                        let Some((visitor, guest)) = paid.visitor(&mut tcp, peer, accepted).await
+                        else {
                             return;
                         };
                         let Ok(tcp) = crate::paid::transport(tcp) else {
                             return;
                         };
                         (
+                            guest,
                             Some(visitor),
                             crate::paid::timing().handshake_timeout,
                             Box::new(tcp) as Box<dyn Io>,
                         )
                     } else {
-                        (None, STEP_TIMEOUT, Box::new(tcp) as Box<dyn Io>)
+                        let open = MAX_UNAUTHENTICATED - RESERVED;
+                        let Some(guest) = Guest::share(&places, peer.ip(), open, MAX_PER_ADDRESS)
+                        else {
+                            return;
+                        };
+                        (guest, None, STEP_TIMEOUT, Box::new(tcp) as Box<dyn Io>)
                     };
                     let stream: Box<dyn Io> = match tls {
                         Some(acceptor) => {
@@ -404,7 +424,7 @@ impl Relay {
                         }
                         None => tcp,
                     };
-                    relay.connection(stream, permit, visitor).await;
+                    relay.connection(stream, (permit, guest), visitor).await;
                 });
             }
         });
@@ -425,8 +445,8 @@ impl Relay {
     async fn connection(
         self: Arc<Relay>,
         stream: Box<dyn Io>,
-        permit: OwnedSemaphorePermit,
-        visitor: Option<(std::net::IpAddr, crate::paid::Guest)>,
+        place: Place,
+        visitor: Option<std::net::IpAddr>,
     ) {
         let path = Arc::new(Mutex::new(String::new()));
         let seen_path = path.clone();
@@ -448,13 +468,7 @@ impl Relay {
             Ok(response)
         };
         let accepted = tokio::time::timeout(STEP_TIMEOUT, async {
-            let stream = answer_health(
-                stream,
-                &self.config.prefix,
-                &self,
-                visitor.as_ref().map(|(ip, _)| *ip),
-            )
-            .await?;
+            let stream = answer_health(stream, &self.config.prefix, &self, visitor).await?;
             tokio_tungstenite::accept_hdr_async_with_config(
                 stream,
                 callback,
@@ -482,25 +496,18 @@ impl Relay {
         if let Some(paid) = &self.paid {
             return match parts.as_slice() {
                 ["v2", "tcp", host, port] => {
-                    paid.tunnel(
-                        ws,
-                        &self.config.url,
-                        host,
-                        port,
-                        (permit, visitor.unwrap().1),
-                    )
-                    .await
+                    paid.tunnel(ws, &self.config.url, host, port, place).await
                 }
                 _ => net::close(&mut ws, 1008).await,
             };
         }
         match parts.as_slice() {
             ["v1", "tcp", host, port] => match Target::new(host, port) {
-                Some(target) if target.host == *host => self.client(ws, target, permit).await,
+                Some(target) if target.host == *host => self.client(ws, target, place).await,
                 _ => net::close(&mut ws, 1008).await,
             },
-            ["v1", "agent"] => self.agent(ws, permit).await,
-            ["v1", "agent", "session", id] => self.data(ws, id, permit).await,
+            ["v1", "agent"] => self.agent(ws, place).await,
+            ["v1", "agent", "session", id] => self.data(ws, id, place).await,
             _ => net::close(&mut ws, 1008).await,
         }
     }
@@ -532,7 +539,7 @@ impl Relay {
         net::close(ws, code).await;
     }
 
-    async fn client(&self, mut ws: Ws, target: Target, permit: OwnedSemaphorePermit) {
+    async fn client(&self, mut ws: Ws, target: Target, place: Place) {
         let Some((challenge, auth)) = self.challenge(&mut ws).await else {
             return;
         };
@@ -544,7 +551,7 @@ impl Relay {
                 return Relay::refuse(&mut ws, refusal, 1008).await;
             }
         };
-        drop(permit);
+        drop(place);
         let _slot = SessionSlot {
             relay: self,
             pubkey: pubkey.clone(),
@@ -728,7 +735,7 @@ impl Relay {
         }
     }
 
-    async fn agent(&self, mut ws: Ws, permit: OwnedSemaphorePermit) {
+    async fn agent(&self, mut ws: Ws, place: Place) {
         let Some((challenge, auth)) = self.challenge(&mut ws).await else {
             return;
         };
@@ -765,7 +772,7 @@ impl Relay {
                 return Relay::refuse(&mut ws, refusal, 1008).await;
             }
         };
-        drop(permit);
+        drop(place);
         let (open, mut opens) = mpsc::channel(DIAL_LIMIT);
         let generation = {
             let mut state = self.lock();
@@ -834,7 +841,7 @@ impl Relay {
         }
     }
 
-    async fn data(&self, mut ws: Ws, id: &str, permit: OwnedSemaphorePermit) {
+    async fn data(&self, mut ws: Ws, id: &str, place: Place) {
         let Some(agent) = self.lock().pending.get(id).map(|p| p.agent.clone()) else {
             return net::close(&mut ws, 1008).await;
         };
@@ -865,7 +872,7 @@ impl Relay {
         let Some(pending) = self.lock().pending.remove(id) else {
             return net::close(&mut ws, 1008).await;
         };
-        drop(permit);
+        drop(place);
         if net::send_json(&mut ws, json!({"ok": true})).await {
             let _ = pending.reply.send(ws);
         }

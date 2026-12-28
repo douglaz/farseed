@@ -89,7 +89,10 @@ most eight in any ten-second window, shared by all browser keys. A failed upstre
 A refusal sends `{"ok": false, "reason": …}` and closes 1008 before anything is dialled.
 `{"ok": true}` comes only once the destination is connected. A binary frame before it closes 1002,
 and frames are limited to 64 KiB. The relay holds at most 64 connections through the TLS,
-WebSocket and AUTH steps. It closes excess connections before starting a handshake.
+WebSocket and AUTH steps. One address (for IPv6, one /64 network) can hold 32 of them, and the last
+16 go only to addresses that hold none. It closes excess connections before starting a handshake.
+Behind a reverse proxy every connection has the proxy's address, so 32 is the limit for all of them;
+limit connections per client in the proxy.
 
 ### Behind Tailscale Serve
 

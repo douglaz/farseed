@@ -12,7 +12,7 @@ use crate::{
     net::Io,
 };
 pub(crate) use ledger::command as admin_command;
-pub(crate) use limits::Guest;
+pub(crate) use limits::{Guest, Places};
 use lnd::{InvoiceError, Invoices, Lnd};
 use policy::Pace;
 pub(crate) use policy::timing;

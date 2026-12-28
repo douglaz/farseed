@@ -508,7 +508,7 @@ async fn dials_are_paced_per_destination_across_keys() {
 }
 
 #[tokio::test]
-async fn unauthenticated_tls_and_websocket_connections_share_a_cap() {
+async fn one_address_holds_half_of_the_places_before_authentication() {
     let (service, _) = service().await;
     let lab = lab(&direct_routes(&service, 22)).await;
     let path = format!("{}v1/tcp/service.lan/22", lab.url);
@@ -520,16 +520,25 @@ async fn unauthenticated_tls_and_websocket_connections_share_a_cap() {
         .unwrap()
         .trim_end_matches('/');
     let mut stalled = Vec::new();
-    for _ in 0..63 {
+    for _ in 0..31 {
         stalled.push(TcpStream::connect(address).await.unwrap());
     }
     let mut excess = TcpStream::connect(address).await.unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(2), excess.read_u8()).await;
     assert!(
         closed
-            .expect("connections over the cap are closed")
+            .expect("connections over the share are closed")
             .is_err()
     );
+    // Only Linux answers on all of 127.0.0.0/8 without setup.
+    #[cfg(target_os = "linux")]
+    {
+        let other = tokio::net::TcpSocket::new_v4().unwrap();
+        other.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+        let mut other = other.connect(address.parse().unwrap()).await.unwrap();
+        let waits = tokio::time::timeout(Duration::from_millis(500), other.read_u8()).await;
+        assert!(waits.is_err(), "another address still gets a place");
+    }
 
     let auth = browser_auth(&BROWSER, &lab.url, "service.lan", 22)(
         challenge["challenge"].as_str().unwrap(),

@@ -35,6 +35,9 @@ what an earlier 1.x build wrote.
   server, at every new try.
 - 1.0.0 says that a vault with a standard setup was saved by a newer version, instead of a general refusal.
 - Relay: large transfers in both directions at once over a connector no longer stand still until the idle limit.
+- Relay: one address can no longer take all places for connections that have not signed in yet, which kept others
+  out. It holds at most 32 of the 64 (`docs/open-relay.md`).
+- Relay installer: `--start` restarts a relay that already runs, so that the installed version is the one that runs.
 - A vault from 1.0.0 opens again when it holds work whose check reported only an unlisted TCP port 32768 or
   above on the server's own loopback address, and that was then checked again or stopped. Builds since
   2026-12-26 no longer report such a port and refused the whole vault. Nothing in it was changed or lost. Where that report
