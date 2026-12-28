@@ -1306,7 +1306,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
         closeApproval();
         id('m12-devices-status').textContent = '';
         forgetDeviceRequests();
-        if (store.state === 'none') lostEdits.clear();
+        // A read one keeps a server removed from the list in view until the lock.
+        for (const [name, unread] of lostEdits) if (!unread || store.state === 'none') lostEdits.delete(name);
+        if (store.state === 'none') lostAdd = false;
         deviceViews.clear();
         accessNotes.clear();
         keyCheck = undefined;
@@ -1327,6 +1329,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       return;
     }
     remember();
+    if (lostAdd) for (const server of targets()) lostEdits.set(server.machine, true);
+    lostAdd = false;
     if (pendingRoute && target(pendingRoute.name)) pendingRoute = undefined;
 
     if (enrollment && target(enrollment)) {
@@ -1752,21 +1756,29 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     deviceRequests.set(request, {kind: ask.kind, machine: machineName,
       ...(signsIn(ask.kind) && {held: ask}),
       ...(['rotate', 'revoke'].includes(ask.kind) && {edits: [ask.machine]}),
-      // The worker matches the request again when it runs, so a server paired after the review counts.
-      ...(ask.kind === 'authorize' && {edits: targets().map(server => server.machine)}),
       ...(ask.kind === 'inspect' && {code: ask.code}), ...(ask.kind === 'preview' && {list: ask.list})});
     if (signsIn(ask.kind)) pumpDevices();
     else post?.({devices: {ask, request}});
     return request;
   }
-  // The servers with a key edit whose answer was lost with the vault's lock or the app's reopening,
-  // until each one's key list is read. Nothing shows them while the vault is locked.
-  const lostEdits = new Set();
+  // The servers with a key edit whose answer was lost with the vault's lock or the app's reopening:
+  // true until that server's key list is read. Nothing shows them while the vault is locked.
+  const lostEdits = new Map();
+  // An added device's request is matched against the saved servers when it runs, so its lost answer
+  // marks all of them, as the next report names them.
+  let lostAdd = false;
   const lostEdit = 'A device key change was under way when Farseed was locked or reopened, so its result was not seen. It may have been made.';
   function forgetDeviceRequests() {
     // One still held here was never sent.
-    for (const item of deviceRequests.values()) if (!item.held) for (const name of item.edits ?? []) lostEdits.add(name);
+    for (const item of deviceRequests.values()) if (!item.held) {
+      for (const name of item.edits ?? []) lostEdits.set(name, true);
+      lostAdd ||= item.kind === 'authorize';
+    }
     deviceRequests.clear();
+  }
+  function keysRead(name, keys) {
+    deviceViews.set(name, keys);
+    if (lostEdits.has(name)) lostEdits.set(name, false);
   }
   // An edit the server did not confirm is never sent again; the key list read afterwards is shown.
   const unconfirmed = done => `may have been ${done}, but the server did not confirm it, so it was not sent again. Check its devices before you try again`;
@@ -1780,8 +1792,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     return `the Farseed lines shown were removed. ${one ? 'Another key' : `${left.length} other keys`} under ${label} ${one ? 'is' : 'are'} still on this server and ${one ? 'was' : 'were'} left as ${one ? 'it was' : 'they were'}: ${named}`;
   };
   // A server removed from the list stays in the vault, with any removal 1.0.0 saved for it. While
-  // one waits, Devices lists that server and Show devices reads it, but nothing is revoked there.
-  const devicesListed = name => !removed(name) || Boolean(report.revocations?.[name]?.length);
+  // one waits, or after a key edit whose answer was lost, Devices lists that server and Show devices
+  // reads it, but nothing is revoked there.
+  const devicesListed = name => !removed(name) || Boolean(report.revocations?.[name]?.length) || lostEdits.has(name);
   const said = (data, fallback) => typeof data.error === 'string' && data.error.length < 300 ? data.error : fallback;
   function receiveDevices(data) {
     const asked = deviceRequests.get(data.request);
@@ -1790,13 +1803,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     pumpHealth();
     const name = asked.machine;
     if (asked.kind === 'keys') {
-      deviceViews.set(name, data.keys ?? {error: said(data, 'The keys could not be read.'), host_key: data.host_key});
-      if (data.keys) lostEdits.delete(name);
+      if (data.keys) keysRead(name, data.keys);
+      else deviceViews.set(name, {error: said(data, 'The keys could not be read.'), host_key: data.host_key});
     } else if (asked.kind === 'rotate') {
       accessNotes.set(name, data.error ? ['warn', data.error] : ['ok', data.untagged_left
         ? `The key was rotated. Its new fingerprint is ${data.fingerprint}. Lines without a Farseed tag were left as they were; remove the old key ${data.old_fingerprint} by hand if it is one of them.`
         : `The key was rotated. Its new fingerprint is ${data.fingerprint}. No Farseed key line holds the old key any more.`]);
-      if (data.keys) deviceViews.set(name, data.keys);
+      if (data.keys) keysRead(name, data.keys);
     } else if (asked.kind === 'repair') {
       if (data.error) accessNotes.set(name, ['warn', data.error]);
       else {
@@ -1815,11 +1828,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       id('m12-devices-status').textContent = data.error ? said(data, 'The device could not be added.')
         : (data.servers ?? []).map(server => `${server.machine}: ${server.added ? 'added' : server.uncertain ? unconfirmed('added') : server.refused}`).join(' · ') +
           (typeof data.relay_note === 'string' ? ` ${data.relay_note}` : '');
-      for (const server of data.servers ?? []) if (server.keys) deviceViews.set(server.machine, server.keys);
+      for (const server of data.servers ?? []) if (server.keys) keysRead(server.machine, server.keys);
     } else if (asked.kind === 'revoke') {
       id('m12-devices-status').textContent = data.error ? data.error
         : (data.servers ?? []).map(server => `${server.machine}: ${server.removed ? revoked(data.revoked, server.left) : server.uncertain ? unconfirmed('removed') : server.refused}`).join(' · ');
-      for (const server of data.servers ?? []) if (server.keys) deviceViews.set(server.machine, server.keys);
+      for (const server of data.servers ?? []) if (server.keys) keysRead(server.machine, server.keys);
     } else if (asked.kind === 'preview') {
       requestList = data.preview ? {servers: data.preview, list: asked.list} : {error: said(data, 'This server list could not be read.')};
     } else if (asked.kind === 'adopt') {
@@ -1849,8 +1862,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     verify.disabled = busy || !navigator.onLine;
     const note = accessNotes.get(machine);
     id('m12-access-state').textContent = busy ? 'Working on this server’s keys…'
-      : note ? note[1] : held ? held : hostKey ? 'This server answered with a different host key, so nothing was sent. If you reinstalled it, re-pair it with a fresh pairing code. There is no button that trusts a new key without one.' : lostEdits.has(machine) ? `${lostEdit} Show devices in Vault settings before you try again.` : '';
-    id('m12-access-state').dataset.tone = note?.[0] ?? (hostKey || held || lostEdits.has(machine) ? 'warn' : '');
+      : note ? note[1] : held ? held : hostKey ? 'This server answered with a different host key, so nothing was sent. If you reinstalled it, re-pair it with a fresh pairing code. There is no button that trusts a new key without one.' : lostEdits.get(machine) ? `${lostEdit} Show devices in Vault settings before you try again.` : '';
+    id('m12-access-state').dataset.tone = note?.[0] ?? (hostKey || held || lostEdits.get(machine) ? 'warn' : '');
     const rotate = id('m12-rotate');
     rotate.disabled = busy || Boolean(session) || !navigator.onLine || hostKey || Boolean(held);
     rotate.hidden = Boolean(report.restored);
@@ -1929,8 +1942,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       const view = deviceViews.get(name);
       const items = document.createElement('ul');
       items.className = 'tool-status';
-      if (hidden) appendText(items, 'li', 'Removed from your list. It is shown here until the removal below is cleared; Show devices reads it and changes nothing.');
-      if (lostEdits.has(name)) appendText(items, 'li', `${lostEdit} Show devices reads what this server holds.`);
+      if (hidden) appendText(items, 'li', `Removed from your list. It is shown here until ${report.revocations?.[name]?.length ? 'the removal below is cleared' : 'you lock the vault after its key list was read'}; Show devices reads it and changes nothing.`);
+      if (lostEdits.get(name)) appendText(items, 'li', `${lostEdit} Show devices reads what this server holds.`);
       if (view?.error) appendText(items, 'li', view.error);
       for (const line of view?.tagged ?? []) {
         const signin = typeof line.last_signin === 'string' && /^[0-9T:+-]{1,32}$/.test(line.last_signin) ? line.last_signin : 'Not available';

@@ -2027,17 +2027,28 @@ const scenarios = {
     check(lost('machine-b'), 'another server’s list does not settle it');
     list();
     check(!lost('machine-b'), 'its own list does');
-    tap('#m12-add-device summary');
-    q('#m12-add-code').value = 'farseed-request';
-    tap('#m12-add-check');
-    message({devices: {kind: 'inspect', request: asked('inspect')[0].request, generation: '1', settled: false,
-      inspect: {label: 'phone-c', servers: [{machine: 'machine-a', fingerprint: pin('F')}]}}});
-    tap('#m12-add-approve');
-    check(asked('authorize').length === 1, 'the reviewed request is sent');
+    const add = () => {
+      if (!q('#m12-add-device').open) tap('#m12-add-device summary');
+      q('#m12-add-code').value = 'farseed-request';
+      tap('#m12-add-check');
+      message({devices: {kind: 'inspect', request: asked('inspect').at(-1).request, generation: '1', settled: false,
+        inspect: {label: 'phone-c', servers: [{machine: 'machine-a', fingerprint: pin('F')}]}}});
+      tap('#m12-add-approve');
+      return asked('authorize').at(-1).request;
+    };
+    add();
+    posted().splice(0);
     tap('#tau-lock');
     relock();
+    localStorage.setItem('farseed-servers', JSON.stringify({vault: 'A'.repeat(22), removed: ['machine-b']}));
     send(report);
-    check(lost('machine-a') && lost('machine-b'), 'a server that was not in the review may have the new key too');
+    check(lost('machine-a') && lost('machine-b'), 'a server outside the review, or removed from the list, may have the new key too');
+    list('machine-a');
+    check(lost('machine-a') && !lost('machine-b') && q('[data-device-server="machine-b"] [data-device-label]') && !q('[data-device-server="machine-b"] [data-revoke]'),
+      'the removed server’s keys are shown without Revoke');
+    message({devices: {kind: 'authorize', request: add(), generation: '1', settled: false, servers: [{machine: 'machine-a', added: true, keys: {machine: 'machine-a',
+      untagged: 0, untagged_sha256: 'e'.repeat(64), tagged: [], this_label: 'device-abcdef', this_fingerprint: pin('D')}}]}});
+    check(!lost('machine-a'), 'the list that a later edit read settles it too');
   },
 
   // The storage warning, the recovery phrase shown again, App Lock and unlock, with no dead end.
