@@ -87,6 +87,12 @@ fn standard_setup_delivers_without_the_ai_and_names_an_unsupported_tool() {
         reopen(&fixture.store.borrow()).poc_task(&task.id).unwrap(),
         finished
     );
+    // 1.0.0 has no standard setup. It must say that the vault is a newer one.
+    let files = fixture.store.borrow().storage.files();
+    let refusal = journal::as_reader_of(journal::JOURNAL_VERSION, || {
+        block_on(unlock(MemoryStorage::with_files(files), &Fixed, pass())).err()
+    });
+    assert!(refusal.unwrap().contains(journal::NEWER));
 }
 
 #[test]

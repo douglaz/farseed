@@ -58,7 +58,9 @@ After 1.0.0, the journal gained format 6 for the records 1.0.0 cannot read: a pa
 its renewal and its rollover, an unpaid order you cancelled, a rental approval (it names its setup
 profile revision), a server brought back by Restore under that revision, a server class chosen by
 default (see below), a machine order's create record and the proof that it failed before it was
-sent, server deletion records, and a host-key observation that no other record carries. A later build reads formats 2, 4 and 5 as before and writes format 6 only for those
+sent, server deletion records, a host-key observation that no other record carries, and the goal
+of the standard setup, which every other record of that setup follows (earlier builds wrote it as
+format 5, which 1.0.0 refuses with a general message). A later build reads formats 2, 4 and 5 as before and writes format 6 only for those
 records. Once your vault holds one, 1.0.0 refuses the vault with "This vault was saved by a newer
 version of Farseed" and "Data was left unchanged"; reopen it with the later build to continue
 (`a_format_5_reader_refuses_a_format_6_record_unchanged`, and in a real browser's private storage

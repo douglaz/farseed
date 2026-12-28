@@ -27,8 +27,8 @@ version did not open it. Open it with that version or a later one.";
 /// The oldest journal version that can carry `event`. 1.0 has no record or member for a relay pass
 /// purchase or renewal, an unpaid-order stop, a rental approval's profile revision, a class held by
 /// the harness default, the allocation's create intent and failure proof, a contact mapping, a
-/// deletion or a host-pin observation; and it refuses a restored target under a later profile
-/// revision than its own.
+/// deletion, a host-pin observation, or the standard setup; and it refuses a restored target
+/// under a later profile revision than its own.
 fn version_of(event: &Event) -> u64 {
     if needs_7(event) {
         return NEWEST_JOURNAL_VERSION;
@@ -52,6 +52,8 @@ fn version_of(event: &Event) -> u64 {
             _ => false,
         },
         Event::Setup(crate::dispatch::SetupRecord::Approval(approval)) => approval.class_default,
+        // Its fixed steps and the AI's help with one always follow this goal in the journal.
+        Event::Goal(goal) => goal.template.as_deref() == Some(crate::poc::standard_setup::ID),
         Event::PocTarget(target) => target.needs_newer_journal(false),
         Event::PocRestoredTarget(target) => target.needs_newer_journal(true),
         _ => false,

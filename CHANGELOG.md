@@ -29,6 +29,12 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- A command that prints a lot no longer keeps a server from further work. Farseed reads an output of up
+  to 256 KiB whole; of a longer one it shows the first and last lines and says where the whole output is
+  on the server. Before, a very large output could exhaust the memory of the page, and of a small
+  server, at every new try.
+- 1.0.0 says that a vault with a standard setup was saved by a newer version, instead of a general refusal.
+- Relay: large transfers in both directions at once over a connector no longer stand still until the idle limit.
 - A vault from 1.0.0 opens again when it holds work whose check reported only an unlisted TCP port 32768 or
   above on the server's own loopback address, and that was then checked again or stopped. Builds since
   2026-12-26 no longer report such a port and refused the whole vault. Nothing in it was changed or lost. Where that report
