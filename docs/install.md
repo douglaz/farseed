@@ -25,15 +25,16 @@ Arch in throwaway containers and on Docker Compose over loopback
 ## Control center and Bitcoin
 
 The Control center installs on a NixOS machine that you bring, using the standard NixOS binary cache
-and pinned upstream packages. Servers rented in the app run Debian, Ubuntu or Arch. Setup requires at
-least 13 GiB of free disk space and 3,914 MiB of usable RAM, which is what a 4 GiB test VM had after
-kernel reservations. The first build compiles some packages.
+and pinned upstream packages. The machine's system must be built from a revision of `NixOS/nixpkgs`
+on GitHub. Servers rented in the app run Debian, Ubuntu or Arch. Setup requires at least 13 GiB of
+free disk space and 3,914 MiB of usable RAM, which is what a 4 GiB test VM had after kernel
+reservations. The first build compiles some packages.
 
-On two new NixOS 26.11 VMs with 2 CPUs, 4 GiB of RAM and no swap, every step and check passed, Tor
-included, and the final check passed again after a restart. The steps took about ten minutes. At their
-peak they used 3.5 GiB of RAM and 11.6 GiB of disk space; 7.6 GiB of the disk space stayed in use.
-Linking T3 Code to an account was left for later, and no AI model was called. A slow download from
-GitHub can add many minutes.
+On new NixOS 26.11 VMs with 2 CPUs, 4 GiB of RAM and no swap, every step and check passed, Tor
+included, and the final check passed again after a restart. The steps took about ten minutes. At
+their peak they used 3.5 GiB of RAM and 11.6 GiB of disk space; 7.6 GiB of the disk space stayed in
+use. Linking T3 Code to an account was left for later, and no AI model was called. A slow download
+from GitHub can add many minutes.
 
 A new pruned Bitcoin node needs **30 GiB free** on the filesystem that will hold its data. At block
 978514, the chain state occupied 14,144,122,651 bytes and the block index occupied 135,927,090 bytes.

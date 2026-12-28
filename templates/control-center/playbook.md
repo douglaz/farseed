@@ -358,7 +358,9 @@ printf '%s  /etc/nixos/cc-rebuild.sh\n%s  /etc/nixos/cc-check.sh\n' 369725dca22a
 ```
 Expect `CHECKS scripts PASS`.
 
-**If it fails:** a script that says FAILED doesn't match the playbook's copy. Run the Do block again by name (only
+**If it fails:** if the Do block printed an HTTP 404 error for `NixOS/nixpkgs`, the server's image wasn't built from a
+public nixpkgs revision: report "not a supported NixOS image" and stop. On another download error, wait one minute
+and run the Do block again. A script that says FAILED doesn't match the playbook's copy. Run the Do block again by name (only
 if `run_step_block` isn't offered, copy it exactly, with nothing added, removed or reformatted), then check again.
 The final check repeats this hash check, so an edited script fails the whole goal.
 
@@ -1830,7 +1832,8 @@ if [ -e $W/wallet.db ] || [ -e $S/lnd-wallet-password ] || [ -e $S/lnd-new ] || 
     echo "STOP: a half-made Lightning wallet is on this machine; don't make another seed. Report this."; exit 1
   fi
 else
-  L=$(nix build --no-link --print-out-paths --inputs-from /etc/nixos nixpkgs#lndinit)/bin/lndinit
+  L=$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
+    --inputs-from /etc/nixos nixpkgs#lndinit)/bin/lndinit
   install -d -m 0700 $S/lnd-new
   $L gen-seed > $S/lnd-new/seed
   $L gen-password > $S/lnd-new/password
@@ -1925,6 +1928,10 @@ Then call `done` with the `urls` that Header rule 10 lists. If the check printed
 block. Never rewrite the user's files except by running Step 11's Do block. A FAIL line that ends with
 `(needs the user: ask_operator)` waits on the user: ask with `ask_operator`, wait for the answer, then run that
 step's Wait and Check again.
+
+**If a command here says `git: command not found`:** the server has no git of its own until Step 3's rebuild
+succeeds. Run `export PATH="$PATH:/var/lib/control-center/git/bin"` first, in the same command. This holds for
+starting a rebuild too.
 
 **R1: the rebuild failed (`REBUILD FAILED`).** Nothing changed: the old system is still running. Read the error
 lines that the wait command printed.
