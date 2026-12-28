@@ -920,7 +920,8 @@ impl<S: Storage> Store<S> {
     }
 
     /// Journals an approved create for a reserved allocation before its handoff (`STA-22b`):
-    /// refused once the allocation is no longer reserved or its create is already possibly sent.
+    /// refused once the allocation is no longer reserved or its create is already possibly sent, and
+    /// always for a reservation that a Restore brought in or whose seed Replace retired.
     pub async fn create_intent(&mut self, identity: Identity) -> Result<(), String> {
         self.record(allocation::Event::CreateIntent(identity)).await
     }

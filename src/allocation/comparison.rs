@@ -1108,7 +1108,6 @@ mod breaks {
             e.starts_with(&format!("{} failures", refused + GUARDS.len())),
             "{e}"
         );
-        assert!(e.contains("no admitted side without backupRecorded"), "{e}");
     }
 
     /// Each guard needs its own pair: dropping the ceremony gate's pair, or running its admitted

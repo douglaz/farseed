@@ -8,7 +8,7 @@ Farseed was called tau-web until November 2026. The crate, the store, the on-dis
 most of this document still use the old name.
 
 **The specification lives in [`douglaz/farseed-spec`](https://github.com/douglaz/farseed-spec)
-and is vendored here at `spec/`, pinned to an exact commit, today `34aa0e9`** (spec ADR-0031).
+and is vendored here at `spec/`, pinned to an exact commit, today `8fcaca9`** (spec ADR-0031).
 The build refuses to run if the checked-out tree does not match the pin, and every release
 records the spec commit it was built from. What the build compiles in from the pin:
 
@@ -874,7 +874,7 @@ dispatch companion comparison: passed
   pair: TauWeb.Dispatch.closed_connection_refused refused matched; TauWeb.Dispatch.closed_connection_admitted admitted differed at step 2
   pair: TauWeb.Dispatch.deleted_index_refused refused matched; TauWeb.Dispatch.deleted_index_admitted admitted differed at step 2
   pair: TauWeb.Dispatch.missing_contact_refused refused matched; TauWeb.Dispatch.missing_contact_admitted admitted differed at step 1
-  spec commit: 34aa0e99711667d3033a72583bcb16693a99919e
+  spec commit: 8fcaca94d756cca94e24b2ab185439953f39044d
   implementation revision: the commit the test ran at
 ```
 
@@ -1812,7 +1812,7 @@ from the pinned specification at run time. A missing file fails the test.
   twice, each starting from the initial journal: seed ordinal 0, derivation version 1, every
   family's `next_unused` 0, no entries, `seed_backup: "none"` and `restored_from_import` false. A named witness starts
   where the file says. A truncated file fails.
-- **Every trace**, all 33 witnesses and all 4681 enumerated traces, drives the production core from
+- **Every trace**, all 41 witnesses and all 4681 enumerated traces, drives the production core from
   the trace's `start`, loaded through the core's persisted JSON form and reloaded from it after
   every step, so the seed table and event translation run as they do in the store. Seed ordinals map
   to seed identifiers the driver generates, in order;
@@ -1824,7 +1824,7 @@ from the pinned specification at run time. A missing file fails the test.
   local writer's decision and applies `FailUnsent` only when durable; `create_intent` applies
   `CreateIntent`; senders that may already have sent are driver state, as are the projection's
   `mappings`, which the driver carries through unchanged.
-- **All ten pairs.** The guards are exactly `backupRecorded`, `failureDurable`,
+- **All fourteen pairs.** The guards are exactly `backupRecorded`, `failureDurable`,
   `restoredAllocatesNone`, `senderFence` and `unsentFailure`. Unpaired traces and refused sides
   run with all true and must match every step. Each admitted side runs with exactly one false and
   must differ somewhere, and each guard needs its own such side. The production core has no
@@ -1852,18 +1852,22 @@ ran at:
 allocation companion comparison: passed
   file: <checkout>/spec/docs/design/allocation-witnesses-v3.json
   schema 3, module allocation, bound: 4 events over an alphabet of 8
-  compared: 33 witnesses and 4681 enumerated traces, every step
+  compared: 41 witnesses and 4681 enumerated traces, every step
   pair: TauWeb.Allocation.backup_missing_refused matched; TauWeb.Allocation.backup_missing_admitted differed at step 2
   pair: TauWeb.Allocation.failure_append_refused matched; TauWeb.Allocation.failure_append_admitted differed at step 3
   pair: TauWeb.Allocation.imported_failure_refused matched; TauWeb.Allocation.imported_failure_admitted differed at step 6
   pair: TauWeb.Allocation.nonreserved_failure_refused matched; TauWeb.Allocation.nonreserved_failure_admitted differed at step 4
+  pair: TauWeb.Allocation.old_epoch_create_refused matched; TauWeb.Allocation.old_epoch_create_admitted differed at step 9
   pair: TauWeb.Allocation.old_epoch_failure_refused matched; TauWeb.Allocation.old_epoch_failure_admitted differed at step 7
+  pair: TauWeb.Allocation.old_epoch_intent_refused matched; TauWeb.Allocation.old_epoch_intent_admitted differed at step 7
   pair: TauWeb.Allocation.possibly_sent_failure_refused matched; TauWeb.Allocation.possibly_sent_failure_admitted differed at step 5
+  pair: TauWeb.Allocation.restored_create_refused matched; TauWeb.Allocation.restored_create_admitted differed at step 8
+  pair: TauWeb.Allocation.restored_intent_refused matched; TauWeb.Allocation.restored_intent_admitted differed at step 6
   pair: TauWeb.Allocation.stale_sequence_refused matched; TauWeb.Allocation.stale_sequence_admitted differed at step 4
   pair: TauWeb.Allocation.stale_sheet_refused matched; TauWeb.Allocation.stale_sheet_admitted differed at step 8
   pair: TauWeb.Allocation.terminal_intent_refused matched; TauWeb.Allocation.terminal_intent_admitted differed at step 4
   pair: TauWeb.Allocation.terminal_sender_refused matched; TauWeb.Allocation.terminal_sender_admitted differed at step 5
-  spec commit: 34aa0e99711667d3033a72583bcb16693a99919e
+  spec commit: 8fcaca94d756cca94e24b2ab185439953f39044d
 ```
 
 A pass is evidence about harness knowledge alone: never about external state, about whether an
