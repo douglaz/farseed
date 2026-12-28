@@ -29,6 +29,9 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- The Control center installs on a new NixOS server. Such a server has no `git` and does not have flakes
+  turned on, so the setup stopped at its second step. It now asks for 13 GiB of free disk space, 1 GiB more than
+  before (`docs/install.md`).
 - A command that prints a lot no longer keeps a server from further work. Farseed reads an output of up
   to 256 KiB whole; of a longer one it shows the first and last lines and says where the whole output is
   on the server. Before, a very large output could exhaust the memory of the page, and of a small

@@ -135,8 +135,8 @@ sh <<'STEP'
 R=$(nixos-version --revision 2>/dev/null)
 disk=$(df -B1 --output=avail /nix/store | awk 'NR==2{print int($1/1048576)}')
 ram=$(free -m | awk 'NR==2{print $2}')
-# The 4 GiB build VM reported 3914 MiB usable after kernel reservations.
-min_disk=12288
+# A 4 GiB VM has 3914 MiB usable after kernel reservations. The setup used 11864 MiB of disk at its peak.
+min_disk=13312
 min_ram=3914
 echo "OS $ID $VERSION_ID"; echo "NIXPKGS $R"; echo "LOGIN $(getent passwd 1000 | cut -d: -f1,6)"
 echo "FREE_MIB $disk"; echo "RAM_MIB $ram"; echo "CPUS $(nproc)"
@@ -169,9 +169,13 @@ playbook. Copy both exactly: the check compares their hashes.
 **Do**
 ```sh
 sh -eu <<'STEP'
-git -C /etc/nixos init -q -b main
 mkdir -p /etc/nixos/extra /var/lib/control-center
 chmod 700 /var/lib/control-center
+# A new NixOS server has no git. Borrow it from the nixpkgs revision the machine runs until Step 3 installs it.
+command -v git >/dev/null || nix --extra-experimental-features 'nix-command flakes' build \
+  -o /var/lib/control-center/git "github:NixOS/nixpkgs/$(nixos-version --revision)#gitMinimal"
+export PATH="$PATH:/var/lib/control-center/git/bin"
+git -C /etc/nixos init -q -b main
 getent passwd 1000 | cut -d: -f1 > /var/lib/control-center/login-user
 echo "One NixOS module per file. Every *.nix file here is part of the system." > /etc/nixos/extra/README.md
 cat > /etc/nixos/cc-rebuild.sh <<'FILE'
@@ -373,6 +377,7 @@ listening after this step's rebuild; the check confirms it. Nothing else is need
 ```sh
 sh -eu <<'STEP'
 KEY='USER_SSH_KEY'
+export PATH="$PATH:/var/lib/control-center/git/bin"
 cat > /etc/nixos/flake.nix <<'FILE'
 {
   description = "Control center";
@@ -415,6 +420,8 @@ in
 {
   # Tools the control center's steps and checks use.
   environment.systemPackages = with pkgs; [ git curl jq wireguard-tools ];
+  # Later steps and recipes use the nix command and this flake.
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
   # No name-resolution listeners beyond the local DNS stub (127.0.0.53 and 127.0.0.54, port 53).
   services.resolved.settings.Resolve = { LLMNR = false; MulticastDNS = false; };
   # Lets the user log in to the machine directly with their own key, next to the keys already there.
@@ -445,7 +452,7 @@ case "$KEY" in
   *) : > /etc/nixos/user-ssh-key.pub; echo NO_USER_KEY ;;
 esac
 git -C /etc/nixos add -A
-nix flake lock /etc/nixos 2>&1 | grep -E "^error" || true
+nix --extra-experimental-features 'nix-command flakes' flake lock /etc/nixos 2>&1 | grep -E "^error" || true
 git -C /etc/nixos add -A
 grep -c narHash /etc/nixos/flake.lock
 sh /etc/nixos/cc-rebuild.sh
