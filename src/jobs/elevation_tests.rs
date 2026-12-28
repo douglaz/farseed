@@ -14,7 +14,7 @@ fn poc_none_preserves_recorded_wire_bytes() {
     for (text, hash) in [
         (
             launch_with_input as LaunchText,
-            "0c10866f3d65404c6420855a8e62cf87bd7d0b102af983a1daef4c411d79af60",
+            "be35359676007c88e43a7f8182cec8b0d58d3a65ada110d306ac873feed072d6",
         ),
         (
             launch_with_input_1_0,
@@ -34,7 +34,7 @@ fn poc_none_preserves_recorded_wire_bytes() {
         hex::encode(Sha256::digest(
             collect_with_elevation(ID, Elevation::None).as_bytes()
         )),
-        "73710b67940ce2b39b587834a3d232cfac014c78fd3fafbf0aa625e2af9107d6"
+        "51232782ad6b9931cf6d9807aec4a31a9a52f8335d7dd3f99edf17036571fd61"
     );
 }
 

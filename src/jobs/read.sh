@@ -30,11 +30,16 @@ bytes() {
 # An output over 256 KiB is given as the whole lines of its first and last 128 KiB: a cut inside
 # a line could part a value that must stay hidden. The file on the server keeps everything.
 start() { head -c 262145 "$1"; }
-first() { head -c 131072 "$1" | LC_ALL=C sed '$d'; }
-last() { tail -c 131072 "$1" > /dev/null && tail -c 131072 "$1" | LC_ALL=C sed 1d; }
-# The closing E is there only when every step worked.
+first() { lines head '$d' "$1"; }
+last() { lines tail 1d "$1"; }
+# A pipeline has the status of its last command only. The failure of the first one comes back on
+# descriptor 3, beside the output on descriptor 4.
+lines() {
+    failed=$({ { "$1" -c 131072 "$3" || printf x >&3; } | LC_ALL=C sed "$2" >&4; } 3>&1) && [ -z "$failed" ]
+} 4>&1
+# The last byte says whether the output is whole: E, or F after a failure.
 hex() {
-    encoded=$({ "$1" "$2" && printf E; } | od -An -v -tx1 | tr -d ' \n')
+    encoded=$({ if "$1" "$2"; then printf E; else printf F; fi; } | { od -An -v -tx1 || printf x; } | tr -d ' \n') || fail "$2"
     case $encoded in *45) encoded=${encoded%45};; *) fail "$2";; esac
 }
 note() {

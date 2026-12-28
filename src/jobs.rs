@@ -793,6 +793,28 @@ mod tests {
                 assert_eq!(!output.status.success(), needed, "{command}, {lines} lines");
                 assert_eq!(output.stdout.is_empty(), needed, "{command}, {lines} lines");
             }
+            // A part of the output, which ends like the sign for a whole one, and then a failure.
+            for (command, only) in [
+                ("head", "262145"),
+                ("head", "131072"),
+                ("tail", "131072"),
+                ("od", "-v"),
+            ] {
+                let output = run(&format!(
+                    "{command}() {{ command {command} \"$@\"; case $2 in {only}) printf 'x\\nE'; return 1;; esac; }}"
+                ));
+                let needed = lines > 2 || only != "131072";
+                assert_eq!(
+                    !output.status.success(),
+                    needed,
+                    "{command} {only}, {lines} lines"
+                );
+                assert_eq!(
+                    output.stdout.is_empty(),
+                    needed,
+                    "{command} {only}, {lines} lines"
+                );
+            }
         }
         std::fs::remove_file(&file).unwrap();
     }

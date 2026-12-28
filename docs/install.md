@@ -119,7 +119,8 @@ units; creates `/etc/farseed-relay` at mode 0700 with a `relay.toml` from the
 template, never replacing an existing one; and runs `farseed-relay check-config`. The template is
 refused on purpose until its keys are real. Edit `/etc/farseed-relay/relay.toml` (keys:
 `docs/upgrade.md`), then run the same command with `--start`: it starts the service only once the
-check passes. A relay that already runs is restarted, which ends its open sessions.
+check passes. The 1.0.0 installer leaves a relay that already runs on its old program: restart it with
+`systemctl restart farseed-relay`. Later installers restart it. Either way its open sessions end.
 
 The relay needs a TLS certificate for its public name, either its own (`tls_cert`, `tls_key`) or
 from a reverse proxy in front of it (`packaging/relay/caddy.Caddyfile.example`,
