@@ -48,10 +48,10 @@ pub fn launch(id: &str, machine: &str, command: &[u8]) -> String {
     launch_input(id, machine, command, false, false, READ)
 }
 
-const READ: &str = include_str!("jobs/read.sh");
+pub const READ: &str = include_str!("jobs/read.sh");
 
 /// The reader in the launches of 1.0.0, which gave every output whole.
-fn read_1_0() -> String {
+pub fn read_1_0() -> String {
     let (before, rest) = READ
         .split_once("# An output over")
         .expect("the reader shortens an output");

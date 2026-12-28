@@ -44,9 +44,22 @@ impl LocalCommands {
             .is_some()
     }
 
-    /// `saves` holds the machine's admitted restore point saves.
+    /// `saves` holds the machine's admitted restore point saves. A page of an earlier version, as
+    /// the upgrade check loads first, sends the reader of 1.0.0: only that part may differ, and it
+    /// is that reader that runs.
     pub fn authorize(self, data: &[u8], saves: &Mutex<BTreeSet<String>>) -> Option<String> {
         let script = std::str::from_utf8(data).ok()?;
+        let earlier = jobs::read_1_0();
+        let present = with_reader(script, &earlier, jobs::READ);
+        let allowed = self.allow(&present, saves)?;
+        Some(if present == script {
+            allowed
+        } else {
+            with_reader(&allowed, jobs::READ, &earlier)
+        })
+    }
+
+    fn allow(self, script: &str, saves: &Mutex<BTreeSet<String>>) -> Option<String> {
         let elevation = self.elevation();
         if matches!(self, Self::Purchase)
             && let Some(command) = restore_point(script, elevation, saves)
@@ -90,6 +103,12 @@ impl LocalCommands {
                     .then(|| jobs::launch(id, "machine-a", command.as_bytes()))
             })
     }
+}
+
+/// A script with the reader `from` replaced by `to`, bare or inside a quoted argument.
+fn with_reader(script: &str, from: &str, to: &str) -> String {
+    let quoted = |text: &str| text.replace('\'', "'\\''");
+    script.replace(&quoted(from), &quoted(to)).replace(from, to)
 }
 
 /// The restore point steps this machine runs: the listing, a save of shipped tools, and a save's
@@ -809,6 +828,19 @@ mod tests {
             );
             assert!(
                 rule.authorize(format!("{read}\nfalse").as_bytes(), &saves)
+                    .is_none()
+            );
+            // What a page of 1.0.0 sends runs with that version's reader, and nothing else may differ.
+            let earlier = |command: &str, elevation| {
+                let command = command.as_bytes();
+                jobs::launch_with_input_1_0(&id, "machine-a", command, elevation, false)
+            };
+            assert_eq!(
+                rule.authorize(earlier(listeners, elevation).as_bytes(), &saves),
+                Some(earlier(listeners, Elevation::None))
+            );
+            assert!(
+                rule.authorize(earlier("cat /etc/passwd", elevation).as_bytes(), &saves)
                     .is_none()
             );
             let batch = check_batch::command(&[listeners.to_owned()], 0);
