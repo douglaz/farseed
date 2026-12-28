@@ -520,10 +520,12 @@ async fn one_address_holds_half_of_the_places_before_authentication() {
         .unwrap()
         .trim_end_matches('/');
     let mut stalled = Vec::new();
-    // More at once than there are places: those over the share are closed, not counted.
-    for _ in 0..100 {
+    for _ in 0..31 {
         stalled.push(TcpStream::connect(address).await.unwrap());
     }
+    let last = stalled.last_mut().unwrap();
+    let waits = tokio::time::timeout(Duration::from_millis(500), last.read_u8()).await;
+    assert!(waits.is_err(), "the last connection of the share stays");
     let mut excess = TcpStream::connect(address).await.unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(2), excess.read_u8()).await;
     assert!(
@@ -531,6 +533,10 @@ async fn one_address_holds_half_of_the_places_before_authentication() {
             .expect("connections over the share are closed")
             .is_err()
     );
+    // A burst of more connections than the relay has places takes none from other addresses.
+    for _ in 0..100 {
+        stalled.push(TcpStream::connect(address).await.unwrap());
+    }
     // Only Linux answers on all of 127.0.0.0/8 without setup.
     #[cfg(target_os = "linux")]
     {
