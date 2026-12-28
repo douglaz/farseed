@@ -374,13 +374,19 @@ impl Relay {
                     continue;
                 };
                 let accepted = tokio::time::Instant::now();
-                let (total, gate) = if let Some(paid) = &serving.paid {
+                let (total, gate, guest) = if let Some(paid) = &serving.paid {
                     let Ok(slot) = paid.limits.total.clone().try_acquire_owned() else {
                         continue;
                     };
-                    (Some(slot), &paid.limits.handshakes)
+                    (Some(slot), &paid.limits.handshakes, None)
                 } else {
-                    (None, &handshakes)
+                    // Before the place of the whole, so that a burst from one address cannot fill it.
+                    let open = MAX_UNAUTHENTICATED - RESERVED;
+                    let guest = Guest::share(&places, peer.ip(), open, MAX_PER_ADDRESS);
+                    if guest.is_none() {
+                        continue;
+                    }
+                    (None, &handshakes, guest)
                 };
                 let Ok(permit) = gate.clone().try_acquire_owned() else {
                     continue;
@@ -390,7 +396,6 @@ impl Relay {
                     .map(|tls| tls.acceptor())
                     .or_else(|| acceptor.clone());
                 let relay = serving.clone();
-                let places = places.clone();
                 tokio::spawn(async move {
                     let _total = total;
                     let (guest, visitor, timeout, tcp) = if let Some(paid) = &relay.paid {
@@ -408,9 +413,7 @@ impl Relay {
                             Box::new(tcp) as Box<dyn Io>,
                         )
                     } else {
-                        let open = MAX_UNAUTHENTICATED - RESERVED;
-                        let Some(guest) = Guest::share(&places, peer.ip(), open, MAX_PER_ADDRESS)
-                        else {
+                        let Some(guest) = guest else {
                             return;
                         };
                         (guest, None, STEP_TIMEOUT, Box::new(tcp) as Box<dyn Io>)

@@ -11,6 +11,11 @@ export async function commandHistoryProof({evaluate, invoke, wait, click, messag
     await wait('!document.body.dataset.withheld');
     return evaluate(`document.activeElement===document.querySelector(${JSON.stringify(expression)})`);
   };
+  // A page that is still being checked is hidden, and a hidden button takes no focus.
+  const giveFocus = async selector => {
+    await wait('!document.body.dataset.withheld');
+    await invoke(selector => document.querySelector(selector).focus(), selector);
+  };
 
   const openDelivery = async () => {
     if (!await evaluate(panel)) {
@@ -66,14 +71,14 @@ export async function commandHistoryProof({evaluate, invoke, wait, click, messag
     page.value[0].command===${JSON.stringify(commandHex(7))} && ${includes(commandHex(7))};})()`),
     'the producer supplies the call and byte limits and the page renders the newest commands');
 
-  await invoke(selector => document.querySelector(selector).focus(), button('next'));
+  await giveFocus(button('next'));
   await click(button('next'));
   await wait(includes('This command record is too large to show.'));
   check(await focus(button('next')), 'Next keeps focus when it remains available');
   await click(button('next'));
   await wait(includes('Commands 5–7 of 7'));
   check(await focus(toggle), 'focus moves to the disclosure when there is no next page');
-  await invoke(selector => document.querySelector(selector).focus(), button('previous'));
+  await giveFocus(button('previous'));
   await click(button('previous'));
   await wait(includes('Commands 4–4 of 7'));
   check(await focus(button('previous')), 'Previous keeps focus when it remains available');

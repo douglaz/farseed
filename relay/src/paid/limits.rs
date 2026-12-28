@@ -62,7 +62,8 @@ impl Limits {
 
     /// A place for a front that has not named its visitor yet.
     pub fn front(&self, address: IpAddr) -> Option<Guest> {
-        Guest::hold(&self.fronts, address, timing().unauthenticated_per_visitor)
+        let most = timing().unauthenticated_per_visitor;
+        Guest::hold(&self.fronts, address, usize::MAX, most)
     }
 
     pub fn purchase(&self, addr: IpAddr) -> bool {
@@ -140,16 +141,16 @@ impl Guest {
         open: usize,
         most: usize,
     ) -> Option<Self> {
-        let held: usize = places.lock().unwrap().values().sum();
-        Self::hold(
-            places,
-            visitor(address),
-            if held >= open { 1 } else { most },
-        )
+        Self::hold(places, visitor(address), open, most)
     }
 
-    fn hold(places: &Places, address: IpAddr, most: usize) -> Option<Self> {
+    fn hold(places: &Places, address: IpAddr, open: usize, most: usize) -> Option<Self> {
         let mut guests = places.lock().unwrap();
+        let most = if guests.values().sum::<usize>() >= open {
+            1
+        } else {
+            most
+        };
         if guests.get(&address).is_some_and(|count| *count >= most) {
             return None;
         }

@@ -520,7 +520,8 @@ async fn one_address_holds_half_of_the_places_before_authentication() {
         .unwrap()
         .trim_end_matches('/');
     let mut stalled = Vec::new();
-    for _ in 0..31 {
+    // More at once than there are places: those over the share are closed, not counted.
+    for _ in 0..100 {
         stalled.push(TcpStream::connect(address).await.unwrap());
     }
     let mut excess = TcpStream::connect(address).await.unwrap();
