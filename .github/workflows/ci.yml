@@ -4,7 +4,7 @@ on:
   push:
     branches: [main] # a branch under review is covered by pull_request; both would run twice
   pull_request:
-  workflow_dispatch: # the full suite, run at PoC checkpoints (AGENTS.md, "Checks per edit")
+  workflow_dispatch: # with the full tracer, run at PoC checkpoints (AGENTS.md, "Checks per edit")
 
 permissions:
   contents: read
@@ -45,29 +45,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings # CNF-2
       - name: clippy on the self-hostable relay
         run: cargo clippy --locked -p farseed-relay --all-targets -- -D warnings
-      - name: the full suite, at a checkpoint (runs build.rs, so the pin and bundle gates run here)
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+      - name: the full Rust suite, the relay's and the Lean oracles' tests included (runs build.rs, so the pin and bundle gates run here)
         run: cargo test --locked
-      - name: the PoC's narrow tests (runs build.rs, so the pin and bundle gates run here)
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        run: cargo test --locked poc
-      - name: the allocation core and its companion comparison (ADR-0032)
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        run: cargo test --locked --lib allocation
-      - name: the dispatch core, its projections and its companion comparison (ADR-0032)
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        run: cargo test --locked --lib dispatch
-      - name: the host pins, their journal and their companion comparison (ADR-0032)
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        run: cargo test --locked --lib pins
-      - name: the extracted allocation, dispatch and pins models against their recorded Lean oracles
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        run: cargo test --locked -p tau-web-lean
-      - name: Paid pass recovery and admission
-        run: cargo test --locked --lib paid
-      - name: the self-hostable relay's tests (WIR-5 to WIR-10, CHN-8, the reverse connector)
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        run: cargo test --locked -p farseed-relay
 
   # macOS as a relay and connector host (D10 A): the relay builds there, its tests pass (the
   # connector holding a target and bridging a session included), and the binary runs.

@@ -51,9 +51,9 @@ pipe reports the pipeline's status rather than the check's.
 
 The wasm32 steps need three tools: the wasm32 target, the wasm-bindgen CLI at the version in
 `Cargo.lock`, and a clang that targets wasm32 so it can compile ring (`docs/internals/README.md`,
-"Building and checking it locally"). The full `cargo test --locked` and the full `scripts/tracer.sh` run at
-checkpoints, through CI's manual dispatch, and not on every edit. Never bypass host-key verification
-to make a check pass.
+"Building and checking it locally"). CI runs the full `cargo test --locked` on every pull request.
+The full `scripts/tracer.sh` runs at checkpoints, through CI's manual dispatch. Neither is needed on every
+edit. Never bypass host-key verification to make a check pass.
 
 ## Agent skills
 
