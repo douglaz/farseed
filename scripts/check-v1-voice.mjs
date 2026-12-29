@@ -157,6 +157,7 @@ async function open(name) {
     await enter('#tau-passphrase', passphrase);
     await page.tap('#tau-unlock');
   };
+  await page.tap('#welcome-start');
   await enter('#tau-passphrase', passphrase);
   await enter('#tau-confirm', passphrase);
   await page.tap('#tau-create');
@@ -171,6 +172,8 @@ try {
 
   // ---- The own-AI vault --------------------------------------------------------------------------
   const b = await open('own');
+  await b.page.screen('home');
+  await b.page.tap('#v1-open-ai');
   await b.page.screen('ai-gate');
   const calls = conversations().length;
   await b.page.tap('#v1-have-server');
@@ -217,12 +220,10 @@ try {
   assert.equal(await b.page.evaluate('document.body.dataset.speech'), undefined);
   assert.deepEqual(voiceRequests(), [], 'a lock during startup prevented voice fetches');
   await b.unlock();
-  await b.page.screen('ai-gate');
-  console.log('PASS own AI lost: gate with the plain message; lock from the AI returns to the gate');
-
-  // A vault with a saved server and no AI unlocks on Home: rent one with the lab's provider.
-  await b.page.tap('#v1-typed');
   await b.page.screen('home');
+  console.log('PASS own AI lost: gate with the plain message; after a lock the vault opens on Home');
+
+  // A vault with a saved server and no AI unlocks on Home too: rent one with the lab's provider.
   await b.page.tap('#m2-new');
   await b.page.screen('rent-server');
   await b.page.wait("reports.at(-1)?.provider_catalogue && document.querySelector('#tau-provider-selection-form').checkVisibility()");
@@ -260,6 +261,8 @@ try {
   const a = await open('credit');
   const {page} = a;
   const earlier = conversations().length;
+  await page.screen('home');
+  await page.tap('#v1-open-ai');
   await page.screen('ai-gate');
   const gate = await page.invoke(() => {
     const shown = node => node.checkVisibility();
@@ -276,9 +279,9 @@ try {
   assert(gate.choices.every(([, height]) => height >= 44), `choices are 44 px or taller: ${JSON.stringify(gate.choices)}`);
   assert.equal(gate.inputs, 0, 'no text box before an AI is active');
   assert.equal(gate.mic, false, 'no microphone before an AI is active');
-  assert.match(gate.intro, /needs an AI model to continue/);
-  assert.match(gate.intro, /active first/);
-  assert.match(gate.intro, /nothing is charged without your tap/);
+  assert.match(gate.intro, /once you approve it/);
+  assert.match(gate.intro, /standard setup also work without one/);
+  assert.match(gate.intro, /Nothing is charged without your tap/);
   assert.match(gate.whoPays, /^Who pays: you/);
   assert(gate.note.includes(`${price.toLocaleString('en-US')} sats`), `the price is the deployment's credit amount: ${gate.note}`);
   assert.equal(gate.link, 'I already have a server');

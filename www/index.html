@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0b1310">
 <title>Farseed</title>
+<meta name="description" content="Set up, check and repair your own Linux server from your phone. You approve the work before it starts, and you hold the keys.">
 <link rel="manifest" href="app.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
@@ -36,6 +37,36 @@
 <main>
 <div id="tau-loading"><p role="status" aria-label="Loading the app"><span id="tau-loading-text">Loading the app…</span></p>
 <button id="m10-load-retry" type="button" hidden>Retry</button></div>
+<section id="welcome" data-on="welcome" aria-labelledby="welcome-title">
+<h1 id="welcome-title" tabindex="-1">Your own server, run from your phone</h1>
+<p class="welcome-lead">Farseed sets up, checks and repairs a Linux server with you, right in this browser. The standard setup runs in fixed, tested steps and needs no AI. You approve the work before it starts, and you hold the keys.</p>
+<ol class="welcome-steps">
+<li><strong>Get a server</strong><span>Rent one here and pay with Bitcoin over Lightning. Or connect a Linux server you already have, through a relay you run.</span></li>
+<li><strong>Approve the setup</strong><span>Farseed shows what it will install, such as Hermes and T3 Code. It saves a restore point first, then does the work itself.</span></li>
+<li><strong>Use it from your phone</strong><span>Talk to your AI tools, see the server’s health, and get help when something breaks.</span></li>
+</ol>
+<section class="step" aria-labelledby="welcome-costs-title">
+<h2 id="welcome-costs-title">What it costs</h2>
+<dl class="welcome-costs">
+<dt>Farseed</dt><dd>Free and <a href="https://github.com/douglaz/farseed" target="_blank" rel="noopener noreferrer">open source</a></dd>
+<dt>A rented server</dt><dd>The provider’s price, shown before you order</dd>
+<dt>The connection to rented servers</dt><dd id="welcome-relay-price">A pass from the relay you choose</dd>
+<dt>AI help</dt><dd>Not needed for the standard setup. For your own requests and for repairs: prepaid credit, or your own AI key</dd>
+</dl>
+<p class="hint">You pay each invoice yourself, from your own Lightning wallet. Renting is a preview, and a paid server cannot be refunded here.</p>
+</section>
+<p class="welcome-restore">Used Farseed before? <button id="welcome-restore" type="button">Restore an existing vault</button></p>
+<details id="welcome-security"><summary>Security, keys and recovery</summary>
+<ul>
+<li><strong>Your keys stay in this browser.</strong> They are kept encrypted in a vault. A passphrase protects it; without one, anyone who can open this browser, or copy its data, can open the vault.</li>
+<li><strong>Nobody can reset it for you.</strong> 12 recovery words and an exported server list bring your servers back on another phone. AI credit, the provider account and task history do not come back.</li>
+<li><strong>Approved work is real work.</strong> It can include commands run as administrator, even disk wipes. Switching apps or locking the screen can leave your keys unlocked in memory indefinitely, and approved work may go on unseen, or after a reload, without asking again. Lock pauses it. End stops new work.</li>
+<li><strong>The relay carries, it does not read.</strong> It sees which key reaches which server, when, and how much. What you send is encrypted between this browser and your server, whose identity is checked at every connection.</li>
+<li><strong>An AI sees what it works on.</strong> If you use one, its provider receives your request and the command results it needs.</li>
+</ul>
+</details>
+<div class="sticky-cta"><button class="primary" id="welcome-start" type="button">Get started</button></div>
+</section>
 <section id="tau-store" data-on="vault-unlock vault-create vault-seed" inert>
 <section class="step vault-card" data-step="store">
 <h1 id="vault-title" tabindex="-1">Your vault</h1>
@@ -57,7 +88,8 @@
 <p id="m10-restore-lost" class="hint">What does not come back: your AI credit, your provider account and your task history stay only in the original browser. A restored vault reaches the servers on the list; it cannot add new ones.</p>
 <p class="hint">Choose a new passphrase for this phone.</p>
 </div>
-<p id="tau-create-help" class="hint" hidden>Use 16 characters or more (a password manager helps), or leave it empty.</p>
+<p id="vault-about" hidden>Your vault holds the keys to your servers. It lives only in this browser: there is no account, and nobody can reset it for you.</p>
+<p id="tau-create-help" class="hint" hidden>Choose a passphrase of 16 characters or more; a password manager helps. You can also leave it empty.</p>
 <p id="tau-passphrase-field" class="reveal-field" hidden><label>Passphrase <input id="tau-passphrase" type="password" autocomplete="current-password" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go"></label><button type="button" class="reveal" data-reveal="tau-passphrase" aria-pressed="false" aria-label="Show passphrase">Show</button></p>
 <p id="tau-confirm-field" class="reveal-field" hidden><label>Confirm <input id="tau-confirm" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="go"></label><button type="button" class="reveal" data-reveal="tau-confirm" aria-pressed="false" aria-label="Show confirmation">Show</button></p>
 <p id="tau-passphrase-warning" hidden></p>
@@ -105,7 +137,7 @@
 <button id="m15-work-open" type="button">Open setup</button>
 </section>
 <section id="v1-gate" class="gate-card" data-on="ai-gate" aria-labelledby="ai-gate-title">
-<h1 id="ai-gate-title" tabindex="-1">Turn on an AI to continue</h1>
+<h1 id="ai-gate-title" tabindex="-1">Turn on an AI</h1>
 <p id="v1-gate-intro"></p>
 <div class="gate-choices">
 <button class="choice featured" id="v1-choose-credit" type="button">Prepaid AI credit (recommended)</button>
@@ -117,7 +149,7 @@
 <p id="v1-gate-status" class="step-error" role="status"></p>
 <p class="gate-tools"><button id="v1-listen" class="text-pill" type="button">Listen</button>
 <label id="v1-language-label"><span id="v1-language-text">Language</span> <select id="v1-language"><option value="en">English</option><option value="pt">Português</option><option value="es">Español</option></select></label></p>
-<p class="gate-links"><a id="v1-have-server" href="#pair">I already have a server</a> · <a id="v1-typed" href="#home">Step-by-step screens</a></p>
+<p class="gate-links"><a id="v1-typed" href="#home">Continue without AI</a> · <a id="v1-have-server" href="#pair">I already have a server</a></p>
 </section>
 <section id="m4-chat-servers" data-on="ai-chat" aria-label="Your servers" hidden></section>
 <section id="v1-chat" data-on="ai-chat" aria-labelledby="ai-chat-title">
@@ -144,7 +176,7 @@
 <section id="m2-home" data-on="home add-server">
 <div id="m4-empty-hero" class="intro" data-on="home">
 <h1 id="home-title" tabindex="-1">Your AI server, under your control.</h1>
-<p>Run your AI tools on a private machine.</p>
+<p>Get a server, then let Farseed set it up. No AI account or credit is needed for that.</p>
 </div>
 <div class="intro" data-on="add-server"><h1 id="add-server-title" tabindex="-1">Add a server</h1></div>
 <div class="home-actions" id="m4-server-choices">
@@ -160,7 +192,7 @@
 <button id="m11-check-all" type="button" hidden>Check now</button>
 <div class="sticky-cta"><button class="primary" id="m4-add" type="button">+ Add a server</button></div>
 </section>
-<p data-on="home" class="home-ai"><button id="v1-open-ai" type="button">Talk to the AI</button></p>
+<p data-on="home" class="home-ai"><button id="v1-open-ai" type="button">Talk to the AI</button> <span class="hint">Optional: for your own requests, questions and repairs.</span></p>
 <p id="m8-home-notice" class="hint" data-on="home" role="status"></p>
 <p id="m10-export-prompt" class="step" data-on="home" hidden><span></span> <button id="m10-export-open" type="button">Export server list</button></p>
 <p id="m10-restored-note" class="hint" data-on="home add-server" hidden>This vault was restored from a recovery phrase. It reaches the servers you restored, and cannot add new ones yet.</p>
@@ -230,14 +262,14 @@
 </section>
 <section id="m4-machine" data-step="machine" data-on="rent-server rent-confirm rent-pay installing">
 <h1 data-on="rent-server" id="rent-server-title" tabindex="-1">Choose a server</h1>
-<p class="hint" data-on="rent-server rent-confirm rent-pay" id="m14-rent-preview-note">Preview: renting a server works, with known limits listed in the release notes.</p>
+<p class="hint" data-on="rent-confirm rent-pay" id="m14-rent-preview-note">Preview: renting a server works, with known limits listed in the release notes.</p>
 <h1 data-on="rent-confirm" id="rent-confirm-title" tabindex="-1">Review your order</h1>
 <h1 data-on="rent-pay" id="rent-pay-title" tabindex="-1">Pay for your server</h1>
 <p id="tau-step-machine-status" class="sr-only"></p>
 <p id="tau-step-machine-error" class="step-error" role="status"></p>
 <div id="tau-step-machine-action"></div>
 <div data-on="rent-server" class="requires-store" hidden>
-<div class="step compact-line"><div><h2>Standard AI Bundle</h2><p id="m4-bundle-summary"></p></div>
+<div class="step compact-line"><div><h2>Standard AI Bundle</h2><p id="m4-bundle-summary"></p><p id="m4-bundle-ai" class="hint"></p></div>
 <button id="m4-edit-bundle" type="button">Edit</button></div>
 <p id="m10-rent-preview" class="hint">Preview: renting from this page is new. It is paid in real bitcoin, and a paid server cannot be refunded here.</p>
 <p id="m10-purchase-closed" class="hint" role="status"></p>
@@ -398,6 +430,7 @@
 <div id="m13-relay-field">
 <p><label>Your relay <input id="tau-poc-relay" type="url" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="wss://relay.example.org/" aria-describedby="m13-relay-hint"></label></p>
 <p id="m13-relay-hint" class="hint">A phone reaches servers through a relay you run. No relay yet? <a href="https://github.com/douglaz/farseed/blob/main/docs/open-relay.md" target="_blank" rel="noopener noreferrer">Set one up with the relay kit</a>.</p>
+<p id="m13-relay-project" class="hint" hidden>This is Farseed’s paid relay. Its pass covers only servers rented here, not one you connect yourself. Enter the address of <a href="https://github.com/douglaz/farseed/blob/main/docs/open-relay.md" target="_blank" rel="noopener noreferrer">a relay you run</a>.</p>
 <details id="m13-relay-access"><summary>Relay access for this phone</summary>
 <p class="hint">Your relay lets this phone in once its configuration holds this entry.</p>
 <pre id="m13-relay-entry"></pre>
@@ -489,7 +522,7 @@
 <div id="tau-credit-invoices"></div>
 <details><summary>Details</summary><p id="tau-credit-details"></p></details>
 </section></div>
-<details id="tau-step-credit-fold"><summary>Use your own inference endpoint</summary>
+<details id="tau-step-credit-fold"><summary>Use your own AI key</summary>
 <div class="requires-store" hidden>
 <details><summary>Details</summary><p id="tau-defaults-status">Reading deployment defaults…</p><button id="m10-defaults-retry" type="button" hidden>Try again</button></details>
 
@@ -691,7 +724,7 @@
 <label><input type="checkbox" name="bundle-tool" value="antigravity" checked>Antigravity</label>
 </fieldset>
 <label>Anything else you’d like set up? <textarea id="m2-custom-goal" maxlength="1200" placeholder="Optional"></textarea></label>
-<p class="hint">Leave this empty for the standard setup. With text here, the AI does the whole setup and needs AI credit.</p>
+<p id="m2-custom-hint" class="hint">Leave this empty and Farseed’s own fixed steps do the setup, with no AI and no credit. With text here an AI does the whole setup, and you need prepaid credit or your own AI key.</p>
 <p id="m2-bundle-notice" class="step-error" role="status"></p>
 <form method="dialog"><button class="primary" value="apply">Done</button></form>
 </dialog>

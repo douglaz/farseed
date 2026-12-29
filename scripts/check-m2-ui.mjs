@@ -36,7 +36,7 @@ try {
   `});
   await cdp('Page.navigate', {url: serve.addresses.page + '/'});
   await wait("reports.at(-1)?.store_state === 'none' && !document.querySelector('#tau-store').inert");
-  await screen('vault-create');
+  await screen('welcome');
   assert.equal(await evaluate('innerWidth'), 390);
   const theme = () => invoke(() => {
     const luminance = color => color.match(/\d+/g).slice(0, 3).reduce((sum, value, i) => {
@@ -44,7 +44,7 @@ try {
       return sum + [0.2126, 0.7152, 0.0722][i] * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
     }, 0);
     const root = getComputedStyle(document.documentElement);
-    const button = getComputedStyle(document.getElementById('tau-create'));
+    const button = getComputedStyle(document.getElementById('welcome-start'));
     for (const style of [root, button]) {
       const pair = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => a - b);
       if ((pair[1] + 0.05) / (pair[0] + 0.05) < 4.5) throw Error('Insufficient text contrast');
@@ -64,6 +64,8 @@ try {
     field.dispatchEvent(new Event('input', {bubbles: true}));
   }, selector, value);
   const visible = selector => invoke(selector => document.querySelector(selector)?.checkVisibility() ?? false, selector);
+  await tap('#welcome-start');
+  await screen('vault-create');
   await enter('#tau-passphrase', passphrase);
   await enter('#tau-confirm', passphrase);
   await tap('#tau-create');
@@ -72,17 +74,13 @@ try {
   assert.equal(await visible('#tau-poc'), false);
   await tap('#tau-seed-backup-answer');
   await tap('#tau-seed-backup-skip');
-  // A new vault opens on the AI gate; this check starts from the step-by-step screens.
-  await screen('ai-gate');
-  await tap('#v1-typed');
+  // A new vault opens on Home, which asks for no AI.
   await screen('home');
   await tap('#tau-lock');
   await screen('vault-unlock');
   assert.equal(await visible('#tau-poc'), false);
   await enter('#tau-passphrase', passphrase);
   await tap('#tau-unlock');
-  await screen('ai-gate');
-  await tap('#v1-typed');
   await screen('home');
 
   await tap('#m2-existing');

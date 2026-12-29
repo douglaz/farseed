@@ -375,7 +375,7 @@ export const creditUsdPerSat = credit => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
-export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, endSession, goOn, post, aiDefaults}) {
+export function createWorkspace({refresh, newestFirst, checksPassed, describeWork, openFold, defaultRelay, projectRelay, endSession, goOn, post, aiDefaults}) {
   const body = document.body;
   const regions = [...document.querySelectorAll('[data-on]')].map(node => [node, node.dataset.on.split(' ')]);
   const checkboxes = [...document.querySelectorAll('[name="bundle-tool"]')];
@@ -387,6 +387,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   const pairRelay = id('m7-pair-relay');
   const pairTarget = id('m7-pair-target');
   const bundleDialog = id('m2-customize');
+  // The same dialog opens for a new setup and for changing the tools of a server; only the first has fixed steps.
+  const setupHint = id('m2-custom-hint').textContent;
+  const openBundle = manage => {
+    id('m2-custom-hint').textContent = manage ? 'An AI makes changes to the tools of a server that is set up. You need prepaid credit or your own AI key.' : setupHint;
+    bundleDialog.showModal();
+  };
   const serverFolds = ['m8-backups', 'm2-task-logs', 'm12-access'];
   // Each server keeps its own bundle choice, custom text and open folds while the
   // vault is open. '' is a server that has no name yet.
@@ -400,6 +406,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   let ready = false;
   let ceremony = false;
   let restoring = false;
+  // The welcome is for a browser with no vault. It gives way for good once it is left or a vault is seen.
+  let welcomed = false;
+  let vaultMissing = false;
   let view = 'home';
   let machine;
   let path;
@@ -731,6 +740,13 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     refresh();
   }
 
+  // A stopped setup's way back, on the rollback card of the same screen: its own restore point, while
+  // the server still lists it as verified and the card can start it: not while a step or that list is open.
+  function canRollBack(task, session) {
+    const name = guidedGoalPoint(session?.goal?.text ?? task?.goal), saved = points.get(task.machine);
+    return Boolean(name) && !rollbackBars(task.machine) && !saved?.unsettled && !saved?.relist && Boolean(saved?.points?.some(point => point?.name === name && point.verified));
+  }
+
   function startWork(name) {
     const {session, tasks} = work(name);
     startAttempt = {machine: name, previous: new Set([session?.identity, ...tasks.map(task => task.start_session)])};
@@ -738,9 +754,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     // The next report updates the screen without rebuilding the start inputs mid-submit.
     view = 'installing';
   }
-  function addCredit(name, goOn) {
+  // `key_set` also counts the key a session made from its credit; that one is not the person's own.
+  const ownKeySet = () => Boolean(report.poc_configuration?.key_set && !report.credit?.selected);
+  // `ownKey`: the waiting work goes on just as well with the person's own AI key.
+  function addCredit(name, goOn, ownKey = false) {
     if (!ready || name !== machine) return;
-    creditWait = {goOn};
+    creditWait = {goOn, ownKey};
     topUp = true;
     topUpBaseline = (report.credit?.invoices ?? []).filter(item => item.outcome === 'paid').length;
     go('ai-credit');
@@ -826,7 +845,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     followServer();
     if (next === 'pair') {
       askPairingKeys();
-      const relay = relayBeforeCode ?? tau('poc-relay').value;
+      const shown = relayBeforeCode ?? tau('poc-relay').value;
+      const relay = shown === projectRelay?.() ? '' : shown;
       relayBeforeCode = undefined;
       pairingForm.reset();
       relayEdited = false;
@@ -856,7 +876,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   id('m4-add').addEventListener('click', () => go('add-server'));
   id('m2-new').addEventListener('click', () => start('rent'));
   id('m2-existing').addEventListener('click', () => start('pair'));
-  id('m4-edit-bundle').addEventListener('click', () => bundleDialog.showModal());
+  id('m4-edit-bundle').addEventListener('click', () => openBundle(false));
   id('m4-open-server').addEventListener('click', () => showServer(machine));
   id('m15-work-open').addEventListener('click', event => {
     gateFlow = null;
@@ -925,7 +945,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const action = button.dataset.maintenance;
     // Work that can change verified tools starts from a restore point, unless it is declined.
     if (action === 'bundle') {
-      bundleDialog.showModal();
+      openBundle(true);
       bundleDialog.addEventListener('close', () => {
         if (bundleDialog.returnValue !== 'apply' || !ready) return;
         beginProtectedWork('manage');
@@ -965,6 +985,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     id('m13-script-sum').textContent = pairScriptPin.sha256;
     id('m13-relay-entry').textContent = pairKeys ? relayEntry() : '';
     id('m13-check-command').textContent = checkCommand(tau('poc-relay').value);
+    // A pass of the project relay covers only the servers a rental hands over.
+    const project = Boolean(projectRelay?.()) && tau('poc-relay').value === projectRelay();
+    id('m13-relay-hint').hidden = project;
+    id('m13-relay-project').hidden = !project;
   }
   function askPairingKeys() {
     pairKeys = undefined;
@@ -1255,6 +1279,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     ceremony = Boolean(seedCeremony);
     restoring = Boolean(restoreMode);
     ready = store.state === 'unlocked' && !ceremony;
+    if (['locked', 'unlocked', 'refused'].includes(store.state)) welcomed = true;
     if (!ready) {
       bundleDialog.close();
       if (store.state !== 'unlocked') {
@@ -1382,10 +1407,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
         machine = active.bound_set[0];
         view = 'installing';
       } else if (reopening && view === 'home' && !restoring) {
-        // A vault holding credit goes to the AI, which waits for the balance; a vault with saved
-        // servers and no AI stays Home for their free health; anything else sees the AI gate.
+        // A vault holding credit goes to the AI, which waits for the balance. Any other vault opens
+        // on Home: renting, connecting and the standard setup need no AI, and none is asked for.
         if (store.poc_configuration?.key_set || store.credit?.account) view = 'ai-chat';
-        else if (!targets().length) view = 'ai-gate';
       }
       activeSessionIdentity = active?.identity;
       reopening = false;
@@ -1419,9 +1443,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     }
     if (restoringInference && !session) restoringInference = false;
     const inferenceRestored = report.poc_configuration?.key_set || (session?.credit_backed && report.credit?.can_start);
-    // Credit bought for a stopped task: back to its screen, and it goes on.
-    if (view === 'ai-credit' && creditWait && report.credit?.can_start && !creditInvoicePending(report.credit.invoices?.at(-1)) &&
-        report.credit.invoices.filter(item => item.outcome === 'paid').length > topUpBaseline) {
+    // Credit bought for a stopped task, or an own key entered for it: back to its screen, and it goes on.
+    if (view === 'ai-credit' && creditWait && ((creditWait.ownKey && ownKeySet()) ||
+        (report.credit?.can_start && !creditInvoicePending(report.credit.invoices?.at(-1)) &&
+        report.credit.invoices.filter(item => item.outcome === 'paid').length > topUpBaseline))) {
       const {goOn} = creditWait;
       creditWait = undefined;
       topUp = false;
@@ -1486,6 +1511,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     // A rental the chat asked for is set up for that request, not the bundle: the row says so.
     id('m4-bundle-summary').previousElementSibling.textContent = chatRequest ? 'Your goal, from the chat' : 'Standard AI Bundle';
     id('m4-edit-bundle').hidden = Boolean(chatRequest);
+    id('m4-bundle-ai').textContent = chatRequest || custom.value.trim() ? 'An AI does this setup: you need prepaid credit or your own AI key.' : 'Fixed steps. No AI and no credit needed.';
     if (chatRequest) {
       id('m4-bundle-summary').textContent = `“${chatRequest.length > 140 ? chatRequest.slice(0, 139) + '…' : chatRequest}” You can edit it once the server is ready.`;
       return;
@@ -2217,6 +2243,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (!asked || !ready) return;
     pointRequests.delete(data.request);
     const name = asked.machine;
+    const wayBack = () => { const {session, task} = work(name); return Boolean(task) && canRollBack(task, session); };
+    const offered = wayBack();
     const before = points.get(name);
     const view = Number.isSafeInteger(data.view?.position) || (data.view?.rollback === null && !before && report.journal_position == null && !known(name).warning)
       ? data.view : undefined;
@@ -2266,8 +2294,9 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       else settlePoints(name, data, running);
     }
     pumpPoints();
-    // A setup being finished goes on from this answer, with its Start built anew.
-    if (finishing) refresh();
+    // A setup being finished goes on from this answer, with its Start built anew. The card of a stopped
+    // one offers its restore point as soon as the server lists it, and no longer than that.
+    if (finishing || wayBack() !== offered) refresh();
     else render();
   }
   // A step whose result never arrived is read back, and an unknown result is followed by a
@@ -3265,6 +3294,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const steps = fixed && session && !latest.verdict ? latest.standard_setup : undefined;
     id('m2-setup-step').hidden = !steps || Boolean(doing);
     id('m2-setup-step').textContent = steps ? `${steps.done} of ${steps.total} steps done${steps.step ? ` · ${latest.status === 'paused' ? 'stopped at' : 'now'} ${steps.step}${steps.step === 'Hermes: install' && latest.status !== 'paused' ? ' · this one takes several minutes' : ''}` : ' · final checks'}` : '';
+    // Why it stopped and what the ways on cost, before any press: the card below says the rest.
+    if (steps?.failed && !keyWork && latest.status === 'paused') appendText(id('m2-setup-step'), 'span', steps.tries > 1 && !session.no_ai
+      ? `Sorry, this step did not work after ${steps.tries} tries. An AI can look for the cause${inferenceReady ? '' : session.credit_backed ? ', with prepaid credit or your own AI key' : ', with your own AI key'}. Trying again${canRollBack(latest, session) ? ' and rolling back are' : ' is'} free: see below.`
+      : 'Sorry, this step did not work. Trying again is free and repeats only what is not done yet.').className = 'setup-why';
     id('m2-plan-approvals').textContent = machine ?? '';
     // A request from the chat is shown in its own editable box below.
     id('m2-plan-goal').hidden = !goal || (!session && requestFor(machine) !== undefined);
@@ -3457,6 +3490,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     } else if (topUp && !topUpDone && !unresolved) {
       note.hidden = false;
       note.textContent = reviewingKeys ? 'A leftover AI key shows below with Revoke. Tap Back when finished.'
+        : creditWait?.ownKey ? 'Your setup waits where it stopped. Add a small amount of credit, or open “Use your own AI key” below and keep the model name shown there. The AI then goes on with that step. If the key is refused because another open session uses a different model, end that session first. To go back to the free choices, tap Back.'
         : 'Add more credit below, or tap Back when finished.';
     } else {
       note.hidden = true;
@@ -3497,7 +3531,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     const shown = works.find(work => work.needs && work.state !== 'ended') ?? works.find(work => work.needs) ?? works[0];
     const others = works.length - 1;
     const notice = id('m15-work');
-    notice.hidden = !shown;
+    // Someone who just asked for the AI's help with a stopped setup came from that setup.
+    notice.hidden = !shown || (view === 'ai-credit' && Boolean(creditWait));
     notice.classList.toggle('needs-you', Boolean(shown?.needs));
     const say = (node, text) => { if (id(node).textContent !== text) id(node).textContent = text; };
     const left = shown?.left;
@@ -3513,7 +3548,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   }
 
   function render() {
-    const screen = ceremony ? 'vault-seed' : ready ? view : report.state === 'none' ? 'vault-create' : 'vault-unlock';
+    const welcome = !welcomed && (report.state === 'none' || (vaultMissing && report.state === 'starting'));
+    const screen = ceremony ? 'vault-seed' : ready ? view : welcome ? 'welcome' : report.state === 'none' ? 'vault-create' : 'vault-unlock';
     const changed = body.dataset.screen !== screen;
     if (changed || !body.dataset.vaultState) {
       for (const [node, screens] of regions) node.toggleAttribute('data-off-screen', !screens.includes(screen));
@@ -3640,6 +3676,15 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       path = 'rent';
       if (view === 'rent-confirm') setGoal('bundle');
     },
+    // Before the engine is up, the browser's storage already shows whether a vault can exist.
+    noVault() {
+      vaultMissing = true;
+      render();
+    },
+    leaveWelcome() {
+      welcomed = true;
+      render();
+    },
     setDefaultRelay(value) {
       if (relayEdited) return;
       if (relayBeforeCode !== undefined) relayBeforeCode = value;
@@ -3674,6 +3719,11 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     standardFor: name => draft?.machine === name && standardDraft() && !work(name).session
       ? standardOptions(draft.tools.map(tool => tool.id)) : undefined,
     addCredit,
+    canRollBack,
+    showRollback() {
+      workRollbackCard.scrollIntoView({block: 'center'});
+      workRollbackCard.querySelector('button:not(:disabled)')?.focus({preventScroll: true});
+    },
     goalFor(name) {
       return draft?.machine === name && draft.action !== 'request' && !work(name).session ? draftGoal() : undefined;
     },

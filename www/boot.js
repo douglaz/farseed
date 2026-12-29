@@ -163,7 +163,7 @@ const texts = {
   working: 'Working…',
   'in-use': 'Farseed may be open in another tab or window of this browser. If it is, use that one or close it. Otherwise wait a moment: this page carries on by itself.',
   none: 'There is no local store yet.',
-  locked: 'The local store is locked.',
+  locked: 'Your vault is locked.',
   locking: 'Locking: waiting for the worker to finish any begun write and clear working secrets…',
   unlocked: 'The local store is unlocked.',
   lost: 'The app worker stopped. Your saved vault data stays in this browser. Press Retry to reopen it locked.',
@@ -187,6 +187,8 @@ let unlockNotice = '';
 let reentryDraft = '';
 let reentryMiss = '';
 let vaultMode = 'create';
+// "Restore an existing vault" pressed on the welcome, before the engine could report that there is none.
+let restoreWanted = false;
 // Show and Hide change only how the field draws: its name, autocomplete and value stay.
 const setReveal = (button, shown) => {
   const input = el(button.dataset.reveal);
@@ -523,8 +525,8 @@ const updateCreatePassphrase = (state, error) => {
   warning.hidden = state !== 'none' || [...value].length >= 16 ||
     (value === '' && error === 'The two passphrases differ.');
   warning.textContent = value === ''
-    ? "With no passphrase, anyone using this browser can access your keys and accounts."
-    : "A passphrase shorter than 16 characters can be guessed by anyone with this browser’s data.";
+    ? "With no passphrase, anyone who can open this browser, or copy its data, can open the vault. They then hold its recovery phrase, which reaches every server and relay pass, and can spend its AI credit."
+    : "A passphrase shorter than 16 characters can be guessed by anyone who copies this browser’s data, with no limit on tries. They then hold the vault’s recovery phrase, which reaches every server and relay pass, and can spend its AI credit. Nobody can recover a passphrase for you.";
 };
 // Offline, a tap that would send something is held in the vault with Cancel, and released once
 // when the network returns. The vault records each release before it is sent.
@@ -641,6 +643,10 @@ const render = (store, forceRender = false) => {
   // The storage note belongs to an open store, after the seed words: nothing on the create or locked screens.
   $('persist').hidden = state !== 'unlocked' || ceremony;
   if (state !== 'none' && state !== 'working') vaultMode = 'create';
+  if (['none', 'locked', 'unlocked', 'refused'].includes(state)) {
+    if (restoreWanted && state === 'none') vaultMode = 'restore';
+    restoreWanted = false;
+  }
   workspace.sync(store, ceremony, state === 'none' && vaultMode === 'restore');
   conversation.sync(ceremony ? {state: 'ceremony'} : store);
   renderHeld(state === 'unlocked' && !ceremony ? store.held ?? [] : []);
@@ -679,6 +685,7 @@ const render = (store, forceRender = false) => {
   forgot.querySelector('summary').textContent = state === 'refused' ? 'Start over without this vault' : 'Forgot passphrase?';
   if (!['none', 'locked'].includes(state)) hidePassphrases();
   $('create-help').hidden = state !== 'none';
+  el('vault-about').hidden = state !== 'none' || restoring;
   $('create').hidden = state !== 'none' || restoring;
   updateCreatePassphrase(state, store.error);
   $('passphrase-field').hidden = state !== 'none' && state !== 'locked';
@@ -2680,7 +2687,7 @@ const taskFix = (task, session, store, worker) => {
     paragraph(section, aside ? 'The AI\u2019s credit for this work is used up. The setup does not need it; add credit only if you want the AI to go on.'
       : 'Add credit and this task goes on from here. Nothing on the server is lost.');
     back();
-    add('Add AI credit', () => workspace.addCredit(task.machine, () => send({action: 'resume'})), !aside);
+    add('Add AI credit', () => workspace.addCredit(task.machine, () => send({action: 'resume'}), true), !aside);
     add('Resume', () => send({action: 'resume'}));
   } else if (session.credit_backed && reason.includes(keyLimitReached)) {
     title(aside ? 'Or go on with the AI' : 'This session\u2019s AI key reached its limit');
@@ -2689,20 +2696,39 @@ const taskFix = (task, session, store, worker) => {
     add('New key', () => worker.postMessage({credit_request: {action: 'new_key', session: session.identity, resume: {id: task.id, session: session.identity}}}), !aside);
   } else if (failed || findings) {
     title(failed ? `${setup.step} did not work` : 'The final checks found a difference');
-    if (failed && setup.detail) paragraph(section, `The server said: ${shortLine(setup.detail, 240)}`);
     const key = givesHermesKey(task);
-    paragraph(section, `Trying again repeats only what is not done yet. ${key ? setup.step.endsWith('use its AI key') ? 'It uses the key that was already made. That key stays active, up to its limit, also when you end this session.' : '' : session.no_ai ? 'This setup was started without an AI connection, so the AI cannot look at this step. For its help, end this session, turn on \u201cUse my own AI\u201d, then press \u201cFinish with the standard setup\u201d on this server\u2019s page. What is done stays.' : 'The AI would see this step\u2019s name and output, use at most 15 replies from your AI credit, and then Farseed\u2019s own steps go on.'}`);
-    if (failed) add('Try again', () => send({action: 'resume'}), true);
-    else add('Check again', () => send({action: 'resume'}), true);
-    const help = () => send({action: 'fixed-help', revision: task.revision});
+    // The step failed again after another try: help is named first, and trying stays free.
+    const stuck = failed && setup.tries > 1;
+    if (!key) paragraph(section, failed
+      ? `Sorry, the setup could not finish by itself. ${stuck ? `This step ran ${setup.tries} times. ` : ''}${setup.done} of ${setup.total} steps are done and stay done.`
+      : 'Sorry, the setup is not finished yet. All its steps ran, but the last checks did not find everything as it should be.');
+    if (failed && setup.detail) paragraph(section, `The server said: ${shortLine(setup.detail, 240)}`);
+    paragraph(section, key ? `Trying again repeats only what is not done yet. ${setup.step.endsWith('use its AI key') ? 'It uses the key that was already made. That key stays active, up to its limit, also when you end this session.' : ''}`
+      : stuck ? 'You can try again as often as you like. It is free and repeats only what is not done yet.'
+        : `${failed ? 'Try again' : 'Check again'} first. It is free and repeats only what is not done yet.${failed ? ' That can be enough after a slow download or a network fault.' : ''}`);
     // This session cannot use an AI, so no key and no credit is offered in it.
-    if (session.no_ai || key) add('End this session', () => worker.postMessage({task: {action: 'end-session', session: session.identity}}));
-    else add('Let the AI look at it', () => {
-      if (session.credit_backed && !store.credit?.can_start && !store.poc_configuration?.key_set) workspace.addCredit(task.machine, help);
-      else help();
-    });
+    const noHelp = session.no_ai || key;
+    add(failed ? 'Try again' : 'Check again', () => send({action: 'resume'}), !stuck || noHelp);
+    if (noHelp) {
+      if (!key) paragraph(section, 'If that is not enough, an AI can look for the cause. This setup was started without an AI connection, so it needs a new session: end this one, turn on \u201cUse my own AI\u201d, then press \u201cFinish with the standard setup\u201d on this server\u2019s page. What is done stays.');
+      add('End this session', () => worker.postMessage({task: {action: 'end-session', session: session.identity}}));
+    } else {
+      const keySet = store.poc_configuration?.key_set, credit = store.credit?.can_start;
+      const ownKey = !session.credit_backed || (keySet && !store.credit?.selected);
+      const help = () => send({action: 'fixed-help', revision: task.revision});
+      paragraph(section, `${stuck ? 'To finish this setup, an AI can look for the cause.' : 'If that is not enough, an AI can look for the cause.'} It sees ${failed ? 'this step\u2019s name and output, and what its own commands return, and is told to repair only this step' : 'what the checks found, and what its own commands return, and is told to repair only that'}, with at most 15 replies. It runs commands on this server without asking before each one; every command is listed here. Then Farseed\u2019s own steps go on. ${ownKey ? `It uses your own AI key.${keySet ? '' : ' Farseed asks you to enter the key again.'}` : credit || keySet ? 'It uses your AI credit.' : 'It needs a small amount of prepaid credit or your own AI key. You choose on the next screen, and you pay only an invoice you ask for.'}`);
+      add('Use AI to diagnose & finish setup', () => {
+        if (session.credit_backed && !credit && !keySet) workspace.addCredit(task.machine, help, true);
+        else help();
+      }, stuck);
+    }
+    if (!key && workspace.canRollBack(task, session)) {
+      paragraph(section, 'Or go back to the restore point saved before the setup. The rollback card says what it puts back and what it leaves. That is free too.');
+      add('Roll back to the restore point', () => { workspace.showRollback(); section.querySelectorAll('button').forEach(button => { button.disabled = false; }); });
+    }
   } else if (helping) {
     title('The AI stopped before this step was repaired');
+    paragraph(section, 'Sorry, this step still does not work. What was finished stays. Farseed\u2019s own step can run again for free, or the AI can go on.');
     back();
     add('Resume', () => send({action: 'resume'}));
   } else return;
@@ -4961,6 +4987,8 @@ const renderProvider = (store, enabled) => {
     const unavailable = $('provider-no-sizes'); unavailable.replaceChildren();
     // Offers paid for a year at once come after those paid by the month.
     const monthly = [], yearly = [];
+    const sameRegion = offer => (providerCatalogue.offers.custom_template ?? []).some(other =>
+      other !== offer && other.interval_type !== 'hour' && other.region?.name === offer.region?.name);
     for (const [kind, offers] of [['fixed', providerCatalogue.offers.templates], ['custom', providerCatalogue.offers.custom_template ?? []]]) {
       for (const offer of offers) {
         const terms = offer.cost_plan ?? offer;
@@ -4981,7 +5009,8 @@ const renderProvider = (store, enabled) => {
           const sizes = readySizes(offer);
           if (!sizes.length) paragraph(unavailable, `${offer.name}${region} has no size that can run the Standard AI Bundle.`);
           for (const [index, {name, resources}] of sizes.entries()) {
-            const title = `${name} · ${offer.name}${region}`;
+            // The provider's own name for the offer is needed only where two share a region.
+            const title = `${name}${sameRegion(offer) ? ` · ${offer.name}` : ''}${region}`;
             const meta = specs(resources.cpu, resources.memory, resources.disk) + ' · Price in the next step';
             const option = new Option(`${title}: ${meta}`, `custom:${offer.id}${index ? ':' + index : ''}`);
             option.dataset.title = title;
@@ -5567,7 +5596,7 @@ const renderPoc = (store) => {
     else configuration.textContent = `Inference endpoint: ${store.poc_configuration?.configuration?.endpoint ?? 'unavailable'}; model: ${store.poc_configuration?.configuration?.model ?? 'unavailable'}.`;
     row.append(configuration);
     if (liveSession) paragraph(row, `A session is running for ${target.machine}. Its progress is on the task card above.`);
-    else if (standard) paragraph(row, `The standard setup needs no AI credit. Farseed runs its own fixed steps on ${target.machine}. Only if a step fails and you press “Let the AI look at it” does that step’s output go to the AI connection above.`).dataset.standardStart = '';
+    else if (standard) paragraph(row, `The standard setup needs no AI credit. Farseed runs its own fixed steps on ${target.machine}. Only if a step fails and you ask for its help does that step’s output go to an AI.`).dataset.standardStart = '';
     else paragraph(row, `Start session approves the selected AI connection for ${target.machine}.`);
     const blocked = liveSession ? undefined : workspace.startBlock(target.machine);
     if (blocked) {
@@ -5719,6 +5748,7 @@ const workspace = createWorkspace({
     $(`step-${name}-fold`).open = open;
   },
   defaultRelay: () => deploymentRelay,
+  projectRelay: () => publisherRelay?.url,
   endSession: identity => worker.postMessage({task: {action: 'end-session', session: identity}}),
   goOn: (task, session) => goOnFixed(task, session, worker),
   post: message => worker?.postMessage(message),
@@ -6180,6 +6210,14 @@ for (const mode of ['create', 'restore']) {
     (mode === 'restore' ? el('m10-restore-words') : $('passphrase')).focus();
   });
 }
+el('welcome-start').addEventListener('click', () => workspace.leaveWelcome());
+el('welcome-restore').addEventListener('click', () => {
+  workspace.leaveWelcome();
+  if ($('store').dataset.state === 'none') el('m10-mode-restore').click();
+  else restoreWanted = true;
+});
+// The price the project relay asks as this version is published; the order review shows the live one.
+if (publisherRelay) el('welcome-relay-price').textContent = '5,000 sats for 30 days, for up to 4 rented servers';
 el('m10-start-over').addEventListener('click', () => {
   el('m10-start-over').hidden = true;
   el('m10-erase-confirm').hidden = false;
@@ -6325,3 +6363,8 @@ const requestPersistence = async () => {
 };
 
 start();
+// The engine takes seconds to load. A browser that holds no vault shows the welcome meanwhile; any
+// other answer waits for the engine, which alone reads the vault.
+navigator.storage?.getDirectory?.()
+  .then(root => root.getDirectoryHandle('tau-web-store'))
+  .catch(error => { if (error?.name === 'NotFoundError') workspace.noVault(); });

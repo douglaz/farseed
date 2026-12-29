@@ -372,17 +372,13 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await page.invoke(value => {
       document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = value;
     }, passphrase);
+    await page.tap('#welcome-start');
     await page.tap('#tau-create');
     await page.tap('#tau-seed-backup-answer');
     await page.tap('#tau-seed-backup-skip');
-    // A new vault opens on the AI gate; the lab starts from the step-by-step screens.
-    await page.screen('ai-gate');
-    if (gate) await page.tap('#v1-have-server');
-    else {
-      await page.tap('#v1-typed');
-      await page.screen('home');
-      await page.tap('#m2-existing');
-    }
+    // A new vault opens on Home, which asks for no AI.
+    await page.screen('home');
+    await page.tap('#m2-existing');
     await deviceLine();
     const waited = performance.now() - opened;
     const relay_pubkey = await page.evaluate("document.querySelector('#m13-relay-entry').textContent.match(/pubkey = \"([0-9a-f]{64})\"/)?.[1]");
@@ -560,11 +556,10 @@ function createLab(scratch, children, ownLabel, checkActive) {
     await other.invoke(value => {
       document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = value;
     }, passphrase);
+    await other.tap('#welcome-start');
     await other.tap('#tau-create');
     await other.tap('#tau-seed-backup-answer');
     await other.tap('#tau-seed-backup-skip');
-    await other.screen('ai-gate');
-    await other.tap('#v1-typed');
     await other.screen('home');
     return other;
   }

@@ -1048,7 +1048,6 @@ if (${readinessCase}) {
     const GiB = 1024 ** 3;
     selectedResources = {pricing_id: 2, cpu: 2, memory: 4 * GiB, disk: 20 * GiB, disk_type: 'ssd',
       disk_interface: 'pcie', ip4_count: 1, ip6_count: 1, network_mbps: 1000};
-    await click('#v1-typed');
     await click('#m2-new');
     await wait("document.body.dataset.screen==='rent-server' && document.querySelector('#m4-offer-cards button:nth-child(4):enabled')?.checkVisibility()");
     const {root: {nodeId: rootId}} = await call('DOM.getDocument', {}, sessionId);

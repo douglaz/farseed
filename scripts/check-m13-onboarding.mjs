@@ -1,6 +1,6 @@
 // An existing server in under five minutes, and every lab fault explained: the real browser harness
 // at 390x844 -> farseed-relay serve -> disposable Docker sshd servers without Python. A fresh phone
-// profile leaves the inference gate by "I already have a server", runs the pairing command exactly as
+// profile goes from Home to "Connect a server I already have", runs the pairing command exactly as
 // the page prints it (the download replaced by a local copy of the pinned script), and lands on the
 // server's live health card with no model request and no payment screen. Then each fault the failure
 // table names is caused for real and shown with its plain cause and one next step, and the read-only
@@ -105,12 +105,13 @@ await withBundleLab('m13-onboarding', async lab => {
   const betaRoute = {target: betaTarget, sshPort: beta.sshPort, key: await lab.connectorKey(binary)};
   const relay = await lab.startRelay(binary, stranger.pubkey, [alphaRoute, betaRoute]);
 
-  // 1. The acceptance journey: a fresh profile, the gate's link, one command, one paste, Connect.
+  // 1. The acceptance journey: a fresh profile, one command, one paste, Connect.
   const serve = ['--public-relay-url', relay.url, ...(quick ? ['--no-build'] : [])];
-  const {page, keys, waited: toCommand} = await lab.openPage(alpha, '1', {gate: true, serve});
+  const {page, keys, waited: toCommand} = await lab.openPage(alpha, '1', {serve});
   await page.call('Page.bringToFront', {}, page.sessionId);
-  // openPage typed the passphrase twice and tapped Create, the backup question, Skip and the gate link.
-  let taps = 6;
+  // openPage tapped Get started, typed the passphrase twice and tapped Create, the backup question, Skip
+  // and the connect card. It went from the words to Home to the connect screen, with none between.
+  let taps = 7;
   const tap = selector => { taps++; return page.tap(selector); };
   // What the page shows, for a failure message.
   const state = () => page.evaluate(`({screen: document.body.dataset.screen, diagnosis: document.querySelector('#m13-diagnosis').dataset.cause,
@@ -181,7 +182,7 @@ await withBundleLab('m13-onboarding', async lab => {
   const pageWait = toCommand + toHealth;
   assert.ok(pageWait < 60000, `${Math.round(pageWait)} ms of page-side waiting`);
   console.log(`JOURNEY taps_and_pastes=${taps} page_wait_ms=${Math.round(pageWait)} (to the command ${Math.round(toCommand)}, Connect to health ${Math.round(toHealth)})`);
-  pass(`fresh profile -> "I already have a server" -> one command -> one paste -> Connect -> live health card: ${taps} taps and pastes, ${Math.round(pageWait / 1000)} s of page-side waiting, no payment screen`);
+  pass(`fresh profile -> "Connect a server I already have" -> one command -> one paste -> Connect -> live health card: ${taps} taps and pastes, ${Math.round(pageWait / 1000)} s of page-side waiting, no payment screen`);
 
   // A diagnosis box shows `id`: its plain lines from the table and one next step, nothing raw.
   async function explains(box, id, what) {

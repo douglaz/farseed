@@ -120,13 +120,22 @@ again. A person can still choose it, and the setup then reads the server afresh.
 
 ## When a step fails
 
-The setup stops and names the tool, the step and the server's message. Nothing goes on by itself:
+The setup stops, says how much is done and names the tool, the step and the server's message. Nothing
+goes on by itself and nothing is charged:
 
-- **Try again** runs that step again.
-- **Let the AI look at it** gives the AI that step's name and output, and at most 15 replies. It
-  can run commands and ask you questions, and nothing else. When it says it is done, or the replies
-  are used, Farseed's own step runs again and decides. This needs an AI connection or AI credit. A
-  setup started with no AI connection says so instead and offers no credit: end its session, turn on
+- **Try again** runs that step again. It is free, as often as you like.
+- **Roll back to the restore point** shows while the server still lists the point saved before this setup
+  and no other restore point step is open.
+  It goes to the rollback card, which says what the point puts back and what it leaves. It is free too.
+- **Use AI to diagnose & finish setup** gives the AI that step's name and output, and at most 15 replies.
+  It also sees what its own commands return.
+  It can run commands and ask you questions, and nothing else. It does not ask before each command; the
+  task lists every one. When it says it is done, or the replies
+  are used, Farseed's own step runs again and decides. This needs your own AI key or AI credit;
+  without either, the press opens the screen for both, and the help starts once one is there. An own key works in a setup
+  under way only with the model that setup started with, and while no other open session uses a different one. For
+  another model, end the session, turn on your AI, then finish the setup. After a
+  second failed try this button comes first. A setup started with no AI connection says so instead and offers no credit: end its session, turn on
   your own AI, then finish the setup.
 
 When the server restarts during a step, that step's result is lost. The setup says that the step was

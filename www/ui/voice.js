@@ -9,15 +9,15 @@ export const languages = ['en', 'pt', 'es'];
 
 const copy = {
   en: {
-    html: 'en', title: 'Turn on an AI to continue',
-    intro: 'Farseed needs an AI model to continue: it asks the questions and sets up your server with you. The AI has to be active first, and nothing is charged without your tap.',
+    html: 'en', title: 'Turn on an AI',
+    intro: 'An AI asks the questions and does the work you describe, once you approve it. Renting, connecting a server, health checks and the standard setup also work without one. Nothing is charged without your tap.',
     credit: 'Prepaid AI credit (recommended)',
     creditNote: price => `You pay ${price} once by Lightning, and that credit pays for the AI. No signup, card or key.`,
     creditNoteNoPrice: 'You pay once by Lightning, and that credit pays for the AI; the invoice shows the price. No signup, card or key.',
     own: 'Use my own AI',
     ownNote: 'Your own key or local model, at an https:// address. You pay your provider directly.',
-    whoPays: 'Who pays: you, through the credit you buy here or through your own AI provider. Farseed itself charges nothing.',
-    haveServer: 'I already have a server', typed: 'Step-by-step screens', listen: 'Listen', language: 'Language',
+    whoPays: 'Who pays: you, through the credit you buy here or through your own AI provider. The app itself is free.',
+    haveServer: 'I already have a server', without: 'Continue without AI', typed: 'Step-by-step screens', listen: 'Listen', language: 'Language',
     loadingVoice: 'Preparing the voice…', voiceFailed: 'Voice is unavailable. The text on screen has everything you need.',
     chatTitle: 'Your AI', send: 'Send', message: 'Your message', speak: 'Speak', stop: 'Stop', review: 'Review', notNow: 'Not now',
     viaCredit: 'Using your prepaid AI credit.', viaOwn: 'Using your own AI.',
@@ -42,15 +42,15 @@ const copy = {
     proposalNote: 'Nothing happens until you tap and confirm on the next screen.',
   },
   pt: {
-    html: 'pt-BR', title: 'Ative uma IA para continuar',
-    intro: 'O Farseed precisa de um modelo de IA para continuar: ele faz as perguntas e configura o servidor com você. A IA precisa estar ativa antes, e nada é cobrado sem o seu toque.',
+    html: 'pt-BR', title: 'Ative uma IA',
+    intro: 'Uma IA faz as perguntas e executa o trabalho que você descreve, depois da sua aprovação. Alugar, conectar um servidor, verificar a saúde e a configuração padrão também funcionam sem ela. Nada é cobrado sem o seu toque.',
     credit: 'Crédito de IA pré-pago (recomendado)',
     creditNote: price => `Você paga ${price} uma vez por Lightning, e esse crédito paga a IA. Sem cadastro, cartão ou chave.`,
     creditNoteNoPrice: 'Você paga uma vez por Lightning, e esse crédito paga a IA; a fatura mostra o preço. Sem cadastro, cartão ou chave.',
     own: 'Usar minha própria IA',
     ownNote: 'Sua própria chave ou modelo local, num endereço https://. Você paga direto ao seu provedor.',
-    whoPays: 'Quem paga: você, pelo crédito que compra aqui ou pelo seu próprio provedor de IA. O Farseed não cobra nada.',
-    haveServer: 'Já tenho um servidor', typed: 'Telas passo a passo', listen: 'Ouvir', language: 'Idioma',
+    whoPays: 'Quem paga: você, pelo crédito que compra aqui ou pelo seu próprio provedor de IA. O aplicativo em si é gratuito.',
+    haveServer: 'Já tenho um servidor', without: 'Continuar sem IA', typed: 'Telas passo a passo', listen: 'Ouvir', language: 'Idioma',
     loadingVoice: 'Preparando a voz…', voiceFailed: 'A voz ficou indisponível. O texto na tela tem tudo o que você precisa.',
     chatTitle: 'Sua IA', send: 'Enviar', message: 'Sua mensagem', speak: 'Falar', stop: 'Parar', review: 'Revisar', notNow: 'Agora não',
     viaCredit: 'Usando seu crédito de IA pré-pago.', viaOwn: 'Usando sua própria IA.',
@@ -75,15 +75,15 @@ const copy = {
     proposalNote: 'Nada acontece até você tocar e confirmar na próxima tela.',
   },
   es: {
-    html: 'es', title: 'Activa una IA para continuar',
-    intro: 'Farseed necesita un modelo de IA para continuar: hace las preguntas y configura el servidor contigo. La IA tiene que estar activa antes, y nada se cobra sin tu toque.',
+    html: 'es', title: 'Activa una IA',
+    intro: 'Una IA hace las preguntas y realiza el trabajo que describes, después de tu aprobación. Alquilar, conectar un servidor, comprobar la salud y la configuración estándar también funcionan sin ella. Nada se cobra sin tu toque.',
     credit: 'Crédito de IA prepago (recomendado)',
     creditNote: price => `Pagas ${price} una vez por Lightning, y ese crédito paga la IA. Sin registro, tarjeta ni clave.`,
     creditNoteNoPrice: 'Pagas una vez por Lightning, y ese crédito paga la IA; la factura muestra el precio. Sin registro, tarjeta ni clave.',
     own: 'Usar mi propia IA',
     ownNote: 'Tu propia clave o modelo local, en una dirección https://. Pagas directo a tu proveedor.',
-    whoPays: 'Quién paga: tú, con el crédito que compras aquí o con tu propio proveedor de IA. Farseed no cobra nada.',
-    haveServer: 'Ya tengo un servidor', typed: 'Pantallas paso a paso', listen: 'Escuchar', language: 'Idioma',
+    whoPays: 'Quién paga: tú, con el crédito que compras aquí o con tu propio proveedor de IA. La aplicación en sí es gratuita.',
+    haveServer: 'Ya tengo un servidor', without: 'Continuar sin IA', typed: 'Pantallas paso a paso', listen: 'Escuchar', language: 'Idioma',
     loadingVoice: 'Preparando la voz…', voiceFailed: 'La voz no está disponible. El texto en pantalla tiene todo lo que necesitas.',
     chatTitle: 'Tu IA', send: 'Enviar', message: 'Tu mensaje', speak: 'Hablar', stop: 'Parar', review: 'Revisar', notNow: 'Ahora no',
     viaCredit: 'Usando tu crédito de IA prepago.', viaOwn: 'Usando tu propia IA.',
@@ -211,7 +211,7 @@ export function createConversation({post, workspace, defaults, creditUsdPerSat})
     byId('v1-own-note').textContent = w.ownNote;
     byId('v1-who-pays').textContent = w.whoPays;
     byId('v1-have-server').textContent = w.haveServer;
-    byId('v1-typed').textContent = w.typed;
+    byId('v1-typed').textContent = w.without;
     byId('v1-listen').textContent = w.listen;
     byId('v1-language-text').textContent = w.language;
     byId('v1-language').value = lang;

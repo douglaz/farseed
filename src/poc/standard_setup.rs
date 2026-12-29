@@ -1258,8 +1258,25 @@ pub(crate) fn view(task: &Task) -> Value {
                 .and_then(|text| text.lines().next())
                 .map(str::to_owned)
         });
+    // How often in a row the failed step failed: a run that worked ends the count, and collecting a
+    // long job again is not another try.
+    let tries = progress
+        .next
+        .as_ref()
+        .filter(|_| failed)
+        .map_or(0, |(step, _)| {
+            let key = step.key();
+            (0..task.completed.len())
+                .rev()
+                .filter(|&at| call_step(&task.completed[at].0) == Some(&key))
+                .take_while(|&at| !matches!(state(&task.completed[..=at], step), State::Done))
+                .filter(|&at| {
+                    !matches!(&task.completed[at].1, Tool::Exec { command, .. } if command.starts_with(WAIT_FOR))
+                })
+                .count()
+        });
     json!({
-        "done":progress.done,"total":progress.total,
+        "done":progress.done,"total":progress.total,"tries":tries,
         "step":progress.next.as_ref().map(|(step, _)| step.label()),
         "failed":failed,"detail":detail,
         "failed_check":failed && matches!(progress.next, Some((Step { phase: Phase::Check(_) | Phase::Last, .. }, _))),

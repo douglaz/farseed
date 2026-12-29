@@ -288,7 +288,6 @@ function pageKit(fixtures) {
   const openList = report => {
     send(report);
     if (screen() === 'ai-chat') q('#v1-chat-typed').click();
-    else if (screen() === 'ai-gate') q('#v1-typed').click();
     else if (screen() !== 'home') toHome();
     check(screen() === 'home', `expected home, got ${screen()}`);
   };
@@ -1448,6 +1447,8 @@ const pageControls = {
     };
     const fresh = base({poc_targets: [], poc_configuration: {}, credit: {}});
     send(fresh);
+    returns('home', fresh);
+    q('#v1-open-ai').click();
     returns('ai-gate', fresh);
     const report = base({tasks: [failedRun('1')]});
     send({...base(), state: 'locked'});
@@ -1493,6 +1494,7 @@ const pageControls = {
         // The page is on the screen before the interruption, and the report after it brings the session.
         send({...base(), state: 'locked'});
         send(base({...ai, poc_targets: []}));
+        if (name === 'ai-gate') q('#v1-open-ai').click();
         check(screen() === name && !visible(notice), `${label}: starts without a notice, on ${screen()}`);
         const report = base({...ai, sessions, tasks, poc_targets: ['box-a', 'box-b', 'box-c'].map(machine => ({...box, machine})),
           setup: ['box-a', 'box-b', 'box-c'].map(machine => ({entry: {machine, vendor: 'own', product: 'server', region: 'home', cost: {amount: '0', unit: 'sat', period: 'month'}}}))});
@@ -1512,6 +1514,7 @@ const pageControls = {
           check(!visible(notice) && !notice.textContent.includes('box-'), `${label}: the ${gone} screen shows no session`);
         }
         send(base({...ai, poc_targets: []}));
+        if (name === 'ai-gate') q('#v1-open-ai').click();
         send(report);
         open.click();
         check(screen() === 'installing' && q('#m2-plan-approvals').textContent === machine, `${label}: opens ${screen()}`);

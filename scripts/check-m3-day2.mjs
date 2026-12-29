@@ -60,13 +60,12 @@ async function browserCheck() {
     await page.invoke(() => {
       document.querySelector('#tau-passphrase').value = document.querySelector('#tau-confirm').value = 'day two lab vault';
     });
+    await page.tap('#welcome-start');
     await page.screen('vault-create');
     await page.tap('#tau-create');
     await page.screen('vault-seed');
     await page.tap('#tau-seed-backup-answer');
     await page.tap('#tau-seed-backup-skip');
-    await page.screen('ai-gate');
-    await page.tap('#v1-typed');
     await page.screen('home');
     await page.tap('#m2-existing');
     await page.screen('pair-connect');

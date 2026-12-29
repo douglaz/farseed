@@ -48,8 +48,8 @@ check refuses the example keys on purpose.
 ## 3. Open the app on your phone (2 minutes)
 
 1. Open `https://farseed.example.org/` in Chrome and add it to the home screen.
-2. Create a vault with a passphrase. Write down the 12-word recovery phrase it shows.
-3. On the first screen, tap **I already have a server**.
+2. If the page opens on a welcome, tap **Get started**. Create a vault with a passphrase, and write down the 12-word recovery phrase it shows.
+3. Tap **Connect a server I already have**. In v1.0.0 that is **I already have a server** on the first screen.
 
 ## 4. Pair your server (3 minutes)
 

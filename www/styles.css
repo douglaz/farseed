@@ -69,6 +69,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .intro { margin-bottom: 22px; }
 .subtitle, .intro p, .step-status, small { color: var(--muted); }
 #m4-empty-hero, #tau-store { padding-top: clamp(22px, 11dvh, 100px); }
+body[data-screen="vault-create"] #tau-store { padding-top: 0; }
 #m4-empty-hero { text-align: center; }
 .home-actions, .stack, .quick-actions { display: grid; gap: 10px; }
 :is(.home-actions, .stack, #m2-home-machines, .quick-actions) button { width: 100%; margin-inline: 0; }
@@ -368,3 +369,22 @@ button.featured { border-color: var(--accent); background: var(--accent-soft); }
 .connect-card .connect-code { display: block; margin: 12px 0; padding: 14px; border-radius: 10px; background: var(--surface); font: 700 1.75rem/1.2 ui-monospace, monospace; letter-spacing: .08em; text-align: center; overflow-wrap: anywhere; user-select: all; }
 .connect-card a:not(.button-link) { display: inline-block; min-height: 44px; padding: 10px 12px 10px 0; }
 .button-link { display: block; width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-weight: 700; text-align: center; text-decoration: none; }
+
+.setup-why { display: block; margin-top: 8px; color: var(--muted); }
+
+/* The first visit: what Farseed is, before anything is asked. */
+body[data-screen="welcome"] #tau-loading { display: none; }
+#welcome { padding-bottom: 12px; }
+.welcome-lead { font-size: 1.05rem; color: var(--muted); margin: 14px 0 22px; }
+.welcome-steps { display: grid; gap: 14px; margin: 0 0 22px; padding: 0; list-style: none; counter-reset: step; }
+.welcome-steps li { display: grid; grid-template-columns: 32px minmax(0, 1fr); column-gap: 12px; counter-increment: step; }
+.welcome-steps li::before { content: counter(step); grid-row: span 2; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 750; }
+.welcome-steps span { color: var(--muted); font-size: .95rem; }
+.welcome-costs { margin: 12px 0; padding: 0; border: 0; }
+.welcome-costs dt { font-weight: 650; }
+.welcome-costs dd { margin: 0 0 10px; color: var(--muted); }
+#welcome .step .hint { margin: 0; }
+#welcome-security ul { margin: 4px 0 12px; padding-inline-start: 20px; display: grid; gap: 10px; color: var(--muted); font-size: .95rem; }
+#welcome-security strong { color: var(--ink); }
+.welcome-restore { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--muted); }
+.welcome-restore button { margin: 0; }

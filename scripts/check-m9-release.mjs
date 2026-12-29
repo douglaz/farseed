@@ -285,8 +285,8 @@ async function openPhone(scratch, tls, closing) {
   };
   const load = async reload => {
     await (reload ? call('Page.reload') : call('Page.navigate', {url: host.origin + '/'}));
-    await until("document.readyState === 'complete' && ['vault-create', 'vault-unlock'].includes(document.body.dataset.screen) && " +
-      "['#tau-create', '#tau-unlock'].some(id => document.querySelector(id).checkVisibility())", 'the vault screen did not come up');
+    await until("document.readyState === 'complete' && ['welcome', 'vault-unlock'].includes(document.body.dataset.screen) && " +
+      "['#welcome-start', '#tau-unlock'].some(id => document.querySelector(id).checkVisibility())", 'the vault screen did not come up');
   };
   const finishAttaching = async () => {
     await Promise.all(attaching);
@@ -312,11 +312,17 @@ await withScratch(async (scratch, closing) => {
     await new Promise(() => {});
   }
 
-  // 1. A fresh phone: the create screen in both themes, with the status bar following the theme.
+  // 1. A fresh phone: the welcome, then the create screen, in both themes, with the status bar following the theme.
+  await guard('welcome', 'dark');
+  await tap('#m2-theme');
+  await guard('welcome', 'light');
+  await tap('#m2-theme');
+  await tap('#welcome-start');
+  await until("document.querySelector('#tau-create').checkVisibility()", 'the create screen did not come up');
   await guard('vault-create', 'dark');
   await tap('#m2-theme');
   await guard('vault-create', 'light');
-  pass('the served bundle boots under its policy to a readable create screen at 390x844, dark and light');
+  pass('the served bundle boots under its policy to a readable welcome and create screen at 390x844, dark and light');
 
   // 2. What makes it installable: the manifest and the icon, from this origin, and no Service Worker.
   const manifest = await call('Page.getAppManifest');
@@ -401,6 +407,7 @@ await withScratch(async (scratch, closing) => {
   // 5. The bundle holds no voice files: Listen says so in plain words, and the text path goes on.
   await tap('#tau-seed-backup-answer');
   await tap('#tau-seed-backup-skip');
+  await tap('#v1-open-ai');
   await tap('#v1-listen');
   await until("document.body.dataset.speech === 'failed'", 'Listen did not report the missing voice files');
   assert.equal(await page.evaluate("document.querySelector('#v1-gate-status').textContent"),

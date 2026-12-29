@@ -667,7 +667,7 @@ export function rollbackAssessment({task, session, pointsView, readingPoints, ro
     if (task && !task.verdict && task.status === 'paused' && !awaitsDecision(task, session)) {
       const {failed, failed_check: checkFailed, step} = task.standard_setup ?? {};
       stopped = !earlier && !checkFailed;
-      reason = `${what} ${failed ? `stopped: \u201c${step}\u201d failed` : 'paused before it finished'}.${stopped ? ' You can finish it, or put this server back as it was before.' : ''}`;
+      reason = `${what} ${failed ? `stopped: \u201c${step}\u201d failed` : 'paused before it finished'}.${stopped ? ' You can finish it, or go back to the restore point saved before it.' : ''}`;
     } else if (check.kind === 'failed') {
       reason = check.failedChecks.length ? `${what} finished, but these checks failed: ${check.failedChecks.join(', ')}.`
         : `${what} finished with findings (${task.verdict}).`;

@@ -1,30 +1,41 @@
 # Farseed
 
-Farseed sets up, maintains and repairs Linux servers from a phone browser. Describe the work,
-review the proposed changes, and approve what runs. Farseed checks the result on the server.
-Host the app and use a [paid relay for renting](docs/paid-relay.md) or run your own SSH relay.
+Your own Linux server, run from your phone. Farseed sets it up in fixed, tested steps that need no AI,
+and checks and repairs it in the browser. You approve the work before it starts, and your keys stay with
+you.
 
-- Pair a server you already have with one shell command and check its health without inference.
+**[Try it live: farseed.galtland.io](https://farseed.galtland.io)**. There is nothing to install and no
+Farseed account. Look around for free; you pay only the invoices you choose to pay.
+
+- **Rent a server** with Bitcoin over Lightning (preview), or **connect one you already have** with one
+  shell command. Its health shows without any AI.
 - Install the standard bundle or tools you choose, diagnose problems, and keep restore points
   for changes made through **Manage tools**.
 - Talk to Hermes, Claude Code and Codex on your server in [T3 Code](docs/standard-setup.md) on your
   phone, with no SSH, no terminal and no open port.
-- Use your own HTTPS chat completions endpoint and key, or buy prepaid inference credit.
-- Try renting a server with Lightning in preview.
+- Ask an AI only when you want one: for your own requests, for repairs, or when a setup step fails. Bring
+  your own endpoint and key, or buy prepaid credit.
 
 The [1.0.0 release notes](docs/release-notes-1.0.md) list the install paths tested in the lab
 and the known limits.
 
-## What you need
+## Two ways to use it
 
-- Android Chrome or a desktop Chromium browser.
-- One Linux server with SSH and systemd to manage, running Debian, Ubuntu or Arch.
-- A host for the web app and the relay. The app needs HTTPS and the content policy sent as a
-  response header. The relay needs a hostname and a trusted TLS certificate, either directly or
-  at a reverse proxy. The project’s paid relay is best effort, with no uptime or permanence guarantee.
-  Builds with the publisher's fixed relay locator offer the project relay by default when renting.
+| | The live app | Your own copy |
+| --- | --- | --- |
+| Best for | Renting a new server | Servers you already have, or full control |
+| Relay to your server | The project's [paid relay](docs/paid-relay.md), 5,000 sats for 30 days and up to 4 rented servers | [Your own relay](docs/open-relay.md), free |
+| Setup | None | One Linux host, a domain and Docker Compose |
 
-## Quickest install
+A browser cannot open an SSH connection by itself, so a relay carries it. The project's relay covers only
+servers rented in the app. It is best effort, with no uptime or permanence guarantee. To connect a server you
+already have, run your own relay; the live app can use it too. Whoever runs a relay can see which key reaches
+which server and when, and so can an AI you let work on your relay's host.
+
+You need Android Chrome or a desktop Chromium browser. A server you connect needs SSH, systemd, and
+Debian, Ubuntu or Arch.
+
+## Host it yourself
 
 Use the [Docker Compose quick start](QUICKSTART.md) to run the app and relay on one host. Have an
 x86-64 Linux host with Docker Compose v2, a domain pointing to it, and ports 80 and 443 reachable
@@ -37,12 +48,13 @@ The [Docker guide](packaging/docker/README.md) explains its mounts and settings.
 
 ## First run
 
-1. Open your app's HTTPS address and add it to your home screen.
+1. Open the app, tap **Get started**, and add it to your home screen.
 2. Create a vault with a passphrase and write down the 12-word recovery phrase.
-3. Tap **I already have a server**. Run the pairing command from a trusted server console, paste
-   its code, authorize this browser on the relay, and compare the SSH fingerprint before tapping
+3. To rent, tap **Set up a new AI server**. To use a server you have, tap
+   **Connect a server I already have**. Run the pairing command from a trusted server console, paste
+   its code, authorize this browser on your relay, and compare the SSH fingerprint before tapping
    **Connect server**. The live health card appears after sign-in.
-4. Start the standard setup, which needs no AI. For other work, choose an inference endpoint or
+4. Start the standard setup, which needs no AI. For other work, choose an AI endpoint or
    prepaid credit and tell Farseed what to install or fix.
    Approve the proposed work. If interrupted, reopen the same vault and resume the saved task.
 

@@ -7,6 +7,9 @@ what an earlier 1.x build wrote.
 
 ### Added
 
+- A first visit opens on a welcome: what Farseed does, the three steps, what it costs, and how security and
+  recovery work. It shows while the app still loads, sends nothing, and never appears once this browser
+  holds a vault.
 - T3 Code is a tool of the standard setup and the way to talk to the agents on a server, preselected
   with Hermes. After the setup, **Connect T3 Code** shows a link and its code, notices the approval by
   itself and says how to open T3 Code; it opens no port, and the server's page can disconnect it.
@@ -29,6 +32,15 @@ what an earlier 1.x build wrote.
 
 ### Fixed
 
+- Connecting a server you already have no longer fills in the project's paid relay, whose pass covers only
+  servers rented in the app. The page asks for the address of a relay you run and says why.
+- A new vault opens on Home and no longer asks for an AI or AI credit first. The AI screen, one tap away,
+  says that renting, connecting a server and the standard setup work without one.
+- A standard setup that stops says what is done, why it stopped and what each way on costs: another free
+  try, the restore point, or **Use AI to diagnose & finish setup** with prepaid credit or an own AI key.
+  An own key entered there goes on with the step at once.
+- The vault screen says what a vault is, and its passphrase warnings say what a stranger could reach. A
+  rental size made from a custom offer shows the provider's name for it only where two share a region.
 - The Control center installs on a new NixOS server. Such a server has no `git`, which stopped the setup at
   its second step, and flakes are off, which the third step needs. The setup now asks for 13 GiB of free
   disk space, 1 GiB more than before (`docs/install.md`).

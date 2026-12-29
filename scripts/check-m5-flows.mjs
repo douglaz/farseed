@@ -68,11 +68,11 @@ function flowKit() {
     check(visible(node) && !node.matches(':disabled') && !node.closest('[inert]'), `${label}: control unavailable on ${screen()}`);
     node.click();
   };
-  // A vault opens on the AI gate, or on the conversation when it holds AI credit: these flows
-  // start from the step-by-step screens, one tap away.
+  // A vault opens on Home, or on the conversation when it holds AI credit: these flows start from
+  // the step-by-step screens, one tap away.
   const typedEntry = (from, label) => {
     expect(from, label);
-    tap(from === 'ai-gate' ? '#v1-typed' : '#v1-chat-typed', `${label}: open the step-by-step screens`);
+    tap('#v1-chat-typed', `${label}: open the step-by-step screens`);
     expect('home', `${label}: step-by-step screens`);
   };
   const tapText = (text, label) => tap([...document.querySelectorAll('button')].find(button => visible(button) && button.textContent === text), label ?? `tap "${text}"`);
@@ -169,7 +169,7 @@ function flowKit() {
   const openReview = () => {
     const {report, review} = order();
     send(report);
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-new');
     q('#tau-provider-image').value = '3';
     tap(q('#m4-offer-cards button'));
@@ -190,10 +190,41 @@ function flowKit() {
 
 // Each scenario receives the kit; it runs in the page after the boot code.
 const scenarios = {
+  // The first visit: the welcome before any vault, while the engine still loads or after, and only then.
+  welcome({q, send, base, expect, check, tap, visible, posted}) {
+    const none = {state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'};
+    send({state: 'starting'});
+    check(document.body.dataset.screen === 'vault-unlock', 'an unknown browser waits for the engine');
+    workspace.noVault();
+    expect('welcome', 'no vault in the browser, engine loading');
+    check(visible(q('#welcome-start')) && visible(q('#welcome-restore')) && !visible(q('#tau-loading')), 'the welcome offers both ways on while loading');
+    const words = q('#welcome').textContent;
+    check(['What it costs', 'Free and open source', 'cannot be refunded', 'preview', 'a relay you run'].every(text => words.includes(text)), 'costs and limits are said first');
+    const security = q('#welcome-security');
+    check(!security.open, 'the security notes start closed');
+    security.open = true;
+    expect('welcome', 'security notes open');
+    check(['without one, anyone', '12 recovery words', 'do not come back', 'as administrator', 'disk wipes', 'in memory indefinitely', 'without asking again', 'Lock pauses', 'End stops', 'which key reaches which server']
+      .every(text => security.textContent.includes(text)), 'the security notes keep every caveat');
+    tap('#welcome-restore');
+    send({state: 'in-use'});
+    check(document.body.dataset.screen === 'vault-unlock' && !visible(q('#welcome')), 'leaving early waits for the engine');
+    send(none);
+    expect('vault-create', 'restore chosen before the engine was ready');
+    check(q('#vault-title').textContent === 'Restore your vault', 'the early choice of restore is kept');
+    send({...base(), state: 'locked'});
+    expect('vault-unlock', 'a vault exists');
+    workspace.noVault();
+    expect('vault-unlock', 'a late answer never covers a vault');
+    check(posted().every(sent => !sent.request?.restore && !sent.request?.create), 'the welcome sends nothing');
+  },
+
   // Vault creation, the seed backup ceremony and the empty home screen; CNF-82's help and warnings.
-  vault({typedEntry, q, send, base, expect, check, tap, visible}) {
+  vault({q, send, base, expect, check, tap, visible}) {
     send({state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'});
-    expect('vault-create', 'no vault');
+    expect('welcome', 'no vault');
+    tap('#welcome-start');
+    expect('vault-create', 'get started');
     const help = q('#tau-create-help').textContent;
     check(help.includes('16 characters or more') && help.includes('password manager') && help.includes('leave it empty'), 'CNF-82 help copy');
     const warning = q('#tau-passphrase-warning');
@@ -208,12 +239,16 @@ const scenarios = {
     send({...base(), seed_backup_stage: 'answering', seed_backup_owed: true});
     expect('vault-seed', 'seed check');
     send(base());
-    typedEntry('ai-gate', 'vault open');
+    expect('home', 'vault open');
     check(visible(q('#m4-empty-hero')) && visible(q('#m2-new')) && visible(q('#m2-existing')), 'an empty home offers both paths');
+    check(q('#m4-empty-hero').textContent.includes('No AI account or credit is needed') && visible(q('#v1-open-ai')), 'no AI is asked for first, and one is a tap away');
+    tap('#v1-open-ai');
+    expect('ai-gate', 'the AI only when asked for');
+    tap('#v1-typed');
     send({...base(), state: 'locked'});
     expect('vault-unlock', 'locked');
     send(base());
-    typedEntry('ai-gate', 'unlocked again');
+    expect('home', 'unlocked again');
     tap('#m2-theme');
     const theme = document.documentElement.dataset.theme ?? 'dark';
     expect('home', `theme switched to ${theme}`);
@@ -222,10 +257,10 @@ const scenarios = {
   },
 
   // Renting: the purchase invoice, its countdown and expiry, the handoff into AI credit.
-  rent({typedEntry, q, send, base, expect, check, tap, payControls, backToHome}) {
+  rent({q, send, base, expect, check, tap, payControls, backToHome}) {
     const report = base();
     send(report);
-    typedEntry('ai-gate', 'home');
+    expect('home', 'home');
     tap('#m2-new');
     expect('rent-server', 'rent chosen');
     backToHome('rent server');
@@ -252,14 +287,14 @@ const scenarios = {
   },
 
   // The first rental from the size to the paid invoice, with the relay pass bought on the way.
-  async firstRental({typedEntry, q, send, order, expect, check, tap, message, posted, visible}) {
+  async firstRental({q, send, order, expect, check, tap, message, posted, visible}) {
     const relay = 'wss://relay.example/', {report, selection, review} = order();
     const step = () => q('#tau-step-machine-status').textContent;
     const orders = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'approve');
     const passes = () => posted().map(item => item.relay_pass ?? item.request?.relay_pass).filter(Boolean);
     const answer = value => message({relay_pass: {id: passes().at(-1).id, generation: '1', value}});
     send(report);
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'sizes');
     check(step() === 'Choose a system and a size.', `the size screen has its own heading: ${step()}`);
@@ -351,7 +386,7 @@ const scenarios = {
   },
 
   // A quote answers the choice it was asked for. A newer choice stays, and its own quote opens the review.
-  lateQuote({typedEntry, q, send, order, expect, check, tap, posted, visible}) {
+  lateQuote({q, send, order, expect, check, tap, posted, visible}) {
     const {report, review} = order(), [small] = report.provider_catalogue.offers.templates;
     const both = {...report, provider_catalogue: {...report.provider_catalogue, offers: {templates: [small, {...small, id: 2, name: 'Large', cpu: 4}]}}};
     const asked = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'select');
@@ -359,7 +394,7 @@ const scenarios = {
     const cards = () => [...q('#m4-offer-cards').querySelectorAll('button')];
     const submit = () => tap('#tau-provider-selection-form button[type=submit]');
     send(both);
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-new');
     q('#tau-provider-image').value = '3';
     tap(cards()[0]);
@@ -424,14 +459,14 @@ const scenarios = {
   },
 
   // Sizes paid for a year at once come last, fixed and custom ones.
-  yearlyLast({typedEntry, q, send, order, check, tap}) {
+  yearlyLast({q, send, order, check, tap, expect}) {
     const {report} = order(), [small] = report.provider_catalogue.offers.templates;
     const custom = (id, interval_type) => ({id, name: 'Custom ' + interval_type, region: small.region, min_cpu: 1, max_cpu: 8, min_memory: 2 ** 30, max_memory: 2 ** 34,
       disks: [{min_disk: 10 * 2 ** 30, max_disk: 200 * 2 ** 30, disk_type: 'ssd', disk_interface: 'pcie'}], interval_amount: 1, interval_type});
     send({...report, provider_catalogue: {...report.provider_catalogue, offers: {
       templates: [{...small, id: 2, name: 'Yearly', cost_plan: {...small.cost_plan, interval_type: 'year'}}, small],
       custom_template: [custom(8, 'year'), custom(7, 'month')]}}});
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-new');
     const kinds = [...q('#tau-provider-offer').options].map(option => option.value).filter(Boolean).map(value => /^(fixed:2|custom:8)/.test(value) ? 'year' : 'month');
     check(kinds.includes('month') && kinds.filter(kind => kind === 'year').length >= 2 && kinds.indexOf('year') > kinds.lastIndexOf('month'), 'yearly sizes come last: ' + kinds);
@@ -552,10 +587,10 @@ const scenarios = {
   },
 
   // AI credit: a pending invoice's QR, then payment advances to setup by itself.
-  creditPending({typedEntry, writtenHandover, q, send, base, expect, check, expiry, visible}) {
+  creditPending({writtenHandover, q, send, base, expect, check, expiry, visible}) {
     const report = {...base(), procurement: {phase: 'handed_off', machine: 'rented-a'}, poc_targets: [{machine: 'rented-a'}]};
     send(base());
-    typedEntry('ai-gate', 'no credit yet');
+    expect('home', 'no credit yet');
     writtenHandover(report);
     expect('ai-credit', 'credit needed');
     const pending = {id: 'pending', outcome: 'pending', amount_sat: 1000, bolt11: 'lnbc10u1fixtureinvoice', expires_at: expiry()};
@@ -637,12 +672,14 @@ const scenarios = {
 
   // The standard setup on a server: what it needs is approved once, a failed step waits for the
   // person, and the result names a tool the server cannot run. No step of it needs AI credit.
-  standardSetup({q, send, base, needed, expect, check, posted, visible, delivered, backToHome, tap}) {
+  async standardSetup({q, send, message, base, needed, expect, check, posted, visible, delivered, backToHome, tap}) {
     const ids = ['hermes', 'openclaw', 'claude-code', 'codex', 'antigravity'];
     const goal = {text: 'Install and configure these selected tools on this machine: Hermes, OpenClaw, Claude Code, Codex, Antigravity.',
       template: 'standard-bundle@1', options: Object.fromEntries(ids.map(id => [id, true]))};
+    const guided = guidedBundleGoal('bundle', ids, '', {restorePoint: {name: 'before-setup', created_utc: '20261229T040000Z'}, standard: true});
     const live = {identity: 'std', session_state: 'active', bound_set: ['rented-a'], credit_backed: true, standing_modes: [], goal};
     const setup = {done: 3, total: 15, step: 'OpenClaw: install', failed: false, detail: null, help: null, unsupported: []};
+    const helpLabel = 'Use AI to diagnose & finish setup', backLabel = 'Roll back to the restore point';
     const task = {id: 'std-task', revision: 7, machine: 'rented-a', start_session: 'std', status: 'running', goal: goal.text, requests: 0, steps: 4,
       limits: {requests: 100, steps: 200}, completed: [], verification: [], cycle_timings: [], standard_setup: setup};
     const report = {...base(), credit: {account: true, can_start: false, balance: 0}, poc_targets: [{machine: 'rented-a'}], sessions: [live], tasks: [task]};
@@ -682,24 +719,73 @@ const scenarios = {
     check(card().innerText.includes('3 of 15 setup steps done') && q('#tau-poc-targets').textContent.includes('A session is running for rented-a.'), 'the setup is drawn without a credit account');
     // A failed step says which, what the server said, and waits for one of two presses.
     const failed = {...report, tasks: [{...task, status: 'paused', pause_reason: 'OpenClaw: install did not work.',
-      standard_setup: {...setup, failed: true, detail: 'npm error network timeout'}}]};
+      standard_setup: {...setup, failed: true, tries: 1, detail: 'npm error network timeout'}}]};
     send(failed);
     expect('installing', 'a failed step');
     let fix = group('OpenClaw: install did not work');
     check(fix?.innerText.includes('The server said: npm error network timeout') && button(fix, 'Try again').classList.contains('primary')
-      && visible(button(fix, 'Let the AI look at it')) && !button(card(), 'Resume'), `the failed step and its two choices: ${card().innerText.slice(0, 500)}`);
+      && fix.innerText.includes('Sorry') && fix.innerText.includes('3 of 15 steps are done and stay done') && fix.innerText.includes('It is free')
+      && fix.innerText.includes('without asking before each one') && !button(fix, backLabel)
+      && visible(button(fix, helpLabel)) && !button(card(), 'Resume'), `the failed step and its two choices: ${card().innerText.slice(0, 500)}`);
     tap(button(fix, 'Try again'));
     check(asked()?.action === 'resume' && asked().session === 'std', `Try again runs the step again: ${JSON.stringify(asked())}`);
     send(report); send({...failed, credit: {account: true, can_start: true, balance: 1}});
     fix = group('OpenClaw: install did not work');
-    tap(button(fix, 'Let the AI look at it'));
+    tap(button(fix, helpLabel));
     check(asked()?.action === 'fixed-help' && asked().revision === 7, `the AI is asked only by that press: ${JSON.stringify(asked())}`);
+    // It failed again: help comes first and trying stays free. With no credit and no key the press asks for
+    // either; Back sends nothing, and an own key goes on with this step at once.
+    const again = {...failed, sessions: [{...live, goal: {...goal, text: guided}}], tasks: [{...failed.tasks[0], revision: 8, goal: guided, standard_setup: {...failed.tasks[0].standard_setup, tries: 2}}]};
+    send(report); send(again);
+    expect('installing', 'the step failed again');
+    fix = group('OpenClaw: install did not work');
+    check(!button(fix, backLabel) && !q('.setup-why').textContent.includes('rolling back'), 'no way back is offered before the server lists the point');
+    const pointAsks = () => posted().map(item => (item?.request ?? item)?.restore_points).filter(item => item?.ask.kind === 'view');
+    const list = (asks, position, more) => asks.forEach(({machine, request}) => message({restore_points: {generation: '1', machine, request, settled: 'done',
+      view: {known: true, position, points: [{name: 'before-setup', created_utc: '20261229T040000Z', verified: true, tools: ids}],
+        more: 0, free_kib: 900000, leftover: 0, interrupted: null, rollback: null, unsettled: null, relist: false, ...more}}}));
+    list(pointAsks(), 5, {relist: true});
+    check(!button(group('OpenClaw: install did not work'), backLabel), 'no way back while the list of points must be read again');
+    // The vault recorded something newer: the page asks for its view again by itself.
+    const seen = pointAsks().length;
+    send({...again, journal_position: 9});
+    for (let i = 0; i < 80 && pointAsks().length === seen; i++) await new Promise(done => setTimeout(done, 50));
+    check(pointAsks().length > seen, 'the page asks for the points again by itself');
+    list(pointAsks().slice(seen), 9);
+    fix = group('OpenClaw: install did not work');
+    check(visible(button(fix, backLabel)), 'the way back shows once the list is read');
+    check(fix.innerText.includes('This step ran 2 times.') && button(fix, helpLabel).classList.contains('primary') && !button(fix, 'Try again').classList.contains('primary')
+      && fix.innerText.includes('small amount of prepaid credit or your own AI key'), `help named first after another try: ${fix.innerText}`);
+    const why = q('.setup-why');
+    check(visible(why) && ['Sorry', 'after 2 tries', 'prepaid credit or your own AI key', 'rolling back are free'].every(text => why.textContent.includes(text))
+      && why.getBoundingClientRect().bottom + scrollY < innerHeight, `the reason and the costs without scrolling: ${why?.textContent}`);
+    tap(button(fix, backLabel));
+    const rollback = q('#work-rollback-card').getBoundingClientRect();
+    check(visible(q('#work-rollback-card')) && rollback.top < innerHeight && rollback.bottom > 0 && visible(button(fix, 'Try again')) && !button(fix, 'Try again').disabled,
+      'the way back is one press away and takes no choice');
+    const before = posted().length;
+    tap(button(fix, helpLabel));
+    expect('ai-credit', 'help needs credit or a key');
+    check(!visible(q('#m15-work')), 'the setup just left is not announced again');
+    check(q('#m4-credit-note').textContent.includes('Your setup waits where it stopped') && q('#m4-credit-note').textContent.includes(q('#tau-step-credit-fold summary').textContent), 'the screen says why, and both ways');
+    tap('#m4-back');
+    expect('installing', 'back without paying');
+    const helps = () => posted().slice(before).filter(item => (item?.request ?? item)?.task?.action === 'fixed-help').length;
+    check(helps() === 0, 'nothing is asked of an AI without a connection');
+    tap(button(group('OpenClaw: install did not work'), helpLabel));
+    // The key a session made from its credit is not the person's own: nothing goes on by itself.
+    send({...again, credit: {...again.credit, selected: true}, poc_configuration: {key_set: true, configuration: {endpoint: 'https://ai.example/v1/chat/completions', model: 'm'}}});
+    expect('ai-credit', 'a key made from credit does not count as an own key');
+    check(helps() === 0, 'no AI starts by itself');
+    send({...again, poc_configuration: {key_set: true, configuration: {endpoint: 'https://ai.example/v1/chat/completions', model: 'm'}}});
+    expect('installing', 'an own key goes on with the setup');
+    check(helps() === 1 && asked().revision === 8, `the own key is used for this step: ${JSON.stringify(asked())}`);
     // A setup started with no AI connection cannot use credit: it says so and offers no purchase.
     const unconnected = {...live, no_ai: true, inference_configuration: {endpoint: 'https://no-ai.invalid/v1/chat/completions', model: 'none'}};
     q('#tau-poc-endpoint').value = '';
     send({...failed, sessions: [unconnected]});
     fix = group('OpenClaw: install did not work');
-    check(!/credit/i.test([...document.querySelectorAll('button')].filter(visible).map(node => node.textContent).join()) && !button(fix, 'Let the AI look at it')
+    check(!/credit/i.test([...document.querySelectorAll('button')].filter(visible).map(node => node.textContent).join()) && !button(fix, helpLabel)
       && visible(button(fix, 'Try again')) && fix.innerText.includes('started without an AI connection') && fix.innerText.includes('Use my own AI'),
       `no AI help and no purchase without a connection: ${fix.innerText}`);
     check(q('#tau-poc-endpoint').value === '', 'the stand-in address never reaches the connection form');
@@ -756,6 +842,11 @@ const scenarios = {
     check(visible(pick()) && pick().getAttribute('aria-pressed') === 'false' && pick().innerText.includes('not supported on this server'), `the picker: ${pick()?.innerText}`);
     tap('[data-maintenance="bundle"]');
     check(!q('[name="bundle-tool"][value="antigravity"]').checked && q('[name="bundle-tool"][value="codex"]').checked, 'Manage tools leaves it out');
+    const hint = () => q('#m2-custom-hint').textContent;
+    check(hint().startsWith('An AI makes changes') && !hint().includes('no AI'), `Manage tools says that an AI does it: ${hint()}`);
+    q('#m2-customize').close();
+    q('#m4-edit-bundle').click();
+    check(hint().includes('no AI and no credit'), `a new setup names its fixed steps again: ${hint()}`);
     q('#m2-customize').close();
     backToHome('the unsupported tool');
     check(q('[data-machine-name="rented-a"]').innerText.includes('Antigravity not supported on this server'), `the first screen: ${q('[data-machine-name="rented-a"]').innerText}`);
@@ -1143,10 +1234,10 @@ const scenarios = {
 
   // Pairing an existing machine: one command that carries this phone's key, a code that fills the
   // form, a connection test before anything is saved, and the server's page as the third step.
-  pair({typedEntry, q, send, base, expect, check, tap, posted, backToHome, visible, message, tapText}) {
+  pair({q, send, base, expect, check, tap, posted, backToHome, visible, message, tapText}) {
     const report = base();
     send(report);
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-existing');
     expect('pair-connect', 'pair');
     check(q('#m4-step').textContent === 'Step 1 of 3', `a truthful step counter: ${q('#m4-step').textContent}`);
@@ -1290,9 +1381,9 @@ const scenarios = {
   },
 
   // A pasted check result is explained by the same table, with its next step.
-  check({typedEntry, q, send, base, expect, check, tap, visible}) {
+  check({q, send, base, expect, check, tap, visible}) {
     send(base());
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-existing');
     expect('pair-connect', 'pair');
     tap('#m13-check summary');
@@ -1321,7 +1412,7 @@ const scenarios = {
   },
 
   // A saved server's health card names its problem from the failure table, with one next step.
-  healthAdvice({q, send, base, expect, check, tap, visible, posted, message, typedEntry, pin}) {
+  healthAdvice({q, send, base, expect, check, tap, visible, posted, message, pin}) {
     const reading = extra => ({checked_utc: Math.floor(Date.now() / 1000), state: 'read', load1: 10, cores: 2, mem_total: 2048, mem_available: 1024,
       disk_total: 1000, disk_available: 500, uptime_secs: 7200, units: [{unit: 'hermes', active: true, enabled: true}], failed_units: [], ...extra});
     // Answers the page's newest health read (not a log) with `health`.
@@ -2111,7 +2202,7 @@ const scenarios = {
 
   // A wrong passphrase: Show and Hide, the inline message, a fresh worker and no reload; a press
   // made before that worker is ready is kept for it. A real refusal keeps its Reload page.
-  wrongPassphrase({typedEntry, q, send, base, expect, check, tap, message, posted, visible}) {
+  wrongPassphrase({q, send, base, expect, check, tap, message, posted, visible}) {
     const locked = {state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'};
     const unlocks = () => posted().filter(sent => sent.request?.unlock instanceof Uint8Array);
     send(locked);
@@ -2146,7 +2237,7 @@ const scenarios = {
     check(unlocks().length === 2 && new TextDecoder().decode(unlocks().at(-1).request.unlock) === 'the right passphrase',
       'the held press reaches the fresh worker');
     send(base());
-    typedEntry('ai-gate', 'the right passphrase opens the vault without a reload');
+    expect('home', 'the right passphrase opens the vault without a reload');
     send(locked);
     expect('vault-unlock', 'locked again');
     check(q('#tau-step-store-error').textContent === '', 'the earlier message is gone');
@@ -2200,6 +2291,7 @@ const scenarios = {
     const none = {state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'};
     const restores = () => posted().filter(sent => sent.request?.restore);
     send(none);
+    tap('#welcome-start');
     expect('vault-create', 'no vault');
     check(visible(q('#m10-words-warning')) && q('#m10-words-warning').textContent.includes('Stay on this screen until you have copied them. Leaving it hides them.'),
       'the warning comes before the words');
@@ -2240,7 +2332,7 @@ const scenarios = {
   },
 
   // The backup re-entry: folded case and spacing, and a mistyped word that keeps what was typed.
-  reentry({typedEntry, q, send, base, expect, check, tap, posted}) {
+  reentry({q, send, base, expect, check, tap, posted}) {
     const answering = {...base(), seed_backup_stage: 'answering', seed_backup_owed: true};
     send({...base(), seed_backup_stage: 'showing_words', seed_backup_owed: true});
     expect('vault-seed', 'the words');
@@ -2266,14 +2358,14 @@ const scenarios = {
     send(answering);
     check(field.value === `${typed} edited`, 'a later report leaves an edit alone');
     send({...base(), seed_backup_completion: 'full_reentry'});
-    typedEntry('ai-gate', 'backup recorded');
+    expect('home', 'backup recorded');
     check(field.value === '', 'the words leave the field once recorded');
   },
 
   // A load that fails or stalls offers Retry, which starts another worker without a reload.
-  loadRetry({typedEntry, q, send, base, expect, check, tap, message, visible}) {
+  loadRetry({q, send, base, expect, check, tap, message, visible}) {
     send(base());
-    typedEntry('ai-gate', 'home');
+    expect('home', 'home');
     const text = () => q('#tau-loading-text').textContent, retry = q('#m10-load-retry');
     const watches = [], timeout = window.setTimeout;
     window.setTimeout = (run, delay, ...rest) => delay === 30000 ? watches.push(run) : timeout(run, delay, ...rest);
@@ -2314,9 +2406,9 @@ const scenarios = {
   },
 
   // A host with no settings file is not configured: nothing offers a retry that cannot work.
-  async defaultsAbsent({typedEntry, q, send, base, expect, check, tap, tapText, visible, settled}) {
+  async defaultsAbsent({q, send, base, expect, check, tap, tapText, visible, settled}) {
     send(base());
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'offers unavailable');
     globalThis.fetch = async () => ({ok: false, status: 404});
@@ -2332,9 +2424,9 @@ const scenarios = {
 
   // Server offers that cannot load say so on the rent screen, and Try again works once the
   // connection returns: the settings reach a new worker, which starts locked.
-  async defaultsRetry({typedEntry, q, send, base, expect, check, tap, tapText, message, posted, visible, relock, settled}) {
+  async defaultsRetry({q, send, base, expect, check, tap, tapText, message, posted, visible, relock, settled}) {
     send(base());
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'offers unavailable');
     const slot = q('#m10-offers-retry');
@@ -2363,21 +2455,21 @@ const scenarios = {
       q('#tau-defaults-status').textContent.startsWith('Deployment defaults loaded.'), 'the lock is explained');
     check(posted().some(sent => sent.initialize && sent.deployment?.origin === 'https://provider.example'), 'the new worker is given the settings');
     send({...base(), lifecycle_generation: '2'});
-    typedEntry('ai-gate', 'unlocked with the settings loaded');
+    expect('home', 'unlocked with the settings loaded');
     tap('#m2-new');
     expect('rent-server', 'offers requested');
     check(!visible(slot) && posted().some(sent => sent.request?.provider_request?.action === 'catalogue'), 'the offers are asked for again');
   },
 
   // Only the systems the bundle recipes cover can be chosen for a rented server.
-  imageFilter({typedEntry, q, send, base, expect, check, tap, visible}) {
+  imageFilter({q, send, base, expect, check, tap, visible}) {
     const image = (id, distribution, extra = {}) => ({id, distribution, flavour: 'server', version: '1', release_date: '2026-10-01T00:00:00Z',
       cpu_arch: 'x86_64', default_username: 'admin', encrypted: false, popularity: 0.5, ...extra});
     const offer = {id: 1, name: 'Small', region: {id: 1, name: 'Dublin'}, cpu: 1, memory: 1073741824, disk_size: 10737418240, cpu_arch: 'x86_64',
       cost_plan: {amount: 500, currency: 'EUR', time: 2592000}};
     send({...base(), provider_catalogue: {offers: {templates: [offer]}, images: [image(1, 'debian'), image(2, 'ubuntu'), image(3, 'archlinux'),
       image(4, 'nixos'), image(5, 'fedora'), image(6, 'debian', {encrypted: true}), image(7, 'ubuntu', {default_username: 'Not A Login'})]}});
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'offers and images');
     const options = Object.fromEntries([...q('#tau-provider-image').options].filter(option => option.value).map(option => [option.value, option]));
@@ -2388,7 +2480,7 @@ const scenarios = {
     check(visible(q('#m10-rent-preview')) && q('#m10-rent-preview').textContent.startsWith('Preview:'), 'renting is labelled a preview');
   },
 
-  customSizes({typedEntry, q, send, base, expect, check, tap, posted, visible}) {
+  customSizes({q, send, base, expect, check, tap, posted, visible}) {
     const GiB = 1024 ** 3;
     const ssd = {min_disk: 10 * GiB, max_disk: 487346307072, disk_type: 'ssd', disk_interface: 'pcie'};
     const live = {id: 7, name: 'Custom', region: {name: 'Dublin'}, min_cpu: 1, max_cpu: 9,
@@ -2407,7 +2499,7 @@ const scenarios = {
     const requests = () => posted().map(message => message.request?.provider_request).filter(request => request?.action === 'select');
     const submit = () => tap('#tau-provider-selection-form button[type=submit]');
     catalogue([], [live]);
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'custom catalogue');
     check(cards().length === 3 && cards().every(card => card.textContent.includes('Price in the next step')), 'three ready sizes defer pricing');
@@ -2571,9 +2663,9 @@ const scenarios = {
   },
 
   // Worker messages that are not errors leave no failure text; a harness error still shows.
-  workerEvents({typedEntry, q, send, base, message, expect, check}) {
+  workerEvents({q, send, base, message, expect, check}) {
     send(base());
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     for (const data of [{app_loading: {loaded: 1, total: 2}}, {unlock_timings: {}}, {poc_configure_status: 'waiting'},
       {credit_leftover: null}, {fixture_progress: 3}, {surprise: true}, {}]) {
       message(data);
@@ -2587,10 +2679,10 @@ const scenarios = {
   },
 
   // The current assembled page must pass before it is visible.
-  pageAggregate({typedEntry, q, send, base, message, posted, expect, check, tap, relock}) {
+  pageAggregate({q, send, base, message, posted, expect, check, tap, relock}) {
     const asked = () => posted().map(sent => sent.request?.page_aggregate).filter(Boolean);
     send(base());
-    typedEntry('ai-gate', 'a new vault');
+    expect('home', 'a new vault');
     const first = asked().at(-1);
     check(first && /^[0-9a-f-]{36}$/.test(first.request) && first.text.length > 0,
       'an unlocked page sends its assembled text for a whole-page check');
@@ -2629,7 +2721,7 @@ const scenarios = {
     relock();
     expect('vault-unlock', 'locked with the check unanswered');
     send({...base(), lifecycle_generation: '2'});
-    typedEntry('ai-gate', 'unlocked in the next worker');
+    expect('home', 'unlocked in the next worker');
     const fifth = asked().at(-1);
     check(asked().length === 6 && fifth.request !== beforeLock.request, 'the next worker gets its own check');
     message({page_aggregate: {request: beforeLock.request, clean: false}});
@@ -2651,7 +2743,7 @@ const scenarios = {
 // Real touches while a text field has the keyboard open. The browser then gives the page the height above
 // the keyboard; without `interactive-widget` it covers the buttons, and the first press hits the keyboard.
 const touches = {
-  createTouch: [kit => kit.send({state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'}),
+  createTouch: [kit => { kit.send({state: 'none', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'}); kit.tap('#welcome-start'); },
     ['#tau-passphrase', '#tau-confirm'], '#tau-create', "postedToWorker.filter(item => 'create' in (item.request ?? item)).length"],
   unlockTouch: [kit => kit.send({state: 'locked', seed_backup_stage: 'inactive', lifecycle_state: 'running', lifecycle_generation: '1'}),
     ['#tau-passphrase'], '#tau-unlock', "postedToWorker.filter(item => 'unlock' in (item.request ?? item)).length"],

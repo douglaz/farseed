@@ -129,9 +129,10 @@ fn a_failed_step_waits_for_the_person_and_bounds_the_ai_to_it() {
         .fixed
         .borrow_mut()
         .extend([(0, "fixed ok"), (7, ""), (7, "")]);
-    for _ in 0..2 {
+    for tries in 1..=2 {
         // Each press tries the same step once.
         let stopped = drive(&mut fixture, &mut model, &task, &session);
+        assert_eq!(stopped.view()["standard_setup"]["tries"], tries);
         assert_eq!(stopped.status, Status::Paused);
         assert!(stopped.pause_reason.unwrap().starts_with("Codex: install"));
     }
