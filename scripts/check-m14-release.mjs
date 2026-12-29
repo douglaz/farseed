@@ -121,14 +121,16 @@ async function staticRelaySection() {
   pass(`the release relay is one statically linked file that prints "farseed-relay ${version}"`);
 }
 
-// Every shipped host template sends ARC-33's policy as a response header.
+// Every shipped host template sends ARC-33's policy as a response header and forbids framing.
 async function templates() {
-  for (const file of ['packaging/web/Caddyfile.example', 'packaging/web/nginx.conf.example', 'packaging/docker/Caddyfile']) {
+  for (const file of ['packaging/web/Caddyfile.example', 'packaging/web/nginx.conf.example', 'packaging/docker/Caddyfile',
+    'packaging/docker/cluster-web.Caddyfile']) {
     const text = await readFile(join(root, file), 'utf8');
     const sent = [...text.matchAll(/(?:header|add_header) Content-Security-Policy "([^"]+)"/g)].map(match => match[1]);
     assert.deepEqual(sent, [policy], `${file} sends the page's policy once`);
+    assert.equal([...text.matchAll(/(?:header|add_header) X-Frame-Options "DENY"/g)].length, 1, `${file} forbids framing`);
   }
-  pass('the static host templates and the app image send the content policy as a header');
+  pass('the static host templates and the app image send the content policy as a header and forbid framing');
 }
 
 // Hold a lab machine as a server: its public host key where sshd keeps it and systemd's marker.

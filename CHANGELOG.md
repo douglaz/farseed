@@ -3,6 +3,14 @@
 Versions follow semantic versioning for the formats in `docs/upgrade.md`: every 1.x build reads
 what an earlier 1.x build wrote.
 
+## Unreleased
+
+### Fixed
+
+- The example web servers and the app images send `X-Frame-Options: DENY`, and the host check asks for it, so
+  no other site can show the app inside its own page. If you host the app yourself, add the header
+  (`docs/release-runbook.md`).
+
 ## 1.1.0
 
 Known limits and what was tested: `docs/release-notes-1.1.md`.

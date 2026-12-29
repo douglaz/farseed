@@ -61,6 +61,7 @@ release or a mix of two.
 | --- | --- |
 | HTTPS, one origin. A path prefix is fine: every URL in the bundle is relative | `ARC-32` |
 | `Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:` on `index.html` and `worker.js`; the examples send it on all assets. Send one policy with each directive once | `ARC-32`, `ARC-33`. The page carries the policy itself, and the worker takes its policy from its own response |
+| `X-Frame-Options: DENY` on `index.html`; the examples send it on all files. A policy in the page cannot forbid framing, so this is a header of its own | another site under the same domain could show the app inside its own page and lead a person to press buttons they do not see |
 | `Cache-Control: no-cache` and an `ETag` on every file. No `immutable`, no long `max-age` | an old `worker.js` beside a new `pkg/tau_web_bg.wasm` cannot open a vault |
 | Serve the negotiated `.br` or `.gz` sidecar with `Content-Encoding` and `Vary: Accept-Encoding` | the WASM is a large download and each encoding needs its own cached response. Serve the already compressed PNG directly |
 | `text/html` for `.html`, `text/javascript` for `.js` and the voice files' `.mjs`, `text/css` for `.css`, `application/wasm` for `.wasm`, `application/manifest+json` for `.webmanifest`, `image/svg+xml` for `.svg`, `image/png` for `.png`, `text/plain` for `.txt` and `application/json` for optional settings | the browser compiles, installs and draws by type |
@@ -78,6 +79,7 @@ app.example.org {
 	header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:"
 	header Cache-Control "no-cache"
 	header X-Content-Type-Options "nosniff"
+	header X-Frame-Options "DENY"
 	@manifest path *.webmanifest
 	header @manifest Content-Type "application/manifest+json"
 	file_server {
@@ -107,6 +109,7 @@ server {
     add_header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; connect-src https: wss:" always;
     add_header Cache-Control "no-cache" always;
     add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
     etag on;
     gzip_static on;      # requires the http_gzip_static module
     gzip_vary on;
