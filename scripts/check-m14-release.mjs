@@ -34,12 +34,12 @@ const images = {relay: 'farseed-m14-relay:check', app: 'farseed-m14-app:check'};
 const release = join(root, 'dist/release');
 const version = (await readFile(join(root, 'Cargo.toml'), 'utf8')).match(/^version = "([^"]+)"/m)[1];
 const relayFile = join(release, 'farseed-relay-x86_64-linux');
-// Mount a checked binary and extracted installer from one of the two published candidates.
+// Mount a checked binary and extracted installer from a published version.
 const previousRelease = process.env.FARSEED_PREVIOUS_RELAY_KIT;
-const previousVersion = process.env.FARSEED_PREVIOUS_RELAY_VERSION ?? '1.0.0-rc.2';
+const previousVersion = process.env.FARSEED_PREVIOUS_RELAY_VERSION ?? '1.0.0';
 if (previousRelease) {
-  assert.ok(['1.0.0-rc.1', '1.0.0-rc.2'].includes(previousVersion),
-    'the previous relay kit must be from v1.0.0-rc.1 or v1.0.0-rc.2');
+  assert.ok(['1.0.0-rc.1', '1.0.0-rc.2', '1.0.0'].includes(previousVersion),
+    'the previous relay kit must be from v1.0.0-rc.1, v1.0.0-rc.2 or v1.0.0');
 }
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -584,7 +584,7 @@ async function releaseDocs() {
 
   const readme = await readFile(join(root, 'README.md'), 'utf8');
   assert.ok(readme.split('\n').length <= 300, 'README.md stays under 300 lines');
-  for (const link of ['QUICKSTART.md', 'docs/install.md', 'docs/upgrade.md', 'SECURITY.md', 'docs/release-notes-1.0.md']) {
+  for (const link of ['QUICKSTART.md', 'docs/install.md', 'docs/upgrade.md', 'SECURITY.md', 'docs/release-notes-1.1.md']) {
     assert.ok(readme.includes(link), `README.md links ${link}`);
   }
   assert.match(await readFile(join(root, 'CHANGELOG.md'), 'utf8'), new RegExp(`^## ${version.replaceAll('.', '\\.')}(?: |$)`, 'm'),

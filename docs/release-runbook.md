@@ -164,7 +164,7 @@ Follow [Self-host the relay](open-relay.md) with the templates in
 
 A quick relay restart is safe during use: connectors return by themselves and work in the page continues.
 
-## The 1.0 dry run
+## The dry run
 
 `scripts/preflight-release.sh --dry-run` runs the release rehearsal. It writes the static relay
 binaries, installer archive, source archive, web archive, Arch `PKGBUILD` and `SHA256SUMS` to
@@ -194,7 +194,7 @@ The advisory scan runs beside it with a local copy of the pinned snapshot:
 Each step is the owner's decision, taken one at a time (`D9`, `D7`, `D8`); nothing in this
 repository takes any of them.
 
-1. **Final tag and artifacts (`D9`).** Tag the checked commit `v1.0.0` and attach
+1. **Final tag and artifacts (`D9`).** Tag the checked commit `v1.1.0` and attach
    `dist/release/*` with its `SHA256SUMS`. Mark it as the latest release, with no announcement.
 2. **Pairing script pin.** The pairing command fetches `scripts/pair-machine.sh` by commit and
    checksum. If the script changes, verify its published commit and checksum before re-pinning.

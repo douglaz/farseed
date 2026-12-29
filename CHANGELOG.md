@@ -3,7 +3,9 @@
 Versions follow semantic versioning for the formats in `docs/upgrade.md`: every 1.x build reads
 what an earlier 1.x build wrote.
 
-## Unreleased
+## 1.1.0
+
+Known limits and what was tested: `docs/release-notes-1.1.md`.
 
 ### Added
 
@@ -254,9 +256,9 @@ what an earlier 1.x build wrote.
   renewal or rollover, a cancelled unpaid order, a rental approval with its profile revision, a
   target brought back by Restore under that revision, a machine order's create record and the
   proof that it failed before it was sent, a server class chosen by default, and server deletion
-  records. This build reads formats 2, 4, 5 and 6 and writes every other record as format 5. Once
-  a vault holds a format 6 record, 1.0.0 refuses it unchanged with "This vault was saved by a newer
-  version of Farseed". See `docs/upgrade.md`.
+  records. Format 7 holds the records of T3 Code. This build reads formats 2, 4, 5, 6 and 7 and
+  writes every other record as format 5. Once a vault holds a format 6 or 7 record, 1.0.0 refuses it
+  unchanged with "This vault was saved by a newer version of Farseed". See `docs/upgrade.md`.
 - An exported server list now records how each host key was learned and which keys a reinstall retired,
   and Restore keeps them. Older lists stay accepted. 1.0.0 refuses a list exported by this version.
 - Going back to 1.0.0 resumes any removal 1.0.0 saved for later that is still pending, and it

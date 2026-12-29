@@ -157,7 +157,7 @@ fi
 if [ "$dry_run" = yes ]; then
   cat <<'EOF'
 == The switch-on checklist: owner decisions, none of them taken by this dry run
-  1. D9: tag the checked commit v1.0.0 and attach dist/release/* with its SHA256SUMS.
+  1. D9: tag the checked commit v1.1.0 and attach dist/release/* with its SHA256SUMS.
      Mark it as the latest release, with no announcement.
   2. D9: push the relay and app images to a registry, if images are offered.
   3. D9: deploy the hosted app at its official origin and DNS name, then check it with

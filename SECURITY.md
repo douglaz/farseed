@@ -39,8 +39,8 @@ run (`farseed-relay`, `docs/install.md`).
 
 ## Known limits
 
-The release notes list every accepted limit with its tracker item (`docs/release-notes-1.0.md`).
-In short:
+The release notes list the known limits (`docs/release-notes-1.1.md`), and the table in
+`docs/release-notes-1.0.md` rules on every open P0 and P1 item. In short:
 
 - Output protection matches exact copies of held values. Encoded or transformed copies are
   outside its coverage. The assembled-content check returns a yes/no result to page script,

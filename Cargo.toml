@@ -6,7 +6,7 @@ default-members = [".", "tracer", "relay", "crates/tau-web-lean"]
 
 [package]
 name = "tau-web"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 publish = false
 

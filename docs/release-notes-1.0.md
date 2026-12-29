@@ -33,6 +33,8 @@ Install Farseed `1.0.0` with `docs/install.md`. You build the images and serve t
 
 ## Security rulings
 
+This table is kept up to date for all of 1.x.
+
 The table covers P0 and P1 items open at the release base (`main` with M13, `5d9f665`) and open
 items from candidate maintenance, along with the Control center release checks. "Fixed" items are
 closed. "Accepted" items stay open with the limit stated, including checks accepted for local

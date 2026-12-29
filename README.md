@@ -16,7 +16,7 @@ Farseed account. Look around for free; you pay only the invoices you choose to p
 - Ask an AI only when you want one: for your own requests, for repairs, or when a setup step fails. Bring
   your own endpoint and key, or buy prepaid credit.
 
-The [1.0.0 release notes](docs/release-notes-1.0.md) list the install paths tested in the lab
+The [1.1.0 release notes](docs/release-notes-1.1.md) list what was tested
 and the known limits.
 
 ## Two ways to use it
@@ -71,7 +71,7 @@ See [the security claim and how to report a vulnerability](SECURITY.md).
 Prepaid credit stays in the current browser's vault and cannot be refunded, withdrawn or moved.
 A dropped HTTP/1.1 connection can repeat an inference turn or a rental provider request. Renting
 has no in-app renewal or cancellation controls. macOS hosts the relay or connector. iOS Safari
-and Firefox still need validation. See [the complete release limits](docs/release-notes-1.0.md#known-limits).
+and Firefox still need validation. See [the complete release limits](docs/release-notes-1.1.md#known-limits).
 
 ## Documentation
 
@@ -81,12 +81,12 @@ and Firefox still need validation. See [the complete release limits](docs/releas
 | Operate or upgrade the relay | [Relay and reverse connector](docs/open-relay.md), [upgrade guide](docs/upgrade.md) |
 | Work and recover | [Standard setup](docs/standard-setup.md), [same-session resume](docs/same-session-resume.md), [output protection](docs/output-protection.md), [control center playbook](templates/control-center/playbook.md) |
 | Inference and renting | [Prepaid credit](docs/inference-credit.md), [provisioning](docs/provisioning.md) |
-| Releases | [Changelog](CHANGELOG.md), [release notes](docs/release-notes-1.0.md), [release runbook](docs/release-runbook.md) |
+| Releases | [Changelog](CHANGELOG.md), [release notes](docs/release-notes-1.1.md), [release runbook](docs/release-runbook.md) |
 | Reproduce and verify | [Local provider lab](docs/local-provider-lab.md). In the repository, see the [local browser journey](docs/reproduce.md), [internals and checks](docs/internals/README.md) and [edit checks](AGENTS.md). |
 | Design decisions | [Provider resend](docs/adr/0001-resend-only-to-honouring-provider.md) and [reopening purchases](docs/adr/0002-reopen-continues-first-sends-and-never-repeats-a-paid-send.md). The repository describes specification updates [66762f1](docs/spec-66762f1-uptake.md) and [9086166](docs/spec-9086166-uptake.md). |
 | Contribute from the repository | [Product vocabulary](CONTEXT.md), [domain docs](docs/agents/domain.md), [issue tracker](docs/agents/issue-tracker.md), [triage labels](docs/agents/triage-labels.md) |
 
-The build uses the exact pinned revision of [the specification](spec/). Farseed 1.0.0 makes
+The build uses the exact pinned revision of [the specification](spec/). Farseed 1.1.0 makes
 no specification conformance claim. The [upgrade guide](docs/upgrade.md) describes the data
 Farseed keeps across 1.x upgrades and how to replace the relay.
 

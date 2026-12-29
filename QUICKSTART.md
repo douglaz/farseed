@@ -19,13 +19,13 @@ domain name, then your phone paired with one of your Linux servers. Other ways t
 In an empty directory on the Docker host:
 
 ```sh
-base=https://github.com/douglaz/farseed/releases/download/v1.0.0
-curl --fail-early -fLO "$base/{SHA256SUMS,farseed-1.0.0.tar.gz,farseed-web-1.0.0.tar.gz,farseed-relay-x86_64-linux}" &&
+base=https://github.com/douglaz/farseed/releases/download/v1.1.0
+curl --fail-early -fLO "$base/{SHA256SUMS,farseed-1.1.0.tar.gz,farseed-web-1.1.0.tar.gz,farseed-relay-x86_64-linux}" &&
   sha256sum -c SHA256SUMS --ignore-missing &&
-  tar xzf farseed-1.0.0.tar.gz &&
-  mkdir -p farseed-1.0.0/dist/release &&
-  tar xzf farseed-web-1.0.0.tar.gz -C farseed-1.0.0/dist &&
-  install -m 0755 farseed-relay-x86_64-linux farseed-1.0.0/dist/release/
+  tar xzf farseed-1.1.0.tar.gz &&
+  mkdir -p farseed-1.1.0/dist/release &&
+  tar xzf farseed-web-1.1.0.tar.gz -C farseed-1.1.0/dist &&
+  install -m 0755 farseed-relay-x86_64-linux farseed-1.1.0/dist/release/
 ```
 
 `sha256sum` must print `OK` for each of the three files. To build them yourself instead, run
@@ -34,7 +34,7 @@ curl --fail-early -fLO "$base/{SHA256SUMS,farseed-1.0.0.tar.gz,farseed-web-1.0.0
 ## 2. Start the app (3 minutes)
 
 ```sh
-cd farseed-1.0.0/packaging/docker
+cd farseed-1.1.0/packaging/docker
 printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
 install -m 0644 relay.toml.example relay.toml
 docker compose up -d --build app
@@ -49,7 +49,7 @@ check refuses the example keys on purpose.
 
 1. Open `https://farseed.example.org/` in Chrome and add it to the home screen.
 2. If the page opens on a welcome, tap **Get started**. Create a vault with a passphrase, and write down the 12-word recovery phrase it shows.
-3. Tap **Connect a server I already have**. In v1.0.0 that is **I already have a server** on the first screen.
+3. Tap **Connect a server I already have**.
 
 ## 4. Pair your server (3 minutes)
 
@@ -113,4 +113,4 @@ freed by hand first: the server's health card gives a command that lists the lar
 - Rent servers or use prepaid credit: put `poc-defaults.json` beside the app (`docs/install.md`),
   then add each rented server to your relay (`docs/open-relay.md`, "A rented server").
 - Upgrade later: `docs/upgrade.md` (new binary, `check-config`, restart).
-- What is and is not protected: `SECURITY.md`; known limits: `docs/release-notes-1.0.md`.
+- What is and is not protected: `SECURITY.md`; known limits: `docs/release-notes-1.1.md`.

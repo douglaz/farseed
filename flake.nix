@@ -48,7 +48,7 @@
           ./tracer
         ];
       };
-      relayVersion = "1.0.0";
+      relayVersion = "1.1.0";
       staticRelay =
         { target, cc }:
         let

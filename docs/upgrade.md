@@ -72,7 +72,7 @@ that names T3 Code, and each step that connects T3 Code (only which step, never 
 still opens it. Afterwards that build refuses the vault with the same two messages, unchanged.
 
 Setup and rentals record that default class. Pairing an existing server by its code or address
-records it from this build on. A build between 1.0.0 and this one still asked when it paired a
+records it from 1.1.0 on. A build between 1.0.0 and 1.1.0 still asked when it paired a
 server, and a server taken from another vault's list keeps the class the list names: both are
 recorded as an answer, which 1.0.0 can read, and they replay unchanged.
 
@@ -81,7 +81,7 @@ recorded as an answer, which 1.0.0 can read, and they replay unchanged.
 A server's pinned host key needs no record of its own: the record that saves the server, pairs it
 again, hands over a rental or reinstalls it carries the pin, and each unlock works out the pins from
 those records. So the pin changes nothing in what pairing and re-pairing write, and a vault from any
-earlier 1.x build opens. What pairing a new server does write differently from this build on is the
+earlier 1.x build opens. What pairing a new server does write differently from 1.1.0 on is the
 default class above. A rental that an earlier build handed over without a complete published set of
 host keys stays listed but is not contacted until its provider publishes one: **Check host keys with
 the provider**, on the server's page, asks. That holds too where an earlier reading was complete and the
