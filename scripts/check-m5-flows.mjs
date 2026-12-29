@@ -293,6 +293,27 @@ const scenarios = {
     expect('installing', 'purchased machine resumes at the standard setup');
   },
 
+  // A server that is no longer sold leaves no empty order behind, and one press leads to the current sizes.
+  goneSize({q, send, order, openReview, expect, check, tap, posted, visible}) {
+    openReview();
+    expect('rent-confirm', 'review');
+    const {report} = order();
+    const gone = {...report, provider_catalogue: undefined, procurement: {origin: 'https://provider.example', selection: null}};
+    check(!visible(q('#m10-no-server')) && visible(q('#tau-provider-order')), 'a review with its server shows the order');
+    send({...gone, page_error_step: 'machine', error: 'This server is no longer for sale, so it was not ordered.'});
+    expect('rent-confirm', 'the server is gone');
+    check(q('#tau-step-machine-error').textContent === 'This server is no longer for sale, so it was not ordered.', 'the reason is shown');
+    check(q('#m10-no-server-text').textContent === 'Nothing was ordered or bought.' && !visible(q('#tau-provider-order')), 'no empty order');
+    send(gone);
+    check(visible(q('#m10-no-server')), 'the way back stays after the reason is gone');
+    const reads = () => posted().filter(item => item.request?.provider_request?.action === 'catalogue').length, before = reads();
+    tap('#m10-no-server-choose');
+    expect('rent-server', 'back at the sizes');
+    check(reads() === before + 1, `the sizes are read once: ${reads() - before}`);
+    send({...gone, provider_catalogue: {offers: {templates: []}, images: []}});
+    check(q('#tau-provider-no-sizes').textContent.includes('no sizes for sale right now'), 'the current list replaces the old one');
+  },
+
   // The first rental from the size to the paid invoice, with the relay pass bought on the way.
   async firstRental({q, send, order, expect, check, tap, message, posted, visible}) {
     const relay = 'wss://relay.example/', {report, selection, review} = order();
@@ -356,6 +377,9 @@ const scenarios = {
     message({provider_reply: first, provider_read: false});
     check(passes().length === quotes && q('#tau-pass-text').textContent.startsWith('The provider did not confirm that this server is still for sale.'),
       `a server that is gone sells no pass: ${q('#tau-pass-text').textContent}`);
+    check(visible(q('#m10-no-server')) && q('#m10-no-server-text').textContent === 'Nothing was ordered or bought.', `a gone server: ${q('#m10-no-server').innerText}`);
+    check(['#tau-provider-selection-view', '#tau-provider-order', '#tau-pass-buy', '#tau-pass-mode'].every(part => !visible(q(part))), 'no empty order is shown');
+    check(document.activeElement === q('#m10-no-server-text'), `the focus goes to the news: ${document.activeElement.id}`);
     const boxes = ['#tau-provider-approve-charge', '#tau-provider-approve-access'].map(q);
     const press = changed => {
       const before = reads().length;

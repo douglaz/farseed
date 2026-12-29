@@ -1613,7 +1613,13 @@ impl<S: Storage> Store<S> {
                     resources: selected.resources.clone(),
                 },
             )
-            .await?;
+            .await
+            .inspect_err(|why| {
+                // What is no longer sold is not reviewed any more. Other failures keep the review.
+                if [protocol::OFFER_GONE, protocol::IMAGE_GONE].contains(&why.as_str()) {
+                    self.procurement_selection = None;
+                }
+            })?;
         if !self.procurement_vendor().same_terms(&fresh, &selected) {
             if existing.is_some() {
                 self.procurement_commit(Record::TermsChanged(fresh)).await?;

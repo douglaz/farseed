@@ -1409,12 +1409,12 @@ pub(super) fn selection_inputs(
     let offer = offers
         .iter()
         .find(|o| id(o).ok() == Some(offer_id))
-        .ok_or(REFUSED)?
+        .ok_or(OFFER_GONE)?
         .clone();
     let image = array(&catalogue["images"])?
         .iter()
         .find(|i| id(i).ok() == Some(image_id))
-        .ok_or(REFUSED)?
+        .ok_or(IMAGE_GONE)?
         .clone();
     Ok((offer, image))
 }

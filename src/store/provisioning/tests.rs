@@ -2844,6 +2844,65 @@ fn provisioning_origin_stale_consent_cannot_cross_identical_providers() {
 }
 
 #[test]
+fn provisioning_choice_no_longer_listed_says_so_and_orders_nothing() {
+    for custom in [false, true] {
+        for (part, reason) in [
+            ("offer", protocol::OFFER_GONE),
+            ("image", protocol::IMAGE_GONE),
+        ] {
+            let mut s = ready();
+            let mut api = Fixture::new(custom);
+            configure_origin(&mut s, FIXTURE_ORIGIN);
+            let resources = api.current_selection.resources.clone();
+            let choice = || Choice {
+                offer_id: if custom { 2 } else { 1 },
+                image_id: 3,
+                resources: resources.clone(),
+            };
+            let listed = api.current_selection.clone();
+            block_on(s.procurement_select(&mut api, choice())).unwrap();
+            let files = s.storage.files();
+            // An unanswered catalogue read says nothing about the offer and keeps the review.
+            api.fail_catalogue = true;
+            assert_ne!(
+                block_on(s.procurement_approve(&mut api, approval())).unwrap_err(),
+                reason
+            );
+            assert!(s.procurement_selection.is_some());
+            api.fail_catalogue = false;
+            // Gone between the review and the order: nothing is approved, saved or sent.
+            match part {
+                "offer" => api.current_selection.offer["id"] = json!(99),
+                _ => api.current_selection.image["id"] = json!(98),
+            }
+            assert_eq!(
+                block_on(s.procurement_approve(&mut api, approval())).unwrap_err(),
+                reason
+            );
+            assert!(s.procurement.is_none() && s.procurement_selection.is_none());
+            // Gone before the review.
+            api.current_selection = listed;
+            block_on(s.procurement_select(&mut api, choice())).unwrap();
+            match part {
+                "offer" => api.current_selection.offer["id"] = json!(99),
+                _ => api.current_selection.image["id"] = json!(98),
+            }
+            assert_eq!(
+                block_on(s.procurement_select(&mut api, choice())).unwrap_err(),
+                reason
+            );
+            assert!(s.procurement.is_none() && s.procurement_selection.is_none());
+            assert_eq!(s.storage.files(), files);
+            assert!(
+                !api.calls
+                    .iter()
+                    .any(|call| call.starts_with("POST ") && !call.ends_with("/price"))
+            );
+        }
+    }
+}
+
+#[test]
 fn provisioning_origin_every_route_signed_and_bound_across_resume_reapproval() {
     for custom in [false, true] {
         let mut s = ready();

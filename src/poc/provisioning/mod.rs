@@ -475,6 +475,10 @@ impl Vendor {
 }
 
 pub const REFUSED: &str = "Provider response refused; saved identities remain unchanged.";
+/// A valid provider answer that does not list the chosen size or system any more.
+pub const OFFER_GONE: &str = "This server is no longer for sale, so it was not ordered.";
+pub const IMAGE_GONE: &str =
+    "The provider no longer offers this operating system, so the server was not ordered.";
 pub const INCOMPLETE: &str = "Provider request incomplete or browser access unavailable; unlock and Refresh the saved purchase. Uncertain operations are never resent.";
 pub const BODY_LIMIT: usize = 256 * 1024;
 
