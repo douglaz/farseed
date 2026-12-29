@@ -3973,6 +3973,8 @@ let relayDraft;
 let capacityHold;
 let orderBlocked = true;
 let passState = {};
+// The read of the server's offer that a pressed "Buy relay pass" waits for.
+let passOffer;
 let renewalState = {};
 let renewalTimer;
 // The saved pass's own status, checked whichever route the order review shows.
@@ -4524,6 +4526,7 @@ function approvalHeld() {
 // What an order waits for: the relay pass whose invoice is on the screen, or a check of the relay that
 // is under way or about to start. A locked page has no order to hold.
 function relayWait() {
+  if (passOffer) return 'Checking the server…';
   if (renderedReport?.state !== 'unlocked' || !paidPass() || !passUrl() || hasRelayCoverage()) return '';
   const current = passState.url === passUrl();
   if (relayRecheck || (current && (passState.status === 'checking' || (passState.busy && passState.op === 'status' && passState.status !== 'pending')))) return 'Checking the relay…';
@@ -4540,6 +4543,7 @@ function showApprovalHold() {
 }
 function clearPass() {
   clearTimeout(passTimer);
+  passOffer = undefined;
   passSequence++;
   passState = {};
   $('pass-wallet').hidden = true;
@@ -4576,6 +4580,8 @@ function sendPass(op, extra = {}, tries = 0) {
   passTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
   showApprovalHold();
 }
+const passQuote = terms => terms.operator + ' offers ' + terms.price_sat + ' sats for ' + formatPassDuration(terms.length_secs)
+  + ', up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
 function receivePass(id, value) {
   if (id === pendingHandover?.id) {
     clearTimeout(handoverTimer);
@@ -4643,9 +4649,7 @@ function receivePass(id, value) {
   $('pass-wallet').hidden = !invoice;
   $('pass-wallet').removeAttribute('href');
   if (status === 'none' || status === 'pending') {
-    const duration = formatPassDuration(terms.length_secs);
-    const quote = terms.operator + ' offers ' + terms.price_sat + ' sats for ' + duration + ', up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
-    output.textContent = quote;
+    output.textContent = passQuote(terms);
     if (invoice) {
       $('pass-wallet').href = 'lightning:' + invoice;
       output.textContent += ' Waiting for your Lightning payment.';
@@ -4790,10 +4794,42 @@ $('pass-mode').addEventListener('change', () => {
 });
 $('provider-relay').addEventListener('input', clearPass);
 $('provider-relay').addEventListener('change', showTypedRelay);
+const passForSale = () => passState.status === 'none' && !passState.busy && passState.url === passUrl();
+const buyPass = () => sendPass('buy', {terms: passState.terms, route: projectPass() ? 'publisher' : 'direct'});
+const noServerForPass = 'No relay pass was bought. Go back and choose a server first.';
+// A pass is of no use without its server. Before a new order's pass is sold, the server's offer is
+// read again, as Continue does, and the pass is bought only if both offers stay as they were shown.
 $('pass-buy').addEventListener('click', () => {
-  if (passState.status === 'none' && !passState.busy && passState.url === passUrl())
-    sendPass('buy', {terms: passState.terms, route: projectPass() ? 'publisher' : 'direct'});
+  if (!passForSale() || passOffer) return;
+  const phase = renderedReport?.procurement?.phase;
+  if (phase && phase !== 'handed_off') return buyPass();
+  const shown = providerDisplayedSelection;
+  if (!shown || providerSelectionDirty) {
+    $('pass-text').textContent = noServerForPass;
+    return;
+  }
+  quoteRequest = ++orderRequests;
+  passOffer = {request: quoteRequest, review: providerReviewToken, terms: JSON.stringify(passState.terms)};
+  $('pass-buy').disabled = true;
+  showApprovalHold();
+  $('pass-text').textContent = 'Checking that this server is still for sale…';
+  providerRequest({action: 'select', request: quoteRequest,
+    choice: {offer_id: shown.offer.id, image_id: shown.image.id, resources: shown.resources ?? null}});
 });
+// The answer to that read comes after its report, which alone shows that the offer was read.
+function passOfferAnswered(id) {
+  if (id !== passOffer?.request) return;
+  const {review, terms, read} = passOffer;
+  passOffer = undefined;
+  showApprovalHold();
+  if (!passForSale()) return;
+  if (read && !providerSelectionDirty && providerReviewToken === review && JSON.stringify(passState.terms) === terms) return buyPass();
+  $('pass-buy').disabled = false;
+  $('pass-text').textContent = !providerDisplayedSelection
+    ? 'The provider did not confirm that this server is still for sale. ' + noServerForPass
+    : (read ? 'An offer changed. Check the server and the relay pass again.' : 'The provider did not answer. Try again.')
+      + ' No relay pass was bought. ' + passQuote(passState.terms);
+}
 $('pass-retry').addEventListener('click', () => sendPass('status'));
 $('pass-handover-retry').addEventListener('click', () => {
   if (pendingHandover && !pendingHandover.id) retryHandover();
@@ -4839,6 +4875,7 @@ $('pass-renewal-cancel').addEventListener('click', () => {
 // about the relay: the open requests are dropped here and asked again after the worker's report.
 function dropRelayRequests() {
   relayRecheck = true;
+  passOffer = undefined;
   clearTimeout(passTimer);
   clearTimeout(handoverTimer);
   clearTimeout(renewalTimer);
@@ -4870,6 +4907,11 @@ function recheckRelay(store) {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) dropRelayRequests(); });
 
+// What an approval covers. An image's download count and other statistics change without its terms:
+// the engine compares these fields too (`same_image`).
+const IMAGE_TERMS = ['id', 'distribution', 'flavour', 'version', 'release_date', 'cpu_arch', 'default_username', 'encrypted'];
+const selectionToken = ({origin, selection}) => JSON.stringify([origin, selection.offer, selection.resources ?? null, selection.charge,
+  IMAGE_TERMS.map(field => selection.image?.[field] ?? null)]);
 const renderProvider = (store, enabled) => {
   const worker = snapshotWorker();
   const purchase = store.procurement ?? {};
@@ -4945,7 +4987,7 @@ const renderProvider = (store, enabled) => {
   providerDisplayedSelection = purchase.selection ? structuredClone(purchase.selection) : null;
   const renewal = purchase.phase === 'terms_changed';
   const saved = store.provider_configuration?.paid_relay;
-  const reviewToken = purchase.selection ? JSON.stringify([purchase.origin, purchase.selection]) : null;
+  const reviewToken = purchase.selection ? selectionToken(purchase) : null;
   if (providerReviewToken !== reviewToken) {
     $('provider-approve-charge').checked = false;
     $('provider-approve-access').checked = false;
@@ -5046,6 +5088,7 @@ const renderProvider = (store, enabled) => {
   el('m10-provider-missing').hidden = !defaultsMissing || configured || Boolean(providerCatalogue);
   updateProviderResources();
   if (store.provider_selection_reviewed || renewal) providerSelectionDirty = false;
+  if (passOffer && store.provider_selection_reviewed === passOffer.request) passOffer.read = true;
   const selection = $('provider-selection-view'); selection.replaceChildren();
   if (purchase.selection) {
     const selected = purchase.selection;
@@ -5945,6 +5988,7 @@ const start = ({quiet = false} = {}) => {
       return;
     }
     if (data.provider_reply) {
+      passOfferAnswered(data.provider_reply);
       orderAnswered(data.provider_reply, data.provider_read);
       return;
     }

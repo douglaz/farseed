@@ -42,8 +42,17 @@ const $ = name => {
   return elements.get(name);
 };
 const documentEvents = {};
-const context = {document: {addEventListener(event, fn) { documentEvents[event] = fn; }, createElement: () => ({append() {}, addEventListener(e, fn) { this[e] = fn; }, remove() {}})}, $, el: () => ({}),
+const offerReads = [];
+const context = {providerRequest: action => offerReads.push(action), providerDisplayedSelection: null,
+  providerSelectionDirty: false, providerReviewToken: 'shown', quoteRequest: undefined,
+  document: {addEventListener(event, fn) { documentEvents[event] = fn; }, createElement: () => ({append() {}, addEventListener(e, fn) { this[e] = fn; }, remove() {}})}, $, el: () => ({}),
   worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}, renderedReport: undefined, URL};
+// "Buy relay pass" for a server under review: its offer is read again, and still stands.
+const pressBuy = page => {
+  Object.assign(page, {providerDisplayedSelection: {offer: {id: 7}, image: {id: 3}}, providerSelectionDirty: false});
+  $('pass-buy').click();
+  vm.runInContext('if (passOffer) { passOffer.read = true; passOfferAnswered(passOffer.request); }', page);
+};
 function passControls(code) {
   const declaration = code.match(/^const publisherRelay = .+;$/m)?.[0];
   assert.ok(declaration, 'expected the compiled publisher relay declaration');
@@ -85,7 +94,36 @@ context.receivePass(quote.id, {status: 'none', terms});
 assert.match($('pass-text').textContent, /100 sats.*1 day.*4 hosts/);
 assert.match($('pass-text').textContent, /Example operator/);
 assert.equal(messages.length, 1);
+// No pass without a server: not before one is chosen, nor when its offer is gone or changed.
 $('pass-buy').click();
+assert.match($('pass-text').textContent, /choose a server first/);
+assert.equal(offerReads.length, 0);
+context.providerDisplayedSelection = {offer: {id: 7}, image: {id: 3}};
+const readOffer = (outcome, text) => {
+  $('pass-buy').click();
+  $('pass-buy').click();
+  const {request, ...read} = offerReads.at(-1);
+  assert.deepEqual(JSON.parse(JSON.stringify(read)), {action: 'select', choice: {offer_id: 7, image_id: 3, resources: null}});
+  assert.equal(request, context.quoteRequest);
+  assert.equal($('pass-buy').disabled, true);
+  context.passOfferAnswered(request - 1);
+  assert.match($('pass-text').textContent, /still for sale…/, 'an earlier answer settles nothing');
+  outcome();
+  context.passOfferAnswered(request);
+  assert.match($('pass-text').textContent, text);
+  assert.equal(messages.length, 1, 'no pass is bought');
+};
+// A relay's new price, read meanwhile, is not the one that was pressed.
+const relayOffers = offered => { $('pass-retry').click(); context.receivePass(messages.pop().id, {status: 'none', terms: offered}); };
+const wasRead = () => vm.runInContext('passOffer.read = true', context);
+readOffer(() => {}, /^The provider did not answer.*No relay pass was bought.*100 sats/);
+assert.equal($('pass-buy').disabled, false);
+readOffer(() => { wasRead(); context.providerReviewToken = 'another price'; }, /^An offer changed.*No relay pass was bought.*100 sats/);
+readOffer(() => { wasRead(); relayOffers({...terms, price_sat: 200}); }, /^An offer changed.*No relay pass was bought.*200 sats/);
+relayOffers(terms);
+readOffer(() => { context.providerDisplayedSelection = null; }, /did not confirm.*choose a server first/);
+assert.equal(offerReads.length, 4, 'a second press asks nothing more');
+pressBuy(context);
 $('pass-buy').click();
 assert.equal(messages.length, 2);
 assert.deepEqual(messages[1].request.terms, terms);
@@ -215,7 +253,7 @@ if (process.argv.length > 2) {
     readableCpus: noop, readableSize: noop, shortMoney: noop, readableInterval: noop,
     paragraph: () => ({append() {}}), detailFold: () => ({dataset: {}, append() {}}), disarmArchive: noop, readableMoney: () => '',
     renderedReport: {}, providerDisplayedSelection: {}, providerDisplayedOrigin: 'https://provider.example/',
-    workspace: {approvePurchase() {}}, providerRequest: action => approvals.push(action),
+    workspace: {approvePurchase() {}}, providerRequest: action => (action.action === 'select' ? offerReads : approvals).push(action),
     worker: {postMessage: data => requests.push(data.relay_pass)}});
   const approval = built.slice(built.indexOf("$('provider-approval-form').addEventListener"),
     built.indexOf("$('provider-email-form').addEventListener"));
@@ -1159,14 +1197,15 @@ if (process.argv.length > 2) {
       $('pass-retry').click();
       page.receivePass(requests.at(-1).id, {status: 'none', terms: {...terms, operator: expectedOperator}});
       assert.equal($('pass-buy').hidden, false);
-      $('pass-buy').click();
+      const reads = offerReads.length;
+      pressBuy(page);
       // The relay made the invoice, but could not look it up: the page asks for it instead of buying again.
       page.receivePass(requests.at(-1).id, {status: 'unavailable', reason: 'payment-unavailable'});
       assert.match($('pass-text').textContent, /Checking again/);
       timer();
       assert.equal(requests.at(-1).request.op, 'status');
       page.receivePass(requests.at(-1).id, {status: 'none', terms: {...terms, operator: expectedOperator}});
-      $('pass-buy').click();
+      pressBuy(page);
       assert.equal(requests.at(-1).request.url, expectedUrl);
       assert.equal(requests.at(-1).request.op, 'buy');
       page.receivePass(requests.at(-1).id, {...pending, terms: {...terms, operator: expectedOperator}});
@@ -1176,6 +1215,7 @@ if (process.argv.length > 2) {
       assert.equal(requests.at(-1).request.op, 'status');
       page.receivePass(requests.at(-1).id, {status: 'active', remaining: 3, expires: Date.now() / 1000 + 60});
       submit();
+      assert.equal(offerReads.length, reads + 2, 'the server is read again before each purchase');
       assert.equal(approvals[0].approval.relay, expectedUrl);
       $('pass-mode').value = 'manual';
       $('pass-mode').change();

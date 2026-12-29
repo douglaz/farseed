@@ -321,7 +321,35 @@ const scenarios = {
     q('#tau-pass-mode').dispatchEvent(new Event('change'));
     const terms = {operator: 'Example relay', price_sat: 100, length_secs: 86400, max_destinations: 4};
     answer({status: 'none', terms});
+    // The server's offer is read again first: a pass is bought only while it still stands.
+    const reads = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'select');
+    const quotes = passes().length;
     tap('#tau-pass-buy');
+    const first = reads().at(-1).request;
+    send({...report, procurement: {origin: 'https://provider.example'}, page_error_step: 'machine', error: 'This size is no longer for sale.'});
+    message({provider_reply: first, provider_read: false});
+    check(passes().length === quotes && q('#tau-pass-text').textContent.startsWith('The provider did not confirm that this server is still for sale.'),
+      `a server that is gone sells no pass: ${q('#tau-pass-text').textContent}`);
+    const boxes = ['#tau-provider-approve-charge', '#tau-provider-approve-access'].map(q);
+    const press = changed => {
+      const before = reads().length;
+      tap('#tau-pass-buy');
+      check(reads().length === before + 1 && passes().length === quotes, 'the pass waits for the answer');
+      check(q('#tau-provider-order').disabled && q('#tau-provider-order').textContent === 'Checking the server…', 'Order server waits too');
+      const {request} = reads().at(-1);
+      // As from the worker, the answer carries no list of sizes.
+      send({...review, provider_catalogue: undefined, provider_selection_reviewed: request, procurement: {...review.procurement, selection: {...selection, ...changed}}});
+      message({provider_reply: request, provider_read: true});
+    };
+    send(review);
+    for (const box of boxes) box.checked = true;
+    press({charge: {amount: 600, currency: 'EUR'}});
+    check(passes().length === quotes && boxes.every(box => !box.checked) && q('#tau-pass-text').textContent.startsWith('An offer changed.'), 'a new price sells no pass');
+    send(review);
+    for (const box of boxes) box.checked = true;
+    press({image: {...selection.image, popularity: 12}});
+    check(boxes.every(box => box.checked), 'an image statistic takes no approval back');
+    check(passes().length === quotes + 1 && passes().at(-1).request.op === 'buy', 'a server still for sale sells its pass');
     answer({status: 'pending', invoice: 'lnbc1fixture', terms});
     const pass = q('#tau-pass-text'), button = q('#tau-provider-order');
     const waits = label => check(button.disabled && button.textContent === 'Checking the relay…', `${label}: Order server waits for the check of the relay: ${button.textContent}`);
