@@ -226,7 +226,14 @@ pub(super) async fn run(
         run.aggregator.state.lock().unwrap().credit_hundredths += 100;
         case.check("lifecycle_cases.a007", "synthetic account credit neither changes the original tuple nor replenishes observed consumption",run.inspect(worker).await?["sessions"][0]["inference_limits"]==original_limits);
         if iteration == 0 {
-            // The notice shows on whichever screen the user returns to, here the reopened one.
+            // The page moved to the session's own work screen. The notice shows on every screen, so
+            // leave that one first.
+            run.browser
+                .evaluate(
+                    &tab.session,
+                    "document.getElementById('m4-back').click();true",
+                )
+                .await?;
             event(run, tab, "freeze").await?;
             let shown = run
                 .browser
