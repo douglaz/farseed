@@ -253,7 +253,7 @@ if (process.argv.length > 2) {
     providerCloseState: null, providerDisplayedBilling: null, refreshProviderInvoice: null,
     snapshotWorker: noop, updateProviderResources: noop, updateProviderClose: noop,
     renderPurchaseHistory: noop, purchaseStatus: noop, payReadiness: p => Boolean(p?.payment?.is_paid && !p?.target), rawDetails: noop, providerInvoiceDeadline: p => Math.floor(Date.parse(p?.payment?.expires) / 1000) * 1000, invoiceDeadline: p => p?.recovered_invoice_deadline_ms ?? (p?.payment?.expires ? Math.floor(Date.parse(p.payment.expires) / 1000) * 1000 : Infinity), invoiceExpired: d => d <= Date.now(), invoiceControls: noop, lightningMillisats: () => 0, boundInvoiceTotal: q => q?.amount ?? 0, readableDuration: () => '', readinessWait: () => 'Checking server…', localTime: () => '12:00',
-    readableCpus: noop, readableSize: noop, shortMoney: noop, readableInterval: noop,
+    readableCpus: noop, readableSize: noop, shortMoney: noop, systemName: noop, readableInterval: noop,
     paragraph: () => ({append() {}}), detailFold: () => ({dataset: {}, append() {}}), disarmArchive: noop, readableMoney: () => '',
     renderedReport: {}, providerDisplayedSelection: {}, providerDisplayedOrigin: 'https://provider.example/',
     workspace: {approvePurchase() {}}, providerRequest: action => (action.action === 'select' ? offerReads : approvals).push(action),
