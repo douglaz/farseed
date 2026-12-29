@@ -741,10 +741,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   }
 
   // A stopped setup's way back, on the rollback card of the same screen: its own restore point, while
-  // the server still lists it as verified and the card can start it: not while a step or that list is open.
+  // the server still lists it as verified and the card can start it: not from an old list, nor while a step is open.
   function canRollBack(task, session) {
     const name = guidedGoalPoint(session?.goal?.text ?? task?.goal), saved = points.get(task.machine);
-    return Boolean(name) && !rollbackBars(task.machine) && !saved?.unsettled && !saved?.relist && Boolean(saved?.points?.some(point => point?.name === name && point.verified));
+    return Boolean(name) && !rollbackBars(task.machine) && freshPoints(task.machine) && !pointsBusy(task.machine) && !saved?.unsettled && !saved?.relist && Boolean(saved?.points?.some(point => point?.name === name && point.verified));
   }
 
   function startWork(name) {
@@ -2241,10 +2241,10 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   function receivePoints(data) {
     const asked = pointRequests.get(data.request);
     if (!asked || !ready) return;
-    pointRequests.delete(data.request);
     const name = asked.machine;
     const wayBack = () => { const {session, task} = work(name); return Boolean(task) && canRollBack(task, session); };
     const offered = wayBack();
+    pointRequests.delete(data.request);
     const before = points.get(name);
     const view = Number.isSafeInteger(data.view?.position) || (data.view?.rollback === null && !before && report.journal_position == null && !known(name).warning)
       ? data.view : undefined;

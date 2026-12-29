@@ -373,7 +373,8 @@ button.featured { border-color: var(--accent); background: var(--accent-soft); }
 .setup-why { display: block; margin-top: 8px; color: var(--muted); }
 
 /* The first visit: what Farseed is, before anything is asked. */
-body[data-screen="welcome"] #tau-loading { display: none; }
+/* The welcome hides an ordinary load, not one that stopped. */
+body[data-screen="welcome"] #tau-loading:has(#m10-load-retry[hidden]) { display: none; }
 #welcome { padding-bottom: 12px; }
 .welcome-lead { font-size: 1.05rem; color: var(--muted); margin: 14px 0 22px; }
 .welcome-steps { display: grid; gap: 14px; margin: 0 0 22px; padding: 0; list-style: none; counter-reset: step; }

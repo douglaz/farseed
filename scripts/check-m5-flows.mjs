@@ -198,6 +198,13 @@ const scenarios = {
     workspace.noVault();
     expect('welcome', 'no vault in the browser, engine loading');
     check(visible(q('#welcome-start')) && visible(q('#welcome-restore')) && !visible(q('#tau-loading')), 'the welcome offers both ways on while loading');
+    // A load that stopped shows its message and Retry here too.
+    const loading = q('#tau-loading').hidden;
+    q('#tau-loading').hidden = q('#m10-load-retry').hidden = false;
+    check(visible(q('#tau-loading')) && visible(q('#m10-load-retry')), 'a stalled load offers Retry on the welcome');
+    q('#m10-load-retry').hidden = true;
+    check(!visible(q('#tau-loading')), 'an ordinary load stays behind the welcome');
+    q('#tau-loading').hidden = loading;
     const words = q('#welcome').textContent;
     check(['What it costs', 'Free and open source', 'cannot be refunded', 'preview', 'a relay you run'].every(text => words.includes(text)), 'costs and limits are said first');
     const security = q('#welcome-security');
@@ -740,7 +747,7 @@ const scenarios = {
     expect('installing', 'the step failed again');
     fix = group('OpenClaw: install did not work');
     check(!button(fix, backLabel) && !q('.setup-why').textContent.includes('rolling back'), 'no way back is offered before the server lists the point');
-    const pointAsks = () => posted().map(item => (item?.request ?? item)?.restore_points).filter(item => item?.ask.kind === 'view');
+    const pointAsks = (kind = 'view') => posted().map(item => (item?.request ?? item)?.restore_points).filter(item => item?.ask.kind === kind);
     const list = (asks, position, more) => asks.forEach(({machine, request}) => message({restore_points: {generation: '1', machine, request, settled: 'done',
       view: {known: true, position, points: [{name: 'before-setup', created_utc: '20261229T040000Z', verified: true, tools: ids}],
         more: 0, free_kib: 900000, leftover: 0, interrupted: null, rollback: null, unsettled: null, relist: false, ...more}}}));
@@ -754,6 +761,23 @@ const scenarios = {
     list(pointAsks().slice(seen), 9);
     fix = group('OpenClaw: install did not work');
     check(visible(button(fix, backLabel)), 'the way back shows once the list is read');
+    const read = pointAsks().length;
+    send({...again, journal_position: 12});
+    check(!button(group('OpenClaw: install did not work'), backLabel), 'an older list offers no way back');
+    for (let i = 0; i < 80 && pointAsks().length === read; i++) await new Promise(done => setTimeout(done, 50));
+    list(pointAsks().slice(read), 12);
+    fix = group('OpenClaw: install did not work');
+    check(visible(button(fix, backLabel)), 'the way back shows again from the new list');
+    // A list asked for before this session opened is still on its way: the server takes one such step at a time.
+    send({...again, journal_position: 12, sessions: []});
+    q('#m11-points-refresh').disabled = false;
+    q('#m11-points-refresh').click();
+    send({...again, journal_position: 12});
+    const running = pointAsks('list');
+    check(running.length === 1 && !button(group('OpenClaw: install did not work'), backLabel), 'no way back while a restore point step runs');
+    list(running, 13);
+    fix = group('OpenClaw: install did not work');
+    check(visible(button(fix, backLabel)), 'the way back returns when that step is answered');
     check(fix.innerText.includes('This step ran 2 times.') && button(fix, helpLabel).classList.contains('primary') && !button(fix, 'Try again').classList.contains('primary')
       && fix.innerText.includes('small amount of prepaid credit or your own AI key'), `help named first after another try: ${fix.innerText}`);
     const why = q('.setup-why');

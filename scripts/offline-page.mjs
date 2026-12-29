@@ -8,6 +8,19 @@ import {pathToFileURL} from 'node:url';
 
 export const uiModules = ['recipes', 'goals', 'diagnostics', 'pairing', 'connect', 'workspace', 'voice'];
 
+// The modules a page fetches before it runs: what boot.js imports, and what those import.
+async function importedModules() {
+  const found = new Set(), read = async (file, base) => {
+    for (const [, path] of (await readFile('www/' + file, 'utf8')).matchAll(/^import [^\n]* from '\.\/([^'\n]+)';$/gm)) {
+      if (found.has(base + path)) continue;
+      found.add(base + path);
+      await read(base + path, 'ui/');
+    }
+  };
+  await read('boot.js', '');
+  return found;
+}
+
 // Sources as one classic script: module imports and exports removed, in dependency order.
 export async function pageSources() {
   const boot = await readFile('www/boot.js', 'utf8');
@@ -19,12 +32,16 @@ export async function pageSources() {
     '<link rel="icon" href="icon.svg" type="image/svg+xml">',
     '<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">',
   ]);
+  // The page names exactly the modules it imports in its head, so they are fetched together with boot.js and not after it.
+  // At low priority they leave the first paint, which waits for the stylesheet, where it was.
+  const early = new Set([...await importedModules()].map(file => `<link rel="modulepreload" href="${file}" fetchpriority="low">`));
   const html = (await readFile('www/index.html', 'utf8')).replace('<script type="module" src="boot.js"></script>', '')
     .replace(/<link\b[^>]*>/gi, tag => {
-      if (shellLinks.delete(tag)) return '';
+      if (shellLinks.delete(tag) || early.delete(tag)) return '';
       if (tag === '<link rel="stylesheet" href="styles.css">') return tag;
       throw Error('offline page contains an unexpected <link> tag');
     });
+  if (early.size) throw Error(`www/index.html does not preload ${[...early].join(' ')}`);
   const styles = await readFile('www/styles.css', 'utf8');
   return {boot: boot.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', 'location.href'), ui, html, styles};
 }
