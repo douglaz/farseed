@@ -2922,7 +2922,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       return;
     }
     const busy = pointsBusy(machine);
-    const stop = busy || Boolean(session) || !readable(machine) || Boolean(saved?.unsettled || saved?.relist);
+    const stop = busy || Boolean(session) || !readable(machine) || !freshPoints(machine) || Boolean(saved?.unsettled || saved?.relist);
     const shown = JSON.stringify([machine, assessment, busy, stop, session?.identity ?? null]);
     if (slot.dataset.shown === shown) return;
     slot.dataset.shown = shown;
@@ -3608,6 +3608,12 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
     if (ready) updateOffers();
     id('m2-connection-summary').textContent = ready && pairValue('host') ? `${pairValue('user')}@${pairValue('host')}:${pairValue('port')}` : '';
     id('m13-connection-pin').textContent = ready ? pairValue('pin') : '';
+    // The approval names the access chosen for this login. Another choice is approved anew.
+    const rights = pairValue('elevation') === 'none' ? 'with the rights that login has' : 'as administrator without a password (sudo -n)';
+    if (id('m4-pair-rights').textContent !== rights) {
+      id('m4-pair-rights').textContent = rights;
+      tau('poc-approve-access').checked = false;
+    }
     if (screen === 'pair-confirm' || screen === 'pair-connect') {
       renderDiagnosis();
       id('m2-copy-pair-command').disabled = !pairKeys;

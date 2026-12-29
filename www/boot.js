@@ -3850,6 +3850,13 @@ const readableMoney = (amount, currency) => {
   const decimal = `${value < 0n ? '-' : ''}${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')}`;
   return `${decimal} ${currency} (${raw})`;
 };
+// A ready size as its card names it. The provider's own name for the offer is needed only where two share a region.
+const sizeTitle = (offer, name) => {
+  const shared = (providerCatalogue?.offers.custom_template ?? []).some(other =>
+    other.id !== offer.id && other.interval_type !== 'hour' && other.region?.name === offer.region?.name);
+  return [name, shared && offer.name, offer.region?.name].filter(Boolean).join(' · ');
+};
+const sameResources = (...sizes) => new Set(sizes.map(size => JSON.stringify(Object.entries(size).sort()))).size === 1;
 const shortMoney = (amount, currency) => {
   if (!Number.isSafeInteger(amount) && typeof amount !== 'bigint') return `${amount} ${currency === 'BTC' ? 'msat' : currency}`;
   const value = BigInt(amount);
@@ -3861,7 +3868,7 @@ const shortMoney = (amount, currency) => {
   return `${value < 0n ? '-' : ''}${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')} ${currency}`;
 };
 const shortInterval = (amount, type) => {
-  const unit = ({ month: 'mo', day: 'day', hour: 'hr' })[type];
+  const unit = ({ year: 'yr', month: 'mo', day: 'day', hour: 'hr' })[type];
   if (unit && Number.isSafeInteger(amount) && amount >= 1) {
     return amount === 1 ? `/ ${unit}` : `/ ${amount} ${type}s`;
   }
@@ -3882,7 +3889,7 @@ const changedTerms = (before, now) => {
     + ' Nothing is charged yet: press Get Lightning invoice again to accept this.';
 };
 const readableInterval = (amount, type) => {
-  if (['month', 'day', 'hour'].includes(type) && Number.isSafeInteger(amount) && amount >= 1) {
+  if (['year', 'month', 'day', 'hour'].includes(type) && Number.isSafeInteger(amount) && amount >= 1) {
     return amount === 1 ? `per ${type}` : `per ${amount} ${type}s`;
   }
   return `${amount} ${type}`;
@@ -3975,6 +3982,8 @@ let orderBlocked = true;
 let passState = {};
 // The read of the server's offer that a pressed "Buy relay pass" waits for.
 let passOffer;
+// The price line of the order review: the server's rent, and the pass its relay still needs.
+let firstCost;
 let renewalState = {};
 let renewalTimer;
 // The saved pass's own status, checked whichever route the order review shows.
@@ -4532,7 +4541,24 @@ function relayWait() {
   if (relayRecheck || (current && (passState.status === 'checking' || (passState.busy && passState.op === 'status' && passState.status !== 'pending')))) return 'Checking the relay…';
   return current && passState.status === 'pending' ? 'Pay for the relay pass first' : '';
 }
+function showFirstCost() {
+  if (!firstCost) return;
+  const charge = providerDisplayedSelection?.charge;
+  if (!charge) return;
+  // The route and the room are those of the order: the saved paid relay's address means its pass, also under "My relay".
+  const saved = renderedReport?.provider_configuration?.paid_relay;
+  const {status, terms, url} = passState;
+  const current = url === passUrl();
+  let relay = '. Whether it needs a new relay pass is not known yet.';
+  if (!paidPass() && passUrl() !== saved) relay = '.';
+  else if (approvalHeld()) { /* The server before this one may take the last place. */ }
+  else if (hasRelayCoverage(saved)) relay = '. Your relay pass is paid and has room for this server, so no new pass is needed.';
+  else if (current && ['none', 'pending'].includes(status)) relay = `, plus ${wholeSats(terms.price_sat)} sats for ${formatPassDuration(terms.length_secs)} of relay access. You pay them separately.`;
+  else if (current && status === 'blocked') relay = ', plus a relay pass.';
+  firstCost.textContent = `${shortMoney(charge.amount, charge.currency)} ${readableInterval(charge.interval_amount, charge.interval_type)} for the server${relay}`;
+}
 function showApprovalHold() {
+  showFirstCost();
   const held = approvalHeld();
   const wait = relayWait();
   const terms = renderedReport?.procurement?.phase === 'terms_changed';
@@ -4580,7 +4606,7 @@ function sendPass(op, extra = {}, tries = 0) {
   passTimer = setTimeout(() => receivePass(id, {status: 'unavailable'}), 18000);
   showApprovalHold();
 }
-const passQuote = terms => terms.operator + ' offers ' + terms.price_sat + ' sats for ' + formatPassDuration(terms.length_secs)
+const passQuote = terms => terms.operator + ' offers ' + terms.price_sat.toLocaleString('en-US') + ' sats for ' + formatPassDuration(terms.length_secs)
   + ', up to ' + terms.max_destinations + ' hosts. This is separate from server rent.';
 function receivePass(id, value) {
   if (id === pendingHandover?.id) {
@@ -4792,7 +4818,7 @@ $('pass-mode').addEventListener('change', () => {
   if (passMode() !== 'publisher') el('m2-purchase-technical').open = true;
   showTypedRelay();
 });
-$('provider-relay').addEventListener('input', clearPass);
+$('provider-relay').addEventListener('input', () => { clearPass(); showFirstCost(); });
 $('provider-relay').addEventListener('change', showTypedRelay);
 const passForSale = () => passState.status === 'none' && !passState.busy && passState.url === passUrl();
 const buyPass = () => sendPass('buy', {terms: passState.terms, route: projectPass() ? 'publisher' : 'direct'});
@@ -4813,6 +4839,7 @@ $('pass-buy').addEventListener('click', () => {
   $('pass-buy').disabled = true;
   showApprovalHold();
   $('pass-text').textContent = 'Checking that this server is still for sale…';
+  setTimeout(passOfferExpired, ORDER_LIMIT_MS, quoteRequest);
   providerRequest({action: 'select', request: quoteRequest,
     choice: {offer_id: shown.offer.id, image_id: shown.image.id, resources: shown.resources ?? null}});
 });
@@ -4829,6 +4856,13 @@ function passOfferAnswered(id) {
     ? 'The provider did not confirm that this server is still for sale. ' + noServerForPass
     : (read ? 'An offer changed. Check the server and the relay pass again.' : 'The provider did not answer. Try again.')
       + ' No relay pass was bought. ' + passQuote(passState.terms);
+}
+// Without an answer the read ends after a minute, as an order does. That never buys, also when the report was
+// already here, and an answer that comes later settles nothing.
+function passOfferExpired(id) {
+  if (id !== passOffer?.request) return;
+  passOffer.read = false;
+  passOfferAnswered(id);
 }
 $('pass-retry').addEventListener('click', () => sendPass('status'));
 $('pass-handover-retry').addEventListener('click', () => {
@@ -5029,8 +5063,6 @@ const renderProvider = (store, enabled) => {
     const unavailable = $('provider-no-sizes'); unavailable.replaceChildren();
     // Offers paid for a year at once come after those paid by the month.
     const monthly = [], yearly = [];
-    const sameRegion = offer => (providerCatalogue.offers.custom_template ?? []).some(other =>
-      other !== offer && other.interval_type !== 'hour' && other.region?.name === offer.region?.name);
     for (const [kind, offers] of [['fixed', providerCatalogue.offers.templates], ['custom', providerCatalogue.offers.custom_template ?? []]]) {
       for (const offer of offers) {
         const terms = offer.cost_plan ?? offer;
@@ -5051,8 +5083,7 @@ const renderProvider = (store, enabled) => {
           const sizes = readySizes(offer);
           if (!sizes.length) paragraph(unavailable, `${offer.name}${region} has no size that can run the Standard AI Bundle.`);
           for (const [index, {name, resources}] of sizes.entries()) {
-            // The provider's own name for the offer is needed only where two share a region.
-            const title = `${name}${sameRegion(offer) ? ` · ${offer.name}` : ''}${region}`;
+            const title = sizeTitle(offer, name);
             const meta = specs(resources.cpu, resources.memory, resources.disk) + ' · Price in the next step';
             const option = new Option(`${title}: ${meta}`, `custom:${offer.id}${index ? ':' + index : ''}`);
             option.dataset.title = title;
@@ -5090,23 +5121,26 @@ const renderProvider = (store, enabled) => {
   if (store.provider_selection_reviewed || renewal) providerSelectionDirty = false;
   if (passOffer && store.provider_selection_reviewed === passOffer.request) passOffer.read = true;
   const selection = $('provider-selection-view'); selection.replaceChildren();
+  firstCost = undefined;
   if (purchase.selection) {
     const selected = purchase.selection;
     const resources = selected.resources ?? selected.offer;
-    const c = selected.charge;
     const summary = document.createElement('dl');
     for (const [label, text] of [
-      ['Server', `${selected.offer.name} · ${selected.offer.region?.name ?? 'Region unavailable'} · ${selected.image.distribution} ${selected.image.flavour} ${selected.image.version}`],
+      ['Server', `${selected.resources ? sizeTitle(selected.offer, readySizes(selected.offer).find(size => sameResources(size.resources, resources))?.name ?? 'Custom size') : `${selected.offer.name} · ${selected.offer.region?.name ?? 'Region unavailable'}`} · ${selected.image.distribution} ${selected.image.flavour} ${selected.image.version}`],
       ['Specs', `${readableCpus(resources.cpu)} · ${readableSize(resources.memory)} memory · ${readableSize(resources.disk_size ?? resources.disk)} disk`],
-      ['Price', `${shortMoney(c.amount, c.currency)} ${readableInterval(c.interval_amount, c.interval_type)}`],
+      ['Price', ''],
     ]) {
       const term = document.createElement('dt'); term.textContent = label;
       const value = document.createElement('dd'); value.textContent = text;
       summary.append(term, value);
     }
+    firstCost = summary.lastChild;
+    showFirstCost();
     selection.append(summary);
     const details = detailFold(selection, 'Offer details', ['purchase-offer', purchase.machine ?? null]);
     paragraph(details, `Provider origin: ${purchase.origin}`);
+    paragraph(details, `The provider's name for this offer: ${selected.offer.name}`);
     paragraph(details, 'Tax and processing fee are shown on the initial invoice.');
     rawDetails(details, selected, ['purchase', purchase.origin, purchase.account ?? null]);
   }

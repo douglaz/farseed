@@ -41,6 +41,14 @@ what an earlier 1.x build wrote.
   An own key entered there goes on with the step at once.
 - The vault screen says what a vault is, and its passphrase warnings say what a stranger could reach. A
   rental size made from a custom offer shows the provider's name for it only where two share a region.
+- The order review no longer asks for approval of an AI signing in "whenever it needs to". The approval says
+  which work uses fixed scripts without AI and when an AI may run some, in the same words for a rented
+  server and one you connect. The review names a ready size as its card does and shows the rent and the
+  relay pass side by side.
+- **Buy relay pass** reads the server's offer again first, and buys nothing when that offer is gone, changed
+  or not confirmed within a minute.
+- The welcome shows sooner, and a first load that stalls shows its message and **Retry** there.
+- The one-tap rollback card rolls back only from a current list of restore points.
 - The Control center installs on a new NixOS server. Such a server has no `git`, which stopped the setup at
   its second step, and flakes are off, which the third step needs. The setup now asks for 13 GiB of free
   disk space, 1 GiB more than before (`docs/install.md`).

@@ -11,7 +11,11 @@ export const uiModules = ['recipes', 'goals', 'diagnostics', 'pairing', 'connect
 // The modules a page fetches before it runs: what boot.js imports, and what those import.
 async function importedModules() {
   const found = new Set(), read = async (file, base) => {
-    for (const [, path] of (await readFile('www/' + file, 'utf8')).matchAll(/^import [^\n]* from '\.\/([^'\n]+)';$/gm)) {
+    const source = await readFile('www/' + file, 'utf8');
+    const imports = [...source.matchAll(/^import [^\n;]* from '\.\/([^'\n]+)';$/gm)];
+    // Finding and removing imports both read only this one-line form. Any other one fails here.
+    if (imports.length !== [...source.matchAll(/^\s*import\b(?!\s*[.(])|^\s*export\b[^'"\n]*\bfrom\b|^\s*\}\s*from\b/gm)].length) throw Error(`www/${file} has an import that is not one line of the form: import … from './…';`);
+    for (const [, path] of imports) {
       if (found.has(base + path)) continue;
       found.add(base + path);
       await read(base + path, 'ui/');

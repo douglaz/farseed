@@ -42,11 +42,11 @@ const $ = name => {
   return elements.get(name);
 };
 const documentEvents = {};
-const offerReads = [];
+const offerReads = [], timers = [];
 const context = {providerRequest: action => offerReads.push(action), providerDisplayedSelection: null,
   providerSelectionDirty: false, providerReviewToken: 'shown', quoteRequest: undefined,
   document: {addEventListener(event, fn) { documentEvents[event] = fn; }, createElement: () => ({append() {}, addEventListener(e, fn) { this[e] = fn; }, remove() {}})}, $, el: () => ({}),
-  worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout() {}, clearTimeout() {}, renderedReport: undefined, URL};
+  worker: {postMessage: data => messages.push(data.relay_pass)}, setTimeout: (...timer) => timers.push(timer), clearTimeout() {}, ORDER_LIMIT_MS: 60000, renderedReport: undefined, URL};
 // "Buy relay pass" for a server under review: its offer is read again, and still stands.
 const pressBuy = page => {
   Object.assign(page, {providerDisplayedSelection: {offer: {id: 7}, image: {id: 3}}, providerSelectionDirty: false});
@@ -118,11 +118,14 @@ const relayOffers = offered => { $('pass-retry').click(); context.receivePass(me
 const wasRead = () => vm.runInContext('passOffer.read = true', context);
 readOffer(() => {}, /^The provider did not answer.*No relay pass was bought.*100 sats/);
 assert.equal($('pass-buy').disabled, false);
+// After a minute the read ends and buys nothing: not when its report is here already, nor on the answer that comes later.
+readOffer(() => { wasRead(); const [run, ms, request] = timers.at(-1); assert.equal(ms, 60000); run(request); assert.equal($('pass-buy').disabled, false); },
+  /^The provider did not answer.*No relay pass was bought/);
 readOffer(() => { wasRead(); context.providerReviewToken = 'another price'; }, /^An offer changed.*No relay pass was bought.*100 sats/);
 readOffer(() => { wasRead(); relayOffers({...terms, price_sat: 200}); }, /^An offer changed.*No relay pass was bought.*200 sats/);
 relayOffers(terms);
 readOffer(() => { context.providerDisplayedSelection = null; }, /did not confirm.*choose a server first/);
-assert.equal(offerReads.length, 4, 'a second press asks nothing more');
+assert.equal(offerReads.length, 5, 'a second press asks nothing more');
 pressBuy(context);
 $('pass-buy').click();
 assert.equal(messages.length, 2);

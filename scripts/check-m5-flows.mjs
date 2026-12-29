@@ -163,7 +163,7 @@ function flowKit() {
   images: [{id: 3, distribution: 'archlinux', flavour: 'server', version: '1', default_username: 'arch', encrypted: false}]};
   const order = () => {
     const report = {...base(), provider_configuration: {recorded: true}, provider_catalogue: catalogue};
-    const selection = {offer: catalogue.offers.templates[0], image: catalogue.images[0], charge: {amount: 500, currency: 'EUR'}};
+    const selection = {offer: catalogue.offers.templates[0], image: catalogue.images[0], charge: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}};
     return {report, selection, review: {...report, provider_selection_reviewed: true, procurement: {origin: 'https://provider.example', selection}}};
   };
   const openReview = () => {
@@ -320,7 +320,10 @@ const scenarios = {
     q('#tau-pass-mode').value = 'direct';
     q('#tau-pass-mode').dispatchEvent(new Event('change'));
     const terms = {operator: 'Example relay', price_sat: 100, length_secs: 86400, max_destinations: 4};
+    const price = () => q('#tau-provider-selection-view dl').lastChild.textContent;
+    check(price() === '5.00 EUR per month for the server. Whether it needs a new relay pass is not known yet.', `a pass whose price is not known yet: ${price()}`);
     answer({status: 'none', terms});
+    check(price() === '5.00 EUR per month for the server, plus 100 sats for 1 day of relay access. You pay them separately.', `both first payments: ${price()}`);
     // The server's offer is read again first: a pass is bought only while it still stands.
     const reads = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'select');
     const quotes = passes().length;
@@ -382,6 +385,16 @@ const scenarios = {
     answer({status: 'active', remaining: 3, expires: Date.now() / 1000 + 30 * 86400});
     check(pass.textContent.startsWith('Payment received. Your relay pass is paid and active'), `the paid pass is confirmed in words: ${pass.textContent}`);
     check(!button.disabled && button.textContent === 'Order server', 'the button comes back by itself');
+    check(price().endsWith('so no new pass is needed.'), `a pass with room is not bought again: ${price()}`);
+    // The saved paid relay typed as an own one is ordered over the paid route.
+    send({...review, provider_configuration: {recorded: true, paid_relay: relay}});
+    q('#tau-pass-mode').value = 'manual';
+    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    check(price().endsWith('is not known yet.'), `the saved paid relay as an own relay: ${price()}`);
+    q('#tau-pass-mode').value = 'direct';
+    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    answer({status: 'active', remaining: 3, expires: Date.now() / 1000 + 30 * 86400});
+    send(review);
 
     q('#tau-provider-machine').value = 'rented-a';
     for (const box of ['#tau-provider-approve-charge', '#tau-provider-approve-access']) q(box).checked = true;
@@ -401,6 +414,12 @@ const scenarios = {
     check(progress().includes('Your relay pass covers this server') && !/relay operator to enroll/.test(progress()), 'an active pass asks for no enrolled key');
     send({...report, procurement: {...paid, relay: 'wss://own.example/'}});
     check(/relay operator to enroll/.test(progress()), 'a relay that needs its key keeps the text');
+    // While the server before is being registered, it may take the pass's last place.
+    send({...review, provider_configuration: paidRelay, procurement: {...review.procurement, phase: 'handed_off', machine: 'rented-a', relay, target: {profile: 'paid-v2'}}});
+    check(passes().some(item => item.request.op === 'record'), 'the server before is being registered');
+    q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    answer({status: 'active', remaining: 1, expires: Date.now() / 1000 + 30 * 86400});
+    check(button.disabled && pass.textContent.includes('1 destinations left') && price().endsWith('is not known yet.'), `no place is promised before that: ${price()}`);
   },
 
   // A pass that ends within a week can be renewed from Home and from the review of an order.
@@ -506,6 +525,18 @@ const scenarios = {
     const kinds = [...q('#tau-provider-offer').options].map(option => option.value).filter(Boolean).map(value => /^(fixed:2|custom:8)/.test(value) ? 'year' : 'month');
     check(kinds.includes('month') && kinds.filter(kind => kind === 'year').length >= 2 && kinds.indexOf('year') > kinds.lastIndexOf('month'), 'yearly sizes come last: ' + kinds);
     check(q('#m4-offer-cards').querySelectorAll('button').length === kinds.length, 'each has its card');
+    // The review names a ready size as its card does, and the provider's own name only in the details.
+    const offer = {...custom(7, 'month'), name: 'main_2026', transfer: {min: 1000, max: 9000, default: 1000}}, [{resources}] = readySizes(offer);
+    const review = (offers, more, interval_type = 'month') => {
+      send({...report, provider_catalogue: {...report.provider_catalogue, offers: {templates: [], custom_template: offers}},
+        procurement: {origin: 'https://provider.example', selection: {offer, image: report.provider_catalogue.images[0], charge: {amount: 1080, currency: 'EUR', interval_amount: 1, interval_type}, resources: {...resources, ...more}}}});
+      return q('#tau-provider-selection-view dd').textContent;
+    };
+    check(review([offer]).startsWith(`Small · ${small.region.name} · `) && q('#tau-provider-selection-view details').textContent.includes('main_2026'), `the size by its name: ${review([offer])}`);
+    check(review([offer, custom(9, 'month')]).startsWith('Small · main_2026 · '), 'two offers in one region are told apart');
+    check(review([offer], {transfer_gb: 2000}).startsWith('Custom size · '), 'a size with another transfer allowance is no ready size');
+    review([offer], {}, 'year');
+    check(q('#tau-provider-selection-view dl').lastChild.textContent.startsWith('10.80 EUR per year for the server'), 'a yearly price reads as one');
   },
 
   // One rule for the three order buttons: off until the answer to that request, an error, a changed
@@ -1249,6 +1280,12 @@ const scenarios = {
     const rollback = q('#rollback-card');
     check(visible(rollback) && !rollback.innerText.includes('Action recommended') && rollback.innerText.includes('Roll back to')
       && getComputedStyle(rollback).borderTopColor === getComputedStyle(q('#m11-health')).borderTopColor && q('#m2-active-work').innerText.includes('without AI credit'), `rolling back is offered, not recommended: ${rollback.innerText.slice(0, 200)}`);
+    const back = () => q('#rollback-card [data-guided-rollback]');
+    send({...failed, sessions: []});
+    check(back() && !back().disabled, 'the card can roll back once the session ended');
+    send({...failed, sessions: [], journal_position: 6});
+    check(back().disabled, 'an older list starts no rollback');
+    send(failed);
     tap('#m2-continue');
     check(asks('task').at(-1)?.action === 'resume' && asks('task').at(-1).session === 'std', `the failed step runs again: ${JSON.stringify(asks('task').at(-1))}`);
   },
@@ -1347,6 +1384,8 @@ const scenarios = {
     check(q('#tau-poc-elevation').value === 'none' && q('#tau-poc-machine').value === 'home-lab', 'a v2 code fills access and the name');
     expect('pair-confirm', 'a v2 code with the key authorized moves on');
     check(q('#m4-step').textContent === 'Step 2 of 3', 'step 2 of 3');
+    check(q('#tau-poc-approve-access').closest('label').textContent.includes('with the rights that login has'), 'the approval names the login’s own rights');
+    q('#tau-poc-approve-access').checked = true;
     tap('#m4-back');
     expect('pair-connect', 'back to the code');
     // The relay entry on screen is the one Copy relay entry copies: the pasted code's server, not the placeholder.
@@ -1356,9 +1395,12 @@ const scenarios = {
     // A v1 code still pairs; its access is chosen by hand.
     enter(code({...machine, relay: 'wss://default.example/'}));
     q('#tau-poc-machine').value = 'paired-a';
+    q('#tau-poc-approve-access').checked = true;
     q('#tau-poc-elevation').value = 'sudo -n';
     tap('#m4-pair-next');
     expect('pair-confirm', 'confirm the machine');
+    check(q('#m4-pair-rights').parentElement.offsetWidth > q('#tau-poc-approve-access').closest('label').offsetWidth * 0.7, 'the approval is one text, not columns');
+    check(!q('#tau-poc-approve-access').checked && q('#tau-poc-approve-access').closest('label').textContent.includes('as administrator'), 'administrator access is approved anew');
     // ARC-36a: pairing asks no class question; the conservative default is stated.
     check(!q('#tau-poc-target-form [name=poc-audience], #tau-poc-class') && !q('#tau-poc-target-form').textContent.includes('Will strangers use this server?'),
       'pairing asks no class question');
