@@ -333,10 +333,20 @@ const scenarios = {
       check(!order1.disabled && order1.textContent === 'Buy the relay pass first', `the order names its first step: ${order1.textContent}`);
       tap(order1);
       const buy = q('#tau-pass-buy').getBoundingClientRect();
-      check(document.activeElement === q('#tau-pass-buy') && buy.top > 0 && buy.bottom < innerHeight - 70, `the pass is in sight: ${buy.top}`);
+      check(buy.top > 0 && buy.bottom < innerHeight - 70, `the pass is in sight: ${buy.top}`);
+      check(document.activeElement === q('#tau-pass-text'), `the focus is above the buying button, not on it: ${document.activeElement.id}`);
       check(posted().length === sent && ['charge', 'access'].every(id => q('#tau-provider-approve-' + id).checked === ticked), 'the press sends and ticks nothing');
     }
     for (const id of ['charge', 'access']) q('#tau-provider-approve-' + id).checked = false;
+    // While another relay is typed, the button does not lead to a pass that is gone.
+    const field = q('#tau-provider-relay');
+    field.value = 'wss://other.exam';
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+    check(!visible(q('#tau-pass-buy')) && order1.textContent === 'Order server', `a changed relay address has no pass to lead to: ${order1.textContent}`);
+    field.value = relay;
+    field.dispatchEvent(new Event('change'));
+    answer({status: 'none', terms});
+    check(order1.textContent === 'Buy the relay pass first', 'the relay that sells a pass is back');
     // The server's offer is read again first: a pass is bought only while it still stands.
     const reads = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'select');
     const quotes = passes().length;
@@ -366,6 +376,8 @@ const scenarios = {
     press({image: {...selection.image, popularity: 12}});
     check(boxes.every(box => box.checked), 'an image statistic takes no approval back');
     check(passes().length === quotes + 1 && passes().at(-1).request.op === 'buy', 'a server still for sale sells its pass');
+    check(q('#tau-provider-order').disabled && q('#tau-provider-order').textContent === 'Waiting for the relay invoice…',
+      `Order server waits for the invoice: ${q('#tau-provider-order').textContent}`);
     answer({status: 'pending', invoice: 'lnbc1fixture', terms});
     const pass = q('#tau-pass-text'), button = q('#tau-provider-order');
     const waits = label => check(button.disabled && button.textContent === 'Checking the relay…', `${label}: Order server waits for the check of the relay: ${button.textContent}`);
@@ -1405,6 +1417,17 @@ const scenarios = {
     check(q('#m13-relay-entry').textContent.includes('"home-lab.example.org:22"') && !q('#m13-relay-entry').textContent.includes('host:22'),
       `the shown relay entry names the pasted server: ${q('#m13-relay-entry').textContent}`);
     check(q('#m13-pair-facts').textContent.includes('needs a password'), `sudo needing a password is said plainly: ${q('#m13-pair-facts').textContent}`);
+    // The name of a server still being ordered is not suggested, by a code or for an empty field.
+    send({...report, procurement: {phase: 'ordering', machine: 'server'}});
+    for (const how of ['a code', 'an empty name']) {
+      q('#tau-poc-machine').value = '';
+      if (how === 'a code') enter(encode(2, {...machine, host: '192.0.2.7', authorized: true, sudo: false}));
+      else tap('#m4-pair-next');
+      expect('pair-confirm', how);
+      check(q('#tau-poc-machine').value === 'server-2', `${how} beside an open order: ${q('#tau-poc-machine').value}`);
+      tap('#m4-back');
+    }
+    send(report);
     // A v1 code still pairs; its access is chosen by hand.
     enter(code({...machine, relay: 'wss://default.example/'}));
     q('#tau-poc-machine').value = '';
@@ -2581,24 +2604,26 @@ const scenarios = {
     expect('home', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'offers and images');
-    check(q('#tau-provider-image').value === '', 'no system is chosen for the person where the tested one is missing');
+    check(q('#tau-provider-image').value === '', 'no system is chosen for the person where the proven one is missing');
     const options = Object.fromEntries([...q('#tau-provider-image').options].filter(option => option.value).map(option => [option.value, option]));
     check([1, 2, 3].every(id => !options[id].disabled && !options[id].text.includes('unsupported')), 'debian, ubuntu and archlinux can be chosen');
     check([4, 5].every(id => options[id].disabled && options[id].text.endsWith('— unsupported (no automatic tool install for this system)')),
       'nixos and other systems are marked and cannot be chosen');
     check([6, 7].every(id => options[id].disabled && options[id].text.includes('requires a supported unencrypted image')), 'an encrypted image or one with no usable login is refused');
-    // The system the fixed setup is tested on is chosen first, but never over a choice or a saved order.
+    // The system on which a whole rented setup was completed is chosen first, but never over a choice or a saved order.
     const systems = (images, more) => { send({...base(), ...more, provider_catalogue: {offers: {templates: [offer]}, images}}); return q('#tau-provider-image'); };
-    const tested = image(8, 'debian', {version: '13'}), ubuntu = image(2, 'ubuntu');
-    const chosen = systems([ubuntu, tested]);
-    check(chosen.value === '8' && chosen.selectedOptions[0].text.startsWith('Debian '), `the tested system is preselected: ${chosen.selectedOptions[0].text}`);
-    chosen.value = '2';
-    check(systems([ubuntu, tested]).value === '2', 'a choice stays');
-    const saved = {procurement: {origin: 'https://provider.example', selection: {offer, image: ubuntu, charge: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}}}};
+    const proven = image(8, 'ubuntu', {version: '26.04'}), debian = image(1, 'debian');
+    const chosen = systems([debian, proven]);
+    check(chosen.value === '8' && chosen.selectedOptions[0].text === 'Ubuntu server 26.04', `the proven system is preselected: ${chosen.selectedOptions[0].text}`);
+    chosen.value = '1';
+    check(systems([debian, proven]).value === '1', 'a choice stays');
     chosen.value = '';
-    check(systems([ubuntu, tested], saved).value === '2', 'a saved order keeps its system');
+    check(systems([proven, {...proven, id: 9}]).value === '', 'of two alike none is chosen');
+    const saved = {procurement: {origin: 'https://provider.example', selection: {offer, image: debian, charge: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}}}};
     chosen.value = '';
-    check(systems([tested], saved).value === '', 'a saved system that is gone is not replaced');
+    check(systems([debian, proven], saved).value === '1', 'a saved order keeps its system');
+    chosen.value = '';
+    check(systems([proven], saved).value === '', 'a saved system that is gone is not replaced');
     check(visible(q('#m10-rent-preview')) && q('#m10-rent-preview').textContent.startsWith('Preview:'), 'renting is labelled a preview');
   },
 

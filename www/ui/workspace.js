@@ -1114,7 +1114,8 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
   function suggestedName(host) {
     const base = (/^\d+(?:\.\d+){3}$/.test(host) ? 'server' : host.split('.')[0]).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 56) || 'server';
     let name = base;
-    for (let index = 2; target(name); index++) name = `${base}-${index}`;
+    // The name of a server still being ordered is taken too.
+    for (let index = 2; target(name) || purchase().machine === name; index++) name = `${base}-${index}`;
     return name;
   }
   id('m4-pair-next').addEventListener('click', () => {

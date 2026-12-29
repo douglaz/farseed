@@ -4534,13 +4534,14 @@ function approvalHeld() {
   const relay = purchase?.phase === 'terms_changed' ? purchase.relay : passUrl();
   return Boolean(relay) && (pendingHandover?.relay === relay || paidPass() && capacityHold === relay);
 }
-// What an order waits for: the relay pass whose invoice is on the screen, or a check of the relay that
-// is under way or about to start. A locked page has no order to hold.
+// What an order waits for: the relay pass whose invoice is asked for or on the screen, or a check of the
+// relay that is under way or about to start. A locked page has no order to hold.
 function relayWait() {
   if (passOffer) return 'Checking the server…';
   if (renderedReport?.state !== 'unlocked' || !paidPass() || !passUrl() || hasRelayCoverage()) return '';
   const current = passState.url === passUrl();
   if (relayRecheck || (current && (passState.status === 'checking' || (passState.busy && passState.op === 'status' && passState.status !== 'pending')))) return 'Checking the relay…';
+  if (current && passState.busy && passState.op === 'buy') return 'Waiting for the relay invoice…';
   return current && passState.status === 'pending' ? 'Pay for the relay pass first' : '';
 }
 function showFirstCost() {
@@ -4560,7 +4561,7 @@ function showFirstCost() {
   firstCost.textContent = `${shortMoney(charge.amount, charge.currency)} ${readableInterval(charge.interval_amount, charge.interval_type)} for the server${relay}`;
 }
 // The relay sells a pass and none covers this server yet.
-const passFirst = () => paidPass() && passState.status === 'none' && passState.url === passUrl();
+const passFirst = () => paidPass() && passForSale();
 function showApprovalHold() {
   showFirstCost();
   const held = approvalHeld();
@@ -4822,7 +4823,7 @@ $('pass-mode').addEventListener('change', () => {
   if (passMode() !== 'publisher') el('m2-purchase-technical').open = true;
   showTypedRelay();
 });
-$('provider-relay').addEventListener('input', () => { clearPass(); showFirstCost(); });
+$('provider-relay').addEventListener('input', () => { clearPass(); showApprovalHold(); });
 $('provider-relay').addEventListener('change', showTypedRelay);
 const passForSale = () => passState.status === 'none' && !passState.busy && passState.url === passUrl();
 const buyPass = () => sendPass('buy', {terms: passState.terms, route: projectPass() ? 'publisher' : 'direct'});
@@ -4847,12 +4848,13 @@ $('pass-buy').addEventListener('click', () => {
   providerRequest({action: 'select', request: quoteRequest,
     choice: {offer_id: shown.offer.id, image_id: shown.image.id, resources: shown.resources ?? null}});
 });
-// Before that, the order button only leads to the pass: nothing is sent, ticked or asked.
+// Before that, the order button only leads to the pass: nothing is sent, ticked or asked. The focus goes to
+// the text above the button, so that a held Enter cannot ask for an invoice.
 $('provider-order').addEventListener('click', event => {
   if (!passFirst()) return;
   event.preventDefault();
   $('pass-buy').scrollIntoView({block: 'center'});
-  $('pass-buy').focus({preventScroll: true});
+  $('pass-text').focus({preventScroll: true});
 });
 // The answer to that read comes after its report, which alone shows that the offer was read.
 function passOfferAnswered(id) {
@@ -5124,12 +5126,12 @@ const renderProvider = (store, enabled) => {
     $('provider-size-choice').hidden = ![...offerSelect.options].some(option => option.value && !option.disabled);
     if ($('provider-size-choice').hidden) $('provider-size-missing').textContent = '';
     images.value = previousImage;
-    // Without a choice: the system of the saved review, or else the one Debian 13, on which the fixed setup is
-    // tested. One that cannot be ordered now leaves the choice open.
+    // Without a choice: the system of the saved review, or else the one Ubuntu 26.04, on which a whole rented
+    // setup was completed. One that cannot be ordered now leaves the choice open.
     if (!previousImage) {
       const usable = image => [...images.options].some(option => option.value === String(image.id) && !option.disabled);
       const saved = purchase.selection?.image;
-      const fits = (saved ? [saved] : providerCatalogue.images.filter(image => image.distribution === 'debian' && image.version === '13')).filter(usable);
+      const fits = (saved ? [saved] : providerCatalogue.images.filter(image => image.distribution === 'ubuntu' && image.version === '26.04')).filter(usable);
       if (fits.length === 1) images.value = String(fits[0].id);
     }
     providerSelectionDirty = true; $('provider-approve-charge').checked = false;

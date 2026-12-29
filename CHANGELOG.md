@@ -49,10 +49,11 @@ what an earlier 1.x build wrote.
   or not confirmed within a minute.
 - The welcome shows sooner, and a first load that stalls shows its message and **Retry** there.
 - The one-tap rollback card rolls back only from a current list of restore points.
-- An order without a relay pass says **Buy the relay pass first** and leads there. It used to check the relay
-  again and show nothing. The review also says under the price that the provider may add tax and a processing fee.
-- Renting preselects Debian 13, the system the fixed setup is tested on, and keeps your own choice. **Check
-  health with AI** says what it uses, and an own server entered by hand gets a suggested name.
+- While the relay sells a pass and none covers the server, the order button says **Buy the relay pass first** and
+  leads there. It used to check the relay again and show nothing. The review also says under the price that the
+  provider may add tax and a processing fee.
+- Renting preselects Ubuntu 26.04, the system on which a whole rented setup was completed, and keeps your own
+  choice. **Check health with AI** says what it uses, and an own server entered by hand gets a suggested name.
 - The Control center installs on a new NixOS server. Such a server has no `git`, which stopped the setup at
   its second step, and flakes are off, which the third step needs. The setup now asks for 13 GiB of free
   disk space, 1 GiB more than before (`docs/install.md`).
