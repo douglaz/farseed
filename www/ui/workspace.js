@@ -1124,6 +1124,7 @@ export function createWorkspace({refresh, newestFirst, checksPassed, describeWor
       invalid.reportValidity();
       return;
     }
+    if (!pairName.value) pairName.value = suggestedName(pairValue('host'));
     go('pair-confirm');
   });
   // Connect server: the server is signed in to once, with the pasted pin and the key its command

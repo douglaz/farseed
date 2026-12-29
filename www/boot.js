@@ -3856,6 +3856,8 @@ const sizeTitle = (offer, name) => {
     other.id !== offer.id && other.interval_type !== 'hour' && other.region?.name === offer.region?.name);
   return [name, shared && offer.name, offer.region?.name].filter(Boolean).join(' · ');
 };
+// The provider's name for a system in the spelling people know. Only for display.
+const systemName = ({distribution, flavour, version}) => `${({ubuntu: 'Ubuntu', debian: 'Debian', archlinux: 'Arch Linux'})[distribution] ?? distribution} ${flavour} ${version}`;
 const sameResources = (...sizes) => new Set(sizes.map(size => JSON.stringify(Object.entries(size).sort()))).size === 1;
 const shortMoney = (amount, currency) => {
   if (!Number.isSafeInteger(amount) && typeof amount !== 'bigint') return `${amount} ${currency === 'BTC' ? 'msat' : currency}`;
@@ -4557,6 +4559,8 @@ function showFirstCost() {
   else if (current && status === 'blocked') relay = ', plus a relay pass.';
   firstCost.textContent = `${shortMoney(charge.amount, charge.currency)} ${readableInterval(charge.interval_amount, charge.interval_type)} for the server${relay}`;
 }
+// The relay sells a pass and none covers this server yet.
+const passFirst = () => paidPass() && passState.status === 'none' && passState.url === passUrl();
 function showApprovalHold() {
   showFirstCost();
   const held = approvalHeld();
@@ -4565,7 +4569,7 @@ function showApprovalHold() {
   $('pass-hold').hidden = !held;
   $('provider-order').disabled = orderBlocked || held || Boolean(wait);
   $('provider-order').textContent = ordering?.action === 'approve' ? (terms ? 'Saving your approval…' : 'Placing your order…')
-    : wait || (terms ? 'Approve the new terms' : 'Order server');
+    : wait || (!$('provider-order').disabled && passFirst() ? 'Buy the relay pass first' : terms ? 'Approve the new terms' : 'Order server');
 }
 function clearPass() {
   clearTimeout(passTimer);
@@ -4843,6 +4847,13 @@ $('pass-buy').addEventListener('click', () => {
   providerRequest({action: 'select', request: quoteRequest,
     choice: {offer_id: shown.offer.id, image_id: shown.image.id, resources: shown.resources ?? null}});
 });
+// Before that, the order button only leads to the pass: nothing is sent, ticked or asked.
+$('provider-order').addEventListener('click', event => {
+  if (!passFirst()) return;
+  event.preventDefault();
+  $('pass-buy').scrollIntoView({block: 'center'});
+  $('pass-buy').focus({preventScroll: true});
+});
 // The answer to that read comes after its report, which alone shows that the offer was read.
 function passOfferAnswered(id) {
   if (id !== passOffer?.request) return;
@@ -4996,7 +5007,7 @@ const renderProvider = (store, enabled) => {
     providerSelectionDirty = true;
     $('provider-catalogue-view').replaceChildren();
     $('provider-offer').replaceChildren(new Option('Choose a fetched offer', ''));
-    $('provider-image').replaceChildren(new Option('Choose a fetched image', ''));
+    $('provider-image').replaceChildren(new Option('Choose an operating system', ''));
     $('provider-machine').value = '';
     providerMachineTyped = false;
   }
@@ -5099,13 +5110,13 @@ const renderProvider = (store, enabled) => {
     if (!catalogue.firstChild) {
       paragraph(unavailable, 'The server provider has no sizes for sale right now. Press “Load server offers” to look again.');
     }
-    const images = $('provider-image'); images.replaceChildren(new Option('Choose a fetched image', ''));
+    const images = $('provider-image'); images.replaceChildren(new Option('Choose an operating system', ''));
     for (const image of providerCatalogue.images) {
       const user = !Object.hasOwn(image, 'default_username') && image.distribution === 'archlinux' ? 'arch' : image.default_username;
       // Only the systems the bundle recipes cover are offered; any other has no automatic tool install.
       const recipe = ['debian', 'ubuntu', 'archlinux'].includes(image.distribution);
       const unsupported = image.encrypted !== false || typeof user !== 'string' || !/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user !== user.trim();
-      const label = `${image.distribution} ${image.flavour} ${image.version}${!recipe ? ' — unsupported (no automatic tool install for this system)' : unsupported ? ' — unsupported (requires a supported unencrypted image without console unlock)' : ''}`;
+      const label = `${systemName(image)}${!recipe ? ' — unsupported (no automatic tool install for this system)' : unsupported ? ' — unsupported (requires a supported unencrypted image without console unlock)' : ''}`;
       const option = new Option(label, String(image.id)); option.disabled = !recipe || unsupported; images.add(option);
     }
     offerSelect.value = previousOffer;
@@ -5113,6 +5124,14 @@ const renderProvider = (store, enabled) => {
     $('provider-size-choice').hidden = ![...offerSelect.options].some(option => option.value && !option.disabled);
     if ($('provider-size-choice').hidden) $('provider-size-missing').textContent = '';
     images.value = previousImage;
+    // Without a choice: the system of the saved review, or else the one Debian 13, on which the fixed setup is
+    // tested. One that cannot be ordered now leaves the choice open.
+    if (!previousImage) {
+      const usable = image => [...images.options].some(option => option.value === String(image.id) && !option.disabled);
+      const saved = purchase.selection?.image;
+      const fits = (saved ? [saved] : providerCatalogue.images.filter(image => image.distribution === 'debian' && image.version === '13')).filter(usable);
+      if (fits.length === 1) images.value = String(fits[0].id);
+    }
     providerSelectionDirty = true; $('provider-approve-charge').checked = false;
   }
   $('provider-selection-form').hidden = !providerCatalogue;
@@ -5127,7 +5146,7 @@ const renderProvider = (store, enabled) => {
     const resources = selected.resources ?? selected.offer;
     const summary = document.createElement('dl');
     for (const [label, text] of [
-      ['Server', `${selected.resources ? sizeTitle(selected.offer, readySizes(selected.offer).find(size => sameResources(size.resources, resources))?.name ?? 'Custom size') : `${selected.offer.name} · ${selected.offer.region?.name ?? 'Region unavailable'}`} · ${selected.image.distribution} ${selected.image.flavour} ${selected.image.version}`],
+      ['Server', `${selected.resources ? sizeTitle(selected.offer, readySizes(selected.offer).find(size => sameResources(size.resources, resources))?.name ?? 'Custom size') : `${selected.offer.name} · ${selected.offer.region?.name ?? 'Region unavailable'}`} · ${systemName(selected.image)}`],
       ['Specs', `${readableCpus(resources.cpu)} · ${readableSize(resources.memory)} memory · ${readableSize(resources.disk_size ?? resources.disk)} disk`],
       ['Price', ''],
     ]) {
@@ -5138,10 +5157,10 @@ const renderProvider = (store, enabled) => {
     firstCost = summary.lastChild;
     showFirstCost();
     selection.append(summary);
+    paragraph(selection, 'The provider may add tax and a processing fee. Its invoice shows the total before you pay.').className = 'hint';
     const details = detailFold(selection, 'Offer details', ['purchase-offer', purchase.machine ?? null]);
     paragraph(details, `Provider origin: ${purchase.origin}`);
     paragraph(details, `The provider's name for this offer: ${selected.offer.name}`);
-    paragraph(details, 'Tax and processing fee are shown on the initial invoice.');
     rawDetails(details, selected, ['purchase', purchase.origin, purchase.account ?? null]);
   }
   const progress = $('provider-progress'); progress.replaceChildren();

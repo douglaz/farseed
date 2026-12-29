@@ -269,7 +269,7 @@
 </section>
 <section id="m4-machine" data-step="machine" data-on="rent-server rent-confirm rent-pay installing">
 <h1 data-on="rent-server" id="rent-server-title" tabindex="-1">Choose a server</h1>
-<p class="hint" data-on="rent-confirm rent-pay" id="m14-rent-preview-note">Preview: renting a server works, with known limits listed in the release notes.</p>
+<p class="hint" data-on="rent-confirm rent-pay" id="m14-rent-preview-note">Preview: renting a server works, with <a href="https://github.com/douglaz/farseed/blob/main/docs/release-notes-1.0.md#known-limits" target="_blank" rel="noopener noreferrer">known limits</a>.</p>
 <h1 data-on="rent-confirm" id="rent-confirm-title" tabindex="-1">Review your order</h1>
 <h1 data-on="rent-pay" id="rent-pay-title" tabindex="-1">Pay for your server</h1>
 <p id="tau-step-machine-status" class="sr-only"></p>
@@ -289,7 +289,7 @@
 <div id="tau-provider-no-sizes" role="status"></div>
 <div id="tau-provider-size-choice">
 <p class="sr-only"><label>Server offer <select id="tau-provider-offer" required><option value="">Choose an offer</option></select></label></p>
-<p><label>Operating system <select id="tau-provider-image" required><option value="">Choose an image</option></select></label></p>
+<p><label>Operating system <select id="tau-provider-image" required><option value="">Choose an operating system</option></select></label></p>
 <details id="m2-resources" hidden><summary>Technical details &amp; custom sizing</summary>
 <p id="tau-provider-resources-field" hidden><label>Custom resources JSON (bytes for memory and disk) <textarea id="tau-provider-resources" autocomplete="off" spellcheck="false"></textarea></label></p>
 </details>
@@ -589,7 +589,7 @@
 <button id="m2-open-work" type="button" hidden>Open work session</button>
 <div class="quick-actions">
 <button type="button" data-maintenance="repair">Fix a problem</button>
-<button type="button" data-maintenance="health">Check health</button>
+<button type="button" data-maintenance="health">Check health with AI</button>
 <button type="button" data-maintenance="bundle">Manage tools</button>
 </div>
 </div>

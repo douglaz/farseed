@@ -324,6 +324,19 @@ const scenarios = {
     check(price() === '5.00 EUR per month for the server. Whether it needs a new relay pass is not known yet.', `a pass whose price is not known yet: ${price()}`);
     answer({status: 'none', terms});
     check(price() === '5.00 EUR per month for the server, plus 100 sats for 1 day of relay access. You pay them separately.', `both first payments: ${price()}`);
+    check(q('#tau-provider-selection-view').innerText.includes('The provider may add tax'), 'the price names what can come on top');
+    // Without its pass the order button leads to it, also with nothing ticked, and sends and ticks nothing.
+    const order1 = q('#tau-provider-order'), sent = posted().length;
+    for (const ticked of [false, true]) {
+      for (const id of ['charge', 'access']) q('#tau-provider-approve-' + id).checked = ticked;
+      scrollTo(0, document.documentElement.scrollHeight);
+      check(!order1.disabled && order1.textContent === 'Buy the relay pass first', `the order names its first step: ${order1.textContent}`);
+      tap(order1);
+      const buy = q('#tau-pass-buy').getBoundingClientRect();
+      check(document.activeElement === q('#tau-pass-buy') && buy.top > 0 && buy.bottom < innerHeight - 70, `the pass is in sight: ${buy.top}`);
+      check(posted().length === sent && ['charge', 'access'].every(id => q('#tau-provider-approve-' + id).checked === ticked), 'the press sends and ticks nothing');
+    }
+    for (const id of ['charge', 'access']) q('#tau-provider-approve-' + id).checked = false;
     // The server's offer is read again first: a pass is bought only while it still stands.
     const reads = () => posted().map(item => item.request?.provider_request).filter(item => item?.action === 'select');
     const quotes = passes().length;
@@ -1394,11 +1407,13 @@ const scenarios = {
     check(q('#m13-pair-facts').textContent.includes('needs a password'), `sudo needing a password is said plainly: ${q('#m13-pair-facts').textContent}`);
     // A v1 code still pairs; its access is chosen by hand.
     enter(code({...machine, relay: 'wss://default.example/'}));
-    q('#tau-poc-machine').value = 'paired-a';
+    q('#tau-poc-machine').value = '';
     q('#tau-poc-approve-access').checked = true;
     q('#tau-poc-elevation').value = 'sudo -n';
     tap('#m4-pair-next');
     expect('pair-confirm', 'confirm the machine');
+    check(q('#tau-poc-machine').value === 'home-lab', 'an empty name gets a suggestion');
+    q('#tau-poc-machine').value = 'paired-a';
     check(q('#m4-pair-rights').parentElement.offsetWidth > q('#tau-poc-approve-access').closest('label').offsetWidth * 0.7, 'the approval is one text, not columns');
     check(!q('#tau-poc-approve-access').checked && q('#tau-poc-approve-access').closest('label').textContent.includes('as administrator'), 'administrator access is approved anew');
     // ARC-36a: pairing asks no class question; the conservative default is stated.
@@ -1995,7 +2010,7 @@ const scenarios = {
     tap('[data-machine-name="machine-a"]');
     expect('machine-detail', 'machine with the bundle');
     const quick = [...q('#m2-dashboard .step .quick-actions').querySelectorAll('button')].filter(visible).map(button => button.textContent);
-    check(JSON.stringify(quick) === JSON.stringify(['Fix a problem', 'Check health', 'Manage tools']), `quick actions: ${quick}`);
+    check(JSON.stringify(quick) === JSON.stringify(['Fix a problem', 'Check health with AI', 'Manage tools']), `quick actions: ${quick}`);
     check(!visible(q('[data-maintenance="backup"]')), 'backups stay folded until asked for');
     tap('#m8-backups summary');
     expect('machine-detail', 'backups open');
@@ -2566,11 +2581,24 @@ const scenarios = {
     expect('home', 'a new vault');
     tap('#m2-new');
     expect('rent-server', 'offers and images');
+    check(q('#tau-provider-image').value === '', 'no system is chosen for the person where the tested one is missing');
     const options = Object.fromEntries([...q('#tau-provider-image').options].filter(option => option.value).map(option => [option.value, option]));
     check([1, 2, 3].every(id => !options[id].disabled && !options[id].text.includes('unsupported')), 'debian, ubuntu and archlinux can be chosen');
     check([4, 5].every(id => options[id].disabled && options[id].text.endsWith('— unsupported (no automatic tool install for this system)')),
       'nixos and other systems are marked and cannot be chosen');
     check([6, 7].every(id => options[id].disabled && options[id].text.includes('requires a supported unencrypted image')), 'an encrypted image or one with no usable login is refused');
+    // The system the fixed setup is tested on is chosen first, but never over a choice or a saved order.
+    const systems = (images, more) => { send({...base(), ...more, provider_catalogue: {offers: {templates: [offer]}, images}}); return q('#tau-provider-image'); };
+    const tested = image(8, 'debian', {version: '13'}), ubuntu = image(2, 'ubuntu');
+    const chosen = systems([ubuntu, tested]);
+    check(chosen.value === '8' && chosen.selectedOptions[0].text.startsWith('Debian '), `the tested system is preselected: ${chosen.selectedOptions[0].text}`);
+    chosen.value = '2';
+    check(systems([ubuntu, tested]).value === '2', 'a choice stays');
+    const saved = {procurement: {origin: 'https://provider.example', selection: {offer, image: ubuntu, charge: {amount: 500, currency: 'EUR', interval_amount: 1, interval_type: 'month'}}}};
+    chosen.value = '';
+    check(systems([ubuntu, tested], saved).value === '2', 'a saved order keeps its system');
+    chosen.value = '';
+    check(systems([tested], saved).value === '', 'a saved system that is gone is not replaced');
     check(visible(q('#m10-rent-preview')) && q('#m10-rent-preview').textContent.startsWith('Preview:'), 'renting is labelled a preview');
   },
 
