@@ -99,6 +99,8 @@ async function brokenHostsAreRefused(tls) {
     ['a policy using non-ASCII whitespace', only('worker.js', headers => ({...headers,
       'Content-Security-Policy': policy.replace('script-src ', 'script-src\u00a0')})), /^worker\.js: in its Content-Security-Policy header, the policy contains invalid whitespace or characters$/],
     ['a page that others may frame', only('index.html', without('X-Frame-Options')), /^index\.html: no X-Frame-Options: DENY/],
+    ['a page that others may frame at its file name', (headers, name, path) => path === '/index.html' ? without('X-Frame-Options')(headers) : headers,
+      /^index\.html: no X-Frame-Options: DENY at its own file name/],
     ['a page framed by its own origin', only('index.html', headers => ({...headers, 'X-Frame-Options': 'SAMEORIGIN'})), /^index\.html: no X-Frame-Options: DENY/],
     ['a compressed worker without Vary', only('worker.js', without('Vary')), /^worker\.js: compressed response lacks Vary: Accept-Encoding$/],
     ['a worker cached for a year', only('worker.js', headers => ({...headers, 'Cache-Control': 'public, max-age=31536000, immutable'})), /^worker\.js: unsafe Cache-Control/],

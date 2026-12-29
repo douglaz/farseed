@@ -128,7 +128,8 @@ async function templates() {
     const text = await readFile(join(root, file), 'utf8');
     const sent = [...text.matchAll(/(?:header|add_header) Content-Security-Policy "([^"]+)"/g)].map(match => match[1]);
     assert.deepEqual(sent, [policy], `${file} sends the page's policy once`);
-    assert.equal([...text.matchAll(/(?:header|add_header) X-Frame-Options "DENY"/g)].length, 1, `${file} forbids framing`);
+    const framing = [...text.matchAll(/^\s*(?:header|add_header) X-Frame-Options "([^"]*)"/gm)].map(match => match[1]);
+    assert.deepEqual(framing, ['DENY'], `${file} forbids framing`);
   }
   pass('the static host templates and the app image send the content policy as a header and forbid framing');
 }

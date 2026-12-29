@@ -131,7 +131,7 @@ export function loopbackCertificate() {
 }
 
 // The bundle on https://127.0.0.1:<port>/ with the headers the runbook asks a real host for.
-// `alter(headers, name)` lets a check take one of them away.
+// `alter(headers, name, path)` lets a check take one of them away.
 export async function serveBundle(directory, tls, alter = headers => headers) {
   const [names, stored] = [new Set(await bundleFiles(directory)), new Set(await allFiles(directory))];
   const requests = [];
@@ -152,7 +152,7 @@ export async function serveBundle(directory, tls, alter = headers => headers) {
       const etag = `"${sha256(plain).slice(0, 32)}${coding ? '-' + coding : ''}"`;
       const headers = alter({'Content-Type': types[extname(name)]?.[0] ?? 'application/octet-stream', 'Content-Security-Policy': policy,
         'Cache-Control': 'no-cache', ETag: etag, Vary: 'Accept-Encoding', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
-        ...(coding ? {'Content-Encoding': coding} : {})}, name);
+        ...(coding ? {'Content-Encoding': coding} : {})}, name, path);
       if (req.headers['if-none-match'] === etag) res.writeHead(304, headers).end();
       else res.writeHead(200, headers).end(req.method === 'HEAD' ? undefined : body);
     } catch { res.writeHead(500).end(); }
@@ -250,7 +250,13 @@ export async function inspectOrigin(base, {ca, bundle, allowWildcardCors = false
     if (policies.length > 1) fail('in its Content-Security-Policy header, more than one policy is sent');
     else if (['index.html', 'worker.js'].includes(name) && !sentPolicy) fail('no Content-Security-Policy header (ARC-32 requires it on the page and its worker)');
     else if (sentPolicy && policyProblem(sentPolicy)) fail('in its Content-Security-Policy header, ' + policyProblem(sentPolicy));
-    if (name === 'index.html' && String(headers['x-frame-options'] ?? '').trim().toUpperCase() !== 'DENY') fail('no X-Frame-Options: DENY; another page could show the app inside its own');
+    if (name === 'index.html') {
+      const framed = sent => String(sent['x-frame-options'] ?? '').trim().toUpperCase() !== 'DENY';
+      if (framed(headers)) fail('no X-Frame-Options: DENY; another page could show the app inside its own');
+      // The page also answers at its file name, unless the host refuses or redirects that address.
+      const direct = await get(new URL(name, origin), ca).catch(() => null);
+      if (direct?.status === 200 && framed(direct.headers)) fail('no X-Frame-Options: DENY at its own file name; another page could show the app inside its own');
+    }
     const cache = String(headers['cache-control'] ?? '').toLowerCase().split(',').map(value => value.trim());
     const fresh = cache.includes('no-cache') || cache.includes('no-store') || (cache.includes('max-age=0') && cache.includes('must-revalidate'));
     if (!fresh || cache.includes('immutable')) fail('unsafe Cache-Control; send no-cache so a phone revalidates every load');
