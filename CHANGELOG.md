@@ -54,6 +54,8 @@ what an earlier 1.x build wrote.
   provider may add tax and a processing fee.
 - A size or system that the provider stopped selling is named as such, also in an open order review. The review
   then says that nothing was ordered and leads back to the current sizes, instead of an empty order.
+- The order review says what the relay is and who runs it before it asks for its price. The full text on the relay
+  and its limits is in **About this relay and its limits**.
 - Renting preselects Ubuntu 26.04, the system on which a whole rented setup was completed, and keeps your own
   choice. **Check health with AI** says what it uses, and an own server entered by hand gets a suggested name.
 - The Control center installs on a new NixOS server. Such a server has no `git`, which stopped the setup at

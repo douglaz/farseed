@@ -4786,6 +4786,12 @@ function showPass(quotePublisher = true) {
   $('pass-missing').hidden = passMode() !== 'publisher' || projectPass();
   $('provider-relay-field').hidden = $('provider-relay').readOnly = projectPass();
   $('provider-relay-guidance').hidden = passMode() !== 'manual';
+  // What is paid for, and to whom, before its price. The fold below holds the full disclosure (TRU-A2).
+  const relay = projectPass() ? 'a relay run by ' + publisherRelay.operator
+    : passMode() === 'manual' ? 'your relay' : passMode() === 'direct' ? 'the relay you choose' : 'a relay';
+  $('relay-what').textContent = 'This page cannot reach a server by itself, so ' + relay + ' passes the connection on. It is encrypted: '
+    + 'the relay sees which key reaches which servers, when and how much, but not what you send.'
+    + (paidPass() ? ' Best effort, no uptime guarantee.' : '');
   showApprovalHold();
   if (paidPass()) {
     const operator = projectPass() ? publisherRelay.operator + ' at ' : 'Relay operator at ';

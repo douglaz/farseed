@@ -346,6 +346,19 @@ const scenarios = {
     answer({status: 'none', terms});
     check(price() === '5.00 EUR per month for the server, plus 100 sats for 1 day of relay access. You pay them separately.', `both first payments: ${price()}`);
     check(q('#tau-provider-selection-view').innerText.includes('The provider may add tax'), 'the price names what can come on top');
+    // What the relay is stands before its price; its limits are one press away, whatever the pass is.
+    const about = q('#tau-relay-limits'), seen = () => q('#tau-relay-access').innerText;
+    const explained = when => {
+      const text = seen();
+      check(text.includes('This page cannot reach a server by itself, so the relay you choose passes the connection on.') && text.includes('Best effort, no uptime guarantee.')
+        && text.indexOf('cannot reach a server') < text.indexOf(q('#tau-pass-text').textContent), `${when}: the relay is explained before its offer: ${text}`);
+      check(text.includes('Ordering authorizes this pass'), `${when}: what ordering approves is in sight`);
+      check(!about.open && !visible(q('#tau-pass-operator')), `${when}: the limits are folded`);
+      tap(about.querySelector('summary'));
+      check(['wss://relay.example/ sees which key reaches which servers and when. Best effort only.', 'covers SSH over IPv4 (TCP/22)'].every(part => seen().includes(part)), `${when}: the fold holds the limits: ${seen()}`);
+      tap(about.querySelector('summary'));
+    };
+    explained('without a pass');
     // Without its pass the order button leads to it, also with nothing ticked, and sends and ticks nothing.
     const order1 = q('#tau-provider-order'), sent = posted().length;
     for (const ticked of [false, true]) {
@@ -407,9 +420,11 @@ const scenarios = {
     const waits = label => check(button.disabled && button.textContent === 'Checking the relay…', `${label}: Order server waits for the check of the relay: ${button.textContent}`);
     const unpaid = () => button.disabled && button.textContent === 'Pay for the relay pass first';
     check(unpaid(), `Order server waits for the open invoice and says so: ${button.textContent}`);
+    explained('with an open invoice');
     q('#tau-pass-mode').value = 'manual';
     q('#tau-pass-mode').dispatchEvent(new Event('change'));
     check(!button.disabled && button.textContent === 'Order server', 'a relay without a pass does not wait for the invoice');
+    check(seen().includes('so your relay passes the connection on.') && !seen().includes('Best effort'), `an own relay is explained: ${seen()}`);
     q('#tau-pass-mode').value = 'direct';
     q('#tau-pass-mode').dispatchEvent(new Event('change'));
     answer({status: 'pending', invoice: 'lnbc1fixture', terms});
@@ -434,6 +449,7 @@ const scenarios = {
     answer({status: 'active', remaining: 3, expires: Date.now() / 1000 + 30 * 86400});
     check(pass.textContent.startsWith('Payment received. Your relay pass is paid and active'), `the paid pass is confirmed in words: ${pass.textContent}`);
     check(!button.disabled && button.textContent === 'Order server', 'the button comes back by itself');
+    explained('with a pass');
     check(price().endsWith('so no new pass is needed.'), `a pass with room is not bought again: ${price()}`);
     // The saved paid relay typed as an own one is ordered over the paid route.
     send({...review, provider_configuration: {recorded: true, paid_relay: relay}});

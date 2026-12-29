@@ -292,6 +292,9 @@ if (process.argv.length > 2) {
     assert.ok(notice.startsWith(expectedOperator + ' at ' + expectedUrl), when + ': ' + notice);
     assert.match(notice, /This build includes this address\. It provides no signed continuity or withdrawal\./, when);
     assert.match(notice, /older builds lose access to the project relay until replaced/, when);
+    // That notice is in a fold, so the text in plain sight names the operator too.
+    assert.ok($('relay-what').textContent.includes('a relay run by ' + expectedOperator + ' passes the connection on.'), when);
+    assert.match($('relay-what').textContent, /Best effort, no uptime guarantee\.$/, when);
   };
   const orderHeld = (held, when) => {
     assert.equal($('pass-hold').hidden, !held, when);
