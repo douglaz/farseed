@@ -30,7 +30,8 @@ The [upgrade guide](upgrade.md) has the full list and the order in which to upgr
 
 - **Rented server:** one whole rental and standard setup on Ubuntu 26.04 on the live app, with a restore point
   saved and restored there.
-- **Standard setup:** every step on fresh Ubuntu 24.04 and Debian 13 test servers.
+- **Standard setup:** every step on fresh Ubuntu 24.04 and Debian 13 test servers. An earlier build ran the whole
+  standard setup, then still without T3 Code, in a fresh Arch Linux test container.
 - **Control center:** on new NixOS test servers with 2 CPUs and 4 GiB of RAM (`docs/install.md`).
 - **Release files:** they install on fresh Debian, Ubuntu and Arch containers, the Arch package builds from the
   source archive, and Docker Compose serves the app and the relay. A browser pairs a server through each.
