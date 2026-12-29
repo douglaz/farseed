@@ -26,6 +26,8 @@ ALLOWED = {
     'tracer/pkg/tau_web_bg.wasm': PLAYBOOK,
     'templates/control-center/playbook.md': PLAYBOOK,
     'src/poc/restore_points.rs': {b'/home/farseed/.labagent': 1},  # a lab machine in a test
+    # A test's own folder and a process line in a test.
+    'src/poc/standard_setup.rs': {b'/home/.local/bin/codex': 2, b'/home/x/.local/bin/hermes': 1},
     'tests/vectors/pacman-c8ccc368.conf': {b'/home/custompkgs': 1},  # Arch's own pacman.conf
     # The relay's macOS service account, named by its Directory Services record; it has no home there.
     'docs/install.md': {b'/Users/_farseedrelay': 5},
