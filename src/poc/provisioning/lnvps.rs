@@ -1405,7 +1405,11 @@ pub(super) fn selection_inputs(
     } else {
         "templates"
     };
-    let offers = array(&catalogue["offers"][field])?;
+    // A provider without custom sizes may leave that list out.
+    let offers = match catalogue["offers"].get(field) {
+        Some(offers) => array(offers)?.as_slice(),
+        None => &[],
+    };
     let offer = offers
         .iter()
         .find(|o| id(o).ok() == Some(offer_id))

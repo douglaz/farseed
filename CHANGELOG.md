@@ -52,8 +52,8 @@ what an earlier 1.x build wrote.
 - While the relay sells a pass and none covers the server, the order button says **Buy the relay pass first** and
   leads there. It used to check the relay again and show nothing. The review also says under the price that the
   provider may add tax and a processing fee.
-- A size or system that the provider stopped selling is named as such, also in an open order review. The review
-  then says that nothing was ordered and leads back to the current sizes, instead of an empty order.
+- A size or system that the provider stopped selling is named as such. The review of a new order then leads back
+  to the current sizes, instead of showing an empty order.
 - The order review says what the relay is and who runs it before it asks for its price. The full text on the relay
   and its limits is in **About this relay and its limits**.
 - Renting preselects Ubuntu 26.04, the system on which a whole rented setup was completed, and keeps your own

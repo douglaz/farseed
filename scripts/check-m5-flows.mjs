@@ -293,24 +293,55 @@ const scenarios = {
     expect('installing', 'purchased machine resumes at the standard setup');
   },
 
-  // A server that is no longer sold leaves no empty order behind, and one press leads to the current sizes.
-  goneSize({q, send, order, openReview, expect, check, tap, posted, visible}) {
+  // A server the provider no longer sells: only that answer to the order replaces it, and one press leads to the current sizes.
+  goneSize({q, send, order, openReview, expect, check, tap, message, posted, visible}) {
+    const why = 'This server is no longer for sale, so it was not ordered.';
+    const {report, review} = order(), notice = q('#m10-no-server');
+    const none = {...report, provider_catalogue: undefined, procurement: {origin: 'https://provider.example', selection: null}};
+    const failed = error => ({...none, page_error_step: 'machine', error});
+    const requests = action => posted().map(item => item.request?.provider_request).filter(item => item?.action === action);
+    const press = () => {
+      for (const id of ['charge', 'access']) q('#tau-provider-approve-' + id).checked = true;
+      tap('#tau-provider-order');
+      return requests('approve').at(-1).request;
+    };
     openReview();
     expect('rent-confirm', 'review');
-    const {report} = order();
-    const gone = {...report, provider_catalogue: undefined, procurement: {origin: 'https://provider.example', selection: null}};
-    check(!visible(q('#m10-no-server')) && visible(q('#tau-provider-order')), 'a review with its server shows the order');
-    send({...gone, page_error_step: 'machine', error: 'This server is no longer for sale, so it was not ordered.'});
+    // Without that answer nothing is concluded from a missing order.
+    for (const [label, state] of [['another error', failed('Provider response refused; saved identities remain unchanged.')], ['no answer yet', failed(why)]]) {
+      const id = press();
+      send(state);
+      check(!visible(notice), `${label}: no notice`);
+      if (state.error !== why) message({provider_reply: id, provider_read: false});
+      else message({provider_reply: id - 100, provider_read: false});
+      check(!visible(notice), `${label}: no notice after the answer`);
+      send(review);
+      q('#tau-pass-mode').value = 'manual';
+      q('#tau-pass-mode').dispatchEvent(new Event('change'));
+    }
+    const id = press();
+    send(failed(why));
+    message({provider_reply: id, provider_read: false});
     expect('rent-confirm', 'the server is gone');
-    check(q('#tau-step-machine-error').textContent === 'This server is no longer for sale, so it was not ordered.', 'the reason is shown');
-    check(q('#m10-no-server-text').textContent === 'Nothing was ordered or bought.' && !visible(q('#tau-provider-order')), 'no empty order');
-    send(gone);
-    check(visible(q('#m10-no-server')), 'the way back stays after the reason is gone');
-    const reads = () => posted().filter(item => item.request?.provider_request?.action === 'catalogue').length, before = reads();
+    const shown = label => check(visible(notice) && q('#m4-machine').innerText.split(why).length === 2 && !visible(q('#tau-provider-order'))
+      && !visible(q('#tau-provider-selection-view')) && visible(q('#tau-pass-mode')), `${label}: the reason once, the relay, no order: ${q('#m4-machine').innerText}`);
+    shown('answered');
+    send(none);
+    shown('after the next report');
+    send({...none, procurement: null});
+    shown('after a report without a purchase');
+    for (const lifecycle_state of ['suspended', 'reconciling']) {
+      send({...none, lifecycle_state});
+      check(!visible(notice), `${lifecycle_state}: no notice`);
+    }
+    send({...none, procurement: {...none.procurement, phase: 'terms_changed'}});
+    check(!visible(notice), 'a saved order: no notice');
+    send(none);
+    const reads = requests('catalogue').length;
     tap('#m10-no-server-choose');
     expect('rent-server', 'back at the sizes');
-    check(reads() === before + 1, `the sizes are read once: ${reads() - before}`);
-    send({...gone, provider_catalogue: {offers: {templates: []}, images: []}});
+    check(requests('catalogue').length === reads + 1, `the sizes are read once: ${requests('catalogue').length - reads}`);
+    send({...none, provider_catalogue: {offers: {templates: []}, images: []}});
     check(q('#tau-provider-no-sizes').textContent.includes('no sizes for sale right now'), 'the current list replaces the old one');
   },
 
@@ -386,13 +417,11 @@ const scenarios = {
     const quotes = passes().length;
     tap('#tau-pass-buy');
     const first = reads().at(-1).request;
-    send({...report, procurement: {origin: 'https://provider.example'}, page_error_step: 'machine', error: 'This size is no longer for sale.'});
+    send({...report, procurement: {origin: 'https://provider.example'}, page_error_step: 'machine', error: 'This server is no longer for sale, so it was not ordered.'});
     message({provider_reply: first, provider_read: false});
     check(passes().length === quotes && q('#tau-pass-text').textContent.startsWith('The provider did not confirm that this server is still for sale.'),
       `a server that is gone sells no pass: ${q('#tau-pass-text').textContent}`);
-    check(visible(q('#m10-no-server')) && q('#m10-no-server-text').textContent === 'Nothing was ordered or bought.', `a gone server: ${q('#m10-no-server').innerText}`);
-    check(['#tau-provider-selection-view', '#tau-provider-order', '#tau-pass-buy', '#tau-pass-mode'].every(part => !visible(q(part))), 'no empty order is shown');
-    check(document.activeElement === q('#m10-no-server-text'), `the focus goes to the news: ${document.activeElement.id}`);
+    check(visible(q('#m10-no-server')) && !visible(q('#tau-provider-order')) && visible(q('#tau-pass-text')), 'the relay stays beside the way back');
     const boxes = ['#tau-provider-approve-charge', '#tau-provider-approve-access'].map(q);
     const press = changed => {
       const before = reads().length;

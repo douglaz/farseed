@@ -2900,6 +2900,10 @@ fn provisioning_choice_no_longer_listed_says_so_and_orders_nothing() {
             );
         }
     }
+    // A provider that sells no custom size any more may leave their list out.
+    let catalogue = json!({"offers":{"templates":[]},"images":[]});
+    let gone = protocol::Vendor::Lnvps.selection_inputs(&catalogue, Some(&json!({})), 2, 3);
+    assert_eq!(gone.unwrap_err(), protocol::OFFER_GONE);
 }
 
 #[test]

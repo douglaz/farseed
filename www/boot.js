@@ -3694,6 +3694,7 @@ const retryDefaults = async button => {
 };
 el('m10-defaults-retry').addEventListener('click', event => retryDefaults(event.currentTarget));
 el('m10-no-server-choose').addEventListener('click', () => {
+  serverGone = undefined;
   el('m4-back').click();
   providerRequest({action: 'catalogue'});
 });
@@ -4566,19 +4567,16 @@ function showFirstCost() {
 }
 // The relay sells a pass and none covers this server yet.
 const passFirst = () => paidPass() && passForSale();
-// A review whose server is gone shows no empty order: only what did not happen, and the way back.
+// The provider's answer that a new order's server is no longer sold. Only that answer to this page's own request sets it.
+let serverGone;
+// Its review has no order any more: the way back stands in its place. The relay and its invoice stay as they are.
 function showNoServer() {
-  const {state, procurement: purchase = {}} = renderedReport ?? {};
-  const none = state === 'unlocked' && !purchase.selection && (!purchase.phase || purchase.phase === 'handed_off')
-    && !passOffer && ordering?.action !== 'approve';
-  // The button that was pressed goes away, so its focus moves to the news.
-  const focused = none && el('m10-no-server').hidden && document.activeElement?.closest('#tau-purchase-review');
-  for (const part of ['provider-selection-view', 'relay-access', 'provider-approval-form']) $(part).hidden = none;
-  el('m10-no-server').hidden = !none;
-  if (!none) return;
-  el('m10-no-server-text').textContent = !paidPass() || passForSale() ? 'Nothing was ordered or bought.'
-    : hasRelayCoverage() ? 'Nothing was ordered. Your relay pass stays valid for another server.' : 'Nothing was ordered.';
-  if (focused) el('m10-no-server-text').focus();
+  const purchase = renderedReport?.procurement ?? {};
+  const gone = Boolean(serverGone) && providerCloseState.enabled && !purchase.selection && (!purchase.phase || purchase.phase === 'handed_off');
+  $('provider-selection-view').hidden = $('provider-approval-form').hidden = gone;
+  el('m10-no-server').hidden = !gone;
+  el('m10-no-server-text').textContent = gone ? serverGone : '';
+  if (gone && $('step-machine-error').textContent === serverGone) $('step-machine-error').textContent = '';
 }
 function showApprovalHold() {
   showFirstCost();
@@ -5425,8 +5423,18 @@ function orderAnswered(id, read) {
   endOrdering();
   showOrdering();
 }
+// A report names no request, so its reason counts once the answer to the review or order on the screen follows it.
+const SERVER_GONE = ['This server is no longer for sale, so it was not ordered.',
+  'The provider no longer offers this operating system, so the server was not ordered.'];
+let goneReported;
+function goneAnswered(id) {
+  if (goneReported && id >= quoteRequest && document.body.dataset.screen === 'rent-confirm') serverGone = goneReported;
+  goneReported = undefined;
+  showNoServer();
+}
 function orderReported({state, procurement, error, page_error_step: step}) {
   if (state !== 'unlocked') return;
+  if (step === 'machine' && SERVER_GONE.includes(error)) goneReported = error;
   const saved = JSON.stringify(procurement);
   // An error without the purchase says nothing about it, and one during the read may be of that read.
   if (ordering && (error && (!saved || saved === ordering.saved) ? step === 'machine' && !ordering.read : saved !== ordering.saved)) endOrdering();
@@ -5496,6 +5504,7 @@ $('provider-selection-form').addEventListener('submit', event => {
   }
   error.textContent = $('provider-size-missing').textContent = '';
   workspace.reviewPurchase();
+  serverGone = undefined;
   quoteRequest = ++orderRequests;
   providerRequest({action: 'select', request: quoteRequest, choice: {offer_id: offerId, image_id: imageId, resources}});
 });
@@ -5547,6 +5556,7 @@ const clearPocInputs = () => {
   providerReviewToken = null;
   providerDisplayedBilling = null;
   invoiceAsked = null;
+  serverGone = goneReported = undefined;
   providerDisplayedSelection = null;
   $('provider-catalogue-view').replaceChildren();
   $('provider-selection-view').replaceChildren();
@@ -6070,6 +6080,7 @@ const start = ({quiet = false} = {}) => {
     if (data.provider_reply) {
       passOfferAnswered(data.provider_reply);
       orderAnswered(data.provider_reply, data.provider_read);
+      goneAnswered(data.provider_reply);
       return;
     }
     if ('credit_leftover' in data) {
