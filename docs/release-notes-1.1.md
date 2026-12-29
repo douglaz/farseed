@@ -10,9 +10,12 @@ Install Farseed `1.1.0` with `docs/install.md`, or open the live app at
 record in journal format 6 or 7. It says "This vault was saved by a newer version of Farseed" and
 "Data was left unchanged". The vault is not damaged: open it with 1.1.0 again.
 
+Before going back to 1.0.0, tap **Show devices** and check that no key removal is still waiting under
+any server: 1.0.0 runs it, and can remove a newer device with the same name.
+
 - **Format 7** is written when you use T3 Code: a setup that includes it, connecting it, or giving Hermes an AI key.
-- **Format 6** is written by common actions, such as pairing a server, starting the standard setup,
-  approving a rental or buying a relay pass.
+- **Format 6** is written by common actions, such as pairing a server, starting a standard
+  setup without T3 Code, approving a rental or buying a relay pass.
 
 1.1.0 opens every vault that 1.0.0 wrote. A server list exported by 1.1.0 is refused by 1.0.0.
 The [upgrade guide](upgrade.md) has the full list and the order in which to upgrade a relay.
@@ -45,7 +48,8 @@ The [upgrade guide](upgrade.md) has the full list and the order in which to upgr
 - **Project relay.** A pass costs 5,000 sats for 30 days and covers up to four servers rented in the app. It does not
   cover a server you already have. The relay is best effort, with no uptime or permanence guarantee.
   Its address is built into the app, with no signed notice when it moves or ends: an older copy of
-  the app can then lose access through it. Whoever runs a relay sees which key reaches which
+  the app can then lose access through it. A pass cannot be renewed while a server that you added by hand
+  on your own relay is saved: remove it or pair it again first. Whoever runs a relay sees which key reaches which
   server, when, and how many bytes pass, never the content of the SSH session.
 - **Renting a server (preview).** The app cannot renew or delete a rented server: it runs until its paid
   period ends, and Remove only takes it off this browser's list. The provider may add tax and a
@@ -53,14 +57,16 @@ The [upgrade guide](upgrade.md) has the full list and the order in which to upgr
   second unpaid invoice. Credit the provider returns cannot be used from the app. A vault that
   entered an existing provider account before 1.0 can renew on the provider's side.
 - **A rented server after Restore** normally stays disconnected in the restored vault, because only the account that
-  rented it can confirm its host keys. Pair it in a new vault to keep using it.
+  rented it can confirm its host keys. Keep the original vault to keep using it. Pairing it in a new vault
+  works only if you can still sign in to the server another way, and needs a relay that reaches it.
 - **AI help runs commands without asking before each one.** You approve the work once and the task lists
   every command. Use a model you trust with root on that server.
 - **T3 Code** connects through T3's own service. Whoever is signed in to that T3 account controls the server.
 - **Built-in credit** lives only in this browser's vault. If the vault is lost, the credit is lost; the
-  12-word phrase does not bring it back. The app cannot refund, withdraw or move it. Each AI key is
-  capped at 1 USD and 24 hours, and a session can use more than one key. An invoice whose status
-  the service never settles blocks a new one.
+  12-word phrase does not bring it back. The app cannot refund, withdraw or move it. A session's AI key is
+  capped at 1 USD and 24 hours, and a session can use more than one. The key you give Hermes is stored on
+  that server, is limited to 5 USD per calendar month and does not expire. An invoice whose status the
+  service never settles blocks a new one.
 - **Browser repeats.** A dropped HTTP/1.1 connection can make the browser send an AI turn or a provider
   request a second time. The repeated turn is billed.
 - **Protection checks exact copies.** Output protection catches exact copies of held values, not encoded,

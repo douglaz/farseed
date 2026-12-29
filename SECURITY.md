@@ -12,8 +12,9 @@ typing and you approving the proposed work. What it claims (from `spec/04-securi
 - **The model's reach is stated, not hidden.** It is the servers it has worked on, plus any
   account access you approved for its session, plus any application secret placed on those
   servers. All three appear on screen until revoked or rotated.
-- **The worker holds your vault keys.** The seed, server keys, inference keys and credit tokens
-  stay in the browser vault and worker. Credentials you enter go to the worker for use. It
+- **The worker holds your vault keys.** The seed, server keys, session AI keys and credit tokens
+  stay in the browser vault and worker. The AI key you give Hermes is the exception: it is stored on
+  that server. Credentials you enter go to the worker for use. It
   sends authorization only to the intended endpoints and withholds held values from page output.
   The assembled app content is checked again before it is shown.
 - **You approve pairings and changes.** Health and verification checks can run automatically.

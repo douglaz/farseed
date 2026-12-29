@@ -1,6 +1,6 @@
 # Farseed 1.0 release notes
 
-Install Farseed `1.0.0` with `docs/install.md`. You build the images and serve the app yourself.
+Install Farseed `1.0.0` with its [install guide](https://github.com/douglaz/farseed/blob/v1.0.0/docs/install.md). You build the images and serve the app yourself.
 
 ## What has been tested, and what has not
 
@@ -54,7 +54,7 @@ verification with a prerequisite for publication.
 | twr-u4m | P1 | Accepted, preview | Credit the provider returns to an account the app made (for example a refund) cannot be spent or withdrawn from the app. |
 | twr-iakoh | P1 | Accepted, preview | Provider-side: a repeated invoice request can create a second unpaid invoice. A provider fix exists and is offered upstream; it is not in every provider deployment. |
 | twr-1nb50 | P1 | Accepted, preview | Provider-side: a repeated invoice request after an exchange-rate refresh gets a second unpaid invoice. |
-| twr-f1dl2 | P1 | Accepted, with the limit stated | Owner ruling of 2026-12-07 ("ship the rest, list as is"): every saved server keeps its Start button and connection facts in each report, about 750 bytes per server ever saved. |
+| twr-f1dl2 | P1 | Accepted, with the limit stated | Every saved server keeps its Start button and connection facts in each report, about 750 bytes per server ever saved. |
 | twr-urojq | P1 | Accepted, with the limit stated | A feature that needs scoping: services added later by control-center recipes are reported as findings by a custom-goal check on an already set up server. |
 | twr-097 | P1 | Closed: test driver | The live-run harness, outside this repository. |
 | twr-8zp5b | P1 | Closed: test driver | Rows missing from a retired live check. |
@@ -80,7 +80,7 @@ verification with a prerequisite for publication.
 | twr-et54v | P1 | Fixed after 1.0.0 | A device-key edit that the server does not confirm is shown as "may have been made" and never sent again. If the vault locks before the answer, **Devices** says so at that server after the unlock, until its key list is read; for an added device, at every paired server. Reloading the page loses that note; **Show devices** always reads the server's list as it is. |
 | twr-1bq4h | P1 | Accepted, with the limit stated | `pair-machine.sh --authorize` appends to `authorized_keys` in place, so a write that fails part way (a full disk) can leave a partial line. Limit: a partial line that keeps the whole key but loses part of its comment can still let that key sign in. After a failed pairing write, inspect `authorized_keys`, remove any partial line by hand and run the pairing again. A file whose last line has no line end is replaced by a copy, so a change that a program without the shared lock makes at that moment can be lost. |
 | twr-mby4n | P1 | Fixed after 1.0.0 | **Revoke** acts on its own server and removes only the Farseed lines shown there under that label. A line whose tag names another key has no **Revoke**; where such a line has the same label and holds the same key as one to be removed, the server refuses the whole edit and the page says why. The last sign-in shown is that of the key on the line. "Removed" covers the lines shown: an untagged copy of the key, or a line under another label, still lets it in. |
-| twr-7wmca | P1 | Fixed | Records written after 1.0.0, paid pass purchases included, are journal format 6, so 1.0.0 refuses such a vault with "This vault was saved by a newer version of Farseed" and leaves it unchanged (`docs/upgrade.md`). |
+| twr-7wmca | P1 | Fixed | Records written after 1.0.0, paid pass purchases included, are journal format 6 or later, so 1.0.0 refuses such a vault with "This vault was saved by a newer version of Farseed" and leaves it unchanged (`docs/upgrade.md`). |
 | twr-3gwlr | P1 | Accepted for local verification only | The fixed-locator rental uses a direct paid pass. Restore of publisher locators must validate and merge their retained announcements, preserve them on re-export, and block relay contact in a fixed build. |
 | twr-cyb27 | P1 | Fixed | The fixed-locator rental uses the compiled canonical address. The page puts a typed paid relay address in the same standard form before it is used. No released build recorded one in another form; Restore would refuse such a record instead of keeping it (`twr-0rmu5`, P2). |
 | twr-2hvp0 | P1 | Fixed | A server paid for on a relay pass is still registered with that relay after an order through another relay. While the page is visible and unlocked, it asks again until the relay confirms, and pays and orders nothing for that. |

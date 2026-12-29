@@ -9,7 +9,7 @@ and the order to upgrade a relay in.
 Every 1.x build reads everything an earlier 1.x build wrote. A build that meets a format newer than
 it knows refuses it with a plain message and changes nothing.
 
-| Format | Where it lives | 1.0 | Rule |
+| Format | Where it lives | 1.1 | Rule |
 | --- | --- | --- | --- |
 | Vault envelope | `envelope.json` in the browser's private storage | version 1: purpose `local`, PBKDF2-SHA256 with 600,000 iterations, AES-256-GCM wrapped data key | A later envelope version is refused before the passphrase is tried. |
 | Vault journal | numbered records beside the envelope, each AES-256-GCM sealed and chained to the one before | journal format 5 written, format 6 for the records 1.0.0 cannot read, and format 7 for the records of T3 Code; formats 2, 4, 5, 6 and 7 read | A record in a later format stops the unlock with "This vault was saved by a newer version of Farseed" and "Data was left unchanged". A change an earlier 1.x build cannot read raises the format. Only a record 1.0.0 cannot read is written as format 6 or 7, so a vault that holds none stays readable by 1.0.0 (the lists are below). |

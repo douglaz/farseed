@@ -73,7 +73,7 @@ and checks each file against `SHA256SUMS` before using it. `sha256sum` prints `O
 you downloaded except `SHA256SUMS` itself, and fails on a mismatch. The checksums catch a damaged download; they come from the
 same page as the files, so they do not prove who made them. To check that, build the files yourself:
 `scripts/preflight-release.sh --dry-run` at the release commit, in the pinned shell on x86-64 Linux,
-gives the same bytes. This was checked with two builds on one machine, from checkouts at different
+gives the same bytes. This was checked for 1.0.0 with two builds on one machine, from checkouts at different
 paths with different Cargo homes.
 
 ## Docker Compose
@@ -82,15 +82,15 @@ The app and the relay together, on an x86-64 Linux host with Docker and Docker C
 
 ```sh
 curl -fLO "$base/{farseed-1.1.0.tar.gz,farseed-web-1.1.0.tar.gz,farseed-relay-x86_64-linux}"
-sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-1.1.0.tar.gz
-mkdir -p farseed-1.1.0/dist/release
-tar xzf farseed-web-1.1.0.tar.gz -C farseed-1.1.0/dist
-install -m 0755 farseed-relay-x86_64-linux farseed-1.1.0/dist/release/
-cd farseed-1.1.0/packaging/docker
-printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env
-install -m 0644 relay.toml.example relay.toml
-docker compose up -d --build app
+sha256sum -c SHA256SUMS --ignore-missing &&
+  tar xzf farseed-1.1.0.tar.gz &&
+  mkdir -p farseed-1.1.0/dist/release &&
+  tar xzf farseed-web-1.1.0.tar.gz -C farseed-1.1.0/dist &&
+  install -m 0755 farseed-relay-x86_64-linux farseed-1.1.0/dist/release/ &&
+  cd farseed-1.1.0/packaging/docker &&
+  printf 'FARSEED_DOMAIN=farseed.example.org\nFARSEED_TLS=you@example.org\n' > .env &&
+  install -m 0644 relay.toml.example relay.toml &&
+  docker compose up -d --build app
 # Follow QUICKSTART.md to enroll the phone and add a server route to relay.toml.
 docker compose build relay-check
 docker compose run --rm relay-check
@@ -114,10 +114,10 @@ As root, on x86-64 (on ARM64, use `farseed-relay-aarch64-linux` throughout):
 
 ```sh
 curl -fLO "$base/{farseed-relay-x86_64-linux,farseed-relay-install-1.1.0.tar.gz}"
-sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-relay-install-1.1.0.tar.gz
-sum=$(sed -n 's/  farseed-relay-x86_64-linux$//p' SHA256SUMS)
-sh farseed-relay-install-1.1.0/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
+sha256sum -c SHA256SUMS --ignore-missing &&
+  tar xzf farseed-relay-install-1.1.0.tar.gz &&
+  sum=$(sed -n 's/  farseed-relay-x86_64-linux$//p' SHA256SUMS) &&
+  sh farseed-relay-install-1.1.0/install.sh --binary farseed-relay-x86_64-linux --sha256 "$sum"
 ```
 
 In order, stopping at the first failure, it checks the checksum before anything is installed;
@@ -140,7 +140,7 @@ which takes several minutes:
 
 ```sh
 curl -fLO "$base/{PKGBUILD,farseed-1.1.0.tar.gz}"
-sha256sum -c SHA256SUMS --ignore-missing
+sha256sum -c SHA256SUMS --ignore-missing &&
 makepkg -si
 ```
 
@@ -161,11 +161,11 @@ Rust and the Xcode command line tools installed:
 ```sh
 curl -fLO "$base/{farseed-1.1.0.tar.gz,farseed-relay-install-1.1.0.tar.gz}"
 awk '$2 == "farseed-1.1.0.tar.gz" || $2 == "farseed-relay-install-1.1.0.tar.gz"' SHA256SUMS > macos.SHA256SUMS
-test "$(wc -l < macos.SHA256SUMS)" -eq 2 && shasum -a 256 -c macos.SHA256SUMS
-tar xzf farseed-1.1.0.tar.gz && tar xzf farseed-relay-install-1.1.0.tar.gz
-(cd farseed-1.1.0 && cargo build --locked --release -p farseed-relay)
-sudo mkdir -p /usr/local/bin
-sudo install -m 0755 farseed-1.1.0/target/release/farseed-relay /usr/local/bin/
+test "$(wc -l < macos.SHA256SUMS)" -eq 2 && shasum -a 256 -c macos.SHA256SUMS &&
+  tar xzf farseed-1.1.0.tar.gz && tar xzf farseed-relay-install-1.1.0.tar.gz &&
+  (cd farseed-1.1.0 && cargo build --locked --release -p farseed-relay) &&
+  sudo mkdir -p /usr/local/bin &&
+  sudo install -m 0755 farseed-1.1.0/target/release/farseed-relay /usr/local/bin/
 ```
 
 The launchd templates in `farseed-relay-install-1.1.0/relay/`, `com.farseed.relay.plist` (the
@@ -211,8 +211,8 @@ The relay installs above bring no app. Unpack it from `farseed-web-1.1.0.tar.gz`
 
 ```sh
 curl -fLO "$base/farseed-web-1.1.0.tar.gz"
-sha256sum -c SHA256SUMS --ignore-missing
-tar xzf farseed-web-1.1.0.tar.gz && (cd served && sha256sum -c --quiet SHA256SUMS)
+sha256sum -c SHA256SUMS --ignore-missing &&
+  tar xzf farseed-web-1.1.0.tar.gz && (cd served && sha256sum -c --quiet SHA256SUMS)
 ```
 
 Copy `served/` to any static host that sends the headers in `docs/release-runbook.md` ("What the

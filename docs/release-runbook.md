@@ -200,8 +200,8 @@ repository takes any of them.
    checksum. If the script changes, verify its published commit and checksum before re-pinning.
 3. **Images in a registry (`D9`).** Only with a separate go; until then each host builds its own.
 4. **A hosted copy of the app and its DNS name (`D9`).** The cutover below, for that origin.
-5. **The deployed relay (`D7`).** Its pass expires on 2027-01-16; renewing or replacing it, or any
-   change to a live relay, is the owner's.
+5. **The deployed relay (`D7`).** Renewing or replacing its pass before it expires, or any change to a
+   live relay, is the owner's.
 6. **Proof outside the lab (`D8`).** A real phone, a real installer run and a capped inference
    spend, when the owner chooses.
 7. **Announcement (`D9`).**
@@ -226,6 +226,9 @@ Only with the owner's yes for this commit, this origin and this relay address.
 7. Publish the commit and the SHA-256 list.
 
 ## Rollback
+
+Before going back to 1.0.0, tap **Show devices** and check that no key removal is still waiting under any
+server (`docs/upgrade.md`).
 
 1. In `/srv/farseed`, point `current` back with
    `ln -s releases/<previous> current.next && mv -Tf current.next current`.

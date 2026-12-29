@@ -379,4 +379,5 @@ is over, or no reading can end it, nothing is asked. No pairing code changes a r
 port or relay. For a restored rental, the provider answers only
 the account that rented the server, and that account is not in the server list, so today the check
 succeeds only if the provider has moved the rental to the restored vault's account. Otherwise the
-rental stays listed and disconnected; to keep using it, pair it in a new vault.
+rental stays listed and disconnected; to keep using it, keep the original vault. Pairing it in a new vault
+works only if you can still sign in to the server another way, and needs a relay that reaches it.

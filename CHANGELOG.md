@@ -225,7 +225,7 @@ Known limits and what was tested: `docs/release-notes-1.1.md`.
   its place. A server paired by hand is still held to the one key you confirmed.
 - A rented server brought back by Restore is not contacted until its provider confirms its host keys.
   Only the account that rented it can ask, and the server list does not carry that account, so such a
-  server normally stays disconnected in the restored vault: pair it in a new vault to keep using it.
+  server normally stays disconnected in the restored vault: keep the original vault to keep using it.
 - A rented server cannot be paired again: it answers only to the keys its provider published, at the
   address it was rented with. **Check host keys with the provider** asks for a set that is still missing.
 - A server reinstalled from here answers to the keys that reinstall read. A pairing code no longer

@@ -9,7 +9,8 @@ domain name, then your phone paired with one of your Linux servers. Other ways t
 
 - An x86-64 Linux host with Docker and Docker Compose v2 (for ARM64, see `docs/install.md`), ports 80 and 443 reachable from the internet, and a domain name pointing at
   it (here `farseed.example.org`).
-- A Linux server with systemd that you can log in to over SSH (Debian, Ubuntu or Arch).
+- A Linux server with systemd that you can log in to over SSH (Debian, Ubuntu or Arch). For the
+  standard setup, the login must be root or have sudo without a password.
 - A phone with Android Chrome, or a desktop Chromium browser.
 - For work the AI does: your own HTTPS chat completions endpoint and key, or a Lightning wallet for
   prepaid credit. Pairing, live health and the standard setup need neither.

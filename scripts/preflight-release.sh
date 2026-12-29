@@ -163,7 +163,7 @@ if [ "$dry_run" = yes ]; then
   3. D9: deploy the hosted app at its official origin and DNS name, then check it with
      scripts/preflight-release.sh --check-url https://<origin>/ --bundle dist/served
   4. D9: if the pairing script changes, check its published commit and checksum before re-pinning.
-  5. D7: renew or replace the deployed relay's pass before 2027-01-16; change a live relay only
+  5. D7: renew or replace the deployed relay's pass before it expires; change a live relay only
      with the owner's word.
   6. D8: the real-installer, real-phone and real-router validation, within its budget.
   For a web rollback, point the hosted origin back at the previous dist/served.
