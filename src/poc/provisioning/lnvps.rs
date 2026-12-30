@@ -21,8 +21,18 @@ pub(super) fn valid_id(id: &ProviderId) -> bool {
     id.number().is_some_and(|value| (1..=9_007_199_254_740_991).contains(&value))
 }
 
-pub(super) fn uses_key(vm: &Value, key: &ProviderId) -> bool {
-    key.number().is_some_and(|id| vm["ssh_key"]["id"].as_u64() == Some(id))
+pub(super) fn machine_evidence(vm: &Value) -> MachineEvidence {
+    MachineEvidence {
+        id: read_id(vm).ok(),
+        ssh_key: read_id(&vm["ssh_key"]).ok(),
+        // Older deployments omit the deletion field. Expiration must be present and null.
+        unpaid: vm.get("expires").is_some_and(Value::is_null)
+            && vm.get("deleting_on").is_none_or(Value::is_null),
+    }
+}
+
+pub(super) fn candidate_summary(vm: &Value) -> Value {
+    json!({"id": vm["id"], "created": vm["created"], "addresses": vm["ip_assignments"]})
 }
 
 pub(super) fn is_machine_payment(payment: &Value, vm: &ProviderId) -> bool {
@@ -1356,6 +1366,12 @@ pub(crate) fn same_readiness(old: &Value, fresh: &Value) -> Result<bool, String>
         && same_address)
 }
 
+pub(super) fn catalogue_has_offers(catalogue: &Value) -> bool {
+    ["templates", "custom_template"]
+        .iter()
+        .any(|name| catalogue[name].as_array().is_some_and(|list| !list.is_empty()))
+}
+
 pub(super) fn catalogue_shape(catalogue: &Value) -> Result<(), String> {
     array(&catalogue["templates"])?;
     if let Some(custom) = catalogue.get("custom_template") {
@@ -1438,18 +1454,56 @@ pub(super) fn validate_registered(key: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn parse_history(result: &Value, vm: &ProviderId) -> Result<Vec<Value>, String> {
-    let rows = array(result)?;
-    if rows.len() >= 100 {
+fn payment_timestamp(payment: &Value, field: &str) -> Result<u64, String> {
+    let date = text(payment, field, 40)?;
+    let seconds = timestamp(date)?;
+    let fraction = date
+        .split_once('.')
+        .map_or("", |(_, fraction)| fraction.trim_end_matches('Z'));
+    let nanos = format!("{fraction:0<9}")
+        .parse::<u64>()
+        .map_err(|_| REFUSED)?;
+    Ok(seconds * 1_000_000_000 + nanos)
+}
+
+pub(super) fn payment_times(payment: &Value) -> Result<PaymentTimes, String> {
+    Ok(PaymentTimes {
+        created_ns: payment_timestamp(payment, "created")?,
+        expires_ns: payment_timestamp(payment, "expires")?,
+    })
+}
+
+pub(super) fn canonical_payment_id(value: &Value) -> Result<String, String> {
+    payment_id(value).map(str::to_ascii_lowercase)
+}
+
+const PAYMENT_PAGE_LIMIT: usize = 100;
+
+pub(super) fn initial_history(value: &Value) -> Result<Vec<Value>, String> {
+    let rows = array(value)?;
+    if rows.len() >= PAYMENT_PAGE_LIMIT {
         return Err("Payment history incomplete; Refresh without issuing another invoice.".into());
     }
-    let mut ids = std::collections::BTreeSet::new();
+    let mut ids = BTreeSet::new();
     for row in rows {
-        if !ids.insert(payment_id(row)?) || !is_machine_payment(row, vm) {
+        if !ids.insert(canonical_payment_id(row)?) {
             return Err(REFUSED.into());
         }
     }
+    // Rows for another machine remain evidence. Association checks decide which row can be used.
     Ok(rows.clone())
+}
+
+pub(super) fn payment_inventory(value: &Value, vm: &ProviderId) -> Option<PaymentInventory> {
+    let rows = value.as_array()?;
+    let paid_for_machine = rows.iter().any(|row| paid(row) && is_machine_payment(row, vm));
+    let truncated = rows.len() >= PAYMENT_PAGE_LIMIT;
+    let ids = if truncated || paid_for_machine {
+        BTreeSet::new()
+    } else {
+        rows.iter().filter_map(|row| canonical_payment_id(row).ok()).collect()
+    };
+    Some(PaymentInventory { ids, paid_for_machine, truncated })
 }
 
 pub(super) fn payment_changed(old: &Value, payment: &Value) -> bool {

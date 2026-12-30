@@ -55,7 +55,7 @@ fn stopped_message(p: &Purchase, stage: StopStage, entered: bool) -> String {
         StopStage::PaymentConflict => {
             let vm =
                 p.vm.as_ref()
-                    .map(|vm| &vm["id"])
+                    .map(|vm| p.vendor.raw_id(vm))
                     .expect("stopped associated purchase");
             if entered {
                 format!(
@@ -73,7 +73,7 @@ fn stopped_message(p: &Purchase, stage: StopStage, entered: bool) -> String {
         StopStage::FirstContact => {
             let vm =
                 p.vm.as_ref()
-                    .map(|vm| &vm["id"])
+                    .map(|vm| p.vendor.raw_id(vm))
                     .expect("stopped associated purchase");
             let mut message = format!(
                 "Stopped: machine {vm} never answered its first contact, so this purchase is archived on this phone. The machine stays paid for and untouched at the provider; send the provider the copied details to keep it or ask for a refund. This page will never use it."
@@ -313,12 +313,6 @@ struct Reconciliation {
     status: u16,
     checked_at: u64,
 }
-// `expires` must be present and null. `deleting_on` may be absent: LNVPS added it to the VM status on 2026-07-15
-// (e9e0427b), so an older deployment omits it; when present it must be null.
-fn unpaid_machine(vm: &Value) -> bool {
-    vm.get("expires").is_some_and(Value::is_null)
-        && vm.get("deleting_on").is_none_or(Value::is_null)
-}
 /// A machine made for this Approval: created around its first send or its latest re-send.
 fn order_matches(p: &Purchase, vm: &Value, key: &ProviderId) -> bool {
     machine_matches(p, vm, key, true)
@@ -414,44 +408,24 @@ fn failing_payments(p: &Purchase, history: &[Value]) -> Result<Vec<Value>, Strin
             &billing.terms,
             p.vendor.created(vm)?,
         ) {
-            failing.push(json!(p.vendor.payment_id(row)?.to_ascii_lowercase()));
+            failing.push(json!(p.vendor.canonical_payment_id(row)?));
         }
     }
     failing.sort_by_key(Value::to_string);
     Ok(failing)
 }
-fn initial_history(p: &Purchase, value: &Value) -> Result<Vec<Value>, String> {
-    let rows = array(value)?;
-    if rows.len() >= PAYMENT_HISTORY_LIMIT {
-        return Err("Payment history incomplete; Refresh without issuing another invoice.".into());
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    for row in rows {
-        if !ids.insert(p.vendor.payment_id(row)?.to_ascii_lowercase()) {
-            return Err(REFUSED.into());
-        }
-    }
-    // Keep conflicting machine ids as evidence; suitability decides whether a row is usable.
-    Ok(rows.clone())
-}
-
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const NANOS_PER_MILLI: u64 = 1_000_000;
 
-fn payment_timestamp(payment: &Value, field: &str) -> Result<u64, String> {
-    let timestamp = protocol::text(payment, field, 40)?;
-    let seconds = protocol::timestamp(timestamp)?;
-    let fraction = timestamp
-        .split_once('.')
-        .map_or("", |(_, fraction)| fraction.trim_end_matches('Z'));
-    let nanos = format!("{fraction:0<9}")
-        .parse::<u64>()
-        .map_err(|_| REFUSED)?;
-    Ok(seconds * NANOS_PER_SECOND + nanos)
-}
-
-fn recovered_payment_deadline(payment: &Value, bolt11_expires: u64) -> Result<u64, String> {
-    Ok(payment_timestamp(payment, "expires")?.min(bolt11_expires.saturating_mul(NANOS_PER_SECOND)))
+fn recovered_payment_deadline(
+    vendor: Vendor,
+    payment: &Value,
+    bolt11_expires: u64,
+) -> Result<u64, String> {
+    Ok(vendor
+        .payment_times(payment)?
+        .expires_ns
+        .min(bolt11_expires.saturating_mul(NANOS_PER_SECOND)))
 }
 
 fn approved_wallet_max(terms: &BillingTerms) -> u64 {
@@ -468,7 +442,7 @@ fn known_invoice_ids(p: &Purchase) -> Result<BTreeSet<String>, String> {
         known.extend(recovery.observed_ids.iter().cloned());
     }
     if let Some(payment) = &p.payment {
-        known.insert(p.vendor.payment_id(payment)?.to_ascii_lowercase());
+        known.insert(p.vendor.canonical_payment_id(payment)?);
     }
     Ok(known)
 }
@@ -524,7 +498,7 @@ fn expire_unshown_recovered_payment(
     let payment = p.payment.as_ref().ok_or(REFUSED)?;
     let recovery = p.invoice_recovery.as_mut().ok_or(REFUSED)?;
     let invoice = p.vendor.lightning_invoice_terms(payment).ok_or(REFUSED)?;
-    let deadline = recovered_payment_deadline(payment, invoice.expires)?;
+    let deadline = recovered_payment_deadline(p.vendor, payment, invoice.expires)?;
     if p.paid_at.is_some()
         || p.vendor.paid(payment)
         || p.target.is_some()
@@ -532,7 +506,7 @@ fn expire_unshown_recovered_payment(
     {
         return Err(REFUSED.into());
     }
-    let id = p.vendor.payment_id(payment)?.to_ascii_lowercase();
+    let id = p.vendor.canonical_payment_id(payment)?;
     if !expired_ids.contains(&id)
         || !expired_ids.is_subset(&recovery.observed_ids)
         || recovery.expired_unshown_ids.contains(&id)
@@ -552,8 +526,7 @@ fn recovered_payment_changed(
     detail: &Value,
 ) -> Result<bool, String> {
     Ok(vendor.payment_changed(history, detail)
-        || payment_timestamp(history, "created")? != payment_timestamp(detail, "created")?
-        || payment_timestamp(history, "expires")? != payment_timestamp(detail, "expires")?)
+        || vendor.payment_times(history)? != vendor.payment_times(detail)?)
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1374,7 +1347,13 @@ impl<S: Storage> Store<S> {
         if p.invoice_recovery_block.is_some() {
             view["invoice_recovery_blocked"] = json!(true);
         }
-        view["candidates"] = json!(self.procurement_recovery.candidates.iter().map(|vm| json!({"id":vm["id"],"created":vm["created"],"addresses":vm["ip_assignments"]})).collect::<Vec<_>>());
+        view["candidates"] = json!(
+            self.procurement_recovery
+                .candidates
+                .iter()
+                .map(|vm| p.vendor.candidate_summary(vm))
+                .collect::<Vec<_>>()
+        );
         view["stop"] = json!(self.procurement_recovery.stop.as_ref().map(|stop| json!({"stage":stop.stage,"checked_at":stop.checked_at,"read_status":stop.read_status,"failing_ids":stop.failing_ids,"message":stop_prompt(p, stop, self.provider_account_entered())})));
         if let (Some(payment), Some(recovery)) = (payment, &p.invoice_recovery) {
             view["payment_notice"] = json!(if recovery.observed_ids.len() == 2 {
@@ -1385,7 +1364,9 @@ impl<S: Storage> Store<S> {
             let deadline = p
                 .vendor
                 .lightning_invoice_terms(payment)
-                .and_then(|invoice| recovered_payment_deadline(payment, invoice.expires).ok());
+                .and_then(|invoice| {
+                    recovered_payment_deadline(p.vendor, payment, invoice.expires).ok()
+                });
             view["recovered_invoice_deadline_ms"] =
                 json!(deadline.map_or(0, |nanos| nanos.div_ceil(NANOS_PER_MILLI)));
         }
@@ -1430,8 +1411,7 @@ impl<S: Storage> Store<S> {
         self.procurement_vendor().catalogue_shape(&catalogue)?;
         let honours_order_id = self.procurement_vendor().honours_order_id(&catalogue);
         // Without an offer there is nothing to choose a system for, and its list may fail.
-        let offered = |list: &Value| list.as_array().is_some_and(|list| !list.is_empty());
-        let images = if offered(&catalogue["templates"]) || offered(&catalogue["custom_template"]) {
+        let images = if self.procurement_vendor().catalogue_has_offers(&catalogue) {
             self.provider_read(api, self.procurement_vendor().images())
                 .await?
         } else {
@@ -1867,9 +1847,9 @@ impl<S: Storage> Store<S> {
                     closed
                         .payment
                         .as_ref()
-                        .and_then(|old| p.vendor.payment_id(old).ok())
-                        .zip(p.vendor.payment_id(payment).ok())
-                        .is_some_and(|(old, new)| old.eq_ignore_ascii_case(new))
+                        .and_then(|old| p.vendor.canonical_payment_id(old).ok())
+                        .zip(p.vendor.canonical_payment_id(payment).ok())
+                        .is_some_and(|(old, new)| old == new)
                 }),
             _ => false,
         };
@@ -1989,7 +1969,7 @@ impl<S: Storage> Store<S> {
                         }
                         let vm = p.vm.as_ref().ok_or(REFUSED)?;
                         p.vendor.id(vm)?;
-                        let history = initial_history(&p, &json!(stop.history))?;
+                        let history = p.vendor.initial_history(&json!(stop.history))?;
                         let failing = failing_payments(&p, &history)?;
                         if failing.is_empty() || failing != stop.failing_ids {
                             return Err(REFUSED.into());
@@ -2213,7 +2193,7 @@ impl<S: Storage> Store<S> {
                     return Err(REFUSED.into());
                 }
                 if matches!(record, Record::AssociatedWithSpares { .. }) {
-                    if !unpaid_machine(vm)
+                    if !p.vendor.machine_evidence(vm).unpaid
                         || spare_ids.is_empty()
                         || p.duplicate_orders.len() + spare_ids.len() > MAX_RECOVERY_MACHINES
                         || spare_ids.windows(2).any(|ids| ids[0] >= ids[1])
@@ -2314,7 +2294,7 @@ impl<S: Storage> Store<S> {
                         ..
                     } => {
                         let invoice = p.vendor.lightning_invoice_terms(payment).ok_or(REFUSED)?;
-                        let payment_id = p.vendor.payment_id(payment)?.to_ascii_lowercase();
+                        let payment_id = p.vendor.canonical_payment_id(payment)?;
                         let recovery = invoice_recovery_evidence(
                             &p,
                             observed_ids,
@@ -2828,10 +2808,7 @@ impl<S: Storage> Store<S> {
         self.provider_response(api, vendor.invoice_history(vm))
             .await
             .is_ok_and(|(status, result)| {
-                (200..300).contains(&status)
-                    && vendor
-                        .parse_history(&result, vm)
-                        .is_ok_and(|history| history.is_empty())
+                (200..300).contains(&status) && result.as_array().is_some_and(Vec::is_empty)
             })
     }
     async fn recovery_inventory(&mut self, api: &mut impl Api) -> Result<(u16, Value), String> {
@@ -2866,9 +2843,10 @@ impl<S: Storage> Store<S> {
             .ok_or(REFUSED)?
             .iter()
             .filter(|vm| {
-                let vm_id = p.vendor.id(vm).ok();
-                !(chosen.is_some() && chosen == vm_id)
-                    && (p.vendor.uses_key(vm, &key) || vm_id.is_some_and(|id| known.contains(&id)))
+                let reading = p.vendor.machine_evidence(vm);
+                !(chosen.is_some() && chosen == reading.id)
+                    && (reading.ssh_key.as_ref() == Some(&key)
+                        || reading.id.is_some_and(|id| known.contains(&id)))
                     && !intent.before.iter().any(|old| p.vendor.same_vm_id(old, vm))
             })
             .collect();
@@ -2942,7 +2920,7 @@ impl<S: Storage> Store<S> {
         };
         for &vm in &rows {
             let vm_id = p.vendor.id(vm)?;
-            if !row_matches(vm, &vm_id) || !unpaid_machine(vm) {
+            if !row_matches(vm, &vm_id) || !p.vendor.machine_evidence(vm).unpaid {
                 result.failing.push(vm_id);
                 continue;
             }
@@ -2957,7 +2935,7 @@ impl<S: Storage> Store<S> {
                 };
                 if !order_matches(&p, &detail, &key)
                     || !p.vendor.same_vm_identity(vm, &detail)
-                    || !unpaid_machine(&detail)
+                    || !p.vendor.machine_evidence(&detail).unpaid
                 {
                     result.failing.push(vm_id);
                     continue;
@@ -2990,7 +2968,7 @@ impl<S: Storage> Store<S> {
                         let latest = current[index];
                         !p.vendor.same_vm_identity(vm, latest)
                             || !row_matches(latest, vm_id)
-                            || !unpaid_machine(latest)
+                            || !p.vendor.machine_evidence(latest).unpaid
                     })
                 {
                     result.failing.push(vm_id.clone());
@@ -3194,7 +3172,7 @@ impl<S: Storage> Store<S> {
                 }
                 self.check_invoice_recovery_history(&vm, &value, api.now_millis())
                     .await?;
-                let history = initial_history(&p, &value)?;
+                let history = p.vendor.initial_history(&value)?;
                 self.offer_payment_stop(history, status, checked_at)?;
             }
             StopStage::UnpaidOrder => {
@@ -3283,7 +3261,10 @@ impl<S: Storage> Store<S> {
         }
         self.check_invoice_recovery_history(&vm_id, &value, history_received_at_ms)
             .await?;
-        let history = initial_history(&p, &value).map_err(|_| INVOICE_HISTORY_INCOMPLETE)?;
+        let history = p
+            .vendor
+            .initial_history(&value)
+            .map_err(|_| INVOICE_HISTORY_INCOMPLETE)?;
         if !history.is_empty() {
             if p.invoice.is_none() && history.len() != 1 {
                 return Err("The provider shows more than one invoice for this machine. This purchase is paused.".into());
@@ -3297,7 +3278,7 @@ impl<S: Storage> Store<S> {
             if p.invoice.is_some() {
                 let present = history
                     .iter()
-                    .map(|row| Ok(p.vendor.payment_id(row)?.to_ascii_lowercase()))
+                    .map(|row| Ok(p.vendor.canonical_payment_id(row)?))
                     .collect::<Result<BTreeSet<_>, String>>()?;
                 if saved.invoice_history_ids.iter().any(|id| {
                     !present.contains(id)
@@ -3345,8 +3326,8 @@ impl<S: Storage> Store<S> {
                     return Err(INVOICE_TERMS_UNVERIFIED.into());
                 }
                 wallet_amount = Some(lightning.amount_millisats);
-                let expires = recovered_payment_deadline(row, lightning.expires)?;
-                let payment_id = p.vendor.payment_id(row)?.to_ascii_lowercase();
+                let expires = recovered_payment_deadline(p.vendor, row, lightning.expires)?;
+                let payment_id = p.vendor.canonical_payment_id(row)?;
                 observed_ids.insert(payment_id.clone());
                 if now_millis >= expires.div_ceil(NANOS_PER_MILLI) {
                     expired_ids.insert(payment_id);
@@ -3356,7 +3337,7 @@ impl<S: Storage> Store<S> {
                     continue;
                 }
                 ranked.push((
-                    (payment_timestamp(row, "created")?, payment_id),
+                    (p.vendor.payment_times(row)?.created_ns, payment_id),
                     row,
                     expires,
                 ));
@@ -3449,16 +3430,19 @@ impl<S: Storage> Store<S> {
             )
             .await?;
             let latest = latest.map_err(|_| INVOICE_TERMS_UNVERIFIED)?;
-            let latest = initial_history(&p, &latest).map_err(|_| INVOICE_TERMS_UNVERIFIED)?;
+            let latest = p
+                .vendor
+                .initial_history(&latest)
+                .map_err(|_| INVOICE_TERMS_UNVERIFIED)?;
             if !history_ok || latest.len() != history.len() {
                 return Err(INVOICE_TERMS_UNVERIFIED.into());
             }
             let earlier = history
                 .iter()
-                .map(|row| Ok((p.vendor.payment_id(row)?.to_ascii_lowercase(), row)))
+                .map(|row| Ok((p.vendor.canonical_payment_id(row)?, row)))
                 .collect::<Result<BTreeMap<_, _>, String>>()?;
             for row in &latest {
-                let id = p.vendor.payment_id(row)?.to_ascii_lowercase();
+                let id = p.vendor.canonical_payment_id(row)?;
                 let previous = earlier.get(&id).ok_or(INVOICE_TERMS_UNVERIFIED)?;
                 if !p.vendor.suitable_payment(row, &vm_id, terms, created)
                     || recovered_payment_changed(p.vendor, previous, row)?
@@ -3571,29 +3555,25 @@ impl<S: Storage> Store<S> {
         if let Some(block) = p.invoice_recovery_block {
             return Err(block.message().into());
         }
-        let Some(rows) = value.as_array() else {
+        let Some(inventory) = p.vendor.payment_inventory(value, vm_id) else {
             return Ok(());
         };
-        if rows
-            .iter()
-            .any(|row| p.vendor.paid(row) && p.vendor.is_machine_payment(row, vm_id))
-        {
+        if inventory.paid_for_machine {
             return self
                 .block_invoice_recovery(InvoiceRecoveryBlock::AlreadyPaid)
                 .await;
         }
-        if rows.len() >= PAYMENT_HISTORY_LIMIT {
+        if inventory.truncated {
             return self
                 .block_invoice_recovery(InvoiceRecoveryBlock::HistoryLimit)
                 .await;
         }
-        let current = rows
-            .iter()
-            .filter_map(|row| p.vendor.payment_id(row).ok())
-            .map(str::to_ascii_lowercase)
-            .collect::<BTreeSet<_>>();
         let known = known_invoice_ids(p)?;
-        let new_ids = current.difference(&known).cloned().collect::<BTreeSet<_>>();
+        let new_ids = inventory
+            .ids
+            .difference(&known)
+            .cloned()
+            .collect::<BTreeSet<_>>();
         if known.len() + new_ids.len() >= PAYMENT_HISTORY_LIMIT {
             return self
                 .block_invoice_recovery(InvoiceRecoveryBlock::HistoryLimit)
@@ -3906,7 +3886,7 @@ impl<S: Storage> Store<S> {
                 let lightning = p.vendor.lightning_invoice_terms(&updated).ok_or(REFUSED)?;
                 if recovered_payment_expired(
                     api,
-                    recovered_payment_deadline(&updated, lightning.expires)?,
+                    recovered_payment_deadline(p.vendor, &updated, lightning.expires)?,
                 ) {
                     return Err(
                         "This invoice has expired. Press “Check now” if you already paid.".into(),

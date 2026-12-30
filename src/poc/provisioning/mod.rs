@@ -7,6 +7,7 @@ use serde_json::Value;
 use serde_json::json;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use zeroize::Zeroizing;
 
 pub(crate) use lnvps::{KEY_WAIT, PublishedKeys};
@@ -153,6 +154,24 @@ impl Account {
     }
 }
 
+pub(crate) struct MachineEvidence {
+    pub id: Option<ProviderId>,
+    pub ssh_key: Option<ProviderId>,
+    pub unpaid: bool,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct PaymentTimes {
+    pub created_ns: u64,
+    pub expires_ns: u64,
+}
+
+pub(crate) struct PaymentInventory {
+    pub ids: BTreeSet<String>,
+    pub paid_for_machine: bool,
+    pub truncated: bool,
+}
+
 pub(crate) struct VendorRequest {
     pub method: &'static str,
     pub path: String,
@@ -247,8 +266,27 @@ impl Vendor {
         }
         Ok(ids)
     }
-    pub(crate) fn uses_key(self, vm: &Value, key: &ProviderId) -> bool {
-        providers!(dispatch_provider self, provider => provider::uses_key(vm, key))
+    pub(crate) fn machine_evidence(self, value: &Value) -> MachineEvidence {
+        providers!(dispatch_provider self, provider => provider::machine_evidence(value))
+    }
+    pub(crate) fn candidate_summary(self, value: &Value) -> Value {
+        providers!(dispatch_provider self, provider => provider::candidate_summary(value))
+    }
+    pub(crate) fn payment_times(self, value: &Value) -> Result<PaymentTimes, String> {
+        providers!(dispatch_provider self, provider => provider::payment_times(value))
+    }
+    pub(crate) fn canonical_payment_id(self, value: &Value) -> Result<String, String> {
+        providers!(dispatch_provider self, provider => provider::canonical_payment_id(value))
+    }
+    pub(crate) fn payment_inventory(
+        self,
+        value: &Value,
+        vm: &ProviderId,
+    ) -> Option<PaymentInventory> {
+        providers!(dispatch_provider self, provider => provider::payment_inventory(value, vm))
+    }
+    pub(crate) fn initial_history(self, value: &Value) -> Result<Vec<Value>, String> {
+        providers!(dispatch_provider self, provider => provider::initial_history(value))
     }
     pub(crate) fn is_machine_payment(self, payment: &Value, vm: &ProviderId) -> bool {
         providers!(dispatch_provider self, provider => provider::is_machine_payment(payment, vm))
@@ -423,6 +461,9 @@ impl Vendor {
     pub(crate) fn closed_message(self, vm: &Value, payment: Option<&Value>) -> String {
         providers!(dispatch_provider self, provider => provider::closed_message(vm, payment))
     }
+    pub(crate) fn catalogue_has_offers(self, catalogue: &Value) -> bool {
+        providers!(dispatch_provider self, provider => provider::catalogue_has_offers(catalogue))
+    }
     pub(crate) fn catalogue_shape(self, catalogue: &Value) -> Result<(), String> {
         providers!(dispatch_provider self, provider => provider::catalogue_shape(catalogue))
     }
@@ -448,13 +489,6 @@ impl Vendor {
     }
     pub(crate) fn validate_registered(self, key: &Value) -> Result<(), String> {
         providers!(dispatch_provider self, provider => provider::validate_registered(key))
-    }
-    pub(crate) fn parse_history(
-        self,
-        result: &Value,
-        vm: &ProviderId,
-    ) -> Result<Vec<Value>, String> {
-        providers!(dispatch_provider self, provider => provider::parse_history(result, vm))
     }
     pub(crate) fn payment_changed(self, old: &Value, payment: &Value) -> bool {
         providers!(dispatch_provider self, provider => provider::payment_changed(old, payment))
