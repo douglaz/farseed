@@ -231,6 +231,10 @@ impl<S: Storage> Store<S> {
         {
             self.provisiond_latest_deposits
                 .insert(intent.origin.clone(), intent.key.clone());
+            self.provisiond_scoped_deposits.insert(
+                (intent.origin.clone(), intent.tenant.clone()),
+                intent.key.clone(),
+            );
         }
         if matches!(record, Record::Refused { .. })
             && attempt.intent.mutation == provisiond::Mutation::Delete
@@ -455,7 +459,15 @@ pub(crate) const RECOVERY_REJECTED: &str = "recovery_rejected";
 
 impl<S: Storage> Store<S> {
     fn check_balance_account(&self, account: &BalanceAccount) -> Result<(), String> {
-        if provider_origin(&account.origin).as_ref() != Ok(&account.origin)
+        let origin = &account.origin;
+        let mint = self.provisiond_mints.get(origin);
+        let current = self.balance_account(origin);
+        let prior = self
+            .balance_accounts
+            .iter()
+            .rev()
+            .find(|prior| prior.origin == *origin && prior.scope == account.scope);
+        if provider_origin(origin).as_ref() != Ok(origin)
             || !provisiond::safe_id(&account.scope)
             || account
                 .tenant
@@ -463,28 +475,26 @@ impl<S: Storage> Store<S> {
                 .is_some_and(|id| !provisiond::safe_id(id))
             || !valid_binding(&account.recovery_binding)
             || provisiond::SpendingToken::parse(account.spending_token.text()).is_none()
-            || self
-                .provisiond_mints
-                .get(&account.origin)
-                .is_some_and(|mint| {
-                    mint.already_replaced || mint.binding != account.recovery_binding
-                })
-            || self.balance_account(&account.origin).is_some_and(|prior| {
-                if prior.scope != account.scope {
-                    !self.is_closed(prior)
-                        || account.generation != 0
-                        || self
-                            .balance_accounts
-                            .iter()
-                            .any(|old| old.origin == account.origin && old.scope == account.scope)
-                } else {
-                    prior.tenant != account.tenant
-                        || prior.recovery_binding != account.recovery_binding
-                        || prior.recovery_saved != account.recovery_saved
-                        || prior.generation >= account.generation
-                }
+            || mint.is_some_and(|mint| {
+                mint.already_replaced || mint.binding != account.recovery_binding
             })
         {
+            return Err(REFUSED.into());
+        }
+        let valid = match prior {
+            Some(prior) => {
+                prior.tenant == account.tenant
+                    && prior.recovery_binding == account.recovery_binding
+                    && prior.recovery_saved == account.recovery_saved
+                    && prior.generation < account.generation
+                    && (mint.is_some()
+                        || current.is_some_and(|current| current.scope == account.scope))
+            }
+            None => {
+                current.is_none_or(|current| self.is_closed(current) && account.generation == 0)
+            }
+        };
+        if !valid {
             return Err(REFUSED.into());
         }
         Ok(())
@@ -518,6 +528,22 @@ impl<S: Storage> Store<S> {
             .iter()
             .rev()
             .find(|account| account.origin == origin)
+    }
+
+    fn retained_recovery(&self, origin: &str, binding: &str) -> Option<&BalanceAccount> {
+        self.balance_accounts
+            .iter()
+            .rev()
+            .find(|account| account.origin == origin && account.recovery_binding == binding)
+    }
+
+    fn admits_recovery(&self, origin: &str, binding: &str) -> bool {
+        self.balance_account(origin).is_none() || self.retained_recovery(origin, binding).is_some()
+    }
+
+    fn latest_deposit(&self, account: &BalanceAccount) -> Option<&String> {
+        self.provisiond_scoped_deposits
+            .get(&(account.origin.clone(), account.scope.clone()))
     }
 
     fn is_closed(&self, account: &BalanceAccount) -> bool {
@@ -633,9 +659,7 @@ impl<S: Storage> Store<S> {
         if provider_origin(&mint.origin).as_ref() != Ok(&mint.origin)
             || !valid_binding(&mint.binding)
             || !provisioning::valid_order_id(&mint.key)
-            || self
-                .balance_account(&mint.origin)
-                .is_some_and(|account| account.recovery_binding != mint.binding)
+            || !self.admits_recovery(&mint.origin, &mint.binding)
         {
             return Err(REFUSED.into());
         }
@@ -811,9 +835,7 @@ impl<S: Storage> Store<S> {
         let origin = provider_origin(origin)?;
         let recovery = provisiond::RecoveryToken::parse(recovery).ok_or(RECOVERY_REJECTED)?;
         let binding = recovery_binding(recovery.text());
-        if self
-            .balance_account(&origin)
-            .is_some_and(|account| account.recovery_binding != binding)
+        if !self.admits_recovery(&origin, &binding)
             || self
                 .provisiond_mints
                 .get(&origin)
@@ -871,7 +893,9 @@ impl<S: Storage> Store<S> {
             }
             mint.rejected = true;
             self.save_mint(mint).await?;
-            if let Some(account) = self.balance_account(&origin) {
+            if let Some(account) = self.balance_account(&origin)
+                && account.recovery_binding == binding
+            {
                 let view = self
                     .provisiond_credential_rejected(&origin, &account.scope.clone())
                     .await?;
@@ -884,11 +908,15 @@ impl<S: Storage> Store<S> {
         let restored: Restored = secret_reply(&reply).ok_or(REFUSED)?;
         let spending_token =
             provisiond::SpendingToken::parse(&restored.spending_token.0).ok_or(REFUSED)?;
-        let (scope, tenant) = self
-            .balance_account(&origin)
-            .map_or((mint.key, None), |account| {
-                (account.scope.clone(), account.tenant.clone())
-            });
+        let (scope, tenant, recovery_saved) =
+            self.retained_recovery(&origin, &binding)
+                .map_or((mint.key, None, false), |account| {
+                    (
+                        account.scope.clone(),
+                        account.tenant.clone(),
+                        account.recovery_saved,
+                    )
+                });
         self.save_balance_account(BalanceAccount {
             origin: origin.clone(),
             scope,
@@ -896,9 +924,7 @@ impl<S: Storage> Store<S> {
             spending_token,
             generation: restored.credential_generation,
             recovery_binding: binding,
-            recovery_saved: self
-                .balance_account(&origin)
-                .is_some_and(|prior| prior.recovery_saved),
+            recovery_saved,
         })
         .await?;
         Ok(json!({"restored":true}))
@@ -947,7 +973,7 @@ impl<S: Storage> Store<S> {
         }
         let account = self.spending_account(origin)?;
         if let Read::Deposit { id } = read {
-            let recorded = self.provisiond_latest_deposits.get(origin).and_then(|key| {
+            let recorded = self.latest_deposit(account).and_then(|key| {
                 let attempt = self.provisiond_attempts.get(key)?;
                 let deposit = attempt.accepted.as_ref()?;
                 (account.recovery_saved
@@ -998,7 +1024,7 @@ impl<S: Storage> Store<S> {
         let latest = account.and_then(|account| {
             let attempt = self
                 .provisiond_attempts
-                .get(self.provisiond_latest_deposits.get(origin)?)?;
+                .get(self.latest_deposit(account)?)?;
             (attempt.intent.tenant == account.scope).then_some(attempt)
         });
         let invoice = latest
@@ -1038,8 +1064,7 @@ impl<S: Storage> Store<S> {
             return Ok(Some(self.closed_view(account)));
         }
         let Some(prior) = self
-            .provisiond_latest_deposits
-            .get(origin)
+            .latest_deposit(account)
             .and_then(|key| self.provisiond_attempts.get(key))
             .filter(|attempt| attempt.intent.tenant == account.scope)
         else {
@@ -1154,13 +1179,11 @@ impl<S: Storage> Store<S> {
             )? == intent
             && safe_view(self, &deposit)
         {
-            let current = self
-                .balance_account(origin)
-                .is_some_and(|a| a.scope == intent.tenant && !self.is_closed(a))
-                && self
-                    .provisiond_latest_deposits
-                    .get(origin)
-                    .is_some_and(|latest| latest == key);
+            let current = self.balance_account(origin).is_some_and(|a| {
+                a.scope == intent.tenant
+                    && !self.is_closed(a)
+                    && self.latest_deposit(a).is_some_and(|latest| latest == key)
+            });
             if !current {
                 deposit["lightning"]["invoice"] = Value::Null;
             }

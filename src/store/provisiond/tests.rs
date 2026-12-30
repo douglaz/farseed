@@ -1278,10 +1278,27 @@ fn provisiond_rejected_restore_allows_explicit_reenrolment_of_a_closed_balance()
         block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation", true)).unwrap();
     pending.show_recovery().unwrap();
     block_on(store.provisiond_confirm(pending)).unwrap();
-    let store = reopen(&store);
+    let mut store = reopen(&store);
     assert_eq!(store.balance_account(ORIGIN).unwrap().scope, new);
     assert_eq!(store.balance_accounts.len(), 2);
     assert_eq!(store.provisiond_status(ORIGIN)["closed"], false);
+    for (recovery, scope, generation) in [('b', TENANT, 1), ('d', new, 1), ('b', TENANT, 2)] {
+        api.reply(
+            200,
+            json!({"spending_token":format!("pvd_s_{}", "e".repeat(64)),
+            "credential_generation":generation}),
+        );
+        let code = format!("pvd_r_{}", recovery.to_string().repeat(64));
+        assert_eq!(
+            block_on(store.provisiond_restore(&mut api, ORIGIN, &code)).unwrap()["restored"],
+            true
+        );
+        store = reopen(&store);
+        let account = store.balance_account(ORIGIN).unwrap();
+        assert_eq!(account.scope, scope);
+        assert_eq!(account.generation, generation);
+        assert!(account.recovery_saved);
+    }
 }
 
 #[test]

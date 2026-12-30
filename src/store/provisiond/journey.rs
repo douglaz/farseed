@@ -268,7 +268,10 @@ impl<S: Storage> Store<S> {
                     .map_err(|e| e.to_string())?,
             },
             profile: profile.into(),
-            prior_deposit: self.provisiond_latest_deposits.get(origin).cloned(),
+            prior_deposit: self
+                .balance_account(origin)
+                .and_then(|account| self.latest_deposit(account))
+                .cloned(),
             create_key: provisioning::new_order_id()?,
             activation_minimum_sats,
         };
@@ -311,7 +314,11 @@ impl<S: Storage> Store<S> {
             .balance_account(&plan.origin)
             .is_none_or(|account| account.scope != plan.account)
             || self.provisiond_attempts.contains_key(&plan.create_key)
-            || plan.prior_deposit != self.provisiond_latest_deposits.get(&plan.origin).cloned()
+            || (plan.prior_deposit.as_ref()
+                != self
+                    .balance_account(&plan.origin)
+                    .and_then(|account| self.latest_deposit(account))
+                && plan.prior_deposit.as_ref() != self.provisiond_latest_deposits.get(&plan.origin))
         {
             return Err(REFUSED.into());
         }
@@ -836,7 +843,9 @@ impl<S: Storage> Store<S> {
             Ok(gap) => gap,
             Err(view) => return Ok(Some(view)),
         };
-        let latest = self.provisiond_latest_deposits.get(origin);
+        let latest = self
+            .balance_account(origin)
+            .and_then(|account| self.latest_deposit(account));
         let initial = latest == plan.prior_deposit.as_ref();
         let had_invoice = latest
             .and_then(|key| self.provisiond_attempts.get(key))
