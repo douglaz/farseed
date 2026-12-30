@@ -1291,6 +1291,9 @@ async fn read_account(
             return Ok(json!({"phase":"not_activated","activation_minimum_sats":
                 provisiond::number(&body["error"]["details"]["activation_minimum_sats"])}));
         }
+        404 if matches!(read, Read::Machine { .. }) && body["error"]["kind"] == "not_found" => {
+            return Ok(json!({"phase":"unknown"}));
+        }
         404 | 410
             if matches!(read, Read::Operation { .. })
                 && matches!(

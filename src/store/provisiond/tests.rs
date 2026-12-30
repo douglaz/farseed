@@ -382,6 +382,51 @@ fn provisiond_purchase_replaces_a_lost_deposit_after_reload_and_keeps_its_late_a
 }
 
 #[test]
+fn provisiond_lifecycle_reads_the_vendor_grace_and_balance() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.operation_status = Some("queued");
+    let view = block_on(store.provisiond_advance(
+        &mut api,
+        &mut IntroductionStub,
+        ORIGIN,
+        false,
+        false,
+        1000,
+    ))
+    .unwrap();
+    assert_eq!(view["accepted"]["machine_id"], MACHINE);
+
+    let mut store = reopen(&store);
+    api.reply(
+        200,
+        json!({"id":MACHINE, "provider_account":"lab", "region":"reg",
+        "state":"stopped","grace":{"ends_at":"2027-01-02T13:22:53Z"},
+        "traffic":{"used_bytes":688,"limit_bytes":1267}}),
+    );
+    balance(&mut api, 525);
+    let view =
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2000)).unwrap();
+    assert_eq!(view["phase"], "stopped");
+    assert_eq!(view["machine"]["grace"]["ends_at"], "2027-01-02T13:22:53Z");
+    assert_eq!(view["machine"]["traffic"]["used_bytes"], 688);
+    assert_eq!(view["balance"]["available_sats"], 525);
+    assert_eq!(view["machine_read_at_ms"], 2000);
+    assert_eq!(view["balance_read_at_ms"], 2000);
+    assert!(
+        api.requests
+            .iter()
+            .rev()
+            .take(2)
+            .all(|request| request.1.is_none())
+    );
+}
+
+#[test]
 fn provisiond_sold_out_retries_a_refusal_and_reapproves_an_accepted_failure() {
     let mut store = ready();
     account(&mut store);

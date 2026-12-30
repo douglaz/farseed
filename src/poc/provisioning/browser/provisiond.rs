@@ -44,6 +44,9 @@ enum Action {
         recovery: crate::poc::credit::SecretText,
     },
     Status,
+    MachineStatus {
+        machine: String,
+    },
     Read {
         request: Read,
         enrollment_id: Option<String>,
@@ -351,6 +354,11 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
                 }
             });
             status
+        }
+        Action::MachineStatus { machine } => {
+            store
+                .provisiond_machine_status(&mut api, &origin, &machine, js_sys::Date::now() as u64)
+                .await?
         }
         Action::Read {
             request,

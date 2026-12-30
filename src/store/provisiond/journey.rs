@@ -72,6 +72,7 @@ pub(in crate::store) struct Purchase {
     plan: Plan,
     failed: Option<Value>,
     endpoint: Option<TargetRecord>,
+    vendor_machine: Option<String>,
     approved_at: u64,
     absent_at_ms: Option<u64>,
     disposed: bool,
@@ -392,6 +393,7 @@ impl<S: Storage> Store<S> {
                     plan: *plan.clone(),
                     failed: None,
                     endpoint: None,
+                    vendor_machine: None,
                     approved_at: number,
                     absent_at_ms: None,
                     disposed: false,
@@ -518,6 +520,7 @@ impl<S: Storage> Store<S> {
                     return Err(REFUSED.into());
                 }
                 p.endpoint = Some(endpoint.as_ref().clone());
+                p.vendor_machine = Some(machine.clone());
                 p
             }
         })
@@ -920,6 +923,65 @@ impl<S: Storage> Store<S> {
         })
         .await?;
         Ok(json!({"phase":"first_contact","endpoint":endpoint}))
+    }
+
+    pub(crate) async fn provisiond_machine_status(
+        &mut self,
+        api: &mut impl Transport,
+        origin: &str,
+        entry: &str,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        let purchase = self.purchase_for(origin)?.clone();
+        let account = self.spending_account(origin)?;
+        if purchase.plan.approval.machine != entry || purchase.plan.account != account.scope {
+            return Err(REFUSED.into());
+        }
+        let machine_id = purchase
+            .vendor_machine
+            .as_deref()
+            .or_else(|| {
+                purchase
+                    .late_machine
+                    .as_ref()
+                    .and_then(|row| provisiond::id(&row["id"]))
+            })
+            .or_else(|| {
+                self.accepted_create(&purchase.plan)
+                    .and_then(|op| provisiond::id(&op["machine_id"]))
+            })
+            .map(str::to_owned);
+        let machine_read_at = machine_id.is_some();
+        let machine = if let Some(id) = machine_id {
+            self.provisiond_read_at(api, origin, Read::Machine { id }, now_ms)
+                .await?
+        } else {
+            Value::Null
+        };
+        if (!machine["provider_account"].is_null()
+            && machine["provider_account"] != purchase.plan.approval.offer["provider_account"])
+            || (!machine["region"].is_null() && machine["region"] != purchase.plan.approval.region)
+        {
+            return Err(REFUSED.into());
+        }
+        let machine_read_at = machine_read_at.then(|| observed_now(now_ms));
+        let balance = self
+            .provisiond_read_at(api, origin, Read::Balance, now_ms)
+            .await?;
+        let phase = match machine["state"].as_str() {
+            Some("deleted") => "gone",
+            Some("cancellation_scheduled") => "deletion_accepted",
+            Some(state @ ("running" | "stopped" | "creating" | "failed")) => state,
+            _ => machine["phase"].as_str().unwrap_or("unknown"),
+        };
+        let reads = [&machine, &balance];
+        let suspended = reads.iter().any(|read| read["refused"] == "suspended");
+        let halted = reads.iter().find_map(|read| read["refused"].get("halted"));
+        Ok(
+            json!({"phase":phase,"machine":machine,"machine_read_at_ms":machine_read_at,
+            "balance":balance,"balance_read_at_ms":observed_now(now_ms),
+            "account_suspended":suspended.then_some(true),"provider_halted":halted}),
+        )
     }
 
     pub(in crate::store) fn check_provisiond_endpoint(

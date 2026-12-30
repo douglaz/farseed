@@ -468,52 +468,57 @@ pub(crate) fn machine_view(value: &Value, expected: &str, allow_unknown: bool) -
     if id(&value["id"])? != expected {
         return None;
     }
-    let state = match value["state"].as_str()? {
-        s @ ("running"
-        | "stopped"
-        | "creating"
-        | "cancellation_scheduled"
-        | "deleted"
-        | "failed"
-        | "unknown") => s,
+    let state = match value["state"].as_str() {
+        Some(
+            s @ ("running"
+            | "stopped"
+            | "creating"
+            | "cancellation_scheduled"
+            | "deleted"
+            | "failed"),
+        ) => s,
         _ if allow_unknown => "unknown",
         _ => return None,
     };
-    let grace = optional(&value["grace"], |v| time(&v["ends_at"]))?;
-    if grace.is_some() && state != "stopped" {
+    let provider = value["provider_account"].as_str().filter(|v| label(v));
+    let region = value["region"].as_str().filter(|v| label(v));
+    let committed = number(&value["committed_sats"]);
+    if !allow_unknown && (provider.is_none() || region.is_none() || committed.is_none()) {
         return None;
     }
+    let grace = if matches!(state, "stopped" | "unknown") {
+        time(&value["grace"]["ends_at"]).map(|end| json!({"ends_at":end}))
+    } else {
+        None
+    };
     let reason = match value["end_reason"].as_str() {
         Some(r @ ("customer" | "runway_over" | "rate_outage" | "traffic_limit" | "other")) => {
             Some(r)
         }
-        Some(_) => Some("unknown"),
-        None if value["end_reason"].is_null() => None,
-        None => return None,
+        _ if value.get("end_reason") == Some(&Value::Null) => None,
+        _ => Some("unknown"),
     };
-    let addresses = value["public_ips"].as_array()?;
-    if addresses.len() > 16 {
-        return None;
-    }
-    let mut ips = Vec::new();
-    for addr in addresses {
-        let ip: std::net::IpAddr = addr.as_str()?.parse().ok()?;
-        if !ip.is_unspecified() && !ip.is_multicast() {
-            ips.push(ip.to_string());
-        }
-    }
-    let traffic = optional(&value["traffic"], |v| {
-        Some(
-            json!({"limit_bytes":number(&v["limit_bytes"])?,"used_bytes":optional(&v["used_bytes"],number)?,
-            "observed_at":optional(&v["observed_at"],time)?}),
-        )
-    })?;
+    let ips = value["public_ips"]
+        .as_array()
+        .filter(|addresses| addresses.len() <= 16)
+        .map(|addresses| {
+            addresses
+                .iter()
+                .filter_map(|addr| addr.as_str()?.parse::<std::net::IpAddr>().ok())
+                .filter(|ip| !ip.is_unspecified() && !ip.is_multicast())
+                .map(|ip| ip.to_string())
+                .collect::<Vec<_>>()
+        });
+    let traffic = value["traffic"].is_object().then(|| {
+        let traffic = &value["traffic"];
+        json!({"limit_bytes":number(&traffic["limit_bytes"]),"used_bytes":number(&traffic["used_bytes"]),
+            "observed_at":time(&traffic["observed_at"])})
+    });
     Some(
-        json!({"id":expected,"name":optional(&value["name"], |v| string(v, 253))?,"state":state,"public_ips":ips,
-        "provider_account":value["provider_account"].as_str().filter(|v| label(v))?,
-        "region":value["region"].as_str().filter(|v| label(v))?,
-        "committed_sats":number(&value["committed_sats"])?,"runway_until":optional(&value["runway_until"],time)?,
-        "grace":grace.map(|end| json!({"ends_at":end})), "end_reason":reason,"traffic":traffic}),
+        json!({"id":expected,"name":string(&value["name"],253),"state":state,"public_ips":ips,
+        "provider_account":provider,"region":region,"committed_sats":committed,
+        "runway_until":time(&value["runway_until"]),"grace":grace,"end_reason":reason,"traffic":traffic,
+        "state_observed_at":time(&value["state_observed_at"])}),
     )
 }
 
@@ -646,4 +651,21 @@ fn provisiond_in_progress_deposit_is_unresolved() {
     let reply = br#"{"error":{"kind":"rate_limited","message":"","retryable":true,"details":{"reason":"deposit_mint_in_progress","retry_after_ms":1000}}}"#;
     assert_eq!(read_refusal(Mutation::Deposit, 429, None, reply), None);
     assert_eq!(deposit_mint_delay(429, Some("2"), reply), Some(2000));
+}
+
+#[test]
+fn provisiond_unknown_lifecycle_fields_preserve_the_rest_of_the_read() {
+    let id = "00000000-0000-4000-8000-000000000008";
+    let value = json!({
+        "id":id, "provider_account":"lab", "region":"test", "state":"new_state",
+        "public_ips":null, "committed_sats":null, "runway_until":null, "end_reason":42,
+        "grace":{"ends_at":"2027-01-01T00:00:00Z"},
+        "traffic":{"limit_bytes":4096,"used_bytes":null,"observed_at":null}
+    });
+    let view = machine_view(&value, id, true).unwrap();
+    assert_eq!(view["state"], "unknown");
+    assert_eq!(view["end_reason"], "unknown");
+    assert_eq!(view["grace"]["ends_at"], "2027-01-01T00:00:00Z");
+    assert_eq!(view["traffic"]["limit_bytes"], 4096);
+    assert!(view["traffic"]["used_bytes"].is_null());
 }
