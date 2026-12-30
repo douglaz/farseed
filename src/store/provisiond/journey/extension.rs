@@ -1,6 +1,6 @@
 //! Journaled approvals and exact answers for prepaid runway extensions.
 use super::*;
-use crate::dispatch::{CallState, Continuation};
+use crate::dispatch::{Continuation, Operation, Resource};
 use provisiond::WireReply;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -279,12 +279,19 @@ impl<S: Storage> Store<S> {
     }
 
     fn extension_can_start(&self, purchase: &Purchase) -> bool {
+        let resource = Resource::Entry(purchase.plan.approval.machine.clone());
         purchase.gone.is_none()
-            && !purchase.deleting.as_ref().is_some_and(|(_, number)| {
+            && !self
+                .dispatch
+                .standing_for(&resource)
+                .is_some_and(|record| record.disposition.continuation.destructive())
+            && !self.dispatch.unresolved(&resource).into_iter().any(|call| {
                 self.dispatch
-                    .typed_calls
-                    .get(number)
-                    .is_some_and(|call| call.state == CallState::Unresolved)
+                    .call_operation(call)
+                    .is_some_and(Operation::mutation)
+            })
+            && !purchase.deleting.as_ref().is_some_and(|(key, _)| {
+                purchase.delete_failed.is_none() && self.accepted(key).is_some()
             })
     }
 
@@ -308,7 +315,6 @@ impl<S: Storage> Store<S> {
                         .is_some_and(|n| n > 0)
                     || provisiond::number(&json!(approval.max_commitment_sats)).is_none()
                     || !read.can_extend()
-                    || !self.extension_can_start(&purchase)
                     || self.extension_open(&purchase)
                 {
                     return Err(REFUSED.into());
@@ -346,7 +352,6 @@ impl<S: Storage> Store<S> {
                         .latest_extension(&purchase)
                         .is_none_or(|current| current.key != *key)
                     || self.extension_account(&purchase)?.scope != extension.enrollment
-                    || !self.extension_can_start(&purchase)
                     || !before.can_extend()
                 {
                     return Err(REFUSED.into());

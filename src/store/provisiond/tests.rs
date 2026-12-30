@@ -1976,6 +1976,73 @@ fn provisiond_extension_settles_only_guaranteed_refusals() {
 }
 
 #[test]
+fn provisiond_extension_respects_cloud_holds_and_destructive_continuations() {
+    use crate::dispatch::{Approval, Continuation, Disposition, DispositionReport, Intent};
+    for continuation in [
+        None,
+        Some(Continuation::Abandonment),
+        Some(Continuation::DestructiveReinstall),
+    ] {
+        let (mut store, mut api, _) = review_pending_handover();
+        let call = store.next;
+        let command = Intent {
+            call,
+            machine: "machine-a".into(),
+            command: hex::encode("hostname"),
+            approval: Some(Approval::HarnessPin {
+                machine: "machine-a".into(),
+                fingerprint: "fixture".into(),
+            }),
+            job: Some("a".repeat(48)),
+            provenance: None,
+        };
+        block_on(store.commit(&Event::Intent(command.clone()))).unwrap();
+        store.apply_intent(call, command).unwrap();
+        if let Some(continuation) = continuation {
+            assert!(matches!(
+                block_on(store.dispose(Disposition {
+                    machine: "machine-a".into(),
+                    calls: vec![call],
+                    continuation,
+                    uncertainty: "The result was not received.".into(),
+                }))
+                .unwrap(),
+                DispositionReport::Accepted { .. }
+            ));
+        }
+        api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+        let approval = block_on(store.provisiond_approve_extension(
+            &mut api,
+            ORIGIN,
+            extension_approval(),
+            1_000,
+        ));
+        if continuation.is_some() {
+            assert!(approval.is_err());
+        } else {
+            assert_eq!(approval.unwrap()["phase"], "extension_approved");
+            assert_eq!(
+                send_extension(&mut store, &mut api, None)["phase"],
+                "extension_open"
+            );
+            assert_eq!(
+                store.dispatch.calls[&call].state,
+                crate::dispatch::CallState::Unresolved
+            );
+        }
+    }
+
+    let (mut store, mut api, _) = review_pending_handover();
+    approve_extension(&mut store, &mut api);
+    api.replies.push_back(None);
+    block_on(store.provisiond_delete(&mut api, ORIGIN, unfinished_delete(), 1_001)).unwrap();
+    assert!(
+        block_on(store.provisiond_advance_extension(&mut api, ORIGIN, "machine-a", false, 1_002))
+            .is_err()
+    );
+}
+
+#[test]
 fn provisiond_extension_funding_keeps_grace_and_the_approved_send_separate() {
     use super::journey::extension::ExtendApproval;
     let (mut store, mut api, _) = review_pending_handover();
