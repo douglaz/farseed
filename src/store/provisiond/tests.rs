@@ -1621,17 +1621,22 @@ fn runway_view(end: &str) -> Value {
         "committed_sats":700,"runway_until":end,"grace":null})
 }
 
-fn approve_extension(store: &mut Store<MemoryStorage>, api: &mut Script) -> String {
+fn extension_approval() -> super::journey::extension::ExtendApproval {
     use super::journey::extension::ExtendApproval;
-    api.reply(200, runway_view("2027-01-01T00:00:00Z"));
-    let approval = ExtendApproval {
+    ExtendApproval {
         machine: "machine-a".into(),
         vendor_id: MACHINE.into(),
         additional_seconds: 120,
         max_commitment_sats: 100,
         acknowledge_extension: true,
-    };
-    let view = block_on(store.provisiond_approve_extension(api, ORIGIN, approval, 1000)).unwrap();
+    }
+}
+
+fn approve_extension(store: &mut Store<MemoryStorage>, api: &mut Script) -> String {
+    api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+    let view =
+        block_on(store.provisiond_approve_extension(api, ORIGIN, extension_approval(), 1000))
+            .unwrap();
     view["extension_key"].as_str().unwrap().into()
 }
 
@@ -1666,12 +1671,30 @@ fn provisiond_extension_late_answer_leaves_the_next_call_open() {
         crate::dispatch::Continuation::AsIfNotDone,
     ))
     .unwrap();
-    let b = approve_extension(&mut store, &mut api);
+    api.replies.push_back(None);
+    let view =
+        block_on(store.provisiond_approve_extension(&mut api, ORIGIN, extension_approval(), 2000))
+            .unwrap();
+    assert!(view["observed"].is_null());
+    assert_eq!(view["before"]["observed_at_ms"], 1001);
+    let b = view["extension_key"].as_str().unwrap().to_owned();
     assert_ne!(a, b);
-    assert_eq!(
-        send_extension(&mut store, &mut api, None)["phase"],
-        "extension_open"
-    );
+    api.replies.push_back(None);
+    balance(&mut api, 90);
+    let before_funding = api.requests.len();
+    let view =
+        block_on(store.provisiond_advance_extension(&mut api, ORIGIN, "machine-a", true, 2001))
+            .unwrap();
+    assert_eq!(view["phase"], "extension_needs_fresh_read");
+    assert_eq!(api.requests.len(), before_funding + 2);
+    api.replies.push_back(None);
+    balance(&mut api, 100);
+    api.replies.push_back(None);
+    let view =
+        block_on(store.provisiond_advance_extension(&mut api, ORIGIN, "machine-a", false, 2002))
+            .unwrap();
+    assert_eq!(view["phase"], "extension_open");
+    assert_eq!(view["before"]["observed_at_ms"], 1001);
     api.reply(200, runway_view("2027-01-01T00:25:00Z"));
     let reply = api.replies.pop_front().unwrap().unwrap();
     let late = block_on(store.provisiond_extension_answer(ORIGIN, &a, reply)).unwrap();

@@ -370,9 +370,16 @@ impl<S: Storage> Store<S> {
         let view = self
             .provisiond_read_at(api, &purchase.plan.origin, Read::Machine { id }, now_ms)
             .await?;
-        Ok(purchase
-            .same_machine(&view)
-            .then(|| ExtensionRead::from_machine(&view, observed_now(now_ms))))
+        if purchase.same_machine(&view) {
+            Ok(Some(ExtensionRead::from_machine(
+                &view,
+                observed_now(now_ms),
+            )))
+        } else if view["phase"] == "no_network" {
+            Ok(None)
+        } else {
+            Err(REFUSED.into())
+        }
     }
 
     pub(crate) async fn provisiond_approve_extension(
@@ -387,9 +394,14 @@ impl<S: Storage> Store<S> {
         if !self.extension_can_start(&purchase) {
             return Err(REFUSED.into());
         }
-        let read = self
-            .read_extension_machine(api, &purchase, now_ms)
-            .await?
+        let observed = self.read_extension_machine(api, &purchase, now_ms).await?;
+        let read = observed
+            .clone()
+            .or_else(|| {
+                let prior = self.latest_extension(&purchase)?;
+                prior.disposition?;
+                prior.before.clone()
+            })
             .ok_or(REFUSED)?;
         let key = provisioning::new_order_id()?;
         self.commit_extension(ExtensionRecord::Approved {
@@ -400,7 +412,7 @@ impl<S: Storage> Store<S> {
             read,
         })
         .await?;
-        Ok(self.provisiond_extensions[&key].view(None))
+        Ok(self.provisiond_extensions[&key].view(observed.as_ref()))
     }
 
     pub(crate) async fn provisiond_extension_status(
@@ -463,21 +475,19 @@ impl<S: Storage> Store<S> {
         if !self.extension_can_start(&purchase) {
             return Err(REFUSED.into());
         }
-        let before = self
-            .read_extension_machine(api, &purchase, now_ms)
-            .await?
-            .ok_or(REFUSED)?;
+        let observed = self.read_extension_machine(api, &purchase, now_ms).await?;
+        let before = observed.as_ref().unwrap_or(&extension.read);
         if !before.can_extend(observed_now(now_ms)) {
-            return Ok(json!({"phase":"extension_unavailable","observed":before}));
+            return Ok(json!({"phase":"extension_unavailable","observed":observed}));
         }
         if let Some(funding) = self
-            .fund_extension(api, &extension, &before, another_deposit, now_ms)
+            .fund_extension(api, &extension, observed.as_ref(), another_deposit, now_ms)
             .await?
         {
             return Ok(funding);
         }
         if !before.can_extend(observed_now(now_ms)) {
-            return Ok(json!({"phase":"extension_unavailable","observed":before}));
+            return Ok(json!({"phase":"extension_unavailable","observed":observed}));
         }
         let path = format!(
             "/v1/machines/{}/actions/extend-runway",
@@ -513,7 +523,7 @@ impl<S: Storage> Store<S> {
         &mut self,
         api: &mut impl Transport,
         extension: &Extension,
-        before: &ExtensionRead,
+        observed: Option<&ExtensionRead>,
         another_deposit: bool,
         now_ms: u64,
     ) -> Result<Option<Value>, String> {
@@ -529,6 +539,11 @@ impl<S: Storage> Store<S> {
         if gap == 0 {
             return Ok(None);
         }
+        let Some(before) = observed else {
+            return Ok(Some(
+                json!({"phase":"extension_needs_fresh_read","deposit_sats":gap}),
+            ));
+        };
         let account = self.spending_account(origin)?;
         let had_invoice = self
             .latest_deposit(account)
