@@ -1,14 +1,14 @@
 # The pinned spec/ commit and the SHA-256 of each of its files a source archive carries.
 # Written by scripts/spec-tree.py; build.rs checks an archive's spec/ against it.
-commit 878c9e114a6efd68ef0a236f4495c03004fec068
+commit d84a0d43239185672a8d53221ed0b9612d4c6ed4
 a269a1d29ed4fcf01122fadbc143a34a7080e9130932e09fd544eff1f0750aa9  00-overview.md
 f714bbb246871c9cd76bee1eb1a3aa8e0a12818d5e048a051ad4325a83b05071  01-architecture.md
 cca33feaeefe527dc6540bd697c84dec251b7062094ad51d8ce0ce87f381ef28  02-channel.md
-7552c6656b206cc998f6ffb2ba7446755dac1a31e9e4c3d71c81d252747ddd10  03-state-and-recovery.md
-2529c5e863fa28b0c3cdd74c5ccb64c29e6ecefd548e1a319f517a923247d696  04-security-model.md
+de81e619e2397438ee5c7a6343eb1c681bdb967e624789e2fa9d57cad7eee09c  03-state-and-recovery.md
+135e735912de982889b99aa870395198751824ea7363619b51d27b7089e1b273  04-security-model.md
 04150f12fea74ee4203c3331399a03473bb9f8ce82768f2b0a82ee0926949641  05-trust.md
 2ae62df235add76226b1094685f23fb2ed6928c7eab8d5b0c3c2ce2494110949  06-first-stage.md
-7ab2dc99153be1219fd6ce6e7f7124a04a25f2dd468f2a622928293b8a780ae9  07-conformance.md
+9998f84cb9dd5577572c5dd94fe6bdc0dc251b0d8ed4ac0f7dbd229b571fd8a6  07-conformance.md
 f0d838e46775a349547940155a4cf912050c789c3d7c7e659355126dc83e98ba  08-open-questions.md
 081a9c9dda787e3db0aad552703377b6a961ffd13556c00c4e9c5087feb05664  CONTEXT.md
 c95bae1d1ce0235ecccd3560b772ec1efb97f348a79f0fbe0a634f0c2ccefe2c  LICENSE-APACHE
