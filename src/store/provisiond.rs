@@ -11,6 +11,11 @@ pub(super) use journey::Purchase;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use journey::{Approval, CertificateIntroduction};
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use journey::extension::ExtendApproval;
+pub(super) use journey::extension::Extension;
+use journey::extension::ExtensionRecord;
+
 /// Identifies one POST before transmission. The digest binds the exact request without
 /// journaling its body, which can contain one-time first-boot authority.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +86,11 @@ pub struct ProvisiondRefusal {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Record {
     Sent(ProvisiondIntent),
+    Extension(ExtensionRecord),
+    DepositBefore {
+        intent: ProvisiondIntent,
+        deadline_ms: u64,
+    },
     CreateUnanswered {
         key: String,
         transmission: u64,
@@ -118,6 +128,7 @@ pub(super) struct Attempt {
     transmission: u64,
     retry_at_ms: Option<u64>,
     unanswered_at_ms: Option<u64>,
+    invoice_deadline_ms: Option<u64>,
     earlier_unanswered: bool,
     refusal: Option<ProvisiondRefusal>,
     accepted: Option<Value>,
@@ -126,8 +137,17 @@ pub(super) struct Attempt {
 impl<S: Storage> Store<S> {
     fn provisiond_projection(&self, record: &Record) -> Result<Attempt, String> {
         let attempt = match record {
-            Record::BalanceObserved(_) => return Err(REFUSED.into()),
-            Record::Sent(intent) => {
+            Record::BalanceObserved(_) | Record::Extension(_) => return Err(REFUSED.into()),
+            Record::Sent(intent) | Record::DepositBefore { intent, .. } => {
+                let invoice_deadline_ms = if let Record::DepositBefore { deadline_ms, .. } = record
+                {
+                    if intent.mutation != provisiond::Mutation::Deposit || *deadline_ms == 0 {
+                        return Err(REFUSED.into());
+                    }
+                    Some(*deadline_ms)
+                } else {
+                    None
+                };
                 if !intent.valid() {
                     return Err(REFUSED.into());
                 }
@@ -143,6 +163,7 @@ impl<S: Storage> Store<S> {
                         .ok_or(REFUSED)?,
                     retry_at_ms: None,
                     unanswered_at_ms: None,
+                    invoice_deadline_ms,
                     earlier_unanswered: prior
                         .is_some_and(|prior| prior.earlier_unanswered || prior.refusal.is_none()),
                     refusal: None,
@@ -181,6 +202,7 @@ impl<S: Storage> Store<S> {
                     transmission: prior.transmission,
                     retry_at_ms: None,
                     unanswered_at_ms: None,
+                    invoice_deadline_ms: prior.invoice_deadline_ms,
                     earlier_unanswered: false,
                     refusal: None,
                     accepted: Some(evidence.clone()),
@@ -260,6 +282,7 @@ impl<S: Storage> Store<S> {
                     transmission: prior.transmission,
                     retry_at_ms: None,
                     unanswered_at_ms: None,
+                    invoice_deadline_ms: prior.invoice_deadline_ms,
                     earlier_unanswered: prior.earlier_unanswered,
                     refusal: Some(*receipt),
                     accepted: None,
@@ -270,8 +293,12 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn replay_provisiond(&mut self, record: &Record) -> Result<(), String> {
-        if let Record::BalanceObserved(observation) = record {
-            return self.replay_provisiond_balance(observation);
+        match record {
+            Record::BalanceObserved(observation) => {
+                return self.replay_provisiond_balance(observation);
+            }
+            Record::Extension(extension) => return self.replay_extension(extension),
+            _ => {}
         }
         let attempt = self.provisiond_projection(record)?;
         self.apply_provisiond(record, attempt);
@@ -279,7 +306,7 @@ impl<S: Storage> Store<S> {
     }
 
     fn apply_provisiond(&mut self, record: &Record, attempt: Attempt) {
-        if let Record::Sent(intent) = record
+        if let Record::Sent(intent) | Record::DepositBefore { intent, .. } = record
             && intent.mutation == provisiond::Mutation::Deposit
         {
             self.provisiond_latest_deposits
@@ -1040,10 +1067,11 @@ impl<S: Storage> Store<S> {
                             key.clone(),
                             deposit["lightning"]["cancelled"] == true,
                             provisiond::number(&deposit["credited_sats"]).unwrap_or(0),
+                            attempt.invoice_deadline_ms,
                         )
                     })
             });
-            if let Some((key, cancelled, saved_credit)) = recorded {
+            if let Some((key, cancelled, saved_credit, deadline_ms)) = recorded {
                 let credit = provisiond::number(&value["credited_sats"]).unwrap_or(0);
                 if credit > saved_credit {
                     self.commit_provisiond(Record::DepositCredited {
@@ -1060,6 +1088,10 @@ impl<S: Storage> Store<S> {
                 } else if value["lightning"]["cancelled"] == true {
                     self.commit_provisiond(Record::InvoiceCancelled { key, id })
                         .await?;
+                }
+                if deadline_ms.is_some_and(|deadline| observed_now(now_ms) >= deadline) {
+                    value["lightning"]["invoice"] = Value::Null;
+                    value["funding_window_ended"] = json!(true);
                 }
                 value = journey::payment_view(value)["deposit"].take();
             } else if value.get("lightning").is_some() {
@@ -1141,7 +1173,9 @@ impl<S: Storage> Store<S> {
                 return Ok(Some(fresh));
             }
             if press
-                && (fresh["expired"] == true || fresh["lightning"]["cancelled"] == true)
+                && (fresh["expired"] == true
+                    || fresh["lightning"]["cancelled"] == true
+                    || fresh["funding_window_ended"] == true)
                 && fresh["credited_sats"] == 0
             {
                 return Ok(None);
@@ -1182,6 +1216,18 @@ impl<S: Storage> Store<S> {
         amount: u64,
         now_ms: u64,
     ) -> Result<Value, String> {
+        self.submit_deposit_before(api, origin, amount, now_ms, None)
+            .await
+    }
+
+    async fn submit_deposit_before(
+        &mut self,
+        api: &mut impl provisiond::Transport,
+        origin: &str,
+        amount: u64,
+        now_ms: u64,
+        invoice_deadline_ms: Option<u64>,
+    ) -> Result<Value, String> {
         let key = provisioning::new_order_id()?;
         let body = json!({"amount_sats":amount}).to_string();
         let result = self
@@ -1196,6 +1242,7 @@ impl<S: Storage> Store<S> {
                     machine: None,
                     cap: Some(amount),
                     now_ms,
+                    invoice_deadline_ms,
                 },
             )
             .await?;
@@ -1221,6 +1268,7 @@ impl<S: Storage> Store<S> {
             .ok_or(REFUSED)?;
         let intent = attempt.intent.clone();
         let transmission = attempt.transmission;
+        let deadline_ms = attempt.invoice_deadline_ms;
         if reply.status == 401 {
             return self
                 .provisiond_credential_rejected(origin, &intent.tenant)
@@ -1255,6 +1303,10 @@ impl<S: Storage> Store<S> {
             })
             .await?;
             return Ok(if current {
+                if deadline_ms.is_some_and(|deadline| observed_now(now_ms) >= deadline) {
+                    deposit["lightning"]["invoice"] = Value::Null;
+                    deposit["funding_window_ended"] = json!(true);
+                }
                 json!({"accepted":deposit})
             } else {
                 json!({"superseded":true})
@@ -1291,7 +1343,11 @@ impl<S: Storage> Store<S> {
             machine,
             cap,
             now_ms,
+            invoice_deadline_ms,
         } = write;
+        if mutation == provisiond::Mutation::Extend {
+            return Err(REFUSED.into());
+        }
         let account = self.spending_account(origin)?;
         if self.is_closed(account) {
             return Ok(self.closed_view(account));
@@ -1332,7 +1388,27 @@ impl<S: Storage> Store<S> {
                 }
             }
         }
-        let transmission = self.journal_provisiond_send(intent.clone()).await?;
+        let transmission = if let Some(deadline_ms) = invoice_deadline_ms {
+            if mutation != provisiond::Mutation::Deposit
+                || self.provisiond_attempts.contains_key(key)
+            {
+                return Err(REFUSED.into());
+            }
+            if observed_now(now_ms) >= deadline_ms {
+                return Ok(json!({"phase":"extension_unavailable"}));
+            }
+            self.commit_provisiond(Record::DepositBefore {
+                intent: intent.clone(),
+                deadline_ms,
+            })
+            .await?;
+            if observed_now(now_ms) >= deadline_ms {
+                return Ok(json!({"phase":"extension_unavailable"}));
+            }
+            self.provisiond_attempts[key].transmission
+        } else {
+            self.journal_provisiond_send(intent.clone()).await?
+        };
         let account = self.spending_account(origin)?;
         let Some(reply) = transport
             .exchange(
@@ -1361,9 +1437,6 @@ impl<S: Storage> Store<S> {
         }
         let accepted =
             provisiond::read_reply(&reply.body).and_then(|value| match (mutation, reply.status) {
-                (provisiond::Mutation::Extend, 200) => {
-                    provisiond::machine_view(&value, machine?, false)
-                }
                 (provisiond::Mutation::Create | provisiond::Mutation::Delete, 202) => {
                     let op = provisiond::operation_view(&value, None, false)?;
                     let matches_kind = match mutation {
@@ -1532,6 +1605,7 @@ struct Write<'a> {
     machine: Option<&'a str>,
     cap: Option<u64>,
     now_ms: u64,
+    invoice_deadline_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]

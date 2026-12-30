@@ -601,7 +601,7 @@ fn provisiond_credential_mint_repeats_after_reload_and_waits_for_a_new_press() {
 }
 
 #[test]
-fn provisiond_deposit_mint_waits_and_a_lost_extension_never_repeats() {
+fn provisiond_deposit_mint_waits_before_another_press() {
     let mut store = ready();
     account(&mut store);
     let mut api = Script::default();
@@ -666,27 +666,6 @@ fn provisiond_deposit_mint_waits_and_a_lost_extension_never_repeats() {
             ["requested_sats"],
         600
     );
-
-    let extend = |store: &mut Store<MemoryStorage>, api: &mut Script| {
-        block_on(store.provisiond_write(
-            api,
-            Write {
-                origin: ORIGIN,
-                key: DEPOSIT,
-                path: &format!("/v1/machines/{MACHINE}/actions/extend-runway"),
-                mutation: provisiond::Mutation::Extend,
-                body: r#"{"additional_seconds":120,"max_commitment_sats":800}"#,
-                machine: Some(MACHINE),
-                cap: Some(800),
-                now_ms: 2253,
-            },
-        ))
-        .unwrap()
-    };
-    api.replies.push_back(None);
-    assert_eq!(extend(&mut store, &mut api)["unknown"], true);
-    assert_eq!(extend(&mut reopen(&store), &mut api)["unknown"], true);
-    assert_eq!(api.requests.len(), 9);
 }
 
 #[test]
@@ -709,6 +688,7 @@ fn provisiond_reopened_balance_needs_saved_recovery_confirmation_before_deposit(
         machine: None,
         cap: Some(800),
         now_ms: 1000,
+        invoice_deadline_ms: None,
     };
     assert!(block_on(store.provisiond_write(&mut api, write)).is_err());
     assert_eq!(api.requests.len(), 1);
@@ -1634,4 +1614,204 @@ fn provisiond_review_funding_shows_the_increase_from_approval() {
     .unwrap();
     assert_eq!(funding["deposit"]["requested_sats"], 800);
     assert_eq!(funding["approved_deposit_sats"], 600);
+}
+
+fn runway_view(end: &str) -> Value {
+    json!({"id":MACHINE,"state":"running","provider_account":"lab","region":"reg",
+        "committed_sats":700,"runway_until":end,"grace":null})
+}
+
+fn approve_extension(store: &mut Store<MemoryStorage>, api: &mut Script) -> String {
+    use super::journey::extension::ExtendApproval;
+    api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+    let approval = ExtendApproval {
+        machine: "machine-a".into(),
+        vendor_id: MACHINE.into(),
+        additional_seconds: 120,
+        max_commitment_sats: 100,
+        acknowledge_extension: true,
+    };
+    let view = block_on(store.provisiond_approve_extension(api, ORIGIN, approval, 1000)).unwrap();
+    view["extension_key"].as_str().unwrap().into()
+}
+
+fn send_extension(
+    store: &mut Store<MemoryStorage>,
+    api: &mut Script,
+    answer: Option<(u16, Value)>,
+) -> Value {
+    api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+    balance(api, 100);
+    if let Some((status, value)) = answer {
+        api.reply(status, value);
+    } else {
+        api.replies.push_back(None);
+    }
+    block_on(store.provisiond_advance_extension(api, ORIGIN, "machine-a", false, 1001)).unwrap()
+}
+
+#[test]
+fn provisiond_extension_late_answer_leaves_the_next_call_open() {
+    let (mut store, mut api, _) = review_pending_handover();
+    let a = approve_extension(&mut store, &mut api);
+    assert_eq!(
+        send_extension(&mut store, &mut api, None)["phase"],
+        "extension_open"
+    );
+    let mut store = reopen(&store);
+    block_on(store.provisiond_dispose_extension(
+        ORIGIN,
+        "machine-a",
+        &a,
+        crate::dispatch::Continuation::AsIfNotDone,
+    ))
+    .unwrap();
+    let b = approve_extension(&mut store, &mut api);
+    assert_ne!(a, b);
+    assert_eq!(
+        send_extension(&mut store, &mut api, None)["phase"],
+        "extension_open"
+    );
+    api.reply(200, runway_view("2027-01-01T00:25:00Z"));
+    let reply = api.replies.pop_front().unwrap().unwrap();
+    let late = block_on(store.provisiond_extension_answer(ORIGIN, &a, reply)).unwrap();
+    assert_eq!(late["answer"]["accepted"]["machine_id"], MACHINE);
+    let mut unrelated = runway_view("2027-01-01T00:25:00Z");
+    unrelated["id"] = json!(OP);
+    api.reply(200, unrelated);
+    let wrong = api.replies.pop_front().unwrap().unwrap();
+    assert_eq!(
+        block_on(store.provisiond_extension_answer(ORIGIN, &b, wrong)).unwrap()["phase"],
+        "extension_open"
+    );
+    api.reply(200, runway_view("2027-01-01T00:25:00Z"));
+    let right = api.replies.pop_front().unwrap().unwrap();
+    store.storage.fault(Fault::Fail(1));
+    assert!(block_on(store.provisiond_extension_answer(ORIGIN, &b, right)).is_err());
+    let mut store = reopen(&store);
+    api.reply(200, runway_view("2027-01-01T00:25:00Z"));
+    let view =
+        block_on(store.provisiond_extension_status(&mut api, ORIGIN, "machine-a", 2000)).unwrap();
+    assert_eq!(view["phase"], "extension_open");
+    assert_eq!(view["extension_key"], b);
+    assert_eq!(view["before"]["runway_until"], "2027-01-01T00:00:00Z");
+    assert_eq!(view["observed"]["runway_until"], "2027-01-01T00:25:00Z");
+    let before = api.requests.len();
+    api.replies.push_back(None);
+    assert_eq!(
+        block_on(store.provisiond_advance_extension(&mut api, ORIGIN, "machine-a", true, 2001))
+            .unwrap()["phase"],
+        "extension_open"
+    );
+    assert_eq!(api.requests.len(), before + 1);
+    assert!(api.requests.last().unwrap().1.is_none());
+    assert!(
+        block_on(store.provisiond_delete(
+            &mut api,
+            ORIGIN,
+            DeleteApproval {
+                machine: "machine-a".into(),
+                vendor_id: MACHINE.into(),
+                acknowledge_destruction: true,
+                abandon_unfinished: true,
+                session: None,
+                modes: vec![],
+            },
+            2001
+        ))
+        .is_err()
+    );
+    assert_eq!(api.requests.len(), before + 1);
+}
+
+#[test]
+fn provisiond_extension_settles_only_guaranteed_refusals() {
+    let (mut store, mut api, _) = review_pending_handover();
+    let first = approve_extension(&mut store, &mut api);
+    let refusal = json!({"error":{"kind":"invalid_request","message":"cap","retryable":false,
+        "details":{"field":"/max_commitment_sats","required_sats":101,"max_commitment_sats":100}}});
+    assert_eq!(
+        send_extension(&mut store, &mut api, Some((400, refusal)))["phase"],
+        "extension_refused"
+    );
+    let second = approve_extension(&mut store, &mut api);
+    assert_ne!(first, second);
+    let gone = json!({"error":{"kind":"gone","message":"receipt retention ended","retryable":false,"details":{}}});
+    assert_eq!(
+        send_extension(&mut store, &mut api, Some((410, gone)))["phase"],
+        "extension_open"
+    );
+    api.replies.push_back(None);
+    let view =
+        block_on(reopen(&store).provisiond_extension_status(&mut api, ORIGIN, "machine-a", 3000))
+            .unwrap();
+    assert_eq!(view["extension_key"], second);
+    assert_eq!(view["phase"], "extension_open");
+    assert!(view["observed"].is_null());
+}
+
+#[test]
+fn provisiond_extension_funding_keeps_grace_and_the_approved_send_separate() {
+    use super::journey::extension::ExtendApproval;
+    let (mut store, mut api, _) = review_pending_handover();
+    let mut grace = runway_view("1970-01-01T00:00:00Z");
+    grace["state"] = json!("stopped");
+    grace["grace"] = json!({"ends_at":"1970-01-01T00:00:05Z"});
+    grace["committed_sats"] = json!(0);
+    api.reply(200, grace.clone());
+    let approval = ExtendApproval {
+        machine: "machine-a".into(),
+        vendor_id: MACHINE.into(),
+        additional_seconds: 120,
+        max_commitment_sats: 100,
+        acknowledge_extension: true,
+    };
+    block_on(store.provisiond_approve_extension(&mut api, ORIGIN, approval, 1000)).unwrap();
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, now| {
+        block_on(store.provisiond_advance_extension(api, ORIGIN, "machine-a", false, now)).unwrap()
+    };
+    api.reply(200, grace.clone());
+    balance(&mut api, 0);
+    api.reply(200, deposit_amount(100));
+    assert!(advance(&mut store, &mut api, 1001)["deposit"]["lightning"]["invoice"].is_string());
+
+    let mut credited = deposit_amount(100);
+    credited["credited_sats"] = json!(100);
+    credited["expired"] = json!(false);
+    let mut expired_store = reopen(&store);
+    let mut unpaid = credited.clone();
+    unpaid["credited_sats"] = json!(0);
+    api.reply(200, unpaid);
+    let read = Read::Deposit { id: DEPOSIT.into() };
+    let view = block_on(expired_store.provisiond_read_at(&mut api, ORIGIN, read, 5000)).unwrap();
+    assert!(view["lightning"]["invoice"].is_null());
+    api.reply(200, grace.clone());
+    assert_eq!(
+        advance(&mut expired_store, &mut api, 5000)["phase"],
+        "extension_unavailable"
+    );
+
+    let mut store = reopen(&store);
+    api.reply(200, grace.clone());
+    balance(&mut api, 0);
+    api.reply(200, credited);
+    balance(&mut api, 100);
+    grace["grace"] = Value::Null;
+    api.reply(200, grace);
+    assert_eq!(
+        advance(&mut store, &mut api, 2000)["phase"],
+        "extension_reviving"
+    );
+    api.reply(200, runway_view("1970-01-01T00:02:20Z"));
+    assert_eq!(
+        advance(&mut store, &mut api, 3000)["observed"]["state"],
+        "running"
+    );
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.0.ends_with("/extend-runway"))
+            .count(),
+        1
+    );
 }

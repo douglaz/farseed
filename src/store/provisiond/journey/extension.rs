@@ -1,0 +1,661 @@
+//! Journaled approvals and exact answers for prepaid runway extensions.
+use super::*;
+use crate::dispatch::{CallState, Continuation};
+use provisiond::WireReply;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExtendApproval {
+    pub machine: String,
+    pub vendor_id: String,
+    pub additional_seconds: u64,
+    pub max_commitment_sats: u64,
+    pub acknowledge_extension: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExtensionRead {
+    runway_until: Option<String>,
+    state: String,
+    committed_sats: Option<u64>,
+    grace_ends_at: Option<String>,
+    observed_at_ms: u64,
+}
+
+impl ExtensionRead {
+    fn from_machine(machine: &Value, observed_at_ms: u64) -> Self {
+        Self {
+            runway_until: machine["runway_until"].as_str().map(str::to_owned),
+            state: machine["state"].as_str().unwrap_or("unknown").into(),
+            committed_sats: provisiond::number(&machine["committed_sats"]),
+            grace_ends_at: machine["grace"]["ends_at"].as_str().map(str::to_owned),
+            observed_at_ms,
+        }
+    }
+
+    fn grace_deadline(&self) -> Option<u64> {
+        crate::poc::provisioning::timestamp(self.grace_ends_at.as_deref()?)
+            .ok()?
+            .checked_mul(1000)
+    }
+
+    fn can_extend(&self, now_ms: u64) -> bool {
+        matches!(self.state.as_str(), "running" | "stopped")
+            && self
+                .grace_ends_at
+                .as_ref()
+                .is_none_or(|_| self.grace_deadline().is_some_and(|end| now_ms < end))
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ExtensionAnswer {
+    Accepted {
+        machine_id: String,
+        read: ExtensionRead,
+    },
+    Refused(ProvisiondRefusal),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ExtensionRecord {
+    Approved {
+        origin: String,
+        enrollment: String,
+        key: String,
+        approval: ExtendApproval,
+        read: ExtensionRead,
+    },
+    Sent {
+        key: String,
+        before: ExtensionRead,
+    },
+    Answered {
+        key: String,
+        answer: ExtensionAnswer,
+    },
+    Disposed {
+        key: String,
+        continuation: Continuation,
+    },
+}
+
+#[derive(Clone)]
+pub(in crate::store) struct Extension {
+    origin: String,
+    enrollment: String,
+    key: String,
+    approval: ExtendApproval,
+    read: ExtensionRead,
+    sequence: usize,
+    before: Option<ExtensionRead>,
+    answer: Option<ExtensionAnswer>,
+    disposition: Option<Continuation>,
+}
+
+impl Extension {
+    fn matches(&self, purchase: &Purchase) -> bool {
+        self.origin == purchase.plan.origin
+            && self.enrollment == purchase.plan.account
+            && purchase.vendor_machine.as_deref() == Some(&self.approval.vendor_id)
+            && self.approval.machine == purchase.plan.approval.machine
+    }
+
+    fn open(&self) -> bool {
+        self.before.is_some() && self.answer.is_none() && self.disposition.is_none()
+    }
+
+    fn lost(&self) -> bool {
+        matches!(&self.answer, Some(ExtensionAnswer::Refused(receipt))
+            if receipt.reason == Refusal::CancellationCommitted)
+    }
+
+    fn revival_failed(read: &ExtensionRead, ends_at: &str) -> bool {
+        read.state == "stopped"
+            && read.committed_sats == Some(0)
+            && read.grace_ends_at.as_deref() == Some(ends_at)
+    }
+
+    fn reviving(&self, observed: Option<&ExtensionRead>) -> bool {
+        self.disposition.is_none()
+            && matches!(self.answer, Some(ExtensionAnswer::Accepted { .. }))
+            && self
+                .before
+                .as_ref()
+                .and_then(|before| before.grace_ends_at.as_deref())
+                .is_some_and(|ends_at| {
+                    observed.is_none_or(|read| {
+                        read.state != "running" && !Self::revival_failed(read, ends_at)
+                    })
+                })
+    }
+
+    fn view(&self, observed: Option<&ExtensionRead>) -> Value {
+        let phase = if self.lost()
+            || (!self.open()
+                && observed.is_some_and(|read| {
+                    matches!(read.state.as_str(), "deleted" | "cancellation_scheduled")
+                })) {
+            "lost"
+        } else if self.disposition.is_some() {
+            "extension_disposed"
+        } else {
+            match &self.answer {
+                Some(ExtensionAnswer::Refused(_)) => "extension_refused",
+                Some(ExtensionAnswer::Accepted { .. }) if self.reviving(observed) => {
+                    "extension_reviving"
+                }
+                Some(ExtensionAnswer::Accepted { .. })
+                    if self
+                        .before
+                        .as_ref()
+                        .and_then(|before| before.grace_ends_at.as_deref())
+                        .is_some_and(|end| {
+                            observed.is_some_and(|read| Self::revival_failed(read, end))
+                        }) =>
+                {
+                    "extension_revival_failed"
+                }
+                Some(ExtensionAnswer::Accepted { .. }) => "extension_accepted",
+                None if self.open() => "extension_open",
+                None => "extension_approved",
+            }
+        };
+        json!({"phase":phase,"extension_key":self.key,"approval":self.approval,
+            "before":self.before.as_ref().unwrap_or(&self.read),"observed":observed,
+            "answer":self.answer,"disposition":self.disposition,
+            "outcome_unknown":self.disposition.is_some() || self.open(),
+            "repeat_may_charge_twice":self.disposition.is_some() || self.open()})
+    }
+}
+
+fn definitive_refusal(reason: Refusal) -> bool {
+    // The extension contract lists these as refusals that leave the transaction unapplied.
+    matches!(
+        reason,
+        Refusal::CancellationCommitted
+            | Refusal::MachineState
+            | Refusal::Halted(_)
+            | Refusal::CapTooLow { .. }
+            | Refusal::InsufficientBalance { .. }
+            | Refusal::ExtensionUnsupported
+            | Refusal::Suspended
+            | Refusal::InvalidRequest
+            | Refusal::CeilingExceeded { .. }
+    )
+}
+
+impl<S: Storage> Store<S> {
+    fn latest_extension(&self, purchase: &Purchase) -> Option<&Extension> {
+        self.provisiond_extensions
+            .values()
+            .filter(|e| e.matches(purchase))
+            .max_by_key(|e| e.sequence)
+    }
+
+    pub(super) fn machine_extension_view(
+        &self,
+        purchase: &Purchase,
+        machine: &Value,
+        at: Option<u64>,
+    ) -> Option<Value> {
+        let extension = self.latest_extension(purchase)?;
+        let read = at
+            .filter(|_| purchase.same_machine(machine))
+            .map(|at| ExtensionRead::from_machine(machine, at));
+        Some(extension.view(read.as_ref()))
+    }
+
+    pub(super) fn extension_open(&self, purchase: &Purchase) -> bool {
+        self.latest_extension(purchase).is_some_and(Extension::open)
+    }
+
+    fn extension_purchase(&self, origin: &str, machine: &str) -> Result<Purchase, String> {
+        let purchase = self.purchase_for_entry(origin, machine)?.clone();
+        if purchase.vendor_machine.is_some() {
+            Ok(purchase)
+        } else {
+            Err(REFUSED.into())
+        }
+    }
+
+    fn extension_account(&self, purchase: &Purchase) -> Result<&BalanceAccount, String> {
+        let account = self.spending_account(&purchase.plan.origin)?;
+        if account.scope == purchase.plan.account && !self.is_closed(account) {
+            Ok(account)
+        } else {
+            Err(REFUSED.into())
+        }
+    }
+
+    fn extension_can_start(&self, purchase: &Purchase) -> bool {
+        purchase.gone.is_none()
+            && !purchase.deleting.as_ref().is_some_and(|(_, number)| {
+                self.dispatch
+                    .typed_calls
+                    .get(number)
+                    .is_some_and(|call| call.state == CallState::Unresolved)
+            })
+    }
+
+    fn project_extension(&self, record: &ExtensionRecord) -> Result<Extension, String> {
+        let key = match record {
+            ExtensionRecord::Approved {
+                origin,
+                enrollment,
+                key,
+                approval,
+                read,
+            } => {
+                let purchase = self.extension_purchase(origin, &approval.machine)?;
+                if self.provisiond_extensions.contains_key(key)
+                    || self.provisiond_attempts.contains_key(key)
+                    || !provisioning::valid_order_id(key)
+                    || self.extension_account(&purchase)?.scope != *enrollment
+                    || purchase.vendor_machine.as_deref() != Some(&approval.vendor_id)
+                    || !approval.acknowledge_extension
+                    || !provisiond::number(&json!(approval.additional_seconds))
+                        .is_some_and(|n| n > 0)
+                    || provisiond::number(&json!(approval.max_commitment_sats)).is_none()
+                    || !read.can_extend(read.observed_at_ms)
+                    || !self.extension_can_start(&purchase)
+                    || self.latest_extension(&purchase).is_some_and(|prior| {
+                        prior.open() || prior.lost() || prior.reviving(Some(read))
+                    })
+                {
+                    return Err(REFUSED.into());
+                }
+                return Ok(Extension {
+                    origin: origin.clone(),
+                    enrollment: enrollment.clone(),
+                    key: key.clone(),
+                    approval: approval.clone(),
+                    read: read.clone(),
+                    sequence: self.provisiond_extensions.len(),
+                    before: None,
+                    answer: None,
+                    disposition: None,
+                });
+            }
+            ExtensionRecord::Sent { key, .. }
+            | ExtensionRecord::Answered { key, .. }
+            | ExtensionRecord::Disposed { key, .. } => key,
+        };
+        let mut extension = self
+            .provisiond_extensions
+            .get(key)
+            .cloned()
+            .ok_or(REFUSED)?;
+        match record {
+            ExtensionRecord::Sent { before, .. } => {
+                let purchase =
+                    self.extension_purchase(&extension.origin, &extension.approval.machine)?;
+                if extension.before.is_some()
+                    || !extension.matches(&purchase)
+                    || self
+                        .latest_extension(&purchase)
+                        .is_none_or(|current| current.key != *key)
+                    || self.extension_account(&purchase)?.scope != extension.enrollment
+                    || !self.extension_can_start(&purchase)
+                    || !before.can_extend(before.observed_at_ms)
+                {
+                    return Err(REFUSED.into());
+                }
+                extension.before = Some(before.clone());
+            }
+            ExtensionRecord::Answered { answer, .. }
+                if extension.before.is_some() && extension.answer.is_none() =>
+            {
+                match answer {
+                    ExtensionAnswer::Refused(receipt)
+                        if !definitive_refusal(receipt.reason)
+                            || !receipt.reason.valid_for(Mutation::Extend) =>
+                    {
+                        return Err(REFUSED.into());
+                    }
+                    ExtensionAnswer::Accepted { machine_id, .. }
+                        if *machine_id != extension.approval.vendor_id =>
+                    {
+                        return Err(REFUSED.into());
+                    }
+                    _ => {}
+                }
+                extension.answer = Some(answer.clone());
+            }
+            ExtensionRecord::Disposed { continuation, .. }
+                if extension.open()
+                    && matches!(
+                        continuation,
+                        Continuation::AsIfDone | Continuation::AsIfNotDone
+                    ) =>
+            {
+                extension.disposition = Some(*continuation);
+            }
+            _ => return Err(REFUSED.into()),
+        }
+        Ok(extension)
+    }
+
+    pub(in crate::store) fn replay_extension(
+        &mut self,
+        record: &ExtensionRecord,
+    ) -> Result<(), String> {
+        let extension = self.project_extension(record)?;
+        self.provisiond_extensions
+            .insert(extension.key.clone(), extension);
+        Ok(())
+    }
+
+    async fn commit_extension(&mut self, record: ExtensionRecord) -> Result<(), String> {
+        self.procurement_ready()?;
+        let extension = self.project_extension(&record)?;
+        self.commit(&Event::Provisiond(Record::Extension(record)))
+            .await?;
+        self.provisiond_extensions
+            .insert(extension.key.clone(), extension);
+        Ok(())
+    }
+
+    async fn read_extension_machine(
+        &mut self,
+        api: &mut impl Transport,
+        purchase: &Purchase,
+        now_ms: u64,
+    ) -> Result<Option<ExtensionRead>, String> {
+        self.extension_account(purchase)?;
+        let id = purchase.vendor_machine.clone().ok_or(REFUSED)?;
+        let view = self
+            .provisiond_read_at(api, &purchase.plan.origin, Read::Machine { id }, now_ms)
+            .await?;
+        Ok(purchase
+            .same_machine(&view)
+            .then(|| ExtensionRead::from_machine(&view, observed_now(now_ms))))
+    }
+
+    pub(crate) async fn provisiond_approve_extension(
+        &mut self,
+        api: &mut impl Transport,
+        origin: &str,
+        approval: ExtendApproval,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        self.procurement_ready()?;
+        let purchase = self.extension_purchase(origin, &approval.machine)?;
+        if !self.extension_can_start(&purchase) {
+            return Err(REFUSED.into());
+        }
+        let read = self
+            .read_extension_machine(api, &purchase, now_ms)
+            .await?
+            .ok_or(REFUSED)?;
+        let key = provisioning::new_order_id()?;
+        self.commit_extension(ExtensionRecord::Approved {
+            origin: origin.into(),
+            enrollment: purchase.plan.account,
+            key: key.clone(),
+            approval,
+            read,
+        })
+        .await?;
+        Ok(self.provisiond_extensions[&key].view(None))
+    }
+
+    pub(crate) async fn provisiond_extension_status(
+        &mut self,
+        api: &mut impl Transport,
+        origin: &str,
+        machine: &str,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        self.procurement_ready()?;
+        let purchase = self.extension_purchase(origin, machine)?;
+        let extension = self.latest_extension(&purchase).ok_or(REFUSED)?.clone();
+        let read = if purchase.gone.is_none() && !extension.lost() {
+            self.read_extension_machine(api, &purchase, now_ms)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        Ok(extension.view(read.as_ref()))
+    }
+
+    pub(crate) async fn provisiond_dispose_extension(
+        &mut self,
+        origin: &str,
+        machine: &str,
+        key: &str,
+        continuation: Continuation,
+    ) -> Result<Value, String> {
+        let purchase = self.extension_purchase(origin, machine)?;
+        let extension = self.latest_extension(&purchase).ok_or(REFUSED)?;
+        if extension.key != key {
+            return Err(REFUSED.into());
+        }
+        self.commit_extension(ExtensionRecord::Disposed {
+            key: key.into(),
+            continuation,
+        })
+        .await?;
+        Ok(self.provisiond_extensions[key].view(None))
+    }
+
+    pub(crate) async fn provisiond_advance_extension(
+        &mut self,
+        api: &mut impl Transport,
+        origin: &str,
+        machine: &str,
+        another_deposit: bool,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        self.procurement_ready()?;
+        let purchase = self.extension_purchase(origin, machine)?;
+        let extension = self.latest_extension(&purchase).ok_or(REFUSED)?.clone();
+        if extension.before.is_some() {
+            return self
+                .provisiond_extension_status(api, origin, machine, now_ms)
+                .await;
+        }
+        if !self.extension_can_start(&purchase) {
+            return Err(REFUSED.into());
+        }
+        let before = self
+            .read_extension_machine(api, &purchase, now_ms)
+            .await?
+            .ok_or(REFUSED)?;
+        if !before.can_extend(observed_now(now_ms)) {
+            return Ok(json!({"phase":"extension_unavailable","observed":before}));
+        }
+        if let Some(funding) = self
+            .fund_extension(api, &extension, &before, another_deposit, now_ms)
+            .await?
+        {
+            return Ok(funding);
+        }
+        if !before.can_extend(observed_now(now_ms)) {
+            return Ok(json!({"phase":"extension_unavailable","observed":before}));
+        }
+        let path = format!(
+            "/v1/machines/{}/actions/extend-runway",
+            extension.approval.vendor_id
+        );
+        let body = json!({"additional_seconds":extension.approval.additional_seconds,
+            "max_commitment_sats":extension.approval.max_commitment_sats})
+        .to_string();
+        self.commit_extension(ExtensionRecord::Sent {
+            key: extension.key.clone(),
+            before: before.clone(),
+        })
+        .await?;
+        let account = self.extension_account(&purchase)?;
+        if let Some(reply) = api
+            .exchange(
+                origin,
+                &path,
+                Some(&body),
+                Some(account.spending_token.text()),
+                Some(&extension.key),
+            )
+            .await
+        {
+            return self
+                .provisiond_extension_answer(origin, &extension.key, reply)
+                .await;
+        }
+        Ok(self.provisiond_extensions[&extension.key].view(None))
+    }
+
+    async fn fund_extension(
+        &mut self,
+        api: &mut impl Transport,
+        extension: &Extension,
+        before: &ExtensionRead,
+        another_deposit: bool,
+        now_ms: u64,
+    ) -> Result<Option<Value>, String> {
+        let origin = &extension.origin;
+        let cap = extension.approval.max_commitment_sats;
+        let balance = self
+            .provisiond_read_at(api, origin, Read::Balance, now_ms)
+            .await?;
+        let Some(available) = provisiond::number(&balance["available_sats"]) else {
+            return Ok(Some(balance));
+        };
+        let mut gap = cap.saturating_sub(available);
+        if gap == 0 {
+            return Ok(None);
+        }
+        let account = self.spending_account(origin)?;
+        let had_invoice = self
+            .latest_deposit(account)
+            .is_some_and(|key| self.accepted(key).is_some());
+        let progress = self
+            .deposit_progress(api, origin, another_deposit, now_ms)
+            .await?;
+        let credited = progress.as_ref().is_some_and(deposit_credited);
+        let replacing = another_deposit
+            && progress
+                .as_ref()
+                .is_some_and(|view| invoice_above(view, gap));
+        if credited || had_invoice && (progress.is_none() || replacing) {
+            let balance = self
+                .provisiond_read_at(api, origin, Read::Balance, now_ms)
+                .await?;
+            let Some(available) = provisiond::number(&balance["available_sats"]) else {
+                return Ok(Some(balance));
+            };
+            gap = cap.saturating_sub(available);
+            if gap == 0 {
+                return Ok(None);
+            }
+            if credited && !another_deposit {
+                return Ok(Some(
+                    json!({"phase":"extension_needs_funding","deposit_sats":gap}),
+                ));
+            }
+        }
+        if !before.can_extend(observed_now(now_ms)) {
+            return Ok(Some(
+                json!({"phase":"extension_unavailable","observed":before}),
+            ));
+        }
+        if let Some(mut view) = progress
+            && !credited
+        {
+            if !invoice_above(&view, gap) {
+                return Ok(Some(view));
+            }
+            if !another_deposit {
+                view["deposit"]["lightning"]["invoice"] = Value::Null;
+                view["above_approval"] = json!(true);
+                return Ok(Some(view));
+            }
+        }
+        self.submit_deposit_before(api, origin, gap, now_ms, before.grace_deadline())
+            .await
+            .map(Some)
+    }
+
+    pub(crate) async fn provisiond_extension_answer(
+        &mut self,
+        origin: &str,
+        key: &str,
+        reply: WireReply,
+    ) -> Result<Value, String> {
+        self.procurement_ready()?;
+        let extension = self
+            .provisiond_extensions
+            .get(key)
+            .filter(|e| e.origin == origin && e.before.is_some())
+            .ok_or(REFUSED)?;
+        if extension.answer.is_some() {
+            return Ok(extension.view(None));
+        }
+        let answer = if reply.status == 200 {
+            let purchase = self.extension_purchase(origin, &extension.approval.machine)?;
+            provisiond::read_reply(&reply.body).and_then(|wire| {
+                let valid_time = |value: &Value| {
+                    value
+                        .as_str()
+                        .is_some_and(|text| crate::poc::provisioning::timestamp(text).is_ok())
+                };
+                let runway = wire.get("runway_until")?;
+                let grace = wire.get("grace")?;
+                if (!runway.is_null() && !valid_time(runway))
+                    || (!grace.is_null() && !valid_time(&grace["ends_at"]))
+                {
+                    return None;
+                }
+                let view = provisiond::machine_view(&wire, &extension.approval.vendor_id, false)?;
+                (extension.matches(&purchase)
+                    && purchase.same_machine(&view)
+                    && safe_view(self, &view))
+                .then(|| ExtensionAnswer::Accepted {
+                    machine_id: extension.approval.vendor_id.clone(),
+                    read: ExtensionRead::from_machine(&view, reply.received_at_ms),
+                })
+            })
+        } else {
+            provisiond::read_reply(&reply.body).and_then(|body| {
+                let details = &body["error"]["details"];
+                provisiond::read_refusal(
+                    Mutation::Extend,
+                    reply.status,
+                    reply.retry_after.as_deref(),
+                    &reply.body,
+                )
+                .filter(|reason| match reason {
+                    Refusal::CapTooLow { required_sats } => {
+                        details["field"] == "/max_commitment_sats"
+                            && details["max_commitment_sats"]
+                                == extension.approval.max_commitment_sats
+                            && *required_sats > extension.approval.max_commitment_sats
+                    }
+                    Refusal::InvalidRequest => matches!(
+                        details["field"].as_str(),
+                        Some("/max_commitment_sats" | "/additional_seconds")
+                    ),
+                    reason => definitive_refusal(*reason),
+                })
+                .map(|reason| {
+                    ExtensionAnswer::Refused(ProvisiondRefusal {
+                        reason,
+                        observed_at_ms: reply.received_at_ms,
+                    })
+                })
+            })
+        };
+        if let Some(answer) = answer {
+            self.commit_extension(ExtensionRecord::Answered {
+                key: key.into(),
+                answer,
+            })
+            .await?;
+        }
+        Ok(self.provisiond_extensions[key].view(None))
+    }
+}

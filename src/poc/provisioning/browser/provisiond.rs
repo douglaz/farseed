@@ -3,18 +3,18 @@ use super::*;
 use crate::poc::provisioning::provisiond::{Transport, WireReply, quote};
 use crate::store::provisiond::{
     Approval, CertificateIntroduction, DeleteApproval, ENROLMENT_UNKNOWN, Enrollment,
-    INVITATION_REFUSED, RECOVERY_REJECTED, Read,
+    ExtendApproval, INVITATION_REFUSED, RECOVERY_REJECTED, Read,
 };
 
 thread_local! {
     static REQUEST: RefCell<std::rc::Weak<Pending>> = const { RefCell::new(std::rc::Weak::new()) };
-    static LATE_DEPOSITS: RefCell<Vec<std::rc::Weak<Pending>>> = const { RefCell::new(Vec::new()) };
+    static LATE_REPLIES: RefCell<Vec<std::rc::Weak<Pending>>> = const { RefCell::new(Vec::new()) };
     static ENROLLMENT: RefCell<Option<Enrollment>> = const { RefCell::new(None) };
 }
 
 pub(super) fn clear() {
     ENROLLMENT.with_borrow_mut(|saved| *saved = None);
-    LATE_DEPOSITS.with_borrow_mut(|pending| {
+    LATE_REPLIES.with_borrow_mut(|pending| {
         for request in pending.drain(..).filter_map(|weak| weak.upgrade()) {
             request.stop();
         }
@@ -49,6 +49,22 @@ enum Action {
     },
     Delete {
         approval: DeleteApproval,
+    },
+    ApproveExtension {
+        approval: ExtendApproval,
+    },
+    AdvanceExtension {
+        machine: String,
+        #[serde(default)]
+        another_deposit: bool,
+    },
+    ExtensionStatus {
+        machine: String,
+    },
+    DisposeExtension {
+        machine: String,
+        key: String,
+        continuation: crate::dispatch::Continuation,
     },
     Read {
         request: Read,
@@ -102,7 +118,8 @@ impl Transport for BrowserTransport {
         if !VISIBLE.get() {
             return None;
         }
-        let deposit_key = key.filter(|_| path == "/v1/deposits");
+        let extension = path.ends_with("/actions/extend-runway");
+        let late_key = key.filter(|_| path == "/v1/deposits" || extension);
         let pending = Rc::new(Pending {
             controller: web_sys::AbortController::new().ok()?,
             stopped: Cell::new(false),
@@ -143,11 +160,7 @@ impl Transport for BrowserTransport {
         let timer = worker
             .set_timeout_with_callback_and_timeout_and_arguments_0(
                 callback.as_ref().unchecked_ref(),
-                if deposit_key.is_some() {
-                    30_000
-                } else {
-                    15_000
-                },
+                if late_key.is_some() { 30_000 } else { 15_000 },
             )
             .ok()?;
         PENDING.with_borrow_mut(|slot| *slot = Some(Rc::clone(&pending)));
@@ -218,12 +231,12 @@ impl Transport for BrowserTransport {
             drop(registration);
             result
         };
-        let Some(key) = deposit_key else {
+        let Some(key) = late_key else {
             return fetch.await;
         };
 
-        // Release the caller at the normal deadline. Keep listening for this specific
-        // deposit until the hard timeout, visibility loss or worker retirement.
+        // Release the caller at the normal deadline. Keep listening for the exact
+        // request until the hard timeout, visibility loss or worker retirement.
         let elapsed = Rc::new(Notify::new());
         let signal = Rc::clone(&elapsed);
         let soft_timeout = Closure::<dyn FnMut()>::new(move || signal.notify_one());
@@ -239,7 +252,7 @@ impl Transport for BrowserTransport {
         match outcome {
             futures_util::future::Either::Left((result, _)) => result,
             futures_util::future::Either::Right((_, pending_reply)) => {
-                LATE_DEPOSITS.with_borrow_mut(|requests| {
+                LATE_REPLIES.with_borrow_mut(|requests| {
                     requests.retain(|request| request.strong_count() != 0);
                     requests.push(Rc::downgrade(&pending));
                 });
@@ -255,9 +268,15 @@ impl Transport for BrowserTransport {
                             && VISIBLE.get()
                             && let Some(store) = local.store()
                         {
-                            let _ = store
-                                .provisiond_deposit_answer(&origin, &key, reply, now_ms)
-                                .await;
+                            if extension {
+                                let _ = store
+                                    .provisiond_extension_answer(&origin, &key, reply)
+                                    .await;
+                            } else {
+                                let _ = store
+                                    .provisiond_deposit_answer(&origin, &key, reply, now_ms)
+                                    .await;
+                            }
                         }
                     }
                 });
@@ -366,6 +385,49 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
         Action::Delete { approval } => {
             store
                 .provisiond_delete(&mut api, &origin, approval, js_sys::Date::now() as u64)
+                .await?
+        }
+        Action::ApproveExtension { approval } => {
+            store
+                .provisiond_approve_extension(
+                    &mut api,
+                    &origin,
+                    approval,
+                    js_sys::Date::now() as u64,
+                )
+                .await?
+        }
+        Action::AdvanceExtension {
+            machine,
+            another_deposit,
+        } => {
+            store
+                .provisiond_advance_extension(
+                    &mut api,
+                    &origin,
+                    &machine,
+                    another_deposit,
+                    js_sys::Date::now() as u64,
+                )
+                .await?
+        }
+        Action::ExtensionStatus { machine } => {
+            store
+                .provisiond_extension_status(
+                    &mut api,
+                    &origin,
+                    &machine,
+                    js_sys::Date::now() as u64,
+                )
+                .await?
+        }
+        Action::DisposeExtension {
+            machine,
+            key,
+            continuation,
+        } => {
+            store
+                .provisiond_dispose_extension(&origin, &machine, &key, continuation)
                 .await?
         }
         Action::Read {

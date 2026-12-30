@@ -6,6 +6,7 @@ use crate::dispatch::{
 use crate::poc::targets::TargetRecord;
 use provisiond::{Mutation, Refusal, Transport};
 mod deletion;
+pub(super) mod extension;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use deletion::DeleteApproval;
 use deletion::{DeletionIntent, delete_request};
@@ -1456,6 +1457,7 @@ impl<S: Storage> Store<S> {
                 machine: None,
                 cap: Some(a.max_commitment_sats),
                 now_ms,
+                invoice_deadline_ms: None,
             },
         )
         .await

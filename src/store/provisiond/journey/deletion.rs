@@ -100,6 +100,7 @@ impl<S: Storage> Store<S> {
             || self.provisiond_attempts.contains_key(&deletion.key)
             || p.vendor_machine.is_none()
             || p.gone.is_some()
+            || self.extension_open(p)
             || p.deleting
                 .as_ref()
                 .is_some_and(|(key, call)| !self.replaceable_delete(key, *call))
@@ -212,6 +213,9 @@ impl<S: Storage> Store<S> {
         if let Some((machine, at)) = &p.gone {
             return Ok(gone_view(machine, *at));
         }
+        if self.extension_open(&p) {
+            return Err(REFUSED.into());
+        }
         if self.is_closed(account) {
             return Ok(self.closed_view(account));
         }
@@ -262,6 +266,7 @@ impl<S: Storage> Store<S> {
                     machine: Some(machine),
                     cap: None,
                     now_ms,
+                    invoice_deadline_ms: None,
                 },
             )
             .await?;
@@ -411,7 +416,8 @@ impl<S: Storage> Store<S> {
         Ok(
             json!({"phase":phase,"machine":machine,"machine_read_at_ms":machine_read_at,
             "balance":balance,"balance_read_at_ms":observed_now(now_ms),"deletion":deletion,
-            "account_suspended":suspended.then_some(true),"provider_halted":halted}),
+            "account_suspended":suspended.then_some(true),"provider_halted":halted,
+            "extension":self.machine_extension_view(&purchase, &machine, machine_read_at)}),
         )
     }
 }
