@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {launchBrowser} from './offline-page.mjs';
 
-const pin = 'ab69c647143a71902b2be88393340d2b175badd5';
+const pin = 'd9b8f251e5e7357c1b8a79af4e5a186573665e30';
 const host = '127.0.0.1';
 const work = process.env.RUNDIR;
 const source = process.argv[2];
@@ -77,7 +77,7 @@ sys.path.insert(0, "tools/regtest")
 import hetzner, lab, service
 account = hetzner.account
 hetzner.account = lambda *args: account(*args, grace_seconds=150)
-service.PARAMETERS.update(listing_refresh_seconds=7, listing_age_seconds=120)
+service.PARAMETERS.update(listing_refresh_seconds=7, listing_age_seconds=120, rederivation_seconds=3)
 sys.exit(lab.main())
 `;
   lab = spawn('python3', ['-c', entry, '--dir', data, '--port', String(firstPort),
@@ -150,6 +150,26 @@ function expireFractionalRunway(machine) {
 `, {machine});
 }
 
+function changeRunwayRate(machine, multiplier) {
+  expect(/^[0-9a-f-]{36}$/.test(machine) && [1, 2].includes(multiplier), 'invalid lab rate adjustment');
+  // Change the price and make the provider's ordinary re-derivation due. The paid
+  // end and the balance commitment are left to the provider's own worker.
+  labSql(`BEGIN;
+    SELECT pg_advisory_xact_lock(1347572820,hashtext('USD'));
+    INSERT INTO provisiond.rate_observations(currency,acceptance_order,observed_at,accepted_at,
+      staleness_bound_seconds,rate_num,rate_den,source,haircut_bps,minor_scale,rounding_version,
+      window_rate_num,window_rate_den)
+    SELECT currency, (SELECT max(acceptance_order)+1 FROM provisiond.rate_observations WHERE currency='USD'),
+      clock_timestamp(),clock_timestamp(),staleness_bound_seconds,
+      rate_num*:'multiplier'::int,rate_den,'regtest-rate-only',haircut_bps,minor_scale,
+      rounding_version,window_rate_num*:'multiplier'::int,window_rate_den
+    FROM provisiond.rate_observations WHERE currency='USD' AND window_rate_num IS NOT NULL
+    ORDER BY acceptance_order LIMIT 1;
+    UPDATE provisiond.machines SET runway_derived_at=NULL WHERE id=:'machine'::uuid;
+    COMMIT;
+`, {machine, multiplier});
+}
+
 async function listen(server) {
   servers.push(server);
   await new Promise((resolve, reject) => {
@@ -168,7 +188,7 @@ async function browserTransport() {
   const cert = await readFile(certFile);
   const spki = new X509Certificate(cert).publicKey.export({type:'spki',format:'der'});
   const certificatePin = createHash('sha256').update(spki).digest('base64');
-  const routed = {counts:new Map(), responses:new Map(), drop:null, redirect:false, redirected:0, authorization:null, beforeCreate:null};
+  const routed = {counts:new Map(), responses:new Map(), drop:null, dropBefore:null, redirect:false, redirected:0, authorization:null, beforeCreate:null};
   const gateway = createTlsServer({cert,key:await readFile(keyFile)}, async (incoming, outgoing) => {
     const target = new URL(incoming.url, customer);
     if (target.origin !== customer || !target.pathname.startsWith('/v1/')) {
@@ -186,6 +206,12 @@ async function browserTransport() {
         outgoing.writeHead(302, {'Access-Control-Allow-Origin':'*', Location:'/redirect-check'}).end();
         return;
       }
+    }
+    if (routed.dropBefore === name) {
+      routed.dropBefore = null;
+      routed.responses.delete(name);
+      outgoing.destroy();
+      return;
     }
     const drop = routed.drop === name;
     if (drop) routed.drop = null;
@@ -384,7 +410,7 @@ try {
     const view = await offers();
     return view.offers?.find(offer => offer.id === 'small');
   }, 'Hetzner stand-in offers unavailable');
-  const runway_seconds = catalogue.min_runway_seconds + 35;
+  const runway_seconds = catalogue.min_runway_seconds + 120;
   const quote = await ask({action:'quote',offer:catalogue,runway_seconds,headroom_sats:100});
   expect(Number.isSafeInteger(quote.maximum_sats) && quote.maximum_sats <= funding.deposit.requested_sats,
     'catalogue quote exceeds test funding');
@@ -458,11 +484,75 @@ try {
   expect(creates() === priorCreates + 1 && endpoint.host, 'worker re-sent the lost create');
   record('Lost create, reopen, operation read and address');
 
-  current = 'paid runway and provider grace';
+  current = 'running extension';
   const machineStatus = () => ask({action:'machine_status',machine:plan.machine});
   const running = await machineStatus();
   expect(running.phase === 'running' && running.machine?.runway_until, 'provider did not report a paid runway');
-  elapsePaidRunway(running.machine.id, running.machine.runway_until);
+  const vendor_id = running.machine.id;
+  const approveExtension = async (seconds, maximum) => {
+    const view = await ask({action:'approve_extension',approval:{machine:plan.machine,vendor_id,
+      additional_seconds:seconds,max_commitment_sats:maximum,acknowledge_extension:true}});
+    expect(view.phase === 'extension_approved', 'extension approval was refused');
+    return view.extension_key;
+  };
+  const extend = () => ask({action:'advance_extension',machine:plan.machine});
+  const extensionStatus = () => ask({action:'extension_status',machine:plan.machine});
+  const dispose = (key, continuation) => ask({action:'dispose_extension',machine:plan.machine,key,continuation});
+  const extensionCap = async () => {
+    const {available_sats} = await read('balance');
+    expect(Number.isSafeInteger(available_sats) && available_sats >= 2, 'no lab extension funds');
+    return Math.floor(available_sats / 2);
+  };
+  const extensionRoute = `POST /v1/machines/${vendor_id}/actions/extend-runway`;
+  const extensionPosts = () => routed.counts.get(extensionRoute) ?? 0;
+  await approveExtension(180, await extensionCap());
+  expect((await extend()).phase === 'extension_accepted', 'running extension was not accepted');
+  record('Exact success for a running extension');
+
+  current = 'extension maximum';
+  await approveExtension(30, 0);
+  const tooLow = await extend();
+  expect(tooLow.phase === 'extension_refused' && tooLow.answer?.refused?.reason?.cap_too_low?.required_sats > 0,
+    'low extension maximum did not settle as a refusal');
+  record('Provider refused an extension below its required maximum');
+
+  current = 'extension arrived without its answer';
+  const arrived = await approveExtension(120, await extensionCap());
+  const beforeArrival = extensionPosts();
+  routed.drop = extensionRoute;
+  expect((await extend()).phase === 'extension_open' && routed.responses.get(extensionRoute) === 200,
+    'an arrived extension lost its unresolved state');
+  await reopen();
+  const arrivedRead = await extensionStatus();
+  expect(arrivedRead.phase === 'extension_open' && arrivedRead.observed?.runway_until !== arrivedRead.before?.runway_until,
+    'a later paid end incorrectly settled an arrived extension');
+  expect((await extend()).phase === 'extension_open' && extensionPosts() === beforeArrival + 1,
+    'an unanswered extension was sent again');
+  expect((await dispose(arrived, 'as_if_done')).phase === 'extension_disposed',
+    'the arrived extension could not be disposed as done');
+  record('Arrived lost extension, reopen, no resend and explicit disposition as done');
+
+  current = 'extension did not arrive and only the rate moved';
+  const absent = await approveExtension(45, await extensionCap());
+  routed.dropBefore = extensionRoute;
+  const unknown = await extend();
+  expect(unknown.phase === 'extension_open' && !routed.responses.has(extensionRoute),
+    'the extension intended for the lost-send variant reached the provider');
+  changeRunwayRate(vendor_id, 2);
+  await waitFor(async () => {
+    const view = await extensionStatus();
+    expect(view.phase === 'extension_open' && view.extension_key === absent, 'rate change settled the extension');
+    return view.observed?.state === 'running' && view.observed?.runway_until &&
+      view.observed.runway_until !== unknown.before?.runway_until;
+  }, 'a rate-only change did not move the paid end');
+  expect((await dispose(absent, 'as_if_not_done')).phase === 'extension_disposed',
+    'the unsent extension could not be disposed as not done');
+  changeRunwayRate(vendor_id, 1);
+  record('Lost send, rate-only runway change and explicit disposition as not done');
+
+  current = 'paid runway and provider grace';
+  const lastRunning = await machineStatus();
+  elapsePaidRunway(vendor_id, lastRunning.machine.runway_until);
   const spent = await waitFor(async () => {
     const view = await machineStatus();
     return (view.machine?.committed_sats === 0 || view.machine?.grace?.ends_at) && view;
@@ -475,6 +565,18 @@ try {
   }, 'paid time did not reach a provider-reported grace', 120);
   expect(grace.machine.id && Number.isSafeInteger(grace.balance?.available_sats), 'incomplete grace or balance view');
   record('Paid time ended and the worker read the provider grace');
+
+  current = 'revival from grace';
+  changeRunwayRate(vendor_id, 1);
+  await approveExtension(120, await extensionCap());
+  const acceptedRevival = await extend();
+  expect(acceptedRevival.phase === 'extension_reviving' && acceptedRevival.answer?.accepted?.read?.state === 'stopped',
+    'the accepted extension did not distinguish revival from a running server');
+  await waitFor(async () => {
+    const view = await extensionStatus();
+    return view.phase === 'extension_accepted' && view.observed?.state === 'running';
+  }, 'the revived server did not report running');
+  record('Grace extension accepted while stopped, followed by a running read');
 
   current = 'exact machine deletion';
   const deletion = await ask({action:'delete',approval:{machine:plan.machine,vendor_id:grace.machine.id,
@@ -491,7 +593,6 @@ try {
   expect((await machineStatus()).phase === 'gone' && routed.counts.get(route) === before,
     'worker attempted another exact-machine read after confirmed deletion');
   record('Exact deletion, terminal read and durable contact fence');
-  record('Extension and recovery from grace remain outside this run pending operation-correlated evidence');
 
 } catch (error) {
   console.error(`Failed at ${current}: ${error.message.split('\n')[0]}`);
