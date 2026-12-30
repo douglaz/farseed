@@ -513,9 +513,9 @@ if (name==='wire') {
 const startCases=[...completionCases,'browser-close','start-defaults','start-approval','start-interruption','start-approval-configuration'];
 if(name==='list-start'){console.log(JSON.stringify(startCases));process.exit(0);}
 const resumeCases=[...startCases,...pendingCases,'resume-lock','resume-reload','resume-loss','resume-stale-fetch','resume-freeze','resume-append','resume-approval','resume-end','resume-configuration'];
-const firstContact = name === 'first-contact';
+const firstContact = name === 'first-contact' || name === 'first-contact-deadline';
 const realResume=resumeCases.includes(name) || creditCase || layoutCases.includes(name);
-if (![...layoutCases,...creditCases,...resumeCases,'first-contact','resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history','session-history','purchase-history','command-history'].includes(name)) throw Error('unknown page case');
+if (!firstContact && ![...layoutCases,...creditCases,...resumeCases,'resume-envelopes','approval-refusal','goal-span','job-span','future-revision','metadata-key','mismatched-terminal','first-key','rotation','publication','progress','interruption','aggregate','resolver','configuration','wire-12000','wire-largest','wire-too-long','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','task-history','session-history','purchase-history','command-history'].includes(name)) throw Error('unknown page case');
 const keyless=['goal-span','job-span','first-key','first-key-checks','reload-key','reload-control','keyless-collection','reload-progress','mismatched-terminal'].includes(name);
 const firstBoot = firstContact ? await firstBootFixture(process.env.FARSEED_CERT_SSHD_IMAGE) : null;
 const fixtureArgs = firstBoot ? ['poc-fixtures','purchase','--machine-ssh',firstBoot.address]
@@ -531,7 +531,7 @@ const inferenceEndpoint = realResume ? info.inference : 'https://127.0.0.1:9/v1/
 const injection = `
 import * as fixtureApi from './pkg/tau_web.js';
 const fixtureHolds=new Map();
-let firstContactSocket;
+let firstContactSocket, fireFirstContactDeadline;
 if (${firstContact}) {
   const OriginalWebSocket = globalThis.WebSocket;
   globalThis.WebSocket = class extends OriginalWebSocket {
@@ -584,6 +584,24 @@ onmessage=async event=>{
     case 'state': valueOut=JSON.parse(await fixtureApi.test_first_contact_state(data)); break;
     case 'probe': valueOut=JSON.parse(await fixtureApi.poc_probe('machine-a')); break;
     case 'drop': firstContactSocket.close(); valueOut={closed:true}; break;
+    case 'socket': valueOut={state:firstContactSocket.readyState}; break;
+    case 'arm-deadline': {
+     const schedule = self.setTimeout.bind(self);
+     self.setTimeout = (fn, ms, ...args) => {
+      const timer = schedule(fn, ms, ...args);
+      if (Math.abs(ms - (data * 1000 - Date.now())) < 1000) {
+       self.setTimeout = schedule;
+       fireFirstContactDeadline = () => {
+        clearTimeout(timer);
+        schedule(fn, 0, ...args);
+       };
+      }
+      return timer;
+     };
+     valueOut={armed:true};
+     break;
+    }
+    case 'fire-deadline': fireFirstContactDeadline(); valueOut={fired:true}; break;
     case 'ordinary': {
      const target={machine:'machine-a',relay:data,profile:'v1',host:'192.0.2.10',port:22,user:'root',elevation:'none',pin:''};
      const typed=JSON.parse(await fixtureApi.run_command(JSON.stringify({machine:target.machine,relay:data,host:target.host,port:22,user:'root',command:'true'})));
@@ -726,7 +744,7 @@ try{
  const configure=async (key,model='model-a')=>{await invoke((key,endpoint,model)=>{for(const [id,value]of [['endpoint',endpoint],['model',model],['key',key]])document.querySelector('#tau-poc-'+id).value=value;document.querySelector('#tau-poc-inference-form').requestSubmit();},key,inferenceEndpoint,model);};
  const check=(ok,label)=>{if(!ok)throw Error(label);console.log(JSON.stringify({case:name,check:label}));};
  if(firstContact){
-  await firstContactProof({info,call,sessionId,evaluate,invoke,wait,click,message,hold,point,release,configure,check,control,pageOrigin:`http://127.0.0.1:${server.address().port}`},firstBoot);
+  await firstContactProof({name,info,call,sessionId,evaluate,invoke,wait,click,message,hold,point,release,configure,check,control,pageOrigin:`http://127.0.0.1:${server.address().port}`},firstBoot);
   await evaluate('fixtureWorkers.at(-1).terminate()');await closeBrowser(browser,()=>call('Browser.close'));
  } else if(creditCase){
   const proof = name === 'credit-key-history' ? creditKeyHistoryProof : creditProof;

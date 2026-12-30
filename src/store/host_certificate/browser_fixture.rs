@@ -76,7 +76,7 @@ pub async fn test_first_contact_run(relay: String) -> String {
         pin: String::new(),
     };
     match first_contact::connect(endpoint).await {
-        Ok(Outcome::Pinned(_)) => json!({"pinned":true}),
+        Ok(Outcome::Pinned(target)) => json!({"pinned":target.pin}),
         Ok(Outcome::Paused) => json!({"paused":true}),
         Err(why) => why.to_json(),
     }

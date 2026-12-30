@@ -51,30 +51,39 @@ pub async fn connect(endpoint: TargetRecord) -> Result<Outcome, Refusal> {
     NEXT.set(id);
     ACTIVE.with_borrow_mut(|active| *active = Some((id, stop.clone())));
     let _active = Active;
-    let local = crate::worker::local();
-    let contact = {
-        let mut local = local.lock().await;
-        let Some(store) = local.store().filter(|_| !stop.stopped()) else {
-            return Ok(Outcome::Paused);
-        };
-        store.bind_first_contact(&endpoint).await.map_err(refusal)?
+    let binding_stop = stop.clone();
+    let Some(contact) = with_connection_writer(async move |store| {
+        if binding_stop.stopped() {
+            return None;
+        }
+        Some(store.bind_first_contact(&endpoint).await.map_err(refusal))
+    })
+    .await
+    .flatten() else {
+        return Ok(Outcome::Paused);
     };
-    let attempt = Attempt { contact, id };
+    let attempt = Attempt {
+        contact: contact?,
+        id,
+    };
     match stop.until(run(&attempt, &stop)).await {
         Some(outcome) => outcome,
         None => Ok(Outcome::Paused),
     }
 }
 
+enum ContactStep {
+    Dial(Session, Target, Option<String>),
+    Pinned(String),
+}
+
 async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusal> {
     #[cfg(feature = "tracer")]
     crate::testonly::session_point("first_contact_before_dial").await;
     loop {
-        let local = crate::worker::local();
-        let (session, target, pin) = {
-            let mut local = local.lock().await;
-            let store = local.store().ok_or_else(unavailable)?;
-            let status = attempt.status(store).await?;
+        let current = attempt.clone();
+        let step = with_connection_writer(async move |store| {
+            let status = current.status(store).await?;
             let pin = match status {
                 ContactStatus::Open => None,
                 ContactStatus::Pinned {
@@ -85,19 +94,27 @@ async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusa
                     fingerprint,
                     removed: true,
                 } => {
-                    let mut endpoint = attempt.contact.endpoint.clone();
-                    endpoint.pin = fingerprint;
-                    return Ok(Outcome::Pinned(endpoint));
+                    return Ok(ContactStep::Pinned(fingerprint));
                 }
             };
-            (
+            Ok(ContactStep::Dial(
                 store
-                    .first_contact_session(&attempt.contact)
+                    .first_contact_session(&current.contact)
                     .map_err(refusal)?,
-                targets::certificate_endpoint(store, &attempt.contact.endpoint)
+                targets::certificate_endpoint(store, &current.contact.endpoint)
                     .map_err(|_| unavailable())?,
                 pin,
-            )
+            ))
+        })
+        .await
+        .ok_or_else(unavailable)??;
+        let (session, target, pin) = match step {
+            ContactStep::Dial(session, target, pin) => (session, target, pin),
+            ContactStep::Pinned(fingerprint) => {
+                let mut endpoint = attempt.contact.endpoint.clone();
+                endpoint.pin = fingerprint;
+                return Ok(Outcome::Pinned(endpoint));
+            }
         };
         let opening = connect_target(
             Connection {
@@ -116,27 +133,25 @@ async fn run(attempt: &Attempt, stop: &Rc<wait::Stop>) -> Result<Outcome, Refusa
         // After consumption the ordinary transport timers govern sign-in and cleanup.
         let outcome = if pin.is_none() {
             use futures_util::future::{Either, select};
-            match select(
-                std::pin::pin!(opening),
-                std::pin::pin!(relay_wait(attempt.remaining_ms(), stop)),
-            )
-            .await
-            {
-                Either::Left((result, _)) => result,
-                Either::Right((waited, _)) => {
-                    waited?;
-                    // Recheck under the writer to record expiration or recognize consumption
-                    // that committed before the timer fired. Dropping the dial closes its link.
-                    let mut local = local.lock().await;
-                    local
-                        .store()
-                        .ok_or_else(unavailable)?
-                        .first_contact_status(&attempt.contact)
-                        .await
-                        .map_err(refusal)?;
-                    return Ok(Outcome::Paused);
+            let result = {
+                let opening = std::pin::pin!(opening);
+                let limit = std::pin::pin!(relay_wait(attempt.remaining_ms(), stop));
+                match select(opening, limit).await {
+                    Either::Left((result, _)) => Some(result),
+                    Either::Right((waited, _)) => {
+                        waited?;
+                        None
+                    }
                 }
-            }
+            };
+            let Some(result) = result else {
+                // The dial has been dropped. Re-read under the writer to settle expiry or
+                // continue with the fingerprint from a completed acceptance.
+                #[cfg(feature = "tracer")]
+                crate::testonly::session_point("first_contact_deadline").await;
+                continue;
+            };
+            result
         } else {
             opening.await
         };
@@ -230,11 +245,10 @@ impl Opens for Attempt {
 
     fn holds<'a>(&'a self, _session: &'a Session) -> Local<'a, Result<(), Refusal>> {
         Box::pin(async move {
-            let local = crate::worker::local();
-            let mut local = local.lock().await;
-            self.status(local.store().ok_or_else(unavailable)?)
+            let current = self.clone();
+            with_connection_writer(async move |store| current.status(store).await.map(|_| ()))
                 .await
-                .map(|_| ())
+                .ok_or_else(unavailable)?
         })
     }
 }

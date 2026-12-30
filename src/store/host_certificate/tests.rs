@@ -46,6 +46,41 @@ fn certificate_user_data_is_redacted_as_opaque_text() {
     );
 }
 
+#[test]
+fn certificate_user_data_repeats_only_while_open() {
+    let (storage, mut store, extra) = fresh();
+    assert!(store.resume_host_certificate(MACHINE).is_err());
+    let data = block_on(store.prepare_host_certificate(MACHINE)).unwrap();
+    assert!(block_on(store.prepare_host_certificate(MACHINE)).is_err());
+    let binding = store.certificate_binding(MACHINE).unwrap();
+    block_on(store.create_intent(binding.identity.clone())).unwrap();
+    let mut store = reopen(&storage, extra);
+    let before = store.next;
+    let resumed = store.resume_host_certificate(MACHINE).unwrap();
+    assert!(data.as_bytes() == resumed.as_bytes(), "create body changed");
+    assert_eq!(store.next, before);
+
+    block_on(
+        store.write_host_certificate(Record::Consumed {
+            binding,
+            route: Route::AttestCertificate,
+            installation: 0,
+            fingerprint: PublicKey::new(public::Ed25519PublicKey([1; 32]).into(), "")
+                .fingerprint(HashAlg::Sha256)
+                .to_string(),
+        }),
+    )
+    .unwrap();
+    let store = reopen(&storage, extra);
+    assert!(store.resume_host_certificate(MACHINE).is_err());
+
+    let (_, mut store, _) = fresh();
+    expire(&mut store);
+    let before = store.next;
+    assert!(store.resume_host_certificate(MACHINE).is_err());
+    assert_eq!(store.next, before);
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "writes a disposable cloud guest's synthetic NoCloud fixture"]

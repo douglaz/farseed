@@ -287,6 +287,30 @@ impl<S: Storage> Store<S> {
         Ok(data)
     }
 
+    /// Rebuild the same typed create body from its open introduction, without a journal write.
+    /// The purchase flow decides whether it may send a create.
+    pub fn resume_host_certificate(&self, machine: &str) -> Result<Zeroizing<String>, String> {
+        self.authority.ordinary()?;
+        let binding = self.certificate_binding(machine).ok_or(INELIGIBLE)?;
+        let Some(Introduction {
+            state: State::Open { deadline, .. },
+            ..
+        }) = self
+            .introduction(&binding)
+            .filter(|intro| intro.binding == binding)
+        else {
+            return Err(INELIGIBLE.into());
+        };
+        if now()? >= *deadline {
+            return Err(INELIGIBLE.into());
+        }
+        let seed = self
+            .seed()
+            .filter(|seed| seed.id() == binding.identity.seed)
+            .ok_or(INELIGIBLE)?;
+        user_data(machine, *deadline, seed, &binding.identity)
+    }
+
     /// The certificate introduction is considered only when no installed-system pin is active.
     /// Expiration, once seen, is also durable. The absolute deadline survives every unlock.
     pub(crate) async fn host_certificate_open(

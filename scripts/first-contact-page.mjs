@@ -11,8 +11,10 @@ export async function firstBootFixture(image) {
   const port = reservation.address().port;
   await new Promise(resolve => reservation.close(resolve));
   const script = new URL('../tests/fixtures/host-certificate-sshd.py', import.meta.url).pathname;
+  const shims = new URL('../scripts/dev-lab', import.meta.url).pathname;
   const id = execFileSync('docker', ['run', '--rm', '-d', '--network', 'host', '--memory', '384m',
     '--memory-swap', '384m', '--cpus', '1', '--mount', `type=bind,source=${script},target=/boot-fixture.py,readonly`,
+    '--mount', `type=bind,source=${shims},target=/opt/farseed-lab,readonly`,
     '--entrypoint', '/bin/sleep', image, 'infinity'], {encoding:'utf8'}).trim();
   const guest = (...args) => execFileSync('docker', ['exec', id, ...args], {encoding:'utf8', stdio:['ignore','pipe','ignore']});
   let started = false;
@@ -23,6 +25,7 @@ export async function firstBootFixture(image) {
       started = true;
       guest('sh', '-ec', `
         test -x /opt/farseed-lab/packages
+        mkdir -p /var/lib/farseed-lab
         ln -sf /opt/farseed-lab/packages /usr/local/bin/apt-get
         ln -sf /opt/farseed-lab/packages /usr/local/bin/dpkg-query
         printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/curl
@@ -39,7 +42,7 @@ export async function firstBootFixture(image) {
 }
 
 export async function firstContactProof(c, boot) {
-  const {info, call, sessionId, evaluate, invoke, wait, click, message, hold, point, release,
+  const {name, info, call, sessionId, evaluate, invoke, wait, click, message, hold, point, release,
     configure, check, control, pageOrigin} = c;
   const launch = async (operation, data) => {
     const id = ++serial;
@@ -50,6 +53,9 @@ export async function firstContactProof(c, boot) {
   const perform = async (...args) => (await launch(...args))();
   const start = () => launch('run', info.relay);
   const state = () => perform('state', false);
+  const pinned = () => ({
+    pinned: boot.guest('ssh-keygen', '-lf', '/etc/ssh/ssh_host_ed25519_key.pub').split(/\s+/)[1],
+  });
   const contacts = async () => (await control({inspect:true})).contacts;
   const dials = async () => (await control({inspect:true})).dials.length;
   const waitFor = async (read, condition) => {
@@ -92,12 +98,35 @@ export async function firstContactProof(c, boot) {
   await click('#tau-seed-backup-skip');
   await wait("!document.querySelector('#tau-poc-inference-form button').disabled");
   assert.deepEqual(await (await start())(), {refused:'no-pin'});
-  const {relayKey} = await perform('prepare');
-  assert.ok(relayKey);
+  const {relayKey, fixtureError} = await perform('prepare');
+  assert.ok(relayKey, fixtureError);
   await control({provisioning:true});
   assert.ok((await control({relay_pass:relayKey})).installed);
   const opened = await state();
   assert.equal(opened.state, 'open');
+
+  if (name === 'first-contact-deadline') {
+    boot.guest('touch', '/run/listen', '/run/wrong-cert', '/run/certify');
+    await guestReady('certified-ready');
+    await hold('first_contact_consumed_append');
+    await hold('first_contact_deadline');
+    assert.deepEqual(await perform('arm-deadline', opened.deadline), {armed:true});
+    const pending = await start();
+    await point('first_contact_consumed_append');
+    assert.deepEqual(await perform('fire-deadline'), {fired:true});
+    await point('first_contact_deadline');
+    const socket = await perform('socket');
+    await release('first_contact_deadline');
+    await release('first_contact_consumed_append');
+    assert.deepEqual(await pending(), pinned());
+    assert.ok(socket.state >= 2, 'deadline closes the first dial before consulting the writer');
+    assert.equal(signIns(), 1);
+    const removed = await state();
+    assert.equal(removed.state, 'removed');
+    assert.equal(removed.records, opened.records + 3, 'one endpoint, acceptance and removal');
+    check(true, 'deadline during acceptance releases the first dial and completes with the committed pin');
+    return;
+  }
 
   const denial = await perform('ordinary', info.relay);
   assert.ok(denial.bind && denial.start && denial.utility && denial.typed && denial.enroll, 'ordinary admission paths refuse the introduced but unpinned machine');
@@ -170,22 +199,32 @@ export async function firstContactProof(c, boot) {
   assert.equal((await dropped()).connection_lost, true);
   assert.deepEqual(await state(), accepted);
   boot.guest('rm', '/run/hold-removal');
-  assert.deepEqual(await (await start())(), {pinned:true});
+  await hold('first_contact_removed_append');
+  const removing = await start();
+  await point('first_contact_removed_append');
+  const hiding = lifecycle('hidden');
+  assert.deepEqual(await removing(), {paused:true});
+  assert.ok((await perform('socket')).state >= 2, 'hide closes SSH while the writer is still held');
+  await release('first_contact_removed_append');
+  await hiding;
+  await lifecycle('visible');
   const removed = await state();
   assert.equal(removed.state, 'removed');
   assert.equal(removed.records, accepted.records + 1);
-  assert.deepEqual(await (await start())(), {pinned:true});
+  assert.deepEqual(await (await start())(), pinned());
   check(true, 'cleanup failure and link loss stay pending, then one confirmed removal is recorded');
 
   await perform('state', true);
   const beforeProbe = signIns();
   const read = await perform('probe');
   assert.ok(read?.health?.state === 'read' && signIns() === beforeProbe + 1, 'first ordinary pinned read reaches sshd');
-  await reopen();
-  assert.deepEqual(await state(), removed);
-  await perform('state', true);
   await configure('synthetic-fixture-key');
   await wait('fixtureReports.at(-1)?.poc_configuration?.key_set');
+  const configured = await state();
+  assert.ok(configured.records > removed.records, 'another append follows removal in the same worker');
+  await reopen();
+  assert.deepEqual(await state(), configured);
+  await perform('state', true);
   await message({poc_bind:{machine:'machine-a',goal:'Set up the selected tools', document_source:null,
     template:'standard-bundle@1',options:{hermes:true}}});
   await wait("document.querySelector('[data-requirements-decision=approve]')");

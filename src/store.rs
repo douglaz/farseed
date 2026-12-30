@@ -3016,8 +3016,15 @@ impl<S: Storage> Store<S> {
             return Err(e);
         }
         #[cfg(all(target_arch = "wasm32", feature = "tracer"))]
-        if matches!(event, Event::End(_)) {
-            crate::testonly::session_point("poc_end_committed").await;
+        match event {
+            Event::End(_) => crate::testonly::session_point("poc_end_committed").await,
+            Event::HostCertificate(host_certificate::Record::Consumed { .. }) => {
+                crate::testonly::session_point("first_contact_consumed_append").await;
+            }
+            Event::HostCertificate(host_certificate::Record::Removed { .. }) => {
+                crate::testonly::session_point("first_contact_removed_append").await;
+            }
+            _ => {}
         }
         #[cfg(all(test, not(target_arch = "wasm32")))]
         inference::tests::confinement::committed(self, event);

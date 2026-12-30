@@ -326,6 +326,23 @@ struct PinCheck {
     handshake_started: Option<f64>,
 }
 
+/// A transport can drop its reply, but a store operation that began under the writer settles whole.
+async fn with_connection_writer<T: 'static>(
+    edit: impl AsyncFnOnce(&mut crate::store::Store<crate::store::opfs::Opfs>) -> T + 'static,
+) -> Option<T> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let local = crate::worker::local();
+        let mut local = local.lock().await;
+        let Some(store) = local.store().filter(|_| !reply.is_closed()) else {
+            return;
+        };
+        let result = edit(store).await;
+        let _ = reply.send(result);
+    });
+    answer.await.ok()
+}
+
 impl PinCheck {
     /// Whether the session still holds and, with a presented key, whether the machine's pins
     /// admit it. The store decides and records in one hold of its lock.
@@ -338,53 +355,46 @@ impl PinCheck {
         let given = self.given.clone();
         let first_contact = self.first_contact.clone();
         let generation = self.generation;
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        wasm_bindgen_futures::spawn_local(async move {
-            let local = crate::worker::local();
-            let mut local = local.lock().await;
+        with_connection_writer(async move |store| {
             let owner = crate::lifecycle::owner();
             let current = owner.generation() == generation && owner.ordinary().is_ok();
-            let verdict = async {
-                let store = local.store().ok_or(Stopped::Stale)?;
-                if let Some(attempt) = first_contact {
-                    if !current || !attempt.live() {
-                        return Err(Stopped::Stale);
-                    }
-                    return attempt
-                        .admit(store, presented)
-                        .await
-                        .map_err(Stopped::Refused);
+            if let Some(attempt) = first_contact {
+                if !current || !attempt.live() {
+                    return Err(Stopped::Stale);
                 }
-                let checked = presented.as_ref().map_or(Ok(()), |(key, _)| {
-                    given.as_ref().unwrap_or_else(|| store.host_pins()).check(
-                        &machine,
-                        System::Installed,
-                        key,
-                    )
-                });
-                // A health session is checked against the same pin as a goal session.
-                let live = store.live_goal_session(&session).is_ok()
-                    || store.live_probe_session(&session).is_ok();
-                if !current || !live {
-                    // A key that is not the pin is named even when nothing may follow it.
-                    return Err(
-                        crate::pins::while_stale(checked).map_or(Stopped::Stale, |halt| {
-                            Stopped::Refused(Refused::Halted(halt))
-                        }),
-                    );
-                }
-                match presented {
-                    Some((key, _)) if given.is_none() => store
-                        .check_host_key(&machine, System::Installed, &key)
-                        .await
-                        .map_err(Stopped::Refused),
-                    _ => checked.map_err(|halt| Stopped::Refused(Refused::Halted(halt))),
-                }
+                return attempt
+                    .admit(store, presented)
+                    .await
+                    .map_err(Stopped::Refused);
             }
-            .await;
-            let _ = reply.send(verdict);
-        });
-        answer.await.unwrap_or(Err(Stopped::Stale))?;
+            let checked = presented.as_ref().map_or(Ok(()), |(key, _)| {
+                given.as_ref().unwrap_or_else(|| store.host_pins()).check(
+                    &machine,
+                    System::Installed,
+                    key,
+                )
+            });
+            // A health session is checked against the same pin as a goal session.
+            let live = store.live_goal_session(&session).is_ok()
+                || store.live_probe_session(&session).is_ok();
+            if !current || !live {
+                // A key that is not the pin is named even when nothing may follow it.
+                return Err(
+                    crate::pins::while_stale(checked).map_or(Stopped::Stale, |halt| {
+                        Stopped::Refused(Refused::Halted(halt))
+                    }),
+                );
+            }
+            match presented {
+                Some((key, _)) if given.is_none() => store
+                    .check_host_key(&machine, System::Installed, &key)
+                    .await
+                    .map_err(Stopped::Refused),
+                _ => checked.map_err(|halt| Stopped::Refused(Refused::Halted(halt))),
+            }
+        })
+        .await
+        .ok_or(Stopped::Stale)??;
         let owner = crate::lifecycle::owner();
         if owner.generation() == generation && owner.ordinary().is_ok() {
             Ok(())
@@ -2130,7 +2140,7 @@ async fn connect_target(
     }
     if first_contact.is_some() || pending_removal {
         journal.holds(session).await?;
-        remove_host_certificate(&ssh, journal, session, target, elevation).await?;
+        remove_host_certificate(&ssh, journal, session, target, elevation, stop).await?;
     }
     #[cfg(feature = "tracer")]
     {
@@ -2162,6 +2172,7 @@ async fn remove_host_certificate(
     session: &Session,
     target: &Target,
     elevation: jobs::Elevation,
+    stop: &std::rc::Rc<wait::Stop>,
 ) -> Result<(), Refusal> {
     let local = crate::worker::local();
     let installation = {
@@ -2192,13 +2203,19 @@ async fn remove_host_certificate(
         match message {
             ChannelMsg::ExitStatus { exit_status: 0 } => {
                 journal.holds(session).await?;
-                let mut local = local.lock().await;
-                return local
-                    .store()
-                    .ok_or(Refusal::NoPin)?
-                    .host_certificate_removed(&target.machine, installation)
-                    .await
-                    .map_err(Refusal::Journal);
+                let machine = target.machine.clone();
+                let stop = stop.clone();
+                return with_connection_writer(async move |store| {
+                    if stop.stopped() {
+                        return Err(Refusal::NoPin);
+                    }
+                    store
+                        .host_certificate_removed(&machine, installation)
+                        .await
+                        .map_err(Refusal::Journal)
+                })
+                .await
+                .ok_or(Refusal::NoPin)?;
             }
             ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. } | ChannelMsg::Failure => {
                 return Err(Refusal::CertificateRemovalPending);
