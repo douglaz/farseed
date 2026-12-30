@@ -246,6 +246,7 @@ impl RecoveryToken {
 pub(crate) struct WireReply {
     pub status: u16,
     pub retry_after: Option<String>,
+    pub received_at_ms: u64,
     pub body: Zeroizing<Vec<u8>>,
 }
 

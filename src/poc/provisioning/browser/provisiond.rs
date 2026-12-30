@@ -203,6 +203,7 @@ impl Transport for BrowserTransport {
                 Some(WireReply {
                     status,
                     retry_after,
+                    received_at_ms: js_sys::Date::now() as u64,
                     body,
                 })
             };
@@ -246,7 +247,7 @@ impl Transport for BrowserTransport {
                 let key = key.to_owned();
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Some(reply) = pending_reply.await {
-                        let now_ms = js_sys::Date::now() as u64;
+                        let now_ms = reply.received_at_ms;
                         let local = crate::worker::local();
                         let mut local = local.lock().await;
                         if continuation.check().is_ok()

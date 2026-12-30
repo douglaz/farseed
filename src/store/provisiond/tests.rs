@@ -44,6 +44,7 @@ impl Script {
         self.replies.push_back(Some(WireReply {
             status,
             retry_after: None,
+            received_at_ms: 0,
             body: Zeroizing::new(value.to_string().into_bytes()),
         }));
     }
@@ -607,14 +608,20 @@ fn provisiond_deposit_mint_waits_and_a_lost_extension_never_repeats() {
         json!({"error":{"kind":"rate_limited","message":"","retryable":true,
         "details":{"reason":"deposit_mint_in_progress","retry_after_ms":1000}}}),
     );
+    api.replies
+        .back_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .received_at_ms = 1250;
     assert_eq!(
         advance(&mut store, &mut api, 1000),
-        json!({"unknown":true,"retry_at_ms":2000})
+        json!({"unknown":true,"retry_at_ms":2250})
     );
     let first = api.requests.last().unwrap().2.clone().unwrap();
     let mut store = reopen(&store);
     assert!(store.provisiond_attempts[&first].refusal.is_none());
-    assert_eq!(advance(&mut store, &mut api, 1999)["retry_at_ms"], 2000);
+    assert_eq!(advance(&mut store, &mut api, 2249)["retry_at_ms"], 2250);
     assert_eq!(api.requests.len(), 2);
     api.reply(
         403,
@@ -622,7 +629,7 @@ fn provisiond_deposit_mint_waits_and_a_lost_extension_never_repeats() {
     );
     api.reply(200, deposit());
     assert_eq!(
-        advance(&mut store, &mut api, 2000)["deposit"]["id"],
+        advance(&mut store, &mut api, 2250)["deposit"]["id"],
         DEPOSIT
     );
     assert_ne!(
@@ -635,7 +642,7 @@ fn provisiond_deposit_mint_waits_and_a_lost_extension_never_repeats() {
     expired["credited_sats"] = json!(0);
     api.reply(200, expired.clone());
     assert_eq!(
-        block_on(store.provisiond_activate(&mut api, ORIGIN, 600, false, 2001)).unwrap()["deposit"]
+        block_on(store.provisiond_activate(&mut api, ORIGIN, 600, false, 2251)).unwrap()["deposit"]
             ["expired"],
         true
     );
@@ -646,7 +653,7 @@ fn provisiond_deposit_mint_waits_and_a_lost_extension_never_repeats() {
     );
     api.reply(200, deposit_amount(600));
     assert_eq!(
-        block_on(store.provisiond_activate(&mut api, ORIGIN, 600, true, 2002)).unwrap()["deposit"]
+        block_on(store.provisiond_activate(&mut api, ORIGIN, 600, true, 2252)).unwrap()["deposit"]
             ["requested_sats"],
         600
     );
@@ -662,7 +669,7 @@ fn provisiond_deposit_mint_waits_and_a_lost_extension_never_repeats() {
                 body: r#"{"additional_seconds":120,"max_commitment_sats":800}"#,
                 machine: Some(MACHINE),
                 cap: Some(800),
-                now_ms: 2000,
+                now_ms: 2253,
             },
         ))
         .unwrap()

@@ -1237,6 +1237,7 @@ impl<S: Storage> Store<S> {
         else {
             return Ok(json!({"unknown":true}));
         };
+        let now_ms = reply.received_at_ms.max(now_ms);
         if reply.status == 401 {
             return self
                 .provisiond_credential_rejected(origin, &intent.tenant)
@@ -1338,7 +1339,7 @@ async fn read_account(
     if reply.status == 401 {
         return Ok(json!({"phase":"credential_rejected"}));
     }
-    let now_ms = observed_now(now_ms);
+    let now_ms = reply.received_at_ms.max(now_ms);
     if reply.status == 429 {
         let delay = reply
             .retry_after
