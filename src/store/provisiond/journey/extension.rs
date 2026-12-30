@@ -267,23 +267,28 @@ impl<S: Storage> Store<S> {
         at: Option<u64>,
     ) -> Result<Option<Value>, String> {
         let Some(extension) = self.latest_extension(purchase).cloned() else {
-            return Ok(None);
+            return Ok(self.extension_command_wait(purchase));
         };
         let read = at
             .filter(|_| purchase.same_machine(machine))
             .map(|at| ExtensionRead::from_machine(machine, at));
-        self.view_extension_after_read(extension, read.as_ref())
+        self.view_extension_after_read(purchase, extension, read.as_ref())
             .await
             .map(Some)
     }
 
     async fn view_extension_after_read(
         &mut self,
+        purchase: &Purchase,
         extension: Extension,
         read: Option<&ExtensionRead>,
     ) -> Result<Value, String> {
         self.record_revival(&extension, read).await?;
-        Ok(self.provisiond_extensions[&extension.key].view(read))
+        let mut view = self.provisiond_extensions[&extension.key].view(read);
+        if let Some(mut wait) = self.extension_command_wait(purchase) {
+            view["waiting_for_commands"] = wait["waiting_for_commands"].take();
+        }
+        Ok(view)
     }
 
     async fn record_revival(
@@ -325,6 +330,20 @@ impl<S: Storage> Store<S> {
         }
     }
 
+    fn extension_command_wait(&self, purchase: &Purchase) -> Option<Value> {
+        let resource = Resource::Entry(purchase.plan.approval.machine.clone());
+        let commands: Vec<_> = self
+            .dispatch
+            .unresolved(&resource)
+            .into_iter()
+            .filter(|call| self.dispatch.call_operation(*call) == Some(Operation::Exec))
+            .map(|call| json!({"call":call,"kind":Operation::Exec}))
+            .collect();
+        (!commands.is_empty()).then(
+            || json!({"phase":"extension_waiting_for_command","waiting_for_commands":commands}),
+        )
+    }
+
     fn extension_can_start(&self, purchase: &Purchase) -> bool {
         let resource = Resource::Entry(purchase.plan.approval.machine.clone());
         purchase.gone.is_none()
@@ -332,11 +351,7 @@ impl<S: Storage> Store<S> {
                 .dispatch
                 .standing_for(&resource)
                 .is_some_and(|record| record.disposition.continuation.destructive())
-            && !self.dispatch.unresolved(&resource).into_iter().any(|call| {
-                self.dispatch
-                    .call_operation(call)
-                    .is_some_and(Operation::mutation)
-            })
+            && self.dispatch.unresolved(&resource).is_empty()
             && !purchase.deleting.as_ref().is_some_and(|(key, _)| {
                 purchase.delete_failed.is_none() && self.accepted(key).is_some()
             })
@@ -519,6 +534,9 @@ impl<S: Storage> Store<S> {
     ) -> Result<Value, String> {
         self.procurement_ready()?;
         let purchase = self.extension_purchase(origin, &approval.machine)?;
+        if let Some(wait) = self.extension_command_wait(&purchase) {
+            return Ok(wait);
+        }
         if !self.extension_can_start(&purchase) {
             return Err(REFUSED.into());
         }
@@ -555,7 +573,11 @@ impl<S: Storage> Store<S> {
     ) -> Result<Value, String> {
         self.procurement_ready()?;
         let purchase = self.extension_purchase(origin, machine)?;
-        let extension = self.latest_extension(&purchase).ok_or(REFUSED)?.clone();
+        let Some(extension) = self.latest_extension(&purchase).cloned() else {
+            return self
+                .extension_command_wait(&purchase)
+                .ok_or_else(|| REFUSED.into());
+        };
         let read = if purchase.gone.is_none() && !extension.lost() {
             self.read_extension_machine(api, &purchase, now_ms)
                 .await
@@ -564,7 +586,7 @@ impl<S: Storage> Store<S> {
         } else {
             None
         };
-        self.view_extension_after_read(extension, read.as_ref())
+        self.view_extension_after_read(&purchase, extension, read.as_ref())
             .await
     }
 
@@ -598,12 +620,19 @@ impl<S: Storage> Store<S> {
     ) -> Result<Value, String> {
         self.procurement_ready()?;
         let purchase = self.extension_purchase(origin, machine)?;
-        let mut extension = self.latest_extension(&purchase).ok_or(REFUSED)?.clone();
+        let Some(mut extension) = self.latest_extension(&purchase).cloned() else {
+            return self
+                .extension_command_wait(&purchase)
+                .ok_or_else(|| REFUSED.into());
+        };
         let retry_at = extension.retry_at();
         if extension.before.is_some() && retry_at.is_none() {
             return self
                 .provisiond_extension_status(api, origin, machine, now_ms)
                 .await;
+        }
+        if let Some(wait) = self.extension_command_wait(&purchase) {
+            return Ok(wait);
         }
         let at = observed_now(now_ms);
         if retry_at.is_some_and(|retry_at| at < retry_at) {
@@ -627,10 +656,17 @@ impl<S: Storage> Store<S> {
         if !before.can_extend() {
             return Ok(json!({"phase":"extension_unavailable","observed":observed}));
         }
-        if let Some(funding) = self
+        let funding = self
             .fund_extension(api, &extension, observed.as_ref(), another_deposit, now_ms)
-            .await?
-        {
+            .await?;
+        // This writer owns the machine barrier through invoice display or the send.
+        if let Some(wait) = self.extension_command_wait(&purchase) {
+            return Ok(wait);
+        }
+        if !self.extension_can_start(&purchase) {
+            return Err(REFUSED.into());
+        }
+        if let Some(funding) = funding {
             return Ok(funding);
         }
         let path = format!(

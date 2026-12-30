@@ -2043,11 +2043,24 @@ fn provisiond_rate_limited_extension_retries_only_on_a_new_press() {
 fn provisiond_extension_respects_cloud_holds_and_destructive_continuations() {
     use crate::dispatch::{Approval, Continuation, Disposition, DispositionReport, Intent};
     for continuation in [
-        None,
-        Some(Continuation::Abandonment),
-        Some(Continuation::DestructiveReinstall),
+        Continuation::AsIfDone,
+        Continuation::AsIfNotDone,
+        Continuation::Abandonment,
+        Continuation::DestructiveReinstall,
     ] {
         let (mut store, mut api, _) = review_pending_handover();
+        let key = approve_extension(&mut store, &mut api);
+        let running = runway_view("2027-01-01T00:00:00Z");
+        api.reply(200, running.clone());
+        balance(&mut api, 0);
+        api.reply(200, deposit_amount(100));
+        let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+            block_on(store.provisiond_advance_extension(api, ORIGIN, "machine-a", false, 1_001))
+        };
+        assert!(
+            advance(&mut store, &mut api).unwrap()["deposit"]["lightning"]["invoice"].is_string()
+        );
+
         let call = store.next;
         let command = Intent {
             call,
@@ -2062,36 +2075,63 @@ fn provisiond_extension_respects_cloud_holds_and_destructive_continuations() {
         };
         block_on(store.commit(&Event::Intent(command.clone()))).unwrap();
         store.apply_intent(call, command).unwrap();
-        if let Some(continuation) = continuation {
-            assert!(matches!(
-                block_on(store.dispose(Disposition {
-                    machine: "machine-a".into(),
-                    calls: vec![call],
-                    continuation,
-                    uncertainty: "The result was not received.".into(),
-                }))
-                .unwrap(),
-                DispositionReport::Accepted { .. }
-            ));
-        }
-        api.reply(200, runway_view("2027-01-01T00:00:00Z"));
-        let approval = block_on(store.provisiond_approve_extension(
-            &mut api,
-            ORIGIN,
-            extension_approval(),
-            1_000,
+
+        let blocked = json!({"phase":"extension_waiting_for_command",
+            "waiting_for_commands":[{"call":call,"kind":"exec"}]});
+        let approve = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+            block_on(store.provisiond_approve_extension(api, ORIGIN, extension_approval(), 1_001))
+                .unwrap()
+        };
+        let mut approval_api = Script::default();
+        assert_eq!(approve(&mut store, &mut approval_api), blocked);
+        assert!(approval_api.requests.is_empty());
+        let mut store = reopen(&store);
+        let before = api.requests.len();
+        assert_eq!(advance(&mut store, &mut api).unwrap(), blocked);
+        assert_eq!(api.requests.len(), before);
+
+        api.reply(200, running.clone());
+        let status =
+            block_on(store.provisiond_extension_status(&mut api, ORIGIN, "machine-a", 1_001))
+                .unwrap();
+        assert_eq!(
+            status["waiting_for_commands"],
+            blocked["waiting_for_commands"]
+        );
+        assert_eq!(status["observed"]["state"], "running");
+        assert_eq!(status["extension_key"], key);
+
+        let before = api.requests.len();
+        assert!(matches!(
+            block_on(store.dispose(Disposition {
+                machine: "machine-a".into(),
+                calls: vec![call],
+                continuation,
+                uncertainty: "The result was not received.".into(),
+            }))
+            .unwrap(),
+            DispositionReport::Accepted { .. }
         ));
-        if continuation.is_some() {
-            assert!(approval.is_err());
+        let mut store = reopen(&store);
+        assert_eq!(api.requests.len(), before);
+        if continuation.destructive() {
+            assert!(advance(&mut store, &mut api).is_err());
+            assert_eq!(api.requests.len(), before);
         } else {
-            assert_eq!(approval.unwrap()["phase"], "extension_approved");
+            let sent = send_extension(&mut store, &mut api, None);
+            assert_eq!(sent["phase"], "extension_open");
+            assert_eq!(sent["extension_key"], key);
+            api.reply(200, running);
             assert_eq!(
-                send_extension(&mut store, &mut api, None)["phase"],
+                advance(&mut store, &mut api).unwrap()["phase"],
                 "extension_open"
             );
             assert_eq!(
-                store.dispatch.calls[&call].state,
-                crate::dispatch::CallState::Unresolved
+                api.requests[before..]
+                    .iter()
+                    .filter(|r| r.1.is_some())
+                    .count(),
+                1
             );
         }
     }
