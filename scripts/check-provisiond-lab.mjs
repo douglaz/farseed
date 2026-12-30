@@ -318,6 +318,11 @@ try {
   const harness = await browserTransport();
   const {ask, routed, reopen} = harness;
   const read = (read, fields = {}, enrollment_id) => ask({action:'read',request:{read,...fields},enrollment_id});
+  current = 'first recovery refusal';
+  const wrong = await ask({action:'restore',recovery:'pvd_r_' + 'f'.repeat(64)});
+  expect(wrong.phase === 'recovery_rejected' && routed.responses.get('POST /v1/recovery/revoke') === 401,
+    'provider recovery refusal was not recognized');
+  await reopen();
   current = 'invitation and enrolment';
   const operatorToken = (await readFile(join(data,'service','operator-token'),'utf8')).trim();
   const invite = await localApi(operator,'/v1/invitations',{},operatorToken);
@@ -337,7 +342,7 @@ try {
   expect(saved.recovery?.startsWith('pvd_r_'), 'one-time recovery display unavailable');
   expect((await ask({action:'show_recovery',enrollment_id})).error, 'recovery displayed twice');
   expect((await ask({action:'confirm_recovery_saved',enrollment_id})).confirmed, 'recovery was not confirmed');
-  record('Enrolment, unused invitation after reopen, and recovery confirmation');
+  record('Recovery refusal, enrolment after reopen, unused invitation, and recovery confirmation');
 
   current = 'lost deposit and regtest payment';
   routed.drop = 'POST /v1/deposits';
@@ -352,9 +357,10 @@ try {
   expect(invoice?.startsWith('lnbcrt') && count() === 2, 'replacement regtest invoice unavailable');
   execFileSync('python3',[join(checkout,'tools/regtest/network.py'),'--dir',join(data,'network'),
     'pay-invoice',invoice], {cwd:checkout, env:labEnv, stdio:'ignore', timeout:60_000});
-  await waitFor(async () => (await read('balance')).available_sats >= funding.deposit.requested_sats,
-    'regtest balance did not credit');
-  record('Lost deposit, reopen, fresh intent and one regtest payment');
+  await waitFor(async () => (await activate(false)).available_sats >= funding.deposit.requested_sats,
+    'activation did not return the credited balance');
+  expect(count() === 2, 'credited activation opened an extra invoice');
+  record('Lost deposit, reopen, fresh intent, one payment, and credited activation');
 
   current = 'real worker redirect refusal';
   routed.redirect = true;
