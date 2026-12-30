@@ -177,7 +177,9 @@ impl Refusal {
             Self::CapTooLow { required_sats } => {
                 spending && required_sats != 0 && bounded(required_sats)
             }
-            Self::CancellationCommitted | Self::MachineState => mutation == Mutation::Extend,
+            Self::CancellationCommitted | Self::MachineState => {
+                matches!(mutation, Mutation::Extend | Mutation::Delete)
+            }
             Self::AccountUnavailable | Self::OfferUnavailable | Self::OrderingUnsupported => {
                 mutation == Mutation::Create
             }

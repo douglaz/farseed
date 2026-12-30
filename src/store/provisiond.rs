@@ -93,7 +93,8 @@ pub(crate) enum Record {
         intent: ProvisiondIntent,
         deadline_ms: u64,
     },
-    CreateUnanswered {
+    #[serde(rename = "create_unanswered")]
+    MachineUnanswered {
         key: String,
         transmission: u64,
         observed_at_ms: u64,
@@ -172,14 +173,16 @@ impl<S: Storage> Store<S> {
                     accepted: None,
                 }
             }
-            Record::CreateUnanswered {
+            Record::MachineUnanswered {
                 key,
                 transmission,
                 observed_at_ms,
             } => {
                 let prior = self.provisiond_attempts.get(key).ok_or(REFUSED)?;
-                if prior.intent.mutation != provisiond::Mutation::Create
-                    || prior.transmission != *transmission
+                if !matches!(
+                    prior.intent.mutation,
+                    provisiond::Mutation::Create | provisiond::Mutation::Delete
+                ) || prior.transmission != *transmission
                     || prior.accepted.is_some()
                     || prior.refusal.is_some()
                     || prior.unanswered_at_ms.is_some()
@@ -1427,7 +1430,7 @@ impl<S: Storage> Store<S> {
             )
             .await
         else {
-            self.record_unanswered_create(&intent, transmission, observed_now(now_ms))
+            self.record_unanswered_machine(&intent, transmission, observed_now(now_ms))
                 .await?;
             return Ok(json!({"unknown":true}));
         };
@@ -1478,20 +1481,23 @@ impl<S: Storage> Store<S> {
             .provisiond_refusal_view(&intent, transmission, reply, now_ms)
             .await?;
         if view["unknown"] == true {
-            self.record_unanswered_create(&intent, transmission, now_ms)
+            self.record_unanswered_machine(&intent, transmission, now_ms)
                 .await?;
         }
         Ok(view)
     }
 
-    async fn record_unanswered_create(
+    async fn record_unanswered_machine(
         &mut self,
         intent: &ProvisiondIntent,
         transmission: u64,
         observed_at_ms: u64,
     ) -> Result<(), String> {
-        if intent.mutation == provisiond::Mutation::Create {
-            self.commit_provisiond(Record::CreateUnanswered {
+        if matches!(
+            intent.mutation,
+            provisiond::Mutation::Create | provisiond::Mutation::Delete
+        ) {
+            self.commit_provisiond(Record::MachineUnanswered {
                 key: intent.key.clone(),
                 transmission,
                 observed_at_ms,

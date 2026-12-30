@@ -611,8 +611,26 @@ try {
   record('Grace extension accepted while stopped, followed by a running read');
 
   current = 'exact machine deletion';
-  const deletion = await ask({action:'delete',approval:{machine:plan.machine,vendor_id:grace.machine.id,
+  const deleteRoute = `POST /v1/machines/${vendor_id}/actions/delete`;
+  const approveDeletion = () => ask({action:'delete',approval:{machine:plan.machine,vendor_id,
     acknowledge_destruction:true,abandon_unfinished:true}});
+  routed.dropBefore = deleteRoute;
+  expect((await approveDeletion()).unknown && !routed.responses.has(deleteRoute),
+    'the first delete reached the provider');
+  await reopen();
+  expect((await approveDeletion()).deletion?.phase === 'deletion_unknown',
+    'the deletion was replaceable before the waiting period');
+  const absentDeletion = await waitFor(async () => {
+    const view = await machineStatus();
+    return view.deletion?.phase === 'deletion_not_found' && view.deletion;
+  }, 'the provider never received the deletion but the worker did not offer a way forward', 135);
+  expect(routed.counts.get(deleteRoute) === 1, 'a read resent the unanswered deletion');
+  expect((await ask({action:'dispose_delete',machine:plan.machine,key:absentDeletion.key})).outcome === 'unknown',
+    'the explicit disposition did not settle the unanswered deletion');
+  await reopen();
+  const deletion = await approveDeletion();
+  expect(routed.counts.get(deleteRoute) === 2, 'the new approval did not send exactly one deletion');
+  record('Deletion never delivered, explicit disposition after a complete read, and one newly approved deletion');
   expect(deletion.phase === 'deletion_accepted', 'provider did not accept the approved deletion');
   const gone = await waitFor(async () => {
     const view = await machineStatus();

@@ -1,7 +1,8 @@
 //! The operator's typed destroy approval, polling, and immutable contact fence.
 use super::*;
 use crate::dispatch::{
-    ContactMapping, Facts, Operation, OperationApproval, Request, Requester, Resource, Target,
+    CallState, ContactMapping, Continuation, Disposition, DispositionReport, Facts, Operation,
+    OperationApproval, Request, Requester, Resource, Target,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -103,7 +104,7 @@ impl<S: Storage> Store<S> {
             || self.extension_open(p)
             || p.deleting
                 .as_ref()
-                .is_some_and(|(key, call)| !self.replaceable_delete(key, *call))
+                .is_some_and(|(key, call)| !self.replaceable_delete(p, key, *call))
         {
             return Err(REFUSED.into());
         }
@@ -140,12 +141,84 @@ impl<S: Storage> Store<S> {
             .is_some_and(|a| a.refusal.is_some() && !a.earlier_unanswered)
     }
 
-    fn replaceable_delete(&self, key: &str, call: u64) -> bool {
+    fn delete_disposed(&self, call: u64) -> bool {
+        let Some(CallState::Disposed { disposition, .. }) =
+            self.dispatch.typed_calls.get(&call).map(|call| &call.state)
+        else {
+            return false;
+        };
+        self.dispatch.dispositions.iter().any(|record| {
+            record.number == *disposition
+                && record.disposition.continuation == Continuation::AsIfNotDone
+        })
+    }
+
+    fn replaceable_delete(&self, p: &Purchase, key: &str, call: u64) -> bool {
         self.clear_delete_refusal(key)
-            || (!self.provisiond_attempts.contains_key(key)
-                && self.dispatch.typed_calls.get(&call).is_some_and(|call| {
-                    matches!(call.state, crate::dispatch::CallState::Disposed { .. })
-                }))
+            || match self.provisiond_attempts.get(key) {
+                None => self
+                    .dispatch
+                    .typed_calls
+                    .get(&call)
+                    .is_some_and(|call| matches!(call.state, CallState::Disposed { .. })),
+                Some(attempt) => {
+                    attempt.accepted.is_none()
+                        && p.delete_search.is_some_and(|(_, verified)| verified)
+                        && self.delete_disposed(call)
+                }
+            }
+    }
+
+    pub(super) fn delete_absence(
+        &self,
+        p: &Purchase,
+        key: &str,
+        checked_at: u64,
+    ) -> Result<bool, String> {
+        let (current, _) = p.deleting.as_ref().ok_or(REFUSED)?;
+        let attempt = self.provisiond_attempts.get(key).ok_or(REFUSED)?;
+        if current != key
+            || p.gone.is_some()
+            || attempt.accepted.is_some()
+            || attempt.refusal.is_some()
+            || attempt.intent.mutation != Mutation::Delete
+        {
+            return Err(REFUSED.into());
+        }
+        let start = attempt
+            .unanswered_at_ms
+            .or(p.delete_search.map(|(at, _)| at));
+        Ok(start.is_some_and(|at| checked_at >= at.saturating_add(120_000)))
+    }
+
+    pub(crate) async fn provisiond_dispose_delete(
+        &mut self,
+        origin: &str,
+        machine: &str,
+        key: &str,
+    ) -> Result<Value, String> {
+        self.procurement_ready()?;
+        let p = self.purchase_for_entry(origin, machine)?;
+        let (current, call) = p.deleting.as_ref().ok_or(REFUSED)?;
+        if current != key
+            || p.gone.is_some()
+            || !p.delete_search.is_some_and(|(_, verified)| verified)
+            || self.accepted(key).is_some()
+        {
+            return Err(REFUSED.into());
+        }
+        let report = self
+            .dispose(Disposition {
+                machine: machine.into(),
+                calls: vec![*call],
+                continuation: Continuation::AsIfNotDone,
+                uncertainty: "The provider did not list this deletion after the wait.".into(),
+            })
+            .await?;
+        if !matches!(report, DispositionReport::Accepted { .. }) {
+            return Err(REFUSED.into());
+        }
+        Ok(json!({"phase":"deletion_disposed","outcome":"unknown"}))
     }
 
     pub(super) fn confirmed_delete(&self, p: &Purchase, operation: &Value) -> bool {
@@ -223,8 +296,23 @@ impl<S: Storage> Store<S> {
         // reload is used only after another press with the same facts and live authority.
         self.authorize_delete(&approval)?;
         let request = delete_request(&p, &approval, crate::SPEC_COMMIT);
+        if let Some((key, call)) = &p.deleting
+            && p.delete_search.is_some_and(|(_, verified)| verified)
+            && self.delete_disposed(*call)
+            && self.accepted(key).is_none()
+        {
+            match self.find_delete(api, &p, key).await {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    return self
+                        .provisiond_machine_status(api, origin, &approval.machine, now_ms)
+                        .await;
+                }
+                Err(_) => return Ok(json!({"phase":"deletion_unknown"})),
+            }
+        }
         let key = match &p.deleting {
-            Some((key, call)) if !self.replaceable_delete(key, *call) => {
+            Some((key, call)) if !self.replaceable_delete(&p, key, *call) => {
                 if self.provisiond_attempts.contains_key(key) {
                     return self
                         .provisiond_machine_status(api, origin, &p.plan.approval.machine, now_ms)
@@ -270,10 +358,49 @@ impl<S: Storage> Store<S> {
                 },
             )
             .await?;
+        if let Some(receipt) = self
+            .provisiond_attempts
+            .get(&key)
+            .and_then(|attempt| attempt.refusal)
+            && delete_state_refusal(receipt.reason)
+        {
+            return self
+                .provisiond_machine_status(api, origin, &p.plan.approval.machine, now_ms)
+                .await;
+        }
         Ok(match result.get("accepted") {
             Some(operation) => json!({"phase":"deletion_accepted","operation":operation}),
             None => result,
         })
+    }
+
+    async fn find_delete(
+        &mut self,
+        api: &mut impl Transport,
+        p: &Purchase,
+        key: &str,
+    ) -> Result<Option<Value>, String> {
+        let found = self
+            .find_provisiond_row(api, &p.plan.origin, "operations", |row| {
+                row["idempotency_key"] == key
+            })
+            .await?;
+        let Some(row) = found else {
+            return Ok(None);
+        };
+        let op = provisiond::operation_view(&row, None, true).ok_or(REFUSED)?;
+        if row["provider_account"] != p.plan.approval.offer["provider_account"]
+            || !self.delete_operation_matches(p, key, &op)
+            || !super::super::safe_view(self, &op)
+        {
+            return Err(REFUSED.into());
+        }
+        self.commit_provisiond(Record::Accepted {
+            key: key.into(),
+            evidence: op.clone(),
+        })
+        .await?;
+        Ok(Some(op))
     }
 
     async fn deletion_view(
@@ -286,39 +413,52 @@ impl<S: Storage> Store<S> {
             return Ok(Value::Null);
         };
         let Some(attempt) = self.provisiond_attempts.get(key) else {
-            return Ok(if self.replaceable_delete(key, *call) {
+            return Ok(if self.replaceable_delete(p, key, *call) {
                 Value::Null
             } else {
                 json!({"phase":"delete_approved"})
             });
         };
         if let Some(refusal) = attempt.refusal {
-            return Ok(json!({"phase":"delete_refused","refused":refusal}));
+            return Ok(if delete_state_refusal(refusal.reason) {
+                Value::Null
+            } else {
+                json!({"phase":"delete_refused","refused":refusal})
+            });
         }
         let origin = &p.plan.origin;
-        let mut accepted = attempt.accepted.clone();
-        if accepted.is_none() {
-            let found = self
-                .find_provisiond_row(api, origin, "operations", |row| {
-                    row["idempotency_key"] == *key
-                })
-                .await;
-            if let Ok(Some(row)) = found
-                && row["provider_account"] == p.plan.approval.offer["provider_account"]
-                && let Some(op) = provisiond::operation_view(&row, None, true)
-                && self.delete_operation_matches(p, key, &op)
-                && super::super::safe_view(self, &op)
-            {
-                self.commit_provisiond(Record::Accepted {
-                    key: key.clone(),
-                    evidence: op.clone(),
-                })
-                .await?;
-                accepted = Some(op);
+        let accepted = if let Some(accepted) = &attempt.accepted {
+            accepted.clone()
+        } else {
+            let checked_at = observed_now(now_ms);
+            match self.find_delete(api, p, key).await {
+                Ok(Some(op)) => op,
+                Ok(None) => {
+                    let verified = self.delete_absence(p, key, checked_at)?;
+                    if p.delete_search.is_none()
+                        || verified
+                            && !p
+                                .delete_search
+                                .is_some_and(|(_, was_verified)| was_verified)
+                    {
+                        self.commit_journey(Journey::DeleteSearch {
+                            origin: origin.clone(),
+                            machine: p.plan.approval.machine.clone(),
+                            key: key.clone(),
+                            checked_at_ms: checked_at,
+                        })
+                        .await?;
+                    }
+                    return Ok(if self.delete_disposed(*call) {
+                        json!({"phase":"deletion_disposed","outcome":"unknown"})
+                    } else if verified {
+                        json!({"phase":"deletion_not_found","key":key,"observed_at_ms":checked_at})
+                    } else {
+                        json!({"phase":"deletion_unknown"})
+                    });
+                }
+                Err(_) => return Ok(json!({"phase":"deletion_unknown"})),
             }
-        }
-        let Some(accepted) = accepted else {
-            return Ok(json!({"phase":"deletion_unknown"}));
         };
         let id = provisiond::id(&accepted["id"]).ok_or(REFUSED)?.into();
         let current = self
@@ -423,6 +563,13 @@ impl<S: Storage> Store<S> {
             "extension":extension}),
         )
     }
+}
+
+fn delete_state_refusal(reason: Refusal) -> bool {
+    matches!(
+        reason,
+        Refusal::CancellationCommitted | Refusal::MachineState
+    )
 }
 
 pub(super) fn delete_request(

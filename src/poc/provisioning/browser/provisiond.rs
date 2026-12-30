@@ -50,6 +50,10 @@ enum Action {
     Delete {
         approval: DeleteApproval,
     },
+    DisposeDelete {
+        machine: String,
+        key: String,
+    },
     ApproveExtension {
         approval: ExtendApproval,
     },
@@ -385,6 +389,11 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
         Action::Delete { approval } => {
             store
                 .provisiond_delete(&mut api, &origin, approval, js_sys::Date::now() as u64)
+                .await?
+        }
+        Action::DisposeDelete { machine, key } => {
+            store
+                .provisiond_dispose_delete(&origin, &machine, &key)
                 .await?
         }
         Action::ApproveExtension { approval } => {

@@ -1567,6 +1567,93 @@ fn review_pending_handover() -> (Store<MemoryStorage>, Script, Value) {
     (store, api, view["endpoint"].clone())
 }
 
+fn unfinished_delete() -> DeleteApproval {
+    DeleteApproval {
+        machine: "machine-a".into(),
+        vendor_id: MACHINE.into(),
+        acknowledge_destruction: true,
+        abandon_unfinished: true,
+        session: None,
+        modes: vec![],
+    }
+}
+
+#[test]
+fn provisiond_unanswered_delete_needs_a_complete_late_read() {
+    let (mut store, mut api, _) = review_pending_handover();
+    api.reply(503, json!({}));
+    api.replies
+        .back_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .received_at_ms = 2_500;
+    let send = |store: &mut Store<MemoryStorage>, api: &mut Script, at| {
+        block_on(store.provisiond_delete(api, ORIGIN, unfinished_delete(), at)).unwrap()
+    };
+    assert_eq!(send(&mut store, &mut api, 2_000)["unknown"], true);
+    let mut store = reopen(&store);
+    let key = api.requests.last().unwrap().2.clone().unwrap();
+    assert!(block_on(store.provisiond_dispose_delete(ORIGIN, "machine-a", &key)).is_err());
+    for (at, phase) in [
+        (122_499, "deletion_unknown"),
+        (122_500, "deletion_not_found"),
+    ] {
+        api.reply(200, json!({"operations":[],"next_cursor":null}));
+        api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+        balance(&mut api, 800);
+        assert_eq!(send(&mut store, &mut api, at)["deletion"]["phase"], phase);
+    }
+    let mut store = reopen(&store);
+    let disposed = block_on(store.provisiond_dispose_delete(ORIGIN, "machine-a", &key)).unwrap();
+    assert_eq!(disposed["outcome"], "unknown");
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.0.ends_with("/actions/delete"))
+            .count(),
+        1
+    );
+
+    let mut late = reopen(&store);
+    let found = delete_operation(&key, "running");
+    api.reply(200, json!({"operations":[found],"next_cursor":null}));
+    api.reply(200, found);
+    api.reply(200, runway_view("2027-01-01T00:00:00Z"));
+    balance(&mut api, 800);
+    let before = api.requests.len();
+    assert_eq!(
+        send(&mut late, &mut api, 122_501)["deletion"]["phase"],
+        "deletion_accepted"
+    );
+    assert!(api.requests[before..].iter().all(|r| r.1.is_none()));
+
+    let mut store = reopen(&store);
+    api.reply(200, json!({"operations":[],"next_cursor":null}));
+    api.reply(
+        409,
+        json!({"error":{"kind":"conflict","message":"gone","retryable":false,
+        "details":{"reason":"state"}}}),
+    );
+    let mut gone = runway_view("2027-01-01T00:00:00Z");
+    gone["state"] = json!("deleted");
+    api.reply(200, gone);
+    balance(&mut api, 800);
+    assert_eq!(send(&mut store, &mut api, 122_501)["phase"], "gone");
+    assert!(
+        api.requests[before..]
+            .iter()
+            .any(|r| r.0.ends_with("/actions/delete")
+                && r.2.as_deref().is_some_and(|new| new != key))
+    );
+}
+
+fn delete_operation(key: &str, status: &str) -> Value {
+    json!({"id":OP,"kind":"delete_machine","tenant":TENANT,"idempotency_key":key,
+        "status":status,"terminal":matches!(status,"succeeded"|"failed"),
+        "machine_id":MACHINE,"provider_account":"lab"})
+}
+
 #[test]
 fn provisiond_review_disposed_unsent_delete_uses_a_new_intent() {
     let (mut store, mut api, _) = review_pending_handover();

@@ -69,6 +69,12 @@ pub(crate) enum Journey {
         machine: Option<Value>,
     },
     DeleteIntent(Box<DeletionIntent>),
+    DeleteSearch {
+        origin: String,
+        machine: String,
+        key: String,
+        checked_at_ms: u64,
+    },
     Gone {
         origin: String,
         machine: Value,
@@ -119,6 +125,7 @@ pub(in crate::store) struct Purchase {
     endpoint: Option<TargetRecord>,
     vendor_machine: Option<String>,
     deleting: Option<(String, u64)>,
+    delete_search: Option<(u64, bool)>,
     gone: Option<(Value, u64)>,
     approved_at: u64,
     absent_at_ms: Option<u64>,
@@ -535,6 +542,7 @@ impl<S: Storage> Store<S> {
                     endpoint: None,
                     vendor_machine: None,
                     deleting: None,
+                    delete_search: None,
                     gone: None,
                     approved_at: number,
                     absent_at_ms: None,
@@ -631,6 +639,20 @@ impl<S: Storage> Store<S> {
                     .clone();
                 self.check_delete_intent(&p, deletion)?;
                 p.deleting = Some((deletion.key.clone(), number));
+                p.delete_search = None;
+                p
+            }
+            Journey::DeleteSearch {
+                origin,
+                machine,
+                key,
+                checked_at_ms,
+            } => {
+                let mut p = self.purchase_for_entry(origin, machine)?.clone();
+                p.delete_search = Some((
+                    *checked_at_ms,
+                    self.delete_absence(&p, key, *checked_at_ms)?,
+                ));
                 p
             }
             Journey::Gone {
@@ -789,6 +811,7 @@ impl<S: Storage> Store<S> {
             change,
             Journey::Gone { .. }
                 | Journey::DeleteIntent(_)
+                | Journey::DeleteSearch { .. }
                 | Journey::Endpoint { .. }
                 | Journey::Failed { .. }
         ) && self
