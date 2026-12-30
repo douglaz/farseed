@@ -161,6 +161,10 @@ impl<S: Storage> Introduction<S> for CertificateIntroduction {
 }
 
 impl Plan {
+    fn balance_key(&self) -> BalanceKey {
+        (self.origin.clone(), self.account.clone())
+    }
+
     fn entry(&self) -> Result<ApprovedEntry, String> {
         let a = &self.approval;
         let product = a.offer["id"]
@@ -292,30 +296,37 @@ impl<S: Storage> Store<S> {
     }
 
     fn purchase_for(&self, origin: &str) -> Result<&Purchase, String> {
-        self.provisiond_purchases
-            .get(origin)
+        self.balance_account(origin)
+            .and_then(|account| self.provisiond_purchases.get(&account.key()))
             .ok_or_else(|| "Approve a provisiond purchase first.".into())
     }
 
     fn purchase_for_entry(&self, origin: &str, entry: &str) -> Result<&Purchase, String> {
-        self.provisiond_purchases
-            .get(origin)
-            .filter(|p| p.plan.approval.machine == entry)
-            .or_else(|| {
-                self.provisiond_owned
-                    .values()
-                    .filter(|p| p.plan.origin == origin && p.plan.approval.machine == entry)
-                    .max_by_key(|p| p.approved_at)
-            })
+        let account = self.balance_account(origin).ok_or(REFUSED)?;
+        self.purchases_for_balance(account.key())
+            .find(|p| p.plan.approval.machine == entry)
             .ok_or_else(|| REFUSED.into())
     }
 
     fn purchase_for_id(&self, origin: &str, machine: &str) -> Result<&Purchase, String> {
+        let account = self.balance_account(origin).ok_or(REFUSED)?;
         self.provisiond_purchases
-            .get(origin)
+            .get(&account.key())
             .filter(|p| p.vendor_machine.as_deref() == Some(machine))
-            .or_else(|| self.provisiond_owned.get(&(origin.into(), machine.into())))
+            .or_else(|| {
+                self.provisiond_owned
+                    .get(&(origin.into(), machine.into()))
+                    .filter(|p| p.plan.account == account.scope)
+            })
             .ok_or_else(|| REFUSED.into())
+    }
+
+    fn purchases_for_balance(&self, balance: BalanceKey) -> impl Iterator<Item = &Purchase> {
+        self.provisiond_purchases.get(&balance).into_iter().chain(
+            self.provisiond_owned
+                .values()
+                .filter(move |p| p.plan.origin == balance.0 && p.plan.account == balance.1),
+        )
     }
 
     fn apply_plan(&self, plan: &Plan) -> Result<(Dispatch, Metadata), String> {
@@ -326,11 +337,8 @@ impl<S: Storage> Store<S> {
             .is_none_or(|account| account.scope != plan.account)
             || self.provisiond_name_used(&plan.approval.machine)
             || self.provisiond_attempts.contains_key(&plan.create_key)
-            || (plan.prior_deposit.as_ref()
-                != self
-                    .balance_account(&plan.origin)
-                    .and_then(|account| self.latest_deposit(account))
-                && plan.prior_deposit.as_ref() != self.provisiond_latest_deposits.get(&plan.origin))
+            || plan.prior_deposit.as_ref()
+                != self.provisiond_latest_deposits.get(&plan.balance_key())
         {
             return Err(REFUSED.into());
         }
@@ -410,30 +418,20 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn provisiond_has_machine(&self, account: &BalanceAccount) -> bool {
-        self.provisiond_purchases
-            .get(&account.origin)
-            .into_iter()
-            .chain(self.provisiond_owned.values())
-            .any(|purchase| {
-                purchase.plan.origin == account.origin
-                    && purchase.plan.account == account.scope
-                    && (purchase.vendor_machine.is_some()
-                        || purchase.late_operation.is_some()
-                        || purchase.late_machine.is_some())
-            })
+        self.purchases_for_balance(account.key()).any(|purchase| {
+            purchase.vendor_machine.is_some()
+                || purchase.late_operation.is_some()
+                || purchase.late_machine.is_some()
+        })
     }
 
     fn owned_machines(&self, account: &BalanceAccount) -> Vec<Value> {
-        self.provisiond_purchases
-            .get(&account.origin)
-            .into_iter()
-            .chain(self.provisiond_owned.values())
+        self.purchases_for_balance(account.key())
             .filter_map(|p| {
                 let id = p.vendor_machine.as_ref()?;
-                (p.plan.origin == account.origin
-                    && p.plan.account == account.scope
-                    && p.gone.is_none())
-                .then(|| json!({"machine":p.plan.approval.machine,"vendor_id":id}))
+                p.gone
+                    .is_none()
+                    .then(|| json!({"machine":p.plan.approval.machine,"vendor_id":id}))
             })
             .collect()
     }
@@ -445,9 +443,6 @@ impl<S: Storage> Store<S> {
         let Ok(p) = self.purchase_for(origin) else {
             return json!({"phase":"enrolled","machines":self.owned_machines(account)});
         };
-        if p.plan.account != account.scope {
-            return json!({"phase":"enrolled","machines":self.owned_machines(account)});
-        }
         let key = &p.plan.create_key;
         let attempt = self.provisiond_attempts.get(key);
         let open = !p.disposed
@@ -511,9 +506,7 @@ impl<S: Storage> Store<S> {
         Ok(match change {
             Journey::Approved(plan) => {
                 let mut earlier = Vec::new();
-                if let Ok(prior) = self.purchase_for(&plan.origin)
-                    && prior.plan.account == plan.account
-                {
+                if let Some(prior) = self.provisiond_purchases.get(&plan.balance_key()) {
                     earlier.clone_from(&prior.earlier);
                     if prior.disposed {
                         earlier.push(PreviousOrder {
@@ -522,8 +515,22 @@ impl<S: Storage> Store<S> {
                         });
                     }
                 }
+                let mut plan = *plan.clone();
+                // Older approvals could record a deposit from another balance at this origin.
+                if plan.prior_deposit.as_ref().is_some_and(|key| {
+                    self.provisiond_attempts.get(key).is_some_and(|attempt| {
+                        attempt.intent.mutation == Mutation::Deposit
+                            && attempt.intent.origin == plan.origin
+                            && attempt.intent.tenant != plan.account
+                    })
+                }) {
+                    plan.prior_deposit = self
+                        .provisiond_latest_deposits
+                        .get(&plan.balance_key())
+                        .cloned();
+                }
                 Purchase {
-                    plan: *plan.clone(),
+                    plan,
                     failed: None,
                     endpoint: None,
                     vendor_machine: None,
@@ -647,13 +654,11 @@ impl<S: Storage> Store<S> {
             }
             Journey::Failed { origin, operation } => {
                 let key = operation["idempotency_key"].as_str().ok_or(REFUSED)?;
+                let balance = self.balance_account(origin).ok_or(REFUSED)?.key();
                 let mut p = self
-                    .provisiond_owned
-                    .values()
-                    .find(|purchase| {
-                        purchase.plan.origin == *origin && purchase.plan.create_key == key
-                    })
-                    .map_or_else(|| self.purchase_for(origin), Ok)?
+                    .purchases_for_balance(balance)
+                    .find(|purchase| purchase.plan.create_key == key)
+                    .ok_or(REFUSED)?
                     .clone();
                 if p.failed.is_some()
                     || p.endpoint.is_some()
@@ -744,12 +749,13 @@ impl<S: Storage> Store<S> {
     ) -> Result<(), String> {
         let next = self.project_journey(number, change)?;
         match change {
-            Journey::Approved(plan) => {
+            Journey::Approved(_) => {
+                let plan = &next.plan;
                 let (mut dispatch, allocation) = self.apply_plan(plan)?;
                 dispatch
                     .poc_approvals
                     .insert(plan.approval.machine.clone(), number);
-                if let Some(prior) = self.provisiond_purchases.remove(&plan.origin)
+                if let Some(prior) = self.provisiond_purchases.remove(&plan.balance_key())
                     && let Some(id) = &prior.vendor_machine
                 {
                     self.provisiond_owned
@@ -786,15 +792,16 @@ impl<S: Storage> Store<S> {
                 | Journey::Endpoint { .. }
                 | Journey::Failed { .. }
         ) && self
-            .purchase_for(&next.plan.origin)
-            .is_ok_and(|current| current.approved_at != next.approved_at)
+            .provisiond_purchases
+            .get(&next.plan.balance_key())
+            .is_some_and(|current| current.approved_at != next.approved_at)
         {
             let id = next.vendor_machine.as_ref().ok_or(REFUSED)?;
             self.provisiond_owned
                 .insert((next.plan.origin.clone(), id.clone()), next);
         } else {
             self.provisiond_purchases
-                .insert(next.plan.origin.clone(), next);
+                .insert(next.plan.balance_key(), next);
         }
         Ok(())
     }
@@ -1248,16 +1255,11 @@ impl<S: Storage> Store<S> {
         })
     }
 
-    pub(super) fn provisiond_delete_call(&self, origin: &str, key: &str) -> Option<u64> {
-        self.provisiond_purchases
-            .get(origin)
-            .into_iter()
-            .chain(self.provisiond_owned.values())
-            .filter(|p| p.plan.origin == origin)
-            .find_map(|p| {
-                let (current, call) = p.deleting.as_ref()?;
-                (current == key).then_some(*call)
-            })
+    pub(super) fn provisiond_delete_call(&self, balance: BalanceKey, key: &str) -> Option<u64> {
+        self.purchases_for_balance(balance).find_map(|p| {
+            let (current, call) = p.deleting.as_ref()?;
+            (current == key).then_some(*call)
+        })
     }
 
     pub(super) fn provisiond_saved_gone(&self, origin: &str, id: &str) -> Option<Value> {

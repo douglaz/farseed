@@ -37,6 +37,7 @@ struct Script {
     requests: Vec<(String, Option<String>, Option<String>)>,
     inspect: Option<MemoryStorage>,
     operation_status: Option<&'static str>,
+    operation_tenant: Option<&'static str>,
 }
 
 impl Script {
@@ -94,7 +95,11 @@ impl Transport for Script {
         if path == "/v1/machines"
             && let Some(status) = self.operation_status.take()
         {
-            self.reply(202, operation(key.unwrap(), status));
+            let mut accepted = operation(key.unwrap(), status);
+            if let Some(tenant) = self.operation_tenant.take() {
+                accepted["tenant"] = json!(tenant);
+            }
+            self.reply(202, accepted);
         }
         self.replies.pop_front().expect("unexpected provider call")
     }
@@ -1021,6 +1026,30 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
     let mut store = ready();
     account(&mut store);
     let mut api = Script::default();
+    let restore = |store: &mut Store<MemoryStorage>, api: &mut Script, code: char, generation| {
+        api.reply(
+            200,
+            json!({"spending_token":format!("pvd_s_{}", "e".repeat(64)),
+            "credential_generation":generation}),
+        );
+        let recovery = format!("pvd_r_{}", code.to_string().repeat(64));
+        block_on(store.provisiond_restore(api, ORIGIN, &recovery)).unwrap();
+    };
+    api.reply(401, json!({}));
+    block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance)).unwrap();
+    let other = "00000000-0000-4000-8000-000000000009";
+    block_on(store.save_balance_account(BalanceAccount {
+        origin: ORIGIN.into(),
+        scope: other.into(),
+        tenant: Some(other.into()),
+        generation: 0,
+        recovery_binding: recovery_binding(&format!("pvd_r_{}", "d".repeat(64))),
+        recovery_saved: true,
+        spending_token:
+            provisiond::SpendingToken::parse(&format!("pvd_s_{}", "c".repeat(64))).unwrap(),
+    }))
+    .unwrap();
+    restore(&mut store, &mut api, 'b', 1);
     approve(&mut store, &mut api, "machine-a");
     let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, now| {
         block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, now))
@@ -1053,7 +1082,23 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
     );
     let mut store = reopen(&store);
     assert_eq!(store.provisiond_status(ORIGIN)["phase"], "order_not_found");
+    restore(&mut store, &mut api, 'd', 1);
+    assert!(block_on(store.provisiond_dispose_order(ORIGIN, &original)).is_err());
+    restore(&mut store, &mut api, 'b', 2);
     block_on(store.provisiond_dispose_order(ORIGIN, &original)).unwrap();
+
+    restore(&mut store, &mut api, 'd', 2);
+    approve(&mut store, &mut api, "machine-b");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.operation_status = Some("queued");
+    api.operation_tenant = Some(other);
+    assert_eq!(
+        advance(&mut store, &mut api, 121_001)["accepted"]["status"],
+        "queued"
+    );
+
+    restore(&mut store, &mut api, 'b', 3);
     approve(&mut store, &mut api, "machine-a");
 
     let mut store = reopen(&store);
@@ -1070,7 +1115,7 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
             .iter()
             .filter(|r| r.0 == "/v1/machines" && r.1.is_some())
             .count(),
-        1
+        2
     );
     assert_eq!(
         reopen(&store).provisiond_status(ORIGIN)["phase"],

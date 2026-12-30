@@ -16,6 +16,8 @@ pub(crate) use journey::extension::ExtendApproval;
 pub(super) use journey::extension::Extension;
 use journey::extension::ExtensionRecord;
 
+pub(super) type BalanceKey = (String, String);
+
 /// Identifies one POST before transmission. The digest binds the exact request without
 /// journaling its body, which can contain one-time first-boot authority.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,9 +311,7 @@ impl<S: Storage> Store<S> {
         if let Record::Sent(intent) | Record::DepositBefore { intent, .. } = record
             && intent.mutation == provisiond::Mutation::Deposit
         {
-            self.provisiond_latest_deposits
-                .insert(intent.origin.clone(), intent.key.clone());
-            self.provisiond_scoped_deposits.insert(
+            self.provisiond_latest_deposits.insert(
                 (intent.origin.clone(), intent.tenant.clone()),
                 intent.key.clone(),
             );
@@ -319,8 +319,10 @@ impl<S: Storage> Store<S> {
         if matches!(record, Record::Refused { .. })
             && attempt.intent.mutation == provisiond::Mutation::Delete
             && !attempt.earlier_unanswered
-            && let Some(call) =
-                self.provisiond_delete_call(&attempt.intent.origin, &attempt.intent.key)
+            && let Some(call) = self.provisiond_delete_call(
+                (attempt.intent.origin.clone(), attempt.intent.tenant.clone()),
+                &attempt.intent.key,
+            )
         {
             self.dispatch.refuse_provisiond_delete(call);
         }
@@ -411,6 +413,12 @@ pub(crate) struct BalanceAccount {
     recovery_binding: String,
     recovery_saved: bool,
     pub spending_token: provisiond::SpendingToken,
+}
+
+impl BalanceAccount {
+    fn key(&self) -> BalanceKey {
+        (self.origin.clone(), self.scope.clone())
+    }
 }
 
 /// The caller shows the recovery value once, then commits the spending credential on confirmation.
@@ -622,8 +630,7 @@ impl<S: Storage> Store<S> {
     }
 
     fn latest_deposit(&self, account: &BalanceAccount) -> Option<&String> {
-        self.provisiond_scoped_deposits
-            .get(&(account.origin.clone(), account.scope.clone()))
+        self.provisiond_latest_deposits.get(&account.key())
     }
 
     fn is_closed(&self, account: &BalanceAccount) -> bool {

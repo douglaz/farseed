@@ -2,7 +2,7 @@
 // Manual loopback exercise of the served worker and the provider's disposable regtest lab.
 // Run within a capped unit. Set RUNDIR, CHROME and the provider's development-shell tools.
 import {execFileSync, spawn} from 'node:child_process';
-import {X509Certificate, createHash} from 'node:crypto';
+import {X509Certificate, createHash, randomUUID} from 'node:crypto';
 import {createServer, request} from 'node:http';
 import {createServer as createTlsServer} from 'node:https';
 import {createReadStream} from 'node:fs';
@@ -50,11 +50,12 @@ async function waitFor(check, message, seconds = 45) {
   throw Error(message);
 }
 
-async function localApi(origin, path, body, token) {
+async function localApi(origin, path, body, token, key) {
   const reply = await fetch(origin + path, {
     method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
     headers: {...(body === undefined ? {} : {'Content-Type':'application/json'}),
-      ...(token ? {Authorization:`Bearer ${token}`} : {})},
+      ...(token ? {Authorization:`Bearer ${token}`} : {}),
+      ...(key ? {'Idempotency-Key':key} : {})},
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return {status:reply.status, value:await reply.json().catch(() => null)};
@@ -362,7 +363,16 @@ try {
   const first = await enrol();
   expect(first.enrollment_id && !first.recovery, 'enrolment did not keep credentials in worker memory');
   await reopen();
-  const {enrollment_id} = await enrol();
+  const spare = await enrol();
+  const spareRecovery = await ask({action:'show_recovery',enrollment_id:spare.enrollment_id});
+  expect((await ask({action:'confirm_recovery_saved',enrollment_id:spare.enrollment_id})).confirmed,
+    'second balance recovery was not confirmed');
+  // Replace the unused spending credential outside the vault so it can explicitly enrol again.
+  expect((await localApi(customer,'/v1/recovery/revoke',{},spareRecovery.recovery,randomUUID())).status === 200,
+    'second balance credential could not be replaced');
+  expect((await read('balance')).phase === 'closed', 'unused balance did not close');
+  const nextInvite = await localApi(operator,'/v1/invitations',{},operatorToken);
+  const {enrollment_id} = await ask({action:'enrol',invitation:nextInvite.value.invitation_code,replace_closed:true});
   expect(enrollment_id && enrollment_id !== first.enrollment_id, 'unused invitation did not enrol again');
   const pending = await read('offers',{provider:'hetzner'},enrollment_id);
   expect(pending.phase === 'not_activated', 'unpaid offers did not report activation');
@@ -383,8 +393,12 @@ try {
   const funding = await activate(true);
   const invoice = funding.deposit?.lightning?.invoice;
   expect(invoice?.startsWith('lnbcrt') && count() === 2, 'replacement regtest invoice unavailable');
-  execFileSync('python3',[join(checkout,'tools/regtest/network.py'),'--dir',join(data,'network'),
-    'pay-invoice',invoice], {cwd:checkout, env:labEnv, stdio:'ignore', timeout:60_000});
+  const payRegtest = invoice => {
+    expect(invoice?.startsWith('lnbcrt'), 'regtest invoice unavailable');
+    execFileSync('python3',[join(checkout,'tools/regtest/network.py'),'--dir',join(data,'network'),
+      'pay-invoice',invoice], {cwd:checkout, env:labEnv, stdio:'ignore', timeout:60_000});
+  };
+  payRegtest(invoice);
   await waitFor(async () => (await activate(false)).available_sats >= funding.deposit.requested_sats,
     'activation did not return the credited balance');
   expect(count() === 2, 'credited activation opened an extra invoice');
@@ -471,6 +485,23 @@ try {
   const priorCreates = creates() ?? 0;
   expect((await advance()).unknown && creates() === priorCreates + 1, 'lost create did not stay unresolved');
   await reopen();
+  current = 'second balance after a lost order';
+  expect((await ask({action:'restore',recovery:spareRecovery.recovery})).restored, 'second balance could not be restored');
+  const spareFunding = await activate(false);
+  payRegtest(spareFunding.deposit?.lightning?.invoice);
+  await waitFor(async () => (await activate(false)).available_sats >= plan.max_commitment_sats,
+    'second balance did not have funds for an order');
+  const sparePlan = {...plan,machine:'regtest-spare'};
+  expect((await ask({action:'approve',plan:sparePlan})).phase === 'approved',
+    'lost order blocked approval on a different balance');
+  expect((await advance()).accepted?.id, 'different balance order was not accepted');
+  await waitFor(async () => (await advance()).endpoint?.host, 'different balance order did not reach first contact');
+  expect(creates() === priorCreates + 2, 'different balance sent more than one order');
+  expect((await ask({action:'restore',recovery:saved.recovery})).restored, 'first balance could not be restored');
+  await reopen();
+  record('Second balance placed its own order while the lost first order remained unresolved');
+
+  current = 'lost create and exact address';
   let lastOrderPhase;
   const endpoint = await waitFor(async () => {
     const view = await advance();
@@ -483,7 +514,7 @@ try {
   }, 'create did not reconcile to an address').catch(error => {
     throw Error(error.message + ' (last phase ' + lastOrderPhase + ')');
   });
-  expect(creates() === priorCreates + 1 && endpoint.host, 'worker re-sent the lost create');
+  expect(creates() === priorCreates + 2 && endpoint.host, 'worker re-sent the lost create');
   record('Lost create, reopen, operation read and address');
 
   current = 'running extension';
