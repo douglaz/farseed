@@ -213,6 +213,32 @@ impl<S: Storage> Store<S> {
         self.check_session_authority(&session.identity, self.session_pair(&session.identity))
     }
 
+    pub(crate) fn check_bound_contact(
+        &self,
+        session: &Session,
+        machine: &str,
+    ) -> Result<(), String> {
+        if !session.bound_set.iter().any(|entry| entry == machine) {
+            return Err("the machine is outside the session".into());
+        }
+        use crate::dispatch::Target;
+        let target = self
+            .session_exposure(&session.identity)
+            .and_then(|exposure| {
+                exposure
+                    .bound_set
+                    .iter()
+                    .find(|bound| bound.machine == machine)
+            })
+            .map_or_else(
+                || Target::Entry(machine.into()),
+                |bound| Target::AllocationIndex(bound.identity.index),
+            );
+        self.dispatch
+            .check_contact(&target)
+            .map_err(|_| "The machine contact is no longer available.".into())
+    }
+
     pub(super) fn sessions_with_retiring_holdings(&self) -> Vec<&Session> {
         self.inference
             .limits

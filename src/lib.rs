@@ -914,6 +914,18 @@ mod worker {
 
             store.protect_command_results(&value)
         }
+        async fn machine_contact(
+            &self,
+            session: &crate::binding::Session,
+            machine: &str,
+        ) -> Result<(), String> {
+            self.local
+                .lock()
+                .await
+                .store()
+                .ok_or("locked")?
+                .check_bound_contact(session, machine)
+        }
         async fn current(&self, session: &crate::binding::Session) -> Result<(), String> {
             self.local
                 .lock()

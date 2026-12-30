@@ -1155,6 +1155,9 @@ impl BoundJournal for ScopedJournal {
         )
         .await
     }
+    async fn machine_contact(&self, session: &Session, machine: &str) -> Result<(), String> {
+        self.base.machine_contact(session, machine).await
+    }
     async fn current(&self, session: &Session) -> Result<(), String> {
         self.base.current(session).await?;
         if !std::ptr::eq(session, self.origin.as_ref()) {

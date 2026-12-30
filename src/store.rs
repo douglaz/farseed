@@ -7808,6 +7808,9 @@ impl<S: Storage> crate::harness::BoundJournal for Store<S> {
     ) -> Result<crate::jobs::Report, String> {
         self.job_report(evidence, None, machine, command)
     }
+    async fn machine_contact(&self, session: &Session, machine: &str) -> Result<(), String> {
+        self.check_bound_contact(session, machine)
+    }
     async fn current(&self, session: &Session) -> Result<(), String> {
         self.check_current_session(session)
     }

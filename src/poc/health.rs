@@ -45,6 +45,14 @@ impl Journal for FixedJournal {
     }
 }
 impl BoundJournal for FixedJournal {
+    async fn machine_contact(&self, session: &Session, machine: &str) -> Result<(), String> {
+        local()
+            .lock()
+            .await
+            .store()
+            .ok_or("locked")?
+            .check_bound_contact(session, machine)
+    }
     async fn current(&self, session: &Session) -> Result<(), String> {
         local()
             .lock()

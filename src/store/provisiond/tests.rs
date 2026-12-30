@@ -1092,8 +1092,15 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
     api.reply(200, json!({"offers":[offer()]}));
     api.operation_status = Some("queued");
     let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
-        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, 1000))
-            .unwrap()
+        block_on(store.provisiond_advance(
+            api,
+            &mut super::journey::CertificateIntroduction,
+            ORIGIN,
+            false,
+            false,
+            1000,
+        ))
+        .unwrap()
     };
     advance(&mut store, &mut api);
     let order = api.requests.last().unwrap().2.clone().unwrap();
@@ -1103,8 +1110,25 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
     };
     api.reply(200, operation(&order, "succeeded"));
     api.reply(200, machine("running"));
-    assert_eq!(advance(&mut store, &mut api)["phase"], "first_contact");
+    let view = advance(&mut store, &mut api);
+    let endpoint = serde_json::from_value(view["endpoint"].clone()).unwrap();
+    let contact = block_on(store.bind_first_contact(&endpoint)).unwrap();
+    match block_on(store.first_contact_status(&contact)).unwrap() {
+        crate::store::host_certificate::ContactStatus::Open => {}
+        crate::store::host_certificate::ContactStatus::Pinned {
+            fingerprint,
+            removed,
+        } => {
+            panic!("unexpected pin {fingerprint} (removed: {removed})")
+        }
+    }
 
+    let live = Session::new(
+        "collection".into(),
+        "machine-a".into(),
+        crate::credential::SshClientKey([8; 32]),
+    );
+    assert!(store.check_bound_contact(&live, "machine-a").is_ok());
     let approve_delete = |id: &str| DeleteApproval {
         machine: "machine-a".into(),
         vendor_id: id.into(),
@@ -1120,6 +1144,7 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
     let view =
         block_on(store.provisiond_delete(&mut api, ORIGIN, approve_delete(MACHINE), 2000)).unwrap();
     assert_eq!(view["unknown"], true);
+    assert!(block_on(store.first_contact_status(&contact)).is_err());
 
     let mut store = reopen(&store);
     api.reply(200, json!({"operations":[],"next_cursor":"cut"}));
@@ -1142,6 +1167,7 @@ fn provisiond_lost_delete_stops_contact_only_after_exact_deletion_evidence() {
         block_on(store.provisiond_read(&mut api, ORIGIN, Read::Machine { id: MACHINE.into() }))
             .unwrap();
     assert_eq!(read["machine"]["end_reason"], "customer");
+    assert!(store.check_bound_contact(&live, "machine-a").is_err());
     assert_eq!(
         store
             .dispatch

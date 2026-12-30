@@ -103,7 +103,7 @@ pub(crate) struct Contact {
     pub(crate) endpoint: TargetRecord,
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) enum ContactStatus {
     Open,
     Pinned { fingerprint: String, removed: bool },
@@ -395,7 +395,7 @@ impl<S: Storage> Store<S> {
             .ok_or_else(no_introduction)
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) async fn first_contact_status(
         &mut self,
         contact: &Contact,
@@ -408,7 +408,14 @@ impl<S: Storage> Store<S> {
         self.check_bindable_identity(identity, "first contact")
             .map_err(pins::Refused::Journal)?;
         self.dispatch
-            .check_contact(&crate::dispatch::Target::Entry(machine.clone()))
+            .check_contact(&crate::dispatch::Target::AllocationIndex(identity.index))
+            .map_err(|_| no_introduction())?;
+        self.dispatch
+            .check_operation(
+                &crate::dispatch::Resource::Entry(machine.clone()),
+                crate::dispatch::Operation::Exec,
+                crate::dispatch::Requester::HarnessFlow,
+            )
             .map_err(|_| no_introduction())?;
         if self.certificate_binding(machine).as_ref() != Some(&contact.binding)
             || self.pins.current_installation(machine, identity) != contact.installation

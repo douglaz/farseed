@@ -528,7 +528,10 @@ pub(crate) async fn run_command_input(
         ))
         .await
         .ok_or_else(|| Refusal::Journal("sessions ended".into()))??;
-    journal.current(&session).await.map_err(Refusal::Journal)?;
+    journal
+        .traffic(&session, &target.machine)
+        .await
+        .map_err(Refusal::Journal)?;
     let launch_timing = timings::Launch::new(journal.command_cycle());
     let mut channel = stop
         .until(ssh.channel_open_session())
@@ -557,7 +560,10 @@ pub(crate) async fn run_command_input(
         machine: target.machine.clone(),
         fingerprint: pinned,
     };
-    journal.current(&session).await.map_err(Refusal::Journal)?;
+    journal
+        .traffic(&session, &target.machine)
+        .await
+        .map_err(Refusal::Journal)?;
     let seq = match journal.append_bound(&session, &entry, &approval).await {
         Ok(seq) => seq,
         Err(refusal) => {
@@ -578,7 +584,7 @@ pub(crate) async fn run_command_input(
     };
     #[cfg(feature = "tracer")]
     ssh_point(&ssh, "pending_launch_committed").await;
-    if stop.stopped() || journal.current(&session).await.is_err() {
+    if stop.stopped() || journal.traffic(&session, &target.machine).await.is_err() {
         return Err(Refusal::Unresolved {
             call: seq,
             why: "sessions ended after intent committed".into(),
@@ -597,7 +603,10 @@ pub(crate) async fn run_command_input(
                 evidence: None,
             })?;
         let job = intent.job.as_deref().expect("new intent has job identity");
-        if stop.stopped() || ssh.is_closed() || journal.current(&session).await.is_err() {
+        if stop.stopped()
+            || ssh.is_closed()
+            || journal.traffic(&session, &target.machine).await.is_err()
+        {
             return Err(Refusal::Unresolved {
                 call: seq,
                 why: "sessions ended before command transmission".into(),
@@ -609,7 +618,10 @@ pub(crate) async fn run_command_input(
             why: why.access_message(),
             evidence: None,
         })?;
-        if stop.stopped() || ssh.is_closed() || journal.current(&session).await.is_err() {
+        if stop.stopped()
+            || ssh.is_closed()
+            || journal.traffic(&session, &target.machine).await.is_err()
+        {
             return Err(Refusal::Unresolved {
                 call: seq,
                 why: "sessions ended before command transmission".into(),
@@ -632,7 +644,10 @@ pub(crate) async fn run_command_input(
                 why,
                 evidence: None,
             })?;
-        if stop.stopped() || ssh.is_closed() || journal.current(&session).await.is_err() {
+        if stop.stopped()
+            || ssh.is_closed()
+            || journal.traffic(&session, &target.machine).await.is_err()
+        {
             return Err(Refusal::Unresolved {
                 call: seq,
                 why: "sessions ended before command transmission".into(),
@@ -884,13 +899,12 @@ async fn held(
         let (ssh, _socket) = connection.as_ref().expect("connected for collection");
         let progress = super::job_read::Read::default();
         let read = async {
-            journal.current(session).await?;
+            journal.traffic(session, &target.machine).await?;
             let mut channel = ssh
                 .channel_open_session()
                 .await
                 .map_err(|e| format!("session channel: {e}"))?;
-            journal.current(session).await?;
-            read_job_record(&mut channel, job, &progress, target).await
+            read_job_record(&mut channel, job, &progress, target, journal, session).await
         };
         let record = match stop.until(read).await {
             Some(Ok(record)) => record,
@@ -1008,13 +1022,12 @@ pub async fn collect_jobs(
         }
         let progress = super::job_read::Read::default();
         let read = async {
-            journal.current(&session).await?;
+            journal.traffic(&session, &target.machine).await?;
             let mut channel = ssh
                 .channel_open_session()
                 .await
                 .map_err(|e| format!("session channel: {e}"))?;
-            journal.current(&session).await?;
-            read_job_record(&mut channel, &job, &progress, target).await
+            read_job_record(&mut channel, &job, &progress, target, journal, &session).await
         };
         let record = match stop.until(read).await {
             Some(Ok(record)) => record,
@@ -1101,7 +1114,10 @@ async fn resend_missing(
             "connection lost before command transmission".into(),
         ));
     }
-    journal.current(session).await.map_err(Refusal::Journal)?;
+    journal
+        .traffic(session, &target.machine)
+        .await
+        .map_err(Refusal::Journal)?;
     // Open the channel before admitting a placement, so no async work can change
     // its authority between the writer's admission and the first exec poll.
     let call = report.evidence.call;
@@ -1116,6 +1132,10 @@ async fn resend_missing(
         .placement_task()
         .is_some_and(|task| crate::poc::run::unsent_placement(task, call, job).is_some())
     {
+        journal
+            .traffic(session, &target.machine)
+            .await
+            .map_err(Refusal::Journal)?;
         Some(open_channel().await?)
     } else {
         None
@@ -1162,7 +1182,10 @@ async fn resend_missing(
                     "connection lost before command transmission".into(),
                 ));
             }
-            journal.current(session).await.map_err(Refusal::Journal)?;
+            journal
+                .traffic(session, &target.machine)
+                .await
+                .map_err(Refusal::Journal)?;
             open_channel().await?
         }
     };
@@ -1177,7 +1200,10 @@ async fn resend_missing(
         ));
     }
     if launch.stdin.is_none() {
-        journal.current(session).await.map_err(Refusal::Journal)?;
+        journal
+            .traffic(session, &target.machine)
+            .await
+            .map_err(Refusal::Journal)?;
     }
     let input = launch
         .stdin
@@ -1214,7 +1240,10 @@ async fn resend_missing(
                 }
                 return Ok(None);
             }
-            journal.current(session).await.map_err(Refusal::Journal)?;
+            journal
+                .traffic(session, &target.machine)
+                .await
+                .map_err(Refusal::Journal)?;
             let mut channel = stop
                 .until(ssh.channel_open_session())
                 .await
@@ -1222,8 +1251,15 @@ async fn resend_missing(
                 .map_err(|e| Refusal::Failed(format!("session channel: {e}")))?;
             let progress = super::job_read::Read::default();
             let read = async {
-                journal.current(session).await?;
-                read_job_record(&mut channel, &report.evidence.job, &progress, target).await
+                read_job_record(
+                    &mut channel,
+                    &report.evidence.job,
+                    &progress,
+                    target,
+                    journal,
+                    session,
+                )
+                .await
             };
             match stop.until(read).await {
                 Some(Ok(record)) => record,
@@ -1325,7 +1361,10 @@ pub(crate) async fn probe_read(
             false,
         )
         .await?;
-        journal.current(session).await.map_err(Refusal::Journal)?;
+        journal
+            .traffic(session, &target.machine)
+            .await
+            .map_err(Refusal::Journal)?;
         let mut channel = ssh
             .channel_open_session()
             .await
@@ -1335,11 +1374,13 @@ pub(crate) async fn probe_read(
             // session cannot end or change between the check and the send.
             let local = crate::worker::local();
             let mut local = local.lock().await;
-            let command = local
+            let store = local
                 .store()
-                .ok_or_else(|| Refusal::Journal("the store is locked".into()))?
-                .probe_command(session, 0)
+                .ok_or_else(|| Refusal::Journal("the store is locked".into()))?;
+            store
+                .check_bound_contact(session, &target.machine)
                 .map_err(Refusal::Journal)?;
+            let command = store.probe_command(session, 0).map_err(Refusal::Journal)?;
             channel
                 .exec(true, command.as_bytes())
                 .await
@@ -1417,16 +1458,24 @@ async fn private_file_read(
         )
         .await
         .map_err(|_| UNAVAILABLE)?;
-        journal.current(&session).await.map_err(|_| UNAVAILABLE)?;
+        journal
+            .traffic(&session, &target.machine)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
         let mut channel = ssh.channel_open_session().await.map_err(|_| UNAVAILABLE)?;
-        journal.current(&session).await.map_err(|_| UNAVAILABLE)?;
+        journal
+            .traffic(&session, &target.machine)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
         {
             let local = crate::worker::local();
             let mut local = local.lock().await;
+            let store = local.store().ok_or(UNAVAILABLE)?;
+            store
+                .check_bound_contact(&session, &target.machine)
+                .map_err(|_| UNAVAILABLE)?;
             if let Some(path) = path {
-                local
-                    .store()
-                    .ok_or(UNAVAILABLE)?
+                store
                     .check_transmitted_path(path)
                     .map_err(|_| "This file path cannot be downloaded.")?;
             }
@@ -1593,6 +1642,8 @@ async fn read_job_record(
     job: &str,
     progress: &super::job_read::Read,
     target: &Target,
+    journal: &impl BoundJournal,
+    session: &Session,
 ) -> Result<Record, String> {
     #[cfg(feature = "tracer")]
     crate::testonly::hold_job_read().await?;
@@ -1603,6 +1654,7 @@ async fn read_job_record(
     if super::inference::ending() {
         return Err("sessions ended before record was read".into());
     }
+    journal.traffic(session, &target.machine).await?;
     exec_record(
         channel,
         jobs::collect_with_elevation(job, elevation).as_bytes(),
@@ -1808,7 +1860,11 @@ trait Opens {
     fn has_keys(&self) -> bool;
     fn key(&self) -> Local<'_, Option<crate::credential::RelayKey>>;
     fn cycle(&self) -> Option<u64>;
-    fn holds<'a>(&'a self, session: &'a Session) -> Local<'a, Result<(), Refusal>>;
+    fn holds<'a>(
+        &'a self,
+        session: &'a Session,
+        machine: &'a str,
+    ) -> Local<'a, Result<(), Refusal>>;
 }
 
 impl<J: BoundJournal> Opens for J {
@@ -1821,8 +1877,16 @@ impl<J: BoundJournal> Opens for J {
     fn cycle(&self) -> Option<u64> {
         self.command_cycle()
     }
-    fn holds<'a>(&'a self, session: &'a Session) -> Local<'a, Result<(), Refusal>> {
-        Box::pin(async move { self.current(session).await.map_err(Refusal::Journal) })
+    fn holds<'a>(
+        &'a self,
+        session: &'a Session,
+        machine: &'a str,
+    ) -> Local<'a, Result<(), Refusal>> {
+        Box::pin(async move {
+            self.traffic(session, machine)
+                .await
+                .map_err(Refusal::Journal)
+        })
     }
 }
 
@@ -1916,7 +1980,7 @@ async fn connect_target(
         if back_off > 0.0 {
             relay_wait(back_off as i32, stop).await?;
         }
-        journal.holds(session).await?;
+        journal.holds(session, &target.machine).await?;
         let websocket_timing = Timer::new(cycle, Mark::WebsocketOpen);
         // A relay that accepts the connection and then says nothing ends as a lost connection.
         let opening = std::pin::pin!(WsMeta::connect(&url, None));
@@ -1934,7 +1998,7 @@ async fn connect_target(
         // From the open socket on, the link's silence is watched: the handshake too.
         let watch = Watch::start(meta.wrapped().clone())?;
         let relay_timing = Timer::new(cycle, Mark::RelayVerdict);
-        journal.holds(session).await?;
+        journal.holds(session, &target.machine).await?;
         let socket = stop.socket(meta.wrapped().clone());
         let mut events = meta
             .observe(ObserveConfig::default())
@@ -1982,7 +2046,7 @@ async fn connect_target(
         // The host gate covers only the spacing wait and the AUTH send: a connection that stalls
         // before its challenge never holds up other dials to the same host.
         let mut slot = relay_slot(&target.host, 0.0, stop).await?;
-        journal.holds(session).await?;
+        journal.holds(session, &target.machine).await?;
         if stop.stopped() {
             return Err(Refusal::Journal("stale relay continuation".into()));
         }
@@ -2071,7 +2135,7 @@ async fn connect_target(
         },
         ..Default::default()
     });
-    journal.holds(session).await?;
+    journal.holds(session, &target.machine).await?;
     let handler = PinCheck {
         handshake_started: cycle.and_then(|_| timings::now()),
         ..handler
@@ -2119,7 +2183,7 @@ async fn connect_target(
     if first_contact.is_some() {
         crate::testonly::session_point("first_contact_before_login").await;
     }
-    journal.holds(session).await?;
+    journal.holds(session, &target.machine).await?;
     let login_timing = Timer::new(cycle, Mark::Login);
     let auth = ssh
         .authenticate_publickey(
@@ -2143,7 +2207,7 @@ async fn connect_target(
         crate::testonly::session_point("first_contact_before_removal").await;
     }
     if first_contact.is_some() || pending_removal {
-        journal.holds(session).await?;
+        journal.holds(session, &target.machine).await?;
         match remove_host_certificate(&ssh, journal, session, target, elevation, stop).await {
             // An ordinary connection goes on with the removal still pending: the pin alone admits
             // the server, and the person may need this connection to repair it.
@@ -2160,7 +2224,7 @@ async fn connect_target(
                 .map_err(|e| Refusal::Failed(format!("rekey: {e}")))?;
         }
     }
-    journal.holds(session).await?;
+    journal.holds(session, &target.machine).await?;
     let ssh = std::rc::Rc::new(ssh);
     *watch.state.ssh.borrow_mut() = std::rc::Rc::downgrade(&ssh);
     Ok((
@@ -2194,11 +2258,12 @@ async fn remove_host_certificate(
     let Some(installation) = installation else {
         return Ok(());
     };
+    journal.holds(session, &target.machine).await?;
     let mut channel = ssh
         .channel_open_session()
         .await
         .map_err(|e| Refusal::Transport(e.to_string()))?;
-    journal.holds(session).await?;
+    journal.holds(session, &target.machine).await?;
     channel
         .exec(
             true,
@@ -2211,7 +2276,7 @@ async fn remove_host_certificate(
     while let Some(message) = channel.wait().await {
         match message {
             ChannelMsg::ExitStatus { exit_status: 0 } => {
-                journal.holds(session).await?;
+                journal.holds(session, &target.machine).await?;
                 let machine = target.machine.clone();
                 let stop = stop.clone();
                 return with_connection_writer(async move |store| {

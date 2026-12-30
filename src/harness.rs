@@ -205,6 +205,20 @@ pub trait BoundJournal: Journal {
         self.append(entry, approval).await
     }
     async fn current(&self, session: &crate::binding::Session) -> Result<(), String>;
+    async fn machine_contact(
+        &self,
+        session: &crate::binding::Session,
+        machine: &str,
+    ) -> Result<(), String>;
+    #[cfg(target_arch = "wasm32")]
+    async fn traffic(
+        &self,
+        session: &crate::binding::Session,
+        machine: &str,
+    ) -> Result<(), String> {
+        self.current(session).await?;
+        self.machine_contact(session, machine).await
+    }
     async fn release(&self, value: serde_json::Value) -> Result<serde_json::Value, String>;
     async fn uncommitted(
         &self,

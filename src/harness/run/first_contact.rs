@@ -243,7 +243,11 @@ impl Opens for Attempt {
         None
     }
 
-    fn holds<'a>(&'a self, _session: &'a Session) -> Local<'a, Result<(), Refusal>> {
+    fn holds<'a>(
+        &'a self,
+        _session: &'a Session,
+        _machine: &'a str,
+    ) -> Local<'a, Result<(), Refusal>> {
         Box::pin(async move {
             let current = self.clone();
             with_connection_writer(async move |store| current.status(store).await.map(|_| ()))
