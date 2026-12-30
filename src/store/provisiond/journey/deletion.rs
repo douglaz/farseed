@@ -413,11 +413,14 @@ impl<S: Storage> Store<S> {
         let reads = [&machine, &balance];
         let suspended = reads.iter().any(|read| read["refused"] == "suspended");
         let halted = reads.iter().find_map(|read| read["refused"].get("halted"));
+        let extension = self
+            .machine_extension_view(&purchase, &machine, machine_read_at)
+            .await?;
         Ok(
             json!({"phase":phase,"machine":machine,"machine_read_at_ms":machine_read_at,
             "balance":balance,"balance_read_at_ms":observed_now(now_ms),"deletion":deletion,
             "account_suspended":suspended.then_some(true),"provider_halted":halted,
-            "extension":self.machine_extension_view(&purchase, &machine, machine_read_at)}),
+            "extension":extension}),
         )
     }
 }

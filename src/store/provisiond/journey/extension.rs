@@ -77,6 +77,10 @@ pub(crate) enum ExtensionRecord {
         key: String,
         answer: ExtensionAnswer,
     },
+    RevivalObserved {
+        key: String,
+        read: ExtensionRead,
+    },
     Disposed {
         key: String,
         continuation: Continuation,
@@ -94,6 +98,7 @@ pub(in crate::store) struct Extension {
     before: Option<ExtensionRead>,
     answer: Option<ExtensionAnswer>,
     disposition: Option<Continuation>,
+    revival: Option<ExtensionRead>,
 }
 
 impl Extension {
@@ -121,16 +126,21 @@ impl Extension {
 
     fn reviving(&self, observed: Option<&ExtensionRead>) -> bool {
         self.disposition.is_none()
+            && self.revival.is_none()
             && matches!(self.answer, Some(ExtensionAnswer::Accepted { .. }))
-            && self
-                .before
-                .as_ref()
-                .and_then(|before| before.grace_ends_at.as_deref())
-                .is_some_and(|ends_at| {
-                    observed.is_none_or(|read| {
-                        read.state != "running" && !Self::revival_failed(read, ends_at)
-                    })
-                })
+            && self.prior_grace_end().is_some()
+            && !observed.is_some_and(|read| self.revival_observed(read))
+    }
+
+    fn prior_grace_end(&self) -> Option<&str> {
+        self.before.as_ref()?.grace_ends_at.as_deref()
+    }
+
+    fn revival_observed(&self, read: &ExtensionRead) -> bool {
+        read.state == "running"
+            || self
+                .prior_grace_end()
+                .is_some_and(|end| Self::revival_failed(read, end))
     }
 
     fn view(&self, observed: Option<&ExtensionRead>) -> Value {
@@ -149,13 +159,12 @@ impl Extension {
                     "extension_reviving"
                 }
                 Some(ExtensionAnswer::Accepted { .. })
-                    if self
-                        .before
-                        .as_ref()
-                        .and_then(|before| before.grace_ends_at.as_deref())
-                        .is_some_and(|end| {
-                            observed.is_some_and(|read| Self::revival_failed(read, end))
-                        }) =>
+                    if self.prior_grace_end().is_some_and(|end| {
+                        self.revival
+                            .as_ref()
+                            .or(observed)
+                            .is_some_and(|read| Self::revival_failed(read, end))
+                    }) =>
                 {
                     "extension_revival_failed"
                 }
@@ -167,6 +176,7 @@ impl Extension {
         json!({"phase":phase,"extension_key":self.key,"approval":self.approval,
             "before":self.before.as_ref().unwrap_or(&self.read),"observed":observed,
             "answer":self.answer,"disposition":self.disposition,
+            "revival":self.revival,
             "outcome_unknown":self.disposition.is_some() || self.open(),
             "repeat_may_charge_twice":self.disposition.is_some() || self.open()})
     }
@@ -196,17 +206,39 @@ impl<S: Storage> Store<S> {
             .max_by_key(|e| e.sequence)
     }
 
-    pub(super) fn machine_extension_view(
-        &self,
+    pub(super) async fn machine_extension_view(
+        &mut self,
         purchase: &Purchase,
         machine: &Value,
         at: Option<u64>,
-    ) -> Option<Value> {
-        let extension = self.latest_extension(purchase)?;
+    ) -> Result<Option<Value>, String> {
+        let Some(extension) = self.latest_extension(purchase).cloned() else {
+            return Ok(None);
+        };
         let read = at
             .filter(|_| purchase.same_machine(machine))
             .map(|at| ExtensionRead::from_machine(machine, at));
-        Some(extension.view(read.as_ref()))
+        self.view_extension_after_read(extension, read.as_ref())
+            .await
+            .map(Some)
+    }
+
+    async fn view_extension_after_read(
+        &mut self,
+        extension: Extension,
+        read: Option<&ExtensionRead>,
+    ) -> Result<Value, String> {
+        if let Some(read) =
+            read.filter(|read| extension.reviving(None) && extension.revival_observed(read))
+        {
+            self.commit_extension(ExtensionRecord::RevivalObserved {
+                key: extension.key.clone(),
+                read: read.clone(),
+            })
+            .await?;
+            return Ok(self.provisiond_extensions[&extension.key].view(Some(read)));
+        }
+        Ok(extension.view(read))
     }
 
     pub(super) fn extension_open(&self, purchase: &Purchase) -> bool {
@@ -278,10 +310,12 @@ impl<S: Storage> Store<S> {
                     before: None,
                     answer: None,
                     disposition: None,
+                    revival: None,
                 });
             }
             ExtensionRecord::Sent { key, .. }
             | ExtensionRecord::Answered { key, .. }
+            | ExtensionRecord::RevivalObserved { key, .. }
             | ExtensionRecord::Disposed { key, .. } => key,
         };
         let mut extension = self
@@ -324,6 +358,11 @@ impl<S: Storage> Store<S> {
                     _ => {}
                 }
                 extension.answer = Some(answer.clone());
+            }
+            ExtensionRecord::RevivalObserved { read, .. }
+                if extension.reviving(None) && extension.revival_observed(read) =>
+            {
+                extension.revival = Some(read.clone());
             }
             ExtensionRecord::Disposed { continuation, .. }
                 if extension.open()
@@ -433,7 +472,8 @@ impl<S: Storage> Store<S> {
         } else {
             None
         };
-        Ok(extension.view(read.as_ref()))
+        self.view_extension_after_read(extension, read.as_ref())
+            .await
     }
 
     pub(crate) async fn provisiond_dispose_extension(
