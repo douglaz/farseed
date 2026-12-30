@@ -235,39 +235,8 @@ pub(crate) fn request_method_allowed(origin: &str, method: &str, url: &str) -> b
             && request_url(origin, "/api/v1/account").is_ok_and(|account| url == account)
 }
 
-/// One encrypted provider identity for this store.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AccountRecord {
-    #[serde(
-        default = "Vendor::legacy_lnvps",
-        skip_serializing_if = "Vendor::is_lnvps"
-    )]
-    pub vendor: Vendor,
-    pub key: crate::poc::credit::SecretText,
-    pub source: AccountSource,
-    pub origin: String,
-}
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AccountSource {
-    Generated,
-    Entered,
-}
-impl AccountRecord {
-    pub(crate) fn account(&self) -> Result<Account, String> {
-        if self.key.0.len() != 64
-            || !self
-                .key
-                .0
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || provider_origin(&self.origin)? != self.origin
-        {
-            return Err("Invalid provider account record.".into());
-        }
-        Account::parse(self.key.0.as_bytes())
-    }
+pub(super) fn valid_account_id(account: &str) -> bool {
+    account.len() == 64 && account.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Separate from inference credential admission: a hexadecimal scalar is required here.
@@ -282,14 +251,6 @@ impl Account {
         SigningKey::from_bytes(bytes.as_ref()).map_err(|_| "Invalid provider account scalar.")?;
         Ok(Self(bytes))
     }
-    pub(crate) fn record(&self, source: AccountSource, origin: String) -> AccountRecord {
-        AccountRecord {
-            vendor: Vendor::Lnvps,
-            key: crate::poc::credit::SecretText(Zeroizing::new(hex::encode(*self.0))),
-            source,
-            origin,
-        }
-    }
     pub(crate) fn copy(&self) -> Self {
         Self(Zeroizing::new(*self.0))
     }
@@ -301,8 +262,8 @@ impl Account {
                 .to_bytes(),
         )
     }
-    pub(crate) fn bytes(&self) -> &[u8] {
-        self.0.as_ref()
+    pub(super) fn held_text(&self) -> Zeroizing<String> {
+        Zeroizing::new(hex::encode(*self.0))
     }
     /// A random nonce changes the event id even for repeated reads in the same second.
     pub fn authorization(
@@ -1506,4 +1467,50 @@ pub(super) fn payment_expires(payment: &Value) -> Result<u64, String> {
 }
 pub(super) fn has_billing_evidence(vm: &Value) -> bool {
     vm.get("expires").is_some_and(|v| !v.is_null())
+}
+
+pub(super) fn create(selected: &Selection, key: u64, order_id: &str) -> VendorRequest {
+    let (path, mut body) = selected.lnvps_create(key);
+    body["order_id"] = order_id.into();
+    VendorRequest {
+        method: "POST",
+        path: path.into(),
+        body: Some(body),
+    }
+}
+
+pub(super) fn parse_charge(value: &Value) -> Result<Charge, String> {
+    Charge::lnvps_parse(value)
+}
+
+pub(super) fn validate_selection(selected: &Selection) -> Result<(), String> {
+    selected.lnvps_validate()
+}
+
+pub(super) fn same_terms(selected: &Selection, other: &Selection) -> bool {
+    selected.lnvps_same_terms(other)
+}
+
+pub(super) fn matches(
+    selected: &Selection, vm: &Value, key: u64, not_before: u64, latest: u64, addresses: bool,
+) -> bool {
+    selected.lnvps_matches(vm, key, not_before, latest, addresses)
+}
+
+pub(super) fn matches_earlier_address_rule(
+    selected: &Selection, vm: &Value, key: u64, not_before: u64, latest: u64,
+) -> bool {
+    selected.lnvps_matches_earlier_address_rule(vm, key, not_before, latest)
+}
+
+pub(super) fn parse_billing(value: &Value) -> Result<BillingTerms, String> {
+    BillingTerms::lnvps_parse(value)
+}
+
+pub(super) fn validate_billing(terms: &BillingTerms) -> Result<(), String> {
+    terms.lnvps_validate()
+}
+
+pub(super) fn handoff_host(selected: &Selection, vm: &Value) -> Result<String, String> {
+    selected.lnvps_handoff_host(vm)
 }

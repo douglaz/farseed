@@ -185,9 +185,19 @@ fn b947_approved(entered: bool) -> (Store<MemoryStorage>, B947Api) {
     .unwrap();
     api.inner.account = account.public();
     // Historical approvals on entered accounts remain replayable.
-    s.provider_account_source = Some(protocol::AccountSource::Generated);
+    s.provider_accounts
+        .get_mut(&Vendor::Lnvps)
+        .unwrap()
+        .get_mut("https://fixture.invalid")
+        .unwrap()
+        .source = protocol::AccountSource::Generated;
     approve(&mut s, &mut api.inner);
-    s.provider_account_source = Some(source);
+    s.provider_accounts
+        .get_mut(&Vendor::Lnvps)
+        .unwrap()
+        .get_mut("https://fixture.invalid")
+        .unwrap()
+        .source = source;
     (s, api)
 }
 fn b947_intent(entered: bool) -> (Store<MemoryStorage>, B947Api) {

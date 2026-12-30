@@ -654,7 +654,7 @@ impl<S: Storage> Store<S> {
 
     /// Where `machine`'s provider can be asked for its host keys: every server bought here, and
     /// every restored one its list says was, whether or not a pin of its provider's holds it.
-    pub(super) fn rented_from(&self, machine: &str) -> Option<Vendor> {
+    pub(crate) fn rented_from(&self, machine: &str) -> Option<Vendor> {
         let bought = self.purchased(machine).and_then(|p| p.vendor_machine());
         bought.or_else(|| {
             let restored = self.poc_targets.get(machine)?.host_pins.as_ref()?;

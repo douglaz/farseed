@@ -1,30 +1,61 @@
 //! Provider custody and memory-only deployment material.
 use super::*;
-use crate::poc::provisioning::{Account, AccountRecord, AccountSource, provider_origin};
+use crate::poc::provisioning::{Account, AccountRecord, AccountSource, Vendor, provider_origin};
+
+pub(super) struct HeldAccount {
+    pub(super) account: Account,
+    pub(super) source: AccountSource,
+}
 
 impl<S: Storage> Store<S> {
     pub(crate) fn deployment_relay_present(&self) -> bool {
         self.deployment_relay.is_some()
     }
-    pub(crate) fn provider_account(&self) -> Option<&Account> {
-        self.provider_account.as_ref()
-    }
-    pub(crate) fn provider_account_entered(&self) -> bool {
-        matches!(self.provider_account_source, Some(AccountSource::Entered))
+
+    fn held_provider_account(&self, vendor: Vendor, origin: &str) -> Option<&HeldAccount> {
+        self.provider_accounts.get(&vendor)?.get(origin)
     }
 
-    pub(crate) fn provider_entry_ready(&self) -> Result<(), String> {
-        if self.provider_account.is_some() {
+    pub(crate) fn provider_account_for(&self, vendor: Vendor, origin: &str) -> Option<&Account> {
+        self.held_provider_account(vendor, origin)
+            .map(|held| &held.account)
+    }
+
+    pub(crate) fn provider_account(&self) -> Option<&Account> {
+        let (vendor, origin) = self.procurement_scope();
+        self.provider_account_for(vendor, origin)
+    }
+
+    pub(crate) fn provider_account_entered(&self) -> bool {
+        let (vendor, origin) = self.procurement_scope();
+        self.held_provider_account(vendor, origin)
+            .is_some_and(|held| matches!(held.source, AccountSource::Entered))
+    }
+
+    fn provider_entry_ready(&self, vendor: Vendor, origin: &str) -> Result<(), String> {
+        // LNVPS account custody still binds one account and origin for all its purchases.
+        let same_scope = |saved: &str| vendor.is_lnvps() || saved == origin;
+        if self
+            .provider_accounts
+            .get(&vendor)
+            .is_some_and(|accounts| accounts.keys().any(|saved| same_scope(saved)))
+        {
             return Err("Provider account already recorded".into());
         }
-        if self.procurement.is_some() || !self.closed_purchases.is_empty() {
+        if self
+            .procurement
+            .iter()
+            .chain(&self.closed_purchases)
+            .chain(&self.completed_purchases)
+            .any(|purchase| purchase.vendor == vendor && same_scope(&purchase.origin))
+        {
             return Err("A purchase prevents provider account entry.".into());
         }
         Ok(())
     }
 
     pub(crate) async fn provider_generate(&mut self) -> Result<(), String> {
-        if self.provider_account.is_some() {
+        if self.provider_account().is_some() {
             return Ok(());
         }
         let origin = self.deployment_origin.clone().ok_or(
@@ -50,8 +81,8 @@ impl<S: Storage> Store<S> {
         origin: &str,
         source: AccountSource,
     ) -> Result<(), String> {
-        self.provider_entry_ready()?;
-        self.procurement_account(&account.public())?;
+        self.provider_entry_ready(account.vendor(), origin)?;
+        self.procurement_ready()?;
         #[cfg(target_arch = "wasm32")]
         if crate::poc::inference::response_pending() {
             return Err("Provider account entry refused: command response pending; retry after it completes.".into());
@@ -61,23 +92,30 @@ impl<S: Storage> Store<S> {
             return Err("Provider origin contains protected or unscannable material.".into());
         }
         let record = account.record(source, normalized.clone());
-        let vendor = record.vendor;
         self.commit(&Event::PocProviderAccount(record)).await?;
-        self.provider_vendor = vendor;
-        self.provider_origin = normalized;
+        self.hold_provider_account(account.copy(), normalized, source);
         self.procurement_selection = None;
-        self.provider_account = Some(account.copy());
-        self.provider_account_source = Some(source);
         Ok(())
     }
 
+    pub(super) fn check_provider_record(&self, record: &AccountRecord) -> Result<Account, String> {
+        self.provider_entry_ready(record.vendor, &record.origin)?;
+        record.account()
+    }
+
+    fn hold_provider_account(&mut self, account: Account, origin: String, source: AccountSource) {
+        let vendor = account.vendor();
+        self.provider_vendor = vendor;
+        self.provider_origin = origin.clone();
+        self.provider_accounts
+            .entry(vendor)
+            .or_default()
+            .insert(origin, HeldAccount { account, source });
+    }
+
     pub(super) fn replay_provider_account(&mut self, record: &AccountRecord) -> Result<(), String> {
-        self.provider_entry_ready()?;
-        let account = record.account()?;
-        self.provider_vendor = record.vendor;
-        self.provider_origin = record.origin.clone();
-        self.provider_account = Some(account);
-        self.provider_account_source = Some(record.source);
+        let account = self.check_provider_record(record)?;
+        self.hold_provider_account(account, record.origin.clone(), record.source);
         Ok(())
     }
 }

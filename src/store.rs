@@ -589,8 +589,10 @@ pub struct Store<S> {
     procurement_selection: Option<provisioning::ReviewedSelection>,
     provider_vendor: crate::poc::provisioning::Vendor,
     provider_origin: String,
-    provider_account: Option<crate::poc::provisioning::Account>,
-    provider_account_source: Option<crate::poc::provisioning::AccountSource>,
+    provider_accounts: std::collections::BTreeMap<
+        crate::poc::provisioning::Vendor,
+        std::collections::BTreeMap<String, provider::HeldAccount>,
+    >,
     deployment_origin: Option<String>,
     deployment_relay: Option<crate::credential::RelayKey>,
     authority: Rc<crate::lifecycle::Authority>,
@@ -815,8 +817,7 @@ impl<S: Storage> Store<S> {
             // The page has one configured purchase provider.
             provider_vendor: crate::poc::provisioning::Vendor::Lnvps,
             provider_origin: String::new(),
-            provider_account: None,
-            provider_account_source: None,
+            provider_accounts: Default::default(),
             deployment_origin: None,
             deployment_relay: None,
             authority,
@@ -2139,10 +2140,10 @@ impl<S: Storage> Store<S> {
         if let Some(key) = &self.deployment_relay {
             derived.push(CheckValue::Text(Zeroizing::new(hex::encode(key.0))));
         }
-        if let Some(account) = &self.provider_account {
-            derived.push(CheckValue::Text(Zeroizing::new(hex::encode(
-                account.bytes(),
-            ))));
+        for accounts in self.provider_accounts.values() {
+            for held in accounts.values() {
+                derived.push(CheckValue::Text(held.account.held_text()));
+            }
         }
         for email in &self.provider_emails {
             borrowed.push(email.as_bytes());
@@ -2941,8 +2942,7 @@ impl<S: Storage> Store<S> {
             return Err(crate::poc::wait::EARLIER_APPEND.render(0, "", why));
         }
         if let Event::PocProviderAccount(record) = event {
-            self.provider_entry_ready()?;
-            record.account()?;
+            self.check_provider_record(record)?;
         }
         let number = self.next;
         // Credential format v1: "Never perform 2^32 encryptions under one data key". Record 0 is
@@ -3387,7 +3387,7 @@ impl<S: Storage + Clone, K: Kdf> Local<S, K> {
         };
         #[cfg(target_arch = "wasm32")]
         if let State::Unlocked(store) = &self.state {
-            crate::poc::provisioning::browser::restore(store.provider_account.as_ref());
+            crate::poc::provisioning::browser::restore(store.provider_account());
         }
         #[cfg(target_arch = "wasm32")]
         if let State::Unlocked(store) = &self.state

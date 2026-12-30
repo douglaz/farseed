@@ -9,25 +9,147 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-mod lnvps;
-pub use lnvps::Account;
-pub(crate) use lnvps::{AccountRecord, AccountSource};
 pub(crate) use lnvps::{KEY_WAIT, PublishedKeys};
 pub(crate) const EMAIL_REQUIRED: &str = lnvps::EMAIL_REQUIRED;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Vendor {
-    Lnvps,
+macro_rules! providers {
+    ($declare:ident $($args:tt)*) => {
+        $declare! {
+            $($args)*;
+            Lnvps => lnvps,
+            #[cfg(test)]
+            Fixture => fixture,
+        }
+    };
 }
 
-#[derive(Debug)]
-pub struct UnsupportedVendor;
+macro_rules! declare_providers {
+    (; $($(#[$attr:meta])* $variant:ident => $module:ident,)*) => {
+        $($(#[$attr])* mod $module;)*
 
-impl<'de> Deserialize<'de> for Vendor {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let id = String::deserialize(deserializer)?;
-        Self::from_id(&id).map_err(|_| serde::de::Error::custom("unsupported vendor"))
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Vendor {
+            $($(#[$attr])* $variant,)*
+        }
+
+        pub struct Account(AccountKind);
+
+        enum AccountKind {
+            $($(#[$attr])* $variant($module::Account),)*
+        }
+
+        impl Account {
+            pub(crate) fn vendor(&self) -> Vendor {
+                match self.0 {
+                    $($(#[$attr])* AccountKind::$variant(_) => Vendor::$variant,)*
+                }
+            }
+
+            pub(crate) fn copy(&self) -> Self {
+                match &self.0 {
+                    $($(#[$attr])* AccountKind::$variant(account) =>
+                        Self(AccountKind::$variant(account.copy())),)*
+                }
+            }
+
+            pub fn public(&self) -> String {
+                match &self.0 {
+                    $($(#[$attr])* AccountKind::$variant(account) => account.public(),)*
+                }
+            }
+
+            pub(crate) fn held_text(&self) -> Zeroizing<String> {
+                match &self.0 {
+                    $($(#[$attr])* AccountKind::$variant(account) => account.held_text(),)*
+                }
+            }
+
+            pub fn authorization(
+                &self,
+                url: &str,
+                method: &str,
+                body: Option<&[u8]>,
+                now: u64,
+                nonce: &[u8; 32],
+            ) -> Result<Zeroizing<String>, String> {
+                match &self.0 {
+                    $($(#[$attr])* AccountKind::$variant(account) =>
+                        account.authorization(url, method, body, now, nonce),)*
+                }
+            }
+        }
+
+        impl Vendor {
+            pub(crate) fn parse_account(self, input: &[u8]) -> Result<Account, String> {
+                match self {
+                    $($(#[$attr])* Self::$variant =>
+                        $module::Account::parse(input).map(|account| Account(AccountKind::$variant(account))),)*
+                }
+            }
+        }
+    };
+}
+
+providers!(declare_providers);
+
+macro_rules! dispatch_provider {
+    ($vendor:expr, $provider:ident => $call:expr;
+     $($(#[$attr:meta])* $variant:ident => $module:ident,)*) => {
+        match $vendor {
+            $($(#[$attr])* Vendor::$variant => {
+                use $module as $provider;
+                $call
+            },)*
+        }
+    };
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountRecord {
+    #[serde(
+        default = "Vendor::legacy_lnvps",
+        skip_serializing_if = "Vendor::is_lnvps"
+    )]
+    pub vendor: Vendor,
+    pub key: crate::poc::credit::SecretText,
+    pub source: AccountSource,
+    pub origin: String,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AccountSource {
+    Generated,
+    Entered,
+}
+
+impl AccountRecord {
+    pub(crate) fn account(&self) -> Result<Account, String> {
+        let account = self.vendor.parse_account(self.key.0.as_bytes())?;
+        if account.held_text().as_str() != self.key.0.as_str()
+            || provider_origin(&self.origin)? != self.origin
+        {
+            return Err("Invalid provider account record.".into());
+        }
+        Ok(account)
+    }
+}
+
+impl Account {
+    /// The page's existing account entry accepts an LNVPS private key.
+    pub fn parse(input: &[u8]) -> Result<Self, String> {
+        Vendor::Lnvps.parse_account(input)
+    }
+
+    pub(crate) fn record(&self, source: AccountSource, origin: String) -> AccountRecord {
+        AccountRecord {
+            vendor: self.vendor(),
+            key: crate::poc::credit::SecretText(self.held_text()),
+            source,
+            origin,
+        }
     }
 }
 
@@ -53,11 +175,12 @@ impl Vendor {
     pub fn is_lnvps(&self) -> bool {
         matches!(self, Self::Lnvps)
     }
-    pub fn from_id(id: &str) -> Result<Self, UnsupportedVendor> {
-        match id {
-            "lnvps" => Ok(Self::Lnvps),
-            _ => Err(UnsupportedVendor),
-        }
+    #[cfg(test)]
+    pub(crate) fn from_id(id: &str) -> Result<Self, serde_json::Error> {
+        Self::deserialize(serde::de::value::StrDeserializer::new(id))
+    }
+    pub(crate) fn valid_account_id(self, account: &str) -> bool {
+        providers!(dispatch_provider self, provider => provider::valid_account_id(account))
     }
     // The original vault and server-list formats predate the provider field.
     pub(crate) fn legacy_lnvps() -> Self {
@@ -65,29 +188,19 @@ impl Vendor {
     }
 
     pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Lnvps => lnvps::NAME,
-        }
+        providers!(dispatch_provider self, provider => provider::NAME)
     }
     pub(crate) fn default_user(self) -> String {
-        match self {
-            Self::Lnvps => lnvps::default_user(),
-        }
+        providers!(dispatch_provider self, provider => provider::default_user())
     }
     pub(crate) fn request_url(self, origin: &str, path: &str) -> Result<String, String> {
-        match self {
-            Self::Lnvps => lnvps::request_url(origin, path),
-        }
+        providers!(dispatch_provider self, provider => provider::request_url(origin, path))
     }
     pub(crate) fn request_method_allowed(self, origin: &str, method: &str, url: &str) -> bool {
-        match self {
-            Self::Lnvps => lnvps::request_method_allowed(origin, method, url),
-        }
+        providers!(dispatch_provider self, provider => provider::request_method_allowed(origin, method, url))
     }
     pub(crate) fn request_policy(self, method: &str, url: &str) -> RequestPolicy {
-        match self {
-            Self::Lnvps => lnvps::request_policy(method, url),
-        }
+        providers!(dispatch_provider self, provider => provider::request_policy(method, url))
     }
     pub(crate) fn authorization(
         self,
@@ -98,14 +211,13 @@ impl Vendor {
         now: u64,
         nonce: &[u8; 32],
     ) -> Result<Zeroizing<String>, String> {
-        match self {
-            Self::Lnvps => account.authorization(url, method, body, now, nonce),
+        if account.vendor() != self {
+            return Err(REFUSED.into());
         }
+        account.authorization(url, method, body, now, nonce)
     }
     pub(crate) fn decoded_missing(self, method: &str, url: &str, status: u16, body: &[u8]) -> bool {
-        match self {
-            Self::Lnvps => lnvps::decoded_missing(method, url, status, body),
-        }
+        providers!(dispatch_provider self, provider => provider::decoded_missing(method, url, status, body))
     }
     pub(crate) fn decoded_email_required(
         self,
@@ -114,136 +226,80 @@ impl Vendor {
         status: u16,
         body: &[u8],
     ) -> bool {
-        match self {
-            Self::Lnvps => lnvps::decoded_email_required(method, url, status, body),
-        }
+        providers!(dispatch_provider self, provider => provider::decoded_email_required(method, url, status, body))
     }
     pub(crate) fn decode_response(self, body: &[u8]) -> Result<Value, String> {
-        match self {
-            Self::Lnvps => lnvps::decode_response(body),
-        }
+        providers!(dispatch_provider self, provider => provider::decode_response(body))
     }
     pub(crate) fn owns_read(self, path: &str, vm: u64, payment: Option<&Value>) -> bool {
-        match self {
-            Self::Lnvps => lnvps::owns_read(path, vm, payment),
-        }
+        providers!(dispatch_provider self, provider => provider::owns_read(path, vm, payment))
     }
     pub(crate) fn account_fields(self) -> AccountFields {
-        match self {
-            Self::Lnvps => lnvps::account_fields(),
-        }
+        providers!(dispatch_provider self, provider => provider::account_fields())
     }
     pub(crate) fn account(self, body: Option<Value>) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::account(body),
-        }
+        providers!(dispatch_provider self, provider => provider::account(body))
     }
     pub(crate) fn notification_channels(self) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::notification_channels(),
-        }
+        providers!(dispatch_provider self, provider => provider::notification_channels())
     }
     pub(crate) fn catalogue(self) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::catalogue(),
-        }
+        providers!(dispatch_provider self, provider => provider::catalogue())
     }
     pub(crate) fn honours_order_id(self, catalogue: &Value) -> bool {
-        match self {
-            Self::Lnvps => lnvps::honours_order_id(catalogue),
-        }
+        providers!(dispatch_provider self, provider => provider::honours_order_id(catalogue))
     }
     pub(crate) fn offers_exactly(self, offers: &Value, custom: bool, offer: &Value) -> bool {
-        match self {
-            Self::Lnvps => lnvps::offers_exactly(offers, custom, offer),
-        }
+        providers!(dispatch_provider self, provider => provider::offers_exactly(offers, custom, offer))
     }
     pub(crate) fn images(self) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::images(),
-        }
+        providers!(dispatch_provider self, provider => provider::images())
     }
     pub(crate) fn custom_price(self, resources: Value) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::custom_price(resources),
-        }
+        providers!(dispatch_provider self, provider => provider::custom_price(resources))
     }
     pub(crate) fn keys(self) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::keys(),
-        }
+        providers!(dispatch_provider self, provider => provider::keys())
     }
     pub(crate) fn register_key(self, public: &Value, identity_index: u32) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::register_key(public, identity_index),
-        }
+        providers!(dispatch_provider self, provider => provider::register_key(public, identity_index))
     }
     pub(crate) fn list(self) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::list(),
-        }
+        providers!(dispatch_provider self, provider => provider::list())
     }
     pub(crate) fn get(self, vm_id: u64) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::get(vm_id),
-        }
+        providers!(dispatch_provider self, provider => provider::get(vm_id))
     }
     pub(crate) fn invoice_history(self, vm_id: u64) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::invoice_history(vm_id),
-        }
+        providers!(dispatch_provider self, provider => provider::invoice_history(vm_id))
     }
     pub(crate) fn invoice_quote(self, vm_id: u64) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::invoice_quote(vm_id),
-        }
+        providers!(dispatch_provider self, provider => provider::invoice_quote(vm_id))
     }
     pub(crate) fn invoice(self, vm_id: u64) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::invoice(vm_id),
-        }
+        providers!(dispatch_provider self, provider => provider::invoice(vm_id))
     }
     pub(crate) fn payment(self, payment_id: &str) -> VendorRequest {
-        match self {
-            Self::Lnvps => lnvps::payment(payment_id),
-        }
+        providers!(dispatch_provider self, provider => provider::payment(payment_id))
     }
     pub(crate) fn create(self, selected: &Selection, key: u64, order_id: &str) -> VendorRequest {
-        match self {
-            Self::Lnvps => {
-                let (path, mut body) = selected.lnvps_create(key);
-                body["order_id"] = order_id.into();
-                VendorRequest {
-                    method: "POST",
-                    path: path.into(),
-                    body: Some(body),
-                }
-            }
-        }
+        providers!(dispatch_provider self, provider => provider::create(selected, key, order_id))
     }
     pub(crate) fn parse_charge(self, value: &Value) -> Result<Charge, String> {
-        match self {
-            Self::Lnvps => Charge::lnvps_parse(value),
-        }
+        providers!(dispatch_provider self, provider => provider::parse_charge(value))
     }
     pub(crate) fn catalogue_public(
         self,
         offers: Value,
         images: Value,
     ) -> Result<(Value, Value), String> {
-        match self {
-            Self::Lnvps => lnvps::catalogue_public(offers, images),
-        }
+        providers!(dispatch_provider self, provider => provider::catalogue_public(offers, images))
     }
     pub(crate) fn validate_selection(self, selected: &Selection) -> Result<(), String> {
-        match self {
-            Self::Lnvps => selected.lnvps_validate(),
-        }
+        providers!(dispatch_provider self, provider => provider::validate_selection(selected))
     }
     pub(crate) fn same_terms(self, selection: &Selection, other: &Selection) -> bool {
-        match self {
-            Self::Lnvps => selection.lnvps_same_terms(other),
-        }
+        providers!(dispatch_provider self, provider => provider::same_terms(selection, other))
     }
     pub(crate) fn matches(
         self,
@@ -254,9 +310,7 @@ impl Vendor {
         latest: u64,
         addresses: bool,
     ) -> bool {
-        match self {
-            Self::Lnvps => selection.lnvps_matches(vm, key, not_before, latest, addresses),
-        }
+        providers!(dispatch_provider self, provider => provider::matches(selection, vm, key, not_before, latest, addresses))
     }
     /// `matches` under the earlier address rule, for purchases approved before it.
     pub(crate) fn matches_earlier_address_rule(
@@ -267,31 +321,19 @@ impl Vendor {
         not_before: u64,
         latest: u64,
     ) -> bool {
-        match self {
-            Self::Lnvps => {
-                selection.lnvps_matches_earlier_address_rule(vm, key, not_before, latest)
-            }
-        }
+        providers!(dispatch_provider self, provider => provider::matches_earlier_address_rule(selection, vm, key, not_before, latest))
     }
     pub(crate) fn validate_vm(self, vm: &Value) -> Result<(), String> {
-        match self {
-            Self::Lnvps => lnvps::validate_vm(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::validate_vm(vm))
     }
     pub(crate) fn image_user(self, image: &Value) -> Result<&str, String> {
-        match self {
-            Self::Lnvps => lnvps::image_user(image),
-        }
+        providers!(dispatch_provider self, provider => provider::image_user(image))
     }
     pub(crate) fn parse_billing(self, value: &Value) -> Result<BillingTerms, String> {
-        match self {
-            Self::Lnvps => BillingTerms::lnvps_parse(value),
-        }
+        providers!(dispatch_provider self, provider => provider::parse_billing(value))
     }
     pub(crate) fn validate_billing(self, terms: &BillingTerms) -> Result<(), String> {
-        match self {
-            Self::Lnvps => terms.lnvps_validate(),
-        }
+        providers!(dispatch_provider self, provider => provider::validate_billing(terms))
     }
     pub(crate) fn suitable_payment(
         self,
@@ -300,100 +342,62 @@ impl Vendor {
         expected: &BillingTerms,
         created: u64,
     ) -> bool {
-        match self {
-            Self::Lnvps => lnvps::suitable_payment(payment, vm, expected, created),
-        }
+        providers!(dispatch_provider self, provider => provider::suitable_payment(payment, vm, expected, created))
     }
     pub(crate) fn lightning_invoice_terms(self, payment: &Value) -> Option<LightningInvoiceTerms> {
-        match self {
-            Self::Lnvps => lnvps::lightning_invoice_terms(payment),
-        }
+        providers!(dispatch_provider self, provider => provider::lightning_invoice_terms(payment))
     }
     pub(crate) fn published_pin(self, vm: &Value) -> Result<(Value, String), String> {
-        match self {
-            Self::Lnvps => lnvps::published_pin(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::published_pin(vm))
     }
     /// Every host key a status publishes, and the complete set where it is one.
     pub(crate) fn published_keys(self, vm: &Value) -> PublishedKeys {
-        match self {
-            Self::Lnvps => lnvps::published_keys(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::published_keys(vm))
     }
     pub(crate) fn allocated_ipv4(self, vm: &Value) -> Result<String, String> {
-        match self {
-            Self::Lnvps => lnvps::allocated_ipv4(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::allocated_ipv4(vm))
     }
     pub(crate) fn handoff_host(self, selection: &Selection, vm: &Value) -> Result<String, String> {
-        match self {
-            Self::Lnvps => selection.lnvps_handoff_host(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::handoff_host(selection, vm))
     }
     pub(crate) fn same_readiness(self, old: &Value, fresh: &Value) -> Result<bool, String> {
-        match self {
-            Self::Lnvps => lnvps::same_readiness(old, fresh),
-        }
+        providers!(dispatch_provider self, provider => provider::same_readiness(old, fresh))
     }
     pub(crate) fn readiness_state(self, vm: &Value) -> &Value {
-        match self {
-            Self::Lnvps => lnvps::readiness_state(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::readiness_state(vm))
     }
     pub(crate) fn auto_renewal_enabled(self, vm: &Value) -> Option<&Value> {
-        match self {
-            Self::Lnvps => lnvps::auto_renewal_enabled(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::auto_renewal_enabled(vm))
     }
     pub(crate) fn product(self, selection: &Selection) -> Result<&str, String> {
-        match self {
-            Self::Lnvps => lnvps::product(selection),
-        }
+        providers!(dispatch_provider self, provider => provider::product(selection))
     }
     pub(crate) fn region(self, selection: &Selection) -> Result<&str, String> {
-        match self {
-            Self::Lnvps => lnvps::selection_region(selection),
-        }
+        providers!(dispatch_provider self, provider => provider::selection_region(selection))
     }
     pub(crate) fn publication(self, origin: &str, vm_id: &Value, vm: &Value, key: Value) -> Value {
-        match self {
-            Self::Lnvps => lnvps::publication(origin, vm_id, vm, key),
-        }
+        providers!(dispatch_provider self, provider => provider::publication(origin, vm_id, vm, key))
     }
     pub(crate) fn readiness_kind(self, result: &Result<(), String>) -> &'static str {
-        match self {
-            Self::Lnvps => lnvps::readiness_kind(result),
-        }
+        providers!(dispatch_provider self, provider => provider::readiness_kind(result))
     }
     pub(crate) fn boot_wait(self) -> &'static str {
-        match self {
-            Self::Lnvps => lnvps::BOOT_WAIT,
-        }
+        providers!(dispatch_provider self, provider => provider::BOOT_WAIT)
     }
     pub(crate) fn close_refused(self) -> &'static str {
-        match self {
-            Self::Lnvps => lnvps::CLOSE_REFUSED,
-        }
+        providers!(dispatch_provider self, provider => provider::CLOSE_REFUSED)
     }
     pub(crate) fn close_payment_eligible(self, payment: &Value, now: u64) -> bool {
-        match self {
-            Self::Lnvps => lnvps::close_payment_eligible(payment, now),
-        }
+        providers!(dispatch_provider self, provider => provider::close_payment_eligible(payment, now))
     }
     pub(crate) fn missing_pause(self, vm: u64) -> String {
-        match self {
-            Self::Lnvps => lnvps::missing_pause(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::missing_pause(vm))
     }
     pub(crate) fn closed_message(self, vm: &Value, payment: Option<&Value>) -> String {
-        match self {
-            Self::Lnvps => lnvps::closed_message(vm, payment),
-        }
+        providers!(dispatch_provider self, provider => provider::closed_message(vm, payment))
     }
     pub(crate) fn catalogue_shape(self, catalogue: &Value) -> Result<(), String> {
-        match self {
-            Self::Lnvps => lnvps::catalogue_shape(catalogue),
-        }
+        providers!(dispatch_provider self, provider => provider::catalogue_shape(catalogue))
     }
     pub(crate) fn selection_inputs(
         self,
@@ -402,9 +406,7 @@ impl Vendor {
         offer_id: u64,
         image_id: u64,
     ) -> Result<(Value, Value), String> {
-        match self {
-            Self::Lnvps => lnvps::selection_inputs(catalogue, resources, offer_id, image_id),
-        }
+        providers!(dispatch_provider self, provider => provider::selection_inputs(catalogue, resources, offer_id, image_id))
     }
     pub(crate) fn validate_custom(
         self,
@@ -412,69 +414,43 @@ impl Vendor {
         image: &Value,
         r: &Value,
     ) -> Result<(), String> {
-        match self {
-            Self::Lnvps => lnvps::validate_custom(offer, image, r),
-        }
+        providers!(dispatch_provider self, provider => provider::validate_custom(offer, image, r))
     }
     pub(crate) fn offer_charge(self, offer: &Value) -> Result<Charge, String> {
-        match self {
-            Self::Lnvps => lnvps::offer_charge(offer),
-        }
+        providers!(dispatch_provider self, provider => provider::offer_charge(offer))
     }
     pub(crate) fn validate_registered(self, key: &Value) -> Result<(), String> {
-        match self {
-            Self::Lnvps => lnvps::validate_registered(key),
-        }
+        providers!(dispatch_provider self, provider => provider::validate_registered(key))
     }
     pub(crate) fn parse_history(self, result: &Value, vm: u64) -> Result<Vec<Value>, String> {
-        match self {
-            Self::Lnvps => lnvps::parse_history(result, vm),
-        }
+        providers!(dispatch_provider self, provider => provider::parse_history(result, vm))
     }
     pub(crate) fn payment_changed(self, old: &Value, payment: &Value) -> bool {
-        match self {
-            Self::Lnvps => lnvps::payment_changed(old, payment),
-        }
+        providers!(dispatch_provider self, provider => provider::payment_changed(old, payment))
     }
     pub(crate) fn raw_id(self, value: &Value) -> &Value {
-        match self {
-            Self::Lnvps => lnvps::raw_id(value),
-        }
+        providers!(dispatch_provider self, provider => provider::raw_id(value))
     }
     pub(crate) fn created(self, value: &Value) -> Result<u64, String> {
-        match self {
-            Self::Lnvps => lnvps::created(value),
-        }
+        providers!(dispatch_provider self, provider => provider::created(value))
     }
     pub(crate) fn same_vm_identity(self, old: &Value, vm: &Value) -> bool {
-        match self {
-            Self::Lnvps => lnvps::same_vm_identity(old, vm),
-        }
+        providers!(dispatch_provider self, provider => provider::same_vm_identity(old, vm))
     }
     pub(crate) fn same_vm_id(self, old: &Value, vm: &Value) -> bool {
-        match self {
-            Self::Lnvps => lnvps::same_vm_id(old, vm),
-        }
+        providers!(dispatch_provider self, provider => provider::same_vm_id(old, vm))
     }
     pub(crate) fn paid(self, payment: &Value) -> bool {
-        match self {
-            Self::Lnvps => lnvps::paid(payment),
-        }
+        providers!(dispatch_provider self, provider => provider::paid(payment))
     }
     pub(crate) fn payment_expires(self, payment: &Value) -> Result<u64, String> {
-        match self {
-            Self::Lnvps => lnvps::payment_expires(payment),
-        }
+        providers!(dispatch_provider self, provider => provider::payment_expires(payment))
     }
     pub(crate) fn has_billing_evidence(self, vm: &Value) -> bool {
-        match self {
-            Self::Lnvps => lnvps::has_billing_evidence(vm),
-        }
+        providers!(dispatch_provider self, provider => provider::has_billing_evidence(vm))
     }
     pub(crate) fn payment_id(self, payment: &Value) -> Result<&str, String> {
-        match self {
-            Self::Lnvps => lnvps::payment_id(payment),
-        }
+        providers!(dispatch_provider self, provider => provider::payment_id(payment))
     }
 }
 
@@ -799,9 +775,7 @@ impl Selection {
         Vendor::Lnvps.validate_selection(self)
     }
     pub fn create(&self, key: u64) -> (&'static str, Value) {
-        match Vendor::Lnvps {
-            Vendor::Lnvps => self.lnvps_create(key),
-        }
+        self.lnvps_create(key)
     }
     pub fn matches(&self, vm: &Value, key: u64, not_before: u64) -> bool {
         Vendor::Lnvps.matches(self, vm, key, not_before, not_before, true)
@@ -818,14 +792,10 @@ impl BillingTerms {
 }
 
 pub fn supported_image(image: &Value) -> bool {
-    match Vendor::Lnvps {
-        Vendor::Lnvps => lnvps::supported_image(image),
-    }
+    lnvps::supported_image(image)
 }
 pub fn payment_id(payment: &Value) -> Result<&str, String> {
-    match Vendor::Lnvps {
-        Vendor::Lnvps => lnvps::payment_id(payment),
-    }
+    lnvps::payment_id(payment)
 }
 
 #[cfg(test)]

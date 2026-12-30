@@ -825,11 +825,10 @@ impl<S: Storage> Store<S> {
     }
     pub(crate) fn procurement_account(&self, account: &str) -> Result<(), String> {
         self.procurement_ready()?;
-        if self
-            .procurement
-            .as_ref()
-            .is_some_and(|p| p.account != account)
-        {
+        let (vendor, origin) = self.procurement_scope();
+        if self.procurement.as_ref().is_some_and(|p| {
+            (p.vendor, p.origin.as_str()) == (vendor, origin) && p.account != account
+        }) {
             return Err("The recorded provider account does not match this purchase.".into());
         }
         Ok(())
@@ -840,7 +839,7 @@ impl<S: Storage> Store<S> {
     pub(crate) fn procurement_origin(&self) -> &str {
         self.procurement_scope().1
     }
-    fn procurement_scope(&self) -> (Vendor, &str) {
+    pub(crate) fn procurement_scope(&self) -> (Vendor, &str) {
         self.procurement
             .as_ref()
             .filter(|p| p.target.is_none() || self.provider_origin.is_empty())
@@ -1753,12 +1752,13 @@ impl<S: Storage> Store<S> {
                 })
                 || self
                     .procurement
-                    .as_ref()
-                    .is_some_and(|old| old.origin != p.origin || old.account != p.account)
-                || self
-                    .completed_purchases
                     .iter()
-                    .any(|old| old.origin != p.origin || old.account != p.account)
+                    .chain(&self.completed_purchases)
+                    .any(|old| {
+                        old.vendor == p.vendor
+                            && ((p.vendor.is_lnvps() && old.origin != p.origin)
+                                || (old.origin == p.origin && old.account != p.account))
+                    })
             {
                 return Err(REFUSED.into());
             }
@@ -1779,8 +1779,7 @@ impl<S: Storage> Store<S> {
             } else {
                 crate::poc::targets::valid_relay(&p.relay)
             };
-            if p.account.len() != 64
-                || !p.account.bytes().all(|b| b.is_ascii_hexdigit())
+            if !p.vendor.valid_account_id(&p.account)
                 || !valid_relay
                 || p.machine.is_empty()
                 || p.machine.len() > 64
@@ -2736,9 +2735,9 @@ impl<S: Storage> Store<S> {
     /// Reads a held rental's published host keys from its provider, which is what lets it be
     /// contacted: a restored one only on exactly its saved keys (`STA-16`), and one whose set was
     /// never complete on its first complete one that nothing contradicts (`CHN-R7`).
-    pub(crate) async fn procurement_verify_host_keys(
+    pub(crate) async fn procurement_verify_host_keys<A: Api>(
         &mut self,
-        api: &mut impl Api,
+        api: &mut A,
         machine: String,
     ) -> Result<(), String> {
         self.procurement_ready()?;
@@ -2749,17 +2748,29 @@ impl<S: Storage> Store<S> {
             Some(hold) => return Err(crate::poc::targets::held(hold).into()),
             None => return Err(KEYS_CONFIRMED.into()),
         }
-        if (saved.provider, saved.origin.as_str()) != self.procurement_scope() {
-            return Err(OTHER_ACCOUNT.into());
-        }
         let vendor = saved.provider;
         let request = vendor.get(saved.vm_id);
-        let vm = match self.provider_response(api, request).await {
-            Ok((_, vm)) => vm,
+        let check = |api: &A| -> Result<(), String> {
+            api.current()?;
+            api.check_provider(vendor, &saved.origin)?;
+            let account = self.provider_account_for(vendor, &saved.origin);
+            if account.is_none() && (vendor, saved.origin.as_str()) != self.procurement_scope()
+                || account.is_some_and(|account| account.public() != api.account())
+            {
+                return Err(OTHER_ACCOUNT.into());
+            }
+            Ok(())
+        };
+        check(api)?;
+        let url = vendor.request_url(&saved.origin, &request.path)?;
+        let result = api.request(request.method, &url, request.body).await;
+        check(api)?;
+        let vm = match result {
+            Ok(vm) if crate::poc::inference::safe(self, &vm, &[]) => vm,
+            Ok(_) => return Err(REFUSED.into()),
             Err(protocol::ReadError::NotFound) => return Err(OTHER_ACCOUNT.into()),
             Err(error) => return Err(error.message()),
         };
-        self.check_api(api)?;
         let bought = self.purchased(&machine);
         let other = |old| !vendor.same_vm_identity(old, &vm);
         if id(&vm)? != saved.vm_id || bought.and_then(|p| p.vm.as_ref()).is_some_and(other) {

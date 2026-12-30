@@ -27,6 +27,7 @@ fn reopen(s: &Store<MemoryStorage>) -> Store<MemoryStorage> {
     .unwrap()
 }
 struct Fixture {
+    vendor: Vendor,
     custom: bool,
     current_selection: Selection,
     fail_catalogue: bool,
@@ -84,6 +85,7 @@ struct Fixture {
 impl Fixture {
     fn new(custom: bool) -> Self {
         Self {
+            vendor: Vendor::Lnvps,
             custom,
             current_selection: fixtures::selection(custom),
             fail_catalogue: false,
@@ -156,6 +158,12 @@ impl Fixture {
     }
 }
 impl Api for Fixture {
+    fn check_provider(&self, vendor: Vendor, _: &str) -> Result<(), String> {
+        if self.vendor != vendor {
+            return Err(REFUSED.into());
+        }
+        Ok(())
+    }
     fn response_status(&self) -> u16 {
         self.status
     }
@@ -5973,7 +5981,17 @@ fn approved_before_sole_rule(s: &Store<MemoryStorage>) -> Store<MemoryStorage> {
     let mut files = s.storage.files();
     files.remove(&s.records().last().unwrap().to_string());
     let mut before = block_on(unlock(MemoryStorage::with_files(files), &Fixed, pass())).unwrap();
-    before.provider_account_source = s.provider_account_source;
+    if let Some(accounts) = s.provider_accounts.get(&Vendor::Lnvps) {
+        for (origin, held) in accounts {
+            before
+                .provider_accounts
+                .get_mut(&Vendor::Lnvps)
+                .unwrap()
+                .get_mut(origin)
+                .unwrap()
+                .source = held.source;
+        }
+    }
     commit(&mut before, Record::Approved(Box::new(legacy))).unwrap();
     assert!(!before.procurement.as_ref().unwrap().sole_unnamed);
     before
@@ -7967,4 +7985,56 @@ fn a_finished_purchase_keeps_its_relay_registration_until_the_relay_confirms_it(
     s.completed_purchases[0].target.as_mut().unwrap().host = "203.0.113.77".into();
     assert!(s.paid_handover_target(&machine).is_err());
     assert!(s.procurement_report().get("earlier_handovers").is_none());
+}
+
+#[test]
+fn provisioning_accounts_and_purchases_coexist_in_either_provider_order() {
+    let fixture = Vendor::from_id("fixture").unwrap();
+    for (first, second) in [(Vendor::Lnvps, fixture), (fixture, Vendor::Lnvps)] {
+        let mut store = ready();
+        let mut api = Fixture::new(false);
+        for (provider, machine) in [(first, "machine-a"), (second, "machine-b")] {
+            let secret = if provider.is_lnvps() {
+                "12".repeat(32)
+            } else {
+                "fixture-only-token".into()
+            };
+            let account = provider.parse_account(secret.as_bytes()).unwrap();
+            block_on(store.provider_install(
+                &account,
+                secret.as_bytes(),
+                FIXTURE_ORIGIN,
+                generated(),
+            ))
+            .unwrap();
+            api.vendor = provider;
+            api.account = account.public();
+            block_on(store.procurement_select(
+                &mut api,
+                Choice {
+                    offer_id: 1,
+                    image_id: 3,
+                    resources: None,
+                },
+            ))
+            .unwrap();
+            let mut consent = approval();
+            consent.machine = machine.into();
+            block_on(store.procurement_approve(&mut api, consent)).unwrap();
+            if provider == first {
+                assert!(issue_invoice(&mut store, &mut api).is_err());
+                api.payments[0]["is_paid"] = json!(true);
+                block_on(store.procurement_resume(&mut api, false)).unwrap();
+            }
+        }
+        let loaded = reopen(&store);
+        assert!(loaded.provider_account_for(first, FIXTURE_ORIGIN).is_some());
+        assert!(
+            loaded
+                .provider_account_for(second, FIXTURE_ORIGIN)
+                .is_some()
+        );
+        assert_eq!(loaded.completed_purchases[0].vendor, first);
+        assert_eq!(loaded.procurement.unwrap().vendor, second);
+    }
 }

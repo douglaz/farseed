@@ -471,17 +471,27 @@ async fn provider_request_inner(request: &str, recovery_generation: Option<u64>)
                 ProviderReply::Report(None)
             });
         }
-        // A new account never rented a restored server, so none is made to ask about one.
-        if matches!(action, Action::VerifyHostKeys { .. }) && store.provider_account().is_none() {
-            return Err(crate::store::provisioning::OTHER_ACCOUNT.into());
-        }
-        if !automatic { store.provider_generate().await?; }
+        let rental = if let Action::VerifyHostKeys { machine } = &action {
+            // A new account never rented a restored server.
+            Some(store.rented_from(machine).ok_or(REFUSED)?)
+        } else {
+            if !automatic { store.provider_generate().await?; }
+            None
+        };
         continuation.check()?;
-        restore(store.provider_account());
+        let (vendor, origin) = rental.as_ref().map_or_else(
+            || store.procurement_scope(),
+            |saved| (saved.provider, saved.origin.as_str()),
+        );
+        let account = store.provider_account_for(vendor, origin).ok_or(
+            if rental.is_some() { crate::store::provisioning::OTHER_ACCOUNT }
+            else { "Provider account unavailable." },
+        )?;
+        restore(Some(account));
         let mut api = Browser {
-            vendor: store.procurement_vendor(),
-            origin: store.procurement_origin().into(),
-            account: store.provider_account().ok_or("Provider account unavailable.")?.copy(),
+            vendor,
+            origin: origin.into(),
+            account: account.copy(),
             continuation,
             automatic_visibility: automatic.then(|| VISIBILITY.get()),
             read_only,
@@ -538,9 +548,6 @@ async fn provider_request_inner(request: &str, recovery_generation: Option<u64>)
                 store.procurement_verify_host_keys(&mut api, machine).await.map(|_| None)
             }
         };
-        if api.vendor != store.procurement_vendor() {
-            return Err(REFUSED.into());
-        }
         if observe_readiness && api.requests > 0 && api.current().is_ok() && store.procurement_readiness_eligible() && store.procurement_identity() == identity {
             let outcome = result.as_ref().map(|_| ()).map_err(Clone::clone);
             READINESS_CHECKED.with_borrow_mut(|saved| *saved = Some((identity, api.now(), api.vendor.readiness_kind(&outcome))));
@@ -678,7 +685,7 @@ impl Api for Browser {
         self.remaining_ms()?;
         if ACCOUNT.with_borrow(|a| {
             a.as_ref()
-                .is_none_or(|a| a.public() != self.account.public())
+                .is_none_or(|a| a.vendor() != self.vendor || a.public() != self.account.public())
         }) {
             return Err(INCOMPLETE.into());
         }
