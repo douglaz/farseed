@@ -694,10 +694,14 @@ impl<S: Storage> Store<S> {
         {
             return Ok(json!({"activation_minimum_sats":minimum}));
         }
-        if reply.status == 410
-            && matches!(read, Read::Operation { .. })
+        if matches!(read, Read::Operation { .. })
+            && let Some(kind) = match reply.status {
+                404 => Some("not_found"),
+                410 => Some("gone"),
+                _ => None,
+            }
             && provisiond::read_reply(&reply.body)
-                .is_some_and(|value| value["error"]["kind"] == "gone")
+                .is_some_and(|value| value["error"]["kind"] == kind)
         {
             return Ok(json!({"gone":true}));
         }

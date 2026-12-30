@@ -227,22 +227,21 @@ impl<S: Storage> Store<S> {
             if prior.endpoint.is_some() || !replaceable {
                 return Err(REFUSED.into());
             }
+            // The abandoned plan gives its name back. Its identity stays reserved.
             let old = &prior.plan.approval.machine;
-            if old == &plan.approval.machine {
-                if self.poc_targets.contains_key(old)
-                    || dispatch
-                        .approved_entries
-                        .get(old)
-                        .is_none_or(|entry| entry.approved.identity != prior.plan.identity)
-                {
-                    return Err(REFUSED.into());
-                }
-                dispatch.approved_entries.remove(old);
-                dispatch.associations.retain(|association| {
-                    association.target
-                        != crate::dispatch::Target::AllocationIndex(prior.plan.identity.index)
-                });
+            if self.poc_targets.contains_key(old)
+                || dispatch
+                    .approved_entries
+                    .get(old)
+                    .is_none_or(|entry| entry.approved.identity != prior.plan.identity)
+            {
+                return Err(REFUSED.into());
             }
+            dispatch.approved_entries.remove(old);
+            dispatch.associations.retain(|association| {
+                association.target
+                    != crate::dispatch::Target::AllocationIndex(prior.plan.identity.index)
+            });
         }
         if !(match plan.profile.as_str() {
             "v1" => crate::poc::targets::valid_relay(&plan.approval.relay),
@@ -320,7 +319,7 @@ impl<S: Storage> Store<S> {
                                             })
                                     }
                                     None => {
-                                        !matches_mark(&p.plan, machine_view)
+                                        !self.matches_mark(&p.plan, machine_view)
                                             || attempt.accepted.as_ref().is_some_and(|accepted| {
                                                 !accepted["machine_id"].is_null()
                                                     && accepted["machine_id"] != *machine
@@ -402,8 +401,20 @@ impl<S: Storage> Store<S> {
         if gap == 0 {
             return Ok(None);
         }
-        if let Some(view) = progress? {
-            return Ok(Some(view));
+        if let Some(mut view) = progress? {
+            // An open invoice from an earlier approval may ask for more than this one allows.
+            let above = initial
+                && view["deposit"]["lightning"]["invoice"].is_string()
+                && provisiond::number(&view["deposit"]["requested_sats"])
+                    .is_none_or(|requested| requested > gap);
+            if !above {
+                return Ok(Some(view));
+            }
+            if !another_deposit {
+                view["deposit"]["lightning"]["invoice"] = Value::Null;
+                view["above_approval"] = json!(true);
+                return Ok(Some(view));
+            }
         }
         self.submit_deposit(api, origin, gap, now_ms)
             .await
@@ -475,6 +486,21 @@ impl<S: Storage> Store<S> {
             }
         }
         Err(REFUSED.into())
+    }
+
+    /// The provider names the machine after the host name and the first part of its operation.
+    fn matches_mark(&self, plan: &Plan, row: &Value) -> bool {
+        let operation = self
+            .accepted(&plan.create_key)
+            .and_then(|operation| operation["id"].as_str());
+        row["name"]
+            .as_str()
+            .and_then(|name| name.strip_prefix(&order_hostname(plan))?.strip_prefix('-'))
+            .is_some_and(|suffix| {
+                suffix.len() == 8
+                    && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+                    && operation.is_none_or(|id| id.starts_with(suffix))
+            })
     }
 
     async fn reconcile_provisiond_create(
@@ -559,7 +585,7 @@ impl<S: Storage> Store<S> {
             None => {
                 let Some(row) = self
                     .find_provisiond_row(api, origin, "machines", |row| {
-                        machine_in_plan(plan, row) && matches_mark(plan, row)
+                        machine_in_plan(plan, row) && self.matches_mark(plan, row)
                     })
                     .await?
                 else {
@@ -663,22 +689,22 @@ impl<S: Storage> Store<S> {
             return Ok(paused);
         }
         let a = &plan.approval;
-        if !self.provisiond_attempts.contains_key(key) {
-            if let Some(view) = self
+        if !self.provisiond_attempts.contains_key(key)
+            && let Some(view) = self
                 .fund_purchase(api, plan, another_deposit, now_ms)
                 .await?
-            {
-                return Ok(view);
-            }
-            let provider = a.offer["provider_account"].as_str().ok_or(REFUSED)?.into();
-            let offers = self
-                .provisiond_read(api, origin, Read::Offers { provider })
-                .await?;
-            let offers = offers["offers"].as_array().ok_or(REFUSED)?;
-            if !offers.contains(&a.offer) {
-                let current = offers.iter().find(|offer| offer["id"] == a.offer["id"]);
-                return Ok(json!({"phase":"terms_changed","offer":current}));
-            }
+        {
+            return Ok(view);
+        }
+        // Also before a retry: the terms may have changed since the refusal.
+        let provider = a.offer["provider_account"].as_str().ok_or(REFUSED)?.into();
+        let offers = self
+            .provisiond_read(api, origin, Read::Offers { provider })
+            .await?;
+        let offers = offers["offers"].as_array().ok_or(REFUSED)?;
+        if !offers.contains(&a.offer) {
+            let current = offers.iter().find(|offer| offer["id"] == a.offer["id"]);
+            return Ok(json!({"phase":"terms_changed","offer":current}));
         }
         let key_material = self.poc_identity_public_keys(&a.machine, &plan.identity)?;
         let public_key = key_material["authorized_keys"].as_str().ok_or(REFUSED)?;
@@ -719,14 +745,6 @@ fn order_hostname(plan: &Plan) -> String {
     let machine = plan.approval.machine.replace('_', "-");
     let key = plan.create_key.replace('-', "");
     format!("{}-{}", &machine[..machine.len().min(41)], &key[..12])
-}
-
-fn matches_mark(plan: &Plan, row: &Value) -> bool {
-    let mark = order_hostname(plan);
-    row["name"]
-        .as_str()
-        .and_then(|name| name.strip_prefix(&mark)?.strip_prefix('-'))
-        .is_some_and(|suffix| suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn machine_in_plan(plan: &Plan, row: &Value) -> bool {

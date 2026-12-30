@@ -191,6 +191,10 @@ fn offer() -> Value {
 }
 
 fn approve(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str) {
+    approve_up_to(store, api, machine, 800);
+}
+
+fn approve_up_to(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str, cap: u64) {
     api.reply(200, json!({"offers":[offer()]}));
     block_on(store.provisiond_approve(
         api,
@@ -202,7 +206,7 @@ fn approve(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str) {
             user: "root".into(),
             region: "reg".into(),
             runway_seconds: 120,
-            max_commitment_sats: 800,
+            max_commitment_sats: cap,
             acknowledge_purchase: true,
             approve_maintained_access: true,
         },
@@ -397,6 +401,15 @@ fn provisiond_sold_out_retries_a_refusal_and_reapproves_an_accepted_failure() {
         "sold_out"
     );
     assert_eq!(api.requests.len(), count);
+    let mut changed = offer();
+    changed["currency"] = json!("USD");
+    api.reply(200, json!({"offers":[changed]}));
+    assert_eq!(
+        advance(&mut store, &mut api, true)["phase"],
+        "terms_changed"
+    );
+    assert_eq!(api.requests.len(), count + 1);
+    api.reply(200, json!({"offers":[offer()]}));
     api.reply(202, operation(key, "queued"));
     assert_eq!(advance(&mut store, &mut api, true)["accepted"]["id"], OP);
     assert_eq!(api.requests.last(), Some(&first));
@@ -679,6 +692,47 @@ fn provisiond_an_unsent_plan_can_be_reapproved_with_the_same_name() {
     let mut store = reopen(&store);
     assert!(store.resume_host_certificate("machine-a").is_err());
     assert!(*block_on(store.prepare_host_certificate("machine-a")).unwrap() != *original);
+    approve(&mut store, &mut api, "machine-b");
+    approve(&mut store, &mut api, "machine-a");
+    let names = |store: &Store<MemoryStorage>| {
+        let entries = &store.dispatch.approved_entries;
+        (
+            entries.contains_key("machine-a"),
+            entries.contains_key("machine-b"),
+        )
+    };
+    assert_eq!(names(&store), (true, false));
+    assert_eq!(names(&reopen(&store)), (true, false));
+}
+
+#[test]
+fn provisiond_a_smaller_plan_does_not_offer_the_earlier_larger_invoice() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, another| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, another, 1000))
+            .unwrap()
+    };
+    balance(&mut api, 0);
+    api.reply(200, deposit());
+    assert!(advance(&mut store, &mut api, false)["deposit"]["lightning"]["invoice"].is_string());
+    approve_up_to(&mut store, &mut api, "machine-a", 300);
+    let mut open = deposit();
+    open["expired"] = json!(false);
+    open["credited_sats"] = json!(0);
+    balance(&mut api, 0);
+    api.reply(200, open.clone());
+    let view = advance(&mut store, &mut api, false);
+    assert_eq!(view["above_approval"], true);
+    assert!(view["deposit"]["lightning"]["invoice"].is_null());
+    balance(&mut api, 0);
+    api.reply(200, open);
+    api.reply(200, deposit_amount(300));
+    let view = advance(&mut store, &mut api, true);
+    assert_eq!(view["deposit"]["requested_sats"], 300);
+    assert!(view["deposit"]["lightning"]["invoice"].is_string());
 }
 
 #[test]
@@ -733,7 +787,11 @@ fn provisiond_payment_view_accepts_only_the_disclosed_invoice_network() {
 
 #[test]
 fn provisiond_recovers_a_create_by_unique_mark_after_operation_expiry() {
-    for accepted in [false, true] {
+    for (accepted, status, kind) in [
+        (false, 0, ""),
+        (true, 410, "gone"),
+        (true, 404, "not_found"),
+    ] {
         let mut store = ready();
         account(&mut store);
         let mut api = Script::default();
@@ -763,11 +821,12 @@ fn provisiond_recovers_a_create_by_unique_mark_after_operation_expiry() {
         let host = body["hostname"].as_str().unwrap();
         let suffix = &key.unwrap().replace('-', "")[..12];
         assert_eq!(host, format!("machine-with-underscore-{suffix}"));
-        let machine = json!({"id":MACHINE,"name":format!("{host}-aabbccdd"),"state":"running",
+        let mark = if accepted { &OP[..8] } else { "aabbccdd" };
+        let machine = json!({"id":MACHINE,"name":format!("{host}-{mark}"),"state":"running",
             "public_ips":["192.0.2.8"],"provider_account":"lab","region":"reg","committed_sats":700});
         let mut store = reopen(&store);
         if accepted {
-            api.reply(410, json!({"error":{"kind":"gone"}}));
+            api.reply(status, json!({"error":{"kind":kind}}));
         } else {
             api.reply(200, json!({"operations":[], "next_cursor":"page.two"}));
             api.reply(200, json!({"operations":[], "next_cursor":null}));
