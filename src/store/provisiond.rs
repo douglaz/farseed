@@ -787,7 +787,7 @@ impl<S: Storage> Store<S> {
         transport: &mut impl provisiond::Transport,
         origin: &str,
         recovery: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Value, String> {
         self.procurement_ready()?;
         let origin = provider_origin(origin)?;
         let recovery = provisiond::RecoveryToken::parse(recovery).ok_or(RECOVERY_REJECTED)?;
@@ -834,18 +834,31 @@ impl<S: Storage> Store<S> {
         let reply = transport.exchange(&origin, "/v1/recovery/revoke", Some("{}"), Some(recovery.text()), Some(&mint.key)).await
             .ok_or("Credential replacement answer unavailable. Supply the same recovery credential to check this replacement.")?;
         if reply.status == 409
-            && let Some(value) = provisiond::read_reply(&reply.body)
-            && value["error"]["kind"] == "conflict"
-            && value["error"]["details"]["reason"] == "credential_already_replaced"
+            && provisiond::read_reply(&reply.body).is_some_and(|value| {
+                value["error"]["kind"] == "conflict"
+                    && value["error"]["details"]["reason"] == "credential_already_replaced"
+            })
         {
             mint.already_replaced = true;
             self.save_mint(mint).await?;
             return Err("This replacement already happened. Supply the recovery credential again to issue a new credential.".into());
         }
-        if reply.status == 401 {
-            if first_send {
-                mint.rejected = true;
-                self.save_mint(mint).await?;
+        if reply.status == 401
+            && provisiond::read_reply(&reply.body)
+                .is_some_and(|value| value["error"]["kind"] == "authentication")
+        {
+            if !first_send {
+                return Err("Credential replacement is still unresolved. The provider rejected this recovery credential.".into());
+            }
+            mint.rejected = true;
+            self.save_mint(mint).await?;
+            if let Some(account) = self.balance_account(&origin) {
+                let view = self
+                    .provisiond_credential_rejected(&origin, &account.scope.clone())
+                    .await?;
+                if view["phase"] == "closed" {
+                    return Ok(view);
+                }
             }
             return Err(RECOVERY_REJECTED.into());
         }
@@ -868,7 +881,8 @@ impl<S: Storage> Store<S> {
                 .balance_account(&origin)
                 .is_some_and(|prior| prior.recovery_saved),
         })
-        .await
+        .await?;
+        Ok(json!({"restored":true}))
     }
 
     pub(crate) async fn provisiond_read(

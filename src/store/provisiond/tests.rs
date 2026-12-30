@@ -1223,17 +1223,14 @@ fn provisiond_rejected_restore_allows_explicit_reenrolment_of_a_closed_balance()
     let mut store = ready();
     account(&mut store);
     let mut api = Script::default();
-    api.reply(401, json!({}));
-    assert_eq!(
-        block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance)).unwrap()["phase"],
-        "closed"
+    api.reply(
+        401,
+        json!({"error":{"kind":"authentication","details":{"reason":"token"}}}),
     );
-    api.reply(401, json!({}));
-    assert_eq!(
+    let view =
         block_on(store.provisiond_restore(&mut api, ORIGIN, &format!("pvd_r_{}", "b".repeat(64))))
-            .unwrap_err(),
-        RECOVERY_REJECTED
-    );
+            .unwrap();
+    assert_eq!(view, json!({"phase":"closed","invoice_issued":false}));
     let mut store = reopen(&store);
     assert!(block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation", false)).is_err());
     let new = "00000000-0000-4000-8000-000000000009";
@@ -1251,4 +1248,42 @@ fn provisiond_rejected_restore_allows_explicit_reenrolment_of_a_closed_balance()
     assert_eq!(store.balance_account(ORIGIN).unwrap().scope, new);
     assert_eq!(store.balance_accounts.len(), 2);
     assert_eq!(store.provisiond_status(ORIGIN)["closed"], false);
+}
+
+#[test]
+fn provisiond_followup_mint_requires_a_definitive_first_refusal() {
+    let recovery = format!("pvd_r_{}", "b".repeat(64));
+    let other = format!("pvd_r_{}", "c".repeat(64));
+    let authentication = json!({"error":{"kind":"authentication","details":{"reason":"token"}}});
+    for (status, answer) in [
+        (401, json!({})),
+        (503, authentication.clone()),
+        (401, authentication.clone()),
+    ] {
+        let mut store = ready();
+        let mut api = Script::default();
+        api.reply(status, answer.clone());
+        assert!(block_on(store.provisiond_restore(&mut api, ORIGIN, &recovery)).is_err());
+        let mut store = reopen(&store);
+        if status == 401 && answer == authentication {
+            api.reply(401, authentication.clone());
+            assert!(block_on(store.provisiond_restore(&mut api, ORIGIN, &other)).is_err());
+            assert_eq!(api.requests.len(), 2);
+            assert!(!store.provisiond_mints.contains_key(ORIGIN));
+            api.reply(200, json!({"admission_token":"pvd_a_fixture"}));
+            api.reply(400, json!({"error":{"kind":"invalid_request","details":{"reason":"invitation_not_valid"}}}));
+            let store = reopen(&store);
+            assert!(matches!(
+                block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation", false)),
+                Err(error) if error == INVITATION_REFUSED
+            ));
+        } else {
+            assert!(block_on(store.provisiond_restore(&mut api, ORIGIN, &other)).is_err());
+            api.reply(401, authentication.clone());
+            assert!(block_on(store.provisiond_restore(&mut api, ORIGIN, &recovery)).is_err());
+            assert_eq!(api.requests.len(), 2);
+            assert_eq!(api.requests[0].2, api.requests[1].2);
+            assert!(reopen(&store).provisiond_mints.contains_key(ORIGIN));
+        }
+    }
 }

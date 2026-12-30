@@ -342,7 +342,7 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
                 .provisiond_restore(&mut api, &origin, &recovery.0)
                 .await
             {
-                Ok(()) => json!({"restored":true}),
+                Ok(view) => view,
                 Err(error) if error == RECOVERY_REJECTED => json!({"phase":RECOVERY_REJECTED}),
                 Err(error) => return Err(error),
             }
