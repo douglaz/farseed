@@ -3,6 +3,7 @@ import datetime
 import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -103,7 +104,16 @@ Path("/etc/ssh/sshd_config").write_text(
 if staged:
     dropin.unlink(missing_ok=True)
     Path("/run/sshd").mkdir(exist_ok=True)
-    wait_for("/run/listen")
+    wait_for("/run/closing")
+    # Boot phase that accepts TCP and closes before a host key.
+    with socket.create_server(("127.0.0.1", int(sys.argv[2]))) as early:
+        early.settimeout(0.1)
+        Path("/run/closing-ready").touch()
+        while not Path("/run/listen").exists():
+            try:
+                early.accept()[0].close()
+            except socket.timeout:
+                pass
 process = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e"], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=open("/run/sshd-fixture.log", "w"),
                            start_new_session=True)

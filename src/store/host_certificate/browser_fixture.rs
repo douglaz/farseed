@@ -102,10 +102,7 @@ pub async fn test_first_contact_state(handoff: bool) -> Result<String, String> {
     };
     if handoff {
         let contact = intro.endpoint.clone().ok_or(INELIGIBLE)?;
-        let ContactStatus::Pinned {
-            fingerprint,
-            removed: true,
-        } = store
+        let ContactStatus::Pinned { fingerprint, .. } = store
             .first_contact_status(&contact)
             .await
             .map_err(|_| INELIGIBLE)?

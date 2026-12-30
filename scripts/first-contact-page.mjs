@@ -106,7 +106,7 @@ export async function firstContactProof(c, boot) {
   assert.equal(opened.state, 'open');
 
   if (name === 'first-contact-deadline') {
-    boot.guest('touch', '/run/listen', '/run/wrong-cert', '/run/certify');
+    boot.guest('touch', '/run/closing', '/run/listen', '/run/wrong-cert', '/run/certify');
     await guestReady('certified-ready');
     await hold('first_contact_consumed_append');
     await hold('first_contact_deadline');
@@ -151,10 +151,16 @@ export async function firstContactProof(c, boot) {
   await delay(3_100);
   assert.equal(await contacts(), 2);
   await lifecycle('visible');
-  boot.guest('touch', '/run/listen');
-  await guestReady('sshd.pid');
+  boot.guest('touch', '/run/closing');
+  await guestReady('closing-ready');
   const plain = await start();
   await waitFor(dials, count => count === 4);
+  check(true, 'a server that closes before its host key is retried');
+  boot.guest('touch', '/run/listen');
+  await guestReady('sshd.pid');
+  const booting = await dials();
+  await waitFor(dials, count => count > booting);
+  await waitFor(dials, count => count > booting + 1);
   assert.equal(signIns(), 0);
   assert.equal((await state()).state, 'open');
   boot.guest('touch', '/run/wrong-cert');
@@ -170,7 +176,7 @@ export async function firstContactProof(c, boot) {
   await hold('first_contact_before_login');
   await start();
   await point('first_contact_before_login');
-  const accepted = await state();
+  let accepted = await state();
   assert.equal(accepted.state, 'consumed');
   assert.equal(accepted.deadline, opened.deadline);
   assert.equal(signIns(), 0);
@@ -188,6 +194,13 @@ export async function firstContactProof(c, boot) {
   const pending = await (await start())();
   assert.match(pending.why, /could not remove.*still pending/);
   assert.deepEqual(await state(), accepted);
+  await perform('state', true);
+  const repair = await perform('probe');
+  assert.equal(repair?.health?.state, 'read', 'a failed cleanup leaves the pinned server reachable');
+  await reopen();
+  accepted = await state();
+  assert.equal(accepted.state, 'consumed');
+  check(true, 'an ordinary connection goes on while the certificate removal is pending');
   boot.guest('rm', '/run/fail-removal');
   boot.guest('touch', '/run/hold-removal');
   await hold('first_contact_removal_sent');

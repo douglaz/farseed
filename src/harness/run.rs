@@ -2097,6 +2097,10 @@ async fn connect_target(
                 Some(Refused::Halted(Halt::ConfirmsReset)) => Refusal::ResetLanded,
                 Some(Refused::Journal(why)) => Refusal::Journal(why),
                 Some(Refused::Introduction(why)) => Refusal::HostIntroduction(why),
+                // The server may still be starting or reloading sshd: nothing was refused.
+                None if first_contact.is_some() && pinned.is_none() && presented.is_none() => {
+                    Refusal::HostIntroduction(host_certificate::Refusal::PlainKey)
+                }
                 _ if watch.stalled() => Refusal::Transport(crate::poc::wait::STALLED.into()),
                 _ if websocket.ready_state() >= web_sys::WebSocket::CLOSING => {
                     Refusal::Transport(format!("ssh: {e}"))
@@ -2140,7 +2144,12 @@ async fn connect_target(
     }
     if first_contact.is_some() || pending_removal {
         journal.holds(session).await?;
-        remove_host_certificate(&ssh, journal, session, target, elevation, stop).await?;
+        match remove_host_certificate(&ssh, journal, session, target, elevation, stop).await {
+            // An ordinary connection goes on with the removal still pending: the pin alone admits
+            // the server, and the person may need this connection to repair it.
+            Err(Refusal::CertificateRemovalPending) if first_contact.is_none() => (),
+            removal => removal?,
+        }
     }
     #[cfg(feature = "tracer")]
     {
@@ -2220,7 +2229,8 @@ async fn remove_host_certificate(
             ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. } | ChannelMsg::Failure => {
                 return Err(Refusal::CertificateRemovalPending);
             }
-            ChannelMsg::Close => break,
+            // Only the command's channel closed. A lost connection ends the loop instead.
+            ChannelMsg::Close => return Err(Refusal::CertificateRemovalPending),
             _ => {}
         }
     }
