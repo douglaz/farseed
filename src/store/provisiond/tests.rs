@@ -693,7 +693,7 @@ fn provisiond_reopened_balance_needs_saved_recovery_confirmation_before_deposit(
         machine: None,
         cap: Some(800),
         now_ms: 1000,
-        invoice_deadline_ms: None,
+        extension_funding: None,
     };
     assert!(block_on(store.provisiond_write(&mut api, write)).is_err());
     assert_eq!(api.requests.len(), 1);
@@ -2040,6 +2040,57 @@ fn provisiond_extension_respects_cloud_holds_and_destructive_continuations() {
         block_on(store.provisiond_advance_extension(&mut api, ORIGIN, "machine-a", false, 1_002))
             .is_err()
     );
+}
+
+#[test]
+fn provisiond_extension_invoice_is_hidden_after_machine_deletion() {
+    let (mut store, mut api, _) = review_pending_handover();
+    approve_extension(&mut store, &mut api);
+    let running = runway_view("2027-01-01T00:00:00Z");
+    api.reply(200, running.clone());
+    balance(&mut api, 0);
+    let invoice = deposit_amount(100);
+    api.reply(200, invoice.clone());
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance_extension(api, ORIGIN, "machine-a", false, 1_001))
+            .unwrap()
+    };
+    assert!(advance(&mut store, &mut api)["deposit"]["lightning"]["invoice"].is_string());
+
+    let mut store = reopen(&store);
+    let mut invoice = invoice;
+    invoice["credited_sats"] = json!(0);
+    invoice["expired"] = json!(false);
+    api.reply(200, running.clone());
+    balance(&mut api, 0);
+    api.reply(200, invoice.clone());
+    assert!(advance(&mut store, &mut api)["deposit"]["lightning"]["invoice"].is_string());
+
+    let mut unclear = running.clone();
+    unclear["grace"] = json!({"ends_at":null});
+    api.reply(200, unclear);
+    balance(&mut api, 0);
+    assert_eq!(
+        advance(&mut store, &mut api)["phase"],
+        "extension_unavailable"
+    );
+
+    let mut gone = running;
+    gone["state"] = json!("deleted");
+    api.reply(200, gone);
+    balance(&mut api, 0);
+    let status =
+        block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 1_002)).unwrap();
+    assert_eq!(status["phase"], "gone");
+    api.reply(200, invoice);
+    let view = block_on(store.provisiond_read_at(
+        &mut api,
+        ORIGIN,
+        Read::Deposit { id: DEPOSIT.into() },
+        1_003,
+    ))
+    .unwrap();
+    assert!(view["lightning"]["invoice"].is_null());
 }
 
 #[test]

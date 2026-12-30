@@ -504,8 +504,8 @@ pub(crate) fn machine_view(value: &Value, expected: &str, allow_unknown: bool) -
     if !allow_unknown && (provider.is_none() || region.is_none() || committed.is_none()) {
         return None;
     }
-    let grace = if matches!(state, "running" | "stopped" | "unknown") {
-        time(&value["grace"]["ends_at"]).map(|end| json!({"ends_at":end}))
+    let grace = if matches!(state, "running" | "stopped" | "unknown") && !value["grace"].is_null() {
+        Some(json!({"ends_at":time(&value["grace"]["ends_at"])}))
     } else {
         None
     };

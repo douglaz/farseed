@@ -949,7 +949,7 @@ impl<S: Storage> Store<S> {
                 attempt.intent.tenant == plan.account && attempt.accepted.is_some()
             });
         let progress = self
-            .deposit_progress(api, origin, another_deposit && gap != 0, now_ms)
+            .deposit_progress(api, origin, another_deposit && gap != 0, now_ms, None)
             .await;
         if gap == 0 {
             return Ok(None);
@@ -1512,7 +1512,7 @@ impl<S: Storage> Store<S> {
                 machine: None,
                 cap: Some(a.max_commitment_sats),
                 now_ms,
-                invoice_deadline_ms: None,
+                extension_funding: None,
             },
         )
         .await

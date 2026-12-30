@@ -359,7 +359,7 @@ impl<S: Storage> Store<S> {
                     machine: Some(machine),
                     cap: None,
                     now_ms,
-                    invoice_deadline_ms: None,
+                    extension_funding: None,
                 },
             )
             .await?;

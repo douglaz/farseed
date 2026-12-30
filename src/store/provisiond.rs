@@ -93,6 +93,10 @@ pub(crate) enum Record {
         intent: ProvisiondIntent,
         deadline_ms: u64,
     },
+    DepositRequested {
+        intent: ProvisiondIntent,
+        extension: Option<ExtensionFunding>,
+    },
     #[serde(rename = "create_unanswered")]
     MachineUnanswered {
         key: String,
@@ -125,6 +129,19 @@ pub(crate) enum Record {
     },
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExtensionFunding {
+    approval_key: String,
+    deadline_ms: Option<u64>,
+}
+
+impl ExtensionFunding {
+    fn expired(&self, now_ms: u64) -> bool {
+        self.deadline_ms.is_some_and(|deadline| now_ms >= deadline)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Attempt {
     intent: ProvisiondIntent,
@@ -132,25 +149,68 @@ pub(super) struct Attempt {
     credential_generation: Option<u64>,
     retry_at_ms: Option<u64>,
     unanswered_at_ms: Option<u64>,
-    invoice_deadline_ms: Option<u64>,
+    extension_funding: Option<ExtensionFunding>,
+    unbound_extension_deposit: bool,
     earlier_unanswered: bool,
     refusal: Option<ProvisiondRefusal>,
     accepted: Option<Value>,
+}
+
+impl Attempt {
+    fn mask_extension_invoice(
+        &self,
+        deposit: &mut Value,
+        proof: Option<&ExtensionFunding>,
+        now_ms: u64,
+    ) {
+        if self
+            .extension_funding
+            .as_ref()
+            .is_some_and(|funding| funding.expired(now_ms))
+            || proof.is_some_and(|proof| proof.expired(now_ms))
+        {
+            deposit["lightning"]["invoice"] = Value::Null;
+            deposit["funding_window_ended"] = json!(true);
+        } else if self.unbound_extension_deposit
+            || self.extension_funding.as_ref().is_some_and(|funding| {
+                proof.is_none_or(|proof| proof.approval_key != funding.approval_key)
+            })
+        {
+            deposit["lightning"]["invoice"] = Value::Null;
+            deposit["extension_approval_required"] = json!(true);
+        }
+    }
 }
 
 impl<S: Storage> Store<S> {
     fn provisiond_projection(&self, record: &Record) -> Result<Attempt, String> {
         let attempt = match record {
             Record::BalanceObserved(_) | Record::Extension(_) => return Err(REFUSED.into()),
-            Record::Sent(intent) | Record::DepositBefore { intent, .. } => {
-                let invoice_deadline_ms = if let Record::DepositBefore { deadline_ms, .. } = record
-                {
-                    if intent.mutation != provisiond::Mutation::Deposit || *deadline_ms == 0 {
-                        return Err(REFUSED.into());
+            Record::Sent(intent)
+            | Record::DepositBefore { intent, .. }
+            | Record::DepositRequested { intent, .. } => {
+                let (extension_funding, unbound_extension_deposit) = match record {
+                    Record::DepositRequested { extension, .. } => {
+                        if intent.mutation != provisiond::Mutation::Deposit
+                            || extension.as_ref().is_some_and(|funding| {
+                                !self.funding_approval_matches(intent, &funding.approval_key)
+                            })
+                        {
+                            return Err(REFUSED.into());
+                        }
+                        (extension.clone(), false)
                     }
-                    Some(*deadline_ms)
-                } else {
-                    None
+                    Record::DepositBefore { deadline_ms, .. } => {
+                        if intent.mutation != provisiond::Mutation::Deposit || *deadline_ms == 0 {
+                            return Err(REFUSED.into());
+                        }
+                        (None, true)
+                    }
+                    _ => (
+                        None,
+                        intent.mutation == provisiond::Mutation::Deposit
+                            && self.balance_has_extension_approval(intent),
+                    ),
                 };
                 if !intent.valid() {
                     return Err(REFUSED.into());
@@ -171,7 +231,8 @@ impl<S: Storage> Store<S> {
                         .map(|account| account.generation),
                     retry_at_ms: None,
                     unanswered_at_ms: None,
-                    invoice_deadline_ms,
+                    extension_funding,
+                    unbound_extension_deposit,
                     earlier_unanswered: prior
                         .is_some_and(|prior| prior.earlier_unanswered || prior.refusal.is_none()),
                     refusal: None,
@@ -309,7 +370,9 @@ impl<S: Storage> Store<S> {
     }
 
     fn apply_provisiond(&mut self, record: &Record, attempt: Attempt) {
-        if let Record::Sent(intent) | Record::DepositBefore { intent, .. } = record
+        if let Record::Sent(intent)
+        | Record::DepositBefore { intent, .. }
+        | Record::DepositRequested { intent, .. } = record
             && intent.mutation == provisiond::Mutation::Deposit
         {
             self.provisiond_latest_deposits.insert(
@@ -1040,6 +1103,18 @@ impl<S: Storage> Store<S> {
         read: Read,
         now_ms: u64,
     ) -> Result<Value, String> {
+        self.provisiond_read_with_funding(transport, origin, read, now_ms, None)
+            .await
+    }
+
+    async fn provisiond_read_with_funding(
+        &mut self,
+        transport: &mut impl provisiond::Transport,
+        origin: &str,
+        read: Read,
+        now_ms: u64,
+        proof: Option<&ExtensionFunding>,
+    ) -> Result<Value, String> {
         self.procurement_ready()?;
         if let Read::Machine { id } = &read
             && let Some(gone) = self.provisiond_saved_gone(origin, id)
@@ -1085,11 +1160,10 @@ impl<S: Storage> Store<S> {
                             key.clone(),
                             deposit["lightning"]["cancelled"] == true,
                             provisiond::number(&deposit["credited_sats"]).unwrap_or(0),
-                            attempt.invoice_deadline_ms,
                         )
                     })
             });
-            if let Some((key, cancelled, saved_credit, deadline_ms)) = recorded {
+            if let Some((key, cancelled, saved_credit)) = recorded {
                 let credit = provisiond::number(&value["credited_sats"]).unwrap_or(0);
                 if credit > saved_credit {
                     self.commit_provisiond(Record::DepositCredited {
@@ -1104,13 +1178,17 @@ impl<S: Storage> Store<S> {
                 if cancelled {
                     value["lightning"]["cancelled"] = Value::Bool(true);
                 } else if value["lightning"]["cancelled"] == true {
-                    self.commit_provisiond(Record::InvoiceCancelled { key, id })
-                        .await?;
+                    self.commit_provisiond(Record::InvoiceCancelled {
+                        key: key.clone(),
+                        id,
+                    })
+                    .await?;
                 }
-                if deadline_ms.is_some_and(|deadline| observed_now(now_ms) >= deadline) {
-                    value["lightning"]["invoice"] = Value::Null;
-                    value["funding_window_ended"] = json!(true);
-                }
+                self.provisiond_attempts[&key].mask_extension_invoice(
+                    &mut value,
+                    proof,
+                    observed_now(now_ms),
+                );
                 value = journey::payment_view(value)["deposit"].take();
             } else if value.get("lightning").is_some() {
                 value["lightning"]["invoice"] = Value::Null;
@@ -1170,6 +1248,7 @@ impl<S: Storage> Store<S> {
         origin: &str,
         press: bool,
         now_ms: u64,
+        proof: Option<&ExtensionFunding>,
     ) -> Result<Option<Value>, String> {
         let account = self.spending_account(origin)?;
         if self.is_closed(account) {
@@ -1185,7 +1264,7 @@ impl<S: Storage> Store<S> {
         if let Some(accepted) = &prior.accepted {
             let id = provisiond::id(&accepted["id"]).ok_or(REFUSED)?.into();
             let fresh = self
-                .provisiond_read_at(api, origin, Read::Deposit { id }, now_ms)
+                .provisiond_read_with_funding(api, origin, Read::Deposit { id }, now_ms, proof)
                 .await?;
             if fresh.get("phase").is_some() || fresh.get("refused").is_some() {
                 return Ok(Some(fresh));
@@ -1193,7 +1272,8 @@ impl<S: Storage> Store<S> {
             if press
                 && (fresh["expired"] == true
                     || fresh["lightning"]["cancelled"] == true
-                    || fresh["funding_window_ended"] == true)
+                    || fresh["funding_window_ended"] == true
+                    || fresh["extension_approval_required"] == true)
                 && fresh["credited_sats"] == 0
             {
                 return Ok(None);
@@ -1234,17 +1314,17 @@ impl<S: Storage> Store<S> {
         amount: u64,
         now_ms: u64,
     ) -> Result<Value, String> {
-        self.submit_deposit_before(api, origin, amount, now_ms, None)
+        self.submit_deposit_for(api, origin, amount, now_ms, None)
             .await
     }
 
-    async fn submit_deposit_before(
+    async fn submit_deposit_for(
         &mut self,
         api: &mut impl provisiond::Transport,
         origin: &str,
         amount: u64,
         now_ms: u64,
-        invoice_deadline_ms: Option<u64>,
+        extension_funding: Option<&ExtensionFunding>,
     ) -> Result<Value, String> {
         let key = provisioning::new_order_id()?;
         let body = json!({"amount_sats":amount}).to_string();
@@ -1260,7 +1340,7 @@ impl<S: Storage> Store<S> {
                     machine: None,
                     cap: Some(amount),
                     now_ms,
-                    invoice_deadline_ms,
+                    extension_funding,
                 },
             )
             .await?;
@@ -1271,12 +1351,25 @@ impl<S: Storage> Store<S> {
     }
 
     /// Record the response against the original request even after a later press supersedes it.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) async fn provisiond_deposit_answer(
         &mut self,
         origin: &str,
         key: &str,
         reply: provisiond::WireReply,
         now_ms: u64,
+    ) -> Result<Value, String> {
+        self.record_deposit_answer(origin, key, reply, now_ms, None)
+            .await
+    }
+
+    async fn record_deposit_answer(
+        &mut self,
+        origin: &str,
+        key: &str,
+        reply: provisiond::WireReply,
+        now_ms: u64,
+        proof: Option<&ExtensionFunding>,
     ) -> Result<Value, String> {
         use provisiond::Mutation::Deposit;
         let attempt = self
@@ -1286,7 +1379,6 @@ impl<S: Storage> Store<S> {
             .ok_or(REFUSED)?;
         let intent = attempt.intent.clone();
         let transmission = attempt.transmission;
-        let deadline_ms = attempt.invoice_deadline_ms;
         if reply.status == 401 {
             return self
                 .provisiond_credential_rejected(
@@ -1325,10 +1417,11 @@ impl<S: Storage> Store<S> {
             })
             .await?;
             return Ok(if current {
-                if deadline_ms.is_some_and(|deadline| observed_now(now_ms) >= deadline) {
-                    deposit["lightning"]["invoice"] = Value::Null;
-                    deposit["funding_window_ended"] = json!(true);
-                }
+                self.provisiond_attempts[key].mask_extension_invoice(
+                    &mut deposit,
+                    proof,
+                    observed_now(now_ms),
+                );
                 json!({"accepted":deposit})
             } else {
                 json!({"superseded":true})
@@ -1365,7 +1458,7 @@ impl<S: Storage> Store<S> {
             machine,
             cap,
             now_ms,
-            invoice_deadline_ms,
+            extension_funding,
         } = write;
         if mutation == provisiond::Mutation::Extend {
             return Err(REFUSED.into());
@@ -1410,21 +1503,16 @@ impl<S: Storage> Store<S> {
                 }
             }
         }
-        let transmission = if let Some(deadline_ms) = invoice_deadline_ms {
-            if mutation != provisiond::Mutation::Deposit
-                || self.provisiond_attempts.contains_key(key)
-            {
-                return Err(REFUSED.into());
-            }
-            if observed_now(now_ms) >= deadline_ms {
+        let transmission = if mutation == provisiond::Mutation::Deposit {
+            if extension_funding.is_some_and(|funding| funding.expired(observed_now(now_ms))) {
                 return Ok(json!({"phase":"extension_unavailable"}));
             }
-            self.commit_provisiond(Record::DepositBefore {
+            self.commit_provisiond(Record::DepositRequested {
                 intent: intent.clone(),
-                deadline_ms,
+                extension: extension_funding.cloned(),
             })
             .await?;
-            if observed_now(now_ms) >= deadline_ms {
+            if extension_funding.is_some_and(|funding| funding.expired(observed_now(now_ms))) {
                 return Ok(json!({"phase":"extension_unavailable"}));
             }
             self.provisiond_attempts[key].transmission
@@ -1454,7 +1542,7 @@ impl<S: Storage> Store<S> {
         }
         if mutation == provisiond::Mutation::Deposit {
             return self
-                .provisiond_deposit_answer(origin, key, reply, now_ms)
+                .record_deposit_answer(origin, key, reply, now_ms, extension_funding)
                 .await;
         }
         let accepted =
@@ -1630,7 +1718,7 @@ struct Write<'a> {
     machine: Option<&'a str>,
     cap: Option<u64>,
     now_ms: u64,
-    invoice_deadline_ms: Option<u64>,
+    extension_funding: Option<&'a ExtensionFunding>,
 }
 
 #[derive(Deserialize)]
@@ -1677,7 +1765,7 @@ impl<S: Storage> Store<S> {
         now_ms: u64,
     ) -> Result<Value, String> {
         let progress = self
-            .deposit_progress(api, origin, another_deposit, now_ms)
+            .deposit_progress(api, origin, another_deposit, now_ms, None)
             .await?;
         let credited = progress.as_ref().is_some_and(journey::deposit_credited);
         if let Some(view) = progress

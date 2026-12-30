@@ -20,6 +20,8 @@ pub(crate) struct ExtensionRead {
     state: String,
     committed_sats: Option<u64>,
     grace_ends_at: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    grace_unknown: bool,
     observed_at_ms: u64,
 }
 
@@ -30,6 +32,7 @@ impl ExtensionRead {
             state: machine["state"].as_str().unwrap_or("unknown").into(),
             committed_sats: provisiond::number(&machine["committed_sats"]),
             grace_ends_at: machine["grace"]["ends_at"].as_str().map(str::to_owned),
+            grace_unknown: !machine["grace"].is_null() && machine["grace"]["ends_at"].is_null(),
             observed_at_ms,
         }
     }
@@ -45,7 +48,8 @@ impl ExtensionRead {
     }
 
     fn can_fund(&self, now_ms: u64) -> bool {
-        self.can_extend()
+        matches!(self.state.as_str(), "running" | "stopped")
+            && !self.grace_unknown
             && self
                 .grace_ends_at
                 .as_ref()
@@ -206,6 +210,29 @@ fn definitive_refusal(reason: Refusal) -> bool {
 }
 
 impl<S: Storage> Store<S> {
+    pub(in crate::store::provisiond) fn funding_approval_matches(
+        &self,
+        intent: &ProvisiondIntent,
+        key: &str,
+    ) -> bool {
+        self.provisiond_extensions
+            .get(key)
+            .is_some_and(|extension| {
+                extension.origin == intent.origin && extension.enrollment == intent.tenant
+            })
+    }
+
+    pub(in crate::store::provisiond) fn balance_has_extension_approval(
+        &self,
+        intent: &ProvisiondIntent,
+    ) -> bool {
+        self.provisiond_extensions.values().any(|extension| {
+            extension.origin == intent.origin
+                && extension.enrollment == intent.tenant
+                && extension.before.is_none()
+        })
+    }
+
     fn latest_extension(&self, purchase: &Purchase) -> Option<&Extension> {
         self.provisiond_extensions
             .values()
@@ -611,8 +638,12 @@ impl<S: Storage> Store<S> {
         let had_invoice = self
             .latest_deposit(account)
             .is_some_and(|key| self.accepted(key).is_some());
+        let funding = ExtensionFunding {
+            approval_key: extension.key.clone(),
+            deadline_ms: before.grace_deadline(),
+        };
         let progress = self
-            .deposit_progress(api, origin, another_deposit, now_ms)
+            .deposit_progress(api, origin, another_deposit, now_ms, Some(&funding))
             .await?;
         let credited = progress.as_ref().is_some_and(deposit_credited);
         let replacing = another_deposit
@@ -653,7 +684,7 @@ impl<S: Storage> Store<S> {
                 return Ok(Some(view));
             }
         }
-        self.submit_deposit_before(api, origin, gap, now_ms, before.grace_deadline())
+        self.submit_deposit_for(api, origin, gap, now_ms, Some(&funding))
             .await
             .map(Some)
     }
