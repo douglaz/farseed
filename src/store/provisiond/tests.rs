@@ -1302,7 +1302,7 @@ fn provisiond_rejected_restore_allows_explicit_reenrolment_of_a_closed_balance()
 }
 
 #[test]
-fn provisiond_followup_mint_requires_a_definitive_first_refusal() {
+fn provisiond_mint_requires_a_definitive_refusal() {
     let recovery = format!("pvd_r_{}", "b".repeat(64));
     let other = format!("pvd_r_{}", "c".repeat(64));
     let authentication = json!({"error":{"kind":"authentication","details":{"reason":"token"}}});
@@ -1330,11 +1330,27 @@ fn provisiond_followup_mint_requires_a_definitive_first_refusal() {
             ));
         } else {
             assert!(block_on(store.provisiond_restore(&mut api, ORIGIN, &other)).is_err());
-            api.reply(401, authentication.clone());
+            api.reply(
+                401,
+                json!({"error":{"kind":"authentication","details":{"reason":"unknown"}}}),
+            );
             assert!(block_on(store.provisiond_restore(&mut api, ORIGIN, &recovery)).is_err());
-            assert_eq!(api.requests.len(), 2);
-            assert_eq!(api.requests[0].2, api.requests[1].2);
             assert!(reopen(&store).provisiond_mints.contains_key(ORIGIN));
+            api.reply(401, authentication.clone());
+            assert_eq!(
+                block_on(store.provisiond_restore(&mut api, ORIGIN, &recovery)).unwrap_err(),
+                RECOVERY_REJECTED,
+            );
+            assert_eq!(api.requests.len(), 3);
+            assert_eq!(api.requests[0].2, api.requests[2].2);
+            let mut store = reopen(&store);
+            assert!(!store.provisiond_mints.contains_key(ORIGIN));
+            api.reply(401, authentication.clone());
+            assert_eq!(
+                block_on(store.provisiond_restore(&mut api, ORIGIN, &other)).unwrap_err(),
+                RECOVERY_REJECTED,
+            );
+            assert_ne!(api.requests[2].2, api.requests[3].2);
         }
     }
 }

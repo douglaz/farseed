@@ -938,15 +938,15 @@ impl<S: Storage> Store<S> {
             return Err("This replacement already happened. Supply the recovery credential again to issue a new credential.".into());
         }
         if reply.status == 401
-            && provisiond::read_reply(&reply.body)
-                .is_some_and(|value| value["error"]["kind"] == "authentication")
+            && provisiond::read_reply(&reply.body).is_some_and(|value| {
+                value["error"]["kind"] == "authentication"
+                    && value["error"]["details"]["reason"] == "token"
+            })
         {
-            if !first_send {
-                return Err("Credential replacement is still unresolved. The provider rejected this recovery credential.".into());
-            }
             mint.rejected = true;
             self.save_mint(mint).await?;
-            if let Some(account) = self.balance_account(&origin)
+            if first_send
+                && let Some(account) = self.balance_account(&origin)
                 && account.recovery_binding == binding
             {
                 let view = self
