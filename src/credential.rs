@@ -407,6 +407,10 @@ mod tests {
             "the public BOLT11 payment hash identifies an invoice; it cannot authorize payment",
         ),
         (
+            "ProvisiondIntent",
+            "the SHA-256 digest binds an immutable request to its journaled idempotency key and cannot authorize a request",
+        ),
+        (
             "LegacyPattern",
             "legacy fingerprint lengths, prefilters and one-way digests; retained only to decode old journal records, never used as a credential or key",
         ),

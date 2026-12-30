@@ -184,6 +184,7 @@ pub(super) fn buys_another(store: &mut Store<MemoryStorage>, api: &mut Fixture) 
     };
     block_on(store.procurement_select(api, choice)).unwrap();
     let approval = Approval {
+        vendor: api.vendor,
         origin: store.procurement_origin().into(),
         machine: "machine-b".into(),
         relay: "wss://relay.invalid/".into(),

@@ -54,3 +54,13 @@ pub(super) fn valid_id(id: &ProviderId) -> bool {
         ProviderId::Number(_) => super::lnvps::valid_id(id),
     }
 }
+
+pub(super) fn balance_evidence(machine: &Value) -> Option<ProviderId> {
+    (machine["status"]["balance_receipt"] == true)
+        .then(|| read_id(machine).ok())
+        .flatten()
+}
+
+pub(super) fn funding_confirmed(payment: Option<&Value>, balance: Option<&ProviderId>) -> bool {
+    (payment.is_none() && balance.is_some()) || super::lnvps::funding_confirmed(payment, balance)
+}

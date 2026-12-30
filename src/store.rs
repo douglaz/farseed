@@ -144,6 +144,8 @@ mod journal;
     )
 )]
 mod provider;
+mod provisiond;
+pub use provisiond::{ProvisiondIntent, ProvisiondRefusal};
 mod sessions;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use journal::journal;
@@ -378,6 +380,7 @@ pub(crate) enum Event {
     /// A target a restore brought back on its recorded identity: nothing is reserved for it.
     PocRestoredTarget(poc_targets::Record),
     Procurement(provisioning::Record),
+    Provisiond(provisiond::Record),
     ProviderProtection(crate::poc::inference::EchoFingerprints),
     PocProviderAccount(crate::poc::provisioning::AccountRecord),
     PocCreditAccount(crate::poc::credit::AccountRecord),
@@ -580,6 +583,7 @@ pub struct Store<S> {
     /// The targets a restore brought back, by machine name.
     restored_targets: std::collections::BTreeSet<String>,
     procurement: Option<provisioning::Purchase>,
+    provisiond_attempts: std::collections::BTreeMap<String, provisiond::Attempt>,
     procurement_recovery: provisioning::Recovery,
     procurement_email: provisioning::EmailState,
     // Rebuilt from encrypted custody records, including addresses replaced by the operator.
@@ -808,6 +812,7 @@ impl<S: Storage> Store<S> {
             paid_pass: Default::default(),
             restored_targets: Default::default(),
             procurement: None,
+            provisiond_attempts: Default::default(),
             procurement_recovery: Default::default(),
             procurement_email: Default::default(),
             provider_emails: Vec::new(),
@@ -2388,6 +2393,7 @@ impl<S: Storage> Store<S> {
                         .map_err(|e| format!("record {number}: {e}; replay stopped"))?;
                 }
                 (_, Event::Procurement(record)) => self.replay_procurement(number, record)?,
+                (_, Event::Provisiond(record)) => self.replay_provisiond(record)?,
                 (_, Event::ProviderProtection(_)) => {}
                 (_, Event::DedicatedReinstall(record)) => {
                     self.replay_reinstall(number, record)?;

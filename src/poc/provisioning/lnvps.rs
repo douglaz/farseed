@@ -1603,3 +1603,11 @@ pub(super) fn matches_payment(
 ) -> bool {
     vm.number().is_some_and(|vm| suitable_payment(payment, vm, expected, created))
 }
+
+pub(super) fn balance_evidence(_machine: &Value) -> Option<ProviderId> {
+    None
+}
+
+pub(super) fn funding_confirmed(payment: Option<&Value>, balance: Option<&ProviderId>) -> bool {
+    balance.is_none() && payment.is_some_and(paid)
+}

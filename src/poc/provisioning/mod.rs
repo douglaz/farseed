@@ -94,6 +94,8 @@ macro_rules! declare_providers {
 
 providers!(declare_providers);
 
+pub mod provisiond;
+
 macro_rules! dispatch_provider {
     ($vendor:expr, $provider:ident => $call:expr;
      $($(#[$attr:meta])* $variant:ident => $module:ident :: $account:ident,)*) => {
@@ -154,6 +156,22 @@ impl Account {
     }
 }
 
+pub(crate) enum FundingStatus {
+    Pending,
+    Confirmed(FundingEvidence),
+}
+
+pub(crate) enum FundingEvidence {
+    Invoice {
+        payment: Value,
+        paid_at: u64,
+    },
+    Balance {
+        machine: ProviderId,
+        observed_at: u64,
+    },
+}
+
 pub(crate) struct MachineEvidence {
     pub id: Option<ProviderId>,
     pub ssh_key: Option<ProviderId>,
@@ -194,6 +212,18 @@ impl Vendor {
     pub fn is_lnvps(&self) -> bool {
         matches!(self, Self::Lnvps)
     }
+    pub(crate) fn balance_evidence(self, machine: &Value) -> Option<ProviderId> {
+        providers!(dispatch_provider self, provider => provider::balance_evidence(machine))
+    }
+
+    pub(crate) fn funding_confirmed(
+        self,
+        payment: Option<&Value>,
+        balance: Option<&ProviderId>,
+    ) -> bool {
+        providers!(dispatch_provider self, provider => provider::funding_confirmed(payment, balance))
+    }
+
     pub(crate) fn valid_account_id(self, account: &str) -> bool {
         providers!(dispatch_provider self, provider => provider::valid_account_id(account))
     }

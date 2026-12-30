@@ -3827,7 +3827,7 @@ let providerDisplayedBilling = null;
 // The order and terms for which the invoice was last asked: changed terms come back in place of the invoice.
 let invoiceAsked = null;
 let providerDisplayedSelection = null;
-let providerDisplayedOrigin = null;
+let providerDisplayedScope = null;
 const providerRequest = action => worker.postMessage({provider_request: action});
 const updateProviderResources = () => {
   const custom = $('provider-offer').value.startsWith('custom:');
@@ -5034,7 +5034,8 @@ const renderProvider = (store, enabled) => {
     $('provider-machine').value = `server-${number}`;
   }
   if (!$('provider-origin').value && (store.provider_configuration?.origin ?? purchase.origin)) $('provider-origin').value = store.provider_configuration?.origin ?? purchase.origin;
-  providerDisplayedOrigin = purchase.origin ?? null;
+  providerDisplayedScope = purchase.review_scope
+    ?? {origin: purchase.origin ?? null, vendor: 'lnvps'};
   providerDisplayedBilling = purchase.billing ? structuredClone(purchase.billing) : null;
   providerDisplayedSelection = purchase.selection ? structuredClone(purchase.selection) : null;
   const renewal = purchase.phase === 'terms_changed';
@@ -5497,7 +5498,7 @@ $('provider-approval-form').addEventListener('submit', event => {
   }
   if (projectPass()) projectChosen = true;
   workspace.approvePurchase($('provider-machine').value);
-  sendOrder({action: 'approve', selection: providerDisplayedSelection, approval: {origin: providerDisplayedOrigin, machine: $('provider-machine').value, relay: renewalRelay ?? passUrl(), ...(renewalRelay && purchase?.class_answer ? {class_answer: purchase.class_answer} : {}), approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
+  sendOrder({action: 'approve', selection: providerDisplayedSelection, approval: {...providerDisplayedScope, machine: $('provider-machine').value, relay: renewalRelay ?? passUrl(), ...(renewalRelay && purchase?.class_answer ? {class_answer: purchase.class_answer} : {}), approve_charge: $('provider-approve-charge').checked, approve_maintained_access: $('provider-approve-access').checked}});
 });
 $('provider-email-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -5529,6 +5530,7 @@ const clearPocInputs = () => {
   providerDisplayedBilling = null;
   invoiceAsked = null;
   providerDisplayedSelection = null;
+  providerDisplayedScope = null;
   $('provider-catalogue-view').replaceChildren();
   $('provider-selection-view').replaceChildren();
   $('provider-progress').replaceChildren();

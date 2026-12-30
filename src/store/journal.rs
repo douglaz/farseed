@@ -17,7 +17,7 @@ pub(super) const JOURNAL_VERSION: u64 = 5;
 /// readable by 1.0, and 1.0 refuses one that does, unchanged. 7 does the same for the records a
 /// build that reads 6 cannot read: T3 Code as a tool, its connection, and approved requirements that
 /// a new tool adds to.
-/// 8 carries certificate introductions and restored certificate pin provenance.
+/// 8 carries certificate pin provenance and provisiond mutation records.
 pub(super) const NEWEST_JOURNAL_VERSION: u64 = 8;
 const T3_JOURNAL_VERSION: u64 = 7;
 const LATER_THAN_1_0: u64 = 6;
@@ -32,7 +32,7 @@ version did not open it. Open it with that version or a later one.";
 /// deletion, a host-pin observation, or the standard setup; and it refuses a restored target
 /// under a later profile revision than its own.
 fn version_of(event: &Event) -> u64 {
-    if matches!(event, Event::HostCertificate(_))
+    if matches!(event, Event::HostCertificate(_) | Event::Provisiond(_))
         || matches!(event, Event::PocRestoredTarget(target) if target.needs_certificate_journal())
     {
         return NEWEST_JOURNAL_VERSION;

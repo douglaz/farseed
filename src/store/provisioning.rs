@@ -14,12 +14,16 @@ use crate::poc::provisioning::{text, timestamp};
 use crate::poc::targets::TargetRecord;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "../poc/provisioning/lnvps_funding.rs"]
+mod lnvps_funding;
+
 const MAX_RECOVERY_MACHINES: usize = 7;
 const PAYMENT_HISTORY_LIMIT: usize = 100;
 
 fn close_eligible(p: &Purchase, now: u64) -> bool {
     p.vm.is_some()
         && p.target.is_none()
+        && p.balance_funding.is_none()
         && p.invoice_recovery_block.is_none()
         && p.payment
             .as_ref()
@@ -213,6 +217,8 @@ pub struct Purchase {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     invoice_recovery_block: Option<InvoiceRecoveryBlock>,
     pub paid_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    balance_funding: Option<ProviderId>,
     pub publication: Option<Value>,
     pub target: Option<TargetRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -224,6 +230,13 @@ pub struct Purchase {
 }
 
 impl Purchase {
+    fn funded(&self) -> bool {
+        self.paid_at.is_some()
+            && self
+                .vendor
+                .funding_confirmed(self.payment.as_ref(), self.balance_funding.as_ref())
+    }
+
     /// The handed-off machine by its provider's own name for it.
     pub(super) fn vendor_machine(&self) -> Option<crate::pins::Vendor> {
         self.target.as_ref()?;
@@ -254,7 +267,7 @@ impl Purchase {
             "origin": self.origin,
             "vm_id": self.vm.as_ref().map(|vm| self.vendor.raw_id(vm)),
             "payment_id": self.payment.as_ref().map(|pay| self.vendor.raw_id(pay)),
-            "is_paid": self.payment.as_ref().is_some_and(|pay| self.vendor.paid(pay)),
+            "is_paid": self.funded(),
             "target_saved": self.target.is_some(),
         })
     }
@@ -559,7 +572,7 @@ fn new_order_id() -> Result<String, String> {
     ))
 }
 
-fn valid_order_id(id: &str) -> bool {
+pub(super) fn valid_order_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',
@@ -653,6 +666,10 @@ pub enum Record {
         payment: Value,
         paid_at: Option<u64>,
     },
+    BalanceFunded {
+        machine: ProviderId,
+        observed_at: u64,
+    },
     RecoveredPayment {
         payment: Value,
         observed_ids: BTreeSet<String>,
@@ -681,6 +698,8 @@ pub enum Record {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Approval {
+    #[serde(default = "Vendor::legacy_lnvps")]
+    pub vendor: Vendor,
     pub origin: String,
     pub machine: String,
     pub relay: String,
@@ -1292,8 +1311,12 @@ impl<S: Storage> Store<S> {
         }
     }
     pub(crate) fn procurement_current_view(&self) -> Value {
+        let (review_vendor, review_origin) = self.procurement_scope();
+        let review_scope = self
+            .procurement_review_selection()
+            .map(|_| json!({"vendor": review_vendor, "origin": review_origin}));
         let Some(p) = &self.procurement else {
-            return json!({"origin":self.procurement_origin(),"selection":self.reviewed_selection(),"closed":self.closed_purchases.last().map(|p| closed_message(p, self.provider_account_entered()))});
+            return json!({"origin":self.procurement_origin(),"review_scope":review_scope,"selection":self.reviewed_selection(),"closed":self.closed_purchases.last().map(|p| closed_message(p, self.provider_account_entered()))});
         };
         let payment = p
             .payment
@@ -1303,7 +1326,7 @@ impl<S: Storage> Store<S> {
             "terms_changed"
         } else if p.target.is_some() {
             "handed_off"
-        } else if payment.is_some() {
+        } else if payment.is_some() || p.balance_funding.is_some() {
             "payment_readiness"
         } else if p.invoice.is_some() || p.invoice_recovery_block.is_some() {
             "invoice_uncertain"
@@ -1326,6 +1349,12 @@ impl<S: Storage> Store<S> {
             Some(p.pending_selection.as_ref().unwrap_or(&p.selected))
         };
         let mut view = json!({"origin":p.origin,"phase":phase,"machine":p.machine,"account":p.account,"selection":selection,"approved_selection":p.selected,"relay":p.relay,"class_answer":p.class_answer,"identity":p.identity,"ssh_key_id":p.ssh_key.as_ref().map(|k|p.vendor.raw_id(k)),"vm_id":p.vm.as_ref().map(|vm|p.vendor.raw_id(vm)),"billing":p.billing,"payment":payment,"paid_at":p.paid_at,"readiness_poll_seconds":protocol::readiness_poll_seconds(),"readiness_wait_seconds":protocol::readiness_wait_seconds(),"readiness_state":p.vm.as_ref().map(|vm|p.vendor.readiness_state(vm)),"auto_renewal_enabled":p.vm.as_ref().and_then(|vm|p.vendor.auto_renewal_enabled(vm)),"target":p.target,"publication":p.publication,"public_keys":self.poc_identity_public_keys(&p.machine,&p.identity).ok()});
+        if let Some(scope) = review_scope {
+            view["review_scope"] = scope;
+        }
+        if let Some(machine) = &p.balance_funding {
+            view["balance_funding"] = json!({"machine": machine});
+        }
         if phase == "email_verification" {
             view["email_entered"] = json!(self.procurement_email.expected.is_some());
         }
@@ -1560,15 +1589,27 @@ impl<S: Storage> Store<S> {
         self.procurement_commit(Record::ResendRefused).await?;
         Ok(false)
     }
+    pub(crate) fn check_approval_scope(&self, approval: &Approval) -> Result<(), String> {
+        let (vendor, origin) = self.procurement_scope();
+        if approval.origin != origin {
+            return Err("The displayed provider origin is stale; review the current origin and selection again.".into());
+        }
+        if approval.vendor != vendor {
+            return Err(
+                "The displayed provider is stale; review the current provider and selection again."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) async fn procurement_approve(
         &mut self,
         api: &mut impl Api,
         approval: Approval,
     ) -> Result<(), String> {
         self.check_api(api)?;
-        if approval.origin != self.procurement_origin() {
-            return Err("The displayed provider origin is stale; review the current origin and selection again.".into());
-        }
+        self.check_approval_scope(&approval)?;
         // Refuse unsafe authority before selecting identities or recording approval.
         if !crate::poc::inference::safe(
             self,
@@ -1699,6 +1740,7 @@ impl<S: Storage> Store<S> {
             invoice_recovery: None,
             invoice_recovery_block: None,
             paid_at: None,
+            balance_funding: None,
             publication: None,
             target: None,
             duplicate_orders: Vec::new(),
@@ -1793,6 +1835,7 @@ impl<S: Storage> Store<S> {
                 || p.vm.is_some()
                 || p.billing.is_some()
                 || p.invoice.is_some()
+                || p.balance_funding.is_some()
                 || p.paid_at.is_some()
                 || p.payment.is_some()
                 || !p.invoice_history_ids.is_empty()
@@ -2256,9 +2299,31 @@ impl<S: Storage> Store<S> {
                 p.duplicate_orders.dedup();
                 p.unverified_machines.retain(|vm| !vm_ids.contains(vm));
             }
+            Record::BalanceFunded {
+                machine,
+                observed_at,
+            } => {
+                let vm = p.vm.as_ref().ok_or(REFUSED)?;
+                if p.paid_at.is_some()
+                    || p.billing.is_some()
+                    || p.invoice.is_some()
+                    || p.payment.is_some()
+                    || named_vm(&p) != Some(machine)
+                    || p.vendor.balance_evidence(vm).as_ref() != Some(machine)
+                    || p.create.as_ref().is_none_or(|c| *observed_at < c.started)
+                {
+                    return Err(REFUSED.into());
+                }
+                p.balance_funding = Some(machine.clone());
+                p.paid_at = Some(*observed_at);
+            }
             Record::BillingQuoted(billing) => {
                 let vm = p.vm.as_ref().ok_or(REFUSED)?;
-                if billing.vm_id != p.vendor.id(vm)? || p.invoice.is_some() || p.payment.is_some() {
+                if billing.vm_id != p.vendor.id(vm)?
+                    || p.invoice.is_some()
+                    || p.payment.is_some()
+                    || p.balance_funding.is_some()
+                {
                     return Err(REFUSED.into());
                 }
                 p.vendor.validate_billing(&billing.terms)?;
@@ -2458,7 +2523,7 @@ impl<S: Storage> Store<S> {
                     pin,
                 };
                 if p.target.is_some()
-                    || p.payment.as_ref().is_none_or(|pay| !p.vendor.paid(pay))
+                    || !p.funded()
                     || p.vendor.readiness_state(vm) != "running"
                     || target != &expected
                     || publication
@@ -2950,7 +3015,9 @@ impl<S: Storage> Store<S> {
                 }
                 detail
             };
-            if !self.empty_spare_history(api, &vm_id).await {
+            let balance_order = named_vm(&p) == Some(&vm_id)
+                && p.vendor.balance_evidence(&evidence).as_ref() == Some(&vm_id);
+            if !balance_order && !self.empty_spare_history(api, &vm_id).await {
                 result.failing.push(vm_id);
             } else if recorded_spare {
                 result.ignored.push(vm_id);
@@ -3234,452 +3301,6 @@ impl<S: Storage> Store<S> {
         }
         Ok(())
     }
-    async fn initial_billing_quote(&mut self, api: &mut impl Api) -> Result<Billing, String> {
-        let p = self.procurement.clone().ok_or(REFUSED)?;
-        let vm_id = p.vendor.id(p.vm.as_ref().ok_or(REFUSED)?)?;
-        // The quote is for this same approved machine, not an unverified current configuration.
-        let vm = self
-            .provider_read(api, self.procurement_vendor().get(&vm_id))
-            .await?;
-        self.procurement_commit(Record::Observation(vm)).await?;
-        let value = self
-            .provider_read(api, p.vendor.invoice_quote(&vm_id))
-            .await?;
-        Ok(Billing {
-            vm_id,
-            terms: p.vendor.parse_billing(&value)?,
-        })
-    }
-    /// Returns true when recovery already checked the selected unpaid invoice by ID.
-    async fn associate_payment(&mut self, api: &mut impl Api, issue: bool) -> Result<bool, String> {
-        let p = self.procurement.clone().ok_or(REFUSED)?;
-        if let Some(block) = p.invoice_recovery_block {
-            return Err(block.message().into());
-        }
-        let vm = p.vm.as_ref().ok_or(REFUSED)?;
-        let vm_id = p.vendor.id(vm)?;
-        self.procurement_recovery.stop = None;
-        let checked_at = api.now();
-        let value = self
-            .provider_read(api, p.vendor.invoice_history(&vm_id))
-            .await?;
-        let history_received_at_ms = api.now_millis();
-        let history_status = api.response_status();
-        if !(200..300).contains(&history_status) {
-            return Err(REFUSED.into());
-        }
-        self.check_invoice_recovery_history(&vm_id, &value, history_received_at_ms)
-            .await?;
-        let history = p
-            .vendor
-            .initial_history(&value)
-            .map_err(|_| INVOICE_HISTORY_INCOMPLETE)?;
-        if !history.is_empty() {
-            if p.invoice.is_none() && history.len() != 1 {
-                return Err("The provider shows more than one invoice for this machine. This purchase is paused.".into());
-            }
-            if p.billing.is_none() {
-                let billing = self.initial_billing_quote(api).await?;
-                self.procurement_commit(Record::BillingQuoted(billing))
-                    .await?;
-            }
-            let saved = self.procurement.as_ref().ok_or(REFUSED)?;
-            if p.invoice.is_some() {
-                let present = history
-                    .iter()
-                    .map(|row| p.vendor.canonical_payment_id(row))
-                    .collect::<Result<BTreeSet<_>, String>>()?;
-                if saved.invoice_history_ids.iter().any(|id| {
-                    !present.contains(id)
-                        && !saved
-                            .invoice_recovery
-                            .as_ref()
-                            .is_some_and(|recovery| recovery.observed_ids.contains(id))
-                }) {
-                    return Err(INVOICE_TERMS_UNVERIFIED.into());
-                }
-            }
-            if !failing_payments(saved, &history)?.is_empty() {
-                self.offer_payment_stop(history, history_status, checked_at)?;
-                return Err(INVOICE_TERMS_UNVERIFIED.into());
-            }
-            let observed_at_ms =
-                history_received_at_ms.max(saved.invoice_history_at_ms.unwrap_or_default());
-            let now = api.now().max(observed_at_ms / 1_000);
-            if let [payment] = history.as_slice()
-                && p.invoice_recovery.is_none()
-            {
-                if p.invoice.is_some() && p.vendor.payment_expires(payment)? <= now {
-                    return Err(INVOICES_EXPIRED.into());
-                }
-                // An invoice past only its signed deadline is saved: the page offers no payment,
-                // but its identity keeps the payment check and blocks another issuance.
-                check_unpaid_invoice_arrival(saved, payment)?;
-                self.procurement_commit(self.payment_record(payment.clone(), now))
-                    .await?;
-                return Ok(false);
-            }
-            let terms = &p.billing.as_ref().ok_or(REFUSED)?.terms;
-            let approved_max = approved_wallet_max(terms);
-            let previous = p.invoice_recovery.as_ref();
-            let mut observed_ids = previous.map(|r| r.observed_ids.clone()).unwrap_or_default();
-            let mut expired_ids = BTreeSet::new();
-            let mut wallet_amount = previous.map(|r| r.wallet_amount_millisats);
-            let mut ranked = Vec::new();
-            let now_millis = api.now_millis().max(observed_at_ms);
-            for row in &history {
-                let lightning = p
-                    .vendor
-                    .new_invoice_terms(row, approved_max)
-                    .ok_or(INVOICE_TERMS_UNVERIFIED)?;
-                if wallet_amount.is_some_and(|amount| amount != lightning.amount_millisats) {
-                    return Err(INVOICE_TERMS_UNVERIFIED.into());
-                }
-                wallet_amount = Some(lightning.amount_millisats);
-                let expires = payment_deadline(p.vendor, row, lightning.expires)?;
-                let payment_id = p.vendor.canonical_payment_id(row)?;
-                observed_ids.insert(payment_id.clone());
-                if now_millis >= expires.div_ceil(NANOS_PER_MILLI) {
-                    expired_ids.insert(payment_id);
-                    continue;
-                }
-                if previous.is_some_and(|r| r.expired_unshown_ids.contains(&payment_id)) {
-                    continue;
-                }
-                ranked.push((
-                    (p.vendor.payment_times(row)?.created_ns, payment_id),
-                    row,
-                    expires,
-                ));
-            }
-            if observed_ids.len() >= PAYMENT_HISTORY_LIMIT {
-                return self
-                    .block_invoice_recovery(InvoiceRecoveryBlock::HistoryLimit)
-                    .await;
-            }
-            let wallet_amount_millisats = wallet_amount.ok_or(REFUSED)?;
-            ranked.sort_by(|left, right| left.0.cmp(&right.0));
-            let remember_expired = |expired_ids: &mut BTreeSet<String>, checked_at_ms: u64| {
-                expired_ids.extend(
-                    ranked
-                        .iter()
-                        .filter(|(_, _, deadline)| {
-                            checked_at_ms >= deadline.div_ceil(NANOS_PER_MILLI)
-                        })
-                        .map(|((_, id), _, _)| id.clone()),
-                );
-            };
-            self.remember_invoice_recovery(
-                api,
-                &observed_ids,
-                &mut expired_ids,
-                wallet_amount_millisats,
-                &remember_expired,
-            )
-            .await?;
-            let Some(((_, selected_id), payment, expires)) = ranked
-                .iter()
-                .find(|((_, id), _, _)| !expired_ids.contains(id))
-            else {
-                return Err(INVOICES_EXPIRED.into());
-            };
-            let created = p.vendor.created(vm)?;
-            let request = p.vendor.payment(p.vendor.payment_id(payment)?);
-            let detail = self.provider_read(api, request).await;
-            let detail_checked_at_ms = api.now_millis();
-            let detail_ok = (200..300).contains(&api.response_status());
-            if detail_ok
-                && detail.as_ref().is_ok_and(|value| {
-                    p.vendor.paid(value)
-                        && p.vendor.is_machine_payment(value, &vm_id)
-                        && p.vendor
-                            .payment_id(value)
-                            .is_ok_and(|id| id.eq_ignore_ascii_case(selected_id))
-                })
-            {
-                return self
-                    .block_invoice_recovery(InvoiceRecoveryBlock::AlreadyPaid)
-                    .await;
-            }
-            remember_expired(&mut expired_ids, detail_checked_at_ms);
-            self.remember_invoice_recovery(
-                api,
-                &observed_ids,
-                &mut expired_ids,
-                wallet_amount_millisats,
-                &remember_expired,
-            )
-            .await?;
-            let detail = detail.map_err(|_| INVOICE_DETAIL_UNVERIFIED)?;
-            if !detail_ok
-                || !p.vendor.suitable_payment(&detail, &vm_id, terms, created)
-                || recovered_payment_changed(p.vendor, payment, &detail)?
-            {
-                return Err(INVOICE_DETAIL_UNVERIFIED.into());
-            }
-            // A sibling can settle while the selected invoice is being checked.
-            let latest = self
-                .provider_read(api, p.vendor.invoice_history(&vm_id))
-                .await;
-            let latest_received_at_ms = api.now_millis();
-            let history_ok = (200..300).contains(&api.response_status());
-            if history_ok && let Ok(value) = &latest {
-                self.check_invoice_recovery_history(&vm_id, value, latest_received_at_ms)
-                    .await?;
-            }
-            remember_expired(
-                &mut expired_ids,
-                latest_received_at_ms.max(detail_checked_at_ms),
-            );
-            self.remember_invoice_recovery(
-                api,
-                &observed_ids,
-                &mut expired_ids,
-                wallet_amount_millisats,
-                &remember_expired,
-            )
-            .await?;
-            let latest = latest.map_err(|_| INVOICE_TERMS_UNVERIFIED)?;
-            let latest = p
-                .vendor
-                .initial_history(&latest)
-                .map_err(|_| INVOICE_TERMS_UNVERIFIED)?;
-            if !history_ok || latest.len() != history.len() {
-                return Err(INVOICE_TERMS_UNVERIFIED.into());
-            }
-            let earlier = history
-                .iter()
-                .map(|row| Ok((p.vendor.canonical_payment_id(row)?, row)))
-                .collect::<Result<BTreeMap<_, _>, String>>()?;
-            for row in &latest {
-                let id = p.vendor.canonical_payment_id(row)?;
-                let previous = earlier.get(&id).ok_or(INVOICE_TERMS_UNVERIFIED)?;
-                if !p.vendor.suitable_payment(row, &vm_id, terms, created)
-                    || recovered_payment_changed(p.vendor, previous, row)?
-                {
-                    return Err(INVOICE_TERMS_UNVERIFIED.into());
-                }
-            }
-            remember_expired(&mut expired_ids, api.now_millis().max(detail_checked_at_ms));
-            if expired_ids.contains(selected_id) {
-                self.remember_invoice_recovery(
-                    api,
-                    &observed_ids,
-                    &mut expired_ids,
-                    wallet_amount_millisats,
-                    &remember_expired,
-                )
-                .await?;
-                return Err(INVOICE_EXPIRED_BEFORE_DISPLAY.into());
-            }
-            let record = Record::RecoveredPayment {
-                payment: detail,
-                observed_ids: observed_ids.clone(),
-                expired_ids: expired_ids.clone(),
-            };
-            self.procurement_ready()?;
-            let mut next = self.procurement_projection(&record)?;
-            let number = self.commit(&Event::Procurement(record.clone())).await?;
-            // This action still owns the store lock. No report has carried the selected
-            // invoice. Keep it out of the view even if the second append fails.
-            let checked_at_ms = api.now_millis();
-            if checked_at_ms >= expires.div_ceil(NANOS_PER_MILLI) {
-                remember_expired(&mut expired_ids, checked_at_ms);
-                let result = async {
-                    expire_unshown_recovered_payment(&mut next, checked_at_ms, &expired_ids)?;
-                    let expired = Record::RecoveredPaymentExpiredBeforeDisplay {
-                        checked_at_ms,
-                        expired_ids: expired_ids.clone(),
-                    };
-                    let number = self.commit(&Event::Procurement(expired.clone())).await?;
-                    self.apply_procurement(number, &expired, next, ProcurementApply::Live)
-                }
-                .await;
-                if let Err(why) = result {
-                    self.failed = Some(why);
-                    return Err(INVOICE_REOPEN_TO_CHECK.into());
-                }
-                self.remember_invoice_recovery(
-                    api,
-                    &observed_ids,
-                    &mut expired_ids,
-                    wallet_amount_millisats,
-                    &remember_expired,
-                )
-                .await?;
-                return Err(INVOICE_EXPIRED_BEFORE_DISPLAY.into());
-            }
-            self.apply_procurement(number, &record, next, ProcurementApply::Live)?;
-            return Ok(true);
-        }
-        if p.invoice_recovery.is_some() {
-            return Err(INVOICE_TERMS_UNVERIFIED.into());
-        }
-        if p.invoice.is_some() {
-            return Err(INVOICE_CONFIRMATION_MISSING.into());
-        }
-        if p.vendor.is_lnvps() && self.provider_account_entered() {
-            return Err(ENTERED_ISSUANCE_REFUSED.into());
-        }
-        let fresh = self.initial_billing_quote(api).await?;
-        if p.billing.as_ref() != Some(&fresh) {
-            self.procurement_commit(Record::BillingQuoted(fresh))
-                .await?;
-            return Err("Review the current initial Lightning quote and explicitly approve issuance for the first approved billing period.".into());
-        }
-        if !issue {
-            return Err("Approve issuance of the initial Lightning invoice for the first approved billing period.".into());
-        }
-        let current = self
-            .procurement
-            .as_ref()
-            .and_then(|p| p.vm.as_ref())
-            .ok_or(REFUSED)?;
-        if p.vendor.has_billing_evidence(current) {
-            return Err("Existing billing evidence prevents initial invoice issuance.".into());
-        }
-        self.procurement_commit(Record::InvoiceSent(Invoice {
-            before: Vec::new(),
-            started: api.now(),
-        }))
-        .await?;
-        let payment = self
-            .provider_read(api, p.vendor.invoice(&vm_id))
-            .await
-            .map_err(|_| INVOICE_CONFIRMATION_MISSING)?;
-        check_unpaid_invoice_arrival(&p, &payment)?;
-        self.procurement_commit(self.payment_record(payment, api.now()))
-            .await?;
-        Ok(false)
-    }
-
-    async fn check_invoice_recovery_history(
-        &mut self,
-        vm_id: &ProviderId,
-        value: &Value,
-        received_at_ms: u64,
-    ) -> Result<(), String> {
-        let p = self.procurement.as_ref().ok_or(REFUSED)?;
-        if !invoice_history_pending(p) {
-            return Ok(());
-        }
-        if let Some(block) = p.invoice_recovery_block {
-            return Err(block.message().into());
-        }
-        let Some(inventory) = p.vendor.payment_inventory(value, vm_id) else {
-            return Ok(());
-        };
-        if inventory.paid_for_machine {
-            return self
-                .block_invoice_recovery(InvoiceRecoveryBlock::AlreadyPaid)
-                .await;
-        }
-        if inventory.truncated {
-            return self
-                .block_invoice_recovery(InvoiceRecoveryBlock::HistoryLimit)
-                .await;
-        }
-        let known = known_invoice_ids(p)?;
-        let new_ids = inventory
-            .ids
-            .difference(&known)
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        if known.len() + new_ids.len() >= PAYMENT_HISTORY_LIMIT {
-            return self
-                .block_invoice_recovery(InvoiceRecoveryBlock::HistoryLimit)
-                .await;
-        }
-        if !new_ids.is_empty()
-            || p.invoice_history_at_ms
-                .is_none_or(|saved| received_at_ms > saved)
-        {
-            self.record_invoice_recovery(Record::InvoiceHistoryObserved {
-                ids: new_ids,
-                received_at_ms,
-            })
-            .await?;
-        }
-        Ok(())
-    }
-
-    async fn remember_invoice_recovery(
-        &mut self,
-        api: &impl Api,
-        observed_ids: &BTreeSet<String>,
-        expired_ids: &mut BTreeSet<String>,
-        wallet_amount_millisats: u64,
-        remember_expired: impl Fn(&mut BTreeSet<String>, u64),
-    ) -> Result<(), String> {
-        loop {
-            remember_expired(expired_ids, api.now_millis());
-            if self
-                .procurement
-                .as_ref()
-                .and_then(|p| p.invoice_recovery.as_ref())
-                .is_some_and(|saved| {
-                    saved.observed_ids == *observed_ids
-                        && expired_ids.is_subset(&saved.expired_unshown_ids)
-                })
-            {
-                return Ok(());
-            }
-            // After the first record, each iteration must add a newly expired ID
-            // from the bounded, verified history. No provider read happens here.
-            self.record_invoice_recovery(Record::InvoiceRecoveryObserved {
-                observed_ids: observed_ids.clone(),
-                expired_ids: expired_ids.clone(),
-                wallet_amount_millisats,
-            })
-            .await?;
-        }
-    }
-
-    async fn block_invoice_recovery<T>(
-        &mut self,
-        block: InvoiceRecoveryBlock,
-    ) -> Result<T, String> {
-        self.record_invoice_recovery(Record::InvoiceRecoveryBlocked(block))
-            .await?;
-        Err(block.message().into())
-    }
-
-    async fn record_invoice_recovery(&mut self, record: Record) -> Result<(), String> {
-        if let Err(why) = self.procurement_commit(record).await {
-            self.failed = Some(why);
-            return Err(INVOICE_REOPEN_TO_CHECK.into());
-        }
-        Ok(())
-    }
-    /// Explicit bounded progress. Refresh never sends a create or invoice whose intent exists.
-    /// Automatic observation can only read the saved payment, never issue an invoice.
-    pub(crate) async fn procurement_payment_check(
-        &mut self,
-        api: &mut impl Api,
-    ) -> Result<(), String> {
-        self.check_api(api)?;
-        let purchase = self.procurement.as_ref().ok_or(REFUSED)?;
-        if purchase.target.is_some() {
-            return Ok(());
-        }
-        if let Some(block) = purchase.invoice_recovery_block {
-            return Err(block.message().into());
-        }
-        let payment = purchase
-            .payment
-            .as_ref()
-            .ok_or("No saved machine invoice to check.")?;
-        if purchase.vendor.paid(payment) {
-            return Ok(());
-        }
-        let request = purchase
-            .vendor
-            .payment(self.procurement_vendor().payment_id(payment)?);
-        let updated = self.provider_read(api, request).await?;
-        self.procurement_commit(self.payment_record(updated, api.now()))
-            .await
-    }
-
     /// After unlock the page starts "Check the order again" by itself only where that press only
     /// reads: a sent create with no reply and no re-send possible, an invoice request with no
     /// saved invoice, or a key registration with no saved key.
@@ -3876,61 +3497,51 @@ impl<S: Storage> Store<S> {
             p = self.procurement.clone().ok_or(REFUSED)?;
         } else if p.payment.is_none()
             && p.invoice.is_none()
+            && p.vm
+                .as_ref()
+                .and_then(|vm| p.vendor.balance_evidence(vm))
+                .is_none()
             && self.check_attached_spares(api).await?
         {
             return Err("The provider created additional unpaid machines. Review the notice before continuing with the chosen machine.".into());
         }
-        if p.payment.is_none() {
-            if self.associate_payment(api, issue_invoice).await? {
-                return Ok(());
-            }
-            p = self.procurement.clone().ok_or(REFUSED)?;
+        if p.balance_funding.is_some() {
+            return self.procurement_readiness(api, false).await;
         }
-        let payment = p.payment.as_ref().ok_or(REFUSED)?;
-        let updated = self
-            .provider_read(api, p.vendor.payment(p.vendor.payment_id(payment)?))
-            .await?;
-        self.procurement_commit(self.payment_record(updated.clone(), api.now()))
-            .await?;
-        if !p.vendor.paid(&updated) {
-            let expired = match saved_invoice_deadline(p.vendor, &updated) {
-                Some(ns) => api.now_millis() >= ns.div_ceil(NANOS_PER_MILLI),
-                None if p.invoice_recovery.is_some() => return Err(REFUSED.into()),
-                None => p.vendor.payment_expires(&updated)? <= api.now(),
-            };
-            if expired {
-                if p.invoice_recovery.is_some() {
-                    return Err(
-                        "This invoice has expired. Press “Check now” if you already paid.".into(),
-                    );
-                }
-                return Err("Initial invoice expired; this purchase remains paused with the same VM/payment. Reissue is unsupported.".into());
+        let funding = match p.vm.as_ref().and_then(|vm| p.vendor.balance_evidence(vm)) {
+            Some(machine) => {
+                protocol::FundingStatus::Confirmed(protocol::FundingEvidence::Balance {
+                    machine,
+                    observed_at: api.now(),
+                })
             }
-            return Err(
-                "Waiting for external payment of the displayed initial invoice; Refresh later."
-                    .into(),
-            );
-        }
+            None => self.lnvps_initial_funding(api, p, issue_invoice).await?,
+        };
+        let record = match funding {
+            protocol::FundingStatus::Pending => return Ok(()),
+            protocol::FundingStatus::Confirmed(protocol::FundingEvidence::Invoice {
+                payment,
+                paid_at,
+            }) => Record::Payment {
+                payment,
+                paid_at: Some(paid_at),
+            },
+            protocol::FundingStatus::Confirmed(protocol::FundingEvidence::Balance {
+                machine,
+                observed_at,
+            }) => Record::BalanceFunded {
+                machine,
+                observed_at,
+            },
+        };
+        self.procurement_commit(record).await?;
         self.procurement_readiness(api, false).await
     }
 
-    fn payment_record(&self, payment: Value, now: u64) -> Record {
-        let paid_at = self.procurement_vendor().paid(&payment).then(|| {
-            self.procurement
-                .as_ref()
-                .and_then(|p| p.paid_at)
-                .unwrap_or(now)
-        });
-        Record::Payment { payment, paid_at }
-    }
-
     pub(crate) fn procurement_readiness_eligible(&self) -> bool {
-        self.procurement.as_ref().is_some_and(|p| {
-            p.payment.as_ref().is_some_and(|pay| p.vendor.paid(pay))
-                && p.paid_at.is_some()
-                && p.target.is_none()
-                && p.pending_selection.is_none()
-        })
+        self.procurement
+            .as_ref()
+            .is_some_and(|p| p.funded() && p.target.is_none() && p.pending_selection.is_none())
     }
 
     fn readiness_current(&self, api: &impl Api, purchase: &Purchase) -> Result<(), String> {

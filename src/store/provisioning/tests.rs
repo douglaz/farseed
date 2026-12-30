@@ -459,6 +459,7 @@ fn approve(s: &mut Store<MemoryStorage>, api: &mut Fixture) {
     block_on(s.procurement_approve(
         api,
         Approval {
+            vendor: api.vendor,
             origin: s.procurement_origin().into(),
             machine: "machine-a".into(),
             relay: "wss://relay.invalid/".into(),
@@ -1475,6 +1476,7 @@ fn provisioning_fresh_store_preserves_report_shape_until_selection() {
 
 fn approval() -> Approval {
     Approval {
+        vendor: Vendor::Lnvps,
         origin: FIXTURE_ORIGIN.into(),
         machine: "machine-a".into(),
         relay: "wss://relay.invalid/".into(),
@@ -8078,6 +8080,7 @@ fn provisioning_accounts_and_purchases_coexist_in_either_provider_order() {
             ))
             .unwrap();
             let mut consent = approval();
+            consent.vendor = provider;
             consent.machine = machine.into();
             block_on(store.procurement_approve(&mut api, consent)).unwrap();
             if provider == first {
@@ -8201,4 +8204,140 @@ fn provisioning_refused_invoice_keeps_recovery_contact_after_reload() {
     assert!(loaded.procurement_current_view()["stop"].is_null());
     assert_eq!(api.count(&format!("GET {RENEW}")), 1);
     assert_eq!(api.count("POST /api/v1/vm"), 1);
+}
+
+#[test]
+fn balance_funded_purchase_reaches_readiness_without_an_invoice() {
+    let mut store = ready();
+    let mut api = Fixture::new(false);
+    let secret = b"fixture-only-token";
+    let account = Vendor::Fixture.parse_account(secret).unwrap();
+    block_on(store.provider_install(&account, secret, FIXTURE_ORIGIN, generated())).unwrap();
+    api.vendor = Vendor::Fixture;
+    api.account = account.public();
+    let mut status = fixtures::vm(&api.current_selection, 11)["status"].clone();
+    status["balance_receipt"] = json!(true);
+    status["state"] = json!("stopped");
+    api.vm_change = Some(("/status".into(), status));
+    approve(&mut store, &mut api);
+
+    let _ = block_on(store.procurement_resume(&mut api, false));
+    let mut store = reopen(&store);
+    assert!(store.procurement_readiness_eligible());
+    let purchase = store.procurement.as_ref().unwrap();
+    assert!(purchase.billing.is_none() && purchase.invoice.is_none() && purchase.payment.is_none());
+    assert_eq!(purchase.summary()["is_paid"], true);
+    assert!(
+        !api.calls
+            .iter()
+            .any(|call| call.contains("/payments") || call.contains("/renew"))
+    );
+
+    api.machines[0]["status"]["state"] = json!("running");
+    block_on(store.procurement_readiness_check(&mut api)).unwrap();
+    assert!(reopen(&store).procurement.unwrap().target.is_some());
+}
+
+#[test]
+fn approval_cannot_cross_providers_with_identical_terms_at_one_origin() {
+    let mut store = ready();
+    let mut api = Fixture::new(false);
+    let choice = || Choice {
+        offer_id: 1.into(),
+        image_id: 3.into(),
+        resources: None,
+    };
+    block_on(store.procurement_select(&mut api, choice())).unwrap();
+    let first = store.procurement_review_selection().unwrap().clone();
+    let stale = approval();
+    let secret = b"fixture-only-token";
+    let account = Vendor::Fixture.parse_account(secret).unwrap();
+    block_on(store.provider_install(&account, secret, FIXTURE_ORIGIN, generated())).unwrap();
+    api.vendor = Vendor::Fixture;
+    api.account = account.public();
+    block_on(store.procurement_select(&mut api, choice())).unwrap();
+    assert!(
+        api.vendor
+            .same_terms(&first, store.procurement_review_selection().unwrap())
+    );
+
+    let files = store.storage.files();
+    api.calls.clear();
+    assert!(
+        block_on(store.procurement_approve(&mut api, stale))
+            .unwrap_err()
+            .contains("displayed provider is stale")
+    );
+    assert!(api.calls.is_empty());
+    assert_eq!(store.storage.files(), files);
+    assert_eq!(
+        store.procurement_current_view()["review_scope"],
+        json!({"vendor": "fixture", "origin": FIXTURE_ORIGIN})
+    );
+    block_on(store.procurement_approve(
+        &mut api,
+        Approval {
+            vendor: Vendor::Fixture,
+            ..approval()
+        },
+    ))
+    .unwrap();
+}
+
+#[test]
+fn provisiond_refusal_survives_reload_without_resolving_a_lost_answer() {
+    use crate::poc::provisioning::provisiond::{Mutation, Refusal};
+    let mut store = ready();
+    let reply = br#"{"error":{"kind":"invalid_request","message":"sold out","retryable":true,"details":{"reason":"offer_not_sellable","sold_out":true}}}"#;
+    let intent = |key, body: &[u8]| {
+        ProvisiondIntent::new(
+            key,
+            FIXTURE_ORIGIN,
+            "00000000-0000-4000-8000-000000000001",
+            Mutation::Create,
+            "/v1/machines",
+            body,
+        )
+        .unwrap()
+    };
+    let first = "00000000-0000-4000-8000-000000000002";
+    let second = "00000000-0000-4000-8000-000000000003";
+    let refused = intent(first, b"{}");
+    let lost = intent(second, b"{}");
+    assert!(block_on(store.journal_provisiond_refusal(&refused, 400, None, reply, 1)).is_err());
+    block_on(store.journal_provisiond_send(refused.clone())).unwrap();
+    assert_eq!(
+        block_on(store.journal_provisiond_refusal(&refused, 400, None, reply, 1))
+            .unwrap()
+            .unwrap()
+            .reason,
+        Refusal::SoldOut
+    );
+    block_on(store.journal_provisiond_send(lost.clone())).unwrap();
+    let mut store = reopen(&store);
+    assert_eq!(
+        store.provisiond_refusal(&refused).unwrap().reason,
+        Refusal::SoldOut
+    );
+    assert!(store.provisiond_refusal(&lost).is_none());
+    assert!(
+        block_on(store.journal_provisiond_send(intent(second, b"{\"changed\":true}"))).is_err()
+    );
+    block_on(store.journal_provisiond_send(lost.clone())).unwrap();
+    assert!(
+        block_on(store.journal_provisiond_refusal(&lost, 400, None, reply, 2))
+            .unwrap()
+            .is_none()
+    );
+    assert!(reopen(&store).provisiond_refusal(&lost).is_none());
+
+    let storage = MemoryStorage::with_files(store.storage.files());
+    let before = storage.files();
+    let error = crate::store::journal::as_reader_of(7, || {
+        block_on(unlock(storage.clone(), &Fixed, pass()))
+            .err()
+            .unwrap()
+    });
+    assert!(error.contains(crate::store::journal::NEWER));
+    assert_eq!(storage.files(), before);
 }

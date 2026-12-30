@@ -455,6 +455,9 @@ async fn provider_request_inner(request: &str, recovery_generation: Option<u64>)
             return Err("Unlock before provisioning.".into());
         }
         let store = local.store().ok_or("Unlock before provisioning.")?;
+        if let Action::Approve { approval, .. } = &action {
+            store.check_approval_scope(approval)?;
+        }
         let automatic = matches!(action, Action::ReadinessCheck | Action::EmailCheck | Action::RecoveryCheck);
         let read_only = matches!(action, Action::RecoveryCheck);
         let eligible = if matches!(action, Action::EmailCheck) {

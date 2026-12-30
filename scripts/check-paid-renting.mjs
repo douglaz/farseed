@@ -255,7 +255,8 @@ if (process.argv.length > 2) {
     renderPurchaseHistory: noop, purchaseStatus: noop, payReadiness: p => Boolean(p?.payment?.is_paid && !p?.target), rawDetails: noop, providerInvoiceDeadline: p => Math.floor(Date.parse(p?.payment?.expires) / 1000) * 1000, invoiceDeadline: p => p?.recovered_invoice_deadline_ms ?? (p?.payment?.expires ? Math.floor(Date.parse(p.payment.expires) / 1000) * 1000 : Infinity), invoiceExpired: d => d <= Date.now(), invoiceControls: noop, lightningMillisats: () => 0, boundInvoiceTotal: q => q?.amount ?? 0, readableDuration: () => '', readinessWait: () => 'Checking server…', localTime: () => '12:00',
     readableCpus: noop, readableSize: noop, shortMoney: noop, systemName: noop, readableInterval: noop,
     paragraph: () => ({append() {}}), detailFold: () => ({dataset: {}, append() {}}), disarmArchive: noop, readableMoney: () => '',
-    renderedReport: {}, providerDisplayedSelection: {}, providerDisplayedOrigin: 'https://provider.example/',
+    renderedReport: {}, providerDisplayedSelection: {},
+    providerDisplayedScope: {origin: 'https://provider.example/', vendor: 'lnvps'},
     workspace: {approvePurchase() {}}, providerRequest: action => (action.action === 'select' ? offerReads : approvals).push(action),
     worker: {postMessage: data => requests.push(data.relay_pass)}});
   const approval = built.slice(built.indexOf("$('provider-approval-form').addEventListener"),
@@ -1223,6 +1224,8 @@ if (process.argv.length > 2) {
       submit();
       assert.equal(offerReads.length, reads + 2, 'the server is read again before each purchase');
       assert.equal(approvals[0].approval.relay, expectedUrl);
+      assert.equal(approvals[0].approval.vendor, 'lnvps');
+      assert.equal(approvals[0].approval.origin, page.providerDisplayedScope.origin);
       $('pass-mode').value = 'manual';
       $('pass-mode').change();
       assert.equal($('provider-relay').readOnly, false);
