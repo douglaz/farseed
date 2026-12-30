@@ -2,7 +2,41 @@
 use super::*;
 
 impl<S: Storage> Store<S> {
-    pub(super) async fn lnvps_initial_funding(
+    pub(super) async fn initial_funding(
+        &mut self,
+        api: &mut impl Api,
+        p: Purchase,
+        issue_invoice: bool,
+    ) -> Result<protocol::FundingStatus, String> {
+        if !p.vendor.uses_balance() {
+            return self.lnvps_initial_funding(api, p, issue_invoice).await;
+        }
+        let vm = p.vm.as_ref().ok_or(REFUSED)?;
+        let machine = match p.vendor.balance_evidence(vm) {
+            Some(machine) => machine,
+            None => {
+                let id = p.vendor.id(vm)?;
+                let updated = self.provider_read(api, p.vendor.get(&id)).await?;
+                let Some(machine) = p.vendor.balance_evidence(&updated) else {
+                    return Ok(protocol::FundingStatus::Pending);
+                };
+                if machine != id || !p.vendor.same_vm_identity(vm, &updated) {
+                    return Err(REFUSED.into());
+                }
+                self.procurement_commit(Record::Observation(updated))
+                    .await?;
+                machine
+            }
+        };
+        Ok(protocol::FundingStatus::Confirmed(
+            protocol::FundingEvidence::Balance {
+                machine,
+                observed_at: api.now(),
+            },
+        ))
+    }
+
+    async fn lnvps_initial_funding(
         &mut self,
         api: &mut impl Api,
         mut p: Purchase,

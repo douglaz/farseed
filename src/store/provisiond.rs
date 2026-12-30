@@ -3,6 +3,12 @@ use super::*;
 use crate::poc::provisioning::{REFUSED, provider_origin, provisiond};
 use sha2::{Digest, Sha256};
 
+mod journey;
+pub(crate) use journey::Journey;
+pub(super) use journey::Purchase;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use journey::{Approval, CertificateIntroduction};
+
 /// Identifies one POST before transmission. The digest binds the exact request without
 /// journaling its body, which can contain one-time first-boot authority.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,16 +79,30 @@ pub struct ProvisiondRefusal {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Record {
     Sent(ProvisiondIntent),
+    Accepted {
+        key: String,
+        evidence: Value,
+    },
+    DelayedDeposit {
+        key: String,
+        transmission: u64,
+        retry_at_ms: u64,
+    },
     Refused {
         key: String,
+        transmission: u64,
         receipt: ProvisiondRefusal,
     },
 }
 
+#[derive(Clone)]
 pub(super) struct Attempt {
     intent: ProvisiondIntent,
+    transmission: u64,
+    retry_at_ms: Option<u64>,
     earlier_unanswered: bool,
     refusal: Option<ProvisiondRefusal>,
+    accepted: Option<Value>,
 }
 
 impl<S: Storage> Store<S> {
@@ -93,19 +113,68 @@ impl<S: Storage> Store<S> {
                     return Err(REFUSED.into());
                 }
                 let prior = self.provisiond_attempts.get(&intent.key);
-                if prior.is_some_and(|prior| &prior.intent != intent) {
+                if prior.is_some_and(|prior| &prior.intent != intent || prior.accepted.is_some()) {
                     return Err(REFUSED.into());
                 }
                 Attempt {
                     intent: intent.clone(),
+                    transmission: prior
+                        .map_or(0, |prior| prior.transmission)
+                        .checked_add(1)
+                        .ok_or(REFUSED)?,
+                    retry_at_ms: None,
                     earlier_unanswered: prior
                         .is_some_and(|prior| prior.earlier_unanswered || prior.refusal.is_none()),
                     refusal: None,
+                    accepted: None,
                 }
             }
-            Record::Refused { key, receipt } => {
+            Record::Accepted { key, evidence } => {
                 let prior = self.provisiond_attempts.get(key).ok_or(REFUSED)?;
-                if prior.refusal.is_some()
+                if prior.accepted.is_some()
+                    || prior.refusal.is_some()
+                    || provisiond::id(&evidence["id"]).is_none()
+                {
+                    return Err(REFUSED.into());
+                }
+                Attempt {
+                    intent: prior.intent.clone(),
+                    transmission: prior.transmission,
+                    retry_at_ms: None,
+                    earlier_unanswered: false,
+                    refusal: None,
+                    accepted: Some(evidence.clone()),
+                }
+            }
+            Record::DelayedDeposit {
+                key,
+                transmission,
+                retry_at_ms,
+            } => {
+                let prior = self.provisiond_attempts.get(key).ok_or(REFUSED)?;
+                if prior.intent.mutation != provisiond::Mutation::Deposit
+                    || prior.transmission != *transmission
+                    || prior.accepted.is_some()
+                    || prior.refusal.is_some()
+                    || prior.retry_at_ms.is_some()
+                    || *retry_at_ms == 0
+                {
+                    return Err(REFUSED.into());
+                }
+                Attempt {
+                    retry_at_ms: Some(*retry_at_ms),
+                    ..prior.clone()
+                }
+            }
+            Record::Refused {
+                key,
+                transmission,
+                receipt,
+            } => {
+                let prior = self.provisiond_attempts.get(key).ok_or(REFUSED)?;
+                if prior.accepted.is_some()
+                    || prior.refusal.is_some()
+                    || prior.transmission != *transmission
                     || receipt.observed_at_ms == 0
                     || !receipt.reason.valid_for(prior.intent.mutation)
                 {
@@ -113,8 +182,11 @@ impl<S: Storage> Store<S> {
                 }
                 Attempt {
                     intent: prior.intent.clone(),
+                    transmission: prior.transmission,
+                    retry_at_ms: None,
                     earlier_unanswered: prior.earlier_unanswered,
                     refusal: Some(*receipt),
+                    accepted: None,
                 }
             }
         };
@@ -123,17 +195,30 @@ impl<S: Storage> Store<S> {
 
     pub(super) fn replay_provisiond(&mut self, record: &Record) -> Result<(), String> {
         let attempt = self.provisiond_projection(record)?;
+        self.apply_provisiond(record, attempt);
+        Ok(())
+    }
+
+    fn apply_provisiond(&mut self, record: &Record, attempt: Attempt) {
+        if let Record::Sent(intent) = record
+            && intent.mutation == provisiond::Mutation::Deposit
+        {
+            self.provisiond_latest_deposits
+                .insert(intent.origin.clone(), intent.key.clone());
+        }
         self.provisiond_attempts
             .insert(attempt.intent.key.clone(), attempt);
-        Ok(())
     }
 
     async fn commit_provisiond(&mut self, record: Record) -> Result<(), String> {
         self.procurement_ready()?;
         let attempt = self.provisiond_projection(&record)?;
-        self.commit(&Event::Provisiond(record)).await?;
-        self.provisiond_attempts
-            .insert(attempt.intent.key.clone(), attempt);
+        let event = Event::Provisiond(record);
+        self.commit(&event).await?;
+        let Event::Provisiond(ref record) = event else {
+            unreachable!()
+        };
+        self.apply_provisiond(record, attempt);
         Ok(())
     }
 
@@ -142,8 +227,15 @@ impl<S: Storage> Store<S> {
     pub async fn journal_provisiond_send(
         &mut self,
         intent: ProvisiondIntent,
-    ) -> Result<(), String> {
-        self.commit_provisiond(Record::Sent(intent)).await
+    ) -> Result<u64, String> {
+        let key = intent.key.clone();
+        if intent.mutation == provisiond::Mutation::Deposit
+            && self.provisiond_attempts.contains_key(&key)
+        {
+            return Err(REFUSED.into());
+        }
+        self.commit_provisiond(Record::Sent(intent)).await?;
+        Ok(self.provisiond_attempts[&key].transmission)
     }
 
     /// Save a decoded refusal of the current transmission. An absent or unfamiliar answer
@@ -151,17 +243,19 @@ impl<S: Storage> Store<S> {
     pub async fn journal_provisiond_refusal(
         &mut self,
         intent: &ProvisiondIntent,
+        transmission: u64,
         status: u16,
         retry_after: Option<&str>,
         body: &[u8],
         observed_at_ms: u64,
     ) -> Result<Option<ProvisiondRefusal>, String> {
-        if self
+        let attempt = self
             .provisiond_attempts
             .get(&intent.key)
-            .is_none_or(|attempt| &attempt.intent != intent)
-        {
-            return Err(REFUSED.into());
+            .filter(|attempt| &attempt.intent == intent)
+            .ok_or(REFUSED)?;
+        if attempt.transmission != transmission {
+            return Ok(None);
         }
         let Some(reason) = provisiond::read_refusal(intent.mutation, status, retry_after, body)
         else {
@@ -173,6 +267,7 @@ impl<S: Storage> Store<S> {
         };
         self.commit_provisiond(Record::Refused {
             key: intent.key.clone(),
+            transmission,
             receipt,
         })
         .await?;
@@ -185,5 +280,819 @@ impl<S: Storage> Store<S> {
         (&attempt.intent == intent && !attempt.earlier_unanswered)
             .then_some(attempt.refusal)
             .flatten()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BalanceAccount {
+    pub origin: String,
+    scope: String,
+    tenant: Option<String>,
+    generation: u64,
+    recovery_binding: String,
+    recovery_saved: bool,
+    pub spending_token: provisiond::SpendingToken,
+}
+
+/// The caller shows the recovery value once, then commits the spending credential on confirmation.
+pub(crate) struct Enrollment {
+    id: String,
+    account: BalanceAccount,
+    recovery: Option<provisiond::RecoveryToken>,
+}
+
+impl Enrollment {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn take_confirmed(
+        pending: &mut Option<Self>,
+        origin: &str,
+        id: &str,
+    ) -> Result<Self, String> {
+        if pending
+            .as_ref()
+            .is_none_or(|p| p.id != id || p.account.origin != origin || p.recovery.is_some())
+        {
+            return Err(REFUSED.into());
+        }
+        pending.take().ok_or_else(|| REFUSED.into())
+    }
+
+    pub(crate) fn show_recovery(&mut self) -> Option<Zeroizing<String>> {
+        self.recovery
+            .take()
+            .map(|token| Zeroizing::new(token.text().into()))
+    }
+}
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(tag = "read", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Read {
+    Balance,
+    Offers { provider: String },
+    Deposit { id: String },
+    Operation { id: String },
+    Machine { id: String },
+}
+
+impl Read {
+    fn path(&self) -> Option<String> {
+        let valid_id = provisiond::safe_id;
+        Some(match self {
+            Self::Balance => "/v1/balance".into(),
+            Self::Offers { provider } if provisiond::label(provider) => {
+                format!("/v1/providers/{provider}/offers")
+            }
+            Self::Deposit { id } if valid_id(id) => format!("/v1/deposits/{id}"),
+            Self::Operation { id } if valid_id(id) => format!("/v1/operations/{id}"),
+            Self::Machine { id } if valid_id(id) => format!("/v1/machines/{id}"),
+            _ => return None,
+        })
+    }
+
+    fn view(&self, value: &Value) -> Option<Value> {
+        match self {
+            Self::Balance => provisiond::balance_view(value),
+            Self::Offers { provider } => provisiond::offers_view(value, provider),
+            Self::Deposit { id } => provisiond::deposit_view(value, Some(id)),
+            Self::Operation { id } => provisiond::operation_view(value, Some(id), true),
+            Self::Machine { id } => provisiond::machine_view(value, id, true),
+        }
+    }
+}
+
+// Bind replacement to the account without storing the bearer recovery secret.
+fn recovery_binding(recovery: &str) -> String {
+    hex::encode(Sha256::digest(recovery.as_bytes()))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Mint {
+    origin: String,
+    binding: String,
+    key: String,
+    already_replaced: bool,
+}
+
+fn valid_binding(binding: &str) -> bool {
+    binding.len() == 64
+        && binding
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl<S: Storage> Store<S> {
+    fn check_balance_account(&self, account: &BalanceAccount) -> Result<(), String> {
+        if provider_origin(&account.origin).as_ref() != Ok(&account.origin)
+            || !provisiond::safe_id(&account.scope)
+            || account
+                .tenant
+                .as_deref()
+                .is_some_and(|id| !provisiond::safe_id(id))
+            || !valid_binding(&account.recovery_binding)
+            || provisiond::SpendingToken::parse(account.spending_token.text()).is_none()
+            || self
+                .provisiond_mints
+                .get(&account.origin)
+                .is_some_and(|mint| {
+                    mint.already_replaced || mint.binding != account.recovery_binding
+                })
+            || self.balance_account(&account.origin).is_some_and(|prior| {
+                prior.scope != account.scope
+                    || prior.tenant != account.tenant
+                    || prior.recovery_binding != account.recovery_binding
+                    || prior.recovery_saved != account.recovery_saved
+                    || prior.generation >= account.generation
+            })
+        {
+            return Err(REFUSED.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn replay_balance_account(
+        &mut self,
+        account: &BalanceAccount,
+    ) -> Result<(), String> {
+        self.check_balance_account(account)?;
+        self.provisiond_mints.remove(&account.origin);
+        self.balance_accounts.push(BalanceAccount {
+            origin: account.origin.clone(),
+            scope: account.scope.clone(),
+            tenant: account.tenant.clone(),
+            generation: account.generation,
+            recovery_binding: account.recovery_binding.clone(),
+            recovery_saved: account.recovery_saved,
+            spending_token: provisiond::SpendingToken::parse(account.spending_token.text())
+                .ok_or(REFUSED)?,
+        });
+        Ok(())
+    }
+
+    fn balance_account(&self, origin: &str) -> Option<&BalanceAccount> {
+        self.balance_accounts
+            .iter()
+            .rev()
+            .find(|account| account.origin == origin)
+    }
+
+    fn spending_account(&self, origin: &str) -> Result<&BalanceAccount, String> {
+        if let Some(mint) = self.provisiond_mints.get(origin) {
+            return Err(if mint.already_replaced {
+                "Balance access is unavailable. The vendor confirmed that the old credential was replaced."
+            } else {
+                "Balance access is unavailable. The old credential's state is unknown until replacement is confirmed."
+            }.into());
+        }
+        self.balance_account(origin).ok_or_else(|| REFUSED.into())
+    }
+
+    fn check_mint(&self, mint: &Mint) -> Result<(), String> {
+        if provider_origin(&mint.origin).as_ref() != Ok(&mint.origin)
+            || !valid_binding(&mint.binding)
+            || !provisioning::valid_order_id(&mint.key)
+            || self
+                .balance_account(&mint.origin)
+                .is_some_and(|account| account.recovery_binding != mint.binding)
+        {
+            return Err(REFUSED.into());
+        }
+        match self.provisiond_mints.get(&mint.origin) {
+            Some(prior)
+                if prior.binding == mint.binding
+                    && ((prior.already_replaced
+                        && !mint.already_replaced
+                        && prior.key != mint.key)
+                        || (!prior.already_replaced
+                            && mint.already_replaced
+                            && prior.key == mint.key)) =>
+            {
+                Ok(())
+            }
+            None if !mint.already_replaced => Ok(()),
+            _ => Err(REFUSED.into()),
+        }
+    }
+
+    pub(super) fn replay_provisiond_mint(&mut self, mint: &Mint) -> Result<(), String> {
+        self.check_mint(mint)?;
+        self.provisiond_mints
+            .insert(mint.origin.clone(), mint.clone());
+        Ok(())
+    }
+
+    async fn save_mint(&mut self, mint: Mint) -> Result<(), String> {
+        self.check_mint(&mint)?;
+        let event = Event::ProvisiondMint(mint.clone());
+        self.commit(&event).await?;
+        self.replay_provisiond_mint(&mint)
+    }
+
+    async fn save_balance_account(&mut self, account: BalanceAccount) -> Result<(), String> {
+        self.procurement_ready()?;
+        self.check_balance_account(&account)?;
+        let event = Event::ProvisiondAccount(account);
+        self.commit(&event).await?;
+        let Event::ProvisiondAccount(ref account) = event else {
+            unreachable!()
+        };
+        self.replay_balance_account(account)
+    }
+
+    pub(crate) async fn provisiond_enrol(
+        &self,
+        transport: &mut impl provisiond::Transport,
+        origin: &str,
+        invitation: &str,
+    ) -> Result<Enrollment, String> {
+        self.procurement_ready()?;
+        let origin = provider_origin(origin)?;
+        if self.balance_account(&origin).is_some()
+            || self.provisiond_mints.contains_key(&origin)
+            || invitation.is_empty()
+            || invitation.len() > 256
+        {
+            return Err(REFUSED.into());
+        }
+        let admission = transport
+            .exchange(&origin, "/v1/enrol/token", Some("{}"), None, None)
+            .await
+            .ok_or(REFUSED)?;
+        let admission: Admission = secret_reply(&admission).ok_or(REFUSED)?;
+        if !admission.admission_token.0.starts_with("pvd_a_") {
+            return Err(REFUSED.into());
+        }
+        // Format the two string values directly into a buffer that is cleared on drop.
+        let invite = Zeroizing::new(serde_json::to_string(invitation).map_err(|_| REFUSED)?);
+        let admission = Zeroizing::new(
+            serde_json::to_string(&admission.admission_token.0.as_str()).map_err(|_| REFUSED)?,
+        );
+        let body = Zeroizing::new(format!(
+            r#"{{"admission_token":{},"invitation_code":{}}}"#,
+            *admission, *invite
+        ));
+        let reply = transport.exchange(&origin,"/v1/enrol",Some(&body),None,None).await
+            .ok_or("Enrolment answer unavailable. Enrol again with a new admission token and the same invitation.")?;
+        let enrolled: Enrolled = secret_reply(&reply).ok_or("Enrolment was not confirmed. Enrol again with a new admission token and the same invitation.")?;
+        if !provisiond::safe_id(&enrolled.tenant_id) {
+            return Err(REFUSED.into());
+        }
+        Ok(Enrollment {
+            id: provisioning::new_order_id()?,
+            account: BalanceAccount {
+                origin,
+                scope: enrolled.tenant_id.clone(),
+                tenant: Some(enrolled.tenant_id),
+                generation: 0,
+                recovery_binding: recovery_binding(enrolled.recovery_credential.0.as_str()),
+                recovery_saved: true,
+                spending_token: provisiond::SpendingToken::parse(&enrolled.spending_token.0)
+                    .ok_or(REFUSED)?,
+            },
+            recovery: Some(
+                provisiond::RecoveryToken::parse(&enrolled.recovery_credential.0).ok_or(REFUSED)?,
+            ),
+        })
+    }
+
+    pub(crate) async fn provisiond_confirm(
+        &mut self,
+        enrollment: Enrollment,
+    ) -> Result<(), String> {
+        if enrollment.recovery.is_some() {
+            return Err(REFUSED.into());
+        }
+        self.save_balance_account(enrollment.account).await
+    }
+
+    pub(super) fn replay_provisiond_recovery_saved(&mut self, origin: &str) -> Result<(), String> {
+        let account = self
+            .balance_accounts
+            .iter_mut()
+            .rev()
+            .find(|a| a.origin == origin)
+            .ok_or(REFUSED)?;
+        account.recovery_saved = true;
+        Ok(())
+    }
+
+    pub(crate) async fn provisiond_confirm_restored(&mut self, origin: &str) -> Result<(), String> {
+        self.procurement_ready()?;
+        if !self.spending_account(origin)?.recovery_saved {
+            self.commit(&Event::ProvisiondRecoverySaved(origin.into()))
+                .await?;
+            self.replay_provisiond_recovery_saved(origin)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn provisiond_restore(
+        &mut self,
+        transport: &mut impl provisiond::Transport,
+        origin: &str,
+        recovery: &str,
+    ) -> Result<(), String> {
+        self.procurement_ready()?;
+        let origin = provider_origin(origin)?;
+        let recovery = provisiond::RecoveryToken::parse(recovery).ok_or(REFUSED)?;
+        let binding = recovery_binding(recovery.text());
+        if self
+            .balance_account(&origin)
+            .is_some_and(|account| account.recovery_binding != binding)
+            || self
+                .provisiond_mints
+                .get(&origin)
+                .is_some_and(|mint| mint.binding != binding)
+            || self
+                .balance_accounts
+                .iter()
+                .any(|account| account.origin != origin && account.recovery_binding == binding)
+            || self
+                .provisiond_mints
+                .values()
+                .any(|mint| mint.origin != origin && mint.binding == binding)
+        {
+            return Err("The recovery credential belongs to a different account or origin.".into());
+        }
+        let mut mint = if let Some(prior) = self
+            .provisiond_mints
+            .get(&origin)
+            .filter(|prior| !prior.already_replaced)
+        {
+            prior.clone()
+        } else {
+            let mint = Mint {
+                origin: origin.clone(),
+                binding: binding.clone(),
+                key: provisioning::new_order_id()?,
+                already_replaced: false,
+            };
+            self.save_mint(mint.clone()).await?;
+            mint
+        };
+        let reply = transport.exchange(&origin, "/v1/recovery/revoke", Some("{}"), Some(recovery.text()), Some(&mint.key)).await
+            .ok_or("Credential replacement answer unavailable. Supply the same recovery credential to check this replacement.")?;
+        if reply.status == 409
+            && let Some(value) = provisiond::read_reply(&reply.body)
+            && value["error"]["kind"] == "conflict"
+            && value["error"]["details"]["reason"] == "credential_already_replaced"
+        {
+            mint.already_replaced = true;
+            self.save_mint(mint).await?;
+            return Err("This replacement already happened. Supply the recovery credential again to issue a new credential.".into());
+        }
+        let restored: Restored = secret_reply(&reply).ok_or(REFUSED)?;
+        let spending_token =
+            provisiond::SpendingToken::parse(&restored.spending_token.0).ok_or(REFUSED)?;
+        let (scope, tenant) = self
+            .balance_account(&origin)
+            .map_or((mint.key, None), |account| {
+                (account.scope.clone(), account.tenant.clone())
+            });
+        self.save_balance_account(BalanceAccount {
+            origin: origin.clone(),
+            scope,
+            tenant,
+            spending_token,
+            generation: restored.credential_generation,
+            recovery_binding: binding,
+            recovery_saved: self
+                .balance_account(&origin)
+                .is_some_and(|prior| prior.recovery_saved),
+        })
+        .await
+    }
+
+    pub(crate) async fn provisiond_read(
+        &self,
+        transport: &mut impl provisiond::Transport,
+        origin: &str,
+        read: Read,
+    ) -> Result<Value, String> {
+        self.procurement_ready()?;
+        let account = self.spending_account(origin)?;
+        let reply = transport
+            .exchange(
+                origin,
+                &read.path().ok_or(REFUSED)?,
+                None,
+                Some(account.spending_token.text()),
+                None,
+            )
+            .await
+            .ok_or(REFUSED)?;
+        if reply.status == 403
+            && matches!(read, Read::Balance)
+            && let Some(response) = provisiond::read_reply(&reply.body)
+            && response["error"]["kind"] == "not_activated"
+            && let Some(minimum) =
+                provisiond::number(&response["error"]["details"]["activation_minimum_sats"])
+        {
+            return Ok(json!({"activation_minimum_sats":minimum}));
+        }
+        if reply.status == 410
+            && matches!(read, Read::Operation { .. })
+            && provisiond::read_reply(&reply.body)
+                .is_some_and(|value| value["error"]["kind"] == "gone")
+        {
+            return Ok(json!({"gone":true}));
+        }
+        let mut value = if reply.status == 200 {
+            read.view(&provisiond::read_reply(&reply.body).ok_or(REFUSED)?)
+                .ok_or(REFUSED)?
+        } else if let Some(
+            reason @ (provisiond::Refusal::Suspended | provisiond::Refusal::Halted(_)),
+        ) = provisiond::read_refusal(
+            provisiond::Mutation::Create,
+            reply.status,
+            reply.retry_after.as_deref(),
+            &reply.body,
+        ) {
+            json!({"refused":reason})
+        } else {
+            return Err(REFUSED.into());
+        };
+        if let Read::Deposit { id } = read {
+            let recorded = account.recovery_saved
+                && self
+                    .provisiond_latest_deposits
+                    .get(origin)
+                    .and_then(|key| self.provisiond_attempts.get(key))
+                    .is_some_and(|attempt| {
+                        attempt.intent.tenant == account.scope
+                            && attempt.accepted.as_ref().is_some_and(|deposit| {
+                                deposit["id"] == id
+                                    && deposit["requested_sats"] == value["requested_sats"]
+                                    && deposit["expires_at"] == value["expires_at"]
+                                    && deposit["lightning"]["invoice"]
+                                        == value["lightning"]["invoice"]
+                            })
+                    });
+            if recorded {
+                value = journey::payment_view(value)["deposit"].take();
+            } else if value.get("lightning").is_some() {
+                value["lightning"]["invoice"] = Value::Null;
+            }
+        }
+        if !safe_view(self, &value) {
+            return Err(REFUSED.into());
+        }
+        Ok(value)
+    }
+
+    async fn deposit_progress(
+        &self,
+        api: &mut impl provisiond::Transport,
+        origin: &str,
+        press: bool,
+        initial: bool,
+        now_ms: u64,
+    ) -> Result<Option<Value>, String> {
+        let Some(key) = self.provisiond_latest_deposits.get(origin) else {
+            return Ok(None);
+        };
+        let prior = self.provisiond_attempts.get(key).ok_or(REFUSED)?;
+        if let Some(accepted) = &prior.accepted {
+            let id = provisiond::id(&accepted["id"]).ok_or(REFUSED)?.into();
+            let fresh = self
+                .provisiond_read(api, origin, Read::Deposit { id })
+                .await?;
+            let credited = provisiond::number(&fresh["credited_sats"]);
+            if (press && fresh["expired"] == true && credited == Some(0))
+                || (initial && credited.is_some_and(|amount| amount > 0))
+            {
+                return Ok(None);
+            }
+            return Ok(Some(journey::payment_view(fresh)));
+        }
+        let pause = prior
+            .retry_at_ms
+            .or_else(|| {
+                use provisiond::Refusal::*;
+                let refusal = prior.refusal?;
+                match refusal.reason {
+                    RateLimited { retry_after_ms } | CeilingExceeded { retry_after_ms } => {
+                        Some(refusal.observed_at_ms.saturating_add(retry_after_ms))
+                    }
+                    _ => None,
+                }
+            })
+            .filter(|at| now_ms < *at);
+        if let Some(at) = pause {
+            return Ok(Some(
+                json!({"unknown":prior.refusal.is_none(), "retry_at_ms":at}),
+            ));
+        }
+        if press {
+            return Ok(None);
+        }
+        Ok(Some(match prior.refusal {
+            Some(receipt) => json!({"refused":receipt}),
+            None => json!({"unknown":true}),
+        }))
+    }
+
+    async fn submit_deposit(
+        &mut self,
+        api: &mut impl provisiond::Transport,
+        origin: &str,
+        amount: u64,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        let key = provisioning::new_order_id()?;
+        let body = json!({"amount_sats":amount}).to_string();
+        let result = self
+            .provisiond_write(
+                api,
+                Write {
+                    origin,
+                    key: &key,
+                    path: "/v1/deposits",
+                    mutation: provisiond::Mutation::Deposit,
+                    body: &body,
+                    machine: None,
+                    cap: Some(amount),
+                    now_ms,
+                },
+            )
+            .await?;
+        Ok(match result.get("accepted") {
+            Some(deposit) => journey::payment_view(deposit.clone()),
+            None => result,
+        })
+    }
+
+    /// Record the response against the original request even after a later press supersedes it.
+    pub(crate) async fn provisiond_deposit_answer(
+        &mut self,
+        origin: &str,
+        key: &str,
+        reply: provisiond::WireReply,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        use provisiond::Mutation::Deposit;
+        let attempt = self
+            .provisiond_attempts
+            .get(key)
+            .filter(|a| a.intent.mutation == Deposit && a.intent.origin == origin)
+            .ok_or(REFUSED)?;
+        let intent = attempt.intent.clone();
+        let transmission = attempt.transmission;
+        if reply.status == 200
+            && let Some(mut deposit) = provisiond::read_reply(&reply.body)
+                .and_then(|value| provisiond::deposit_view(&value, None))
+            && ProvisiondIntent::new(
+                key,
+                origin,
+                &intent.tenant,
+                Deposit,
+                "/v1/deposits",
+                json!({"amount_sats":deposit["requested_sats"]})
+                    .to_string()
+                    .as_bytes(),
+            )? == intent
+            && safe_view(self, &deposit)
+        {
+            let current = self
+                .provisiond_latest_deposits
+                .get(origin)
+                .is_some_and(|latest| latest == key);
+            if !current {
+                deposit["lightning"]["invoice"] = Value::Null;
+            }
+            self.commit_provisiond(Record::Accepted {
+                key: key.into(),
+                evidence: deposit.clone(),
+            })
+            .await?;
+            return Ok(if current {
+                json!({"accepted":deposit})
+            } else {
+                json!({"superseded":true})
+            });
+        }
+        if let Some(delay) =
+            provisiond::deposit_mint_delay(reply.status, reply.retry_after.as_deref(), &reply.body)
+        {
+            let retry_at_ms = now_ms.saturating_add(delay);
+            self.commit_provisiond(Record::DelayedDeposit {
+                key: key.into(),
+                transmission,
+                retry_at_ms,
+            })
+            .await?;
+            return Ok(json!({"unknown":true,"retry_at_ms":retry_at_ms}));
+        }
+        self.provisiond_refusal_view(&intent, transmission, reply, now_ms)
+            .await
+    }
+
+    /// The authority for the typed request is established by the purchase or machine flow.
+    async fn provisiond_write(
+        &mut self,
+        transport: &mut impl provisiond::Transport,
+        write: Write<'_>,
+    ) -> Result<Value, String> {
+        let Write {
+            origin,
+            key,
+            path,
+            mutation,
+            body,
+            machine,
+            cap,
+            now_ms,
+        } = write;
+        let account = self.spending_account(origin)?;
+        if mutation == provisiond::Mutation::Deposit && !account.recovery_saved {
+            return Err(
+                "Confirm that you saved the recovery credential before opening a deposit.".into(),
+            );
+        }
+        let intent =
+            ProvisiondIntent::new(key, origin, &account.scope, mutation, path, body.as_bytes())?;
+        if let Some(paused) = self.provisiond_attempts.get(key) {
+            if paused.intent != intent {
+                return Err(REFUSED.into());
+            }
+            if mutation == provisiond::Mutation::Deposit {
+                return Err(REFUSED.into());
+            }
+            if let Some(accepted) = &paused.accepted {
+                return Ok(json!({"accepted":accepted}));
+            }
+            if let Some(retry_at_ms) = paused.retry_at_ms.filter(|at| now_ms < *at) {
+                return Ok(json!({"unknown":true,"retry_at_ms":retry_at_ms}));
+            }
+            if paused.earlier_unanswered || paused.refusal.is_none() {
+                return Ok(json!({"unknown":true}));
+            }
+            if let Some(receipt) = paused.refusal {
+                use provisiond::Refusal::*;
+                let delay = match receipt.reason {
+                    RateLimited { retry_after_ms } | CeilingExceeded { retry_after_ms } => {
+                        retry_after_ms
+                    }
+                    _ => 0,
+                };
+                if now_ms < receipt.observed_at_ms.saturating_add(delay) {
+                    return Ok(json!({"retry_at_ms":receipt.observed_at_ms.saturating_add(delay)}));
+                }
+            }
+        }
+        let transmission = self.journal_provisiond_send(intent.clone()).await?;
+        let account = self.spending_account(origin)?;
+        let Some(reply) = transport
+            .exchange(
+                origin,
+                path,
+                Some(body),
+                Some(account.spending_token.text()),
+                Some(key),
+            )
+            .await
+        else {
+            return Ok(json!({"unknown":true}));
+        };
+        if mutation == provisiond::Mutation::Deposit {
+            return self
+                .provisiond_deposit_answer(origin, key, reply, now_ms)
+                .await;
+        }
+        let accepted =
+            provisiond::read_reply(&reply.body).and_then(|value| match (mutation, reply.status) {
+                (provisiond::Mutation::Extend, 200) => {
+                    provisiond::machine_view(&value, machine?, false)
+                }
+                (provisiond::Mutation::Create | provisiond::Mutation::Delete, 202) => {
+                    let op = provisiond::operation_view(&value, None, false)?;
+                    let matches_kind = match mutation {
+                        provisiond::Mutation::Create => {
+                            op["kind"] == "create_machine"
+                                && op["committed_sats"]
+                                    .as_u64()
+                                    .zip(cap)
+                                    .is_some_and(|(actual, cap)| actual <= cap)
+                        }
+                        _ => op["kind"] == "delete_machine" && op["machine_id"].as_str() == machine,
+                    };
+                    (matches_kind
+                        && op["idempotency_key"] == key
+                        && account
+                            .tenant
+                            .as_ref()
+                            .is_none_or(|tenant| op["tenant"] == *tenant))
+                    .then_some(op)
+                }
+                _ => None,
+            });
+        if let Some(accepted) = accepted.filter(|value| safe_view(self, value)) {
+            self.commit_provisiond(Record::Accepted {
+                key: key.into(),
+                evidence: accepted.clone(),
+            })
+            .await?;
+            return Ok(json!({"accepted":accepted}));
+        }
+        self.provisiond_refusal_view(&intent, transmission, reply, now_ms)
+            .await
+    }
+
+    async fn provisiond_refusal_view(
+        &mut self,
+        intent: &ProvisiondIntent,
+        transmission: u64,
+        reply: provisiond::WireReply,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        let refusal = self
+            .journal_provisiond_refusal(
+                intent,
+                transmission,
+                reply.status,
+                reply.retry_after.as_deref(),
+                &reply.body,
+                now_ms,
+            )
+            .await?;
+        Ok(refusal.map_or_else(
+            || json!({"unknown":true}),
+            |receipt| json!({"refused":receipt}),
+        ))
+    }
+}
+
+struct Write<'a> {
+    origin: &'a str,
+    key: &'a str,
+    path: &'a str,
+    mutation: provisiond::Mutation,
+    body: &'a str,
+    machine: Option<&'a str>,
+    cap: Option<u64>,
+    now_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct Admission {
+    admission_token: crate::poc::credit::SecretText,
+}
+#[derive(Deserialize)]
+struct Enrolled {
+    spending_token: crate::poc::credit::SecretText,
+    recovery_credential: crate::poc::credit::SecretText,
+    tenant_id: String,
+}
+#[derive(Deserialize)]
+struct Restored {
+    spending_token: crate::poc::credit::SecretText,
+    credential_generation: u64,
+}
+
+fn secret_reply<T: serde::de::DeserializeOwned>(reply: &provisiond::WireReply) -> Option<T> {
+    if reply.status != 200 || reply.body.len() > 16 * 1024 {
+        return None;
+    }
+    crate::store::check_unique_json(&reply.body)?;
+    serde_json::from_slice(&reply.body).ok()
+}
+
+fn safe_view<S: Storage>(store: &Store<S>, value: &Value) -> bool {
+    // Recovery and admission are not journaled, so also reject their wire prefixes
+    // in any value the provider tries to return through an ordinary view.
+    !value.to_string().contains("pvd_") && crate::poc::inference::safe(store, value, &[])
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+impl<S: Storage> Store<S> {
+    /// Pending enrolments cannot read the catalogue. This separate press activates a balance.
+    pub(crate) async fn provisiond_activate(
+        &mut self,
+        api: &mut impl provisiond::Transport,
+        origin: &str,
+        amount: u64,
+        another_deposit: bool,
+        now_ms: u64,
+    ) -> Result<Value, String> {
+        if let Some(view) = self
+            .deposit_progress(api, origin, another_deposit, false, now_ms)
+            .await?
+        {
+            return Ok(view);
+        }
+        let balance = self.provisiond_read(api, origin, Read::Balance).await?;
+        let Some(minimum) = provisiond::number(&balance["activation_minimum_sats"]) else {
+            return Ok(balance);
+        };
+        if provisiond::number(&json!(amount)).is_none_or(|n| n == 0 || n < minimum) {
+            return Ok(balance);
+        }
+        self.submit_deposit(api, origin, amount, now_ms).await
     }
 }

@@ -556,7 +556,7 @@ pub struct Create {
     pub started: u64,
 }
 
-fn new_order_id() -> Result<String, String> {
+pub(super) fn new_order_id() -> Result<String, String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| REFUSED)?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -3015,9 +3015,7 @@ impl<S: Storage> Store<S> {
                 }
                 detail
             };
-            let balance_order = named_vm(&p) == Some(&vm_id)
-                && p.vendor.balance_evidence(&evidence).as_ref() == Some(&vm_id);
-            if !balance_order && !self.empty_spare_history(api, &vm_id).await {
+            if !p.vendor.uses_balance() && !self.empty_spare_history(api, &vm_id).await {
                 result.failing.push(vm_id);
             } else if recorded_spare {
                 result.ignored.push(vm_id);
@@ -3497,10 +3495,7 @@ impl<S: Storage> Store<S> {
             p = self.procurement.clone().ok_or(REFUSED)?;
         } else if p.payment.is_none()
             && p.invoice.is_none()
-            && p.vm
-                .as_ref()
-                .and_then(|vm| p.vendor.balance_evidence(vm))
-                .is_none()
+            && !p.vendor.uses_balance()
             && self.check_attached_spares(api).await?
         {
             return Err("The provider created additional unpaid machines. Review the notice before continuing with the chosen machine.".into());
@@ -3508,15 +3503,7 @@ impl<S: Storage> Store<S> {
         if p.balance_funding.is_some() {
             return self.procurement_readiness(api, false).await;
         }
-        let funding = match p.vm.as_ref().and_then(|vm| p.vendor.balance_evidence(vm)) {
-            Some(machine) => {
-                protocol::FundingStatus::Confirmed(protocol::FundingEvidence::Balance {
-                    machine,
-                    observed_at: api.now(),
-                })
-            }
-            None => self.lnvps_initial_funding(api, p, issue_invoice).await?,
-        };
+        let funding = self.initial_funding(api, p, issue_invoice).await?;
         let record = match funding {
             protocol::FundingStatus::Pending => return Ok(()),
             protocol::FundingStatus::Confirmed(protocol::FundingEvidence::Invoice {

@@ -124,8 +124,17 @@ pub(crate) fn synthetic_lightning_invoice(
     hrp_amount: &str,
     expiry: Option<u64>,
 ) -> String {
+    synthetic_invoice_on("lnbc", hash_byte, hrp_amount, expiry)
+}
+
+pub(crate) fn synthetic_invoice_on(
+    network: &str,
+    hash_byte: u8,
+    hrp_amount: &str,
+    expiry: Option<u64>,
+) -> String {
     const ALPHABET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-    let prefix = format!("lnbc{hrp_amount}");
+    let prefix = format!("{network}{hrp_amount}");
     let created = timestamp("2026-11-06T14:00:00Z").unwrap();
     let mut words: Vec<u8> = (0..7)
         .rev()

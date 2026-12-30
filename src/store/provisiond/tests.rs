@@ -1,0 +1,787 @@
+use super::*;
+use crate::poc::provisioning::provisiond::{Transport, WireReply};
+use std::collections::VecDeque;
+
+const ORIGIN: &str = "https://provider.example.invalid";
+const TENANT: &str = "00000000-0000-4000-8000-000000000001";
+
+struct Fixed;
+impl Kdf for Fixed {
+    async fn derive(&self, _: LocalPassphrase, _: &Salt) -> Result<WrappingKey, String> {
+        Ok(WrappingKey([9; 32]))
+    }
+}
+
+fn pass() -> LocalPassphrase {
+    LocalPassphrase::new(b"provisiond test vault".to_vec())
+}
+
+fn ready() -> Store<MemoryStorage> {
+    let mut store = block_on(create(MemoryStorage::default(), &Fixed, pass())).unwrap();
+    block_on(store.seed_backup(allocation::Completion::Skipped)).unwrap();
+    store
+}
+
+fn reopen(store: &Store<MemoryStorage>) -> Store<MemoryStorage> {
+    block_on(unlock(
+        MemoryStorage::with_files(store.storage.files()),
+        &Fixed,
+        pass(),
+    ))
+    .unwrap()
+}
+
+#[derive(Default)]
+struct Script {
+    replies: VecDeque<Option<WireReply>>,
+    requests: Vec<(String, Option<String>, Option<String>)>,
+    inspect: Option<MemoryStorage>,
+    operation_status: Option<&'static str>,
+}
+
+impl Script {
+    fn reply(&mut self, status: u16, value: Value) {
+        self.replies.push_back(Some(WireReply {
+            status,
+            retry_after: None,
+            body: Zeroizing::new(value.to_string().into_bytes()),
+        }));
+    }
+}
+
+impl Transport for Script {
+    async fn exchange(
+        &mut self,
+        origin: &str,
+        path: &str,
+        body: Option<&str>,
+        _: Option<&str>,
+        key: Option<&str>,
+    ) -> Option<WireReply> {
+        assert_eq!(origin, ORIGIN);
+        if let Some(storage) = &self.inspect
+            && let Some(key) = key
+        {
+            let opened = unlock(MemoryStorage::with_files(storage.files()), &Fixed, pass())
+                .await
+                .unwrap();
+            if path == "/v1/recovery/revoke" {
+                assert_eq!(opened.provisiond_mints[origin].key, key);
+                assert_eq!(body, Some("{}"));
+            } else {
+                let attempt = opened
+                    .provisiond_attempts
+                    .get(key)
+                    .expect("send must have a durable intent");
+                let expected = ProvisiondIntent::new(
+                    key,
+                    ORIGIN,
+                    TENANT,
+                    attempt.intent.mutation,
+                    path,
+                    body.unwrap().as_bytes(),
+                )
+                .unwrap();
+                assert!(
+                    attempt.intent == expected,
+                    "send must match the durable request digest"
+                );
+            }
+        }
+        self.requests
+            .push((path.into(), body.map(str::to_owned), key.map(str::to_owned)));
+        if path == "/v1/machines"
+            && let Some(status) = self.operation_status.take()
+        {
+            self.reply(202, operation(key.unwrap(), status));
+        }
+        self.replies.pop_front().expect("unexpected provider call")
+    }
+}
+
+#[test]
+fn provisiond_enrollment_keeps_only_confirmed_spending_custody() {
+    let mut store = ready();
+    let files = store.storage.files();
+    let mut api = Script::default();
+    let spending = format!("pvd_s_{}", "a".repeat(64));
+    let recovery = format!("pvd_r_{}", "b".repeat(64));
+    api.reply(200, json!({"admission_token":"pvd_a_fixture"}));
+    api.reply(
+        200,
+        json!({"tenant_id":TENANT,"spending_token":spending,"recovery_credential":recovery}),
+    );
+    let mut pending = block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation")).unwrap();
+    assert_eq!(store.storage.files(), files);
+    assert!(reopen(&store).balance_account(ORIGIN).is_none());
+    assert_eq!(
+        api.requests
+            .iter()
+            .map(|r| r.0.as_str())
+            .collect::<Vec<_>>(),
+        ["/v1/enrol/token", "/v1/enrol"]
+    );
+    assert!(
+        pending
+            .show_recovery()
+            .is_some_and(|value| value.as_str() == recovery)
+    );
+    assert!(pending.show_recovery().is_none());
+
+    let stale = pending.id().to_owned();
+    api.reply(200, json!({"admission_token":"pvd_a_fixture"}));
+    api.reply(
+        200,
+        json!({"tenant_id":TENANT,"spending_token":spending,"recovery_credential":recovery}),
+    );
+    let mut successor = block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation")).unwrap();
+    successor.show_recovery().unwrap();
+    let mut pending_slot = Some(successor);
+    assert!(Enrollment::take_confirmed(&mut pending_slot, ORIGIN, &stale).is_err());
+    assert!(pending_slot.is_some());
+    let current_id = pending_slot.as_ref().unwrap().id().to_owned();
+    let pending = Enrollment::take_confirmed(&mut pending_slot, ORIGIN, &current_id).unwrap();
+    let before_confirmation = reopen(&store);
+    block_on(store.provisiond_confirm(pending)).unwrap();
+    let opened = reopen(&store);
+    assert!(
+        opened
+            .balance_account(ORIGIN)
+            .is_some_and(|a| a.spending_token.text() == spending)
+    );
+    let (_, plaintext) = before_confirmation
+        .open_record(
+            before_confirmation.next,
+            &opened.storage.files()[&before_confirmation.next.to_string()],
+        )
+        .unwrap();
+    assert!(
+        !plaintext
+            .windows(recovery.len())
+            .any(|bytes| bytes == recovery.as_bytes())
+    );
+    assert_ne!(
+        opened.protect_output(&json!(spending)).unwrap(),
+        json!(spending)
+    );
+}
+
+use super::journey::{Approval, Introduction};
+const MACHINE: &str = "00000000-0000-4000-8000-000000000002";
+const OP: &str = "00000000-0000-4000-8000-000000000003";
+const DEPOSIT: &str = "00000000-0000-4000-8000-000000000004";
+
+struct IntroductionStub;
+impl Introduction<MemoryStorage> for IntroductionStub {
+    async fn boot_data(
+        &mut self,
+        _: &mut Store<MemoryStorage>,
+        _: &str,
+    ) -> Result<Zeroizing<String>, String> {
+        Ok(Zeroizing::new("#cloud-config\n{}".into()))
+    }
+}
+
+fn offer() -> Value {
+    json!({"provider_account":"lab","id":"fixture","name":"Fixture",
+        "image":"fixture-system","architecture":"x86_64","regions":["reg"],"currency":null,
+        "recurring_price":{"amount_sats":310,"period":"hour"},"setup_fee_sats":0,
+        "first_unit_sats":310,"min_runway_seconds":60,"billing_unit_seconds":3600,
+        "traffic_bound":{"limit_bytes":1000},"sold_out":false})
+}
+
+fn approve(store: &mut Store<MemoryStorage>, api: &mut Script, machine: &str) {
+    api.reply(200, json!({"offers":[offer()]}));
+    block_on(store.provisiond_approve(
+        api,
+        ORIGIN,
+        Approval {
+            offer: offer(),
+            machine: machine.into(),
+            relay: "wss://relay.example.invalid/".into(),
+            user: "root".into(),
+            region: "reg".into(),
+            runway_seconds: 120,
+            max_commitment_sats: 800,
+            acknowledge_purchase: true,
+            approve_maintained_access: true,
+        },
+    ))
+    .unwrap();
+}
+
+fn account(store: &mut Store<MemoryStorage>) {
+    let token = format!("pvd_s_{}", "a".repeat(64));
+    block_on(store.save_balance_account(BalanceAccount {
+        origin: ORIGIN.into(),
+        scope: TENANT.into(),
+        tenant: Some(TENANT.into()),
+        generation: 0,
+        recovery_binding: recovery_binding(&format!("pvd_r_{}", "b".repeat(64))),
+        recovery_saved: true,
+        spending_token: provisiond::SpendingToken::parse(&token).unwrap(),
+    }))
+    .unwrap();
+}
+
+fn balance(api: &mut Script, amount: u64) {
+    api.reply(
+        200,
+        json!({"available_sats":amount,"balance_sats":amount,"committed_sats":0}),
+    );
+}
+
+fn deposit() -> Value {
+    deposit_amount(800)
+}
+
+fn deposit_amount(amount: u64) -> Value {
+    let invoice = crate::poc::provisioning::tests::synthetic_invoice_on(
+        "lnbcrt",
+        1,
+        &format!("{}n", amount * 10),
+        Some(3600),
+    );
+    json!({"id":DEPOSIT,"requested_sats":amount,"activation_minimum_sats":100,
+        "expires_at":"2027-01-01T00:00:00Z","onchain":null,"test_only":true,
+        "lightning":{"invoice":invoice,"floor_sats":100,"enforced":true}})
+}
+
+fn operation(key: &str, status: &str) -> Value {
+    json!({"id":OP,"kind":"create_machine","tenant":TENANT,"idempotency_key":key,"status":status,
+        "terminal":matches!(status,"succeeded"|"failed"),"committed_sats":700,"provider_account":"lab",
+        "machine_id":(status != "failed").then_some(MACHINE),"result":{"machine_id":MACHINE},
+        "error":if status == "failed" { json!({"kind":"invalid_request","details":{"sold_out":true}}) } else { Value::Null }})
+}
+
+#[test]
+fn provisiond_purchase_replaces_a_lost_deposit_after_reload_and_keeps_its_late_answer() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, another| {
+        api.inspect = Some(store.storage.clone());
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, another, 1000))
+            .unwrap()
+    };
+    balance(&mut api, 0);
+    api.replies.push_back(None);
+    assert_eq!(advance(&mut store, &mut api, false)["unknown"], true);
+    let first_deposit = api.requests.last().unwrap().clone();
+    assert!(
+        reopen(&store)
+            .provisiond_attempts
+            .contains_key(first_deposit.2.as_ref().unwrap())
+    );
+
+    let mut store = reopen(&store);
+    balance(&mut api, 200);
+    let mut replacement = deposit_amount(600);
+    replacement["id"] = json!("00000000-0000-4000-8000-000000000008");
+    api.reply(200, replacement.clone());
+    let second = advance(&mut store, &mut api, true);
+    assert_eq!(second["phase"], "funding");
+    assert!(second["deposit"]["lightning"]["invoice"].is_string());
+    assert_ne!(api.requests.last().unwrap().2, first_deposit.2);
+
+    let earlier_key = first_deposit.2.unwrap();
+    api.reply(200, deposit());
+    let late = api.replies.pop_front().unwrap().unwrap();
+    assert_eq!(
+        block_on(store.provisiond_deposit_answer(ORIGIN, &earlier_key, late, 1001)).unwrap(),
+        json!({"superseded":true})
+    );
+    let reopened = reopen(&store);
+    let recorded = reopened.provisiond_attempts[&earlier_key]
+        .accepted
+        .as_ref()
+        .unwrap();
+    assert_eq!(recorded["id"], DEPOSIT);
+    assert!(recorded["lightning"]["invoice"].is_null());
+
+    let mut open = replacement.clone();
+    open["expired"] = json!(false);
+    open["credited_sats"] = json!(0);
+    balance(&mut api, 200);
+    api.reply(200, open);
+    let before = api.requests.len();
+    assert_eq!(advance(&mut store, &mut api, true)["phase"], "funding");
+    assert!(
+        api.requests[before..]
+            .iter()
+            .all(|request| request.2.is_none())
+    );
+
+    let mut expired = replacement;
+    expired["expired"] = json!(true);
+    expired["credited_sats"] = json!(0);
+    balance(&mut api, 0);
+    api.reply(200, expired.clone());
+    assert_eq!(
+        advance(&mut store, &mut api, false)["deposit"]["expired"],
+        true
+    );
+    expired["credited_sats"] = json!(600);
+    balance(&mut api, 800);
+    api.reply(200, expired);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.replies.push_back(None);
+    assert_eq!(advance(&mut store, &mut api, false)["unknown"], true);
+    let first_create = api.requests.last().unwrap().clone();
+    let key = first_create.2.as_deref().unwrap();
+    let mut store = reopen(&store);
+    assert!(store.provisiond_attempts.contains_key(key));
+    api.reply(200, json!({"operations":[],"next_cursor":null}));
+    api.reply(200, json!({"machines":[],"next_cursor":null}));
+    assert_eq!(advance(&mut store, &mut api, false)["unknown"], true);
+    assert_eq!(api.requests.last().unwrap().0, "/v1/machines");
+    assert!(api.requests.last().unwrap().1.is_none());
+    api.reply(
+        200,
+        json!({"operations":[operation(key, "queued")],"next_cursor":null}),
+    );
+    api.reply(200, operation(key, "succeeded"));
+    api.reply(
+        200,
+        json!({"id":MACHINE,"state":"running","public_ips":["192.0.2.8"],
+        "provider_account":"lab","region":"reg","committed_sats":700,"runway_until":null,
+        "grace":null,"traffic":null,"end_reason":null}),
+    );
+    let endpoint = advance(&mut store, &mut api, false)["endpoint"].clone();
+    assert_eq!(endpoint["host"], "192.0.2.8");
+    assert_eq!(endpoint["pin"], "");
+    assert_eq!(
+        advance(&mut reopen(&store), &mut api, false)["endpoint"],
+        endpoint
+    );
+    assert_eq!(
+        api.requests
+            .iter()
+            .filter(|r| r.2.as_deref() == Some(key))
+            .count(),
+        1
+    );
+
+    let mut store = reopen(&store);
+    block_on(store.prepare_host_certificate("machine-a")).unwrap();
+    let target: crate::poc::targets::TargetRecord = serde_json::from_value(endpoint).unwrap();
+    let mut sibling = target.clone();
+    sibling.host = "192.0.2.9".into();
+    assert!(block_on(store.bind_first_contact(&sibling)).is_err());
+    assert!(block_on(store.bind_first_contact(&target)).is_ok());
+}
+
+#[test]
+fn provisiond_sold_out_retries_a_refusal_and_reapproves_an_accepted_failure() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, retry| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, retry, false, 1000))
+            .unwrap()
+    };
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.reply(400,json!({"error":{"kind":"invalid_request","message":"sold out","retryable":true,"details":{"sold_out":true}}}));
+    assert_eq!(
+        advance(&mut store, &mut api, false)["refused"]["reason"],
+        "sold_out"
+    );
+    let first = api.requests.last().unwrap().clone();
+    let key = first.2.as_deref().unwrap();
+    let count = api.requests.len();
+    assert_eq!(
+        advance(&mut store, &mut api, false)["refused"]["reason"],
+        "sold_out"
+    );
+    assert_eq!(api.requests.len(), count);
+    api.reply(202, operation(key, "queued"));
+    assert_eq!(advance(&mut store, &mut api, true)["accepted"]["id"], OP);
+    assert_eq!(api.requests.last(), Some(&first));
+
+    api.reply(200, operation(key, "failed"));
+    assert_eq!(
+        advance(&mut store, &mut api, true)["operation"]["failure"],
+        "sold_out"
+    );
+    approve(&mut store, &mut api, "machine-b");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[offer()]}));
+    api.replies.push_back(None);
+    advance(&mut store, &mut api, false);
+    assert_ne!(api.requests.last().unwrap().2.as_deref(), Some(key));
+}
+
+#[test]
+fn provisiond_restore_refuses_a_different_recovery_credential_before_sending() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    let wrong = format!("pvd_r_{}", "c".repeat(64));
+    assert!(block_on(store.provisiond_restore(&mut api, ORIGIN, &wrong)).is_err());
+    assert!(api.requests.is_empty());
+    let correct = format!("pvd_r_{}", "b".repeat(64));
+    let replacement = format!("pvd_s_{}", "c".repeat(64));
+    api.reply(
+        200,
+        json!({"spending_token":replacement,"credential_generation":1}),
+    );
+    block_on(store.provisiond_restore(&mut api, ORIGIN, &correct)).unwrap();
+    assert!(
+        reopen(&store)
+            .balance_account(ORIGIN)
+            .is_some_and(|a| a.spending_token.text() == replacement)
+    );
+}
+
+#[test]
+fn provisiond_refusal_is_tied_to_the_transmission() {
+    let mut store = ready();
+    let key = "00000000-0000-4000-8000-000000000005";
+    let intent = ProvisiondIntent::new(
+        key,
+        ORIGIN,
+        TENANT,
+        provisiond::Mutation::Create,
+        "/v1/machines",
+        b"{}",
+    )
+    .unwrap();
+    let reply = br#"{"error":{"kind":"invalid_request","message":"","retryable":true,"details":{"sold_out":true}}}"#;
+    let first = block_on(store.journal_provisiond_send(intent.clone())).unwrap();
+    let second = block_on(store.journal_provisiond_send(intent.clone())).unwrap();
+    assert_eq!((first, second), (1, 2));
+    let files = store.storage.files();
+    assert!(
+        block_on(store.journal_provisiond_refusal(&intent, first, 400, None, reply, 1))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.storage.files(), files);
+    block_on(store.journal_provisiond_refusal(&intent, second, 400, None, reply, 2)).unwrap();
+    assert_eq!(
+        store.provisiond_attempts[key]
+            .refusal
+            .unwrap()
+            .observed_at_ms,
+        2
+    );
+    assert!(store.provisiond_refusal(&intent).is_none());
+}
+
+#[test]
+fn provisiond_credential_mint_repeats_after_reload_and_waits_for_a_new_press() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    let recovery = format!("pvd_r_{}", "b".repeat(64));
+    let restore = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        api.inspect = Some(store.storage.clone());
+        block_on(store.provisiond_restore(api, ORIGIN, &recovery))
+    };
+    api.replies.push_back(None);
+    assert!(restore(&mut store, &mut api).is_err());
+    let mut store = reopen(&store);
+    assert!(store.spending_account(ORIGIN).is_err());
+    api.reply(
+        409,
+        json!({"error":{"kind":"conflict","details":{"reason":"credential_already_replaced"}}}),
+    );
+    assert!(restore(&mut store, &mut api).is_err());
+    assert_eq!(api.requests.len(), 2);
+    assert_eq!(api.requests[0], api.requests[1]);
+
+    let mut store = reopen(&store);
+    assert!(store.spending_account(ORIGIN).is_err());
+    api.reply(
+        200,
+        json!({"spending_token":format!("pvd_s_{}", "c".repeat(64)),"credential_generation":1}),
+    );
+    restore(&mut store, &mut api).unwrap();
+    assert_ne!(api.requests[1].2, api.requests[2].2);
+    assert!(reopen(&store).spending_account(ORIGIN).is_ok());
+}
+
+#[test]
+fn provisiond_deposit_mint_waits_and_a_lost_extension_never_repeats() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script, now_ms| {
+        block_on(store.provisiond_activate(api, ORIGIN, 800, true, now_ms)).unwrap()
+    };
+    api.reply(
+        403,
+        json!({"error":{"kind":"not_activated","details":{"activation_minimum_sats":100}}}),
+    );
+    api.reply(
+        429,
+        json!({"error":{"kind":"rate_limited","message":"","retryable":true,
+        "details":{"reason":"deposit_mint_in_progress","retry_after_ms":1000}}}),
+    );
+    assert_eq!(
+        advance(&mut store, &mut api, 1000),
+        json!({"unknown":true,"retry_at_ms":2000})
+    );
+    let first = api.requests.last().unwrap().2.clone().unwrap();
+    let mut store = reopen(&store);
+    assert!(store.provisiond_attempts[&first].refusal.is_none());
+    assert_eq!(advance(&mut store, &mut api, 1999)["retry_at_ms"], 2000);
+    assert_eq!(api.requests.len(), 2);
+    api.reply(
+        403,
+        json!({"error":{"kind":"not_activated","details":{"activation_minimum_sats":100}}}),
+    );
+    api.reply(200, deposit());
+    assert_eq!(
+        advance(&mut store, &mut api, 2000)["deposit"]["id"],
+        DEPOSIT
+    );
+    assert_ne!(
+        api.requests.last().unwrap().2.as_deref(),
+        Some(first.as_str())
+    );
+
+    let mut expired = deposit();
+    expired["expired"] = json!(true);
+    expired["credited_sats"] = json!(0);
+    api.reply(200, expired.clone());
+    assert_eq!(
+        block_on(store.provisiond_activate(&mut api, ORIGIN, 600, false, 2001)).unwrap()["deposit"]
+            ["expired"],
+        true
+    );
+    api.reply(200, expired);
+    api.reply(
+        403,
+        json!({"error":{"kind":"not_activated","details":{"activation_minimum_sats":100}}}),
+    );
+    api.reply(200, deposit_amount(600));
+    assert_eq!(
+        block_on(store.provisiond_activate(&mut api, ORIGIN, 600, true, 2002)).unwrap()["deposit"]
+            ["requested_sats"],
+        600
+    );
+
+    let extend = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_write(
+            api,
+            Write {
+                origin: ORIGIN,
+                key: DEPOSIT,
+                path: &format!("/v1/machines/{MACHINE}/actions/extend-runway"),
+                mutation: provisiond::Mutation::Extend,
+                body: r#"{"additional_seconds":120,"max_commitment_sats":800}"#,
+                machine: Some(MACHINE),
+                cap: Some(800),
+                now_ms: 2000,
+            },
+        ))
+        .unwrap()
+    };
+    api.replies.push_back(None);
+    assert_eq!(extend(&mut store, &mut api)["unknown"], true);
+    assert_eq!(extend(&mut reopen(&store), &mut api)["unknown"], true);
+    assert_eq!(api.requests.len(), 9);
+}
+
+#[test]
+fn provisiond_reopened_balance_needs_saved_recovery_confirmation_before_deposit() {
+    let mut store = ready();
+    let mut api = Script::default();
+    api.reply(
+        200,
+        json!({"spending_token":format!("pvd_s_{}", "c".repeat(64)),"credential_generation":1}),
+    );
+    block_on(store.provisiond_restore(&mut api, ORIGIN, &format!("pvd_r_{}", "b".repeat(64))))
+        .unwrap();
+    let mut store = reopen(&store);
+    let write = Write {
+        origin: ORIGIN,
+        key: DEPOSIT,
+        path: "/v1/deposits",
+        mutation: provisiond::Mutation::Deposit,
+        body: r#"{"amount_sats":800}"#,
+        machine: None,
+        cap: Some(800),
+        now_ms: 1000,
+    };
+    assert!(block_on(store.provisiond_write(&mut api, write)).is_err());
+    assert_eq!(api.requests.len(), 1);
+    block_on(store.provisiond_confirm_restored(ORIGIN)).unwrap();
+    assert!(
+        reopen(&store)
+            .spending_account(ORIGIN)
+            .unwrap()
+            .recovery_saved
+    );
+}
+
+#[test]
+fn provisiond_recovery_binding_refuses_cross_origin_use() {
+    let mut store = ready();
+    account(&mut store);
+    let files = store.storage.files();
+    let mut api = Script::default();
+    let recovery = format!("pvd_r_{}", "b".repeat(64));
+    assert!(
+        block_on(store.provisiond_restore(&mut api, "https://other.example.invalid", &recovery,))
+            .is_err()
+    );
+    assert!(api.requests.is_empty());
+    assert_eq!(store.storage.files(), files);
+
+    let mut store = ready();
+    api.replies.push_back(None);
+    assert!(block_on(store.provisiond_restore(&mut api, ORIGIN, &recovery)).is_err());
+    let mut store = reopen(&store);
+    let files = store.storage.files();
+    assert!(
+        block_on(store.provisiond_restore(&mut api, "https://other.example.invalid", &recovery,))
+            .is_err()
+    );
+    assert_eq!(api.requests.len(), 1);
+    assert_eq!(store.storage.files(), files);
+}
+
+#[test]
+fn provisiond_lost_deposit_needs_a_new_explicit_press() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+        block_on(store.provisiond_advance(api, &mut IntroductionStub, ORIGIN, false, false, 1000))
+            .unwrap()
+    };
+    balance(&mut api, 0);
+    api.replies.push_back(None);
+    assert_eq!(advance(&mut store, &mut api)["unknown"], true);
+    let mut store = reopen(&store);
+    balance(&mut api, 200);
+    api.reply(200, deposit());
+    let requests = api.requests.len();
+    assert_eq!(advance(&mut store, &mut api)["unknown"], true);
+    assert_eq!(api.requests.len(), requests + 1);
+    assert_eq!(api.requests.last().unwrap().0, "/v1/balance");
+}
+
+#[test]
+fn provisiond_an_unsent_plan_can_be_reapproved_with_the_same_name() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let original = block_on(store.prepare_host_certificate("machine-a")).unwrap();
+    approve(&mut store, &mut api, "machine-a");
+    let mut store = reopen(&store);
+    assert!(store.resume_host_certificate("machine-a").is_err());
+    assert!(*block_on(store.prepare_host_certificate("machine-a")).unwrap() != *original);
+}
+
+#[test]
+fn provisiond_checks_offer_terms_before_first_create() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    approve(&mut store, &mut api, "machine-a");
+    let mut changed = offer();
+    changed["currency"] = json!("USD");
+    balance(&mut api, 800);
+    api.reply(200, json!({"offers":[changed]}));
+    let view = block_on(store.provisiond_advance(
+        &mut api,
+        &mut IntroductionStub,
+        ORIGIN,
+        false,
+        false,
+        1000,
+    ))
+    .unwrap();
+    assert_eq!(view["phase"], "terms_changed");
+    assert_eq!(view["offer"], changed);
+    assert!(
+        !api.requests
+            .iter()
+            .any(|request| request.0 == "/v1/machines")
+    );
+}
+
+#[test]
+fn provisiond_payment_view_accepts_only_the_disclosed_invoice_network() {
+    for (test_only, network, payable) in [
+        (true, "lnbcrt", true),
+        (true, "lntbs", true),
+        (false, "lnbc", true),
+        (false, "lntbs", false),
+        (false, "lnbcrt", false),
+        (true, "lnbc", false),
+    ] {
+        let invoice =
+            crate::poc::provisioning::tests::synthetic_invoice_on(network, 1, "8u", Some(3600));
+        let mut deposit = deposit();
+        deposit["lightning"]["invoice"] = json!(invoice);
+        deposit["test_only"] = json!(test_only);
+        assert_eq!(
+            super::journey::payment_view(deposit)["deposit"]["lightning"]["invoice"].is_string(),
+            payable
+        );
+    }
+}
+
+#[test]
+fn provisiond_recovers_a_create_by_unique_mark_after_operation_expiry() {
+    for accepted in [false, true] {
+        let mut store = ready();
+        account(&mut store);
+        let mut api = Script::default();
+        approve(&mut store, &mut api, "machine_with_underscore");
+        let advance = |store: &mut Store<MemoryStorage>, api: &mut Script| {
+            block_on(store.provisiond_advance(
+                api,
+                &mut IntroductionStub,
+                ORIGIN,
+                false,
+                false,
+                1000,
+            ))
+            .unwrap()
+        };
+        balance(&mut api, 800);
+        api.reply(200, json!({"offers":[offer()]}));
+        if accepted {
+            // Script the accepted reply once the generated key is known.
+            api.operation_status = Some("queued");
+        } else {
+            api.replies.push_back(None);
+        }
+        advance(&mut store, &mut api);
+        let (_, body, key) = api.requests.last().unwrap().clone();
+        let body: Value = serde_json::from_str(body.as_deref().unwrap()).unwrap();
+        let host = body["hostname"].as_str().unwrap();
+        let suffix = &key.unwrap().replace('-', "")[..12];
+        assert_eq!(host, format!("machine-with-underscore-{suffix}"));
+        let machine = json!({"id":MACHINE,"name":format!("{host}-aabbccdd"),"state":"running",
+            "public_ips":["192.0.2.8"],"provider_account":"lab","region":"reg","committed_sats":700});
+        let mut store = reopen(&store);
+        if accepted {
+            api.reply(410, json!({"error":{"kind":"gone"}}));
+        } else {
+            api.reply(200, json!({"operations":[], "next_cursor":"page.two"}));
+            api.reply(200, json!({"operations":[], "next_cursor":null}));
+        }
+        api.reply(200, json!({"machines":[], "next_cursor":"page.two"}));
+        api.reply(200, json!({"machines":[machine], "next_cursor":null}));
+        assert_eq!(
+            advance(&mut store, &mut api)["endpoint"]["host"],
+            "192.0.2.8"
+        );
+        assert_eq!(api.requests.iter().filter(|r| r.1.is_some()).count(), 1);
+        assert_eq!(
+            api.requests.last().unwrap().0,
+            "/v1/machines?cursor=page.two"
+        );
+    }
+}

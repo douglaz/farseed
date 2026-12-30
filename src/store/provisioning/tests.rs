@@ -8084,8 +8084,14 @@ fn provisioning_accounts_and_purchases_coexist_in_either_provider_order() {
             consent.machine = machine.into();
             block_on(store.procurement_approve(&mut api, consent)).unwrap();
             if provider == first {
-                assert!(issue_invoice(&mut store, &mut api).is_err());
-                api.payments[0]["is_paid"] = json!(true);
+                if provider.is_lnvps() {
+                    assert!(issue_invoice(&mut store, &mut api).is_err());
+                    api.payments[0]["is_paid"] = json!(true);
+                } else {
+                    let mut status = fixtures::vm(&api.current_selection, 11)["status"].clone();
+                    status["balance_receipt"] = json!(true);
+                    api.vm_change = Some(("/status".into(), status));
+                }
                 block_on(store.procurement_resume(&mut api, false)).unwrap();
             }
         }
@@ -8216,13 +8222,21 @@ fn balance_funded_purchase_reaches_readiness_without_an_invoice() {
     api.vendor = Vendor::Fixture;
     api.account = account.public();
     let mut status = fixtures::vm(&api.current_selection, 11)["status"].clone();
-    status["balance_receipt"] = json!(true);
     status["state"] = json!("stopped");
     api.vm_change = Some(("/status".into(), status));
     approve(&mut store, &mut api);
 
     let _ = block_on(store.procurement_resume(&mut api, false));
+    assert!(!store.procurement_readiness_eligible());
+    assert!(store.procurement.as_ref().unwrap().billing.is_none());
+    assert!(
+        !api.calls
+            .iter()
+            .any(|call| call.contains("/payments") || call.contains("/renew"))
+    );
+    api.machines[0]["status"]["balance_receipt"] = json!(true);
     let mut store = reopen(&store);
+    let _ = block_on(store.procurement_resume(&mut api, false));
     assert!(store.procurement_readiness_eligible());
     let purchase = store.procurement.as_ref().unwrap();
     assert!(purchase.billing.is_none() && purchase.invoice.is_none() && purchase.payment.is_none());
@@ -8304,10 +8318,10 @@ fn provisiond_refusal_survives_reload_without_resolving_a_lost_answer() {
     let second = "00000000-0000-4000-8000-000000000003";
     let refused = intent(first, b"{}");
     let lost = intent(second, b"{}");
-    assert!(block_on(store.journal_provisiond_refusal(&refused, 400, None, reply, 1)).is_err());
+    assert!(block_on(store.journal_provisiond_refusal(&refused, 1, 400, None, reply, 1)).is_err());
     block_on(store.journal_provisiond_send(refused.clone())).unwrap();
     assert_eq!(
-        block_on(store.journal_provisiond_refusal(&refused, 400, None, reply, 1))
+        block_on(store.journal_provisiond_refusal(&refused, 1, 400, None, reply, 1))
             .unwrap()
             .unwrap()
             .reason,
@@ -8325,7 +8339,7 @@ fn provisiond_refusal_survives_reload_without_resolving_a_lost_answer() {
     );
     block_on(store.journal_provisiond_send(lost.clone())).unwrap();
     assert!(
-        block_on(store.journal_provisiond_refusal(&lost, 400, None, reply, 2))
+        block_on(store.journal_provisiond_refusal(&lost, 2, 400, None, reply, 2))
             .unwrap()
             .is_none()
     );

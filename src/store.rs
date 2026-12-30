@@ -136,6 +136,10 @@ pub(crate) mod credit;
 pub mod delivery;
 mod goals;
 mod journal;
+
+pub(crate) fn check_unique_json(bytes: &[u8]) -> Option<()> {
+    journal::check_unique_json(bytes)
+}
 #[cfg_attr(
     not(target_arch = "wasm32"),
     allow(
@@ -144,7 +148,11 @@ mod journal;
     )
 )]
 mod provider;
-mod provisiond;
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(dead_code, reason = "the provider uses the browser worker")
+)]
+pub(crate) mod provisiond;
 pub use provisiond::{ProvisiondIntent, ProvisiondRefusal};
 mod sessions;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -381,6 +389,10 @@ pub(crate) enum Event {
     PocRestoredTarget(poc_targets::Record),
     Procurement(provisioning::Record),
     Provisiond(provisiond::Record),
+    ProvisiondAccount(provisiond::BalanceAccount),
+    ProvisiondMint(provisiond::Mint),
+    ProvisiondRecoverySaved(String),
+    ProvisiondPurchase(provisiond::Journey),
     ProviderProtection(crate::poc::inference::EchoFingerprints),
     PocProviderAccount(crate::poc::provisioning::AccountRecord),
     PocCreditAccount(crate::poc::credit::AccountRecord),
@@ -583,6 +595,10 @@ pub struct Store<S> {
     /// The targets a restore brought back, by machine name.
     restored_targets: std::collections::BTreeSet<String>,
     procurement: Option<provisioning::Purchase>,
+    balance_accounts: Vec<provisiond::BalanceAccount>,
+    provisiond_mints: std::collections::BTreeMap<String, provisiond::Mint>,
+    provisiond_purchases: std::collections::BTreeMap<String, provisiond::Purchase>,
+    provisiond_latest_deposits: std::collections::BTreeMap<String, String>,
     provisiond_attempts: std::collections::BTreeMap<String, provisiond::Attempt>,
     procurement_recovery: provisioning::Recovery,
     procurement_email: provisioning::EmailState,
@@ -812,6 +828,10 @@ impl<S: Storage> Store<S> {
             paid_pass: Default::default(),
             restored_targets: Default::default(),
             procurement: None,
+            balance_accounts: Vec::new(),
+            provisiond_mints: Default::default(),
+            provisiond_purchases: Default::default(),
+            provisiond_latest_deposits: Default::default(),
             provisiond_attempts: Default::default(),
             procurement_recovery: Default::default(),
             procurement_email: Default::default(),
@@ -2150,6 +2170,9 @@ impl<S: Storage> Store<S> {
                 derived.push(CheckValue::Text(held.account.held_text()));
             }
         }
+        for account in &self.balance_accounts {
+            borrowed.push(account.spending_token.text().as_bytes());
+        }
         for email in &self.provider_emails {
             borrowed.push(email.as_bytes());
         }
@@ -2393,6 +2416,14 @@ impl<S: Storage> Store<S> {
                         .map_err(|e| format!("record {number}: {e}; replay stopped"))?;
                 }
                 (_, Event::Procurement(record)) => self.replay_procurement(number, record)?,
+                (_, Event::ProvisiondRecoverySaved(origin)) => {
+                    self.replay_provisiond_recovery_saved(origin)?
+                }
+                (_, Event::ProvisiondMint(mint)) => self.replay_provisiond_mint(mint)?,
+                (_, Event::ProvisiondAccount(account)) => self.replay_balance_account(account)?,
+                (_, Event::ProvisiondPurchase(change)) => {
+                    self.replay_provisiond_journey(number, change)?
+                }
                 (_, Event::Provisiond(record)) => self.replay_provisiond(record)?,
                 (_, Event::ProviderProtection(_)) => {}
                 (_, Event::DedicatedReinstall(record)) => {
@@ -2964,6 +2995,7 @@ impl<S: Storage> Store<S> {
                 | Event::OperatorKey { .. }
                 | Event::PocCreditAccount(_) => Value::Null,
                 Event::Procurement(provisioning::Record::EmailEntered { .. }) => Value::Null,
+                Event::ProvisiondAccount(account) => json!({"origin":account.origin}),
                 Event::PocProviderAccount(account) => {
                     json!({"origin":account.origin,"source":account.source})
                 }

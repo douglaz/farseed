@@ -35,8 +35,8 @@ const defaultsProblem = value => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Use a single JSON object.';
   const missing = defaultsFields.filter(field => !Object.hasOwn(value, field));
   if (missing.length) return `Add the required fields: ${missing.join(', ')}.`;
-  if (Object.keys(value).some(field => field !== 'relay_key' && !defaultsFields.includes(field))) {
-    return `Remove unrecognized fields. The supported fields are ${defaultsFields.join(', ')} and optional relay_key.`;
+  if (Object.keys(value).some(field => field !== 'relay_key' && field !== 'provisiond_origin' && !defaultsFields.includes(field))) {
+    return `Remove unrecognized fields. The supported fields are ${defaultsFields.join(', ')} and optional relay_key and provisiond_origin.`;
   }
   const ipv4 = host => host.split('.').length === 4 && host.split('.').every(p => /^(0|[1-9][0-9]{0,2})$/.test(p) && Number(p) <= 255);
   const dns = host => host.length > 0 && host.length <= 253 && host.split('.').every(p =>
@@ -69,6 +69,7 @@ const defaultsProblem = value => {
     try { return new URL(text).protocol === (kind === 'relay' ? 'wss:' : 'https:'); } catch { return false; }
   };
   if (!url(value.provider_origin, 'provider')) return 'provider_origin: enter the provider’s HTTPS origin without a path or credentials.';
+  if (Object.hasOwn(value, 'provisiond_origin') && !url(value.provisiond_origin, 'provider')) return 'provisiond_origin: enter an HTTPS origin without a path or credentials.';
   if (!url(value.relay_url, 'relay')) return 'relay_url: enter the public wss:// address, ending in a slash.';
   if (!url(value.chat_endpoint, 'chat')) return 'chat_endpoint: enter the full HTTPS chat completions URL without credentials, query or fragment.';
   if (typeof value.model !== 'string' || value.model.trim() !== value.model || !/^[A-Za-z0-9._/:\-]{1,128}$/.test(value.model)) {
@@ -126,7 +127,7 @@ const loadDefaults = async () => {
     defaultsFailed = false;
     const relayKey = validRelayKey(value.relay_key) ? value.relay_key : null;
     return {provider_origin: value.provider_origin, relay_key: relayKey, invalidRelayKey: Object.hasOwn(value, 'relay_key') && !relayKey,
-      fields: Object.fromEntries(defaultsFields.map(field => [field, value[field]]))};
+      fields: {...Object.fromEntries(defaultsFields.map(field => [field, value[field]])), provisiond_origin: value.provisiond_origin}};
   } catch {
     return refuse('The settings did not arrive. Check the connection and try again.', true);
   } finally { clearTimeout(timer); }
@@ -4962,7 +4963,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) dropR
 // What an approval covers. An image's download count and other statistics change without its terms:
 // the engine compares these fields too (`same_image`).
 const IMAGE_TERMS = ['id', 'distribution', 'flavour', 'version', 'release_date', 'cpu_arch', 'default_username', 'encrypted'];
-const selectionToken = ({origin, selection}) => JSON.stringify([origin, selection.offer, selection.resources ?? null, selection.charge,
+const selectionToken = (scope, selection) => JSON.stringify([scope.vendor, scope.origin, selection.offer, selection.resources ?? null, selection.charge,
   IMAGE_TERMS.map(field => selection.image?.[field] ?? null)]);
 const renderProvider = (store, enabled) => {
   const worker = snapshotWorker();
@@ -5040,7 +5041,7 @@ const renderProvider = (store, enabled) => {
   providerDisplayedSelection = purchase.selection ? structuredClone(purchase.selection) : null;
   const renewal = purchase.phase === 'terms_changed';
   const saved = store.provider_configuration?.paid_relay;
-  const reviewToken = purchase.selection ? selectionToken(purchase) : null;
+  const reviewToken = purchase.selection ? selectionToken(providerDisplayedScope, purchase.selection) : null;
   if (providerReviewToken !== reviewToken) {
     $('provider-approve-charge').checked = false;
     $('provider-approve-access').checked = false;
@@ -5167,7 +5168,7 @@ const renderProvider = (store, enabled) => {
     selection.append(summary);
     paragraph(selection, 'The provider may add tax and a processing fee. Its invoice shows the total before you pay.').className = 'hint';
     const details = detailFold(selection, 'Offer details', ['purchase-offer', purchase.machine ?? null]);
-    paragraph(details, `Provider origin: ${purchase.origin}`);
+    paragraph(details, `Provider origin: ${providerDisplayedScope.origin}`);
     paragraph(details, `The provider's name for this offer: ${selected.offer.name}`);
     rawDetails(details, selected, ['purchase', purchase.origin, purchase.account ?? null]);
   }

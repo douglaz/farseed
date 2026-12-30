@@ -363,6 +363,8 @@ impl<S: Storage> Store<S> {
         endpoint: &TargetRecord,
     ) -> Result<Contact, pins::Refused> {
         self.authority.ordinary().map_err(pins::Refused::Journal)?;
+        self.check_provisiond_endpoint(endpoint)
+            .map_err(pins::Refused::Journal)?;
         let machine = &endpoint.machine;
         let binding = self
             .certificate_binding(machine)
@@ -631,6 +633,7 @@ impl<S: Storage> Store<S> {
                 && target.machine == binding.machine
                 && target.pin.is_empty() =>
             {
+                self.check_provisiond_endpoint(target)?;
                 crate::poc::targets::certificate_endpoint(self, target)?;
                 endpoint = Some(Contact {
                     binding: binding.clone(),

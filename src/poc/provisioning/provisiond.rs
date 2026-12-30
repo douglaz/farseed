@@ -32,9 +32,10 @@ pub enum Refusal {
     CeilingExceeded {
         retry_after_ms: u64,
     },
-    DepositMintInProgress {
-        retry_after_ms: u64,
-    },
+    AccountUnavailable,
+    OfferUnavailable,
+    OrderingUnsupported,
+    ExtensionUnsupported,
     OpenDepositLimit,
 }
 
@@ -81,6 +82,31 @@ fn bounded(amount: u64) -> bool {
     amount <= SAFE_INTEGER
 }
 
+fn delay(retry_after: Option<&str>, details: &Details<'_>) -> Option<u64> {
+    retry_after
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|seconds| seconds.checked_mul(1000))
+        .filter(|ms| bounded(*ms) && *ms != 0)
+        .or_else(|| details.retry_after_ms.filter(|ms| bounded(*ms) && *ms != 0))
+}
+
+pub(crate) fn deposit_mint_delay(
+    status: u16,
+    retry_after: Option<&str>,
+    body: &[u8],
+) -> Option<u64> {
+    if status != 429 || body.len() > RESPONSE_LIMIT {
+        return None;
+    }
+    let error = serde_json::from_slice::<ErrorResponse<'_>>(body)
+        .ok()?
+        .error;
+    if error.kind != "rate_limited" || error.details.reason != Some("deposit_mint_in_progress") {
+        return None;
+    }
+    delay(retry_after, &error.details)
+}
+
 /// Returns a refusal only for a recognized customer response to this mutation.
 /// The reply's free text and unrecognized details never enter the result.
 pub fn read_refusal(
@@ -95,19 +121,16 @@ pub fn read_refusal(
     let WireError { kind, details, .. } = serde_json::from_slice::<ErrorResponse<'_>>(body)
         .ok()?
         .error;
-    let delay = || {
-        retry_after
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .and_then(|seconds| seconds.checked_mul(1000))
-            .filter(|ms| bounded(*ms) && *ms != 0)
-            .or_else(|| details.retry_after_ms.filter(|ms| bounded(*ms) && *ms != 0))
-    };
     let refusal = match (status, kind, details.reason) {
         (400, "invalid_request", _) if details.sold_out == Some(true) => Refusal::SoldOut,
         (400, "invalid_request", _) if details.required_sats.is_some() => Refusal::CapTooLow {
             required_sats: details.required_sats.filter(|&sats| bounded(sats))?,
         },
-        (400, "invalid_request", _) if details.field.is_some_and(|field| !field.is_empty()) => {
+        (400, "invalid_request", _)
+            if details.field.is_some_and(|field| {
+                !field.is_empty() && !(mutation == Mutation::Create && field == "/runway_seconds")
+            }) =>
+        {
             Refusal::InvalidRequest
         }
         (402, "insufficient_balance", _) => Refusal::InsufficientBalance {
@@ -116,16 +139,19 @@ pub fn read_refusal(
         },
         (403, "suspended", _) => Refusal::Suspended,
         (409, "conflict", Some("cancellation_committed")) => Refusal::CancellationCommitted,
+        (409, "conflict", Some("state")) if mutation == Mutation::Create => {
+            Refusal::AccountUnavailable
+        }
         (409, "conflict", Some("state")) => Refusal::MachineState,
+        (400, "invalid_request", Some("offer_not_sellable")) => Refusal::OfferUnavailable,
+        (501, "unsupported", _) if mutation == Mutation::Create => Refusal::OrderingUnsupported,
+        (501, "unsupported", _) if mutation == Mutation::Extend => Refusal::ExtensionUnsupported,
         (429, "rate_limited", None) => Refusal::RateLimited {
-            retry_after_ms: delay()?,
-        },
-        (429, "rate_limited", Some("deposit_mint_in_progress")) => Refusal::DepositMintInProgress {
-            retry_after_ms: delay()?,
+            retry_after_ms: delay(retry_after, &details)?,
         },
         (429, "rate_limited", Some("open_deposit_limit")) => Refusal::OpenDepositLimit,
         (429, "ceiling_exceeded", _) => Refusal::CeilingExceeded {
-            retry_after_ms: delay()?,
+            retry_after_ms: delay(retry_after, &details)?,
         },
         (503, "halted", _) => Refusal::Halted(match details.gate? {
             "solvency" => HaltGate::Solvency,
@@ -152,9 +178,10 @@ impl Refusal {
                 spending && required_sats != 0 && bounded(required_sats)
             }
             Self::CancellationCommitted | Self::MachineState => mutation == Mutation::Extend,
-            Self::DepositMintInProgress { retry_after_ms } => {
-                mutation == Mutation::Deposit && retry_after_ms != 0 && bounded(retry_after_ms)
+            Self::AccountUnavailable | Self::OfferUnavailable | Self::OrderingUnsupported => {
+                mutation == Mutation::Create
             }
+            Self::ExtensionUnsupported => mutation == Mutation::Extend,
             Self::OpenDepositLimit => mutation == Mutation::Deposit,
             Self::RateLimited { retry_after_ms } | Self::CeilingExceeded { retry_after_ms } => {
                 retry_after_ms != 0 && bounded(retry_after_ms)
@@ -162,6 +189,300 @@ impl Refusal {
             Self::InvalidRequest | Self::Suspended => true,
         }
     }
+}
+
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+pub(crate) fn safe_id(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+pub(crate) fn label(value: &str) -> bool {
+    !matches!(value, "." | "..")
+        && (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+fn token(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|tail| {
+        tail.len() == 64 && tail.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct SpendingToken(pub(crate) crate::poc::credit::SecretText);
+
+pub(crate) struct RecoveryToken(Zeroizing<String>);
+
+impl SpendingToken {
+    pub(crate) fn parse(input: &str) -> Option<Self> {
+        token(input, "pvd_s_")
+            .then(|| Self(crate::poc::credit::SecretText(Zeroizing::new(input.into()))))
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.0.0
+    }
+}
+
+impl RecoveryToken {
+    pub(crate) fn parse(input: &str) -> Option<Self> {
+        token(input, "pvd_r_").then(|| Self(Zeroizing::new(input.into())))
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+pub(crate) struct WireReply {
+    pub status: u16,
+    pub retry_after: Option<String>,
+    pub body: Zeroizing<Vec<u8>>,
+}
+
+#[allow(async_fn_in_trait)]
+pub(crate) trait Transport {
+    /// Exactly one exchange. Paths and methods are selected by the adapter.
+    async fn exchange(
+        &mut self,
+        origin: &str,
+        path: &str,
+        body: Option<&str>,
+        bearer: Option<&str>,
+        key: Option<&str>,
+    ) -> Option<WireReply>;
+}
+
+pub(crate) fn read_reply(body: &[u8]) -> Option<Value> {
+    if body.len() > RESPONSE_LIMIT {
+        return None;
+    }
+    crate::store::check_unique_json(body)?;
+    serde_json::from_slice(body).ok()
+}
+
+pub(crate) fn number(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|&value| bounded(value))
+}
+
+fn string(value: &Value, maximum: usize) -> Option<&str> {
+    value.as_str().filter(|text| {
+        !text.is_empty() && text.len() <= maximum && !text.chars().any(char::is_control)
+    })
+}
+
+pub(crate) fn id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| safe_id(value))
+}
+
+fn time(value: &Value) -> Option<&str> {
+    let value = value.as_str()?;
+    super::timestamp(value).ok()?;
+    Some(value)
+}
+
+fn optional<'a, T>(
+    value: &'a Value,
+    read: impl FnOnce(&'a Value) -> Option<T>,
+) -> Option<Option<T>> {
+    if value.is_null() {
+        Some(None)
+    } else {
+        read(value).map(Some)
+    }
+}
+
+pub(crate) fn deposit_view(value: &Value, expected: Option<&str>) -> Option<Value> {
+    let deposit = id(&value["id"])?;
+    if expected.is_some_and(|expected| deposit != expected) || value.get("onchain")? != &Value::Null
+    {
+        return None;
+    }
+    let ln = &value["lightning"];
+    let invoice = string(&ln["invoice"], 4096)?;
+    let requested = number(&value["requested_sats"])?;
+    let credited = if expected.is_some() {
+        number(&value["credited_sats"])?
+    } else {
+        0
+    };
+    Some(json!({
+        "id": deposit, "expires_at": time(&value["expires_at"])?,
+        "requested_sats": requested, "credited_sats": credited,
+        "activation_minimum_sats": number(&value["activation_minimum_sats"])?,
+        "expired": expected.is_some() && value["expired"].as_bool()?,
+        "gate": if value["gate"] == "solvency" { Some("solvency") } else { None },
+        "lightning": {"invoice": invoice, "floor_sats": number(&ln["floor_sats"])?,
+            "enforced": ln["enforced"].as_bool()?},
+        "onchain": null, "test_only": value["test_only"] == true
+            || value["disclosures"].as_array().is_some_and(|list| list.iter().any(|item| item["code"] == "test_only"))
+    }))
+}
+
+pub(crate) fn balance_view(value: &Value) -> Option<Value> {
+    let available = number(&value["available_sats"])?;
+    let balance = number(&value["balance_sats"])?;
+    let committed = number(&value["committed_sats"])?;
+    if balance.checked_sub(committed)? != available {
+        return None;
+    }
+    Some(json!({"available_sats": available, "balance_sats": balance, "committed_sats": committed}))
+}
+
+pub(crate) fn offers_view(value: &Value, provider: &str) -> Option<Value> {
+    let offers = value["offers"].as_array()?;
+    if offers.len() > 128 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(offers.len());
+    for offer in offers {
+        let name = string(&offer["name"], 160)?;
+        let offer_id = offer["id"].as_str().filter(|s| label(s))?;
+        if offer["provider_account"] != provider {
+            return None;
+        }
+        let regions = offer["regions"].as_array()?;
+        if regions.is_empty()
+            || regions.len() > 32
+            || regions.iter().any(|r| !r.as_str().is_some_and(label))
+        {
+            return None;
+        }
+        let price = &offer["recurring_price"];
+        let period = price["period"]
+            .as_str()
+            .filter(|p| matches!(*p, "hour" | "month"))?;
+        let currency = optional(&offer["currency"], |v| v.as_str().filter(|s| label(s)))?;
+        let architecture = match offer["architecture"].as_str() {
+            Some(a @ ("x86_64" | "aarch64")) => Some(a),
+            _ => None,
+        };
+        out.push(
+            json!({"id":offer_id,"name":name,"regions":regions,"provider_account":provider,
+            "image":optional(&offer["image"], |v| v.as_str().filter(|s| label(s)))?,
+            "architecture":architecture,"currency":currency,
+            "recurring_price":{"amount_sats":number(&price["amount_sats"])?,"period":period},
+            "setup_fee_sats":number(&offer["setup_fee_sats"])?,
+            "first_unit_sats":number(&offer["first_unit_sats"])?,
+            "billing_unit_seconds":number(&offer["billing_unit_seconds"])?,
+            "min_runway_seconds":number(&offer["min_runway_seconds"])?,
+            "traffic_bound":optional(&offer["traffic_bound"], |v| number(&v["limit_bytes"]))?
+                .map(|limit| json!({"limit_bytes":limit})),
+            "sold_out":offer["sold_out"] == true}),
+        );
+    }
+    Some(json!({"offers":out}))
+}
+
+pub(crate) fn operation_view(
+    value: &Value,
+    expected: Option<&str>,
+    allow_unknown: bool,
+) -> Option<Value> {
+    let operation = id(&value["id"])?;
+    if expected.is_some_and(|expected| operation != expected) {
+        return None;
+    }
+    let kind = value["kind"]
+        .as_str()
+        .filter(|kind| matches!(*kind, "create_machine" | "delete_machine"))?;
+    let state = match value["status"].as_str()? {
+        status @ ("queued" | "running" | "needs_reconciliation" | "succeeded" | "failed") => status,
+        _ if allow_unknown => "unknown",
+        _ => return None,
+    };
+    if state != "unknown" && value["terminal"].as_bool()? != matches!(state, "succeeded" | "failed")
+    {
+        return None;
+    }
+    if state == "failed" && value.get("machine_id").is_none() {
+        return None;
+    }
+    let machine = optional(&value["machine_id"], id)?;
+    if kind == "create_machine"
+        && state == "succeeded"
+        && (machine.is_none() || machine != id(&value["result"]["machine_id"]))
+    {
+        return None;
+    }
+    let error = &value["error"];
+    let failure = if state != "failed" {
+        None
+    } else if error["kind"] == "invalid_request" && error["details"]["sold_out"] == true {
+        Some("sold_out")
+    } else if error["kind"] == "conflict" && error["details"]["reason"] == "tenant_suspended" {
+        Some("tenant_suspended")
+    } else {
+        Some("other")
+    };
+    Some(
+        json!({"id":operation,"kind":kind,"status":state,"machine_id":machine,
+        "tenant":id(&value["tenant"])?,"idempotency_key":id(&value["idempotency_key"])?,
+        "committed_sats":optional(&value["committed_sats"], number)?,
+        "poll_after_ms":number(&value["poll_after_ms"]),"failure":failure}),
+    )
+}
+
+pub(crate) fn machine_view(value: &Value, expected: &str, allow_unknown: bool) -> Option<Value> {
+    if id(&value["id"])? != expected {
+        return None;
+    }
+    let state = match value["state"].as_str()? {
+        s @ ("running"
+        | "stopped"
+        | "creating"
+        | "cancellation_scheduled"
+        | "deleted"
+        | "failed"
+        | "unknown") => s,
+        _ if allow_unknown => "unknown",
+        _ => return None,
+    };
+    let grace = optional(&value["grace"], |v| time(&v["ends_at"]))?;
+    if grace.is_some() && state != "stopped" {
+        return None;
+    }
+    let reason = match value["end_reason"].as_str() {
+        Some(r @ ("customer" | "runway_over" | "rate_outage" | "traffic_limit" | "other")) => {
+            Some(r)
+        }
+        Some(_) => Some("unknown"),
+        None if value["end_reason"].is_null() => None,
+        None => return None,
+    };
+    let addresses = value["public_ips"].as_array()?;
+    if addresses.len() > 16 {
+        return None;
+    }
+    let mut ips = Vec::new();
+    for addr in addresses {
+        let ip: std::net::IpAddr = addr.as_str()?.parse().ok()?;
+        if !ip.is_unspecified() && !ip.is_multicast() {
+            ips.push(ip.to_string());
+        }
+    }
+    let traffic = optional(&value["traffic"], |v| {
+        Some(
+            json!({"limit_bytes":number(&v["limit_bytes"])?,"used_bytes":optional(&v["used_bytes"],number)?,
+            "observed_at":optional(&v["observed_at"],time)?}),
+        )
+    })?;
+    Some(
+        json!({"id":expected,"name":optional(&value["name"], |v| string(v, 253))?,"state":state,"public_ips":ips,
+        "provider_account":value["provider_account"].as_str().filter(|v| label(v))?,
+        "region":value["region"].as_str().filter(|v| label(v))?,
+        "committed_sats":number(&value["committed_sats"])?,"runway_until":optional(&value["runway_until"],time)?,
+        "grace":grace.map(|end| json!({"ends_at":end})), "end_reason":reason,"traffic":traffic}),
+    )
 }
 
 #[cfg(test)]
@@ -199,6 +520,47 @@ mod tests {
     }
 
     #[test]
+    fn provisiond_recognizes_account_offer_and_capability_refusals() {
+        for (mutation, status, kind, details, expected) in [
+            (
+                Mutation::Create,
+                409,
+                "conflict",
+                json!({"reason":"state"}),
+                Refusal::AccountUnavailable,
+            ),
+            (
+                Mutation::Create,
+                400,
+                "invalid_request",
+                json!({"reason":"offer_not_sellable"}),
+                Refusal::OfferUnavailable,
+            ),
+            (
+                Mutation::Create,
+                501,
+                "unsupported",
+                json!({"provider_account":"lab","capability":"create_virtual"}),
+                Refusal::OrderingUnsupported,
+            ),
+            (
+                Mutation::Extend,
+                501,
+                "unsupported",
+                json!({"provider_account":null,"capability":"local_subset"}),
+                Refusal::ExtensionUnsupported,
+            ),
+        ] {
+            let reply =
+                json!({"error":{"kind":kind,"message":"","retryable":false,"details":details}});
+            assert_eq!(
+                read_refusal(mutation, status, None, reply.to_string().as_bytes()),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn provisiond_rate_limit_uses_the_reply_delay() {
         let reply = br#"{"error":{"kind":"rate_limited","message":"request pacing","retryable":true,"details":{"retry_after_ms":1200}}}"#;
         let read = |header| read_refusal(Mutation::Create, 429, header, reply);
@@ -220,4 +582,36 @@ mod tests {
             Some(Refusal::OpenDepositLimit)
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn provisiond_reads_a_late_credit_and_ignores_extra_fields() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let body = format!(
+        r#"{{"id":"{id}","onchain":null,"expires_at":"2027-01-01T00:00:00Z","expired":true,
+        "lightning":{{"invoice":"lnbcrt1fixture","floor_sats":200,"enforced":true,"cancelled":false}},
+        "credited_sats":200,"requested_sats":200,"activation_minimum_sats":200,"credits":[{{"amount_sats":200,"rail":"lightning","credited_at":"2027-01-01T00:00:01Z"}}],
+        "new_field":"ignored"}}"#
+    );
+    let reply = read_reply(body.as_bytes()).unwrap();
+    assert!(
+        deposit_view(&reply, Some(id))
+            .unwrap()
+            .get("new_field")
+            .is_none()
+    );
+    assert_eq!(
+        deposit_view(&reply, Some(id)).unwrap()["credited_sats"],
+        200
+    );
+    assert!(read_reply(br#"{"id":"one","id":"two"}"#).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn provisiond_in_progress_deposit_is_unresolved() {
+    let reply = br#"{"error":{"kind":"rate_limited","message":"","retryable":true,"details":{"reason":"deposit_mint_in_progress","retry_after_ms":1000}}}"#;
+    assert_eq!(read_refusal(Mutation::Deposit, 429, None, reply), None);
+    assert_eq!(deposit_mint_delay(429, Some("2"), reply), Some(2000));
 }

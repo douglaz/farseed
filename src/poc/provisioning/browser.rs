@@ -1,4 +1,5 @@
 //! Actual browser fetch of the exact absolute URL supplied by Purchase authority.
+mod provisiond;
 use super::*;
 use crate::store::paid_pass::Route;
 use serde_json::json;
@@ -249,6 +250,7 @@ pub(crate) fn freeze() {
 }
 pub(crate) fn end() {
     freeze();
+    provisiond::clear();
     ACCOUNT.with_borrow_mut(|a| *a = None);
 }
 pub(crate) fn restore(account: Option<&Account>) {
@@ -264,6 +266,9 @@ pub fn provider_key_is_set() -> bool {
 
 #[wasm_bindgen]
 pub fn provider_visibility(visible: bool) {
+    if !visible {
+        provisiond::clear();
+    }
     if VISIBLE.replace(visible) != visible {
         VISIBILITY.set(VISIBILITY.get().wrapping_add(1));
     }
@@ -628,7 +633,13 @@ impl Drop for Wait {
     fn drop(&mut self) {
         self.pending.stop();
         self.worker.clear_timeout_with_handle(self.timer);
-        PENDING.with_borrow_mut(|p| *p = None);
+        PENDING.with_borrow_mut(|p| {
+            if p.as_ref()
+                .is_some_and(|active| Rc::ptr_eq(active, &self.pending))
+            {
+                *p = None;
+            }
+        });
     }
 }
 

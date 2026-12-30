@@ -32,8 +32,15 @@ version did not open it. Open it with that version or a later one.";
 /// deletion, a host-pin observation, or the standard setup; and it refuses a restored target
 /// under a later profile revision than its own.
 fn version_of(event: &Event) -> u64 {
-    if matches!(event, Event::HostCertificate(_) | Event::Provisiond(_))
-        || matches!(event, Event::PocRestoredTarget(target) if target.needs_certificate_journal())
+    if matches!(
+        event,
+        Event::HostCertificate(_)
+            | Event::Provisiond(_)
+            | Event::ProvisiondAccount(_)
+            | Event::ProvisiondMint(_)
+            | Event::ProvisiondRecoverySaved(_)
+            | Event::ProvisiondPurchase(_)
+    ) || matches!(event, Event::PocRestoredTarget(target) if target.needs_certificate_journal())
     {
         return NEWEST_JOURNAL_VERSION;
     }
@@ -158,6 +165,9 @@ pub(super) fn public_bytes<'a>(event: &'a Event, bytes: &[u8]) -> Result<PublicB
             ("default_key", &account.default_key.0),
         ],
         Event::PocProviderAccount(account) => vec![("key", &account.key.0)],
+        Event::ProvisiondAccount(account) => {
+            vec![("spending_token", account.spending_token.text())]
+        }
         Event::Procurement(provisioning::Record::EmailEntered { email }) => {
             vec![("email", email)]
         }
@@ -309,6 +319,10 @@ impl<'de> Deserialize<'de> for Unique {
         }
         d.deserialize_any(Read)
     }
+}
+
+pub(super) fn check_unique_json(bytes: &[u8]) -> Option<()> {
+    serde_json::from_slice::<Unique>(bytes).ok().map(drop)
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Event, String> {

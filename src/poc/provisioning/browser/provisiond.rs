@@ -1,0 +1,348 @@
+//! The account-free provider's worker entry. It has no default origin.
+use super::*;
+use crate::poc::provisioning::provisiond::{Transport, WireReply};
+use crate::store::provisiond::{Approval, CertificateIntroduction, Enrollment, Read};
+
+thread_local! {
+    static REQUEST: RefCell<std::rc::Weak<Pending>> = const { RefCell::new(std::rc::Weak::new()) };
+    static LATE_DEPOSITS: RefCell<Vec<std::rc::Weak<Pending>>> = const { RefCell::new(Vec::new()) };
+    static ENROLLMENT: RefCell<Option<Enrollment>> = const { RefCell::new(None) };
+}
+
+pub(super) fn clear() {
+    ENROLLMENT.with_borrow_mut(|saved| *saved = None);
+    LATE_DEPOSITS.with_borrow_mut(|pending| {
+        for request in pending.drain(..).filter_map(|weak| weak.upgrade()) {
+            request.stop();
+        }
+    });
+    REQUEST.with_borrow(|pending| {
+        if let Some(pending) = pending.upgrade() {
+            pending.stop();
+        }
+    });
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Enrol {
+        invitation: crate::poc::credit::SecretText,
+    },
+    ConfirmRecoverySaved {
+        enrollment_id: Option<String>,
+    },
+    Restore {
+        recovery: crate::poc::credit::SecretText,
+    },
+    Read {
+        request: Read,
+    },
+    Activate {
+        amount_sats: u64,
+        #[serde(default)]
+        another_deposit: bool,
+    },
+    Approve {
+        plan: Approval,
+    },
+    Advance {
+        #[serde(default)]
+        retry_sold_out: bool,
+        #[serde(default)]
+        another_deposit: bool,
+    },
+}
+
+#[derive(Serialize)]
+struct EnrolmentReply<'a> {
+    recovery: &'a str,
+    enrollment_id: &'a str,
+}
+
+struct BrowserTransport(crate::lifecycle::Continuation);
+
+impl Transport for BrowserTransport {
+    async fn exchange(
+        &mut self,
+        origin: &str,
+        path: &str,
+        body: Option<&str>,
+        bearer: Option<&str>,
+        key: Option<&str>,
+    ) -> Option<WireReply> {
+        let url = format!("{origin}{path}");
+        #[cfg(feature = "tracer")]
+        crate::local_network::check(&url).ok()?;
+        self.0.check().ok()?;
+        if !VISIBLE.get() {
+            return None;
+        }
+        let deposit_key = key.filter(|_| path == "/v1/deposits");
+        let pending = Rc::new(Pending {
+            controller: web_sys::AbortController::new().ok()?,
+            stopped: Cell::new(false),
+            notify: Notify::new(),
+        });
+        let headers = web_sys::Headers::new().ok()?;
+        if let Some(bearer) = bearer {
+            let authorization = Zeroizing::new(format!("Bearer {bearer}"));
+            headers.set("Authorization", &authorization).ok()?;
+        }
+        if let Some(key) = key {
+            headers.set("Idempotency-Key", key).ok()?;
+        }
+        let init = web_sys::RequestInit::new();
+        init.set_mode(web_sys::RequestMode::Cors);
+        init.set_credentials(web_sys::RequestCredentials::Omit);
+        init.set_redirect(web_sys::RequestRedirect::Error);
+        init.set_cache(web_sys::RequestCache::NoStore);
+        init.set_signal(Some(&pending.controller.signal()));
+        if let Some(body) = body {
+            init.set_method("POST");
+            init.set_body(&JsValue::from_str(body));
+            headers.set("Content-Type", "application/json").ok()?;
+        } else {
+            init.set_method("GET");
+        }
+        init.set_headers(&headers);
+        let request = web_sys::Request::new_with_str_and_init(&url, &init).ok()?;
+        let _ = headers.delete("Authorization");
+        let worker: web_sys::WorkerGlobalScope = js_sys::global().unchecked_into();
+        let weak = Rc::downgrade(&pending);
+        REQUEST.with_borrow_mut(|slot| *slot = weak.clone());
+        let callback = Closure::<dyn FnMut()>::new(move || {
+            if let Some(pending) = weak.upgrade() {
+                pending.stop();
+            }
+        });
+        let timer = worker
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                callback.as_ref().unchecked_ref(),
+                if deposit_key.is_some() {
+                    30_000
+                } else {
+                    15_000
+                },
+            )
+            .ok()?;
+        PENDING.with_borrow_mut(|slot| *slot = Some(Rc::clone(&pending)));
+        let registration = Wait {
+            pending: Rc::clone(&pending),
+            worker: worker.clone(),
+            timer,
+            _callback: callback,
+        };
+        let continuation = self.0.clone();
+        let response = worker.fetch_with_request(&request);
+        let request_pending = Rc::clone(&pending);
+        let fetch = async move {
+            let pending = request_pending;
+            let cancelled = pending.notify.notified();
+            let read_response = async {
+                let response: web_sys::Response =
+                    JsFuture::from(response).await.ok()?.dyn_into().ok()?;
+                continuation.check().ok()?;
+                let status = response.status();
+                let headers = js_sys::Reflect::get(response.as_ref(), &"headers".into()).ok()?;
+                let retry_after = function(&headers, "get")
+                    .ok()?
+                    .call1(&headers, &"Retry-After".into())
+                    .ok()?
+                    .as_string();
+                let stream = js_sys::Reflect::get(&response, &"body".into()).ok()?;
+                let reader = function(&stream, "getReader").ok()?.call0(&stream).ok()?;
+                let read = function(&reader, "read").ok()?;
+                let mut body = Zeroizing::new(Vec::new());
+                loop {
+                    let promise: js_sys::Promise = read.call0(&reader).ok()?.dyn_into().ok()?;
+                    let chunk = JsFuture::from(promise).await.ok()?;
+                    continuation.check().ok()?;
+                    if pending.stopped.get() {
+                        return None;
+                    }
+                    if js_sys::Reflect::get(&chunk, &"done".into()).ok()?.as_bool() == Some(true) {
+                        break;
+                    }
+                    let bytes = js_sys::Uint8Array::new(
+                        &js_sys::Reflect::get(&chunk, &"value".into()).ok()?,
+                    );
+                    let amount = bytes.length() as usize;
+                    if body.len().saturating_add(amount) > BODY_LIMIT {
+                        bytes.fill(0, 0, bytes.length());
+                        return None;
+                    }
+                    let start = body.len();
+                    body.resize(start + amount, 0);
+                    bytes.copy_to(&mut body[start..]);
+                    bytes.fill(0, 0, bytes.length());
+                }
+                Some(WireReply {
+                    status,
+                    retry_after,
+                    body,
+                })
+            };
+            let result =
+                match futures_util::future::select(Box::pin(read_response), Box::pin(cancelled))
+                    .await
+                {
+                    futures_util::future::Either::Left((result, _)) => result,
+                    _ => None,
+                };
+            drop(registration);
+            result
+        };
+        let Some(key) = deposit_key else {
+            return fetch.await;
+        };
+
+        // Release the caller at the normal deadline. Keep listening for this specific
+        // deposit until the hard timeout, visibility loss or worker retirement.
+        let elapsed = Rc::new(Notify::new());
+        let signal = Rc::clone(&elapsed);
+        let soft_timeout = Closure::<dyn FnMut()>::new(move || signal.notify_one());
+        let deadline = worker
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                soft_timeout.as_ref().unchecked_ref(),
+                15_000,
+            )
+            .ok()?;
+        let outcome =
+            futures_util::future::select(Box::pin(fetch), Box::pin(elapsed.notified())).await;
+        worker.clear_timeout_with_handle(deadline);
+        match outcome {
+            futures_util::future::Either::Left((result, _)) => result,
+            futures_util::future::Either::Right((_, pending_reply)) => {
+                LATE_DEPOSITS.with_borrow_mut(|requests| {
+                    requests.retain(|request| request.strong_count() != 0);
+                    requests.push(Rc::downgrade(&pending));
+                });
+                let continuation = self.0.clone();
+                let origin = origin.to_owned();
+                let key = key.to_owned();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(reply) = pending_reply.await {
+                        let now_ms = js_sys::Date::now() as u64;
+                        let local = crate::worker::local();
+                        let mut local = local.lock().await;
+                        if continuation.check().is_ok()
+                            && VISIBLE.get()
+                            && let Some(store) = local.store()
+                        {
+                            let _ = store
+                                .provisiond_deposit_answer(&origin, &key, reply, now_ms)
+                                .await;
+                        }
+                    }
+                });
+                None
+            }
+        }
+    }
+}
+
+/// Called only from an explicitly configured provisiond flow. The enrolment answer is returned
+/// directly to that caller for one-time display, outside the normal store report.
+#[wasm_bindgen]
+pub async fn provisiond_request(origin: String, request: String) -> Result<String, String> {
+    let request = Zeroizing::new(request);
+    let _active = Active::acquire()?;
+    let origin = provider_origin(&origin)?;
+    let action: Action = serde_json::from_str(&request).map_err(|_| REFUSED)?;
+    let owner = crate::lifecycle::owner();
+    let mut api = BrowserTransport(owner.continuation()?);
+    let local = crate::worker::local();
+    let mut local = local.lock().await;
+    api.0.check()?;
+    if !VISIBLE.get()
+        || local.dispatch_refusal().is_some()
+        || crate::poc::inference::response_pending()
+    {
+        return Err(REFUSED.into());
+    }
+    let store = local.store().ok_or(REFUSED)?;
+    let view = match action {
+        Action::Enrol { invitation } => {
+            clear();
+            let mut enrollment = store
+                .provisiond_enrol(&mut api, &origin, &invitation.0)
+                .await?;
+            api.0.check()?;
+            if !VISIBLE.get() {
+                return Err(REFUSED.into());
+            }
+            let recovery = enrollment.show_recovery().ok_or(REFUSED)?;
+            let answer = serde_json::to_string(&EnrolmentReply {
+                recovery: recovery.as_str(),
+                enrollment_id: enrollment.id(),
+            })
+            .map_err(|_| REFUSED)?;
+            ENROLLMENT.with_borrow_mut(|saved| *saved = Some(enrollment));
+            return Ok(answer);
+        }
+        Action::ConfirmRecoverySaved { enrollment_id } => {
+            if let Some(id) = enrollment_id {
+                let enrollment = ENROLLMENT
+                    .with_borrow_mut(|pending| Enrollment::take_confirmed(pending, &origin, &id))?;
+                store.provisiond_confirm(enrollment).await?;
+            } else if ENROLLMENT.with_borrow(Option::is_none) {
+                store.provisiond_confirm_restored(&origin).await?;
+            } else {
+                return Err(REFUSED.into());
+            }
+            json!({"confirmed":true})
+        }
+        Action::Restore { recovery } => {
+            clear();
+            store
+                .provisiond_restore(&mut api, &origin, &recovery.0)
+                .await?;
+            json!({"restored":true})
+        }
+        Action::Read { request } => store.provisiond_read(&mut api, &origin, request).await?,
+        Action::Activate {
+            amount_sats,
+            another_deposit,
+        } => {
+            store
+                .provisiond_activate(
+                    &mut api,
+                    &origin,
+                    amount_sats,
+                    another_deposit,
+                    js_sys::Date::now() as u64,
+                )
+                .await?
+        }
+        Action::Approve { plan } => store.provisiond_approve(&mut api, &origin, plan).await?,
+        Action::Advance {
+            retry_sold_out,
+            another_deposit,
+        } => {
+            store
+                .provisiond_advance(
+                    &mut api,
+                    &mut CertificateIntroduction,
+                    &origin,
+                    retry_sold_out,
+                    another_deposit,
+                    js_sys::Date::now() as u64,
+                )
+                .await?
+        }
+    };
+    api.0.check()?;
+    drop(local);
+    if view["phase"] == "first_contact" {
+        use crate::harness::first_contact::{Outcome, connect};
+        let endpoint = serde_json::from_value(view["endpoint"].clone()).map_err(|_| REFUSED)?;
+        return Ok(match connect(endpoint).await {
+            Ok(Outcome::Pinned(target)) => json!({"phase":"pinned","target":target}),
+            Ok(Outcome::Paused) => view,
+            Err(refusal) => json!({"phase":"first_contact","status":refusal.to_json()}),
+        }
+        .to_string());
+    }
+    Ok(view.to_string())
+}

@@ -390,6 +390,11 @@ const scenarios = {
     check(passes().length === quotes && q('#tau-pass-text').textContent.startsWith('The provider did not confirm that this server is still for sale.'),
       `a server that is gone sells no pass: ${q('#tau-pass-text').textContent}`);
     const boxes = ['#tau-provider-approve-charge', '#tau-provider-approve-access'].map(q);
+    send(review);
+    for (const box of boxes) box.checked = true;
+    send({...review, procurement: {...review.procurement,
+      review_scope: {origin: review.procurement.origin, vendor: 'fixture'}}});
+    check(boxes.every(box => !box.checked), 'a different provider scope clears both approvals');
     const press = changed => {
       const before = reads().length;
       tap('#tau-pass-buy');

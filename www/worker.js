@@ -3,7 +3,7 @@
 import init, { spec_commit, open, create, unlock, seed_backup_display, seed_backup_answer, seed_backup_reentry, seed_backup_skip, seed_backup_redisplay, setup_approve, setup_answer, bind, goal_request, accept_page_goal, TaskPublication, requirements_answer, delivery_request, retire_runtime, sweep_inference, lifecycle_transition, publication_generation, publish_report, verify_inference_clock, withdraw_reinstall } from './pkg/tau_web.js';
 import { identify_execution, wake_tasks, task_presence, poc_configure, poc_key_is_set, poc_enroll, poc_bind, poc_public_keys, poc_accept, poc_download, poc_machine_files, poc_machine_download, poc_probe, poc_points, publish_task_details, publish_delivery_details, check_page_aggregate } from './pkg/tau_web.js';
 import { credit_request, leftover_read } from './pkg/tau_web.js';
-import { relay_pass_request, relay_pass_reply, relay_pass_settle, deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check } from './pkg/tau_web.js';
+import { relay_pass_request, relay_pass_reply, relay_pass_settle, deployment_configure, provider_configure, provider_key_is_set, provider_visibility, provider_action_delay, provider_request, provider_recovery_check, provisiond_request } from './pkg/tau_web.js';
 import { publish_unlock_worker_timings } from './pkg/tau_web.js';
 import { erase_closed_vault, restore, server_list } from './pkg/tau_web.js';
 import { poc_held, poc_devices, poc_pairing_keys, poc_trial } from './pkg/tau_web.js';
@@ -22,6 +22,10 @@ const unlockJson = (marks, operation, value) => {
 
 const clearInput = request => {
   if (request?.provider_request && Object.hasOwn(request.provider_request, 'email')) delete request.provider_request.email;
+  if (request?.provisiond?.ask && typeof request.provisiond.ask === 'object') {
+    delete request.provisiond.ask.invitation;
+    delete request.provisiond.ask.recovery;
+  }
   for (const field of ['create','unlock','seed_backup_redisplay','seed_backup_reentry']) {
     if (request?.[field] instanceof Uint8Array) request[field].fill(0);
   }
@@ -35,6 +39,7 @@ const clearInput = request => {
 // A fresh page worker gets one execution identity before it can receive authority.
 let incarnation;
 let deployment;
+let provisiondOrigin;
 let initialPresence;
 let retirementRequested = false;
 const lockWait = new AbortController();
@@ -105,6 +110,10 @@ try {
     const accepted = await deployment_configure(typeof deployment?.origin === 'string' ? deployment.origin : undefined,
       deployment?.key instanceof Uint8Array ? deployment.key : new Uint8Array(),
       typeof deployment?.public_fields === 'string' ? deployment.public_fields : '{}');
+    if (accepted) {
+      const origin = JSON.parse(deployment?.public_fields ?? '{}').provisiond_origin;
+      if (typeof origin === 'string' && origin.startsWith('https://')) provisiondOrigin = new URL(origin).origin;
+    }
     postMessage({deployment_ready: accepted});
   } finally {
     if (deployment?.key instanceof Uint8Array) deployment.key.fill(0);
@@ -723,6 +732,30 @@ onmessage = async ({ data: envelope }) => {
     const result = JSON.parse(await poc_connect(request.machine, request.step));
     if (!retirementRequested && generation === publication_generation())
       postMessage({connect: {...result, request: request.request, generation: generation.toString()}});
+    return;
+  }
+  if (data.provisiond) {
+    const request = data.provisiond;
+    if (!exactMembers(request, ['origin', 'ask', 'request']) || typeof request.origin !== 'string' ||
+        typeof request.request !== 'string' || !request.ask || typeof request.ask !== 'object') return;
+    const generation = publication_generation();
+    try {
+      if (retirementRequested || !pageVisible || request.origin !== provisiondOrigin) return;
+      const pending = provisiond_request(provisiondOrigin, JSON.stringify(request.ask));
+      delete request.ask.invitation;
+      delete request.ask.recovery;
+      const answer = await pending;
+      if (!retirementRequested && pageVisible && generation === publication_generation()) {
+        const value = JSON.parse(answer);
+        postMessage({provisiond: {request: request.request, ...value}});
+      }
+    } catch (error) {
+      if (!retirementRequested && generation === publication_generation())
+        postMessage({provisiond: {request: request.request, error: typeof error === 'string' ? error : 'Provider request unavailable.'}});
+    } finally {
+      delete request.ask.invitation;
+      delete request.ask.recovery;
+    }
     return;
   }
   if (data.restore_points) {

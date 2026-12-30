@@ -104,6 +104,18 @@ impl Credential for crate::poc::provisioning::LnvpsAccount {
     const ROW: u8 = 1;
     const NAME: &'static str = "Vendor API credential, used through a typed adapter";
 }
+use crate::poc::provisioning::provisiond::{RecoveryToken, SpendingToken};
+
+impl sealed::Sealed for SpendingToken {}
+impl Credential for SpendingToken {
+    const ROW: u8 = 27;
+    const NAME: &'static str = "Vendor balance credential";
+}
+impl sealed::Sealed for RecoveryToken {}
+impl Credential for RecoveryToken {
+    const ROW: u8 = 28;
+    const NAME: &'static str = "Vendor recovery credential";
+}
 impl Drop for SessionInferenceKey {
     fn drop(&mut self) {
         zeroize::Zeroize::zeroize(&mut self.0);
@@ -424,6 +436,8 @@ mod tests {
         }
         vec![
             entry::<crate::poc::provisioning::LnvpsAccount>(),
+            entry::<SpendingToken>(),
+            entry::<RecoveryToken>(),
             entry::<crate::seed::Seed>(),
             entry::<SshClientKey>(),
             entry::<AttestSenderKey>(),

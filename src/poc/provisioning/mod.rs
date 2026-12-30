@@ -212,6 +212,14 @@ impl Vendor {
     pub fn is_lnvps(&self) -> bool {
         matches!(self, Self::Lnvps)
     }
+    pub(crate) fn uses_balance(self) -> bool {
+        match self {
+            Self::Lnvps => false,
+            #[cfg(test)]
+            Self::Fixture => true,
+        }
+    }
+
     pub(crate) fn balance_evidence(self, machine: &Value) -> Option<ProviderId> {
         providers!(dispatch_provider self, provider => provider::balance_evidence(machine))
     }
