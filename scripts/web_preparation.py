@@ -203,8 +203,9 @@ def build(root, variant, lock, locator):
             if variant == "served"
             else []
         )
-        command(["cargo", *profile, "build", "--locked", "--release", "-p", "tau-web",
-                 "--target", "wasm32-unknown-unknown", "--target-dir", str(target), *features],
+        command(["cargo", "build", "--locked", "--release", "-p", "tau-web",
+                 "--target", "wasm32-unknown-unknown", "--target-dir", str(target),
+                 *features, *profile],
                 (lock, consumption.fileno()), os.environ | {"CARGO_ENCODED_RUSTFLAGS": flags})
         with tempfile.TemporaryDirectory(prefix=f".{variant}-", dir=root / "dist") as temporary:
             # Keep generation private, but publish a directory with mkdir's

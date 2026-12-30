@@ -268,6 +268,8 @@ assert args[:7] == ['build','--locked','--release','-p','tau-web','--target','wa
 variant='tracer' if '--features' in args else 'served'
 target=pathlib.Path(args[args.index('--target-dir')+1])
 assert target.name==variant
+options=['--features','tracer'] if variant=='tracer' else ['--config','profile.release.package.tau-web.opt-level="z"']
+assert args[9:]==options
 path=target/'wasm32-unknown-unknown/release/tau_web.wasm'
 path.parent.mkdir(parents=True,exist_ok=True)
 path.write_text(variant)
