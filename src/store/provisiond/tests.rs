@@ -1405,3 +1405,40 @@ fn provisiond_followup_offer_traffic_bounds_are_independent() {
         assert_eq!(&view["offers"][index]["traffic_bound"], expected);
     }
 }
+
+#[test]
+fn provisiond_cancelled_invoice_stays_unpayable_after_reload() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    let pending =
+        json!({"error":{"kind":"not_activated","details":{"activation_minimum_sats":100}}});
+    let activate = |store: &mut Store<MemoryStorage>, api: &mut Script, press| {
+        block_on(store.provisiond_activate(api, ORIGIN, 0, press, 1000)).unwrap()
+    };
+    api.reply(403, pending.clone());
+    api.reply(200, deposit_amount(100));
+    assert!(activate(&mut store, &mut api, false)["deposit"]["lightning"]["invoice"].is_string());
+    assert!(store.provisiond_status(ORIGIN)["last_invoice"]["payment_request"].is_string());
+
+    let mut read = deposit_amount(100);
+    read["credited_sats"] = json!(0);
+    read["expired"] = json!(false);
+    read["lightning"]["cancelled"] = json!(true);
+    api.reply(200, read.clone());
+    assert!(activate(&mut store, &mut api, false)["deposit"]["lightning"]["invoice"].is_null());
+    let mut store = reopen(&store);
+    let invoice = &store.provisiond_status(ORIGIN)["last_invoice"];
+    assert_eq!(invoice["id"], DEPOSIT);
+    assert!(invoice["payment_request"].is_null());
+
+    read["lightning"]["cancelled"] = json!(false);
+    api.reply(200, read);
+    api.reply(403, pending);
+    let mut replacement = deposit_amount(100);
+    replacement["id"] = json!("00000000-0000-4000-8000-000000000008");
+    api.reply(200, replacement.clone());
+    let view = activate(&mut store, &mut api, true);
+    assert_eq!(view["deposit"]["id"], replacement["id"]);
+    assert!(view["deposit"]["lightning"]["invoice"].is_string());
+}

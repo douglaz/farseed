@@ -86,6 +86,10 @@ pub(crate) enum Record {
         key: String,
         evidence: Value,
     },
+    InvoiceCancelled {
+        key: String,
+        id: String,
+    },
     DelayedDeposit {
         key: String,
         transmission: u64,
@@ -149,6 +153,21 @@ impl<S: Storage> Store<S> {
                     refusal: None,
                     accepted: Some(evidence.clone()),
                 }
+            }
+            Record::InvoiceCancelled { key, id } => {
+                let mut prior = self.provisiond_attempts.get(key).cloned().ok_or(REFUSED)?;
+                let deposit = prior
+                    .accepted
+                    .as_mut()
+                    .filter(|deposit| {
+                        prior.intent.mutation == provisiond::Mutation::Deposit
+                            && deposit["id"] == *id
+                            && deposit["lightning"]["invoice"].is_string()
+                            && deposit["lightning"]["cancelled"] != true
+                    })
+                    .ok_or(REFUSED)?;
+                deposit["lightning"]["cancelled"] = Value::Bool(true);
+                prior
             }
             Record::DelayedDeposit {
                 key,
@@ -928,22 +947,27 @@ impl<S: Storage> Store<S> {
         }
         let account = self.spending_account(origin)?;
         if let Read::Deposit { id } = read {
-            let recorded = account.recovery_saved
-                && self
-                    .provisiond_latest_deposits
-                    .get(origin)
-                    .and_then(|key| self.provisiond_attempts.get(key))
-                    .is_some_and(|attempt| {
-                        attempt.intent.tenant == account.scope
-                            && attempt.accepted.as_ref().is_some_and(|deposit| {
-                                deposit["id"] == id
-                                    && deposit["requested_sats"] == value["requested_sats"]
-                                    && deposit["expires_at"] == value["expires_at"]
-                                    && deposit["lightning"]["invoice"]
-                                        == value["lightning"]["invoice"]
-                            })
-                    });
-            if recorded {
+            let recorded = self.provisiond_latest_deposits.get(origin).and_then(|key| {
+                let attempt = self.provisiond_attempts.get(key)?;
+                let deposit = attempt.accepted.as_ref()?;
+                (account.recovery_saved
+                    && attempt.intent.tenant == account.scope
+                    && deposit["id"] == id
+                    && deposit["requested_sats"] == value["requested_sats"]
+                    && deposit["expires_at"] == value["expires_at"]
+                    && deposit["lightning"]["invoice"] == value["lightning"]["invoice"])
+                    .then_some((key, deposit["lightning"]["cancelled"] == true))
+            });
+            if let Some((key, cancelled)) = recorded {
+                if cancelled {
+                    value["lightning"]["cancelled"] = Value::Bool(true);
+                } else if value["lightning"]["cancelled"] == true {
+                    self.commit_provisiond(Record::InvoiceCancelled {
+                        key: key.clone(),
+                        id,
+                    })
+                    .await?;
+                }
                 value = journey::payment_view(value)["deposit"].take();
             } else if value.get("lightning").is_some() {
                 value["lightning"]["invoice"] = Value::Null;
