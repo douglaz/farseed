@@ -1266,15 +1266,15 @@ fn provisioning_custom_handoff_counts_only_usable_addresses() {
         changed["ip_assignments"] = assigned(ips);
         assert!(!selected.matches(&changed, 7, started), "{ips:?}");
         assert!(
-            Vendor::Lnvps.matches(&selected, &changed, 7, started, started, false),
+            Vendor::Lnvps.matches(&selected, &changed, &7.into(), started, started, false),
             "{ips:?}"
         );
     }
     changed["template"]["cpu"] = json!(999);
-    assert!(!Vendor::Lnvps.matches(&selected, &changed, 7, started, started, false));
+    assert!(!Vendor::Lnvps.matches(&selected, &changed, &7.into(), started, started, false));
     changed = unpaid.clone();
     changed["template"]["ip6_count"] = json!(2);
-    assert!(!Vendor::Lnvps.matches(&selected, &changed, 7, started, started, false));
+    assert!(!Vendor::Lnvps.matches(&selected, &changed, &7.into(), started, started, false));
 }
 
 #[test]
@@ -1317,14 +1317,14 @@ fn provisioning_match_window_reaches_the_latest_send_of_the_same_order_id() {
     // Without a re-send the window is the first send's, as before.
     assert!(selected.matches(&at("2026-11-06T14:02:00Z"), 7, started));
     assert!(!selected.matches(&late, 7, started));
-    assert!(!Vendor::Lnvps.matches(&selected, &late, 7, started, started, true));
+    assert!(!Vendor::Lnvps.matches(&selected, &late, &7.into(), started, started, true));
     // A re-send at 14:10 admits the machine it created and still the original Order's.
     let resent = started + 600;
-    assert!(Vendor::Lnvps.matches(&selected, &late, 7, started, resent, true));
+    assert!(Vendor::Lnvps.matches(&selected, &late, &7.into(), started, resent, true));
     assert!(Vendor::Lnvps.matches(
         &selected,
         &at("2026-11-06T14:00:00Z"),
-        7,
+        &7.into(),
         started,
         resent,
         true
@@ -1332,7 +1332,7 @@ fn provisioning_match_window_reaches_the_latest_send_of_the_same_order_id() {
     assert!(!Vendor::Lnvps.matches(
         &selected,
         &at("2026-11-06T14:12:01Z"),
-        7,
+        &7.into(),
         started,
         resent,
         true
@@ -1340,7 +1340,7 @@ fn provisioning_match_window_reaches_the_latest_send_of_the_same_order_id() {
     assert!(!Vendor::Lnvps.matches(
         &selected,
         &at("2026-11-06T13:58:59Z"),
-        7,
+        &7.into(),
         started,
         resent,
         true
@@ -1349,7 +1349,7 @@ fn provisioning_match_window_reaches_the_latest_send_of_the_same_order_id() {
     assert!(Vendor::Lnvps.matches(
         &selected,
         &at("2026-11-06T14:02:00Z"),
-        7,
+        &7.into(),
         started,
         started - 300,
         true

@@ -225,12 +225,12 @@ fn b947_invoice_intent(entered: bool) -> (Store<MemoryStorage>, B947Api) {
         .machines
         .push(b947_vm(&api.inner.current_selection, 11));
     if entered {
-        block_on(s.procurement_choose(&mut api, 11)).unwrap();
+        block_on(s.procurement_choose(&mut api, 11.into())).unwrap();
     } else {
         block_on(s.associate_create(&mut api, None)).unwrap();
     }
     block_on(s.procurement_commit(Record::BillingQuoted(Billing {
-        vm_id: 11,
+        vm_id: 11.into(),
         terms: fixtures::billing_terms(),
     })))
     .unwrap();
@@ -389,7 +389,7 @@ fn jb6_purchase_recovery_saves_receipt_without_publishing_and_uses_it_for_expiry
     let store = local.store().unwrap();
     let continuation = store.authority.continuation().unwrap();
     let before = store.procurement_recovery_publication();
-    block_on(store.check_invoice_recovery_history(11, &json!([&invoice]), start)).unwrap();
+    block_on(store.check_invoice_recovery_history(&11.into(), &json!([&invoice]), start)).unwrap();
     let encoded = local.report_after_purchase_recovery(
         before,
         Err(INVOICE_CONFIRMATION_MISSING.into()),
@@ -583,7 +583,7 @@ fn b947_lowest_id_duplicates_replay_and_immutable_association() {
     assert!(s.procurement.as_ref().unwrap().vm.is_none());
     assert!(s.procurement.as_ref().unwrap().duplicate_orders.is_empty());
     // A reply named 11: it is adopted and the other machine is a spare.
-    block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11 })).unwrap();
+    block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11.into() })).unwrap();
     block_on(s.associate_create(&mut api, None)).unwrap();
     let p = s.procurement.as_ref().unwrap();
     assert_eq!(p.vm.as_ref().unwrap()["id"], 11);
@@ -607,7 +607,10 @@ fn b947_lowest_id_duplicates_replay_and_immutable_association() {
         0
     );
     let (mut s, mut api) = b947_intent(false);
-    block_on(s.procurement_commit(Record::DuplicateOrders { vm_ids: vec![12] })).unwrap();
+    block_on(s.procurement_commit(Record::DuplicateOrders {
+        vm_ids: vec![12.into()],
+    }))
+    .unwrap();
     let mut s = reopen(&s);
     api.inner.machines = vec![b947_vm(&api.inner.current_selection, 12)];
     assert!(block_on(s.associate_create(&mut api, None)).is_err());
@@ -620,7 +623,7 @@ fn b947_lowest_id_duplicates_replay_and_immutable_association() {
     let vm = b947_vm(&api.inner.current_selection, 11);
     block_on(s.procurement_commit(Record::AssociatedWithSpares {
         vm,
-        spare_ids: vec![12],
+        spare_ids: vec![12.into()],
     }))
     .unwrap();
     let loaded = reopen(&s);
@@ -675,7 +678,7 @@ fn b947_entered_single_and_multiple_require_one_choice() {
     assert_uncertain_with_stop(&mut s, &mut api, result, "entered, unnamed");
     assert_eq!(s.procurement_view()["candidates"], json!([]));
     for choice in [11, 12] {
-        assert!(block_on(s.procurement_choose(&mut api, choice)).is_err());
+        assert!(block_on(s.procurement_choose(&mut api, choice.into())).is_err());
         assert!(s.procurement.as_ref().unwrap().vm.is_none());
     }
     assert_eq!(api.inner.count("POST /api/v1/vm"), 0);
@@ -686,7 +689,7 @@ fn b947_entered_single_and_multiple_require_one_choice() {
             .map(|id| b947_vm(&api.inner.current_selection, id))
             .collect();
         if count == 2 {
-            block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11 })).unwrap();
+            block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11.into() })).unwrap();
         }
         assert_eq!(
             block_on(s.associate_create(&mut api, None)).unwrap_err(),
@@ -702,13 +705,13 @@ fn b947_entered_single_and_multiple_require_one_choice() {
         assert_eq!(s.procurement.as_ref().unwrap().duplicate_orders, spares);
         let mut s = reopen(&s);
         if count == 2 {
-            assert!(block_on(s.procurement_choose(&mut api, 12)).is_err());
+            assert!(block_on(s.procurement_choose(&mut api, 12.into())).is_err());
             assert!(s.procurement.as_ref().unwrap().vm.is_none());
         }
-        block_on(s.procurement_choose(&mut api, 11)).unwrap();
+        block_on(s.procurement_choose(&mut api, 11.into())).unwrap();
         assert_eq!(s.procurement_view()["vm_id"], 11);
         assert_eq!(s.procurement.as_ref().unwrap().duplicate_orders, spares);
-        assert!(block_on(s.procurement_choose(&mut api, 11)).is_err());
+        assert!(block_on(s.procurement_choose(&mut api, 11.into())).is_err());
         assert_eq!(reopen(&s).procurement, s.procurement);
     }
 }
@@ -1061,7 +1064,7 @@ fn b947_entered_account_core_refusals_and_existing_recovery() {
     api.inner
         .machines
         .push(b947_vm(&api.inner.current_selection, 11));
-    block_on(s.procurement_choose(&mut api, 11)).unwrap();
+    block_on(s.procurement_choose(&mut api, 11.into())).unwrap();
     assert_eq!(
         block_on(s.associate_payment(&mut api, true)).unwrap_err(),
         "This page can't pay for this purchase, because it no longer issues invoices on a provider account you entered yourself. Leave it with Stop this purchase or Close purchase below. Your existing machines keep working here."
@@ -1140,7 +1143,10 @@ fn b947_lowest_id_is_enforced_on_append_and_replay_in_both_orders() {
     // A purchase approved under the sole-candidate rule: a spare recorded before an association
     // that no reply named is refused on append and on replay.
     let (mut s, api) = b947_intent(false);
-    block_on(s.procurement_commit(Record::DuplicateOrders { vm_ids: vec![13] })).unwrap();
+    block_on(s.procurement_commit(Record::DuplicateOrders {
+        vm_ids: vec![13.into()],
+    }))
+    .unwrap();
     let associated = Record::Associated(b947_vm(&api.inner.current_selection, 12));
     let before = s.storage.files();
     assert!(block_on(s.procurement_commit(associated.clone())).is_err());
@@ -1162,7 +1168,7 @@ fn b947_lowest_id_is_enforced_on_append_and_replay_in_both_orders() {
             b947_send(&mut s, &mut api);
             let associated = Record::Associated(b947_vm(&api.inner.current_selection, 12));
             let duplicates = Record::DuplicateOrders {
-                vm_ids: vec![duplicate_id],
+                vm_ids: vec![duplicate_id.into()],
             };
             let (first, second) = if duplicates_first {
                 (duplicates, associated)
@@ -1215,8 +1221,8 @@ fn b947_entered_account_reapproves_changed_terms_on_existing_purchase() {
     block_on(s.procurement_select(
         &mut api,
         Choice {
-            offer_id: 1,
-            image_id: 3,
+            offer_id: 1.into(),
+            image_id: 3.into(),
             resources: None,
         },
     ))
@@ -1357,7 +1363,7 @@ fn b947_six_verified_spares_fit_the_read_budget_and_only_the_lowest_is_invoiced(
         .map(|id| b947_vm(&api.inner.current_selection, id))
         .collect();
     // The create reply named 11; without it none of the seven would be adopted.
-    block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11 })).unwrap();
+    block_on(s.procurement_commit(Record::CreateAnswered { vm_id: 11.into() })).unwrap();
     block_on(s.associate_create(&mut api, None)).unwrap();
     assert_eq!(api.inner.calls.len(), 16);
     let events = purchase_events(&s);

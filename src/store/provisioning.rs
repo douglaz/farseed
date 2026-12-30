@@ -6,8 +6,8 @@ use crate::dispatch::{
 };
 use crate::pins::Hold;
 use crate::poc::provisioning::{
-    self as protocol, Api, BillingTerms, PublishedKeys, REFUSED, Selection, Vendor, VendorRequest,
-    array, id, unique_ids,
+    self as protocol, Api, BillingTerms, ProviderId, PublishedKeys, REFUSED, Selection, Vendor,
+    VendorRequest, array,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use crate::poc::provisioning::{text, timestamp};
@@ -82,7 +82,7 @@ fn stopped_message(p: &Purchase, stage: StopStage, entered: bool) -> String {
                 let ids = p
                     .duplicate_orders
                     .iter()
-                    .map(u64::to_string)
+                    .map(ToString::to_string)
                     .collect::<Vec<_>>();
                 message.push_str(&format!(
                     " Spare machines left with the provider: {}.",
@@ -189,10 +189,10 @@ pub struct Purchase {
     lost_resent_at: Option<u64>,
     /// The machine a re-send's reply named; adopted only if it passes every association check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    resend_vm: Option<u64>,
+    resend_vm: Option<ProviderId>,
     /// The machine the first send's reply named: the only machine association may adopt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    create_vm: Option<u64>,
+    create_vm: Option<ProviderId>,
     /// Approved under the rule that, unless a reply named the machine, a machine is associated
     /// only as the sole one passing every check. Purchases approved before the rule omit it, so
     /// their recorded associations with spares still replay.
@@ -215,9 +215,9 @@ pub struct Purchase {
     pub publication: Option<Value>,
     pub target: Option<TargetRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub duplicate_orders: Vec<u64>,
+    pub duplicate_orders: Vec<ProviderId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unverified_machines: Vec<u64>,
+    pub unverified_machines: Vec<ProviderId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<Stopped>,
 }
@@ -229,7 +229,7 @@ impl Purchase {
         Some(crate::pins::Vendor {
             provider: self.vendor,
             origin: self.origin.clone(),
-            vm_id: id(self.vm.as_ref()?).ok()?,
+            vm_id: self.vendor.id(self.vm.as_ref()?).ok()?,
         })
     }
     /// Whether this approval has a member 1.0 does not: its profile revision or a harness-default
@@ -308,8 +308,8 @@ pub(super) struct Recovery {
 }
 struct Reconciliation {
     candidates: Vec<Value>,
-    failing: Vec<u64>,
-    ignored: Vec<u64>,
+    failing: Vec<ProviderId>,
+    ignored: Vec<ProviderId>,
     status: u16,
     checked_at: u64,
 }
@@ -320,15 +320,15 @@ fn unpaid_machine(vm: &Value) -> bool {
         && vm.get("deleting_on").is_none_or(Value::is_null)
 }
 /// A machine made for this Approval: created around its first send or its latest re-send.
-fn order_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
+fn order_matches(p: &Purchase, vm: &Value, key: &ProviderId) -> bool {
     machine_matches(p, vm, key, true)
 }
 /// A later reading of the associated machine: `order_matches` without the live address list,
 /// which only the handoff decides once the machine is chosen.
-fn observation_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
+fn observation_matches(p: &Purchase, vm: &Value, key: &ProviderId) -> bool {
     machine_matches(p, vm, key, false)
 }
-fn machine_matches(p: &Purchase, vm: &Value, key: u64, addresses: bool) -> bool {
+fn machine_matches(p: &Purchase, vm: &Value, key: &ProviderId, addresses: bool) -> bool {
     p.create.as_ref().is_some_and(|intent| {
         let latest = p.resent_at.unwrap_or(intent.started);
         p.vendor
@@ -338,7 +338,7 @@ fn machine_matches(p: &Purchase, vm: &Value, key: u64, addresses: bool) -> bool 
 /// `order_matches` as builds before the template counts checked it, for purchases those builds
 /// approved (no `sole_unnamed`): their replayed Associated, Observation and Handoff records, and
 /// their live Observation and Handoff records.
-fn earlier_rule_order_matches(p: &Purchase, vm: &Value, key: u64) -> bool {
+fn earlier_rule_order_matches(p: &Purchase, vm: &Value, key: &ProviderId) -> bool {
     p.create.as_ref().is_some_and(|intent| {
         let latest = p.resent_at.unwrap_or(intent.started);
         p.vendor
@@ -353,7 +353,8 @@ fn handoff_host(p: &Purchase, vm: &Value) -> Result<String, String> {
         if !p.sole_unnamed
             && p.ssh_key
                 .as_ref()
-                .and_then(|key| id(key).ok())
+                .and_then(|key| p.vendor.id(key).ok())
+                .as_ref()
                 .is_some_and(|key| earlier_rule_order_matches(p, vm, key))
         {
             p.vendor.allocated_ipv4(vm).map_err(|_| current)
@@ -365,8 +366,8 @@ fn handoff_host(p: &Purchase, vm: &Value) -> Result<String, String> {
 /// Whether a later status is still of the machine as it was ordered, with the addresses it was
 /// ordered with.
 fn still_as_bought(p: &Purchase, vm: &Value) -> bool {
-    let key = p.ssh_key.as_ref().and_then(|key| id(key).ok());
-    key.is_some_and(|key| {
+    let key = p.ssh_key.as_ref().and_then(|key| p.vendor.id(key).ok());
+    key.as_ref().is_some_and(|key| {
         observation_matches(p, vm, key) || !p.sole_unnamed && earlier_rule_order_matches(p, vm, key)
     }) && handoff_host(p, vm).is_ok()
 }
@@ -388,8 +389,8 @@ enum ProcurementApply {
 }
 
 /// The machine a reply named: the first send's, which alone may be adopted, else the re-send's.
-fn named_vm(p: &Purchase) -> Option<u64> {
-    p.create_vm.or(p.resend_vm)
+fn named_vm(p: &Purchase) -> Option<&ProviderId> {
+    p.create_vm.as_ref().or(p.resend_vm.as_ref())
 }
 /// Stop's five minutes count from the latest send of this Approval whose reply has not arrived.
 fn stop_after(p: &Purchase) -> Option<u64> {
@@ -407,10 +408,12 @@ fn failing_payments(p: &Purchase, history: &[Value]) -> Result<Vec<Value>, Strin
     let billing = p.billing.as_ref().ok_or(REFUSED)?;
     let mut failing = Vec::new();
     for row in history {
-        if !p
-            .vendor
-            .suitable_payment(row, id(vm)?, &billing.terms, p.vendor.created(vm)?)
-        {
+        if !p.vendor.suitable_payment(
+            row,
+            &p.vendor.id(vm)?,
+            &billing.terms,
+            p.vendor.created(vm)?,
+        ) {
             failing.push(json!(p.vendor.payment_id(row)?.to_ascii_lowercase()));
         }
     }
@@ -588,7 +591,7 @@ fn valid_order_id(id: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Billing {
-    pub vm_id: u64,
+    pub vm_id: ProviderId,
     pub terms: BillingTerms,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -608,7 +611,7 @@ pub enum Record {
         approved_at: u64,
     },
     Closed {
-        vm_id: u64,
+        vm_id: ProviderId,
         inventory_status: u16,
         detail_status: u16,
         history_status: u16,
@@ -634,13 +637,13 @@ pub enum Record {
     /// re-sending as `ResendRefused` does, in the same record.
     ResendAnswered {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        vm_id: Option<u64>,
+        vm_id: Option<ProviderId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         refused: bool,
     },
     /// The first send's reply arrived and named this machine; association adopts no other.
     CreateAnswered {
-        vm_id: u64,
+        vm_id: ProviderId,
     },
     EmailRequired,
     EmailEntered {
@@ -649,18 +652,18 @@ pub enum Record {
     EmailVerified,
     CreateEmailRefused,
     MachineEvidenceObserved {
-        vm_ids: Vec<u64>,
+        vm_ids: Vec<ProviderId>,
     },
     Associated(Value),
     AssociatedWithSpares {
         vm: Value,
-        spare_ids: Vec<u64>,
+        spare_ids: Vec<ProviderId>,
     },
     DuplicateOrders {
-        vm_ids: Vec<u64>,
+        vm_ids: Vec<ProviderId>,
     },
     SpareOrdersObserved {
-        vm_ids: Vec<u64>,
+        vm_ids: Vec<ProviderId>,
     },
     PurchaseStopped(Stopped),
     BillingQuoted(Billing),
@@ -709,8 +712,8 @@ pub(crate) struct Approval {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Choice {
-    pub offer_id: u64,
-    pub image_id: u64,
+    pub offer_id: ProviderId,
+    pub image_id: ProviderId,
     pub resources: Option<Value>,
 }
 
@@ -725,7 +728,7 @@ pub(super) struct ReviewedSelection {
 #[derive(PartialEq)]
 pub(crate) struct RecoveryPublication {
     purchase: Value,
-    unverified_machines: Vec<u64>,
+    unverified_machines: Vec<ProviderId>,
     invoice_history_ids: BTreeSet<String>,
     invoice_recovery: Option<InvoiceRecovery>,
 }
@@ -917,14 +920,14 @@ impl<S: Storage> Store<S> {
             Ok((_, value)) => Ok(value),
             Err(protocol::ReadError::NotFound) => {
                 let p = self.procurement.as_ref();
-                if let Some(vm) = p.and_then(|p| p.vm.as_ref()).and_then(|vm| id(vm).ok()) {
+                if let Some(vm) = p.and_then(|p| p.vendor.id(p.vm.as_ref()?).ok()) {
                     let own = self.procurement_vendor().owns_read(
                         &path,
-                        vm,
+                        &vm,
                         p.and_then(|p| p.payment.as_ref()),
                     );
                     if method == "GET" && own {
-                        return Err(self.procurement_vendor().missing_pause(vm));
+                        return Err(self.procurement_vendor().missing_pause(&vm));
                     }
                 }
                 Err(protocol::READ_REFUSED.into())
@@ -1067,7 +1070,7 @@ impl<S: Storage> Store<S> {
             .filter(|p| close_eligible(p, api.now()))
             .ok_or(self.procurement_vendor().close_refused())?;
         let before_invoice = p.invoice.is_none() && p.payment.is_none();
-        let vm_id = id(p
+        let vm_id = p.vendor.id(p
             .vm
             .as_ref()
             .ok_or(self.procurement_vendor().close_refused())?)?;
@@ -1081,25 +1084,25 @@ impl<S: Storage> Store<S> {
                 );
             }
         }
-        if unique_ids(&inventory)?.contains(&vm_id) {
+        if p.vendor.unique_ids(&inventory)?.contains(&vm_id) {
             return Err(REFUSED.into());
         }
         for vm in array(&inventory)? {
             self.procurement_vendor().validate_vm(vm)?;
         }
         if !matches!(
-            self.provider_response(api, p.vendor.get(vm_id)).await,
+            self.provider_response(api, p.vendor.get(&vm_id)).await,
             Err(protocol::ReadError::NotFound)
         ) {
             return Err(REFUSED.into());
         }
         match self
-            .provider_response(api, p.vendor.invoice_history(vm_id))
+            .provider_response(api, p.vendor.invoice_history(&vm_id))
             .await
         {
             Err(protocol::ReadError::NotFound) => (),
             Ok((status, value)) if (200..300).contains(&status) => {
-                self.check_invoice_recovery_history(vm_id, &value, api.now_millis())
+                self.check_invoice_recovery_history(&vm_id, &value, api.now_millis())
                     .await?;
                 return Err(REFUSED.into());
             }
@@ -1489,8 +1492,8 @@ impl<S: Storage> Store<S> {
         let (offer, image) = match vendor.selection_inputs(
             catalogue,
             choice.resources.as_ref(),
-            choice.offer_id,
-            choice.image_id,
+            &choice.offer_id,
+            &choice.image_id,
         ) {
             Ok(found) => found,
             Err(why) => return Ok(Err(why)),
@@ -1525,8 +1528,8 @@ impl<S: Storage> Store<S> {
             api.response_status() == 0 || api.current().is_err()
         }
         let choice = Choice {
-            offer_id: id(&p.selected.offer)?,
-            image_id: id(&p.selected.image)?,
+            offer_id: p.vendor.id(&p.selected.offer)?,
+            image_id: p.vendor.id(&p.selected.image)?,
             resources: p.selected.resources.clone(),
         };
         let catalogue = self.provider_read(api, p.vendor.catalogue()).await;
@@ -1634,8 +1637,8 @@ impl<S: Storage> Store<S> {
             .procurement_fetch_selection(
                 api,
                 Choice {
-                    offer_id: id(&selected.offer)?,
-                    image_id: id(&selected.image)?,
+                    offer_id: self.procurement_vendor().id(&selected.offer)?,
+                    image_id: self.procurement_vendor().id(&selected.image)?,
                     resources: selected.resources.clone(),
                 },
             )
@@ -1854,7 +1857,9 @@ impl<S: Storage> Store<S> {
                         .vm
                         .as_ref()
                         .is_some_and(|old| p.vendor.same_vm_id(old, vm))
-                        || id(vm).is_ok_and(|id| closed.duplicate_orders.contains(&id))
+                        || p.vendor
+                            .id(vm)
+                            .is_ok_and(|id| closed.duplicate_orders.contains(&id))
                 })
             }
             Record::Payment { payment, .. } | Record::RecoveredPayment { payment, .. } => archived
@@ -1909,7 +1914,7 @@ impl<S: Storage> Store<S> {
                     || !p.unverified_machines.is_empty()
                         && p.unverified_machines.len() + p.duplicate_orders.len()
                             > MAX_RECOVERY_MACHINES
-                    || p.vm.as_ref().and_then(|vm| id(vm).ok()) != Some(*vm_id)
+                    || p.vm.as_ref().and_then(|vm| p.vendor.id(vm).ok()) != Some(vm_id.clone())
                     || !(200..300).contains(inventory_status)
                     || *detail_status != 404
                     || *history_status != 404
@@ -1969,7 +1974,7 @@ impl<S: Storage> Store<S> {
                             || stop
                                 .failing_ids
                                 .iter()
-                                .any(|v| id(&json!({"id":v})).is_err())
+                                .any(|v| p.vendor.id(&json!({"id":v})).is_err())
                         {
                             return Err(REFUSED.into());
                         }
@@ -1983,7 +1988,7 @@ impl<S: Storage> Store<S> {
                             return Err(REFUSED.into());
                         }
                         let vm = p.vm.as_ref().ok_or(REFUSED)?;
-                        id(vm)?;
+                        p.vendor.id(vm)?;
                         let history = initial_history(&p, &json!(stop.history))?;
                         let failing = failing_payments(&p, &history)?;
                         if failing.is_empty() || failing != stop.failing_ids {
@@ -2051,7 +2056,7 @@ impl<S: Storage> Store<S> {
                     || p.vm.is_some()
                     || intent.started < p.approved_at
                     || intent.before.len() > 128
-                    || unique_ids(&json!(intent.before)).is_err()
+                    || p.vendor.unique_ids(&json!(intent.before)).is_err()
                 {
                     return Err(REFUSED.into());
                 }
@@ -2108,7 +2113,7 @@ impl<S: Storage> Store<S> {
                     || p.vm.is_some()
                     || p.resent_at.is_none()
                     || p.resend_answered
-                    || *vm_id == Some(0)
+                    || vm_id.as_ref().is_some_and(|id| !p.vendor.valid_id(id))
                     || *refused && (vm_id.is_some() || p.order_id.is_none() || !p.honours_order_id)
                 {
                     return Err(REFUSED.into());
@@ -2119,7 +2124,7 @@ impl<S: Storage> Store<S> {
                 }
                 // The latest reply that names a machine is the provider's current answer.
                 if vm_id.is_some() {
-                    p.resend_vm = *vm_id;
+                    p.resend_vm = vm_id.clone();
                 }
             }
             Record::CreateAnswered { vm_id } => {
@@ -2128,11 +2133,11 @@ impl<S: Storage> Store<S> {
                     || p.vm.is_some()
                     || p.resent_at.is_some()
                     || p.create_vm.is_some()
-                    || *vm_id == 0
+                    || !p.vendor.valid_id(vm_id)
                 {
                     return Err(REFUSED.into());
                 }
-                p.create_vm = Some(*vm_id);
+                p.create_vm = Some(vm_id.clone());
             }
             Record::ResendRefused => {
                 if p.create.is_none()
@@ -2147,7 +2152,7 @@ impl<S: Storage> Store<S> {
             }
             Record::MachineEvidenceObserved { vm_ids } => {
                 let intent = p.create.as_ref().ok_or(REFUSED)?;
-                let chosen = p.vm.as_ref().map(id).transpose()?;
+                let chosen = p.vm.as_ref().map(|row| p.vendor.id(row)).transpose()?;
                 if p.invoice.is_some()
                     || p.payment.is_some()
                     || p.target.is_some()
@@ -2156,20 +2161,23 @@ impl<S: Storage> Store<S> {
                     || p.unverified_machines.len() + p.duplicate_orders.len() + vm_ids.len()
                         > MAX_RECOVERY_MACHINES + 1
                     || vm_ids.iter().any(|vm| {
-                        id(&json!({"id": vm})).is_err()
-                            || chosen == Some(*vm)
+                        !p.vendor.valid_id(vm)
+                            || chosen.as_ref() == Some(vm)
                             || p.unverified_machines.contains(vm)
                             || p.duplicate_orders.contains(vm)
-                            || intent.before.iter().any(|old| id(old).ok() == Some(*vm))
+                            || intent
+                                .before
+                                .iter()
+                                .any(|old| p.vendor.id(old).as_ref() == Ok(vm))
                     })
                 {
                     return Err(REFUSED.into());
                 }
-                p.unverified_machines.extend(vm_ids);
+                p.unverified_machines.extend(vm_ids.iter().cloned());
             }
             Record::Associated(vm) | Record::AssociatedWithSpares { vm, .. } => {
                 let intent = p.create.as_ref().ok_or(REFUSED)?;
-                let vm_id = id(vm)?;
+                let vm_id = p.vendor.id(vm)?;
                 let spare_ids = if let Record::AssociatedWithSpares { spare_ids, .. } = record {
                     spare_ids.as_slice()
                 } else {
@@ -2178,15 +2186,15 @@ impl<S: Storage> Store<S> {
                 // Only the machine a reply named may be chosen over a lower-id spare, and once a
                 // reply named one, no other machine may be chosen (a re-send's reply, for purchases
                 // approved under the sole-candidate rule).
-                let returned = named_vm(&p) == Some(vm_id);
+                let returned = named_vm(&p) == Some(&vm_id);
                 // Without a reply naming it, a machine is associated only as the sole one: no spare
                 // may be recorded with it or before it.
                 let ambiguous =
                     !returned && (!spare_ids.is_empty() || !p.duplicate_orders.is_empty());
                 if p.vm.is_some()
                     || p.sole_unnamed && ambiguous
-                    || p.create_vm.is_some_and(|named| named != vm_id)
-                    || p.sole_unnamed && p.resend_vm.is_some_and(|named| named != vm_id)
+                    || p.create_vm.as_ref().is_some_and(|named| *named != vm_id)
+                    || p.sole_unnamed && p.resend_vm.as_ref().is_some_and(|named| *named != vm_id)
                     || p.unverified_machines
                         .iter()
                         .any(|vm| *vm != vm_id && !spare_ids.contains(vm))
@@ -2198,7 +2206,9 @@ impl<S: Storage> Store<S> {
                     || !match rules {
                         AddressRules::Current => order_matches,
                         AddressRules::Earlier => earlier_rule_order_matches,
-                    }(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                    }(
+                        &p, vm, &p.vendor.id(p.ssh_key.as_ref().ok_or(REFUSED)?)?
+                    )
                 {
                     return Err(REFUSED.into());
                 }
@@ -2211,12 +2221,15 @@ impl<S: Storage> Store<S> {
                             *spare == vm_id
                                 || *spare < vm_id && !returned
                                 || p.duplicate_orders.contains(spare)
-                                || intent.before.iter().any(|old| id(old).ok() == Some(*spare))
+                                || intent
+                                    .before
+                                    .iter()
+                                    .any(|old| p.vendor.id(old).as_ref() == Ok(spare))
                         })
                     {
                         return Err(REFUSED.into());
                     }
-                    p.duplicate_orders.extend(spare_ids);
+                    p.duplicate_orders.extend(spare_ids.iter().cloned());
                     p.duplicate_orders.sort_unstable();
                     p.duplicate_orders.dedup();
                 }
@@ -2235,34 +2248,39 @@ impl<S: Storage> Store<S> {
                     || p.target.is_some()
                     || vm_ids.windows(2).any(|ids| ids[0] >= ids[1])
                     || vm_ids.iter().any(|vm| {
-                        *vm == 0
+                        !p.vendor.valid_id(vm)
                             || !legacy && p.duplicate_orders.contains(vm)
-                            || intent.before.iter().any(|old| id(old).ok() == Some(*vm))
+                            || intent
+                                .before
+                                .iter()
+                                .any(|old| p.vendor.id(old).as_ref() == Ok(vm))
                             || p.vm.as_ref().is_some_and(|own| {
-                                id(own).is_ok_and(|own| *vm == own || legacy && *vm < own)
+                                p.vendor
+                                    .id(own)
+                                    .is_ok_and(|own| *vm == own || legacy && *vm < own)
                             })
                     })
                 {
                     return Err(REFUSED.into());
                 }
-                p.duplicate_orders.extend(vm_ids);
+                p.duplicate_orders.extend(vm_ids.iter().cloned());
                 p.duplicate_orders.sort_unstable();
                 p.duplicate_orders.dedup();
                 p.unverified_machines.retain(|vm| !vm_ids.contains(vm));
             }
             Record::BillingQuoted(billing) => {
                 let vm = p.vm.as_ref().ok_or(REFUSED)?;
-                if billing.vm_id != id(vm)? || p.invoice.is_some() || p.payment.is_some() {
+                if billing.vm_id != p.vendor.id(vm)? || p.invoice.is_some() || p.payment.is_some() {
                     return Err(REFUSED.into());
                 }
                 p.vendor.validate_billing(&billing.terms)?;
                 p.billing = Some(billing.clone());
             }
             Record::InvoiceSent(intent) => {
-                if p.billing
-                    .as_ref()
-                    .is_none_or(|b| p.vm.as_ref().is_none_or(|vm| id(vm).ok() != Some(b.vm_id)))
-                    || p.vm.is_none()
+                if p.billing.as_ref().is_none_or(|b| {
+                    p.vm.as_ref()
+                        .is_none_or(|vm| p.vendor.id(vm).ok() != Some(b.vm_id.clone()))
+                }) || p.vm.is_none()
                     || p.invoice.is_some()
                     || p.payment.is_some()
                     || !p.unverified_machines.is_empty()
@@ -2280,7 +2298,7 @@ impl<S: Storage> Store<S> {
                 let terms = &p
                     .billing
                     .as_ref()
-                    .filter(|b| id(vm).ok() == Some(b.vm_id))
+                    .filter(|b| p.vendor.id(vm).ok() == Some(b.vm_id.clone()))
                     .ok_or(REFUSED)?
                     .terms;
                 let paid_at = match record {
@@ -2313,10 +2331,12 @@ impl<S: Storage> Store<S> {
                     }
                     _ => unreachable!(),
                 };
-                if !p
-                    .vendor
-                    .suitable_payment(payment, id(vm)?, terms, p.vendor.created(vm)?)
-                {
+                if !p.vendor.suitable_payment(
+                    payment,
+                    &p.vendor.id(vm)?,
+                    terms,
+                    p.vendor.created(vm)?,
+                ) {
                     return Err(REFUSED.into());
                 }
                 if let Some(old) = &p.payment {
@@ -2393,7 +2413,9 @@ impl<S: Storage> Store<S> {
                     || !match rules {
                         AddressRules::Current => observation_matches,
                         AddressRules::Earlier => earlier_rule_order_matches,
-                    }(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                    }(
+                        &p, vm, &p.vendor.id(p.ssh_key.as_ref().ok_or(REFUSED)?)?
+                    )
                 {
                     return Err(REFUSED.into());
                 }
@@ -2415,7 +2437,11 @@ impl<S: Storage> Store<S> {
                 // The earlier rules handed off only a machine their own check accepted, so the
                 // machine must still satisfy it: a custom order's exact address counts included.
                 if let AddressRules::Earlier = rules
-                    && !earlier_rule_order_matches(&p, vm, id(p.ssh_key.as_ref().ok_or(REFUSED)?)?)
+                    && !earlier_rule_order_matches(
+                        &p,
+                        vm,
+                        &p.vendor.id(p.ssh_key.as_ref().ok_or(REFUSED)?)?,
+                    )
                 {
                     return Err(REFUSED.into());
                 }
@@ -2749,7 +2775,7 @@ impl<S: Storage> Store<S> {
             None => return Err(KEYS_CONFIRMED.into()),
         }
         let vendor = saved.provider;
-        let request = vendor.get(saved.vm_id);
+        let request = vendor.get(&saved.vm_id);
         let check = |api: &A| -> Result<(), String> {
             api.current()?;
             api.check_provider(vendor, &saved.origin)?;
@@ -2773,7 +2799,7 @@ impl<S: Storage> Store<S> {
         };
         let bought = self.purchased(&machine);
         let other = |old| !vendor.same_vm_identity(old, &vm);
-        if id(&vm)? != saved.vm_id || bought.and_then(|p| p.vm.as_ref()).is_some_and(other) {
+        if vendor.id(&vm)? != saved.vm_id || bought.and_then(|p| p.vm.as_ref()).is_some_and(other) {
             return Err(REFUSED.into());
         }
         let published = vendor.published_keys(&vm);
@@ -2797,7 +2823,7 @@ impl<S: Storage> Store<S> {
             Some(hold) => Err(crate::poc::targets::held(hold).into()),
         }
     }
-    async fn empty_spare_history(&mut self, api: &mut impl Api, vm: u64) -> bool {
+    async fn empty_spare_history(&mut self, api: &mut impl Api, vm: &ProviderId) -> bool {
         let vendor = self.procurement_vendor();
         self.provider_response(api, vendor.invoice_history(vm))
             .await
@@ -2822,17 +2848,17 @@ impl<S: Storage> Store<S> {
         &mut self,
         api: &impl Api,
         inventory: &'a Value,
-    ) -> Result<(Vec<&'a Value>, BTreeSet<u64>), String> {
+    ) -> Result<(Vec<&'a Value>, BTreeSet<ProviderId>), String> {
         self.check_api(api)?;
         let p = self.procurement.as_ref().ok_or(REFUSED)?;
         let intent = p.create.as_ref().ok_or(REFUSED)?;
-        let key = id(p.ssh_key.as_ref().ok_or(REFUSED)?)?;
-        let chosen = p.vm.as_ref().map(id).transpose()?;
+        let key = p.vendor.id(p.ssh_key.as_ref().ok_or(REFUSED)?)?;
+        let chosen = p.vm.as_ref().map(|row| p.vendor.id(row)).transpose()?;
         let mut known: BTreeSet<_> = p
             .duplicate_orders
             .iter()
             .chain(&p.unverified_machines)
-            .copied()
+            .cloned()
             .collect();
         // Other keys and the before-list never consume the detail/history budget.
         let rows: Vec<_> = inventory
@@ -2840,10 +2866,9 @@ impl<S: Storage> Store<S> {
             .ok_or(REFUSED)?
             .iter()
             .filter(|vm| {
-                let vm_id = id(vm).ok();
+                let vm_id = p.vendor.id(vm).ok();
                 !(chosen.is_some() && chosen == vm_id)
-                    && (vm["ssh_key"]["id"].as_u64() == Some(key)
-                        || vm_id.is_some_and(|id| known.contains(&id)))
+                    && (p.vendor.uses_key(vm, &key) || vm_id.is_some_and(|id| known.contains(&id)))
                     && !intent.before.iter().any(|old| p.vendor.same_vm_id(old, vm))
             })
             .collect();
@@ -2854,8 +2879,8 @@ impl<S: Storage> Store<S> {
             if known.len() > MAX_RECOVERY_MACHINES {
                 break;
             }
-            if let Ok(vm_id) = id(vm)
-                && known.insert(vm_id)
+            if let Ok(vm_id) = p.vendor.id(vm)
+                && known.insert(vm_id.clone())
             {
                 vm_ids.push(vm_id);
             }
@@ -2879,8 +2904,8 @@ impl<S: Storage> Store<S> {
         self.procurement_recovery = Default::default();
         let p = self.procurement.clone().ok_or(REFUSED)?;
         p.create.as_ref().ok_or(REFUSED)?;
-        let key = id(p.ssh_key.as_ref().ok_or(REFUSED)?)?;
-        let chosen = p.vm.as_ref().map(id).transpose()?;
+        let key = p.vendor.id(p.ssh_key.as_ref().ok_or(REFUSED)?)?;
+        let chosen = p.vm.as_ref().map(|row| p.vendor.id(row)).transpose()?;
         let checked_at = api.now();
         let (status, inventory) = self.recovery_inventory(api).await?;
         let (rows, known) = self.observe_recovery_inventory(api, &inventory).await?;
@@ -2896,10 +2921,10 @@ impl<S: Storage> Store<S> {
             result.failing.extend(known);
             return Ok(result);
         }
-        let ids = unique_ids(&json!(rows))?;
+        let ids = p.vendor.unique_ids(&json!(rows))?;
         result
             .failing
-            .extend(known.iter().copied().filter(|id| !ids.contains(id)));
+            .extend(known.iter().cloned().filter(|id| !ids.contains(id)));
         if !result.failing.is_empty() {
             // A missing VM may have lost its billing evidence in a purge.
             return Ok(result);
@@ -2908,16 +2933,16 @@ impl<S: Storage> Store<S> {
         // `sole_unnamed` already uses may also pass the address rule that recorded it. Association,
         // other machines and marked purchases stay on the current rule; a recorded spare is only
         // ever ignored, never chosen.
-        let row_matches = |vm: &Value, vm_id: u64| {
-            order_matches(&p, vm, key)
+        let row_matches = |vm: &Value, vm_id: &ProviderId| {
+            order_matches(&p, vm, &key)
                 || chosen.is_some()
                     && !p.sole_unnamed
-                    && p.duplicate_orders.contains(&vm_id)
-                    && earlier_rule_order_matches(&p, vm, key)
+                    && p.duplicate_orders.contains(vm_id)
+                    && earlier_rule_order_matches(&p, vm, &key)
         };
         for &vm in &rows {
-            let vm_id = id(vm)?;
-            if !row_matches(vm, vm_id) || !unpaid_machine(vm) {
+            let vm_id = p.vendor.id(vm)?;
+            if !row_matches(vm, &vm_id) || !unpaid_machine(vm) {
                 result.failing.push(vm_id);
                 continue;
             }
@@ -2926,11 +2951,11 @@ impl<S: Storage> Store<S> {
                 // Inventory carries the same status as detail for a spare checked earlier.
                 vm.clone()
             } else {
-                let Ok(detail) = self.provider_read(api, p.vendor.get(vm_id)).await else {
+                let Ok(detail) = self.provider_read(api, p.vendor.get(&vm_id)).await else {
                     result.failing.push(vm_id);
                     continue;
                 };
-                if !order_matches(&p, &detail, key)
+                if !order_matches(&p, &detail, &key)
                     || !p.vendor.same_vm_identity(vm, &detail)
                     || !unpaid_machine(&detail)
                 {
@@ -2939,7 +2964,7 @@ impl<S: Storage> Store<S> {
                 }
                 detail
             };
-            if !self.empty_spare_history(api, vm_id).await {
+            if !self.empty_spare_history(api, &vm_id).await {
                 result.failing.push(vm_id);
             } else if recorded_spare {
                 result.ignored.push(vm_id);
@@ -2956,7 +2981,7 @@ impl<S: Storage> Store<S> {
                 result.failing.extend(known);
                 return Ok(result);
             }
-            let current_ids = unique_ids(&json!(current))?;
+            let current_ids = p.vendor.unique_ids(&json!(current))?;
             for (vm, vm_id) in rows.into_iter().zip(&ids) {
                 if current_ids
                     .iter()
@@ -2964,11 +2989,11 @@ impl<S: Storage> Store<S> {
                     .is_none_or(|index| {
                         let latest = current[index];
                         !p.vendor.same_vm_identity(vm, latest)
-                            || !row_matches(latest, *vm_id)
+                            || !row_matches(latest, vm_id)
                             || !unpaid_machine(latest)
                     })
                 {
-                    result.failing.push(*vm_id);
+                    result.failing.push(vm_id.clone());
                 }
             }
             result
@@ -2978,19 +3003,19 @@ impl<S: Storage> Store<S> {
         self.check_api(api)?;
         result
             .candidates
-            .sort_by_key(|vm| id(vm).expect("validated candidate"));
+            .sort_by_key(|vm| p.vendor.id(vm).expect("validated candidate"));
         // The machine a reply named may be adopted over a lower-id spare.
         let returned = named_vm(&p).is_some_and(|returned| {
             result
                 .candidates
                 .iter()
-                .any(|vm| id(vm).ok() == Some(returned))
+                .any(|vm| p.vendor.id(vm).as_ref() == Ok(returned))
         });
         if chosen.is_none() && named_vm(&p).is_some() && !returned {
             // A reply, to the first send or to a re-send, named a machine that did not pass here;
             // no other machine stands in for it.
             for vm in &result.candidates {
-                result.failing.push(id(vm)?);
+                result.failing.push(p.vendor.id(vm)?);
             }
         } else if chosen.is_none()
             && !returned
@@ -3000,16 +3025,16 @@ impl<S: Storage> Store<S> {
             // recorded earlier: nothing tells which one this purchase's create made, so none is
             // adopted.
             for vm in &result.candidates {
-                result.failing.push(id(vm)?);
+                result.failing.push(p.vendor.id(vm)?);
             }
         } else if chosen.is_none()
             && !returned
             && let (Some(vm), Some(spare)) = (result.candidates.first(), p.duplicate_orders.first())
-            && id(vm)? >= *spare
+            && p.vendor.id(vm)? >= *spare
         {
             // A legacy spare record without its association cannot promote a later VM.
             for vm in &result.candidates {
-                result.failing.push(id(vm)?);
+                result.failing.push(p.vendor.id(vm)?);
             }
         }
         // A machine can fail more than one check; a Stop record names each machine once.
@@ -3025,7 +3050,7 @@ impl<S: Storage> Store<S> {
         let vm_ids = result
             .candidates
             .iter()
-            .map(id)
+            .map(|row| self.procurement_vendor().id(row))
             .collect::<Result<Vec<_>, _>>()?;
         if vm_ids.is_empty() {
             return Ok(false);
@@ -3067,7 +3092,7 @@ impl<S: Storage> Store<S> {
     async fn associate_create(
         &mut self,
         api: &mut impl Api,
-        choice: Option<u64>,
+        choice: Option<ProviderId>,
     ) -> Result<(), String> {
         let result = self.reconcile_create(api).await?;
         self.offer_create_stop(&result);
@@ -3079,11 +3104,12 @@ impl<S: Storage> Store<S> {
         // already refused every other machine when a reply named one, and every
         // machine when none was named and more than one passed. Other candidates here are spares
         // beside a named machine.
-        let returned = self.procurement.as_ref().and_then(named_vm);
+        let p = self.procurement.as_ref().ok_or(REFUSED)?;
+        let returned = named_vm(p);
         if let Some(index) = returned.and_then(|returned| {
             candidates
                 .iter()
-                .position(|vm| id(vm).ok() == Some(returned))
+                .position(|vm| p.vendor.id(vm).as_ref() == Ok(returned))
         }) {
             let vm = candidates.remove(index);
             candidates.insert(0, vm);
@@ -3093,7 +3119,7 @@ impl<S: Storage> Store<S> {
             return Err(ORDER_CONFIRMATION_MISSING.into());
         };
         let spare_ids = candidates
-            .map(|vm| id(&vm))
+            .map(|vm| p.vendor.id(&vm))
             .collect::<Result<Vec<_>, _>>()?;
         if self.provider_account_entered() && choice.is_none() {
             if !spare_ids.is_empty() {
@@ -3103,7 +3129,7 @@ impl<S: Storage> Store<S> {
             self.procurement_recovery.candidates.push(vm);
             return Err("Confirm the machine this purchase uses.".into());
         }
-        if choice.is_some_and(|choice| id(&vm).ok() != Some(choice)) {
+        if choice.is_some_and(|choice| p.vendor.id(&vm).ok() != Some(choice)) {
             return Err("The matching machine changed. Check the order again.".into());
         }
         let record = if spare_ids.is_empty() {
@@ -3119,7 +3145,7 @@ impl<S: Storage> Store<S> {
     pub(crate) async fn procurement_choose(
         &mut self,
         api: &mut impl Api,
-        vm_id: u64,
+        vm_id: ProviderId,
     ) -> Result<(), String> {
         self.check_api(api)?;
         if !self.provider_account_entered()
@@ -3157,16 +3183,16 @@ impl<S: Storage> Store<S> {
                 if let Some(block) = p.invoice_recovery_block {
                     return Err(block.message().into());
                 }
-                let vm = id(p.vm.as_ref().ok_or(REFUSED)?)?;
+                let vm = p.vendor.id(p.vm.as_ref().ok_or(REFUSED)?)?;
                 let checked_at = api.now();
                 let (status, value) = self
-                    .provider_response(api, self.procurement_vendor().invoice_history(vm))
+                    .provider_response(api, self.procurement_vendor().invoice_history(&vm))
                     .await
                     .map_err(protocol::ReadError::message)?;
                 if !(200..300).contains(&status) {
                     return Err(REFUSED.into());
                 }
-                self.check_invoice_recovery_history(vm, &value, api.now_millis())
+                self.check_invoice_recovery_history(&vm, &value, api.now_millis())
                     .await?;
                 let history = initial_history(&p, &value)?;
                 self.offer_payment_stop(history, status, checked_at)?;
@@ -3223,14 +3249,14 @@ impl<S: Storage> Store<S> {
     }
     async fn initial_billing_quote(&mut self, api: &mut impl Api) -> Result<Billing, String> {
         let p = self.procurement.clone().ok_or(REFUSED)?;
-        let vm_id = id(p.vm.as_ref().ok_or(REFUSED)?)?;
+        let vm_id = p.vendor.id(p.vm.as_ref().ok_or(REFUSED)?)?;
         // The quote is for this same approved machine, not an unverified current configuration.
         let vm = self
-            .provider_read(api, self.procurement_vendor().get(vm_id))
+            .provider_read(api, self.procurement_vendor().get(&vm_id))
             .await?;
         self.procurement_commit(Record::Observation(vm)).await?;
         let value = self
-            .provider_read(api, p.vendor.invoice_quote(vm_id))
+            .provider_read(api, p.vendor.invoice_quote(&vm_id))
             .await?;
         Ok(Billing {
             vm_id,
@@ -3244,18 +3270,18 @@ impl<S: Storage> Store<S> {
             return Err(block.message().into());
         }
         let vm = p.vm.as_ref().ok_or(REFUSED)?;
-        let vm_id = id(vm)?;
+        let vm_id = p.vendor.id(vm)?;
         self.procurement_recovery.stop = None;
         let checked_at = api.now();
         let value = self
-            .provider_read(api, p.vendor.invoice_history(vm_id))
+            .provider_read(api, p.vendor.invoice_history(&vm_id))
             .await?;
         let history_received_at_ms = api.now_millis();
         let history_status = api.response_status();
         if !(200..300).contains(&history_status) {
             return Err(REFUSED.into());
         }
-        self.check_invoice_recovery_history(vm_id, &value, history_received_at_ms)
+        self.check_invoice_recovery_history(&vm_id, &value, history_received_at_ms)
             .await?;
         let history = initial_history(&p, &value).map_err(|_| INVOICE_HISTORY_INCOMPLETE)?;
         if !history.is_empty() {
@@ -3374,7 +3400,7 @@ impl<S: Storage> Store<S> {
             if detail_ok
                 && detail.as_ref().is_ok_and(|value| {
                     p.vendor.paid(value)
-                        && protocol::number(value, "vm_id") == Ok(vm_id)
+                        && p.vendor.is_machine_payment(value, &vm_id)
                         && p.vendor
                             .payment_id(value)
                             .is_ok_and(|id| id.eq_ignore_ascii_case(selected_id))
@@ -3395,19 +3421,19 @@ impl<S: Storage> Store<S> {
             .await?;
             let detail = detail.map_err(|_| INVOICE_DETAIL_UNVERIFIED)?;
             if !detail_ok
-                || !p.vendor.suitable_payment(&detail, vm_id, terms, created)
+                || !p.vendor.suitable_payment(&detail, &vm_id, terms, created)
                 || recovered_payment_changed(p.vendor, payment, &detail)?
             {
                 return Err(INVOICE_DETAIL_UNVERIFIED.into());
             }
             // A sibling can settle while the selected invoice is being checked.
             let latest = self
-                .provider_read(api, p.vendor.invoice_history(vm_id))
+                .provider_read(api, p.vendor.invoice_history(&vm_id))
                 .await;
             let latest_received_at_ms = api.now_millis();
             let history_ok = (200..300).contains(&api.response_status());
             if history_ok && let Ok(value) = &latest {
-                self.check_invoice_recovery_history(vm_id, value, latest_received_at_ms)
+                self.check_invoice_recovery_history(&vm_id, value, latest_received_at_ms)
                     .await?;
             }
             remember_expired(
@@ -3434,7 +3460,7 @@ impl<S: Storage> Store<S> {
             for row in &latest {
                 let id = p.vendor.payment_id(row)?.to_ascii_lowercase();
                 let previous = earlier.get(&id).ok_or(INVOICE_TERMS_UNVERIFIED)?;
-                if !p.vendor.suitable_payment(row, vm_id, terms, created)
+                if !p.vendor.suitable_payment(row, &vm_id, terms, created)
                     || recovered_payment_changed(p.vendor, previous, row)?
                 {
                     return Err(INVOICE_TERMS_UNVERIFIED.into());
@@ -3524,7 +3550,7 @@ impl<S: Storage> Store<S> {
         }))
         .await?;
         let payment = self
-            .provider_read(api, p.vendor.invoice(vm_id))
+            .provider_read(api, p.vendor.invoice(&vm_id))
             .await
             .map_err(|_| INVOICE_CONFIRMATION_MISSING)?;
         self.procurement_commit(self.payment_record(payment, api.now()))
@@ -3534,7 +3560,7 @@ impl<S: Storage> Store<S> {
 
     async fn check_invoice_recovery_history(
         &mut self,
-        vm_id: u64,
+        vm_id: &ProviderId,
         value: &Value,
         received_at_ms: u64,
     ) -> Result<(), String> {
@@ -3550,7 +3576,7 @@ impl<S: Storage> Store<S> {
         };
         if rows
             .iter()
-            .any(|row| p.vendor.paid(row) && protocol::number(row, "vm_id") == Ok(vm_id))
+            .any(|row| p.vendor.paid(row) && p.vendor.is_machine_payment(row, vm_id))
         {
             return self
                 .block_invoice_recovery(InvoiceRecoveryBlock::AlreadyPaid)
@@ -3741,8 +3767,8 @@ impl<S: Storage> Store<S> {
                     .procurement_fetch_selection(
                         api,
                         Choice {
-                            offer_id: id(&p.selected.offer)?,
-                            image_id: id(&p.selected.image)?,
+                            offer_id: p.vendor.id(&p.selected.offer)?,
+                            image_id: p.vendor.id(&p.selected.image)?,
                             resources: p.selected.resources.clone(),
                         },
                     )
@@ -3752,7 +3778,7 @@ impl<S: Storage> Store<S> {
                     return Err("The offer or price changed; review and approve the new terms before creating.".into());
                 }
                 let before = self.provider_read(api, p.vendor.list()).await?;
-                unique_ids(&before)?;
+                p.vendor.unique_ids(&before)?;
                 for vm in array(&before)? {
                     self.procurement_vendor().validate_vm(vm)?;
                 }
@@ -3778,7 +3804,7 @@ impl<S: Storage> Store<S> {
                     .ok_or(REFUSED)?;
                 let request = p.vendor.create(
                     &p.selected,
-                    id(p.ssh_key.as_ref().ok_or(REFUSED)?)?,
+                    &p.vendor.id(p.ssh_key.as_ref().ok_or(REFUSED)?)?,
                     order_id,
                 );
                 match self.provider_order(api, request).await? {
@@ -3793,7 +3819,7 @@ impl<S: Storage> Store<S> {
                     // output guard included), purchasing stops in this open store: no create,
                     // re-send or association follows until it is reopened.
                     Ok(reply) => {
-                        if let Ok(vm_id) = id(&reply)
+                        if let Ok(vm_id) = p.vendor.id(&reply)
                             && let Err(why) = self
                                 .procurement_commit(Record::CreateAnswered { vm_id })
                                 .await
@@ -3816,7 +3842,7 @@ impl<S: Storage> Store<S> {
                 self.check_api(api)?;
                 let request = p.vendor.create(
                     &p.selected,
-                    id(p.ssh_key.as_ref().ok_or(REFUSED)?)?,
+                    &p.vendor.id(p.ssh_key.as_ref().ok_or(REFUSED)?)?,
                     p.order_id.as_deref().ok_or(REFUSED)?,
                 );
                 match self.provider_order(api, request).await? {
@@ -3826,7 +3852,7 @@ impl<S: Storage> Store<S> {
                     Ok(reply) => {
                         if let Err(why) = self
                             .procurement_commit(Record::ResendAnswered {
-                                vm_id: id(&reply).ok(),
+                                vm_id: p.vendor.id(&reply).ok(),
                                 refused: false,
                             })
                             .await
@@ -3955,9 +3981,9 @@ impl<S: Storage> Store<S> {
     ) -> Result<(), String> {
         let p = self.procurement.clone().ok_or(REFUSED)?;
         self.readiness_current(api, &p)?;
-        let vm_id = id(p.vm.as_ref().ok_or(REFUSED)?)?;
+        let vm_id = p.vendor.id(p.vm.as_ref().ok_or(REFUSED)?)?;
         let fresh = self
-            .provider_read(api, self.procurement_vendor().get(vm_id))
+            .provider_read(api, self.procurement_vendor().get(&vm_id))
             .await?;
         self.readiness_current(api, &p)?;
         let observation = Record::Observation(fresh.clone());

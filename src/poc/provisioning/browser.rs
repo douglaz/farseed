@@ -394,7 +394,7 @@ enum Action {
         stage: crate::store::provisioning::StopStage,
     },
     Choose {
-        vm_id: u64,
+        vm_id: super::ProviderId,
     },
     InitialInvoice {
         billing: crate::store::provisioning::Billing,

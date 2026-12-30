@@ -283,7 +283,7 @@ fn invoice_history_paid_and_bound_blocks_survive_a_later_smaller_history() {
         assert!(
             loaded
                 .procurement_projection(&Record::Closed {
-                    vm_id: 11,
+                    vm_id: 11.into(),
                     inventory_status: 200,
                     detail_status: 404,
                     history_status: 404,

@@ -231,7 +231,29 @@ impl Vendor {
     pub(crate) fn decode_response(self, body: &[u8]) -> Result<Value, String> {
         providers!(dispatch_provider self, provider => provider::decode_response(body))
     }
-    pub(crate) fn owns_read(self, path: &str, vm: u64, payment: Option<&Value>) -> bool {
+    pub(crate) fn id(self, value: &Value) -> Result<ProviderId, String> {
+        providers!(dispatch_provider self, provider => provider::read_id(value))
+    }
+    pub(crate) fn valid_id(self, id: &ProviderId) -> bool {
+        providers!(dispatch_provider self, provider => provider::valid_id(id))
+    }
+    pub(crate) fn unique_ids(self, rows: &Value) -> Result<Vec<ProviderId>, String> {
+        let ids = array(rows)?
+            .iter()
+            .map(|row| self.id(row))
+            .collect::<Result<Vec<_>, _>>()?;
+        if ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len() {
+            return Err(REFUSED.into());
+        }
+        Ok(ids)
+    }
+    pub(crate) fn uses_key(self, vm: &Value, key: &ProviderId) -> bool {
+        providers!(dispatch_provider self, provider => provider::uses_key(vm, key))
+    }
+    pub(crate) fn is_machine_payment(self, payment: &Value, vm: &ProviderId) -> bool {
+        providers!(dispatch_provider self, provider => provider::is_machine_payment(payment, vm))
+    }
+    pub(crate) fn owns_read(self, path: &str, vm: &ProviderId, payment: Option<&Value>) -> bool {
         providers!(dispatch_provider self, provider => provider::owns_read(path, vm, payment))
     }
     pub(crate) fn account_fields(self) -> AccountFields {
@@ -267,22 +289,27 @@ impl Vendor {
     pub(crate) fn list(self) -> VendorRequest {
         providers!(dispatch_provider self, provider => provider::list())
     }
-    pub(crate) fn get(self, vm_id: u64) -> VendorRequest {
+    pub(crate) fn get(self, vm_id: &ProviderId) -> VendorRequest {
         providers!(dispatch_provider self, provider => provider::get(vm_id))
     }
-    pub(crate) fn invoice_history(self, vm_id: u64) -> VendorRequest {
+    pub(crate) fn invoice_history(self, vm_id: &ProviderId) -> VendorRequest {
         providers!(dispatch_provider self, provider => provider::invoice_history(vm_id))
     }
-    pub(crate) fn invoice_quote(self, vm_id: u64) -> VendorRequest {
+    pub(crate) fn invoice_quote(self, vm_id: &ProviderId) -> VendorRequest {
         providers!(dispatch_provider self, provider => provider::invoice_quote(vm_id))
     }
-    pub(crate) fn invoice(self, vm_id: u64) -> VendorRequest {
+    pub(crate) fn invoice(self, vm_id: &ProviderId) -> VendorRequest {
         providers!(dispatch_provider self, provider => provider::invoice(vm_id))
     }
     pub(crate) fn payment(self, payment_id: &str) -> VendorRequest {
         providers!(dispatch_provider self, provider => provider::payment(payment_id))
     }
-    pub(crate) fn create(self, selected: &Selection, key: u64, order_id: &str) -> VendorRequest {
+    pub(crate) fn create(
+        self,
+        selected: &Selection,
+        key: &ProviderId,
+        order_id: &str,
+    ) -> VendorRequest {
         providers!(dispatch_provider self, provider => provider::create(selected, key, order_id))
     }
     pub(crate) fn parse_charge(self, value: &Value) -> Result<Charge, String> {
@@ -305,7 +332,7 @@ impl Vendor {
         self,
         selection: &Selection,
         vm: &Value,
-        key: u64,
+        key: &ProviderId,
         not_before: u64,
         latest: u64,
         addresses: bool,
@@ -317,7 +344,7 @@ impl Vendor {
         self,
         selection: &Selection,
         vm: &Value,
-        key: u64,
+        key: &ProviderId,
         not_before: u64,
         latest: u64,
     ) -> bool {
@@ -338,11 +365,11 @@ impl Vendor {
     pub(crate) fn suitable_payment(
         self,
         payment: &Value,
-        vm: u64,
+        vm: &ProviderId,
         expected: &BillingTerms,
         created: u64,
     ) -> bool {
-        providers!(dispatch_provider self, provider => provider::suitable_payment(payment, vm, expected, created))
+        providers!(dispatch_provider self, provider => provider::matches_payment(payment, vm, expected, created))
     }
     pub(crate) fn lightning_invoice_terms(self, payment: &Value) -> Option<LightningInvoiceTerms> {
         providers!(dispatch_provider self, provider => provider::lightning_invoice_terms(payment))
@@ -390,7 +417,7 @@ impl Vendor {
     pub(crate) fn close_payment_eligible(self, payment: &Value, now: u64) -> bool {
         providers!(dispatch_provider self, provider => provider::close_payment_eligible(payment, now))
     }
-    pub(crate) fn missing_pause(self, vm: u64) -> String {
+    pub(crate) fn missing_pause(self, vm: &ProviderId) -> String {
         providers!(dispatch_provider self, provider => provider::missing_pause(vm))
     }
     pub(crate) fn closed_message(self, vm: &Value, payment: Option<&Value>) -> String {
@@ -403,8 +430,8 @@ impl Vendor {
         self,
         catalogue: &Value,
         resources: Option<&Value>,
-        offer_id: u64,
-        image_id: u64,
+        offer_id: &ProviderId,
+        image_id: &ProviderId,
     ) -> Result<(Value, Value), String> {
         providers!(dispatch_provider self, provider => provider::selection_inputs(catalogue, resources, offer_id, image_id))
     }
@@ -422,7 +449,11 @@ impl Vendor {
     pub(crate) fn validate_registered(self, key: &Value) -> Result<(), String> {
         providers!(dispatch_provider self, provider => provider::validate_registered(key))
     }
-    pub(crate) fn parse_history(self, result: &Value, vm: u64) -> Result<Vec<Value>, String> {
+    pub(crate) fn parse_history(
+        self,
+        result: &Value,
+        vm: &ProviderId,
+    ) -> Result<Vec<Value>, String> {
         providers!(dispatch_provider self, provider => provider::parse_history(result, vm))
     }
     pub(crate) fn payment_changed(self, old: &Value, payment: &Value) -> bool {
@@ -605,9 +636,6 @@ pub(crate) fn number(v: &Value, name: &str) -> Result<u64, String> {
         .filter(|n| *n <= 9_007_199_254_740_991)
         .ok_or_else(|| REFUSED.into())
 }
-pub(crate) fn id(v: &Value) -> Result<u64, String> {
-    number(v, "id").and_then(|id| if id > 0 { Ok(id) } else { Err(REFUSED.into()) })
-}
 pub(crate) fn text<'a>(v: &'a Value, name: &str, max: usize) -> Result<&'a str, String> {
     v[name]
         .as_str()
@@ -619,12 +647,44 @@ pub(crate) fn array(v: &Value) -> Result<&Vec<Value>, String> {
         .filter(|a| a.len() <= 128)
         .ok_or_else(|| REFUSED.into())
 }
-pub(crate) fn unique_ids(v: &Value) -> Result<Vec<u64>, String> {
-    let ids = array(v)?.iter().map(id).collect::<Result<Vec<_>, _>>()?;
-    if ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len() {
-        return Err(REFUSED.into());
+/// A provider's identifier. Keep the JSON type so an existing LNVPS vault can still be
+/// opened by older readers and a textual identifier keeps its exact spelling.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProviderId {
+    Number(u64),
+    Text(String),
+}
+
+impl From<u64> for ProviderId {
+    fn from(value: u64) -> Self {
+        Self::Number(value)
     }
-    Ok(ids)
+}
+
+#[cfg(test)]
+impl PartialEq<u64> for ProviderId {
+    fn eq(&self, other: &u64) -> bool {
+        self.number() == Some(*other)
+    }
+}
+
+impl ProviderId {
+    fn number(&self) -> Option<u64> {
+        match self {
+            Self::Number(n) => Some(*n),
+            Self::Text(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(n) => n.fmt(f),
+            Self::Text(text) => text.fmt(f),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -778,7 +838,7 @@ impl Selection {
         self.lnvps_create(key)
     }
     pub fn matches(&self, vm: &Value, key: u64, not_before: u64) -> bool {
-        Vendor::Lnvps.matches(self, vm, key, not_before, not_before, true)
+        Vendor::Lnvps.matches(self, vm, &key.into(), not_before, not_before, true)
     }
 }
 
@@ -804,7 +864,7 @@ pub(crate) use lnvps::{catalogue_public, decoded_missing, same_readiness};
 pub(crate) use lnvps::{decoded_email_required, request_method_allowed};
 
 pub fn suitable_payment(payment: &Value, vm: u64, expected: &BillingTerms, created: u64) -> bool {
-    Vendor::Lnvps.suitable_payment(payment, vm, expected, created)
+    lnvps::suitable_payment(payment, vm, expected, created)
 }
 
 pub fn published_pin(vm: &Value) -> Result<(Value, String), String> {

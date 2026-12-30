@@ -1,6 +1,7 @@
 //! A second identity namespace for mixed-vault tests.
 pub(super) use super::lnvps::*;
-use super::REFUSED;
+use super::{ProviderId, REFUSED};
+use serde_json::Value;
 use zeroize::Zeroizing;
 
 pub(super) const NAME: &str = "Fixture";
@@ -36,5 +37,20 @@ impl Account {
         &self, _url: &str, _method: &str, _body: Option<&[u8]>, _now: u64, _nonce: &[u8; 32],
     ) -> Result<Zeroizing<String>, String> {
         Err(REFUSED.into())
+    }
+}
+
+pub(super) fn read_id(value: &Value) -> Result<ProviderId, String> {
+    if let Some(id) = value["id"].as_str() {
+        let id = ProviderId::Text(id.into());
+        return valid_id(&id).then_some(id).ok_or_else(|| REFUSED.into());
+    }
+    super::lnvps::read_id(value)
+}
+
+pub(super) fn valid_id(id: &ProviderId) -> bool {
+    match id {
+        ProviderId::Text(text) => !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control),
+        ProviderId::Number(_) => super::lnvps::valid_id(id),
     }
 }

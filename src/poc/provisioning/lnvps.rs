@@ -9,6 +9,26 @@ use sha2::{Digest, Sha256};
 pub(super) const NAME: &str = "LNVPS";
 pub(crate) const EMAIL_REQUIRED: &str = "Email verification is required before creating a VM";
 
+fn id(value: &Value) -> Result<u64, String> {
+    number(value, "id").and_then(|id| if id > 0 { Ok(id) } else { Err(REFUSED.into()) })
+}
+
+pub(super) fn read_id(value: &Value) -> Result<ProviderId, String> {
+    id(value).map(ProviderId::from)
+}
+
+pub(super) fn valid_id(id: &ProviderId) -> bool {
+    id.number().is_some_and(|value| (1..=9_007_199_254_740_991).contains(&value))
+}
+
+pub(super) fn uses_key(vm: &Value, key: &ProviderId) -> bool {
+    key.number().is_some_and(|id| vm["ssh_key"]["id"].as_u64() == Some(id))
+}
+
+pub(super) fn is_machine_payment(payment: &Value, vm: &ProviderId) -> bool {
+    number(payment, "vm_id").ok().is_some_and(|id| vm.number() == Some(id))
+}
+
 pub(super) fn default_user() -> String {
     "arch".into()
 }
@@ -32,7 +52,7 @@ pub(super) fn decode_response(body: &[u8]) -> Result<Value, String> {
     Ok(data)
 }
 
-pub(super) fn owns_read(path: &str, vm: u64, payment: Option<&Value>) -> bool {
+pub(super) fn owns_read(path: &str, vm: &ProviderId, payment: Option<&Value>) -> bool {
     path == format!("/api/v1/vm/{vm}")
         || path == format!("/api/v1/vm/{vm}/payments?limit=100&offset=0")
         || payment
@@ -111,28 +131,28 @@ pub(super) fn list() -> VendorRequest {
         body: None,
     }
 }
-pub(super) fn get(vm_id: u64) -> VendorRequest {
+pub(super) fn get(vm_id: &ProviderId) -> VendorRequest {
     VendorRequest {
         method: "GET",
         path: format!("/api/v1/vm/{vm_id}"),
         body: None,
     }
 }
-pub(super) fn invoice_history(vm_id: u64) -> VendorRequest {
+pub(super) fn invoice_history(vm_id: &ProviderId) -> VendorRequest {
     VendorRequest {
         method: "GET",
         path: format!("/api/v1/vm/{vm_id}/payments?limit=100&offset=0"),
         body: None,
     }
 }
-pub(super) fn invoice_quote(vm_id: u64) -> VendorRequest {
+pub(super) fn invoice_quote(vm_id: &ProviderId) -> VendorRequest {
     VendorRequest {
         method: "GET",
         path: format!("/api/v1/vm/{vm_id}/renew/quote?method=lightning&intervals=1"),
         body: None,
     }
 }
-pub(super) fn invoice(vm_id: u64) -> VendorRequest {
+pub(super) fn invoice(vm_id: &ProviderId) -> VendorRequest {
     VendorRequest {
         method: "GET",
         path: format!("/api/v1/vm/{vm_id}/renew?method=lightning&intervals=1"),
@@ -201,7 +221,7 @@ pub(super) fn close_payment_eligible(pay: &Value, now: u64) -> bool {
             .and_then(timestamp)
             .is_ok_and(|expires| expires <= now)
 }
-pub(super) fn missing_pause(vm: u64) -> String {
+pub(super) fn missing_pause(vm: &ProviderId) -> String {
     format!(
         "The provider reports machine {vm} or its payment not found. LNVPS deletes a machine left unpaid for about an hour, with its payments. Close purchase checks that the provider has no record of the machine or any payment for it and that this purchase meets the closing conditions, then closes it. These checks cannot establish whether you paid."
     )
@@ -439,7 +459,7 @@ pub(crate) fn catalogue_public(
         if field == "custom_template" && offers.get(field).is_none() {
             continue;
         }
-        unique_ids(&offers[field])?;
+        Vendor::Lnvps.unique_ids(&offers[field])?;
         for offer in offers[field].as_array_mut().ok_or(REFUSED)? {
             keep(
                 offer,
@@ -573,7 +593,7 @@ pub(crate) fn catalogue_public(
             bounded(offer, 0)?;
         }
     }
-    unique_ids(&images)?;
+    Vendor::Lnvps.unique_ids(&images)?;
     for image in images.as_array_mut().ok_or(REFUSED)? {
         keep(
             image,
@@ -1364,8 +1384,8 @@ pub(super) fn offers_exactly(offers: &Value, custom: bool, offer: &Value) -> boo
 pub(super) fn selection_inputs(
     catalogue: &Value,
     resources: Option<&Value>,
-    offer_id: u64,
-    image_id: u64,
+    offer_id: &ProviderId,
+    image_id: &ProviderId,
 ) -> Result<(Value, Value), String> {
     let field = if resources.is_some() {
         "custom_template"
@@ -1379,12 +1399,12 @@ pub(super) fn selection_inputs(
     };
     let offer = offers
         .iter()
-        .find(|o| id(o).ok() == Some(offer_id))
+        .find(|o| read_id(o).as_ref() == Ok(offer_id))
         .ok_or(OFFER_GONE)?
         .clone();
     let image = array(&catalogue["images"])?
         .iter()
-        .find(|i| id(i).ok() == Some(image_id))
+        .find(|i| read_id(i).as_ref() == Ok(image_id))
         .ok_or(IMAGE_GONE)?
         .clone();
     Ok((offer, image))
@@ -1418,14 +1438,14 @@ pub(super) fn validate_registered(key: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn parse_history(result: &Value, vm: u64) -> Result<Vec<Value>, String> {
+pub(super) fn parse_history(result: &Value, vm: &ProviderId) -> Result<Vec<Value>, String> {
     let rows = array(result)?;
     if rows.len() >= 100 {
         return Err("Payment history incomplete; Refresh without issuing another invoice.".into());
     }
     let mut ids = std::collections::BTreeSet::new();
     for row in rows {
-        if !ids.insert(payment_id(row)?) || number(row, "vm_id")? != vm {
+        if !ids.insert(payment_id(row)?) || !is_machine_payment(row, vm) {
             return Err(REFUSED.into());
         }
     }
@@ -1469,8 +1489,8 @@ pub(super) fn has_billing_evidence(vm: &Value) -> bool {
     vm.get("expires").is_some_and(|v| !v.is_null())
 }
 
-pub(super) fn create(selected: &Selection, key: u64, order_id: &str) -> VendorRequest {
-    let (path, mut body) = selected.lnvps_create(key);
+pub(super) fn create(selected: &Selection, key: &ProviderId, order_id: &str) -> VendorRequest {
+    let (path, mut body) = selected.lnvps_create(key.number().expect("LNVPS SSH key was validated"));
     body["order_id"] = order_id.into();
     VendorRequest {
         method: "POST",
@@ -1492,15 +1512,15 @@ pub(super) fn same_terms(selected: &Selection, other: &Selection) -> bool {
 }
 
 pub(super) fn matches(
-    selected: &Selection, vm: &Value, key: u64, not_before: u64, latest: u64, addresses: bool,
+    selected: &Selection, vm: &Value, key: &ProviderId, not_before: u64, latest: u64, addresses: bool,
 ) -> bool {
-    selected.lnvps_matches(vm, key, not_before, latest, addresses)
+    key.number().is_some_and(|key| selected.lnvps_matches(vm, key, not_before, latest, addresses))
 }
 
 pub(super) fn matches_earlier_address_rule(
-    selected: &Selection, vm: &Value, key: u64, not_before: u64, latest: u64,
+    selected: &Selection, vm: &Value, key: &ProviderId, not_before: u64, latest: u64,
 ) -> bool {
-    selected.lnvps_matches_earlier_address_rule(vm, key, not_before, latest)
+    key.number().is_some_and(|key| selected.lnvps_matches_earlier_address_rule(vm, key, not_before, latest))
 }
 
 pub(super) fn parse_billing(value: &Value) -> Result<BillingTerms, String> {
@@ -1513,4 +1533,10 @@ pub(super) fn validate_billing(terms: &BillingTerms) -> Result<(), String> {
 
 pub(super) fn handoff_host(selected: &Selection, vm: &Value) -> Result<String, String> {
     selected.lnvps_handoff_host(vm)
+}
+
+pub(super) fn matches_payment(
+    payment: &Value, vm: &ProviderId, expected: &BillingTerms, created: u64,
+) -> bool {
+    vm.number().is_some_and(|vm| suitable_payment(payment, vm, expected, created))
 }

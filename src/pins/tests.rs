@@ -56,7 +56,7 @@ fn vendor() -> Option<Vendor> {
     Some(Vendor {
         provider: crate::poc::provisioning::Vendor::Lnvps,
         origin: "https://provider.invalid".into(),
-        vm_id: 11,
+        vm_id: 11.into(),
     })
 }
 

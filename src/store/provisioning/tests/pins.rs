@@ -178,8 +178,8 @@ fn an_earlier_builds_handoff_after_a_key_of_the_whole_set_changed_is_never_conta
 /// Selects and approves the next server, beside the one already handed over.
 pub(super) fn buys_another(store: &mut Store<MemoryStorage>, api: &mut Fixture) {
     let choice = Choice {
-        offer_id: 1,
-        image_id: 3,
+        offer_id: 1.into(),
+        image_id: 3.into(),
         resources: None,
     };
     block_on(store.procurement_select(api, choice)).unwrap();

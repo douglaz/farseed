@@ -309,7 +309,7 @@ pub struct Vendor {
     )]
     pub provider: crate::poc::provisioning::Vendor,
     pub origin: String,
-    pub vm_id: u64,
+    pub vm_id: crate::poc::provisioning::ProviderId,
 }
 
 /// A machine's installed-system pins as a server list and a restored target carry them
@@ -380,7 +380,18 @@ impl TryFrom<Value> for History {
                 managed: value["managed"].as_bool()?,
                 vendor: match &value["vendor"] {
                     Value::Null => None,
-                    vendor => Some(serde_json::from_value(vendor.clone()).ok()?),
+                    vendor => {
+                        let rental: Vendor = serde_json::from_value(vendor.clone()).ok()?;
+                        if rental.provider.is_lnvps()
+                            && !matches!(
+                                rental.vm_id,
+                                crate::poc::provisioning::ProviderId::Number(_)
+                            )
+                        {
+                            return None;
+                        }
+                        Some(rental)
+                    }
                 },
             })
         };

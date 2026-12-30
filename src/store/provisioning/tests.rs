@@ -450,8 +450,8 @@ fn approve(s: &mut Store<MemoryStorage>, api: &mut Fixture) {
     block_on(s.procurement_select(
         api,
         Choice {
-            offer_id: if api.custom { 2 } else { 1 },
-            image_id: 3,
+            offer_id: (if api.custom { 2 } else { 1 }).into(),
+            image_id: 3.into(),
             resources: api.current_selection.resources.clone(),
         },
     ))
@@ -483,8 +483,8 @@ fn provisioning_rental_journals_the_harness_default_class_without_a_question() {
     block_on(s.procurement_select(
         &mut api,
         Choice {
-            offer_id: 1,
-            image_id: 3,
+            offer_id: 1.into(),
+            image_id: 3.into(),
             resources: None,
         },
     ))
@@ -523,8 +523,8 @@ fn provisioning_control_center_opens_the_class_question_only_before_the_first_bi
         block_on(s.procurement_select(
             &mut api,
             Choice {
-                offer_id: 1,
-                image_id: 3,
+                offer_id: 1.into(),
+                image_id: 3.into(),
                 resources: None,
             },
         ))
@@ -1295,8 +1295,8 @@ fn provisioning_unknown_create_stays_read_only_across_reload_and_empty_conflicti
             block_on(s.procurement_select(
                 &mut api,
                 Choice {
-                    offer_id: 1,
-                    image_id: 3,
+                    offer_id: 1.into(),
+                    image_id: 3.into(),
                     resources: None
                 }
             ))
@@ -1461,8 +1461,8 @@ fn provisioning_fresh_store_preserves_report_shape_until_selection() {
     block_on(local.store().unwrap().procurement_select(
         &mut api,
         Choice {
-            offer_id: 1,
-            image_id: 3,
+            offer_id: 1.into(),
+            image_id: 3.into(),
             resources: None,
         },
     ))
@@ -1488,8 +1488,8 @@ fn provisioning_relay_approval_uses_the_saved_paid_locator() {
     block_on(store.procurement_select(
         &mut api,
         Choice {
-            offer_id: 1,
-            image_id: 3,
+            offer_id: 1.into(),
+            image_id: 3.into(),
             resources: None,
         },
     ))
@@ -1678,8 +1678,8 @@ fn provisioning_reapproval_and_reselection_cannot_reset_uncertain_create() {
             block_on(loaded.procurement_select(
                 &mut api,
                 Choice {
-                    offer_id: 1,
-                    image_id: 3,
+                    offer_id: 1.into(),
+                    image_id: 3.into(),
                     resources: None
                 }
             ))
@@ -1809,8 +1809,8 @@ fn provisioning_invalidated_custom_resources_can_be_reselected_on_the_same_purch
     block_on(s.procurement_select(
         &mut api,
         Choice {
-            offer_id: 2,
-            image_id: 3,
+            offer_id: 2.into(),
+            image_id: 3.into(),
             resources: Some(resources),
         },
     ))
@@ -2047,8 +2047,8 @@ fn poc_targets_existing_machine_coexists_with_purchase_without_name_collision() 
     block_on(loaded.procurement_select(
         &mut api,
         Choice {
-            offer_id: 1,
-            image_id: 3,
+            offer_id: 1.into(),
+            image_id: 3.into(),
             resources: None,
         },
     ))
@@ -2197,7 +2197,7 @@ fn provisioning_outside_clock_evidence_preserves_uncertain_intent_without_resend
             for _ in 0..2 {
                 assert!(block_on(loaded.procurement_resume(&mut api, false)).is_err());
             }
-            expected.unverified_machines = vec![11];
+            expected.unverified_machines = vec![11.into()];
             assert_eq!(loaded.procurement.as_ref(), Some(&expected));
             assert_eq!(reopen(&loaded).procurement.as_ref(), Some(&expected));
             assert!(loaded.procurement.as_ref().unwrap().vm.is_none());
@@ -2383,7 +2383,7 @@ fn provisioning_billing_intent_requires_saved_terms_and_failed_quote_append_send
     assert!(
         loaded
             .procurement_projection(&Record::BillingQuoted(Billing {
-                vm_id: 12,
+                vm_id: 12.into(),
                 terms: fixtures::billing_terms()
             }))
             .is_err()
@@ -2661,8 +2661,8 @@ fn provisioning_missing_limits_refuse_before_approval_and_authenticated_replay()
             block_on(s.procurement_select(
                 &mut api,
                 Choice {
-                    offer_id: if custom { 2 } else { 1 },
-                    image_id: 3,
+                    offer_id: (if custom { 2 } else { 1 }).into(),
+                    image_id: 3.into(),
                     resources: custom.then(fixtures::custom_resources),
                 }
             ))
@@ -2762,8 +2762,8 @@ fn provisioning_origin_invalid_configuration_is_atomic_and_credential_safe() {
     block_on(s.procurement_select(
         &mut api,
         Choice {
-            offer_id: 1,
-            image_id: 3,
+            offer_id: 1.into(),
+            image_id: 3.into(),
             resources: None,
         },
     ))
@@ -2809,8 +2809,8 @@ fn provisioning_origin_stale_consent_cannot_cross_identical_providers() {
     let mut api = Fixture::new(false);
     configure_origin(&mut s, "https://first.invalid");
     let choice = || Choice {
-        offer_id: 1,
-        image_id: 3,
+        offer_id: 1.into(),
+        image_id: 3.into(),
         resources: None,
     };
     block_on(s.procurement_select(&mut api, choice())).unwrap();
@@ -2863,8 +2863,8 @@ fn provisioning_choice_no_longer_listed_says_so_and_orders_nothing() {
             configure_origin(&mut s, FIXTURE_ORIGIN);
             let resources = api.current_selection.resources.clone();
             let choice = || Choice {
-                offer_id: if custom { 2 } else { 1 },
-                image_id: 3,
+                offer_id: (if custom { 2 } else { 1 }).into(),
+                image_id: 3.into(),
                 resources: resources.clone(),
             };
             let listed = api.current_selection.clone();
@@ -2910,7 +2910,12 @@ fn provisioning_choice_no_longer_listed_says_so_and_orders_nothing() {
     }
     // A provider that sells no custom size any more may leave their list out.
     let catalogue = json!({"offers":{"templates":[]},"images":[]});
-    let gone = protocol::Vendor::Lnvps.selection_inputs(&catalogue, Some(&json!({})), 2, 3);
+    let gone = protocol::Vendor::Lnvps.selection_inputs(
+        &catalogue,
+        Some(&json!({})),
+        &2.into(),
+        &3.into(),
+    );
     assert_eq!(gone.unwrap_err(), protocol::OFFER_GONE);
 }
 
@@ -3827,7 +3832,7 @@ fn provisioning_close_success_releases_setup_and_consumes_identities() {
             serde_json::to_value(&prior).unwrap()
         );
         assert!(
-            matches!(events.last().unwrap(), Event::Procurement(Record::Closed {vm_id:11, inventory_status:200, detail_status:404, history_status:404, checked_at}) if *checked_at == api.clock)
+            matches!(events.last().unwrap(), Event::Procurement(Record::Closed {vm_id:ProviderId::Number(11), inventory_status:200, detail_status:404, history_status:404, checked_at}) if *checked_at == api.clock)
         );
         assert!(s.procurement.is_none());
         assert!(s.dispatch.approved_entries.is_empty());
@@ -4000,7 +4005,7 @@ fn provisioning_close_provider_refusals_keep_only_dispatched_protections() {
         let mut p = p.unwrap();
         if case == "inventory-over-bound" {
             assert_eq!(s.next, before + 1);
-            p.unverified_machines = (101..=108).collect();
+            p.unverified_machines = (101..=108).map(ProviderId::from).collect();
             assert!(matches!(
                 purchase_events(&s).last().unwrap(),
                 Event::Procurement(Record::MachineEvidenceObserved { vm_ids })
@@ -4048,7 +4053,7 @@ fn provisioning_close_replay_checks_recorded_time_statuses_and_finality() {
     )
     .unwrap();
     let record = Record::Closed {
-        vm_id: 11,
+        vm_id: 11.into(),
         inventory_status: 206,
         detail_status: 404,
         history_status: 404,
@@ -4121,7 +4126,7 @@ fn provisioning_close_replay_checks_recorded_time_statuses_and_finality() {
     let new_vm = fixtures::vm(&p.selected, 12);
     block_on(duplicate.procurement_commit(Record::Associated(new_vm))).unwrap();
     block_on(duplicate.procurement_commit(Record::BillingQuoted(Billing {
-        vm_id: 12,
+        vm_id: 12.into(),
         terms: fixtures::billing_terms(),
     })))
     .unwrap();
@@ -4198,7 +4203,7 @@ fn provisioning_missing_refresh_keeps_earlier_paid_reading() {
             .insert(route.into(), protocol::ReadError::NotFound);
         let before = s.next;
         let error = block_on(s.procurement_resume(&mut api, false)).unwrap_err();
-        assert_eq!(error, Vendor::Lnvps.missing_pause(11));
+        assert_eq!(error, Vendor::Lnvps.missing_pause(&11.into()));
         assert_eq!(s.next, before + u64::from(route == "/api/v1/vm/11"));
         if route == "/api/v1/vm/11" {
             assert_eq!(
@@ -4753,11 +4758,11 @@ fn provisioning_addressless_custom_machines_keep_the_one_create_tie() {
     }
 }
 
-fn create_answers(s: &Store<MemoryStorage>) -> Vec<u64> {
+fn create_answers(s: &Store<MemoryStorage>) -> Vec<ProviderId> {
     purchase_events(s)
         .iter()
         .filter_map(|event| match event {
-            Event::Procurement(Record::CreateAnswered { vm_id }) => Some(*vm_id),
+            Event::Procurement(Record::CreateAnswered { vm_id }) => Some(vm_id.clone()),
             _ => None,
         })
         .collect()
@@ -4795,7 +4800,11 @@ fn provisioning_create_reply_ties_the_purchase_to_the_machine_it_names() {
                 "absent" => Some(13),
                 _ => None,
             };
-            assert_eq!(s.procurement.as_ref().unwrap().create_vm, named, "{label}");
+            assert_eq!(
+                s.procurement.as_ref().unwrap().create_vm,
+                named.map(ProviderId::from),
+                "{label}"
+            );
             assert_eq!(create_answers(&s), Vec::from_iter(named), "{label}");
             // Beside it, a matching unpaid machine 10 from the same create window and key.
             api.machines.push(fixtures::vm(&api.current_selection, 10));
@@ -4803,7 +4812,11 @@ fn provisioning_create_reply_ties_the_purchase_to_the_machine_it_names() {
             api.read_errors.clear();
             // Replay restores the named machine.
             let mut s = reopen(&s);
-            assert_eq!(s.procurement.as_ref().unwrap().create_vm, named, "{label}");
+            assert_eq!(
+                s.procurement.as_ref().unwrap().create_vm,
+                named.map(ProviderId::from),
+                "{label}"
+            );
             let result = block_on(s.procurement_resume(&mut api, false));
             match case {
                 // The named machine is adopted; the lower matching one is a spare.
@@ -4861,7 +4874,9 @@ fn provisioning_create_answer_is_saved_once_and_binds_association() {
         panic!("the approval is the last event");
     };
     let approved = approved.clone();
-    let answer = |vm_id| Record::CreateAnswered { vm_id };
+    let answer = |vm_id: u64| Record::CreateAnswered {
+        vm_id: vm_id.into(),
+    };
     assert!(commit(&mut s, answer(11)).is_err(), "no send yet");
     // An approval cannot arrive with a named machine.
     let mut prefilled = serde_json::to_value(&*approved).unwrap();
@@ -4904,7 +4919,7 @@ fn provisioning_create_answer_is_saved_once_and_binds_association() {
     assert!(
         s.procurement_projection(&Record::AssociatedWithSpares {
             vm: twin,
-            spare_ids: vec![11],
+            spare_ids: vec![11.into()],
         })
         .is_err()
     );
@@ -4913,14 +4928,17 @@ fn provisioning_create_answer_is_saved_once_and_binds_association() {
         &mut s,
         Record::AssociatedWithSpares {
             vm: api.machines[0].clone(),
-            spare_ids: vec![10],
+            spare_ids: vec![10.into()],
         },
     )
     .unwrap();
     assert!(commit(&mut s, answer(11)).is_err(), "after association");
     let saved = reopen(&s);
     assert_eq!(saved.procurement, s.procurement);
-    assert_eq!(saved.procurement.as_ref().unwrap().create_vm, Some(11));
+    assert_eq!(
+        saved.procurement.as_ref().unwrap().create_vm,
+        Some(11.into())
+    );
     // The record is the documented shape.
     assert_eq!(
         serde_json::to_value(answer(11)).unwrap(),
@@ -5019,7 +5037,7 @@ fn provisioning_unnamed_association_records_no_spare_but_older_journals_replay()
     twelve["id"] = json!(12);
     let with_spares = |vm: &Value, spare_ids: Vec<u64>| Record::AssociatedWithSpares {
         vm: vm.clone(),
-        spare_ids,
+        spare_ids: spare_ids.into_iter().map(ProviderId::from).collect(),
     };
     // No reply named a machine: an association may record no spare with it or before it.
     assert!(
@@ -5033,7 +5051,9 @@ fn provisioning_unnamed_association_records_no_spare_but_older_journals_replay()
     let mut spared = reopen(&s);
     commit(
         &mut spared,
-        Record::SpareOrdersObserved { vm_ids: vec![12] },
+        Record::SpareOrdersObserved {
+            vm_ids: vec![12.into()],
+        },
     )
     .unwrap();
     assert!(
@@ -5090,7 +5110,7 @@ fn provisioning_named_first_reply_is_never_sent_again_to_a_honouring_provider() 
         );
         let saved = s.procurement.as_ref().unwrap();
         assert!(saved.honours_order_id, "{custom}");
-        assert_eq!(saved.create_vm, Some(11), "{custom}");
+        assert_eq!(saved.create_vm, Some(11.into()), "{custom}");
         assert!(saved.vm.is_none(), "{custom}");
         let create = if custom {
             "POST /api/v1/vm/custom-template"
@@ -5315,7 +5335,7 @@ fn assert_blocked_in_the_open_store(
     assert_eq!(reopen(s).procurement, s.procurement, "{label}");
 }
 
-fn machine_evidence(s: &Store<MemoryStorage>) -> Vec<Vec<u64>> {
+fn machine_evidence(s: &Store<MemoryStorage>) -> Vec<Vec<ProviderId>> {
     purchase_events(s)
         .into_iter()
         .filter_map(|event| match &event {
@@ -5365,7 +5385,7 @@ fn provisioning_refused_machine_evidence_stops_procurement_in_the_open_store() {
             // A Honouring provider got its one re-send, whose reply named 11; nothing more.
             assert_eq!(api.count(&create), if honours { 2 } else { 1 }, "{label}");
             let saved = s.procurement.as_ref().unwrap();
-            assert_eq!(saved.resend_vm, honours.then_some(11), "{label}");
+            assert_eq!(saved.resend_vm, honours.then_some(11.into()), "{label}");
             assert!(saved.vm.is_none(), "{label}");
             assert!(machine_evidence(&s).is_empty(), "{label}");
             assert_blocked_in_the_open_store(
@@ -6144,7 +6164,7 @@ fn provisioning_resend_reply_naming_a_machine_that_never_passes_adopts_no_other(
         let result = block_on(s.procurement_resume(&mut api, false));
         assert_eq!(api.count(&create), 2, "{custom}");
         let saved = s.procurement.as_ref().unwrap();
-        assert_eq!(saved.resend_vm, Some(13), "{custom}");
+        assert_eq!(saved.resend_vm, Some(13.into()), "{custom}");
         assert!(saved.honours_order_id, "{custom}");
         assert!(
             s.procurement_projection(&Record::CreateResent { at: api.now() })
@@ -6206,7 +6226,7 @@ fn provisioning_resend_reply_naming_a_machine_that_later_passes_adopts_it() {
             "{custom}"
         );
         let saved = s.procurement.as_ref().unwrap();
-        assert_eq!(saved.resend_vm, Some(11), "{custom}");
+        assert_eq!(saved.resend_vm, Some(11.into()), "{custom}");
         assert!(saved.vm.is_none(), "{custom}");
         assert!(saved.duplicate_orders.is_empty(), "{custom}");
         assert_eq!(api.count(&create), 2, "{custom}");
@@ -6327,7 +6347,10 @@ fn provisioning_stop_names_each_failing_machine_once_when_the_inventory_reads_di
 fn provisioning_resend_answer_needs_a_resend_and_is_recorded_once_per_send() {
     let (mut s, api) = lost_first_send(false);
     let now = api.now();
-    let answer = |vm_id: Option<u64>, refused: bool| Record::ResendAnswered { vm_id, refused };
+    let answer = |vm_id: Option<u64>, refused: bool| Record::ResendAnswered {
+        vm_id: vm_id.map(ProviderId::from),
+        refused,
+    };
     assert!(
         commit(&mut s, answer(Some(11), false)).is_err(),
         "no re-send yet"
@@ -6345,7 +6368,7 @@ fn provisioning_resend_answer_needs_a_resend_and_is_recorded_once_per_send() {
     );
     let saved = s.procurement.as_ref().unwrap();
     assert!(saved.resend_answered && saved.honours_order_id);
-    assert_eq!(saved.resend_vm, Some(11));
+    assert_eq!(saved.resend_vm, Some(11.into()));
     // A reply named the machine: nothing may be sent again.
     assert!(commit(&mut s, Record::CreateResent { at: now + 10 }).is_err());
     assert_eq!(reopen(&s).procurement, s.procurement);
@@ -6355,20 +6378,20 @@ fn provisioning_resend_answer_needs_a_resend_and_is_recorded_once_per_send() {
     let now = api.now();
     commit(&mut s, Record::CreateResent { at: now }).unwrap();
     commit(&mut s, answer(Some(11), false)).unwrap();
-    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(11));
+    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(11.into()));
     commit(&mut s, Record::CreateResent { at: now + 10 }).unwrap();
     assert!(!s.procurement.as_ref().unwrap().resend_answered);
     commit(&mut s, answer(None, false)).unwrap();
-    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(11));
+    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(11.into()));
     commit(&mut s, Record::CreateResent { at: now + 20 }).unwrap();
     commit(&mut s, answer(Some(12), false)).unwrap();
-    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(12));
+    assert_eq!(s.procurement.as_ref().unwrap().resend_vm, Some(12.into()));
     // A refusal answers the re-send and ends re-sending in the same record.
     commit(&mut s, Record::CreateResent { at: now + 30 }).unwrap();
     commit(&mut s, answer(None, true)).unwrap();
     let saved = s.procurement.as_ref().unwrap();
     assert!(saved.resend_answered && !saved.honours_order_id);
-    assert_eq!(saved.resend_vm, Some(12));
+    assert_eq!(saved.resend_vm, Some(12.into()));
     assert!(commit(&mut s, Record::ResendRefused).is_err());
     assert!(commit(&mut s, Record::CreateResent { at: now + 40 }).is_err());
     assert_eq!(reopen(&s).procurement, s.procurement);
@@ -6848,7 +6871,7 @@ fn provisioning_marked_purchase_still_refuses_a_live_reading_without_template_co
     // The same machine read without the counts: the earlier rule would accept it, the purchase may not.
     strip(&mut api);
     let reading = Record::Observation(api.machines[0].clone());
-    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    let key = &p.vendor.id(p.ssh_key.as_ref().unwrap()).unwrap();
     assert!(earlier_rule_order_matches(&p, &api.machines[0], key));
     assert!(s.procurement_projection_live(&reading).is_err());
     assert_eq!(commit(&mut s, reading).unwrap_err(), REFUSED);
@@ -6930,7 +6953,7 @@ fn provisioning_earlier_purchase_associated_and_handed_off_under_the_current_rul
     let vm = p.vm.clone().unwrap();
     assert_eq!(vm["ip_assignments"], json!([]));
     // The earlier rule would refuse this association; only the current one accepts it.
-    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    let key = &p.vendor.id(p.ssh_key.as_ref().unwrap()).unwrap();
     assert!(!earlier_rule_order_matches(&p, &vm, key));
     assert_eq!(reopen(&s).procurement, s.procurement);
     assert!(
@@ -6987,7 +7010,7 @@ fn provisioning_earlier_purchase_refuses_a_handoff_of_a_machine_short_of_its_ord
     assert!(unlocks(&s));
     // Neither rule hands that machine off: the current one waits for the IPv6, and the earlier one
     // required the ordered counts.
-    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    let key = &p.vendor.id(p.ssh_key.as_ref().unwrap()).unwrap();
     assert!(!earlier_rule_order_matches(&p, &vm, key));
     let record = handoff(&p);
     assert!(s.procurement_projection(&record).is_err());
@@ -7063,7 +7086,7 @@ fn second_machine(api: &mut Fixture, counted: bool) {
 /// The current rule refuses machine 12's inventory row; the earlier rule accepts it.
 fn spare_needs_the_earlier_rule(s: &Store<MemoryStorage>, api: &Fixture) {
     let p = s.procurement.as_ref().unwrap();
-    let key = id(p.ssh_key.as_ref().unwrap()).unwrap();
+    let key = &p.vendor.id(p.ssh_key.as_ref().unwrap()).unwrap();
     assert!(!order_matches(p, &api.machines[1], key));
     assert!(earlier_rule_order_matches(p, &api.machines[1], key));
 }
@@ -7081,12 +7104,17 @@ fn templateless_spare(together: bool) -> (Store<MemoryStorage>, Fixture) {
             &mut s,
             Record::AssociatedWithSpares {
                 vm: eleven,
-                spare_ids: vec![12],
+                spare_ids: vec![12.into()],
             },
         );
     } else {
         saved_by_earlier_build(&mut s, Record::Associated(eleven));
-        saved_by_earlier_build(&mut s, Record::SpareOrdersObserved { vm_ids: vec![12] });
+        saved_by_earlier_build(
+            &mut s,
+            Record::SpareOrdersObserved {
+                vm_ids: vec![12.into()],
+            },
+        );
     }
     let s = reopen(&s);
     let p = s.procurement.as_ref().unwrap();
@@ -7252,19 +7280,25 @@ fn provisioning_marked_purchase_still_pauses_on_a_templateless_recorded_spare() 
         // refuses replay), and records a spare beside it only when a reply named it.
         second_machine(&mut api, false);
         let eleven = api.machines[0].clone();
-        commit(&mut s, Record::CreateAnswered { vm_id: 11 }).unwrap();
+        commit(&mut s, Record::CreateAnswered { vm_id: 11.into() }).unwrap();
         if together {
             commit(
                 &mut s,
                 Record::AssociatedWithSpares {
                     vm: eleven,
-                    spare_ids: vec![12],
+                    spare_ids: vec![12.into()],
                 },
             )
             .unwrap();
         } else {
             commit(&mut s, Record::Associated(eleven)).unwrap();
-            commit(&mut s, Record::SpareOrdersObserved { vm_ids: vec![12] }).unwrap();
+            commit(
+                &mut s,
+                Record::SpareOrdersObserved {
+                    vm_ids: vec![12.into()],
+                },
+            )
+            .unwrap();
         }
         let mut s = reopen(&s);
         assert!(s.procurement.as_ref().unwrap().sole_unnamed);
@@ -7283,13 +7317,18 @@ fn provisioning_templateless_recorded_spare_never_lets_an_association_pass() {
         fixtures::vm(&api.current_selection, 12),
     );
     // A reply named 11; the earlier build recorded 12 as a spare before any association.
-    commit(&mut s, Record::CreateAnswered { vm_id: 11 }).unwrap();
-    saved_by_earlier_build(&mut s, Record::SpareOrdersObserved { vm_ids: vec![12] });
+    commit(&mut s, Record::CreateAnswered { vm_id: 11.into() }).unwrap();
+    saved_by_earlier_build(
+        &mut s,
+        Record::SpareOrdersObserved {
+            vm_ids: vec![12.into()],
+        },
+    );
     let mut s = reopen(&s);
     let p = s.procurement.as_ref().unwrap();
     assert!(!p.sole_unnamed);
     assert!(p.vm.is_none());
-    assert_eq!(p.create_vm, Some(11));
+    assert_eq!(p.create_vm, Some(11.into()));
     assert_eq!(p.duplicate_orders, [12]);
     spare_needs_the_earlier_rule(&s, &api);
     assert_eq!(
@@ -7816,8 +7855,8 @@ fn paid_pass_domain_rollover_refuses_activation_during_open_purchase_and_allows_
     block_on(s.procurement_select(
         &mut api,
         Choice {
-            offer_id: 1,
-            image_id: 3,
+            offer_id: 1.into(),
+            image_id: 3.into(),
             resources: None,
         },
     ))
@@ -7938,8 +7977,8 @@ fn a_finished_purchase_keeps_its_relay_registration_until_the_relay_confirms_it(
         max_destinations: 4,
     };
     let choice = || Choice {
-        offer_id: 1,
-        image_id: 3,
+        offer_id: 1.into(),
+        image_id: 3.into(),
         resources: None,
     };
     let mut s = ready();
@@ -8012,8 +8051,8 @@ fn provisioning_accounts_and_purchases_coexist_in_either_provider_order() {
             block_on(store.procurement_select(
                 &mut api,
                 Choice {
-                    offer_id: 1,
-                    image_id: 3,
+                    offer_id: 1.into(),
+                    image_id: 3.into(),
                     resources: None,
                 },
             ))
@@ -8037,4 +8076,21 @@ fn provisioning_accounts_and_purchases_coexist_in_either_provider_order() {
         assert_eq!(loaded.completed_purchases[0].vendor, first);
         assert_eq!(loaded.procurement.unwrap().vendor, second);
     }
+}
+
+#[test]
+fn provisioning_identifier_records_keep_text_and_legacy_numbers() {
+    for id in [json!(11), json!("00011"), json!("machine-a/01")] {
+        let answer = json!({"create_answered": {"vm_id": id}});
+        let record: Record = serde_json::from_value(answer.clone()).unwrap();
+        assert_eq!(serde_json::to_value(record).unwrap(), answer);
+    }
+    let choice = json!({"offer_id":"standard-x86","image_id":"arch-2026"});
+    assert!(serde_json::from_value::<Choice>(choice).is_ok());
+    let text = json!({"id": "00011"});
+    assert!(Vendor::Lnvps.id(&text).is_err());
+    assert_eq!(
+        Vendor::Fixture.id(&text).unwrap(),
+        ProviderId::Text("00011".into())
+    );
 }
