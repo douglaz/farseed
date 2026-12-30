@@ -1,11 +1,10 @@
 //! The operator's typed destroy approval, polling, and immutable contact fence.
 use super::*;
 use crate::dispatch::{
-    ContactMapping, Facts, Operation, OperationApproval, OperationIntent, Request, Requester,
-    Resource, Target,
+    ContactMapping, Facts, Operation, OperationApproval, Request, Requester, Resource, Target,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeleteApproval {
     pub machine: String,
@@ -23,7 +22,8 @@ pub(crate) struct DeleteApproval {
 pub(crate) struct DeletionIntent {
     pub(super) origin: String,
     pub(super) key: String,
-    pub(super) intent: OperationIntent,
+    pub(super) approval: DeleteApproval,
+    pub(super) bundle_commit: String,
 }
 
 impl Purchase {
@@ -83,23 +83,19 @@ impl<S: Storage> Store<S> {
 
     pub(super) fn check_delete_intent(
         &self,
-        number: u64,
         p: &Purchase,
         deletion: &DeletionIntent,
     ) -> Result<(), String> {
-        let intent = &deletion.intent;
-        if intent.call != number
-            || intent.operation != Operation::Destroy
-            || intent.target != Target::AllocationIndex(p.plan.identity.index)
-            || intent.resource != Resource::Entry(p.plan.approval.machine.clone())
-            || intent.facts.arguments != delete_facts(p).arguments
-            || intent.facts.cost_bound != 0
-            || intent.facts.bundle_commit.len() != 40
-            || !intent
-                .facts
+        let approval = &deletion.approval;
+        if !approval.acknowledge_destruction
+            || approval.machine != p.plan.approval.machine
+            || p.vendor_machine.as_deref() != Some(approval.vendor_id.as_str())
+            || approval.session.is_some() == approval.abandon_unfinished
+            || deletion.bundle_commit.len() != 40
+            || !deletion
                 .bundle_commit
                 .bytes()
-                .all(|b| b.is_ascii_hexdigit())
+                .all(|byte| byte.is_ascii_hexdigit())
             || !provisioning::valid_order_id(&deletion.key)
             || self.provisiond_attempts.contains_key(&deletion.key)
             || p.vendor_machine.is_none()
@@ -166,55 +162,26 @@ impl<S: Storage> Store<S> {
             })
     }
 
-    fn delete_request(&self, p: &Purchase, approval: DeleteApproval) -> Result<Request, String> {
-        if !approval.acknowledge_destruction
-            || Some(approval.vendor_id.as_str()) != p.vendor_machine.as_deref()
-        {
-            return Err(REFUSED.into());
-        }
-        let (requester, session) = match approval.session {
+    fn authorize_delete(&self, approval: &DeleteApproval) -> Result<(), String> {
+        match approval.session.as_deref() {
             Some(session) if !approval.abandon_unfinished => {
-                self.check_session_authority(&session, self.session_pair(&session))?;
+                self.check_session_authority(session, self.session_pair(session))?;
                 if self
-                    .stored_session(&session)
+                    .stored_session(session)
                     .is_none_or(|bound| !bound.bound_set.contains(&approval.machine))
                 {
                     return Err(REFUSED.into());
                 }
-                (Requester::Operator, session)
             }
             None if approval.abandon_unfinished
                 && self.poc_target(&approval.machine).is_none()
                 && !self
                     .sessions
                     .iter()
-                    .any(|s| !s.ended.get() && s.bound_set.contains(&approval.machine)) =>
-            {
-                (Requester::HarnessFlow, String::new())
-            }
+                    .any(|s| !s.ended.get() && s.bound_set.contains(&approval.machine)) => {}
             _ => return Err(REFUSED.into()),
-        };
-        let target = Target::AllocationIndex(p.plan.identity.index);
-        let facts = delete_facts(p);
-        Ok(Request {
-            receipt_binding: None,
-            target: target.clone(),
-            read_route: None,
-            operation: Operation::Destroy,
-            requester,
-            session: session.clone(),
-            facts: facts.clone(),
-            approved: Some(OperationApproval {
-                receipt_binding: None,
-                restated_modes: approval.modes,
-                resource: Resource::Entry(approval.machine),
-                target,
-                operation: Operation::Destroy,
-                session,
-                requester,
-                facts,
-            }),
-        })
+        }
+        Ok(())
     }
 
     pub(crate) async fn provisiond_delete(
@@ -242,7 +209,8 @@ impl<S: Storage> Store<S> {
         }
         // Reconciliation owns every dispatched delete. An approval separated from its send by a
         // reload is used only after another press with the same facts and live authority.
-        let request = self.delete_request(&p, approval)?;
+        self.authorize_delete(&approval)?;
+        let request = delete_request(&p, &approval, crate::SPEC_COMMIT);
         let key = match &p.deleting {
             Some((key, call)) if !self.clear_delete_refusal(key) => {
                 if self.provisiond_attempts.contains_key(key) {
@@ -258,15 +226,12 @@ impl<S: Storage> Store<S> {
             }
             _ => {
                 self.check_operation(&request).map_err(|_| REFUSED)?;
-                let intent = self
-                    .dispatch
-                    .prepare(self.next, &request)
-                    .map_err(|_| REFUSED)?;
                 let key = provisioning::new_order_id()?;
                 self.commit_journey(Journey::DeleteIntent(Box::new(DeletionIntent {
                     origin: origin.into(),
                     key: key.clone(),
-                    intent,
+                    approval,
+                    bundle_commit: crate::SPEC_COMMIT.into(),
                 })))
                 .await?;
                 key
@@ -340,14 +305,16 @@ impl<S: Storage> Store<S> {
             .await?;
         if !same_operation(&accepted, &current) || !self.delete_operation_matches(p, key, &current)
         {
-            return Ok(json!({"phase":"deletion_unknown","read":current}));
+            return Ok(
+                json!({"phase":"deletion_unknown","read":current,"read_at_ms":observed_now(now_ms)}),
+            );
         }
         let phase = if current["status"] == "failed" {
             "deletion_failed"
         } else {
             "deletion_accepted"
         };
-        Ok(json!({"phase":phase,"operation":current}))
+        Ok(json!({"phase":phase,"operation":current,"read_at_ms":observed_now(now_ms)}))
     }
 
     pub(crate) async fn provisiond_machine_status(
@@ -433,18 +400,45 @@ impl<S: Storage> Store<S> {
     }
 }
 
-fn delete_facts(p: &Purchase) -> Facts {
-    Facts {
+pub(super) fn delete_request(
+    p: &Purchase,
+    approval: &DeleteApproval,
+    bundle_commit: &str,
+) -> Request {
+    let requester = if approval.abandon_unfinished {
+        Requester::HarnessFlow
+    } else {
+        Requester::Operator
+    };
+    let session = approval.session.clone().unwrap_or_default();
+    let target = Target::AllocationIndex(p.plan.identity.index);
+    let facts = Facts {
         arguments: [
             ("origin".into(), p.plan.origin.clone()),
-            (
-                "machine_id".into(),
-                p.vendor_machine.clone().unwrap_or_default(),
-            ),
+            ("machine_id".into(), approval.vendor_id.clone()),
             ("acknowledge_destruction".into(), "true".into()),
         ]
         .into(),
         cost_bound: 0,
-        bundle_commit: crate::SPEC_COMMIT.into(),
+        bundle_commit: bundle_commit.into(),
+    };
+    Request {
+        receipt_binding: None,
+        target: target.clone(),
+        read_route: None,
+        operation: Operation::Destroy,
+        requester,
+        session: session.clone(),
+        facts: facts.clone(),
+        approved: Some(OperationApproval {
+            receipt_binding: None,
+            restated_modes: approval.modes.clone(),
+            resource: Resource::Entry(approval.machine.clone()),
+            target,
+            operation: Operation::Destroy,
+            session,
+            requester,
+            facts,
+        }),
     }
 }

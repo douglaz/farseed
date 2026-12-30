@@ -322,7 +322,7 @@ pub(crate) fn deposit_view(value: &Value, expected: Option<&str>) -> Option<Valu
         "expired": expected.is_some() && value["expired"].as_bool()?,
         "gate": if value["gate"] == "solvency" { Some("solvency") } else { None },
         "lightning": {"invoice": invoice, "floor_sats": number(&ln["floor_sats"])?,
-            "enforced": ln["enforced"].as_bool()?},
+            "enforced": ln["enforced"].as_bool()?, "cancelled": ln["cancelled"] == true},
         "onchain": null, "test_only": value["test_only"] == true
             || value["disclosures"].as_array().is_some_and(|list| list.iter().any(|item| item["code"] == "test_only"))
     }))

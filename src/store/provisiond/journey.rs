@@ -7,7 +7,7 @@ use crate::poc::targets::TargetRecord;
 use provisiond::{Mutation, Refusal, Transport};
 mod deletion;
 pub(crate) use deletion::DeleteApproval;
-use deletion::DeletionIntent;
+use deletion::{DeletionIntent, delete_request};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +42,11 @@ pub(crate) struct Plan {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Journey {
     Approved(Box<Plan>),
+    OfferPaused {
+        origin: String,
+        key: String,
+        phase: OfferPause,
+    },
     OrderSearch {
         origin: String,
         key: String,
@@ -77,6 +82,30 @@ pub(crate) enum Journey {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OfferPause {
+    NotOnSale,
+    TermsChanged,
+}
+
+impl OfferPause {
+    fn from_view(view: &Value) -> Option<Self> {
+        match view["phase"].as_str()? {
+            "not_on_sale" => Some(Self::NotOnSale),
+            "terms_changed" => Some(Self::TermsChanged),
+            _ => None,
+        }
+    }
+
+    fn phase(self) -> &'static str {
+        match self {
+            Self::NotOnSale => "not_on_sale",
+            Self::TermsChanged => "terms_changed",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::store) struct Purchase {
     plan: Plan,
@@ -87,6 +116,7 @@ pub(in crate::store) struct Purchase {
     gone: Option<(Value, u64)>,
     approved_at: u64,
     absent_at_ms: Option<u64>,
+    offer_pause: Option<(OfferPause, u64)>,
     disposed: bool,
     earlier: Vec<PreviousOrder>,
     late_operation: Option<Value>,
@@ -428,6 +458,10 @@ impl<S: Storage> Store<S> {
             "order_not_found"
         } else if open {
             "unknown"
+        } else if let Some((pause, transmission)) = p.offer_pause
+            && transmission == attempt.map_or(0, |attempt| attempt.transmission)
+        {
+            pause.phase()
         } else if attempt.is_some() {
             "refused"
         } else {
@@ -476,11 +510,25 @@ impl<S: Storage> Store<S> {
                     gone: None,
                     approved_at: number,
                     absent_at_ms: None,
+                    offer_pause: None,
                     disposed: false,
                     earlier,
                     late_operation: None,
                     late_machine: None,
                 }
+            }
+            Journey::OfferPaused { origin, key, phase } => {
+                let mut p = self.purchase_for(origin)?.clone();
+                let attempt = self.provisiond_attempts.get(key);
+                if p.plan.create_key != *key
+                    || p.vendor_machine.is_some()
+                    || p.disposed
+                    || attempt.is_some_and(|a| a.accepted.is_some() || order_unresolved(a))
+                {
+                    return Err(REFUSED.into());
+                }
+                p.offer_pause = Some((*phase, attempt.map_or(0, |a| a.transmission)));
+                p
             }
             Journey::OrderSearch {
                 origin,
@@ -506,7 +554,12 @@ impl<S: Storage> Store<S> {
                 machine,
             } => {
                 let mut p = self.purchase_for(origin)?.clone();
-                if self.provisiond_attempts.contains_key(&p.plan.create_key) || p.disposed {
+                if self
+                    .provisiond_attempts
+                    .get(&p.plan.create_key)
+                    .is_some_and(|a| a.accepted.is_some() || order_unresolved(a))
+                    || p.disposed
+                {
                     return Err(REFUSED.into());
                 }
                 let previous = p
@@ -526,16 +579,16 @@ impl<S: Storage> Store<S> {
                 p.plan = old.plan;
                 p.approved_at = old.approved_at;
                 p.absent_at_ms = None;
+                p.offer_pause = None;
                 p.late_operation = operation.clone();
                 p.late_machine = machine.clone();
                 p
             }
             Journey::DeleteIntent(deletion) => {
-                let crate::dispatch::Resource::Entry(entry) = &deletion.intent.resource else {
-                    return Err(REFUSED.into());
-                };
-                let mut p = self.purchase_for_entry(&deletion.origin, entry)?.clone();
-                self.check_delete_intent(number, &p, deletion)?;
+                let mut p = self
+                    .purchase_for_entry(&deletion.origin, &deletion.approval.machine)?
+                    .clone();
+                self.check_delete_intent(&p, deletion)?;
                 p.deleting = Some((deletion.key.clone(), number));
                 p
             }
@@ -673,8 +726,14 @@ impl<S: Storage> Store<S> {
                 self.provisiond_contact_mapping(&next)?;
             }
             Journey::DeleteIntent(deletion) => {
-                self.dispatch
-                    .operation_intent(number, deletion.intent.clone())?;
+                let intent = self
+                    .dispatch
+                    .prepare(
+                        number,
+                        &delete_request(&next, &deletion.approval, &deletion.bundle_commit),
+                    )
+                    .map_err(|_| REFUSED)?;
+                self.dispatch.operation_intent(number, intent)?;
             }
             Journey::Gone { operation, .. } => {
                 self.apply_provisiond_gone(number, &next, operation.is_some())?
@@ -834,6 +893,7 @@ impl<S: Storage> Store<S> {
         let account = self.spending_account(origin)?;
         let mut path = format!("/v1/{collection}");
         let mut match_found = None;
+        let mut seen = std::collections::BTreeSet::new();
         for _ in 0..20 {
             let reply = api
                 .exchange(
@@ -850,6 +910,13 @@ impl<S: Storage> Store<S> {
             }
             let page = provisiond::read_reply(&reply.body).ok_or(REFUSED)?;
             for row in page[collection].as_array().ok_or(REFUSED)? {
+                let id = provisiond::id(&row["id"]).ok_or(REFUSED)?;
+                if !seen.insert(id.to_owned())
+                    || (collection == "operations" && row["idempotency_key"].as_str().is_none())
+                    || (collection == "machines" && row["name"].as_str().is_none())
+                {
+                    return Err(REFUSED.into());
+                }
                 if matches(row) {
                     if match_found.is_some() {
                         return Err(REFUSED.into());
@@ -1192,6 +1259,22 @@ impl<S: Storage> Store<S> {
             .provisiond_read(api, origin, Read::Offers { provider })
             .await?;
         if let Some(view) = offer_change(&a.offer, &offers) {
+            if let Some(phase) = OfferPause::from_view(&view)
+                && p.offer_pause
+                    != Some((
+                        phase,
+                        self.provisiond_attempts
+                            .get(key)
+                            .map_or(0, |a| a.transmission),
+                    ))
+            {
+                self.commit_journey(Journey::OfferPaused {
+                    origin: origin.into(),
+                    key: key.clone(),
+                    phase,
+                })
+                .await?;
+            }
             return Ok(view);
         }
         let key_material = self.poc_identity_public_keys(&a.machine, &plan.identity)?;
@@ -1335,6 +1418,7 @@ pub(super) fn payment_view(mut deposit: Value) -> Value {
         .and_then(|invoice| crate::bolt11::decode(invoice, network, max))
         .is_some_and(|invoice| Some(invoice.amount_millisats) == max);
     if !valid
+        || deposit["lightning"]["cancelled"] == true
         || deposit["expired"] == true
         || deposit["credited_sats"]
             .as_u64()

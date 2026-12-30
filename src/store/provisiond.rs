@@ -81,6 +81,7 @@ pub struct ProvisiondRefusal {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Record {
     Sent(ProvisiondIntent),
+    BalanceObserved(BalanceObserved),
     Accepted {
         key: String,
         evidence: Value,
@@ -110,6 +111,7 @@ pub(super) struct Attempt {
 impl<S: Storage> Store<S> {
     fn provisiond_projection(&self, record: &Record) -> Result<Attempt, String> {
         let attempt = match record {
+            Record::BalanceObserved(_) => return Err(REFUSED.into()),
             Record::Sent(intent) => {
                 if !intent.valid() {
                     return Err(REFUSED.into());
@@ -196,6 +198,9 @@ impl<S: Storage> Store<S> {
     }
 
     pub(super) fn replay_provisiond(&mut self, record: &Record) -> Result<(), String> {
+        if let Record::BalanceObserved(observation) = record {
+            return self.replay_provisiond_balance(observation);
+        }
         let attempt = self.provisiond_projection(record)?;
         self.apply_provisiond(record, attempt);
         Ok(())
@@ -399,6 +404,8 @@ pub(crate) struct Mint {
     binding: String,
     key: String,
     already_replaced: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rejected: bool,
 }
 
 fn valid_binding(binding: &str) -> bool {
@@ -509,13 +516,19 @@ impl<S: Storage> Store<S> {
         }) || self.provisiond_has_machine(account)
     }
 
-    fn account_had_invoice(&self, account: &BalanceAccount) -> bool {
-        self.provisiond_attempts.values().any(|a| {
+    fn invoice_issued(&self, account: &BalanceAccount) -> Option<bool> {
+        let mut complete = true;
+        for attempt in self.provisiond_attempts.values().filter(|a| {
             a.intent.origin == account.origin
                 && a.intent.tenant == account.scope
                 && a.intent.mutation == provisiond::Mutation::Deposit
-                && a.accepted.is_some()
-        })
+        }) {
+            if attempt.accepted.is_some() {
+                return Some(true);
+            }
+            complete &= attempt.refusal.is_some() && !attempt.earlier_unanswered;
+        }
+        complete.then_some(false)
     }
 
     fn known_credit(&self, account: &BalanceAccount) -> bool {
@@ -525,7 +538,7 @@ impl<S: Storage> Store<S> {
     }
 
     fn closed_view(&self, account: &BalanceAccount) -> Value {
-        json!({"phase":"closed","invoice_issued":self.account_had_invoice(account)})
+        json!({"phase":"closed","invoice_issued":self.invoice_issued(account)})
     }
 
     pub(super) fn replay_provisiond_balance(
@@ -574,16 +587,16 @@ impl<S: Storage> Store<S> {
         scope: String,
         state: BalanceState,
     ) -> Result<(), String> {
-        let event = Event::ProvisiondBalanceObserved(BalanceObserved {
+        let event = Event::Provisiond(Record::BalanceObserved(BalanceObserved {
             origin: origin.into(),
             scope,
             state,
-        });
+        }));
         self.commit(&event).await?;
-        let Event::ProvisiondBalanceObserved(ref observation) = event else {
+        let Event::Provisiond(ref record) = event else {
             unreachable!()
         };
-        self.replay_provisiond_balance(observation)
+        self.replay_provisiond(record)
     }
 
     fn spending_account(&self, origin: &str) -> Result<&BalanceAccount, String> {
@@ -607,6 +620,19 @@ impl<S: Storage> Store<S> {
         {
             return Err(REFUSED.into());
         }
+        if mint.rejected {
+            return self
+                .provisiond_mints
+                .get(&mint.origin)
+                .filter(|prior| {
+                    !mint.already_replaced
+                        && !prior.already_replaced
+                        && prior.binding == mint.binding
+                        && prior.key == mint.key
+                })
+                .map(|_| ())
+                .ok_or_else(|| REFUSED.into());
+        }
         match self.provisiond_mints.get(&mint.origin) {
             Some(prior)
                 if prior.binding == mint.binding
@@ -626,8 +652,12 @@ impl<S: Storage> Store<S> {
 
     pub(super) fn replay_provisiond_mint(&mut self, mint: &Mint) -> Result<(), String> {
         self.check_mint(mint)?;
-        self.provisiond_mints
-            .insert(mint.origin.clone(), mint.clone());
+        if mint.rejected {
+            self.provisiond_mints.remove(&mint.origin);
+        } else {
+            self.provisiond_mints
+                .insert(mint.origin.clone(), mint.clone());
+        }
         Ok(())
     }
 
@@ -780,6 +810,10 @@ impl<S: Storage> Store<S> {
         {
             return Err("The recovery credential belongs to a different account or origin.".into());
         }
+        let first_send = self
+            .provisiond_mints
+            .get(&origin)
+            .is_none_or(|prior| prior.already_replaced);
         let mut mint = if let Some(prior) = self
             .provisiond_mints
             .get(&origin)
@@ -792,6 +826,7 @@ impl<S: Storage> Store<S> {
                 binding: binding.clone(),
                 key: provisioning::new_order_id()?,
                 already_replaced: false,
+                rejected: false,
             };
             self.save_mint(mint.clone()).await?;
             mint
@@ -808,6 +843,10 @@ impl<S: Storage> Store<S> {
             return Err("This replacement already happened. Supply the recovery credential again to issue a new credential.".into());
         }
         if reply.status == 401 {
+            if first_send {
+                mint.rejected = true;
+                self.save_mint(mint).await?;
+            }
             return Err(RECOVERY_REJECTED.into());
         }
         let restored: Restored = secret_reply(&reply).ok_or(REFUSED)?;
@@ -927,8 +966,11 @@ impl<S: Storage> Store<S> {
         let invoice = latest
             .and_then(|attempt| attempt.accepted.as_ref())
             .map(|deposit| {
+                let payment_request = (!closed).then(|| {
+                    journey::payment_view(deposit.clone())["deposit"]["lightning"]["invoice"].take()
+                });
                 json!({"id":deposit["id"],"expires_at":deposit["expires_at"],
-                "requested_sats":deposit["requested_sats"]})
+                "requested_sats":deposit["requested_sats"],"payment_request":payment_request})
             });
         let mut view = self.provisiond_purchase_status(origin);
         if closed {
@@ -940,7 +982,7 @@ impl<S: Storage> Store<S> {
         }
         view["account"] = json!(account.is_some());
         view["closed"] = json!(closed);
-        view["invoice_issued"] = json!(account.is_some_and(|a| self.account_had_invoice(a)));
+        view["invoice_issued"] = json!(account.map_or(Some(false), |a| self.invoice_issued(a)));
         view["recovery_confirmed"] = json!(account.is_some_and(|a| a.recovery_saved));
         view["last_invoice"] = json!(invoice);
         view
@@ -975,7 +1017,9 @@ impl<S: Storage> Store<S> {
                 return Ok(Some(fresh));
             }
             let credited = provisiond::number(&fresh["credited_sats"]);
-            if (press && fresh["expired"] == true && credited == Some(0))
+            if (press
+                && (fresh["expired"] == true || fresh["lightning"]["cancelled"] == true)
+                && credited == Some(0))
                 || (initial && credited.is_some_and(|amount| amount > 0))
             {
                 return Ok(None);

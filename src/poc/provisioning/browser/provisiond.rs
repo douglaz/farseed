@@ -64,8 +64,6 @@ enum Action {
     },
     Activate {
         #[serde(default)]
-        amount_sats: u64,
-        #[serde(default)]
         another_deposit: bool,
     },
     Approve {
@@ -405,15 +403,12 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
         Action::DisposeOrder { order_key } => {
             store.provisiond_dispose_order(&origin, &order_key).await?
         }
-        Action::Activate {
-            amount_sats,
-            another_deposit,
-        } => {
+        Action::Activate { another_deposit } => {
             store
                 .provisiond_activate(
                     &mut api,
                     &origin,
-                    amount_sats,
+                    0,
                     another_deposit,
                     js_sys::Date::now() as u64,
                 )
@@ -444,7 +439,11 @@ pub async fn provisiond_request(origin: String, request: String) -> Result<Strin
         return Ok(match connect(endpoint).await {
             Ok(Outcome::Pinned(target)) => json!({"phase":"pinned","target":target}),
             Ok(Outcome::Paused) => view,
-            Err(refusal) => json!({"phase":"first_contact","status":refusal.to_json()}),
+            Err(refusal) => {
+                let mut view = view;
+                view["status"] = refusal.to_json();
+                view
+            }
         }
         .to_string());
     }

@@ -122,6 +122,14 @@ fn provisiond_enrollment_keeps_only_confirmed_spending_custody() {
             .collect::<Vec<_>>(),
         ["/v1/enrol/token", "/v1/enrol"]
     );
+    let mut sized = offer();
+    sized["size"] = json!({"cpus":2,"cpus_shared":true,"memory_gb":4,"disk_gb":null});
+    api.reply(200, json!({"offers":[sized]}));
+    let offers =
+        block_on(store.provisiond_pending_offers(&mut api, &pending, "lab".into(), 900)).unwrap();
+    assert_eq!(offers["offers"][0]["size"], sized["size"]);
+    assert!(block_on(store.provisiond_activate(&mut api, ORIGIN, 0, false, 901)).is_err());
+    assert_eq!(api.requests.last().unwrap().0, "/v1/providers/lab/offers");
     assert!(
         pending
             .show_recovery()
@@ -249,14 +257,16 @@ fn deposit_amount(amount: u64) -> Value {
         Some(3600),
     );
     json!({"id":DEPOSIT,"requested_sats":amount,"activation_minimum_sats":100,
-        "expires_at":"2027-01-01T00:00:00Z","onchain":null,"test_only":true,
+        "expires_at":"2027-01-01T00:00:00Z","onchain":null,
+        "disclosures":[{"code":"test_only","text":"Regtest invoice."}],
         "lightning":{"invoice":invoice,"floor_sats":100,"enforced":true}})
 }
 
 fn operation(key: &str, status: &str) -> Value {
     json!({"id":OP,"kind":"create_machine","tenant":TENANT,"idempotency_key":key,"status":status,
         "terminal":matches!(status,"succeeded"|"failed"),"committed_sats":700,"provider_account":"lab",
-        "machine_id":(status != "failed").then_some(MACHINE),"result":{"machine_id":MACHINE},
+        "machine_id":(status == "succeeded").then_some(MACHINE),
+        "result":(status == "succeeded").then(|| json!({"machine_id":MACHINE})),
         "error":if status == "failed" { json!({"kind":"invalid_request","details":{"sold_out":true}}) } else { Value::Null }})
 }
 
@@ -399,15 +409,28 @@ fn provisiond_lifecycle_reads_the_vendor_grace_and_balance() {
         1000,
     ))
     .unwrap();
-    assert_eq!(view["accepted"]["machine_id"], MACHINE);
+    assert!(view["accepted"]["machine_id"].is_null());
+    let key = api.requests.last().unwrap().2.clone().unwrap();
+    let machine = json!({"id":MACHINE, "provider_account":"lab", "region":"reg",
+        "state":"stopped","grace":{"ends_at":"2027-01-02T13:22:53Z"},
+        "traffic":{"used_bytes":688,"limit_bytes":1267}});
+    api.reply(200, operation(&key, "succeeded"));
+    api.reply(200, machine.clone());
+    assert_eq!(
+        block_on(store.provisiond_advance(
+            &mut api,
+            &mut IntroductionStub,
+            ORIGIN,
+            false,
+            false,
+            1001,
+        ))
+        .unwrap()["phase"],
+        "machine"
+    );
 
     let mut store = reopen(&store);
-    api.reply(
-        200,
-        json!({"id":MACHINE, "provider_account":"lab", "region":"reg",
-        "state":"stopped","grace":{"ends_at":"2027-01-02T13:22:53Z"},
-        "traffic":{"used_bytes":688,"limit_bytes":1267}}),
-    );
+    api.reply(200, machine);
     balance(&mut api, 525);
     let view =
         block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2000)).unwrap();
@@ -799,6 +822,10 @@ fn provisiond_price_drift_and_stock_do_not_invalidate_purchase_approval() {
             .unwrap()
     };
     assert_eq!(advance(&mut store, &mut api)["phase"], "not_on_sale");
+    assert_eq!(
+        reopen(&store).provisiond_status(ORIGIN)["phase"],
+        "not_on_sale"
+    );
 
     let mut repriced = offer();
     repriced["recurring_price"]["amount_sats"] = json!(500);
@@ -887,6 +914,17 @@ fn provisiond_payment_view_accepts_only_the_disclosed_invoice_network() {
             payable
         );
     }
+}
+
+#[test]
+fn provisiond_cancelled_lightning_invoice_is_not_payable() {
+    let mut deposit = deposit();
+    deposit["credited_sats"] = json!(0);
+    deposit["expired"] = json!(false);
+    deposit["lightning"]["cancelled"] = json!(true);
+    let view = provisiond::deposit_view(&deposit, Some(DEPOSIT)).unwrap();
+    assert_eq!(view["lightning"]["cancelled"], true);
+    assert!(journey::payment_view(view)["deposit"]["lightning"]["invoice"].is_null());
 }
 
 #[test]
@@ -1001,6 +1039,10 @@ fn provisiond_late_disposed_order_prevents_a_second_create() {
     api.replies.push_back(None);
     assert_eq!(advance(&mut store, &mut api, 1100)["unknown"], true);
     assert!(block_on(store.provisiond_dispose_order(ORIGIN, &original)).is_err());
+
+    api.reply(200, json!({"operations":[],"next_cursor":null}));
+    api.reply(200, json!({"machines":[{}],"next_cursor":null}));
+    assert_eq!(advance(&mut store, &mut api, 1150)["unknown"], true);
 
     api.reply(200, json!({"operations":[],"next_cursor":null}));
     api.reply(200, json!({"machines":[],"next_cursor":null}));
@@ -1174,4 +1216,39 @@ fn provisiond_keeps_two_purchased_machines_at_one_origin_after_reload() {
         block_on(store.provisiond_machine_status(&mut api, ORIGIN, "machine-a", 2000)).unwrap();
     assert_eq!(status["machine"]["id"], MACHINE);
     assert_eq!(status["phase"], "stopped");
+}
+
+#[test]
+fn provisiond_rejected_restore_allows_explicit_reenrolment_of_a_closed_balance() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    api.reply(401, json!({}));
+    assert_eq!(
+        block_on(store.provisiond_read(&mut api, ORIGIN, Read::Balance)).unwrap()["phase"],
+        "closed"
+    );
+    api.reply(401, json!({}));
+    assert_eq!(
+        block_on(store.provisiond_restore(&mut api, ORIGIN, &format!("pvd_r_{}", "b".repeat(64))))
+            .unwrap_err(),
+        RECOVERY_REJECTED
+    );
+    let mut store = reopen(&store);
+    assert!(block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation", false)).is_err());
+    let new = "00000000-0000-4000-8000-000000000009";
+    api.reply(200, json!({"admission_token":"pvd_a_fixture"}));
+    api.reply(
+        200,
+        json!({"tenant_id":new,"spending_token":format!("pvd_s_{}", "c".repeat(64)),
+        "recovery_credential":format!("pvd_r_{}", "d".repeat(64))}),
+    );
+    let mut pending =
+        block_on(store.provisiond_enrol(&mut api, ORIGIN, "invitation", true)).unwrap();
+    pending.show_recovery().unwrap();
+    block_on(store.provisiond_confirm(pending)).unwrap();
+    let store = reopen(&store);
+    assert_eq!(store.balance_account(ORIGIN).unwrap().scope, new);
+    assert_eq!(store.balance_accounts.len(), 2);
+    assert_eq!(store.provisiond_status(ORIGIN)["closed"], false);
 }

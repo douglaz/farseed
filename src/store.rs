@@ -390,7 +390,6 @@ pub(crate) enum Event {
     Procurement(provisioning::Record),
     Provisiond(provisiond::Record),
     ProvisiondAccount(provisiond::BalanceAccount),
-    ProvisiondBalanceObserved(provisiond::BalanceObserved),
     ProvisiondMint(provisiond::Mint),
     ProvisiondRecoverySaved(String),
     ProvisiondPurchase(provisiond::Journey),
@@ -2426,9 +2425,6 @@ impl<S: Storage> Store<S> {
                     self.replay_provisiond_recovery_saved(origin)?
                 }
                 (_, Event::ProvisiondMint(mint)) => self.replay_provisiond_mint(mint)?,
-                (_, Event::ProvisiondBalanceObserved(observation)) => {
-                    self.replay_provisiond_balance(observation)?
-                }
                 (_, Event::ProvisiondAccount(account)) => self.replay_balance_account(account)?,
                 (_, Event::ProvisiondPurchase(change)) => {
                     self.replay_provisiond_journey(number, change)?
