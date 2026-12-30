@@ -429,16 +429,14 @@ fn approved_wallet_max(terms: &BillingTerms) -> u64 {
     (terms.amount + terms.tax).div_ceil(1_000) * 1_000
 }
 
-fn unpaid_invoice_arrival_deadline(p: &Purchase, payment: &Value) -> Result<Option<u64>, String> {
-    if p.vendor.paid(payment) {
-        return Ok(None);
+fn check_unpaid_invoice_arrival(p: &Purchase, payment: &Value) -> Result<(), String> {
+    if !p.vendor.paid(payment) {
+        let terms = &p.billing.as_ref().ok_or(REFUSED)?.terms;
+        p.vendor
+            .new_invoice_terms(payment, approved_wallet_max(terms))
+            .ok_or(INVOICE_UNUSABLE)?;
     }
-    let terms = &p.billing.as_ref().ok_or(REFUSED)?.terms;
-    let invoice = p
-        .vendor
-        .new_invoice_terms(payment, approved_wallet_max(terms))
-        .ok_or(INVOICE_UNUSABLE)?;
-    payment_deadline(p.vendor, payment, invoice.expires).map(Some)
+    Ok(())
 }
 
 fn saved_invoice_deadline(vendor: Vendor, payment: &Value) -> Option<u64> {
@@ -3308,18 +3306,15 @@ impl<S: Storage> Store<S> {
             let observed_at_ms =
                 history_received_at_ms.max(saved.invoice_history_at_ms.unwrap_or_default());
             let now = api.now().max(observed_at_ms / 1_000);
-            let now_millis = api.now_millis().max(observed_at_ms);
             if let [payment] = history.as_slice()
                 && p.invoice_recovery.is_none()
             {
-                let deadline = unpaid_invoice_arrival_deadline(saved, payment)?;
-                // With no send intent, keep the existing invoice identity even if it has
-                // expired, so a later empty history cannot lead to a fresh issuance.
-                if p.invoice.is_some()
-                    && deadline.is_some_and(|ns| now_millis >= ns.div_ceil(NANOS_PER_MILLI))
-                {
+                if p.invoice.is_some() && p.vendor.payment_expires(payment)? <= now {
                     return Err(INVOICES_EXPIRED.into());
                 }
+                // An invoice past only its signed deadline is saved: the page offers no payment,
+                // but its identity keeps the payment check and blocks another issuance.
+                check_unpaid_invoice_arrival(saved, payment)?;
                 self.procurement_commit(self.payment_record(payment.clone(), now))
                     .await?;
                 return Ok(false);
@@ -3331,6 +3326,7 @@ impl<S: Storage> Store<S> {
             let mut expired_ids = BTreeSet::new();
             let mut wallet_amount = previous.map(|r| r.wallet_amount_millisats);
             let mut ranked = Vec::new();
+            let now_millis = api.now_millis().max(observed_at_ms);
             for row in &history {
                 let lightning = p
                     .vendor
@@ -3551,11 +3547,7 @@ impl<S: Storage> Store<S> {
             .provider_read(api, p.vendor.invoice(&vm_id))
             .await
             .map_err(|_| INVOICE_CONFIRMATION_MISSING)?;
-        if unpaid_invoice_arrival_deadline(&p, &payment)?
-            .is_some_and(|ns| api.now_millis() >= ns.div_ceil(NANOS_PER_MILLI))
-        {
-            return Err(INVOICES_EXPIRED.into());
-        }
+        check_unpaid_invoice_arrival(&p, &payment)?;
         self.procurement_commit(self.payment_record(payment, api.now()))
             .await?;
         Ok(false)

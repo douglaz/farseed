@@ -8159,15 +8159,11 @@ fn provisioning_arrival_uses_earliest_invoice_deadline() {
             api.read_values.insert(RENEW.into(), payment);
         }
         let result = block_on(store.associate_payment(&mut api, true));
-        if remaining == 0 {
-            assert_eq!(result.unwrap_err(), INVOICES_EXPIRED);
-        } else {
-            assert!(result.is_ok(), "{result:?}");
-            assert_eq!(
-                reopen(&store).procurement_current_view()["invoice_deadline_ms"],
-                (api.clock + remaining) * 1000
-            );
-        }
+        assert!(result.is_ok(), "{result:?}");
+        // An expired arrival keeps its identity, so the payment check still works.
+        let view = reopen(&store).procurement_current_view();
+        assert!(!view["payment"].is_null());
+        assert_eq!(view["invoice_deadline_ms"], (api.clock + remaining) * 1000);
         assert_eq!(api.count(&format!("GET {RENEW}")), 1);
     }
 }
