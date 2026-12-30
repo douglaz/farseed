@@ -4,7 +4,6 @@ use crate::poc::targets::{self, TargetRecord};
 use crate::store::host_certificate::{Contact, ContactStatus};
 use std::cell::Cell;
 use std::rc::Rc;
-use wasm_bindgen::prelude::wasm_bindgen;
 
 const RETRY_MS: i32 = 3_000;
 
@@ -14,8 +13,7 @@ thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(0) };
 }
 
-#[wasm_bindgen]
-pub fn first_contact_visibility(visible: bool) {
+pub(crate) fn visibility(visible: bool) {
     VISIBLE.set(visible);
     if !visible {
         ACTIVE.with_borrow(|active| {

@@ -191,6 +191,7 @@ fn turn(task: &Task) -> bool {
 
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn task_presence(visible: bool, online: bool) {
+    crate::harness::first_contact::visibility(visible);
     // The operator returning to the page, or the network returning, reads an unreachable
     // machine again now, and restarts its spacing at one minute.
     let returned = (visible && !VISIBLE.get()) || (online && !ONLINE.get());

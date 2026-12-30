@@ -390,8 +390,10 @@ async fn publication(
 pub async fn lifecycle_transition(event: String) -> String {
     let owner = crate::lifecycle::owner();
     match event.as_str() {
-        "hidden" | "visible" => {}
+        "hidden" => super::first_contact::visibility(false),
+        "visible" => super::first_contact::visibility(true),
         "freeze" => {
+            super::first_contact::visibility(false);
             owner.suspend();
             crate::poc::web::stop_reread();
             crate::poc::inference::freeze();
