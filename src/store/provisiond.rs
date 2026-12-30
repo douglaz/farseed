@@ -129,6 +129,7 @@ pub(crate) enum Record {
 pub(super) struct Attempt {
     intent: ProvisiondIntent,
     transmission: u64,
+    credential_generation: Option<u64>,
     retry_at_ms: Option<u64>,
     unanswered_at_ms: Option<u64>,
     invoice_deadline_ms: Option<u64>,
@@ -164,6 +165,10 @@ impl<S: Storage> Store<S> {
                         .map_or(0, |prior| prior.transmission)
                         .checked_add(1)
                         .ok_or(REFUSED)?,
+                    credential_generation: self
+                        .balance_account(&intent.origin)
+                        .filter(|account| account.scope == intent.tenant)
+                        .map(|account| account.generation),
                     retry_at_ms: None,
                     unanswered_at_ms: None,
                     invoice_deadline_ms,
@@ -203,14 +208,11 @@ impl<S: Storage> Store<S> {
                     return Err(REFUSED.into());
                 }
                 Attempt {
-                    intent: prior.intent.clone(),
-                    transmission: prior.transmission,
                     retry_at_ms: None,
                     unanswered_at_ms: None,
-                    invoice_deadline_ms: prior.invoice_deadline_ms,
                     earlier_unanswered: false,
-                    refusal: None,
                     accepted: Some(evidence.clone()),
+                    ..prior.clone()
                 }
             }
             Record::InvoiceCancelled { key, id } => {
@@ -283,14 +285,10 @@ impl<S: Storage> Store<S> {
                     return Err(REFUSED.into());
                 }
                 Attempt {
-                    intent: prior.intent.clone(),
-                    transmission: prior.transmission,
                     retry_at_ms: None,
                     unanswered_at_ms: None,
-                    invoice_deadline_ms: prior.invoice_deadline_ms,
-                    earlier_unanswered: prior.earlier_unanswered,
                     refusal: Some(*receipt),
-                    accepted: None,
+                    ..prior.clone()
                 }
             }
         };
@@ -700,9 +698,11 @@ impl<S: Storage> Store<S> {
         &mut self,
         origin: &str,
         scope: &str,
+        generation: Option<u64>,
     ) -> Result<Value, String> {
         if let Some(account) = self.balance_account(origin)
             && account.scope == scope
+            && Some(account.generation) == generation
             && !self.known_credit(account)
             && !self.account_has_order(account)
         {
@@ -987,7 +987,11 @@ impl<S: Storage> Store<S> {
                 && account.recovery_binding == binding
             {
                 let view = self
-                    .provisiond_credential_rejected(&origin, &account.scope.clone())
+                    .provisiond_credential_rejected(
+                        &origin,
+                        &account.scope.clone(),
+                        Some(account.generation),
+                    )
                     .await?;
                 if view["phase"] == "closed" {
                     return Ok(view);
@@ -1049,7 +1053,11 @@ impl<S: Storage> Store<S> {
         let mut value = read_account(transport, account, &read, now_ms).await?;
         if value["phase"] == "credential_rejected" {
             return self
-                .provisiond_credential_rejected(origin, &account.scope.clone())
+                .provisiond_credential_rejected(
+                    origin,
+                    &account.scope.clone(),
+                    Some(account.generation),
+                )
                 .await;
         }
         let credited = match read {
@@ -1281,7 +1289,11 @@ impl<S: Storage> Store<S> {
         let deadline_ms = attempt.invoice_deadline_ms;
         if reply.status == 401 {
             return self
-                .provisiond_credential_rejected(origin, &intent.tenant)
+                .provisiond_credential_rejected(
+                    origin,
+                    &intent.tenant,
+                    attempt.credential_generation,
+                )
                 .await;
         }
         if reply.status == 200
@@ -1437,7 +1449,7 @@ impl<S: Storage> Store<S> {
         let now_ms = reply.received_at_ms.max(now_ms);
         if reply.status == 401 {
             return self
-                .provisiond_credential_rejected(origin, &intent.tenant)
+                .provisiond_credential_rejected(origin, &intent.tenant, Some(account.generation))
                 .await;
         }
         if mutation == provisiond::Mutation::Deposit {

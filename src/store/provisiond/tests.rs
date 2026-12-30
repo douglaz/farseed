@@ -990,6 +990,33 @@ fn provisiond_recovers_a_create_by_unique_mark_after_operation_expiry() {
 }
 
 #[test]
+fn provisiond_late_deposit_rejection_keeps_the_replaced_credential_open() {
+    let mut store = ready();
+    account(&mut store);
+    let mut api = Script::default();
+    api.replies.push_back(None);
+    assert_eq!(
+        block_on(store.submit_deposit(&mut api, ORIGIN, 800, 1000)).unwrap()["unknown"],
+        true
+    );
+    let key = api.requests.last().unwrap().2.clone().unwrap();
+    api.reply(
+        200,
+        json!({"spending_token":format!("pvd_s_{}", "c".repeat(64)),
+        "credential_generation":1}),
+    );
+    block_on(store.provisiond_restore(&mut api, ORIGIN, &format!("pvd_r_{}", "b".repeat(64))))
+        .unwrap();
+
+    let mut store = reopen(&store);
+    api.reply(401, json!({}));
+    let late = api.replies.pop_front().unwrap().unwrap();
+    let view = block_on(store.provisiond_deposit_answer(ORIGIN, &key, late, 1001)).unwrap();
+    assert_eq!(view["phase"], "credential_rejected");
+    assert_eq!(reopen(&store).provisiond_status(ORIGIN)["closed"], false);
+}
+
+#[test]
 fn provisiond_closed_balance_keeps_invoice_history_and_restores() {
     let mut store = ready();
     account(&mut store);
