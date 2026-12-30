@@ -69,11 +69,12 @@ export function fixtureCredit({standIn = false} = {}) {
    if(state.mode==='invoice-fail'){answer(503,{error:'private-prefix'});return true;}
    const now = Math.floor(Date.now()/1000);
    const lifetime = state.invoiceLifetime ?? 120;
+   const created = state.mode === 'past-signed-expiry' ? now - lifetime - 1 : now;
    const hash = state.invoiceCalls.toString(16).padStart(64, '0');
    const invoice = {
     invoice_id: 'invoice-' + state.invoiceCalls, amount: body.amount, currency: 'SATS',
-    created_at: now, expires_at: now + (state.mode === 'past-expiry' ? -1 : lifetime),
-    lightning_invoice: fixtureInvoice(hash, body.amount * 1000, now, lifetime),
+    created_at: created, expires_at: now + lifetime,
+    lightning_invoice: fixtureInvoice(hash, body.amount * 1000, created, lifetime),
     checkout_url: 'https://checkout.example/unused',
    };
    if(state.mode==='invoice-invalid')invoice.lightning_invoice='lnbc1000invalid';
@@ -368,12 +369,18 @@ export async function creditProof(c) {
    state.mode=mode;const r=await request({action:'invoice',amount:1000});assert.ok(r.credit_error);assert.equal(state.accountCalls,accounts);assert.equal(r.credit.invoices.length,0);assert.equal(await evaluate("document.querySelectorAll('#tau-credit-invoices a').length"),0);
   }
  }
- state.mode=name==='credit-expiry'?'past-expiry':'normal';
+ state.mode=name==='credit-expiry'?'past-signed-expiry':'normal';
  await request({action:'invoice',amount:1000});
  await wait('fixtureReports.at(-1)?.credit?.invoices?.length===1');
  const idScan=await journal(creditId),keyScan=await journal(defaultKey);
  assert.equal(idScan.account_records,1);assert.equal(idScan.account_contains,true);assert.equal(idScan.contains,false);assert.equal(keyScan.account_contains,true);assert.equal(keyScan.contains,false);
- check(await evaluate("document.querySelector('#tau-credit-invoices a').getAttribute('href').startsWith('lightning:lnbc') && document.querySelector('#tau-credit-invoices').textContent.includes('1000 sat') && document.querySelector('#tau-credit-invoices [data-invoice-expires]').textContent.includes('minutes left')"),'saved invoice has amount, wallet link, Copy and countdown');
+ if(name==='credit-expiry'){
+  assert.ok((await report()).credit.invoices[0].expires_at < state.invoices[0].expires_at);
+  check(await evaluate(`(() => {const invoices=document.querySelector('#tau-credit-invoices');return invoices.textContent.includes('Invoice expired.') && !invoices.querySelector('a,button,[data-invoice-expires]') && !document.querySelector('#tau-credit-check').disabled;})()`),
+   'a signed deadline in the past hides payment controls and leaves Check now available');
+ } else {
+  check(await evaluate("document.querySelector('#tau-credit-invoices a').getAttribute('href').startsWith('lightning:lnbc') && document.querySelector('#tau-credit-invoices').textContent.includes('1000 sat') && document.querySelector('#tau-credit-invoices [data-invoice-expires]').textContent.includes('minutes left')"),'saved invoice has amount, wallet link, Copy and countdown');
+ }
  if(name==='edge-paid-invoices'){await edgePaidInvoices(c,{request,report});return;}
  if(name==='edge-focus-provider'){await edgeFocusPending(c,{request,report});return;}
  if(name==='credit-new-balance-failure'){
@@ -429,7 +436,7 @@ export async function creditProof(c) {
    assert.equal(await evaluate("document.querySelector('#tau-credit-invoice').disabled"),true,'unknown outcome never enables another invoice');await request({action:'invoice',amount:1000});assert.equal(state.invoiceCalls,count);
   }
   Object.assign(state,{status:'Expired',amountPaid:0,mode:'normal',balance:0});await checked();
-  assert.equal(await evaluate("document.querySelector('#tau-credit-invoice').disabled"),false);assert.equal(await evaluate("document.querySelector('#tau-credit-invoice').textContent"),'New invoice');
+  assert.equal(await evaluate("document.querySelector('#tau-credit-invoice').disabled"),false);assert.equal(await evaluate("document.querySelector('#tau-credit-invoice').textContent"),'Get a new invoice');
   await request({action:'invoice',amount:1200});assert.equal((await report()).credit.invoices.length,2);
   Object.assign(state,{status:'Expired',amountPaid:0,balance:0.78});await checked();assert.equal((await report()).credit.invoices.at(-1).outcome,'paid');
   check(true,'all three unpaid conditions and identity are necessary; positive continuations retain history');return;

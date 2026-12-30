@@ -8134,3 +8134,40 @@ fn provisioning_new_unpaid_invoice_is_validated_before_append() {
     commit(&mut loaded, record).unwrap();
     assert_eq!(reopen(&loaded).procurement.unwrap().payment, Some(old));
 }
+
+#[test]
+fn provisioning_arrival_uses_earliest_invoice_deadline() {
+    const RENEW: &str = "/api/v1/vm/11/renew?method=lightning&intervals=1";
+    for (history, remaining, signed_lifetime) in [
+        (false, 0, 60),
+        (true, 0, 60),
+        (false, 1, 60),
+        (true, 1, 120),
+    ] {
+        let (mut store, mut api) = associated_purchase();
+        let mut payment = fixtures::recovered_invoice(17, "12300n", Some(signed_lifetime));
+        if signed_lifetime > 60 {
+            payment["expires"] = json!("2026-11-06T14:01:00Z");
+        }
+        if history {
+            api.lose_invoice = true;
+            assert!(block_on(store.associate_payment(&mut api, true)).is_err());
+            api.payments = vec![payment.clone()];
+        }
+        api.clock += 60 - remaining;
+        if !history {
+            api.read_values.insert(RENEW.into(), payment);
+        }
+        let result = block_on(store.associate_payment(&mut api, true));
+        if remaining == 0 {
+            assert_eq!(result.unwrap_err(), INVOICES_EXPIRED);
+        } else {
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(
+                reopen(&store).procurement_current_view()["invoice_deadline_ms"],
+                (api.clock + remaining) * 1000
+            );
+        }
+        assert_eq!(api.count(&format!("GET {RENEW}")), 1);
+    }
+}

@@ -375,7 +375,7 @@ const makePayment = (id = fixturePaymentId) => {
     id, vm_id: 11, created: nanoseconds(now), expires: nanoseconds(now + lifetime * 1000),
     ...terms, is_paid: paid, is_upgrade: false,
     data: {lightning: fixtureInvoice(id, Math.ceil((terms.amount + terms.tax) / 1000) * 1000,
-      Math.floor(now / 1000), lifetime)},
+      Math.floor(now / 1000), invoiceExpiryDisplay ? lifetime - 120 : lifetime)},
   };
 };
 const syntheticHostKey=(keyType,fields)=>{
@@ -1613,7 +1613,9 @@ if (${readinessCase}) {
                 checkNow:buttons.some(button=>button.textContent==='Check now' && !button.disabled),
               };
             });
-            const deadline = Date.parse(current.procurement.payment.expires);
+            const deadline = current.procurement.invoice_deadline_ms;
+            const closeDeadline = Math.floor(Date.parse(current.procurement.payment.expires) / 1000) * 1000;
+            check(deadline === closeDeadline - 120000, 'signed expiry precedes the provider deadline');
             await click('#tau-redisplay');
             await wait("document.querySelector('#tau-store').dataset.state==='locked'");
             await invoke(now => { Date.now = () => now; }, deadline - 1);
@@ -1628,10 +1630,10 @@ if (${readinessCase}) {
               'normal invoice offers payment before expiry');
             check(await evaluate("document.querySelector('#tau-provider-close').hidden"), 'Close is hidden before expiry');
             await invoke(now => { Date.now = () => now; }, deadline);
-            await wait("!document.querySelector('#tau-provider-close').hidden");
+            await wait("document.querySelector('#tau-provider-progress').innerText.includes('Invoice expired')");
             const after = await display();
-            check(after.text.includes('Invoice expired'), 'normal unpaid invoice displays expired at the Close eligibility boundary');
             check(!after.wallet && !after.copy && !after.countdown, 'expired invoice loses payment controls');
+            check(await evaluate("document.querySelector('#tau-provider-close').hidden"), 'signed expiry alone does not make Close available');
             check(await evaluate(seedWordsVisible), 'invoice expiry leaves the seed backup words visible');
             await invoke(now => { Date.now = () => now; }, deadline - 1);
             await click('#tau-seed-backup-answer');
@@ -1641,9 +1643,10 @@ if (${readinessCase}) {
             const machineHeading = () => evaluate("document.querySelector('#tau-step-machine-status').textContent");
             check((await machineHeading()).includes('Waiting for payment'), 'the machine step shows payment pending before expiry');
             await invoke(now => { Date.now = () => now; }, deadline);
-            await wait("!document.querySelector('#tau-provider-close').hidden");
-            check((await machineHeading()).includes('invoice has expired'), 'the machine step shows invoice expiry at the Close eligibility boundary');
+            await wait("document.querySelector('#tau-step-machine-status').textContent.includes('invoice has expired')");
             check((await display()).checkNow, 'expired invoice keeps Check now after seed backup');
+            await invoke(now => { Date.now = () => now; }, closeDeadline);
+            await wait("!document.querySelector('#tau-provider-close').hidden");
             check(approvalWait.visible && approvalWait.text.includes('expires unpaid') && approvalWait.text.includes('purchase stays open') &&
               approvalWait.text.includes('provider deletes the machine') && approvalWait.text.includes('about an hour after') &&
               approvalWait.text.includes('Close purchase'),

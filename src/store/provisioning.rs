@@ -417,11 +417,7 @@ fn failing_payments(p: &Purchase, history: &[Value]) -> Result<Vec<Value>, Strin
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const NANOS_PER_MILLI: u64 = 1_000_000;
 
-fn recovered_payment_deadline(
-    vendor: Vendor,
-    payment: &Value,
-    bolt11_expires: u64,
-) -> Result<u64, String> {
+fn payment_deadline(vendor: Vendor, payment: &Value, bolt11_expires: u64) -> Result<u64, String> {
     Ok(vendor
         .payment_times(payment)?
         .expires_ns
@@ -432,17 +428,21 @@ fn approved_wallet_max(terms: &BillingTerms) -> u64 {
     (terms.amount + terms.tax).div_ceil(1_000) * 1_000
 }
 
-fn check_unpaid_invoice_arrival(p: &Purchase, payment: &Value) -> Result<(), String> {
-    if !p.vendor.paid(payment) {
-        let terms = &p.billing.as_ref().ok_or(REFUSED)?.terms;
-        if p.vendor
-            .new_invoice_terms(payment, approved_wallet_max(terms))
-            .is_none()
-        {
-            return Err(INVOICE_TERMS_UNVERIFIED.into());
-        }
+fn unpaid_invoice_arrival_deadline(p: &Purchase, payment: &Value) -> Result<Option<u64>, String> {
+    if p.vendor.paid(payment) {
+        return Ok(None);
     }
-    Ok(())
+    let terms = &p.billing.as_ref().ok_or(REFUSED)?.terms;
+    let invoice = p
+        .vendor
+        .new_invoice_terms(payment, approved_wallet_max(terms))
+        .ok_or(INVOICE_TERMS_UNVERIFIED)?;
+    payment_deadline(p.vendor, payment, invoice.expires).map(Some)
+}
+
+fn saved_invoice_deadline(vendor: Vendor, payment: &Value) -> Option<u64> {
+    let invoice = vendor.lightning_invoice_terms(payment)?;
+    payment_deadline(vendor, payment, invoice.expires).ok()
 }
 
 fn invoice_history_pending(p: &Purchase) -> bool {
@@ -499,10 +499,6 @@ fn invoice_recovery_evidence(
     })
 }
 
-fn recovered_payment_expired(api: &impl Api, deadline: u64) -> bool {
-    api.now_millis() >= deadline.div_ceil(NANOS_PER_MILLI)
-}
-
 fn expire_unshown_recovered_payment(
     p: &mut Purchase,
     checked_at_ms: u64,
@@ -511,7 +507,7 @@ fn expire_unshown_recovered_payment(
     let payment = p.payment.as_ref().ok_or(REFUSED)?;
     let recovery = p.invoice_recovery.as_mut().ok_or(REFUSED)?;
     let invoice = p.vendor.lightning_invoice_terms(payment).ok_or(REFUSED)?;
-    let deadline = recovered_payment_deadline(p.vendor, payment, invoice.expires)?;
+    let deadline = payment_deadline(p.vendor, payment, invoice.expires)?;
     if p.paid_at.is_some()
         || p.vendor.paid(payment)
         || p.target.is_some()
@@ -1368,20 +1364,19 @@ impl<S: Storage> Store<S> {
                 .collect::<Vec<_>>()
         );
         view["stop"] = json!(self.procurement_recovery.stop.as_ref().map(|stop| json!({"stage":stop.stage,"checked_at":stop.checked_at,"read_status":stop.read_status,"failing_ids":stop.failing_ids,"message":stop_prompt(p, stop, self.provider_account_entered())})));
-        if let (Some(payment), Some(recovery)) = (payment, &p.invoice_recovery) {
-            view["payment_notice"] = json!(if recovery.observed_ids.len() == 2 {
-                "The provider issued a second unpaid invoice for the same price and period. This page uses only the invoice shown here and leaves the other unpaid."
-            } else {
-                "The provider issued other unpaid invoices for the same price and period. This page uses only the invoice shown here and leaves the others unpaid."
-            });
-            let deadline = p
-                .vendor
-                .lightning_invoice_terms(payment)
-                .and_then(|invoice| {
-                    recovered_payment_deadline(p.vendor, payment, invoice.expires).ok()
+        if let Some(payment) = payment {
+            let deadline = saved_invoice_deadline(p.vendor, payment)
+                .map(|nanos| nanos.div_ceil(NANOS_PER_MILLI));
+            if let Some(recovery) = &p.invoice_recovery {
+                view["payment_notice"] = json!(if recovery.observed_ids.len() == 2 {
+                    "The provider issued a second unpaid invoice for the same price and period. This page uses only the invoice shown here and leaves the other unpaid."
+                } else {
+                    "The provider issued other unpaid invoices for the same price and period. This page uses only the invoice shown here and leaves the others unpaid."
                 });
-            view["recovered_invoice_deadline_ms"] =
-                json!(deadline.map_or(0, |nanos| nanos.div_ceil(NANOS_PER_MILLI)));
+                view["recovered_invoice_deadline_ms"] = json!(deadline.unwrap_or_default());
+            } else if let Some(deadline) = deadline {
+                view["invoice_deadline_ms"] = json!(deadline);
+            }
         }
         // A cutover moved the handed-off server to the active pass's relay: the purchase keeps
         // what it handed over, and the live handover uses the saved target and the cutover's
@@ -3310,13 +3305,18 @@ impl<S: Storage> Store<S> {
             let observed_at_ms =
                 history_received_at_ms.max(saved.invoice_history_at_ms.unwrap_or_default());
             let now = api.now().max(observed_at_ms / 1_000);
+            let now_millis = api.now_millis().max(observed_at_ms);
             if let [payment] = history.as_slice()
                 && p.invoice_recovery.is_none()
             {
-                if p.invoice.is_some() && p.vendor.payment_expires(payment)? <= now {
+                let deadline = unpaid_invoice_arrival_deadline(saved, payment)?;
+                // With no send intent, keep the existing invoice identity even if it has
+                // expired, so a later empty history cannot lead to a fresh issuance.
+                if p.invoice.is_some()
+                    && deadline.is_some_and(|ns| now_millis >= ns.div_ceil(NANOS_PER_MILLI))
+                {
                     return Err(INVOICES_EXPIRED.into());
                 }
-                check_unpaid_invoice_arrival(saved, payment)?;
                 self.procurement_commit(self.payment_record(payment.clone(), now))
                     .await?;
                 return Ok(false);
@@ -3328,7 +3328,6 @@ impl<S: Storage> Store<S> {
             let mut expired_ids = BTreeSet::new();
             let mut wallet_amount = previous.map(|r| r.wallet_amount_millisats);
             let mut ranked = Vec::new();
-            let now_millis = api.now_millis().max(observed_at_ms);
             for row in &history {
                 let lightning = p
                     .vendor
@@ -3338,7 +3337,7 @@ impl<S: Storage> Store<S> {
                     return Err(INVOICE_TERMS_UNVERIFIED.into());
                 }
                 wallet_amount = Some(lightning.amount_millisats);
-                let expires = recovered_payment_deadline(p.vendor, row, lightning.expires)?;
+                let expires = payment_deadline(p.vendor, row, lightning.expires)?;
                 let payment_id = p.vendor.canonical_payment_id(row)?;
                 observed_ids.insert(payment_id.clone());
                 if now_millis >= expires.div_ceil(NANOS_PER_MILLI) {
@@ -3549,7 +3548,11 @@ impl<S: Storage> Store<S> {
             .provider_read(api, p.vendor.invoice(&vm_id))
             .await
             .map_err(|_| INVOICE_CONFIRMATION_MISSING)?;
-        check_unpaid_invoice_arrival(&p, &payment)?;
+        if unpaid_invoice_arrival_deadline(&p, &payment)?
+            .is_some_and(|ns| api.now_millis() >= ns.div_ceil(NANOS_PER_MILLI))
+        {
+            return Err(INVOICES_EXPIRED.into());
+        }
         self.procurement_commit(self.payment_record(payment, api.now()))
             .await?;
         Ok(false)
@@ -3895,17 +3898,17 @@ impl<S: Storage> Store<S> {
         self.procurement_commit(self.payment_record(updated.clone(), api.now()))
             .await?;
         if !p.vendor.paid(&updated) {
-            if p.invoice_recovery.is_some() {
-                let lightning = p.vendor.lightning_invoice_terms(&updated).ok_or(REFUSED)?;
-                if recovered_payment_expired(
-                    api,
-                    recovered_payment_deadline(p.vendor, &updated, lightning.expires)?,
-                ) {
+            let expired = match saved_invoice_deadline(p.vendor, &updated) {
+                Some(ns) => api.now_millis() >= ns.div_ceil(NANOS_PER_MILLI),
+                None if p.invoice_recovery.is_some() => return Err(REFUSED.into()),
+                None => p.vendor.payment_expires(&updated)? <= api.now(),
+            };
+            if expired {
+                if p.invoice_recovery.is_some() {
                     return Err(
                         "This invoice has expired. Press “Check now” if you already paid.".into(),
                     );
                 }
-            } else if p.vendor.payment_expires(&updated)? <= api.now() {
                 return Err("Initial invoice expired; this purchase remains paused with the same VM/payment. Reissue is unsupported.".into());
             }
             return Err(

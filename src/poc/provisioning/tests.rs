@@ -142,10 +142,11 @@ pub(crate) fn synthetic_lightning_invoice(
             .fold(0, |word, bit| (word << 1) | bit)
     }));
     if let Some(expiry) = expiry {
-        let fields: Vec<u8> = (0..13)
+        let fields: Vec<u8> = (1..13)
             .rev()
             .map(|i| ((expiry >> (5 * i)) & 31) as u8)
             .skip_while(|&word| word == 0)
+            .chain([(expiry & 31) as u8])
             .collect();
         words.extend([6, 0, fields.len() as u8]); // x, tagged expiry
         words.extend(fields);

@@ -309,7 +309,7 @@ impl Invoice {
         requested: u64,
         baseline: f64,
     ) -> Result<Self, String> {
-        let invoice = Self::from_response(status, value, requested, baseline)?;
+        let mut invoice = Self::from_response(status, value, requested, baseline)?;
         let decoded = crate::bolt11::decode(&invoice.bolt11, "lnbc", Some(requested * 1_000))
             .ok_or(INVOICE_INVALID)?;
         // The credit service's invoice identifier is used for status reads. A separately
@@ -320,6 +320,7 @@ impl Invoice {
         {
             return Err(INVOICE_INVALID.into());
         }
+        invoice.expires_at = invoice.expires_at.min(decoded.expires);
         Ok(invoice)
     }
 

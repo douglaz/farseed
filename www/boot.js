@@ -1271,7 +1271,7 @@ const taskState = (task, session, store) => awaitsDecision(task, session) || awa
 const taskSessionEnded = 'This task’s session has ended. Its history stays here, but it cannot continue.';
 const routineTask = task => ['running', 'waiting', 'verifying'].includes(task.status) && !awaitingAiKey(task) && !awaitingOperator(task);
 const providerInvoiceDeadline = purchase => Math.floor(Date.parse(purchase.payment?.expires) / 1000) * 1000;
-const invoiceDeadline = purchase => purchase.recovered_invoice_deadline_ms ?? providerInvoiceDeadline(purchase);
+const invoiceDeadline = purchase => purchase.recovered_invoice_deadline_ms ?? purchase.invoice_deadline_ms ?? providerInvoiceDeadline(purchase);
 const invoiceExpired = deadline => deadline <= Date.now();
 const purchaseStatus = purchase => ({
   approved: "Purchase approved; the machine hasn't been ordered yet. Press Create the server to order it.",
@@ -4041,8 +4041,7 @@ function deliverySummaryText(store) {
         }
         return 'Payment: Paid. Server: Created (' + vmLabel + '), waiting for its published server fingerprint. Relay: Pending server fingerprint. Press Check server status to refresh now; your paid order stays saved across reloads.';
       }
-      const deadline = purchase.recovered_invoice_deadline_ms ?? (pay?.expires ? Math.floor(Date.parse(pay.expires) / 1000) * 1000 : Infinity);
-      if (deadline <= Date.now()) {
+      if (invoiceExpired(invoiceDeadline(purchase))) {
         return 'Payment: Unpaid (invoice expired). Server: Created (' + vmLabel + '). Relay: Pending payment. If you already paid, press Check now. Otherwise nothing was charged — once the provider removes the unpaid server (about an hour after ordering), press Close purchase to start over.';
       }
       return 'Payment: Unpaid (invoice awaiting payment). Server: Created (' + vmLabel + '). Relay: Pending payment. Pay the Lightning invoice above, or press Check now if you already paid.';
@@ -5294,13 +5293,13 @@ const renderProvider = (store, enabled) => {
     }
     if (purchase.payment) {
       const pay = purchase.payment;
-      const recovered = purchase.recovered_invoice_deadline_ms !== undefined;
       const deadline = invoiceDeadline(purchase);
       const expired = invoiceExpired(deadline);
       paragraph(billingFold, `Price, before any account credit: ${readableMoney(boundInvoiceTotal(pay), pay.currency)} (amount ${readableMoney(pay.amount, pay.currency)}, tax ${readableMoney(pay.tax, pay.currency)}).`);
       if (pay.processing_fee !== 0) paragraph(billingFold, `Its processing fee of ${readableMoney(pay.processing_fee, pay.currency)} is not part of the Lightning invoice.`);
       const invoiceStatus = pay.is_paid ? 'paid' : expired ? 'expired' : 'payment pending';
-      const expiry = recovered ? (deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '') : `; expires ${pay.expires}`;
+      const expiry = purchase.recovered_invoice_deadline_ms === undefined && purchase.invoice_deadline_ms === undefined
+        ? `; expires ${pay.expires}` : deadline > 0 ? `; expires ${new Date(deadline).toISOString()}` : '';
       invoiceText = status => `Payment ${pay.id} for VM ${pay.vm_id}: ${status}${expiry}. Amount ${pay.amount}, tax ${pay.tax}, processing fee ${pay.processing_fee} (${pay.currency === 'BTC' ? 'millisats' : pay.currency + ' cents'}).`;
       invoiceLine = paragraph(billingFold, invoiceText(invoiceStatus));
     }

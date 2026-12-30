@@ -419,15 +419,46 @@ fn credit_arrival_checks_lightning_amount_hash_checksum_and_expiry() {
         "payment_hash": hex::encode([7; 32]),
         "lightning_invoice": synthetic_lightning_invoice(7, "10u", Some(900)),
     });
-    assert!(Invoice::from_arrival(201, &value, 1000, 0.0).is_ok());
+    assert_eq!(
+        Invoice::from_arrival(201, &value, 1000, 0.0)
+            .unwrap()
+            .expires_at,
+        200
+    );
+    let zero = synthetic_lightning_invoice(7, "10u", Some(0));
+    let created = crate::poc::provisioning::timestamp("2026-11-06T14:00:00Z").unwrap();
+    assert_eq!(
+        crate::bolt11::decode(&zero, "lnbc", None).unwrap().expires,
+        created
+    );
     for invalid in [
         synthetic_lightning_invoice(7, "11u", Some(900)),
         synthetic_lightning_invoice(8, "10u", Some(900)),
-        synthetic_lightning_invoice(7, "10u", Some(0)),
+        zero,
         "lnbc1000synthetic".into(),
     ] {
         value["lightning_invoice"] = json!(invalid);
         assert!(Invoice::from_arrival(201, &value, 1000, 0.0).is_err());
     }
     assert!(Invoice::from_response(201, &value, 1000, 0.0).is_ok());
+}
+
+#[test]
+fn credit_arrival_limits_payment_to_signed_lifetime() {
+    let created = crate::poc::provisioning::timestamp("2026-11-06T14:00:00Z").unwrap();
+    let value = json!({
+        "invoice_id": "invoice-1", "amount": 1000, "currency": "SATS",
+        "expires_at": created + 3600,
+        "lightning_invoice": crate::poc::provisioning::tests::synthetic_lightning_invoice(7, "10u", Some(60)),
+    });
+    let invoice = Invoice::from_arrival(201, &value, 1000, 0.0).unwrap();
+    assert_eq!(
+        invoice.observe(
+            Some(&json!({"invoice_id": "invoice-1", "status": "New"})),
+            Some(0.0),
+            created + 61
+        ),
+        Payment::Unknown
+    );
+    assert_eq!(invoice.expires_at, created + 60);
 }
