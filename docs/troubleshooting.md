@@ -148,6 +148,16 @@ Shown for: refusals `host-key`, trial `host_key`, health `host_key`.
 
 Lab fault: host key changed.
 
+## The new server did not prove its identity.
+
+A rented server must show the identity prepared for it soon after it starts. This one did not, so Farseed did not sign in and sent it nothing. Delete this server and order another.
+
+**Next step:** Copy details. Delete the server where it was ordered, then order another. Keep the details for help.
+
+Details: Refusal "host-introduction-expired" (the time for the first connection passed) or "host-certificate-refused" (the certificate presented is not the one authorized for this server).
+
+Shown for: refusals `host-introduction-expired`, refusals `host-certificate-refused`.
+
 ## Your server restarted into its new system.
 
 It answered with the identity its reinstall was expected to give it, so this connection to the old system ended.

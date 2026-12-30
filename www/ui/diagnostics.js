@@ -116,6 +116,15 @@ export const table = [
     faults: ['host key changed'],
   },
   {
+    id: 'new-server-identity',
+    title: 'The new server did not prove its identity.',
+    cause: 'A rented server must show the identity prepared for it soon after it starts. This one did not, so Farseed did not sign in and sent it nothing. Delete this server and order another.',
+    next: {label: 'Copy details', action: 'copy-details', doc: 'Delete the server where it was ordered, then order another. Keep the details for help.'},
+    details: 'Refusal "host-introduction-expired" (the time for the first connection passed) or "host-certificate-refused" (the certificate presented is not the one authorized for this server).',
+    sources: {refusals: ['host-introduction-expired', 'host-certificate-refused']},
+    faults: [],
+  },
+  {
     id: 'server-restarted',
     title: 'Your server restarted into its new system.',
     cause: 'It answered with the identity its reinstall was expected to give it, so this connection to the old system ended.',
@@ -297,7 +306,7 @@ export const table = [
 export const refusalVariants = {
   SignatureLowering: 'needs-approval', NoPin: 'keys-missing', NoEntry: 'session-ended', Unbound: 'session-ended',
   Provenance: 'session-ended', NoCredentials: 'keys-missing', Relay: 'by relay reason', HostKey: 'host-key',
-  ResetLanded: 'server-restarted',
+  HostIntroduction: 'new-server-identity', ResetLanded: 'server-restarted',
   Journal: 'vault-busy', Disposition: 'needs-approval', Barrier: 'needs-approval', Held: 'needs-approval',
   LaunchTooLong: 'too-long', Unresolved: 'outcome-unknown', Historical: 'outcome-unknown',
   Failed: 'by failure', Transport: 'by failure',
@@ -314,7 +323,7 @@ const trialEntry = {
   details: 'details-invalid',
 };
 const refusalEntry = {
-  'host-key': 'host-key', 'reset-landed': 'server-restarted', 'no-pin': 'keys-missing', 'no-credentials': 'keys-missing', unbound: 'session-ended',
+  'host-key': 'host-key', 'host-introduction-expired': 'new-server-identity', 'host-certificate-refused': 'new-server-identity', 'reset-landed': 'server-restarted', 'no-pin': 'keys-missing', 'no-credentials': 'keys-missing', unbound: 'session-ended',
   'no-entry': 'session-ended', provenance: 'session-ended', 'signature-lowering': 'needs-approval',
   disposition: 'needs-approval', barrier: 'needs-approval', 'launch-too-long': 'too-long', journal: 'vault-busy',
 };
