@@ -1,16 +1,16 @@
 # The pinned spec/ commit and the SHA-256 of each of its files a source archive carries.
 # Written by scripts/spec-tree.py; build.rs checks an archive's spec/ against it.
-commit 8fcaca94d756cca94e24b2ab185439953f39044d
+commit 878c9e114a6efd68ef0a236f4495c03004fec068
 a269a1d29ed4fcf01122fadbc143a34a7080e9130932e09fd544eff1f0750aa9  00-overview.md
-8b30db3dbdda7bd8bc70733ec8dfa2780901521c5f48917c3963cede79af9c98  01-architecture.md
+f714bbb246871c9cd76bee1eb1a3aa8e0a12818d5e048a051ad4325a83b05071  01-architecture.md
 cca33feaeefe527dc6540bd697c84dec251b7062094ad51d8ce0ce87f381ef28  02-channel.md
-28477d3aec7061064067a3b9bb2a6b14b1fc4056f1eb308bada9bc9d70774f3f  03-state-and-recovery.md
-96b4f7edf01fafa6ecba2a121dc6997b50a862c1149feec5f0482dfe2049d271  04-security-model.md
+7552c6656b206cc998f6ffb2ba7446755dac1a31e9e4c3d71c81d252747ddd10  03-state-and-recovery.md
+2529c5e863fa28b0c3cdd74c5ccb64c29e6ecefd548e1a319f517a923247d696  04-security-model.md
 04150f12fea74ee4203c3331399a03473bb9f8ce82768f2b0a82ee0926949641  05-trust.md
 2ae62df235add76226b1094685f23fb2ed6928c7eab8d5b0c3c2ce2494110949  06-first-stage.md
-8cc9b9adebbe588277e2a8dc0a7d12f653fa5dee95c096285a2911bc79fe1048  07-conformance.md
+7ab2dc99153be1219fd6ce6e7f7124a04a25f2dd468f2a622928293b8a780ae9  07-conformance.md
 f0d838e46775a349547940155a4cf912050c789c3d7c7e659355126dc83e98ba  08-open-questions.md
-10a5c8c80d3f6913a1e21ad4b951f77fbea5fc8000b6d0ebca933d6b5cc5131c  CONTEXT.md
+081a9c9dda787e3db0aad552703377b6a961ffd13556c00c4e9c5087feb05664  CONTEXT.md
 c95bae1d1ce0235ecccd3560b772ec1efb97f348a79f0fbe0a634f0c2ccefe2c  LICENSE-APACHE
 5627635a52b1b508fa8cd49d5a9cf6f9d11c85806eb490877252a584f37e6af7  LICENSE-MIT
 e8372f7d8af5c3c24cd7be5e11dfef5500804f8df1825532311a19fb29f2f202  README.md
@@ -110,6 +110,7 @@ dc80f595a0291ac03de3ff00394d4b3808b6f2abe9248866cb9a690002b89522  docs/adr/0084-
 111916b825e44d5eb8c0e9563c143b2aaaaf5fbd62113aeb94c1b4dc3a0205b7  docs/adr/0087-the-sheet-refuses-differing-predecessor-links-for-one-entry.md
 7e04105d325b80f465c29f60110b70f97ceea6e4c66052464f06df3431c175cf  docs/adr/0088-the-harness-mints-an-application-inference-key-that-outlives-the-session.md
 70265faac6603fc22e039fb6a78f8cb56028360e19a2086e3ab8a851b88b6de7  docs/adr/0089-the-local-unlock-passphrase-is-recommended-not-required.md
+92ae25942484e22d5fd2f57df311910c1c13e94523568d07e8e521ed9f43ee2c  docs/adr/0090-a-prepaid-vendor-balance-keeps-its-credential-in-the-encrypted-store.md
 9028599bee36a66effd6a497d48bec298a67356b676a708bf07503ac776d7bae  docs/briefs/01-install.md
 f4d4de72b9a3614de468e7ceff8f8f44546ced7e24ec096b90d51933694c742c  docs/design/atlas-implementation-handoff.md
 ecac75695ef3dea17aab86b96a8fd95a66bf1f2f481b88be708e69c739294871  docs/design/credential-format-v1.md
